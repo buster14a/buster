@@ -194,14 +194,13 @@ rejects them, they follow the normal comparison.
 `test-x86-target-selection` command, which replayed Tier 1's selector and Tier
 0's templates at each target, went with them (#5156).
 
-Both matcher paths validate a candidate before encoding it to choose the
-shortest instruction. The scalar matcher does not repeat that same validation
-inside a length-only call. Catalogue tests compare its length and every emitted
-byte with the checked scalar encoder, alongside malformed operands and ISA
-rejection checks.
+The matcher validates a candidate before encoding it to choose the shortest
+instruction (the scalar matcher twin was removed in #2924). Catalogue tests
+compare its length and every emitted byte with the checked reference encoder,
+alongside malformed operands and ISA rejection checks.
 
-The policy command compares every matcher's admitted form with the uncached
-syntax predicate and scalar ISA policy over all six profiles, every individual
+The policy command compares every admitted form of the matcher with the uncached
+syntax predicate and ISA policy over all six profiles, every individual
 feature removal and an all-feature target. These checks have no selector dependency.
 
 Target feature macros are compared with both Clang and GCC for all six profiles,

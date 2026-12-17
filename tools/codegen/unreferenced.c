@@ -34,9 +34,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define UNREFERENCED_ALIAS_SUFFIX ".buster_split"
+#define BUSTER_UNREFERENCED_ALIAS_SUFFIX ".buster_split"
 // SHF_GNU_RETAIN, which older elf.h headers lack.
-#define UNREFERENCED_RETAIN 0x200000
+#define BUSTER_UNREFERENCED_RETAIN 0x200000
 
 typedef struct UnreferencedFile UnreferencedFile;
 struct UnreferencedFile
@@ -227,7 +227,7 @@ static void unreferenced_candidates(UnreferencedFile* file)
         const char* name = unreferenced_symbol_name(file, i);
         if (section != 0 && name != 0 && ELF64_ST_TYPE(symbol->st_info) != STT_SECTION)
         {
-            if (ELF64_ST_BIND(symbol->st_info) != STB_LOCAL && !unreferenced_ends_with(name, UNREFERENCED_ALIAS_SUFFIX))
+            if (ELF64_ST_BIND(symbol->st_info) != STB_LOCAL && !unreferenced_ends_with(name, BUSTER_UNREFERENCED_ALIAS_SUFFIX))
             {
                 global[section] = true;
             }
@@ -253,7 +253,7 @@ static void unreferenced_candidates(UnreferencedFile* file)
         const Elf64_Shdr* section = &file->sections[i];
         const char* name = unreferenced_section_name(file, i);
         const bool plain = !global[i] && (section->sh_flags & SHF_ALLOC) != 0 && (section->sh_flags & SHF_GROUP) == 0 &&
-                           (section->sh_flags & UNREFERENCED_RETAIN) == 0 && (section->sh_flags & SHF_LINK_ORDER) == 0;
+                           (section->sh_flags & BUSTER_UNREFERENCED_RETAIN) == 0 && (section->sh_flags & SHF_LINK_ORDER) == 0;
         bool local_data = false;
         for (uint32_t p = 0; name != 0 && p < sizeof(data) / sizeof(data[0]); p += 1)
         {

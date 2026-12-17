@@ -3171,14 +3171,6 @@ static const uint64_t x86_rare_writes[8] = {
 #undef BUSTER_X86_RARE_READS
 #undef BUSTER_X86_RARE_WRITES
 
-// A register operand's resource: a general register (AH to BH are RAX to RBX's) or a vector one. The covered forms take
-// general registers 0 to 15, as x86_encode does. The effects compute it 8 lanes at a time; tests use it.
-static __attribute__((unused)) uint64_t x86_register_resource(uint8_t value, bool vector)
-{
-    const uint32_t general = (value & BUSTER_X86_REGISTER_HIGH_BYTE) ? (value & 3) : (value & 15);
-    return vector ? BUSTER_X86_RESOURCE_VECTOR(value & 31) : BUSTER_X86_RESOURCE_GPR(general);
-}
-
 // The rare records, whose effects x86_effects_rare_records completes: a covered form's (with opmasks, or without one that
 // touches an opmask register) with an x87 property, vzeroupper's, RARE's operands or IMPLICIT_VECTORS' registers.
 // BUSTER_X86_EFFECTS_RARE is the test on the effects record's first 8 bytes (its properties in the upper quarter).

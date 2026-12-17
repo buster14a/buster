@@ -2151,28 +2151,6 @@ static inline __attribute__((always_inline)) void import_load_records3_8(const c
     words[2] = _mm512_permutex2var_epi64(t2, _mm512_set_epi64(15, 12, 9, 4, 3, 2, 1, 0), r2);
 }
 
-static __attribute__((unused)) __m512i import_load_records3_word1(const char* records, uint32_t count)
-{
-    __m512i r0;
-    __m512i r1;
-    __m512i r2;
-    if (count == BUSTER_IMPORT_BATCH)
-    {
-        r0 = _mm512_loadu_si512(records);
-        r1 = _mm512_loadu_si512(records + 64);
-        r2 = _mm512_loadu_si512(records + 128);
-    }
-    else
-    {
-        const uint32_t loaded = _bzhi_u32(0xffffff, 3 * count);
-        r0 = _mm512_maskz_loadu_epi64((__mmask8)loaded, records);
-        r1 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 8), records + ((uint64_t)(count > 2) << 6));
-        r2 = _mm512_maskz_loadu_epi64((__mmask8)(loaded >> 16), records + ((uint64_t)(count > 5) << 7));
-    }
-    const __m512i t1 = _mm512_permutex2var_epi64(r0, _mm512_set_epi64(0, 0, 0, 13, 10, 7, 4, 1), r1);
-    return _mm512_permutex2var_epi64(t1, _mm512_set_epi64(14, 11, 8, 4, 3, 2, 1, 0), r2);
-}
-
 static __attribute__((unused)) void import_load_records3_words12(const char* records, uint32_t count, __m512i* word1, __m512i* word2)
 {
     __m512i r0;
@@ -2360,18 +2338,13 @@ static inline __attribute__((always_inline)) void import_section_name_rows_batch
     *second = _mm512_permutex2var_epi64(low, _mm512_set_epi64(15, 13, 11, 9, 7, 5, 3, 1), high);
 }
 
-static inline __attribute__((always_inline)) void import_section_name_rows(String8 names, const __m512i* rows, uint32_t active, __m512i* first, __m512i* second)
-{
-    import_section_name_rows_batch(names, 0, rows, active, first, second);
-}
-
 static inline __m512i import_apply_pattern(__m512i result, __m512i first, __m512i second, uint32_t p)
 {
     const __mmask8 matched = import_match_names(first, second, import_section_patterns[p], import_section_pattern_masks[p], import_section_pattern_bytes[p]);
     return _mm512_mask_or_epi64(result, matched, result, _mm512_set1_epi64(1ll << p));
 }
 
-// The ImportNameMatches of 8 names (import_section_name_rows), one in each 64-bit lane.
+// The ImportNameMatches of 8 names, one in each 64-bit lane.
 static __m512i import_name_matches(__m512i first, __m512i second)
 {
     const __m256i low32 = _mm512_cvtepi64_epi32(first);

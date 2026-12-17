@@ -247,8 +247,8 @@ The 9700X workflow's foreign-strings step runs every shape.
 
 The vector path scans at most 64 input bytes at a time with masked byte,
 word or dword zero comparisons, then hashes eight complete entries at a
-time with the existing name hash. The exact path walks code units and hashes
-one entry at a time. Both use scalar open-addressed probes with full byte
+time with the existing name hash (the exact scalar twin that walked code units
+one at a time was removed in #2924). It uses scalar open-addressed probes with full byte
 comparison after a hash match. Entry offsets are ordered per original
 section; a binary search translates every interior byte, including the
 terminating code unit. One-past-section addresses are not entries.
@@ -311,7 +311,7 @@ A link it finds one in builds its pool by whole entries alone, the rule
 before one-byte suffixes, with no block head: the pool is then thrown away
 or refused as under that rule, and the link costs what it did. Compilers
 address their literals so: on clang -O2's `build_regression.o` the block
-heads had cost the merge-strings stage 5.1 times main's (below).
+heads had cost the merge-strings stage 5.1 times main's (above).
 
 All translated symbol values and changed addends are computed before any
 Link mutation. Relocations inside the string storage are unsupported.

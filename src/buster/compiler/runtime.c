@@ -42,7 +42,7 @@
 // clang's and GCC's drivers name them for a dynamically linked executable that isn't a PIE.
 // Each path probed, found or absent, is recorded with what identifies a found file (st_dev, st_ino, st_size, st_mtim
 // and st_ctim), so that the snapshot can tell with one stat per path whether it still describes the system
-// (runtime_probes_current). libgcc_s's probes are deferred until binding depends on it (runtime_deferred_probes_current).
+// (runtime_probes_current).
 // Among them are the directory GCC's versions were chosen from, whose times change when a
 // version's directory comes or goes, and each version's crtbeginS.o, found or not, so that one installed into a
 // version's existing directory shows too.
@@ -72,7 +72,7 @@
 //   - Files: probing and reading.
 //   - The search: GCC's installation, the crt objects and libc's script.
 //   - Importing and binding.
-//   - Bytes and pieces: the accessors of a loaded runtime's bytes, and its pieces' hashes (runtime_piece_hash).
+//   - Bytes and pieces: the accessors of a loaded runtime's bytes.
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -217,7 +217,7 @@ struct RuntimeBinding
 // each table before it and after it, the ranges a link the runtime joins copies (bind.c); and the room its atoms' bytes
 // take in a link, each with its alignment, which the import sums. A snapshot keeps the pieces in its directory, which
 // loading checks whole, so that a link's room (bind_capacity_needed) reads none of a piece's records, which binding
-// checks only as it joins the piece (runtime_piece_current).
+// checks only as it joins the piece.
 typedef struct RuntimePiece RuntimePiece;
 struct RuntimePiece
 {
@@ -236,15 +236,6 @@ struct RuntimeCapacity
     uint64_t atom_bytes;
 };
 typedef struct RuntimeCapacity RuntimeCapacity;
-
-// A second level covers eight consecutive selection words. An extra archive member then splits only its own
-// region of the startup closure into smaller joins.
-#define BUSTER_RUNTIME_BATCH_WORDS 8u
-
-static inline uint32_t runtime_batch_count(uint32_t words)
-{
-    return words + (words + BUSTER_RUNTIME_BATCH_WORDS - 1) / BUSTER_RUNTIME_BATCH_WORDS;
-}
 
 // A partial link of the startup members in one 64-member archive window. IDs in its
 // columns are local to the packet. Its names and atoms still refer to the original bytes.
@@ -380,17 +371,17 @@ struct Runtime
     // runtime_import made. A loaded runtime has what binding and an executable read: none of the files' bytes, the
     // objects' and members' ImportObjects, the archives' indices, or libc.so.6's export names, sizes, references and
     // index, which only the import uses. Its arenas are empty. Each piece's binding columns, names and atom bytes
-    // occupy one packet, exposed by runtime_piece_view after runtime_piece_current checks it.
+    // occupy one packet, exposed by runtime_piece_view.
     uint8_t* snapshot;
     uint64_t snapshot_bytes;
     // A loaded runtime's link holds its names' and atoms' bytes as offsets into the snapshot's data plus 1 (0 for none),
     // and its members their names as offsets into the snapshot's strings plus 1, which these deltas make pointers
-    // (runtime_name_bytes, runtime_atom_bytes and runtime_member_name), so that loading writes none of those columns.
+    // (runtime_name_bytes), so that loading writes none of those columns.
     // Both are 0 for an imported runtime, whose columns hold the pointers.
     uintptr_t byte_delta;
     uintptr_t string_delta;
-    // A loaded runtime's pieces' records are trusted a piece at a time, when binding first reads them
-    // (runtime_piece_current): each piece's hash, 16 bytes, and where each piece's packet starts in the snapshot's
+    // A loaded runtime's pieces' records are trusted a piece at a time, when binding first reads them:
+    // each piece's hash, 16 bytes, and where each piece's packet starts in the snapshot's
     // data, the pieces' count plus 1 of them, the last the end. The checked directory bounds every packet before
     // hashing or constructing a view reads any packet bytes.
     const uint8_t* snapshot_data;
@@ -572,7 +563,7 @@ struct RuntimeLibraries
 };
 
 // Imports the libraries that `name_count` -l names find, in their order, through `directory_count` -L directories, for
-// a link against `runtime`, into an arena of their own that runtime_libraries_release frees. On failure,
+// a link against `runtime`, into an arena of their own. On failure,
 // RUNTIME_ERROR_MISSING for a name no directory has, RUNTIME_ERROR_ARCHIVE for one found as an archive first,
 // RUNTIME_ERROR_IMPORT for a file that is neither a shared library nor a script the reader takes, or for a nested
 // script; RUNTIME_ERROR_ARCHIVE for a script's archive other than the selected libgcc.a; RUNTIME_ERROR_STATIC for a
@@ -582,34 +573,11 @@ BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_libraries_impor
                                                                     uint32_t name_count, const String8* directories, uint32_t directory_count);
 BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import_options(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names,
                                                                  uint32_t name_count, const String8* directories, uint32_t directory_count, const bool* required);
-static __attribute__((unused)) void runtime_libraries_release(RuntimeLibraries* libraries);
-// The first library, in link order, that exports `name`: its index plus 1, and the export's index in *export; 0 for none
-// (also with no libraries).
-static __attribute__((unused)) uint32_t runtime_libraries_export(const RuntimeLibraries* libraries, const uint8_t* name, uint32_t length, uint64_t hash,
-                                                                uint32_t* export);
-// Whether library `l` refers to `name` without defining it.
-static __attribute__((unused)) bool runtime_libraries_refer(const RuntimeLibraries* libraries, uint32_t l, const uint8_t* name, uint32_t length,
-                                                           uint64_t hash);
 // The name library `l` takes in a DT_NEEDED entry, as GNU ld and the foreign route name it: its soname, or for a
 // library without one, its file's name where the -l search found it, and otherwise the path a script's input was found
 // at (#4195): as the script gives it absolutely, in the script's directory, in the current directory or in a library
 // directory.
 static __attribute__((unused)) String8 runtime_libraries_name(const RuntimeLibraries* libraries, uint32_t l);
-// Whether library `l`'s own DT_NEEDED entries name library `m`, which the loader then loads for it.
-static __attribute__((unused)) bool runtime_libraries_lists(const RuntimeLibraries* libraries, uint32_t l, uint32_t m);
-// Whether library `l`'s DT_NEEDED entries name `soname`: libc.so.6's, the loader's or libgcc_s.so.1's, which the loader
-// then loads for it.
-static __attribute__((unused)) bool runtime_libraries_lists_name(const RuntimeLibraries* libraries, uint32_t l, String8 soname);
-// The first library, in link order, that exports `name` at `version`, its name's default or not (RuntimeHiddenExports),
-// as GNU ld and lld bind a reference that requires that version: an export without a version doesn't satisfy it, though
-// glibc's loader takes one where the requirement isn't hidden. Its index plus 1, or 0.
-static __attribute__((unused)) uint32_t runtime_libraries_export_at(const RuntimeLibraries* libraries, const uint8_t* name, uint32_t length, uint64_t hash,
-                                                                   String8 version);
-// The library that a version need's file (vn_file) names, as the loader finds it among those it loaded: a named library
-// by the name it takes in a DT_NEEDED entry (runtime_libraries_name), with its index in *named, or libgcc_s.so.1,
-// libc.so.6 or the loader by its soname, with UINT32_MAX in *named; 0 for a file the link doesn't have.
-static __attribute__((unused)) const ImportLibrary* runtime_libraries_provider(const RuntimeLibraries* libraries, const Runtime* runtime, String8 file,
-                                                                             uint32_t* named);
 // Whether `library` satisfies a need of the version `name` with `hash`, as glibc's loader checks it (dl-version.c's
 // match_symbol): one of its version definitions has that hash and name, its own name's (VER_FLG_BASE) among them; or it
 // defines none, which the loader takes as a library without versions.
@@ -617,17 +585,12 @@ static __attribute__((unused)) bool runtime_library_defines_version(const Import
 // Whether every path the search probed is as it found it: absent still, or the same file or directory, by st_dev, st_ino,
 // st_size, st_mtim and st_ctim, except the optional library's deferred probes, checked by binding only when needed.
 static __attribute__((unused)) bool runtime_probes_current(const Runtime* runtime);
-// The optional library's search paths, once per dependent link; an imported runtime has already read them.
-static __attribute__((unused)) bool runtime_deferred_probes_current(const Runtime* runtime);
 // The library of an export of the runtime's (RuntimeNames.export less 1, or RuntimeBinding.export): libc.so.6 for one
 // below its exports' count, then the loader, then libgcc_s.so.1; and the export's index among that library's.
 static __attribute__((unused)) const ImportLibrary* runtime_export_library(const Runtime* runtime, uint32_t export, uint32_t* index);
 // Whether an export of the runtime's (as runtime_export_library takes it) is libgcc_s.so.1's, which binding takes only
 // for a name that no member of libgcc.a defines: the driver names libgcc.a before it.
 static __attribute__((unused)) bool runtime_export_after_members(const Runtime* runtime, uint32_t export);
-// Whether a version index that a link's symbol holds (LinkSymbols.version) is one of `library`'s versions: the
-// loader's, which the import numbers after libc.so.6's, or libgcc_s.so.1's, after both.
-static __attribute__((unused)) bool runtime_library_version(const ImportLibrary* library, uint16_t version);
 // The entry of the runtime's global names (RuntimeNames) with these bytes, plus 1, or 0.
 static __attribute__((unused)) uint32_t runtime_find_global_name(const RuntimeNames* names, const uint8_t* bytes, uint32_t length, uint64_t hash);
 // The bytes of an entry of the runtime's global names.
@@ -637,24 +600,13 @@ static __attribute__((unused)) uint64_t runtime_name_filter_bits(uint64_t hash);
 // The bytes of a name and of an atom of the runtime's link (0 for an atom without bytes), and a member's name: what the
 // link's columns and the members point to, for a loaded runtime through its deltas.
 static __attribute__((unused)) const uint8_t* runtime_name_bytes(const Runtime* runtime, NameId name);
-static __attribute__((unused)) const uint8_t* runtime_atom_bytes(const Runtime* runtime, AtomId atom);
-static __attribute__((unused)) String8 runtime_member_name(const Runtime* runtime, uint32_t member);
 // The view of piece `piece` (a crt object, or RUNTIME_OBJECTS + m for member m). A loaded piece must be checked before
 // its columns' values are read. Construct it once per join and pass it to the consumers, retaining the global ids.
 static __attribute__((unused)) void runtime_piece_view(const Runtime* runtime, uint32_t piece, RuntimePieceView* view);
 static __attribute__((unused)) const uint8_t* runtime_view_name_bytes(const Runtime* runtime, const RuntimePieceView* view, NameId name);
-static __attribute__((unused)) const uint8_t* runtime_view_atom_bytes(const Runtime* runtime, const RuntimePieceView* view, AtomId atom);
-// For rare references outside a current view, notably a deferred crt definition. Ordinary joins already know theirs.
-static __attribute__((unused)) uint32_t runtime_symbol_piece(const Runtime* runtime, SymbolId symbol);
 // libc's archive: libc_nonshared.a for a dynamic PIE and a shared library, libc.a for a static executable and a static
 // PIE. The archives keep the driver's order, in which it comes last.
 static __attribute__((unused)) const RuntimeArchive* runtime_libc_archive(const Runtime* runtime);
-// The archive that holds member `member` (an index among Runtime.members): the last whose first member it isn't before.
-static __attribute__((unused)) const RuntimeArchive* runtime_member_archive(const Runtime* runtime, uint32_t member);
-// Whether binding may read a piece of the runtime (a crt object, or RUNTIME_OBJECTS + m for member m): always for one
-// runtime_import made; for one loaded from a snapshot, whether the piece's records and bytes hash as when the snapshot
-// was written (runtime_piece_hash).
-static __attribute__((unused)) bool runtime_piece_current(const Runtime* runtime, uint32_t piece);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Files
@@ -756,11 +708,6 @@ static bool runtime_check_probes(const Runtime* runtime, bool deferred)
 static bool runtime_probes_current(const Runtime* runtime)
 {
     return runtime_check_probes(runtime, false);
-}
-
-static bool runtime_deferred_probes_current(const Runtime* runtime)
-{
-    return runtime->snapshot == 0 || runtime_check_probes(runtime, true);
 }
 
 // Reads a whole file into the runtime's arena: its bytes, or an empty slice with the error recorded.
@@ -1712,16 +1659,6 @@ static bool runtime_export_after_members(const Runtime* runtime, uint32_t export
     return export >= runtime->libc.exports.count + runtime->loader.exports.count;
 }
 
-static bool runtime_library_version(const ImportLibrary* library, uint16_t version)
-{
-    bool result = false;
-    for (uint32_t v = 0; v < library->version_count; v += 1)
-    {
-        result = result || library->versions[v].index == version;
-    }
-    return result;
-}
-
 static uint32_t runtime_find_global_name(const RuntimeNames* names, const uint8_t* bytes, uint32_t length, uint64_t hash)
 {
     const ImportNameIndex* index = &names->index;
@@ -2663,74 +2600,9 @@ BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import(RuntimeLibraries* libr
     return runtime_libraries_import_options(libraries, runtime, names, name_count, directories, directory_count, NULL);
 }
 
-static void runtime_libraries_release(RuntimeLibraries* libraries)
-{
-    arena_release(&libraries->arena);
-    libraries->count = 0;
-}
-
-static uint32_t runtime_libraries_export(const RuntimeLibraries* libraries, const uint8_t* name, uint32_t length, uint64_t hash, uint32_t* export)
-{
-    uint32_t result = 0;
-    for (uint32_t l = 0; libraries != 0 && result == 0 && l < libraries->count; l += 1)
-    {
-        const uint32_t found = import_library_find(&libraries->libraries[l], name, length, hash);
-        *export = found != 0 ? found - 1 : *export;
-        result = found != 0 ? l + 1 : 0;
-    }
-    return result;
-}
-
 static String8 runtime_libraries_name(const RuntimeLibraries* libraries, uint32_t l)
 {
     return runtime_libraries_needed_name(libraries->libraries[l].soname, libraries->paths[l], libraries->searched[l]);
-}
-
-static uint32_t runtime_libraries_export_at(const RuntimeLibraries* libraries, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
-{
-    uint32_t result = 0;
-    for (uint32_t m = 0; libraries != 0 && result == 0 && m < libraries->count; m += 1)
-    {
-        const ImportLibrary* library = &libraries->libraries[m];
-        const uint32_t found = import_library_find(library, name, length, hash);
-        const String8 at = found != 0 ? runtime_library_version_name(library, library->exports.version[found - 1]) : (String8){ 0 };
-        // Its default export at that version, or one at it that isn't its name's default, by the library's index of the
-        // version.
-        bool exported = at.length != 0 && at.length == version.length && memcmp(at.pointer, version.pointer, version.length) == 0;
-        uint16_t index = 0;
-        for (uint32_t v = 0; !exported && index == 0 && v < library->version_count; v += 1)
-        {
-            const ImportVersion* definition = &library->versions[v];
-            const bool same = !definition->base && definition->name.length == version.length && memcmp(definition->name.pointer, version.pointer, version.length) == 0;
-            index = same ? definition->index : 0;
-        }
-        const RuntimeHiddenExports* others = &libraries->hidden[m];
-        for (uint32_t h = 0; !exported && index != 0 && h < others->count; h += 1)
-        {
-            exported = others->version[h] == index && others->hash[h] == hash && others->length[h] == length && memcmp(others->name[h], name, length) == 0;
-        }
-        result = exported ? m + 1 : 0;
-    }
-    return result;
-}
-
-static const ImportLibrary* runtime_libraries_provider(const RuntimeLibraries* libraries, const Runtime* runtime, String8 file, uint32_t* named)
-{
-    const ImportLibrary* result = 0;
-    *named = UINT32_MAX;
-    for (uint32_t m = 0; result == 0 && m < libraries->count; m += 1)
-    {
-        const String8 name = runtime_libraries_name(libraries, m);
-        result = file.length == name.length && memcmp(file.pointer, name.pointer, name.length) == 0 ? &libraries->libraries[m] : 0;
-        *named = result != 0 ? m : UINT32_MAX;
-    }
-    const ImportLibrary* const loaded[] = { &runtime->gcc_s, &runtime->libc, &runtime->loader };
-    for (uint32_t r = 0; result == 0 && r < BUSTER_ARRAY_LENGTH(loaded); r += 1)
-    {
-        const String8 soname = loaded[r]->soname;
-        result = file.length == soname.length && memcmp(file.pointer, soname.pointer, soname.length) == 0 ? loaded[r] : 0;
-    }
-    return result;
 }
 
 static bool runtime_library_defines_version(const ImportLibrary* library, String8 name, uint32_t hash)
@@ -2742,38 +2614,6 @@ static bool runtime_library_defines_version(const ImportLibrary* library, String
         defined = definition->hash == hash && definition->name.length == name.length && memcmp(definition->name.pointer, name.pointer, name.length) == 0;
     }
     return defined;
-}
-
-static bool runtime_libraries_lists_name(const RuntimeLibraries* libraries, uint32_t l, String8 soname)
-{
-    bool listed = false;
-    for (uint32_t d = 0; !listed && soname.length != 0 && d < libraries->dependency_count[l]; d += 1)
-    {
-        const String8 dependency = libraries->dependencies[l][d];
-        listed = dependency.length == soname.length && memcmp(dependency.pointer, soname.pointer, soname.length) == 0;
-    }
-    return listed;
-}
-
-static bool runtime_libraries_lists(const RuntimeLibraries* libraries, uint32_t l, uint32_t m)
-{
-    return runtime_libraries_lists_name(libraries, l, runtime_libraries_name(libraries, m));
-}
-
-static bool runtime_libraries_refer(const RuntimeLibraries* libraries, uint32_t l, const uint8_t* name, uint32_t length, uint64_t hash)
-{
-    const ImportReferences* references = &libraries->libraries[l].references;
-    const ImportNameIndex* index = &libraries->references[l];
-    uint32_t begin = 0;
-    uint32_t end = 0;
-    import_index_bucket(index, hash, &begin, &end);
-    bool found = false;
-    for (uint32_t place = begin; !found && place < end; place += 1)
-    {
-        const uint32_t reference = index->order[place];
-        found = index->hash[place] == hash && references->length[reference] == length && import_same_bytes(references->name[reference], name, length);
-    }
-    return found;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2849,24 +2689,6 @@ static const uint8_t runtime_packet_columns[BUSTER_RUNTIME_PIECE_COLUMNS] = {
     RUNTIME_PIECE_ATOM_CLASS, RUNTIME_PIECE_ATOM_ALIGNMENT, RUNTIME_PIECE_SYMBOL_FLAGS, RUNTIME_PIECE_SYMBOL_SOURCE, RUNTIME_PIECE_FIXUP_KIND,
 };
 
-// Cumulative width of the packed columns at this mark. Every count is 32 bits and their
-// weighted sum fits in 64 bits, even for an invalid on-disk mark.
-static inline uint64_t runtime_mark_column_bytes(const ImportMark* mark)
-{
-    return 20ull * mark->names + 30ull * ((uint64_t)mark->atoms + mark->symbols) +
-           13ull * mark->fixups + 8ull * mark->wide_addends + 6ull * mark->priorities;
-}
-
-// The same layout's minimum bytes without materializing its 24 offsets. Loading validates every directory entry;
-// only pieces a link joins need their complete views. Widths are fixed by RuntimePieceColumn and checked by tests.
-static __attribute__((unused)) uint64_t runtime_piece_prefix_bytes(const RuntimePiece* piece, bool first)
-{
-    const ImportMark begin = runtime_piece_first(piece, first);
-    const ImportMark end = piece->end;
-    const uint64_t columns = runtime_mark_column_bytes(&end) - runtime_mark_column_bytes(&begin);
-    return ((columns + 7) & ~7ull) + end.name_bytes - begin.name_bytes;
-}
-
 // Only the checked directory determines this layout. Packet columns have their original ids, with their original
 // widths; eight-byte column alignment permits the same masked vector loads as the imported runtime's columns.
 static RuntimePieceLayout runtime_piece_layout(const RuntimePiece* piece, bool first)
@@ -2936,12 +2758,6 @@ static const uint8_t* runtime_view_name_bytes(const Runtime* runtime, const Runt
     return value != 0 ? (const uint8_t*)(value + runtime->byte_delta) : 0;
 }
 
-static const uint8_t* runtime_view_atom_bytes(const Runtime* runtime, const RuntimePieceView* view, AtomId atom)
-{
-    const uintptr_t value = (uintptr_t)view->link.atoms.bytes[atom];
-    return value != 0 ? (const uint8_t*)(value + runtime->byte_delta) : 0;
-}
-
 // Generic inspection helpers find a record's piece in the directory. Binding passes the current piece's view instead
 // of paying this search for each name, atom or symbol; only deferred definitions need it outside that view.
 static uint32_t runtime_record_piece(const Runtime* runtime, uint32_t record, uint32_t column)
@@ -2963,11 +2779,6 @@ static uint32_t runtime_record_piece(const Runtime* runtime, uint32_t record, ui
     return first;
 }
 
-static uint32_t runtime_symbol_piece(const Runtime* runtime, SymbolId symbol)
-{
-    return runtime->snapshot != 0 ? runtime_record_piece(runtime, symbol, RUNTIME_PIECE_SYMBOL_NAME) : 0;
-}
-
 static const uint8_t* runtime_name_bytes(const Runtime* runtime, NameId name)
 {
     RuntimePieceView view;
@@ -2976,187 +2787,7 @@ static const uint8_t* runtime_name_bytes(const Runtime* runtime, NameId name)
     return runtime_view_name_bytes(runtime, &view, name);
 }
 
-static const uint8_t* runtime_atom_bytes(const Runtime* runtime, AtomId atom)
-{
-    RuntimePieceView view;
-    const uint32_t piece = runtime->snapshot != 0 ? runtime_record_piece(runtime, atom, RUNTIME_PIECE_ATOM_BYTES) : 0;
-    runtime_piece_view(runtime, piece, &view);
-    return runtime_view_atom_bytes(runtime, &view, atom);
-}
-
-static String8 runtime_member_name(const Runtime* runtime, uint32_t member)
-{
-    const uintptr_t value = (uintptr_t)runtime->members[member].name.pointer;
-    const String8 result = {
-        .pointer = value != 0 ? (char*)(value + runtime->string_delta) : 0,
-        .length = runtime->members[member].name.length,
-    };
-    return result;
-}
-
 static const RuntimeArchive* runtime_libc_archive(const Runtime* runtime)
 {
     return runtime->archive_count != 0 ? &runtime->archives[runtime->archive_count - 1] : 0;
-}
-
-static const RuntimeArchive* runtime_member_archive(const Runtime* runtime, uint32_t member)
-{
-    uint32_t archive = 0;
-    for (uint32_t a = 1; a < runtime->archive_count; a += 1)
-    {
-        archive = runtime->archives[a].first_member <= member ? a : archive;
-    }
-    return &runtime->archives[archive];
-}
-
-// A semantic run of a piece's bytes for layout inspection: one table's column over the piece's records, or the
-// piece's names' or atoms' bytes.
-typedef struct RuntimeSlice RuntimeSlice;
-struct RuntimeSlice
-{
-    const uint8_t* bytes;
-    uint64_t size;
-};
-
-#define BUSTER_RUNTIME_PIECE_SLICES 26
-
-static RuntimeSlice runtime_slice(const void* column, uint64_t element, uint64_t from, uint64_t to)
-{
-    const RuntimeSlice result = {
-        .bytes = (const uint8_t*)column + element * from,
-        .size = element * (to - from),
-    };
-    return result;
-}
-
-// The semantic slices of a loaded packet, for layout and corruption tests. The final slice includes the packet's
-// trailing padding; production validation hashes the packet as one contiguous range instead of walking these slices.
-static __attribute__((unused)) uint32_t runtime_piece_slices(const Runtime* runtime, uint32_t piece, RuntimeSlice* slices)
-{
-    RuntimePieceView view;
-    runtime_piece_view(runtime, piece, &view);
-    const Link* link = &view.link;
-    const ImportMark begin = runtime_piece_first(&runtime->pieces[piece], piece == 0);
-    const ImportMark end = runtime->pieces[piece].end;
-    const RuntimePieceLayout layout = runtime_piece_layout(&runtime->pieces[piece], piece == 0);
-    const RuntimeSlice all[BUSTER_RUNTIME_PIECE_SLICES] = {
-        runtime_slice(link->names.bytes, 8, begin.names, end.names),
-        runtime_slice(link->names.length, 4, begin.names, end.names),
-        runtime_slice(link->names.hash, 8, begin.names, end.names),
-        runtime_slice(link->atoms.class, 1, begin.atoms, end.atoms),
-        runtime_slice(link->atoms.alignment_log2, 1, begin.atoms, end.atoms),
-        runtime_slice(link->atoms.unit, 4, begin.atoms, end.atoms),
-        runtime_slice(link->atoms.size, 8, begin.atoms, end.atoms),
-        runtime_slice(link->atoms.bytes, 8, begin.atoms, end.atoms),
-        runtime_slice(link->atoms.fixup_begin, 4, begin.atoms, end.atoms),
-        runtime_slice(link->atoms.fixup_count, 4, begin.atoms, end.atoms),
-        runtime_slice(link->symbols.name, 4, begin.symbols, end.symbols),
-        runtime_slice(link->symbols.atom, 4, begin.symbols, end.symbols),
-        runtime_slice(link->symbols.value, 8, begin.symbols, end.symbols),
-        runtime_slice(link->symbols.size, 8, begin.symbols, end.symbols),
-        runtime_slice(link->symbols.flags, 1, begin.symbols, end.symbols),
-        runtime_slice(link->symbols.source, 1, begin.symbols, end.symbols),
-        runtime_slice(link->fixups.offset, 4, begin.fixups, end.fixups),
-        runtime_slice(link->fixups.target, 4, begin.fixups, end.fixups),
-        runtime_slice(link->fixups.addend, 4, begin.fixups, end.fixups),
-        runtime_slice(link->fixups.kind, 1, begin.fixups, end.fixups),
-        runtime_slice(link->fixups.wide_addends, 8, begin.wide_addends, end.wide_addends),
-        runtime_slice(link->priorities.atom, 4, begin.priorities, end.priorities),
-        runtime_slice(link->priorities.priority, 2, begin.priorities, end.priorities),
-        runtime_slice(view.symbol_names, 4, begin.symbols, end.symbols),
-        runtime_slice(view.names, 1, begin.name_bytes, end.name_bytes),
-        runtime_slice(runtime->snapshot_data, 1, runtime->pieces[piece].packet_offset + layout.atoms, runtime->pieces[piece].packet_offset + (runtime->piece_data[piece + 1] - runtime->piece_data[piece])),
-    };
-    memcpy(slices, all, sizeof(all));
-    return BUSTER_RUNTIME_PIECE_SLICES;
-}
-
-// The piece hash's accumulators' starting values, its round key and its length's key: splitmix64's first 24 outputs
-// from state 0x7069656365 ("piece").
-static const uint64_t runtime_piece_constants[24] __attribute__((aligned(64))) = {
-    0x3b6c2a1e0f287982ull, 0x9883bd502459f28bull, 0x0e440393a1363654ull, 0xec7f8f82ad4b274aull,
-    0xdb044812eec1d14full, 0xf2678ff4d3cf820full, 0x71c427ba2cca1a52ull, 0xdd507d22f8cf497full,
-    0xff1551593eea8aeaull, 0xd5b0fd0b8bbdc348ull, 0xcb9fbba7df47918dull, 0x44f5b75efd54f847ull,
-    0x72e4a321d8d873daull, 0x6acce6e0f7f2d408ull, 0xf128baa029a7e49dull, 0xe97bfbb96d982cf1ull,
-    0x4c93ee5447e895e2ull, 0x70e7cb8ac6de2be8ull, 0xb134236ffb5f0309ull, 0x9b62ff6d62ebf85eull,
-    0x301611dd774bb168ull, 0x0d11f78933ee35f6ull, 0xf445a4a9f0eeb728ull, 0x0e75a7bade90190cull,
-};
-
-// A packet's 128-bit hash. Whole 512-byte strides update all eight accumulators without rotations or masked loads.
-// A final partial stride uses bounded loads, and the length participates in the final fold. Every input byte, padding
-// included, is covered; the checked directory fixes the range before this reads it.
-static void runtime_packet_hash(const uint8_t* bytes, uint64_t length, uint8_t* hash)
-{
-    const __m512i start = _mm512_load_si512(runtime_piece_constants);
-    const __m512i key = _mm512_load_si512(runtime_piece_constants + 8);
-    __m512i a0 = _mm512_xor_si512(start, _mm512_set1_epi64(1));
-    __m512i a1 = _mm512_xor_si512(start, _mm512_set1_epi64(2));
-    __m512i a2 = _mm512_xor_si512(start, _mm512_set1_epi64(3));
-    __m512i a3 = _mm512_xor_si512(start, _mm512_set1_epi64(4));
-    __m512i a4 = _mm512_xor_si512(start, _mm512_set1_epi64(5));
-    __m512i a5 = _mm512_xor_si512(start, _mm512_set1_epi64(6));
-    __m512i a6 = _mm512_xor_si512(start, _mm512_set1_epi64(7));
-    __m512i a7 = _mm512_xor_si512(start, _mm512_set1_epi64(8));
-    uint64_t at = 0;
-#pragma clang loop unroll(disable)
-    for (; length - at >= 512; at += 512)
-    {
-        a0 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a0, _mm512_loadu_si512(bytes + at + 0)), key);
-        a1 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a1, _mm512_loadu_si512(bytes + at + 64)), key);
-        a2 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a2, _mm512_loadu_si512(bytes + at + 128)), key);
-        a3 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a3, _mm512_loadu_si512(bytes + at + 192)), key);
-        a4 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a4, _mm512_loadu_si512(bytes + at + 256)), key);
-        a5 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a5, _mm512_loadu_si512(bytes + at + 320)), key);
-        a6 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a6, _mm512_loadu_si512(bytes + at + 384)), key);
-        a7 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a7, _mm512_loadu_si512(bytes + at + 448)), key);
-    }
-#pragma clang loop unroll(disable)
-    for (; at < length; at += 64)
-    {
-        const uint64_t taken = length - at < 64 ? length - at : 64;
-        const __m512i block = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)taken), bytes + at);
-        const __m512i next = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a0, block), key);
-        a0 = a1;
-        a1 = a2;
-        a2 = a3;
-        a3 = a4;
-        a4 = a5;
-        a5 = a6;
-        a6 = a7;
-        a7 = next;
-    }
-    __m512i x = a0;
-    x = _mm512_aesenc_epi128(x, a1);
-    x = _mm512_aesenc_epi128(x, a2);
-    x = _mm512_aesenc_epi128(x, a3);
-    x = _mm512_aesenc_epi128(x, a4);
-    x = _mm512_aesenc_epi128(x, a5);
-    x = _mm512_aesenc_epi128(x, a6);
-    x = _mm512_aesenc_epi128(x, a7);
-    const __m512i length_key = _mm512_xor_si512(_mm512_load_si512(runtime_piece_constants + 16), _mm512_set1_epi64((long long)length));
-    x = _mm512_aesenc_epi128(_mm512_aesenc_epi128(x, length_key), key);
-    const __m128i lane_key = _mm512_castsi512_si128(key);
-    __m128i folded = _mm512_castsi512_si128(x);
-    folded = _mm_aesenc_si128(folded, _mm512_extracti32x4_epi32(x, 1));
-    folded = _mm_aesenc_si128(folded, _mm512_extracti32x4_epi32(x, 2));
-    folded = _mm_aesenc_si128(folded, _mm512_extracti32x4_epi32(x, 3));
-    folded = _mm_aesenclast_si128(_mm_aesenc_si128(folded, lane_key), lane_key);
-    _mm_storeu_si128((__m128i*)hash, folded);
-}
-
-static void runtime_piece_hash(const Runtime* runtime, uint32_t piece, uint8_t* hash)
-{
-    runtime_packet_hash(runtime->snapshot_data + runtime->pieces[piece].packet_offset, runtime->piece_data[piece + 1] - runtime->piece_data[piece], hash);
-}
-
-static bool runtime_piece_current(const Runtime* runtime, uint32_t piece)
-{
-    uint8_t hash[16];
-    bool result = runtime->snapshot == 0;
-    if (!result)
-    {
-        runtime_piece_hash(runtime, piece, hash);
-        result = memcmp(hash, runtime->piece_hashes + 16 * (uint64_t)piece, sizeof(hash)) == 0;
-    }
-    return result;
 }

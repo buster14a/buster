@@ -59,7 +59,7 @@ The noise sets which comparison to use.
 - **Whole drivers: `time-runs` under `ab`.** A change to a phase that a few percent of a compile takes has to show in
   the whole driver, a fresh process each time, startup, page faults and teardown included (#335). `time-runs` runs
   this executable once per argument list in each run, the lists in the order of that run's row of a Williams design,
-  after one warm-up each, and reports every process's wall time (fork to `wait4`), user and system time, peak resident set and page
+  after one warm-up each, and reports every process's wall time (fork to `wait4`), user and system time, [peak resident set](peak-rss.md) and page
   faults, then each list's medians:
 
   ```sh
@@ -214,7 +214,7 @@ objdump -d -p --no-show-raw-insn build/compiler > compiler.dis
 `hot-loops` ranks the function's loops (each backward jump's range) by their samples and prints the smallest loop
 with at least half of them, instruction by instruction with its samples: enclosing loops tie with the hot one, and the
 one to read is the innermost. A static function has a copy in every translation unit that includes its file (the
-lexer's `tokenize_c` has four), and `objdump --disassemble=NAME` (binutils 2.47) prints only one, so give it the whole
+deleted C lexer's `tokenize_c` had four), and `objdump --disassemble=NAME` (binutils 2.47) prints only one, so give it the whole
 file's disassembly, with its program headers (`-p`): each sample's file and offset in it (`dsoff`), through the file's
 LOAD segments (offsets and addresses differ in lld's executables), give its address, which says which copy it is in,
 and it takes the busiest. Only samples of the disassembled file count, by its path: objdump's first line, resolved from
@@ -266,7 +266,7 @@ spills and reloads, about 80 64-byte spill stores per 512-byte chunk; two change
 with a memory clobber, after which the masks are read again from their buffer (clang otherwise copied them into new
 spill slots), and forcing the rare paths' helpers inline (a call clobbers every vector register, so clang spilled the
 live bitstrings on the hot path around it). The static counts (`-Rpass-missed=regalloc`, the assembly's comments)
-didn't predict the gains; the runs did. The commands above, on the 9700X on 2026-10-22, found 6.8% of the current lexer's sampled
+didn't predict the gains; the runs did. The commands above, on the 9700X on 2026-10-22, found 6.8% of that lexer's sampled
 operations at its 560 spills and reloads on the C library corpus.
 
 ### Mispredictions: `branch-misses`
@@ -321,7 +321,8 @@ has its own code, and a change to a later unit's strings moves `lea`s in unrelat
   than it learns, and report a corpus of code beside one of declarations.
 - **Placement.** Branchy scalar loops run slower at some 64-byte offsets, in states that differ between processes, and
   stack slots or rows that share their low 12 bits with stores alias. A difference that comes and goes between builds of
-  the same source is probably one of these (the deleted dataflow module's document, "Where the scalar twin's code falls"). The whole driver feels
+  the same source is probably one of these (the deleted dataflow module's
+  [document](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/dataflow.md), "Where the scalar twin's code falls"). The whole driver feels
   it too (#502): with the same instructions, `-fsyntax-only` of `sqlite3.c` took 670 to 685 million user cycles as the
   checker's unit was moved by 16 to 2,048 bytes, with more op-cache misses and front-end stalls in the slow placements.
   So the checker's own code was in a section of its own, `.text.buster_checker`, which started on a page: code

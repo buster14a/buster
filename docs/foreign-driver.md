@@ -9,7 +9,7 @@ link order. It does not invoke a system linker to produce its output.
 ```text
 build/compiler link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared]
     [-soname NAME] [--dynamic-linker PATH] [--no-dynamic-linker]
-    [--lanes N] [--scalar] [-s|--strip-all] [-S|--strip-debug] [--time]
+    [--lanes N] [-s|--strip-all] [-S|--strip-debug] [--time]
     [--gc-sections|--no-gc-sections]
     [--merge-strings|--no-merge-strings]
     [--merge-debug-strings|--no-merge-debug-strings]
@@ -17,7 +17,9 @@ build/compiler link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-sh
     INPUT... [-L DIR] [-l LIB] [-u NAME]
 ```
 
-Defaults are a static executable named `a.out`, entry `_start`, the lanes
+Defaults are a static executable (or a dynamic position-dependent executable
+when the command line names a dynamic linker or a shared library, with neither
+`-static` nor `-pie`, #5050) named `a.out`, entry `_start`, the lanes
 its objects pay for (below), and all optional transformations disabled but the
 debug sections' strings' merge ("Merged debug strings";
 `--no-merge-debug-strings` concatenates them). `-pie` makes a dynamic PIE,
@@ -35,8 +37,7 @@ for its `DT_SONAME`. `-shared` with `-static` or `-pie`, and
 DWARF are emitted by default (below, "Debug information"); `-s` and
 `--strip-all` omit `.symtab`, `.strtab` and the DWARF while preserving the
 dynamic symbol table and runtime dependencies, and `-S` and `--strip-debug`
-omit the DWARF alone. `--scalar` selects the exact resolver, symbol-selection,
-conversion and writer paths. `--lanes N` runs the resolution,
+omit the DWARF alone. `--lanes N` runs the resolution,
 the conversion and the writer on N lanes, at most one per CPU the process
 may run on: lanes past those share CPUs, and each of their syncs waits for a
 lane the scheduler has set aside. Without it, a link runs on the lanes its
@@ -100,8 +101,9 @@ with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908). `-dynamic-linker` is
 `--dynamic-linker`. Any other `-m` or `-z` keyword is refused, naming it. So
 a driver's command line for supported inputs can be passed directly: `-pie`
 for a PIE, `-static`, `-static -pie` and `-shared` for the others, and
-`-no-pie` added for a line of `clang -no-pie`'s or `gcc -no-pie`'s, which
-names neither (this command's default is a static executable). GCC's
+a line of `clang -no-pie`'s or `gcc -no-pie`'s, which names neither `-static`
+nor `-pie`, links as a position-dependent dynamic executable once it names a
+dynamic linker or shared library (#5050). GCC's
 `collect2` line's LTO plugin options are taken too: `-plugin PATH` (or
 `--plugin PATH`, joined as `-plugin=PATH` too) when PATH names GCC's
 `liblto_plugin.so` (or a versioned `liblto_plugin.so.N`) or LLVM's
@@ -110,12 +112,13 @@ nothing when no input needs the plugin. An accepted plugin is identified by
 its basename and never opened, so a missing file, or different content under
 that name, is ignored. Any other plugin may transform ordinary inputs, which
 this command doesn't run, so it is refused by name. An
-input that does need the plugin is refused too, naming the input, archive
-member and section: a relocatable object or loaded archive member with a
-`.gnu.lto_*` or `.llvm.lto` section, or raw LLVM bitcode. An archive member
+input that does need the plugin is refused too, naming the input and archive
+member: a slim LTO object (one defining `__gnu_lto_slim`) or raw LLVM bitcode;
+a fat LTO object's ordinary sections link with its `.gnu.lto_*` or `.llvm.lto`
+sections dropped. An archive member
 that the link doesn't load isn't an object of the link, so a lazy or thin
 archive may hold LTO members nothing needs; a `--whole-archive` member is
-loaded and refused. `--no-undefined` and `--no-allow-shlib-undefined` turn
+loaded and checked. `--no-undefined` and `--no-allow-shlib-undefined` turn
 on the libraries' version and reference check below for this command too
 (the last of them and `--allow-shlib-undefined` wins); without them
 `link-foreign` keeps its raw behavior and leaves a needed library's
@@ -134,9 +137,10 @@ names in the offline search below, as GNU ld searches them (#4958);
 without the check above they change nothing, and nothing is recorded in
 the output for them. `-z max-page-size=N` sets a scripted layout's segment
 alignment and `--orphan-handling=` is recorded for its orphans;
-`--fatal-warnings`, `--no-warn-rwx-segments`, `--discard-none` and
-`--build-id=<kind>` (not `none`, which is refused) are taken as what the
-output already is (#4962).
+`--fatal-warnings`, `--no-warn-rwx-segments` and `--discard-none` are taken as
+what the output already is (#4962); `--build-id=<kind>` selects `sha1`, `md5`,
+`uuid` or `0xHEX` (`none` is refused; an unrecognized style warns and keeps
+the writer's own hash, #5044).
 
 Runtime search paths use `-rpath PATH`, `--rpath PATH`, either equals form,
 or `-R PATH` / `-RPATH`. `-R` follows lld's alias for `--rpath`; an existing
@@ -194,7 +198,7 @@ lld make of them, where the corpus test below compares it:
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as
-  `dynamic.c` does for the direct path, and the writer rewrites each access to
+  `dynamic.c` did for the direct path before #5001, and the writer rewrites each access to
   local-exec for the executable's own thread-local, or to initial-exec through
   its GOT slot for a library's, consuming its call.
 - **A library's own references** require nothing of the output: the loader
@@ -203,11 +207,11 @@ lld make of them, where the corpus test below compares it:
   an executable whose libraries' dependencies it doesn't see. A library's
   reference doesn't make an `--as-needed` library needed either; only a
   regular object's or the command line's does.
-- **Versions, in the source driver's mixed links (#1590).** With
-  `ForeignCommand.library_versions`, which the source driver sets and
-  `--no-undefined`/`--no-allow-shlib-undefined` set for this command too, the resolution checks the libraries' versions as
-  the direct path checks its `-l` libraries' (foreign.c's "Shared libraries'
-  versions"): a needed library's strong reference that requires a version
+- **Versions (#1590).** With
+  `ForeignCommand.library_versions`, which `--no-undefined` and
+  `--no-allow-shlib-undefined` set (as the C source driver's mixed links also
+  did before #5156), the resolution checks the libraries' versions (foreign.c's
+  "Shared libraries' versions"): a needed library's strong reference that requires a version
   binds only to an export at that version, its name's default or not, of the
   first library on the line that has one, which an `--as-needed` library is
   then kept for unless the referring library's `DT_NEEDED` names it, as GNU ld
@@ -283,8 +287,8 @@ lld make of them, where the corpus test below compares it:
 
 ## What a static executable and a static PIE hold
 
-The conversion gives the writer what `dynamic.c` gives the direct path's
-static kinds (`dynamic_static_inputs` and `dynamic_static_pie_inputs`): the
+The conversion gives the writer the static runtime inputs (`ExecutableRuntime`,
+the same fields `dynamic.c` gave the direct path's static kinds before #5001): the
 start file's ABI note (`crt1.o`'s or `rcrt1.o`'s), and the link's
 `__tls_get_addr`, which `libc.a` doesn't define and which stays undefined:
 the writer relaxes each general- and local-dynamic access to local-exec,
@@ -360,11 +364,11 @@ Optional literal pooling follows CIE pooling. Unsupported pooling inputs
 leave the prior link intact; malformed input, memory and capacity failures
 stop the command. Literal pooling does not authorize replay of original
 relocations or unwind offsets. No such pass runs after it. The final writer
-uses the selected lane count and exact/vector path.
+uses the selected lane count.
 
 The original `Foreign`, its input mappings, the names arena, every compact
 link and the CIE history remain alive through writing. A caller that goes on
-running (the source driver's mixed links, the tests) releases them after the
+running (the tests, and before #5156 the C source driver's mixed links) releases them after the
 writer returns, including error paths; `link-foreign`'s own process leaves
 them to its exit ("Memory and the process's exit"). The terminal CIE
 result is a caller contract, not a runtime type barrier; it must not go to
@@ -479,7 +483,7 @@ a batch's as any others, noted for the writer (#4353 has our own objects'). A
 batch with a rare relocation (a type DWARF doesn't use, `R_X86_64_NONE`, a
 field outside the section, a symbol through `SHN_XINDEX` without its table, a
 value that doesn't fit) is checked one relocation at a time from the symbols
-themselves, as `--scalar` checks all of them: by masks over the batch's lanes
+themselves (as the retired `--scalar` path checked all of them): by masks over the batch's lanes
 it cost 40 ticks on the 9700X against 14 for a batch of one relocation and 27
 for one of two, and no real link has one (#3453). A
 DEFLATE stream is one chain of dependent codes, so its decoding stays serial,
@@ -644,8 +648,8 @@ eight bytes that hold them, which never read outside a block the name has a
 byte in. Lane zero prefixes those counts and makes one checked arena
 allocation of exactly four bytes per selected ID. After publication, lanes
 compact their ranges into disjoint output slices; another barrier makes the
-increasing IDs visible to `executable_write`. The exact twin uses lane zero
-and disables loop vectorization. Empty selection is valid and needs no ID
+increasing IDs visible to `executable_write` (the lane-zero exact twin was
+removed in #2924). Empty selection is valid and needs no ID
 allocation. `-s` skips selection, its barriers and its allocation entirely.
 
 The existing writer refuses a selected zero-sized TLS definition if its TLS
@@ -657,11 +661,11 @@ can be written with `-s`.
 
 `test-foreign --cross-check` includes command parsing/defaults, ordered
 archive and DSO search, entry extraction, failures, dynamic CRT execution,
-exact/vector and 1/2/3/8-lane output identity, and GC and CIE option toggles
+1/2/3/8-lane output identity, and GC and CIE option toggles
 with retained unwind records. It also covers the LTO plugin options' accepted
 and refused forms, the `--dynamic-list` exports and syntax refusals,
 `--no-undefined`'s library check beside its unchecked default,
-`.gnu.lto_*` and `.llvm.lto` objects by both paths, raw
+`.gnu.lto_*` and `.llvm.lto` objects, raw
 and wrapper bitcode, lazy, thin and whole archives, and a refusal on several
 lanes. Named-symbol fixtures independently inspect
 sizes, type, binding, visibility, final addresses, local ordering and imported
@@ -669,7 +673,7 @@ definitions, and the temporary labels' filter on every tail and split through
 65 entries and at a `PROT_NONE` page. Both strip spellings must omit the
 regular tables while leaving dynamic sections byte-identical. A combined
 fixture checks all four CIE/literal pooling states, with and without GC,
-across both paths and all four lane counts. `foreign_copy_test.c` links
+across all four lane counts. `foreign_copy_test.c` links
 assembly that reads a library of its own by `PC32`, as GCC's `-fPIE` code
 reads a library's data (data with aliases, a weak alias, a 64-byte
 alignment, read-only data and a version script, which the library reads back
@@ -677,8 +681,8 @@ through its GOT; and an object of eleven names, ten of them read through the
 program's GOT, each of which the library reads back through its own), a C
 program that reads libc's stdio streams and `environ`,
 a program that needs the loader by a reference of its own, and the refusals
-of a function and of an object of no size reached that way. Each, by both
-paths and 1/2/3/8 lanes, writes a PIE that the loader runs, byte for byte
+of a function and of an object of no size reached that way. Each, on 1/2/3/8
+lanes, writes a PIE that the loader runs, byte for byte
 alike; with `--cross-check`, lld links the same inputs, and its copied names
 (each one's version and size) and the names its COPY relocations copy must
 be ours. `foreign_bounds_test.c` links a table in a section of one name from
@@ -695,7 +699,7 @@ missing entry point and interpreter, and run a PIE that calls it; check that
 `-pie` with `-static` writes a static PIE; link `-pie -no-pie` as a
 position-dependent executable (an `ET_EXEC` at the fixed base with the
 interpreter, `.dynamic` and no `DF_1_PIE`, RELR or RELATIVE relocation) and
-`-no-pie -pie` as a PIE, each by both paths and every lane count into the
+`-no-pie -pie` as a PIE, each on every lane count into the
 same bytes, which run; refuse `-shared` with `-static`,
 `--no-dynamic-linker` with `-pie` and `-soname` without a value; and link
 programs without libc whose `_start` calls an IFUNC. They are refused, naming
@@ -734,8 +738,8 @@ after the merge: a
 retained section whose bounds only dead code refers to must keep its bytes,
 and a hook in a merged code section its FDE, while the dead code goes.
 
-`test-foreign-corpus` is the differential test against lld and mold: AGENTS.md
-("Foreign corpus test") has its rules. Each program of the corpus, compiled by
+`test-foreign-corpus` is the differential test against lld and mold: [the
+foreign-corpus guide](commands/foreign-corpus.md#foreign-corpus-test) has its rules. Each program of the corpus, compiled by
 gcc and by clang at `-O2` as their default PIEs, is linked from one command
 line by `link-foreign`, lld and mold as each kind of output: a dynamic PIE, a
 static executable, a static PIE and a shared library of its library part
@@ -751,8 +755,8 @@ relative to the IFUNC's stub, must be one of `link-foreign`'s stub pointers,
 one for one. The foreign DWARF case (`foreign_debug_test.c`) compiles original C and
 C++ fixtures with `-g` by gcc, whose GNU as compresses the debug sections, and by
 clang, which doesn't, at `-O0` and `-O2`, in DWARF 5 and 4, and with
-`-gz=zlib` and `-gz=none`, and links each as a PIE on 1 lane, on 8 and by the
-exact path: the same bytes, which run and print what the program computes. The
+`-gz=zlib` and `-gz=none`, and links each as a PIE on 1 lane and on 8:
+the same bytes, which run and print what the program computes. The
 C++ fixture's inline functions are COMDAT groups in both units, whose losing
 copies' DWARF keeps tombstones; `--gc-sections` keeps the DWARF of what it
 collects the same way; `-S` leaves the debug sections out. Assembly fixtures
@@ -764,7 +768,7 @@ link has no debug relocation, each as lld links them. A zstd section (objcopy's)
 decompresses and links, a damaged zlib stream is refused, and so is a section whose header declares no
 bytes but whose stream gives some or isn't one; with an empty stream, it links.
 The relocation passes' vector path is checked
-against its exact twin on each debug relocation section of a `-g` object, which
+against one relocation at a time on each debug relocation section of a `-g` object, which
 ends at a `PROT_NONE` page, as compiled, cut to each length short of a batch,
 and with each rare relocation at each of a batch's places, alone and with a
 second one or three relocations later. With
@@ -816,7 +820,7 @@ which the caller waited for on any lane count: 5.1 ms of the 512 C objects'
 `-g` link and 20.5 ms of the 128 C++ objects' in #4273's comparison. The
 kernel now tears the address space down once, off the caller's wait: a
 process whose session started its lanes leaves it to the kernel's own worker,
-as a compile's does (#1444), and one that ran on lane 0 alone starts the exit
+as a compile's did before #5156 (#1444), and one that ran on lane 0 alone starts the exit
 helper (`lane_exit_helper_start`, in `main.c` after the command), a process
 that shares the address space and ends as the command does. The work moves
 rather than disappears: a link started on the same CPU as another ends shares
@@ -850,7 +854,7 @@ address space goes (`foreign_driver_test_link_traced`), where an output
 still held open for writing fails every time.
 
 Its arenas take huge pages unadvised where the host gives them to every
-mapping (`arena_pages_unadvised`, as a compile's do, #1213). On the 9700X,
+mapping (`arena_pages_unadvised`, as a compile's did before #5156, #1213). On the 9700X,
 whose `enabled` is `always` and `defrag` `madvise`, a fault of an advised
 arena may reclaim and compact memory before it falls back to base pages:
 #4273's profile of the C++ `-g` link, taken with 6.6 to 8.9 GB free, had

@@ -32,9 +32,7 @@ requirements. [Command index](README.md).
   to `__wrap_SYM` and `__real_SYM` ones to `SYM` itself (#5034), whose `--defsym=SYM=number` defines an absolute
   symbol over an object's own (#5034), and whose `-z now` it emits as
   `DT_BIND_NOW` with `DF_BIND_NOW` and, in a PIE, `DF_1_NOW` (#4908), whose `-z origin` it emits as
-  `DF_ORIGIN` with `DF_1_ORIGIN` (#5034), and whose `-b binary` embeds each
-  following input as a synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols (#5034),
-  whose `-O<level>` and
+  `DF_ORIGIN` with `DF_1_ORIGIN` (#5034), whose `-O<level>` and
   `--sort-common` it takes as the hints they are, whose long options also take
   one dash, as GNU ld's getopt_long_only takes them (`-export-dynamic`,
   `-Wl,-gc-sections`), and whose bare `-z KEYWORD` and `-zKEYWORD` forward as
@@ -50,9 +48,9 @@ requirements. [Command index](README.md).
   `-z common-page-size=N` (a power of two) aligns its segment transitions to
   it, `-x`/`--discard-all` leaves no local in the symbol table while
   `-X`/`--discard-locals` is the default (only `.L` temporaries dropped) and
-  `--discard-none` keeps even those, and `--exclude-libs=LIBS` (`ALL`
+  `--discard-none` keeps even those, `--exclude-libs=LIBS` (`ALL`
   included) hides a matching archive member's definitions in a shared
-  library (#5034), and whose `-b binary` embeds each following input as a
+  library (#5034), and `-b binary` embeds each following input as a
   synthetic object with `_binary_<mangled name>_start`/`_end`/`_size` symbols
   (#5034). It writes every kind (#394): static executables (with `libc.a` or
   without libc, `-static`), static PIEs (`-static -pie`), dynamic PIEs (`-pie`),
@@ -60,10 +58,10 @@ requirements. [Command index](README.md).
   fixed address with the interpreter; the last of `-pie` and `-no-pie` counts,
   `-static` makes either static and `-shared` a library, as lld takes them;
   a static kind starts its inputs under `-Bstatic` for the `-l` search and
-  refuses a needed shared library; the source driver's mixed links, whose
-  `-Bstatic` is the user's `-static` and covers every input, refuse any shared
-  library opened under it, given by path, by `-l` or by a script, needed or
-  not, as GNU ld and lld do: `ForeignCommand.static_refuses_libraries`)
+  refuses a needed shared library; `ForeignCommand.static_refuses_libraries`,
+  used by the deleted C source driver's mixed links before #5156 and covered by
+  `test-foreign`, refuses any shared library opened under `-Bstatic`, given by
+  path, by `-l` or by a script, needed or not, as GNU ld and lld do)
   and shared libraries (`-shared`, `-soname`), with copy relocations and their
   aliases, `__start_`/`__stop_`, `STB_GNU_UNIQUE`, lld's rule for libraries'
   own references, lld's regular symbol table, and a dynamic PIE's own IFUNCs

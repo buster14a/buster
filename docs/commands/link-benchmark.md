@@ -15,6 +15,7 @@ requirements. [Command index](README.md).
   `floors_benchmark.c` provides `benchmark-floors`: what the machine and the
   kernel charge a linker (the design's "The floors"). The two take over the
   appendix's harness and floor programs.
+
 ## Link benchmark
 
 `./build/compiler benchmark-link [--functions LIST [--filler N]] [--seed N]

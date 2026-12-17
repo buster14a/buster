@@ -217,7 +217,11 @@ static void asm_test_group_section_names(AsmTest* test, const char* directory, b
 static void asm_test_group_section_attributes(AsmTest* test)
 {
     static const char* const names[] = {"section_name", ".section_name"};
-    static const struct { const char* directive; const char* suffix; } attributes[] = {
+    static const struct
+    {
+        const char* directive;
+        const char* suffix;
+    } attributes[] = {
         {".globl", ""}, {".global", ""}, {".local", ""}, {".weak", ""},
         {".hidden", ""}, {".protected", ""}, {".internal", ""}, {".type", ",@function"}, {".size", ",4"},
     };
@@ -341,7 +345,10 @@ static bool asm_test_partition_matches(const AsmParser* parser, const uint32_t* 
 
 static void asm_test_partition_fragments(AsmTest* test)
 {
-    enum { section_count = 257 };
+    enum
+    {
+        section_count = 257,
+    };
     AsmFragment fragments[] = {
         { .section = section_count - 1 },
         { .section = BUSTER_LINK_CLASS_EH_FRAME },

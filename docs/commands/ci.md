@@ -153,13 +153,41 @@ nothing, since the queue tested it before it landed.
   called or not awaited, and its list unchecked.
 
 - **One return per function.** The policy job's `Check one return per
-  function` builds `tools/ci/single_return.c` with `cc` and runs `check`
+  function` builds `tools/ci/single_return.c` with `clang` and runs `check`
   over every tracked C file under `src/` and `tools/` (#5182). It lexes each
   file, skipping comments, literals and directives; each `#elif`/`#else` arm
   starts from its `#if`'s state, and `#endif` resumes from the first arm's end.
   A function body with more than one `return`, or one before its end, fails
   the check, which prints each with its line; `list` prints them as
   `path function`.
+
+- **Layout rules.** The policy job's `Check the coding style's layout rules`
+  builds `tools/ci/style.c` with `clang`, runs its samples (`style self-test`) and
+  then `style check tools/ci/style-allowed.txt` over every tracked path
+  (#5338, part of #5337). In C files under `src/` and `tools/` it checks
+  `braces` (a block for every `if`, `else`, `for`, `while`, `switch` and `do`),
+  `brace-line` (the opening brace of a function, statement or type body starts
+  its line; `else` gets a line of its own), `statements` (nothing after a
+  statement's `;` on its line, bar the `break;` that ends a one-line `case`
+  arm), `fields` (one field a declaration, one enumerator a line), `tabs`,
+  `goto` and `macros` (the `BUSTER_` prefix; a fallback `#define NAME` under its
+  own `#ifndef NAME` and a lower-case name, which renames an identifier as
+  `#define main tool_main` does, aside). `paths` fails a repository path
+  with a file extension that those files' comments or a Markdown file name and
+  Git doesn't track; a path inside a longer one (a URL, another repository's)
+  or with a component in capitals (`NAME.c`) is not read as one. Macro bodies
+  and string literals aren't checked.
+  The allowlist's lines are `rule path count`: the most breaks of the rule the
+  file may have. A file with more, or with breaks and no line, fails, as does
+  a line whose file passes its rule, so the list only shrinks; a line higher
+  than its file needs is only reported. `style show` prints every break as
+  `path:line: rule: what`, and `style list` the counts in the allowlist's
+  format. After fixing a file, lower or remove its lines in the same change.
+  `style lines PATH` prints clang-format's `--lines=N:N` arguments for PATH's
+  breaks of `braces`, `brace-line` and `statements`, so that
+  `clang-format --style=file:tools/ci/style.clang-format $(git ls-files -z | build/style lines PATH) -i PATH`
+  lays out those lines and no others (#5353 did the wavefront engine so, its
+  machine code unchanged); run it again until it prints nothing.
 
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
@@ -305,8 +333,8 @@ there at a time, so everything takes one lock:
   2026-11-10): its merged first-parent state is measured in the nightly window,
   where each job queues behind the others, so keep the job short. A state's
   backlog run decides as a pull request's run did, on the state's change against
-  its first parent. It runs a benchmark's plain run, which checks its paths
-  against their scalar twins, where that change touches what the benchmark
+  its first parent. It runs a benchmark's plain run
+  where that change touches what the benchmark
   measures (the `changes` job's `measure`): a file that the benchmark's
   translation unit includes, for one built as a unit of its own (the build's
   `*_benchmark.c`), or one that its entry in `changes_benchmarks` names, for one
@@ -359,8 +387,9 @@ there at a time, so everything takes one lock:
   input, and every number the test job's `shards:` passes must be one the
   lookup has, since a list and an N that disagree would leave a shard's
   commands unrun with every job green; and when the row workflow weakens its shared products
-  (`changes_row_policy`: the portable rows alone, the triggering revision, the
-  ownership check on the build's tree, the shards' wait for the build, its
+  (`changes_row_policy`: native rows build their own, a vector configuration's
+  product is built once and verified by its items, for the triggering revision,
+  with the ownership check on the build's tree, the items' wait for the build, its
   SHA-256 and their verified install, nothing from a cache or another run); and
   when the vector row's probe, `host_isa.h`'s predicate and the build's vector
   flags fall out of step, or its records and products stop being per attempt
@@ -728,7 +757,7 @@ the policy. In short:
   required every cycle. States start at the epoch (the merge that added
   `tools/ci/nightly.c`); earlier ones predate the worker and are reported as
   out of scope. A state whose branch GitHub refuses to create is skipped for
-  the rest of the job and reported (docs/ci.md, "Refused branches").
+  the rest of the job and reported ([docs/ci.md](../ci.md#the-coordinator-githubworkflowsnightly-backfillyml), "Refused branches").
 - The coordinator reads each state's immutable `nightly.c` window declarations
   with `nightly worker-window`, cached by source blob and rebuilt for every
   job. Historical 04:00-07:00 workers run only in that interval; later

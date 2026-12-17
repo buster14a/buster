@@ -26,6 +26,7 @@ requirements. [Command index](README.md).
   runs them) and `branch_sizing_benchmark.c` provides
   `benchmark-branch-sizing`. `docs/branch-sizing.md` explains its design and
   measurements.
+
 ## Branch sizing tests
 
 `./build/compiler test-branch-sizing [--seed N] [--count N] [--cross-check]

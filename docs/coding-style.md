@@ -28,14 +28,19 @@ inherit its portability layers, build system, or performance-acceptance machiner
 - Put each field in a `struct` or `union` on its own line, with one field per
   declaration. Put each aggregate initializer entry and each enum enumerator on
   its own line as well; apply the same layout to nested aggregates.
+- CI's policy job checks the layout rules above and `goto` (`tools/ci/style.c`,
+  #5338): braces and their placement, one statement a line (a one-line `case`
+  arm may end in `break;`), one field a declaration and one enumerator a line,
+  tabs and the macro prefix. `tools/ci/style-allowed.txt` lists what each file
+  doesn't pass yet and only shrinks; a file off the list passes them all.
 - Declare structs explicitly as `typedef struct Name Name;` followed by
   `struct Name { ... };`, matching the existing codebase.
 - Use plain `static` for functions private to a translation unit. Do not
   import `BUSTER_F_DECL`, `BUSTER_GLOBAL_LOCAL`, or unity-build linkage macros.
   The one exception is a module's entry points that `main.c`'s units compile
   in one unit, their home, and call there: they take the module's macro
-  (`BUSTER_LEXER_ENTRY`, `BUSTER_PREPROCESSOR_ENTRY`, `BUSTER_PARSER_ENTRY`,
-  `BUSTER_LINKER_ENTRY`), which `main.c` defines and which is `static`
+  (such as `BUSTER_LINKER_ENTRY` or `BUSTER_X86_DECODE_ENTRY`), which
+  `main.c` defines and which is `static`
   anywhere else.
 - Use named constants for shared sizes, limits, and invariants. For example,
   prefer `BUSTER_LEX_VECTOR_COUNT`, `BUSTER_LEX_VECTOR_BYTES`, and a derived

@@ -6,17 +6,17 @@
 // .debug_line_str; and GCC's view numbers (`.loc ... view .LVU3`, then `.uleb128 .LVU3`), which GNU as assigns. The
 // rules follow GNU as's behavior, read from its source and checked against its objects; no code of it is here.
 
-#define ASM_LINE_IS_STMT 1
-#define ASM_LINE_BASIC_BLOCK 2
-#define ASM_LINE_PROLOGUE_END 4
-#define ASM_LINE_EPILOGUE_BEGIN 8
+#define BUSTER_ASM_LINE_IS_STMT 1
+#define BUSTER_ASM_LINE_BASIC_BLOCK 2
+#define BUSTER_ASM_LINE_PROLOGUE_END 4
+#define BUSTER_ASM_LINE_EPILOGUE_BEGIN 8
 
 // What a `.loc`'s `view` says: nothing, a symbol that takes the row's view number, `view 0` (which asserts it), or
 // `view -0` (which resets it to 0).
-#define ASM_VIEW_NONE 0
-#define ASM_VIEW_SYMBOL 1
-#define ASM_VIEW_ZERO 2
-#define ASM_VIEW_RESET 3
+#define BUSTER_ASM_VIEW_NONE 0
+#define BUSTER_ASM_VIEW_SYMBOL 1
+#define BUSTER_ASM_VIEW_ZERO 2
+#define BUSTER_ASM_VIEW_RESET 3
 
 static bool asm_line_tables(AsmParser* parser, uint32_t location)
 {
@@ -34,7 +34,7 @@ static bool asm_line_tables(AsmParser* parser, uint32_t location)
             // Each new file can append one directory, plus slot zero once. The other half of the existing
             // reservation holds up to four uint32_t hash slots per directory. Clear only the slots we use.
             parser->line_directory_slots = (uint32_t*)(parser->line_directories + parser->instruction_capacity + 1);
-            parser->line = (AsmLineState){ .file = 1, .line = 1, .flags = ASM_LINE_IS_STMT };
+            parser->line = (AsmLineState){ .file = 1, .line = 1, .flags = BUSTER_ASM_LINE_IS_STMT };
         }
     }
     return parser->result.error == 0;
@@ -354,10 +354,10 @@ static void asm_line_row(AsmParser* parser, uint32_t location)
         asm_fail(parser, location, "line row capacity exhausted");
     }
     state->pending = false;
-    state->flags &= ~(ASM_LINE_BASIC_BLOCK | ASM_LINE_PROLOGUE_END | ASM_LINE_EPILOGUE_BEGIN);
+    state->flags &= ~(BUSTER_ASM_LINE_BASIC_BLOCK | BUSTER_ASM_LINE_PROLOGUE_END | BUSTER_ASM_LINE_EPILOGUE_BEGIN);
     state->discriminator = 0;
     state->view_symbol = 0;
-    state->view_kind = ASM_VIEW_NONE;
+    state->view_kind = BUSTER_ASM_VIEW_NONE;
 }
 
 // An instruction, or a data16 or rex64 statement, which GNU as reads as one: the row a `.loc` waits for.
@@ -415,7 +415,7 @@ static void asm_line_loc(AsmParser* parser, uint32_t location, uint32_t end)
         const uint32_t at = parser->tokens[option].start;
         if (asm_is(parser, option, "basic_block") || asm_is(parser, option, "prologue_end") || asm_is(parser, option, "epilogue_begin"))
         {
-            state->flags |= asm_is(parser, option, "basic_block") ? ASM_LINE_BASIC_BLOCK : asm_is(parser, option, "prologue_end") ? ASM_LINE_PROLOGUE_END : ASM_LINE_EPILOGUE_BEGIN;
+            state->flags |= asm_is(parser, option, "basic_block") ? BUSTER_ASM_LINE_BASIC_BLOCK : asm_is(parser, option, "prologue_end") ? BUSTER_ASM_LINE_PROLOGUE_END : BUSTER_ASM_LINE_EPILOGUE_BEGIN;
         }
         else if (asm_is(parser, option, "is_stmt") || asm_is(parser, option, "isa") || asm_is(parser, option, "discriminator"))
         {
@@ -430,7 +430,7 @@ static void asm_line_loc(AsmParser* parser, uint32_t location, uint32_t end)
             }
             else if (asm_is(parser, option, "is_stmt"))
             {
-                state->flags = (uint8_t)(value != 0 ? state->flags | ASM_LINE_IS_STMT : state->flags & ~ASM_LINE_IS_STMT);
+                state->flags = (uint8_t)(value != 0 ? state->flags | BUSTER_ASM_LINE_IS_STMT : state->flags & ~BUSTER_ASM_LINE_IS_STMT);
             }
             else if (asm_is(parser, option, "isa"))
             {
@@ -451,7 +451,7 @@ static void asm_line_loc(AsmParser* parser, uint32_t location, uint32_t end)
                 {
                     asm_fail(parser, at, "numeric view can only be asserted to zero");
                 }
-                state->view_kind = reset ? ASM_VIEW_RESET : ASM_VIEW_ZERO;
+                state->view_kind = reset ? BUSTER_ASM_VIEW_RESET : BUSTER_ASM_VIEW_ZERO;
                 state->view_symbol = 0;
             }
             else
@@ -462,7 +462,7 @@ static void asm_line_loc(AsmParser* parser, uint32_t location, uint32_t end)
                 {
                     asm_fail(parser, at, "symbol is already defined");
                 }
-                state->view_kind = ASM_VIEW_SYMBOL;
+                state->view_kind = BUSTER_ASM_VIEW_SYMBOL;
                 state->view_symbol = id;
             }
         }
@@ -478,7 +478,7 @@ static void asm_line_loc(AsmParser* parser, uint32_t location, uint32_t end)
     if (parser->result.error == 0)
     {
         state->pending = true;
-        if (state->view_kind != ASM_VIEW_NONE)
+        if (state->view_kind != BUSTER_ASM_VIEW_NONE)
         {
             asm_line_row(parser, location);
         }
@@ -585,8 +585,8 @@ static void asm_line_views(AsmParser* parser, bool final)
         AsmLineRow* row = &parser->line_rows[r];
         const AsmLineRow* previous = row->previous != 0 ? &parser->line_rows[row->previous - 1] : 0;
         const bool moved = previous == 0 || parser->fragments[row->fragment].offset > parser->fragments[previous->fragment].offset;
-        row->view = row->view_kind == ASM_VIEW_RESET || moved ? 0 : previous->view + 1;
-        if (final && row->view_kind == ASM_VIEW_ZERO && row->view != 0)
+        row->view = row->view_kind == BUSTER_ASM_VIEW_RESET || moved ? 0 : previous->view + 1;
+        if (final && row->view_kind == BUSTER_ASM_VIEW_ZERO && row->view != 0)
         {
             asm_fail(parser, parser->fragments[row->fragment].location, "view number mismatch");
         }
@@ -823,7 +823,7 @@ static void asm_line_emit(AsmParser* parser)
                     const AsmLineRow* row = &parser->line_rows[cursor];
                     const uint32_t previous = row->previous;
                     bool states = previous == 0;
-                    if (!states && row->view_kind == ASM_VIEW_RESET)
+                    if (!states && row->view_kind == BUSTER_ASM_VIEW_RESET)
                     {
                         states = row_serial[previous - 1] == serial[section] ? !fixed_after[previous - 1] : !fixed_after[previous - 1] && !fixed[section];
                     }
@@ -874,7 +874,7 @@ static void asm_line_emit(AsmParser* parser)
                 uint32_t line = 1;
                 uint32_t column = 0;
                 uint32_t isa = 0;
-                uint8_t flags = ASM_LINE_IS_STMT;
+                uint8_t flags = BUSTER_ASM_LINE_IS_STMT;
                 uint32_t previous = 0;
                 for (uint32_t r = first + 1; r != 0; r = parser->line_rows[r - 1].next)
                 {
@@ -904,20 +904,20 @@ static void asm_line_emit(AsmParser* parser)
                         asm_cfi_integer(&writer, 12, 1);
                         asm_cfi_leb(&writer, isa, false);
                     }
-                    if (((row->flags ^ flags) & ASM_LINE_IS_STMT) != 0)
+                    if (((row->flags ^ flags) & BUSTER_ASM_LINE_IS_STMT) != 0)
                     {
                         flags = row->flags;
                         asm_cfi_integer(&writer, 6, 1);
                     }
-                    if ((row->flags & ASM_LINE_BASIC_BLOCK) != 0)
+                    if ((row->flags & BUSTER_ASM_LINE_BASIC_BLOCK) != 0)
                     {
                         asm_cfi_integer(&writer, 7, 1);
                     }
-                    if ((row->flags & ASM_LINE_PROLOGUE_END) != 0)
+                    if ((row->flags & BUSTER_ASM_LINE_PROLOGUE_END) != 0)
                     {
                         asm_cfi_integer(&writer, 10, 1);
                     }
-                    if ((row->flags & ASM_LINE_EPILOGUE_BEGIN) != 0)
+                    if ((row->flags & BUSTER_ASM_LINE_EPILOGUE_BEGIN) != 0)
                     {
                         asm_cfi_integer(&writer, 11, 1);
                     }

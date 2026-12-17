@@ -4610,7 +4610,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 files->objects[FOREIGN_DRIVER_TEST_START],
             };
             const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_dynamic_linker", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-            { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a named dynamic linker defaults to a dynamic executable", "default_dynamic_linker"); }
+            {
+                ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+                foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a named dynamic linker defaults to a dynamic executable", "default_dynamic_linker");
+            }
         }
         {
             // An explicit shared library input does the same.
@@ -4619,7 +4622,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 files->needed,
             };
             const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_shared_input", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-            { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a shared library input defaults to a dynamic executable", "default_shared_input"); }
+            {
+                ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+                foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) != 0, "a shared library input defaults to a dynamic executable", "default_shared_input");
+            }
         }
         {
             // Neither: the static default stands.
@@ -4627,7 +4633,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 files->objects[FOREIGN_DRIVER_TEST_START],
             };
             const String8 bytes = foreign_driver_test_invoke(tally, directory, "default_static", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-            { ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC); foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) == 0, "no dynamic evidence keeps the static default", "default_static"); }
+            {
+                ExecutableTestImage image = executable_test_image_of(bytes, ET_EXEC);
+                foreign_test_expect(tally, image.valid && executable_test_segment(&image, PT_INTERP) == 0, "no dynamic evidence keeps the static default", "default_static");
+            }
         }
         {
             // --export-dynamic-symbol exports only the named symbol (#5051), joined, separate and single-dash alike.

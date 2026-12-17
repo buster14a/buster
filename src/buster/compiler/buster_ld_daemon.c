@@ -28,15 +28,15 @@
 #define BUSTER_LD_MAX_SPARSE_DIRTY_PAGES 256u
 #define BUSTER_LD_DEBUG_TILE_BYTES (256ull << 10)
 #define BUSTER_LD_STAT_PARALLEL_THRESHOLD 16u
-#define DAEMON_RCMP_MODE_L2_SPARSE 0u
-#define DAEMON_RCMP_MODE_READ_ONLY 1u
-#define DAEMON_RCMP_MODE_SHIFTED_TILES 2u
-#define DAEMON_FLOW_STAT 100u
-#define DAEMON_FLOW_READ_CMP 101u
-#define DAEMON_FLOW_CMP_RANGES 102u
-#define DAEMON_FLOW_PATCH_ATOMS 103u
-#define DAEMON_FLOW_PATCH_DEBUG 104u
-#define DAEMON_FLOW_HASH_CHUNKS 105u
+#define BUSTER_DAEMON_RCMP_MODE_L2_SPARSE 0u
+#define BUSTER_DAEMON_RCMP_MODE_READ_ONLY 1u
+#define BUSTER_DAEMON_RCMP_MODE_SHIFTED_TILES 2u
+#define BUSTER_DAEMON_FLOW_STAT 100u
+#define BUSTER_DAEMON_FLOW_READ_CMP 101u
+#define BUSTER_DAEMON_FLOW_CMP_RANGES 102u
+#define BUSTER_DAEMON_FLOW_PATCH_ATOMS 103u
+#define BUSTER_DAEMON_FLOW_PATCH_DEBUG 104u
+#define BUSTER_DAEMON_FLOW_HASH_CHUNKS 105u
 
 typedef enum DaemonRequestKind
 {
@@ -1705,7 +1705,7 @@ static void daemon_read_cmp_lane(void* argument)
     const uint8_t* const old_bytes = task->old_bytes;
     const uint64_t size = task->size;
 
-    if (mode == DAEMON_RCMP_MODE_SHIFTED_TILES)
+    if (mode == BUSTER_DAEMON_RCMP_MODE_SHIFTED_TILES)
     {
         const Range64 range = lane_range(task->shift_job_count);
         for (uint64_t ji = range.begin; ji < range.end; ji += 1)
@@ -1776,7 +1776,7 @@ static void daemon_read_cmp_lane(void* argument)
             const uint64_t off = t * BUSTER_LD_READ_TILE_BYTES;
             const uint64_t rem = size - off;
             const uint64_t len = rem < BUSTER_LD_READ_TILE_BYTES ? rem : BUSTER_LD_READ_TILE_BYTES;
-            if (mode == DAEMON_RCMP_MODE_L2_SPARSE)
+            if (mode == BUSTER_DAEMON_RCMP_MODE_L2_SPARSE)
             {
                 uint8_t* lbuf = daemon_lane_scratch_ensure(task->daemon, my_lane, len, 0);
                 if (lbuf == 0 || !daemon_pread_exact(fd, lbuf, len, off))
@@ -1918,7 +1918,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                             DaemonReadCmpTask task = {
                                 .daemon = daemon,
                                 .fd = fd,
-                                .mode = DAEMON_RCMP_MODE_L2_SPARSE,
+                                .mode = BUSTER_DAEMON_RCMP_MODE_L2_SPARSE,
                                 .old_bytes = old_bytes,
                                 .size = new_size,
                                 .tile_count = tile_count,
@@ -1931,7 +1931,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                             };
                             if (use_lanes > 1u)
                             {
-                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &task, use_lanes);
+                                lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_READ_CMP, &task, use_lanes);
                                 daemon_read_cmp_lane(&task);
                                 lane_flow_round_end(&daemon->flow);
                             }
@@ -2015,14 +2015,14 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                             DaemonReadCmpTask rtask = {
                                                 .daemon = daemon,
                                                 .fd = fd,
-                                                .mode = DAEMON_RCMP_MODE_READ_ONLY,
+                                                .mode = BUSTER_DAEMON_RCMP_MODE_READ_ONLY,
                                                 .dst = buf,
                                                 .size = new_size,
                                                 .tile_count = tile_count,
                                             };
                                             if (use_lanes > 1u)
                                             {
-                                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &rtask, use_lanes);
+                                                lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_READ_CMP, &rtask, use_lanes);
                                                 daemon_read_cmp_lane(&rtask);
                                                 lane_flow_round_end(&daemon->flow);
                                             }
@@ -2262,7 +2262,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                         DaemonReadCmpTask otask = {
                                             .daemon = daemon,
                                             .fd = fd,
-                                            .mode = DAEMON_RCMP_MODE_SHIFTED_TILES,
+                                            .mode = BUSTER_DAEMON_RCMP_MODE_SHIFTED_TILES,
                                             .old_bytes = base_bytes,
                                             .size = new_size,
                                             .tile_count = base_tile_count,
@@ -2283,7 +2283,7 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                         {
                                             if (ov_lanes > 1u)
                                             {
-                                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &otask, ov_lanes);
+                                                lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_READ_CMP, &otask, ov_lanes);
                                                 daemon_read_cmp_lane(&otask);
                                                 lane_flow_round_end(&daemon->flow);
                                             }
@@ -2527,14 +2527,14 @@ static DaemonReadCmpOutcome daemon_read_and_compare(DaemonState* daemon, DaemonC
                                 DaemonReadCmpTask task = {
                                     .daemon = daemon,
                                     .fd = fd,
-                                    .mode = DAEMON_RCMP_MODE_READ_ONLY,
+                                    .mode = BUSTER_DAEMON_RCMP_MODE_READ_ONLY,
                                     .dst = buf,
                                     .size = new_size,
                                     .tile_count = tile_count,
                                 };
                                 if (use_lanes > 1u)
                                 {
-                                    lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_READ_CMP, &task, use_lanes);
+                                    lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_READ_CMP, &task, use_lanes);
                                     daemon_read_cmp_lane(&task);
                                     lane_flow_round_end(&daemon->flow);
                                 }
@@ -3655,15 +3655,15 @@ static bool daemon_atom_is_plain_slottable(const LinkAtoms* atoms, AtomId atom)
     return plain_sec && daemon_allow_inc_class(atoms->class[atom]);
 }
 
-#define DAEMON_DBG_KIND(sec) ((uint32_t)((sec) - EXECUTABLE_SECTION_DEBUG_INFO))
+#define BUSTER_DAEMON_DBG_KIND(sec) ((uint32_t)((sec) - EXECUTABLE_SECTION_DEBUG_INFO))
 
 static bool daemon_debug_kind_from_section(const ImportElf* elf, const Elf64_Shdr* hdr, uint32_t* out_kind, bool* out_is_string_only)
 {
     const uint32_t kind = foreign_debug_kind(elf, hdr);
     const bool matched = kind < BUSTER_EXECUTABLE_DEBUG_KINDS;
     *out_kind = kind;
-    *out_is_string_only = matched && (kind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_STR) ||
-                                      kind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_LINE_STR));
+    *out_is_string_only = matched && (kind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_STR) ||
+                                      kind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_LINE_STR));
     return matched;
 }
 
@@ -4577,7 +4577,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                 {
                     use_lanes = cmp_slice_count;
                 }
-                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_CMP_RANGES, &cmp_task, use_lanes);
+                lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_CMP_RANGES, &cmp_task, use_lanes);
                 daemon_cmp_ranges_lane(&cmp_task);
                 lane_flow_round_end(&daemon->flow);
             }
@@ -5031,14 +5031,14 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     {
                         valid = false;
                     }
-                    else if (dkind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_LINE) || dkind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_ABBREV) ||
-                             dkind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_RNGLISTS) || dkind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_ADDR) ||
-                             dkind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_STR_OFFSETS))
+                    else if (dkind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_LINE) || dkind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_ABBREV) ||
+                             dkind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_RNGLISTS) || dkind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_ADDR) ||
+                             dkind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_STR_OFFSETS))
                     {
                         reloc_sec = true;
                         relocate_kind_mask |= (1u << dkind);
                     }
-                    else if (dkind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO) && is_last)
+                    else if (dkind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO) && is_last)
                     {
                         reloc_sec = true;
                         relocate_kind_mask |= (1u << dkind);
@@ -5563,7 +5563,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                         if (slice_count >= 2 && (total_atom_bytes >= 65536ull || total_fixups >= 1024u) && avail_lanes > 1u)
                         {
                             const uint32_t use_lanes = slice_count < avail_lanes ? slice_count : avail_lanes;
-                            lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_PATCH_ATOMS, &atask, use_lanes);
+                            lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_PATCH_ATOMS, &atask, use_lanes);
                             daemon_patch_atoms_lane(&atask);
                             lane_flow_round_end(&daemon->flow);
                         }
@@ -5742,7 +5742,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                         {
                             const DaemonPatchDebugData* dd = &patch_debugs[di];
                             if (dd->unchanged && !dd->relocate_section && !any_sym_shifted &&
-                                (relocate_kind_mask == 0 || dd->kind != DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO)))
+                                (relocate_kind_mask == 0 || dd->kind != BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO)))
                             {
                                 continue;
                             }
@@ -5760,7 +5760,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                 part_off_in_sec = reloc_part_new_offset[dd->kind];
                                 part.offset = part_off_in_sec;
                             }
-                            if ((relocate_kind_mask & ~(1u << dd->kind)) != 0 && dd->kind == DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO) && old_part->meaning_count != 0)
+                            if ((relocate_kind_mask & ~(1u << dd->kind)) != 0 && dd->kind == BUSTER_DAEMON_DBG_KIND(EXECUTABLE_SECTION_DEBUG_INFO) && old_part->meaning_count != 0)
                             {
                                 uint64_t* adj_meanings = BUSTER_ARENA_PUSH_ARRAY(tmp, uint64_t, old_part->meaning_count);
                                 if (adj_meanings == 0)
@@ -5780,7 +5780,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                             if (patch_debugs[dj].elf_section == ssec && patch_debugs[dj].relocate_section)
                                             {
                                                 const uint64_t place = reloc_part_new_offset[patch_debugs[dj].kind] + sym.st_value;
-                                                adj_meanings[si] = ((uint64_t)EXECUTABLE_DEBUG_PLACE << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT) | place;
+                                                adj_meanings[si] = ((uint64_t)BUSTER_EXECUTABLE_DEBUG_PLACE << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT) | place;
                                             }
                                         }
                                     }
@@ -5838,7 +5838,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                             if (t_cursor >= 2 && total_debug_bytes >= (256ull << 10) && avail_lanes > 1u)
                             {
                                 const uint32_t use_lanes = t_cursor < avail_lanes ? t_cursor : avail_lanes;
-                                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_PATCH_DEBUG, &dtask, use_lanes);
+                                lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_PATCH_DEBUG, &dtask, use_lanes);
                                 daemon_patch_debug_lane(&dtask);
                                 lane_flow_round_end(&daemon->flow);
                             }
@@ -5919,7 +5919,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                 if (dirty_count >= 2 && avail_lanes > 1u)
                                 {
                                     const uint32_t use_lanes = dirty_count < avail_lanes ? dirty_count : avail_lanes;
-                                    lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_HASH_CHUNKS, &htask, use_lanes);
+                                    lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_HASH_CHUNKS, &htask, use_lanes);
                                     daemon_hash_chunks_lane(&htask);
                                     lane_flow_round_end(&daemon->flow);
                                 }
@@ -6284,7 +6284,7 @@ static bool daemon_try_fast_entry(DaemonState* daemon, DaemonLinkEntry* entry, i
             if (n >= BUSTER_LD_STAT_PARALLEL_THRESHOLD && flow_lanes > 1)
             {
                 const uint32_t use_lanes = flow_lanes < daemon->lane_count ? flow_lanes : daemon->lane_count;
-                lane_flow_round_begin(&daemon->flow, DAEMON_FLOW_STAT, &task, use_lanes);
+                lane_flow_round_begin(&daemon->flow, BUSTER_DAEMON_FLOW_STAT, &task, use_lanes);
                 daemon_stat_lane(&task);
                 lane_flow_round_end(&daemon->flow);
             }
@@ -6787,12 +6787,12 @@ static void daemon_session_entry(void* argument)
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
-                    case DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;
-                    case DAEMON_FLOW_READ_CMP: daemon_read_cmp_lane(operation); break;
-                    case DAEMON_FLOW_CMP_RANGES: daemon_cmp_ranges_lane(operation); break;
-                    case DAEMON_FLOW_PATCH_ATOMS: daemon_patch_atoms_lane(operation); break;
-                    case DAEMON_FLOW_PATCH_DEBUG: daemon_patch_debug_lane(operation); break;
-                    case DAEMON_FLOW_HASH_CHUNKS: daemon_hash_chunks_lane(operation); break;
+                    case BUSTER_DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;
+                    case BUSTER_DAEMON_FLOW_READ_CMP: daemon_read_cmp_lane(operation); break;
+                    case BUSTER_DAEMON_FLOW_CMP_RANGES: daemon_cmp_ranges_lane(operation); break;
+                    case BUSTER_DAEMON_FLOW_PATCH_ATOMS: daemon_patch_atoms_lane(operation); break;
+                    case BUSTER_DAEMON_FLOW_PATCH_DEBUG: daemon_patch_debug_lane(operation); break;
+                    case BUSTER_DAEMON_FLOW_HASH_CHUNKS: daemon_hash_chunks_lane(operation); break;
                     default: break;
                 }
             }

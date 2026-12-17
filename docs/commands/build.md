@@ -95,8 +95,7 @@ date. Release is for the product and every timing, Develop for edits and tests
   -fno-stack-protector`, the host Clang's stack-protector default and default
   triple as definitions, `-DBUSTER_EXECUTABLE_UNIT` (which tells a unit of
   its own, such as a benchmark's, that it is linked into the executable rather
-  than alone), `-Wno-unused-function -Wno-psabi` for a scalar host,
-  the sanitizer and fuzzing flags, `-O3` (or the sanitizers' level), then
+  than alone), the sanitizer and fuzzing flags, `-O3` (or the sanitizers' level), then
   `BUSTER_BUILD_DEFINES`. CMake's own defaults take no part: no `-DNDEBUG`
   (`assert` stays), no other optimization, no PIE, and `CFLAGS` and `LDFLAGS`,
   which CMake would read once and keep, are ignored as before.
@@ -509,8 +508,8 @@ Do not add private fixtures to the exception table merely to pass the check.
 Shared fixture/support roots also pin a small lexical fingerprint of their
 shared declaration headers, aggregate members, include directives and macro
 names with their owner masks. Unit-private islands do not contribute. Unknown
-host predicates conservatively include both branches, so scalar CI protects
-vector-only shared growth too. New unguarded functions, data declarations,
+host predicates conservatively include both branches, so shared-root checks
+protect conditional shared growth across configurations too. New unguarded functions, data declarations,
 headers or widened helper guards therefore require review even inside an
 already-approved root. Guard private additions for their owner; update the
 reported fingerprint only after reviewing a justified shared change. This is
@@ -895,7 +894,6 @@ moves the split in front of the optimizer, as Develop's; by default Release
 keeps this one, as the design's step 5 failed its gate on the 9700X twice
 ([A faster stage 1 build](../stage1-build-design.md#step-5-renewed), #2559).
 
-
 ### In sanitizer builds
 
 A sanitizer build (`BUSTER_SANITIZER=address|undefined|thread|memory`) splits
@@ -954,7 +952,6 @@ builds' function for function, every function at one offset from where it was
 (the joined parts' merged constants move `.rodata`'s end by 50 to 66 KB), with
 the same instructions but for the padding between parts and, in the
 fixed-address ASan executable, the moved data's addresses.
-
 
 #### The plan of a sanitizer build's parts
 
@@ -1189,7 +1186,7 @@ build's parallel split, put the list's functions of that section first in it.
 - **Inside the checker's section:** in every static build, whatever its
   linker, so that switching `BUSTER_LINKER` relinks alone,
   `BusterStartOrder.cmake` writes at configuration the names of each unit in
-  parts and of each split unit (Release's two longest), its own lines' and
+  parts and of each split unit (Release's longest), its own lines' and
   the `- NAME` ones in the list's order, to `start-order/UNIT.txt` in the
   tree. The units in parts are dealt by file, not in the module's order:
   `presplit --first` gives each function they name that the unit defines in
@@ -1207,7 +1204,7 @@ build's parallel split, put the list's functions of that section first in it.
   moves nothing fails the split, as a stale one would. The checker's unit
   puts 2.8 MB of its 5.6 MB there (1.95 MB with the small commands' list). Release's single
   compiles (`BUSTER_BUILD_DEFINES`) keep the section in source order.
-- **Shifts:** a shifted link's padding (`.text.buster_shift_padding`, above)
+- **Shifts:** a shifted link's padding (`.text.buster_shift_padding`, below)
   goes in `.text.buster_start` right before the shift source's first
   function when it has one there (`main.c` and the assembler's, the
   executable's, the dynamic PIEs' and the x86 units have listed functions),
@@ -1477,7 +1474,7 @@ their code's placements (#509, "Comparing two versions" in
 9700X. The padding is a section of its own, `.text.buster_shift_padding`,
 with the source's `.text`'s alignment and `SHF_GNU_RETAIN`, which the linkers
 place right before the source's objects; the step fails when the linker dropped
-it. Where lld links with the start's code order ([below](#the-starts-code-order)),
+it. Where lld links with the start's code order ([above](#the-starts-code-order)),
 a source with start-ordered functions (`main.c`, the 9700X job's) has its
 padding before them and again first in `.text`, and the step also fails when
 the other units' code didn't move by the shift's multiple of 64 bytes (and
@@ -1574,8 +1571,9 @@ explicitly excluded final envelope refresh and caller release. No compiler
 build timing or hardware qualification is inferred from synthetic fixtures.
 
 The existing nightly suite retains its complete inventory. The scenario
-profiles can run through the documented Benchpress command. Automatic
-requests and continuation depend on [#1432](https://github.com/buster14a/buster/issues/1432)
-and [#2036](https://github.com/buster14a/buster/issues/2036). The block
+profiles can run through the documented Benchpress command; wiring them into
+automatic requests and continuation (using the infrastructure from
+[#1432](https://github.com/buster14a/buster/issues/1432) and
+[#2036](https://github.com/buster14a/buster/issues/2036)) is separate. The block
 records descriptive observations with an inconclusive verdict until
 there is a calibrated build-timing plan.
