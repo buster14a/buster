@@ -65,7 +65,7 @@
 // member each loads (Runtime.reference_members); and its COMDAT groups (RuntimeGroup, a range per piece, each with its
 // atoms and its signature's number among the runtime's distinct signatures), whose first in link order the link keeps.
 //
-// main.c includes this file after import.c. runtime_libraries_import and the four runtime_import functions take
+// main.c includes this file after import.c. The four runtime_import functions take
 // BUSTER_LINKER_ENTRY rather than static: main.c's units compile them in one unit alone (link.c). Layout, in this
 // order:
 //   - API: RuntimeError, RuntimeObject, RuntimeProbe, RuntimeBinding, Runtime and the entry points' prototypes.
@@ -105,12 +105,6 @@ typedef enum RuntimeError
     RUNTIME_ERROR_FILE,
     // An arena couldn't hold what the runtime needs.
     RUNTIME_ERROR_MEMORY,
-    // A library a link names with -l (RuntimeLibraries) is an archive, which the direct path doesn't link yet
-    // (RuntimeLibraries.failed says which).
-    RUNTIME_ERROR_ARCHIVE,
-    // A static link's -l:FILE names a shared library (RuntimeLibraries.failed says which), which GNU ld and lld refuse
-    // as a static link of a dynamic object.
-    RUNTIME_ERROR_STATIC,
 } RuntimeError;
 
 // What the runtime is for: the files GCC's driver links around a program's objects (see the orientation comment).
@@ -462,9 +456,6 @@ BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_import_static_p
 BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_import_shared(Runtime* runtime);
 // runtime_import, runtime_import_static, runtime_import_static_pie or runtime_import_shared, by `kind`.
 static __attribute__((unused)) RuntimeError runtime_import_kind(Runtime* runtime, RuntimeKind kind);
-// Discovers startup objects and runtime library paths for the C driver's mixed-input foreign link, without importing
-// their symbols. The paths and probes remain owned by runtime until runtime_release.
-BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_discover_inputs(Runtime* runtime, RuntimeKind kind);
 // Finds the default interpreter through libc.so's script without importing CRT objects, archives or library symbols.
 // The path and probe records belong to runtime->files until runtime_release. This is path discovery, not ELF validation.
 static __attribute__((unused)) RuntimeError runtime_discover_interpreter(Runtime* runtime);
@@ -474,18 +465,6 @@ static __attribute__((unused)) void runtime_release(Runtime* runtime);
 // PIE's.
 static __attribute__((unused)) bool runtime_kind_is_static(RuntimeKind kind);
 static __attribute__((unused)) bool runtime_kind_is_dynamic_executable(RuntimeKind kind);
-
-// The shared libraries a link names with -l, which it binds after the program and before the C runtime's libraries,
-// where GCC's driver puts them on the link line (bind.c). -l NAME is lib<NAME>.so, or else lib<NAME>.a, in the first of
-// the -L directories, then the selected GCC installation and the native prefix's lib64, then the system library
-// directories (runtime_library_directories), that has one. A nonempty archive found first is refused. A linker script
-// names shared libraries by absolute or relative path or -l; its already-imported libgcc.a is reused by file identity
-// (runtime_library_search.c). Other archives and nested scripts are refused. Each
-// library is imported as libc.so.6 is (import_library), with an index of the names it refers to, and its version
-// indices are moved past the runtime's and the libraries' before it, so that an index names one library's version, as
-// runtime_move_versions moves the loader's and libgcc_s.so.1's. A link needs a library only for a strong reference that
-// binds to it, as GCC's driver links them on Debian and Ubuntu (--as-needed).
-#define BUSTER_RUNTIME_LIBRARIES 32
 
 // A library's exports at a version other than their name's default (name@VERSION, a .gnu.version entry with the hidden
 // bit), which import_library leaves out of its exports (ImportLibrary.hidden): their names, with the lengths and hashes
@@ -516,8 +495,8 @@ struct RuntimeVersionNeeds
 // What a shared library's file says beside its import (import_library), as runtime_library_dependencies and
 // runtime_library_versions read it: the names its DT_NEEDED entries give; each reference's required version and the
 // file its .gnu.version_r entry requires it of, beside ImportLibrary.references (both empty for a reference without
-// one); its exports at other versions than their names' defaults; and its version needs. The direct path's -l
-// libraries (RuntimeLibraries) and the foreign resolver's libraries (foreign.c, #1590) read them alike.
+// one); its exports at other versions than their names' defaults; and its version needs. The foreign resolver's
+// libraries (foreign.c, #1590) read them.
 typedef struct RuntimeLibraryVersions RuntimeLibraryVersions;
 struct RuntimeLibraryVersions
 {
@@ -532,52 +511,6 @@ struct RuntimeLibraryVersions
     RuntimeVersionNeeds needs;
 };
 
-typedef struct RuntimeLibraries RuntimeLibraries;
-struct RuntimeLibraries
-{
-    ImportLibrary libraries[BUSTER_RUNTIME_LIBRARIES];
-    // By library: the names it refers to, indexed by their hashes (ImportReferences.hash).
-    ImportNameIndex references[BUSTER_RUNTIME_LIBRARIES];
-    // By library: the names its DT_NEEDED entries give, dependency_count[l] of them at dependencies[l].
-    String8* dependencies[BUSTER_RUNTIME_LIBRARIES];
-    uint32_t dependency_count[BUSTER_RUNTIME_LIBRARIES];
-    String8 paths[BUSTER_RUNTIME_LIBRARIES];
-    // By library: whether the -l search found it, rather than a script naming its path (runtime_libraries_name).
-    bool searched[BUSTER_RUNTIME_LIBRARIES];
-    // Libraries explicitly retained by --no-as-needed, including repeated names.
-    uint32_t required;
-    // By library: each reference's required version and the file its .gnu.version_r entry requires it of, beside
-    // libraries[l].references (both empty for a reference without one); its exports at other versions than their
-    // names' defaults; and its version needs (runtime_library_versions).
-    String8* reference_versions[BUSTER_RUNTIME_LIBRARIES];
-    String8* reference_files[BUSTER_RUNTIME_LIBRARIES];
-    RuntimeHiddenExports hidden[BUSTER_RUNTIME_LIBRARIES];
-    RuntimeVersionNeeds needs[BUSTER_RUNTIME_LIBRARIES];
-    uint32_t count;
-    // The files' bytes, which the libraries' names point into, and their columns and indices.
-    Arena arena;
-    // When it failed: the -l name or the file, the importer's result, and errno.
-    char failed[BUSTER_RUNTIME_PATH_BYTES];
-    ImportResult import;
-    int system_error;
-};
-
-// Imports the libraries that `name_count` -l names find, in their order, through `directory_count` -L directories, for
-// a link against `runtime`, into an arena of their own. On failure,
-// RUNTIME_ERROR_MISSING for a name no directory has, RUNTIME_ERROR_ARCHIVE for one found as an archive first,
-// RUNTIME_ERROR_IMPORT for a file that is neither a shared library nor a script the reader takes, or for a nested
-// script; RUNTIME_ERROR_ARCHIVE for a script's archive other than the selected libgcc.a; RUNTIME_ERROR_STATIC for a
-// static link's -l:<file> that is a shared library; RUNTIME_ERROR_FILE or RUNTIME_ERROR_MEMORY, with `failed` saying
-// where. A missing relative script input is RUNTIME_ERROR_MISSING.
-BUSTER_LINKER_ENTRY __attribute__((unused)) RuntimeError runtime_libraries_import(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names,
-                                                                    uint32_t name_count, const String8* directories, uint32_t directory_count);
-BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import_options(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names,
-                                                                 uint32_t name_count, const String8* directories, uint32_t directory_count, const bool* required);
-// The name library `l` takes in a DT_NEEDED entry, as GNU ld and the foreign route name it: its soname, or for a
-// library without one, its file's name where the -l search found it, and otherwise the path a script's input was found
-// at (#4195): as the script gives it absolutely, in the script's directory, in the current directory or in a library
-// directory.
-static __attribute__((unused)) String8 runtime_libraries_name(const RuntimeLibraries* libraries, uint32_t l);
 // Whether `library` satisfies a need of the version `name` with `hash`, as glibc's loader checks it (dl-version.c's
 // match_symbol): one of its version definitions has that hash and name, its own name's (VER_FLG_BASE) among them; or it
 // defines none, which the loader takes as a library without versions.
@@ -1074,15 +1007,6 @@ static RuntimeError runtime_search(Runtime* runtime)
     {
         result = runtime_search_archives(runtime);
     }
-    return result;
-}
-
-BUSTER_LINKER_ENTRY RuntimeError runtime_discover_inputs(Runtime* runtime, RuntimeKind kind)
-{
-    const bool reserved = runtime_begin(runtime);
-    runtime->kind = kind;
-    RuntimeError result = reserved ? runtime_search(runtime) : RUNTIME_ERROR_MEMORY;
-    result = result == RUNTIME_ERROR_NONE && runtime->probes_full ? RUNTIME_ERROR_MEMORY : result;
     return result;
 }
 
@@ -2070,66 +1994,10 @@ static void runtime_release(Runtime* runtime)
 // ---------------------------------------------------------------------------------------------------------------------
 // Libraries a link names (-l)
 
-// The address space the libraries' arena reserves: their files' bytes and columns.
-#define BUSTER_RUNTIME_LIBRARIES_BYTES (UINT64_C(1) << 34)
-
-// Reads the file at `path` into the libraries' arena: its bytes, NUL-terminated, or empty with *error set.
-static String8 runtime_libraries_read(RuntimeLibraries* libraries, const char* path, RuntimeError* error)
-{
-    String8 result = { 0 };
-    const int file = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    struct stat status;
-    const bool opened = file >= 0 && fstat(file, &status) == 0 && S_ISREG(status.st_mode);
-    char* bytes = opened ? arena_push(&libraries->arena, (uint64_t)status.st_size + 1, 64) : 0;
-    uint64_t done = 0;
-    int read_error = opened ? 0 : file >= 0 ? EINVAL : errno;
-    while (bytes != 0 && read_error == 0 && done < (uint64_t)status.st_size)
-    {
-        const ssize_t count = read(file, bytes + done, (uint64_t)status.st_size - done);
-        read_error = count > 0 || (count < 0 && errno == EINTR) ? 0 : count == 0 ? EIO : errno;
-        done += count > 0 ? (uint64_t)count : 0;
-    }
-    if (file >= 0)
-    {
-        close(file);
-    }
-    if (opened && bytes == 0)
-    {
-        *error = RUNTIME_ERROR_MEMORY;
-    }
-    else if (!opened || read_error != 0)
-    {
-        *error = RUNTIME_ERROR_FILE;
-        libraries->system_error = read_error;
-    }
-    else
-    {
-        bytes[done] = 0;
-        result.pointer = bytes;
-        result.length = done;
-    }
-    if (*error != RUNTIME_ERROR_NONE)
-    {
-        snprintf(libraries->failed, sizeof(libraries->failed), "%s", path);
-    }
-    return result;
-}
-
-// The largest version index of `library`'s definitions (0 for a library without versions).
-static uint16_t runtime_libraries_top(const ImportLibrary* library)
-{
-    uint16_t top = 0;
-    for (uint32_t v = 0; v < library->version_count; v += 1)
-    {
-        top = library->versions[v].index > top ? library->versions[v].index : top;
-    }
-    return top;
-}
-
 // Reads the names library `bytes`' DT_NEEDED entries give, before its first DT_NULL, into `versions`, the array pushed
 // from `arena`: RUNTIME_ERROR_IMPORT if they can't be read (import_library has checked its .dynamic), or
 // RUNTIME_ERROR_MEMORY. A library without .dynamic has none. A pass over a few entries per library, beside its import.
-static RuntimeError runtime_library_dependencies(String8 bytes, Arena* arena, RuntimeLibraryVersions* versions)
+static __attribute__((unused)) RuntimeError runtime_library_dependencies(String8 bytes, Arena* arena, RuntimeLibraryVersions* versions)
 {
     ImportElf elf;
     RuntimeError result = import_elf(&elf, bytes, ET_DYN, arena).error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
@@ -2204,7 +2072,7 @@ static String8 runtime_library_version_name(const ImportLibrary* library, uint16
 // take the reference as unversioned; RUNTIME_ERROR_MEMORY. A walk over the library's few version needs and its
 // references' indices, beside its import, which read .dynsym: the needs by index in a table, so that each reference's
 // is one load.
-static RuntimeError runtime_library_versions(const ImportLibrary* library, String8 bytes, uint16_t shift, Arena* arena, RuntimeLibraryVersions* versions_out,
+static __attribute__((unused)) RuntimeError runtime_library_versions(const ImportLibrary* library, String8 bytes, uint16_t shift, Arena* arena, RuntimeLibraryVersions* versions_out,
                                             ImportResult* import)
 {
     ImportElf elf;
@@ -2356,253 +2224,6 @@ static RuntimeError runtime_library_versions(const ImportLibrary* library, Strin
         .count = result == RUNTIME_ERROR_NONE ? need_count : 0,
     };
     return result;
-}
-
-// The name a DT_NEEDED entry gives a library (runtime_libraries_name): its soname, or without one the basename of
-// `path` where the -l search found it (`searched`), and `path` itself otherwise, as GNU ld and lld name it and as the
-// foreign route does (foreign_library_name).
-static String8 runtime_libraries_needed_name(String8 soname, String8 path, bool searched)
-{
-    String8 result = soname.length != 0 || searched ? soname : path;
-    for (uint64_t i = 0; result.length == 0 && i < path.length; i += 1)
-    {
-        const uint64_t at = path.length - 1 - i;
-        result = path.pointer[at] == '/' || at == 0 ? (String8){
-            .pointer = path.pointer + at + (path.pointer[at] == '/' ? 1 : 0),
-            .length = path.length - at - (path.pointer[at] == '/' ? 1 : 0),
-        } : result;
-    }
-    return result;
-}
-
-// The library linked already that a DT_NEEDED entry gives `name` (runtime_libraries_name), or UINT32_MAX: a pass over
-// the libraries, at most BUSTER_RUNTIME_LIBRARIES, since a repeated one takes no slot.
-static uint32_t runtime_libraries_named(const RuntimeLibraries* libraries, String8 name)
-{
-    uint32_t result = UINT32_MAX;
-    for (uint32_t l = 0; result == UINT32_MAX && l < libraries->count; l += 1)
-    {
-        const String8 other = runtime_libraries_name(libraries, l);
-        result = other.length == name.length && memcmp(other.pointer, name.pointer, name.length) == 0 ? l : UINT32_MAX;
-    }
-    return result;
-}
-
-// Whether the file at `path`, which the -l search found when `searched`, is a library linked already: then it gives
-// that one's DT_NEEDED name, and only a retention (--no-as-needed, `required`) passes to it, without a read of the
-// file (#4210).
-static bool runtime_libraries_again(RuntimeLibraries* libraries, const char* path, bool searched, bool required)
-{
-    const uint64_t length = strlen(path);
-    uint32_t found = UINT32_MAX;
-    for (uint32_t l = 0; found == UINT32_MAX && l < libraries->count; l += 1)
-    {
-        const String8 other = libraries->paths[l];
-        found = libraries->searched[l] == searched && other.length == length && memcmp(other.pointer, path, length) == 0 ? l : UINT32_MAX;
-    }
-    libraries->required |= found != UINT32_MAX && required ? UINT32_C(1) << found : 0;
-    return found != UINT32_MAX;
-}
-
-// Imports the shared library `bytes` (at `path`, which the -l search found when `searched`) as the next library, its
-// version indices moved past `*base`, which moves past its own; with an index of the names it refers to and the names
-// its DT_NEEDED entries give. A library that gives the DT_NEEDED name of one linked already (#4198: its soname, or
-// without one its name or path, whatever file it is) is that one, linked once at its first place as GNU ld links it,
-// and takes no slot; only its retention passes to the first.
-static RuntimeError runtime_libraries_add(RuntimeLibraries* libraries, const char* path, bool searched, String8 bytes, uint16_t* base, bool required)
-{
-    ImportLibrary imported = { 0 };
-    libraries->import = import_library(&imported, bytes, &libraries->arena);
-    RuntimeError result = libraries->import.error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
-    const String8 file = {
-        .pointer = (char*)path,
-        .length = strlen(path),
-    };
-    const uint32_t earlier = result == RUNTIME_ERROR_NONE ? runtime_libraries_named(libraries, runtime_libraries_needed_name(imported.soname, file, searched)) : UINT32_MAX;
-    const bool repeated = earlier != UINT32_MAX;
-    libraries->required |= repeated && required ? UINT32_C(1) << earlier : 0;
-    result = result == RUNTIME_ERROR_NONE && !repeated && libraries->count >= BUSTER_RUNTIME_LIBRARIES ? RUNTIME_ERROR_MEMORY : result;
-    ImportLibrary* library = &imported;
-    const uint16_t top = result == RUNTIME_ERROR_NONE && !repeated ? runtime_libraries_top(library) : 0;
-    if (result == RUNTIME_ERROR_NONE && (uint32_t)*base + top >= 0x8000)
-    {
-        // Version indices are 15 bits.
-        result = RUNTIME_ERROR_IMPORT;
-    }
-    if (result == RUNTIME_ERROR_NONE && !repeated)
-    {
-        for (uint32_t v = 0; v < library->version_count; v += 1)
-        {
-            library->versions[v].index = (uint16_t)(library->versions[v].index + *base);
-        }
-        for (uint32_t e = 0; e < library->exports.count; e += 1)
-        {
-            const uint16_t version = library->exports.version[e];
-            library->exports.version[e] = version > VER_NDX_GLOBAL ? (uint16_t)(version + *base) : version;
-        }
-        for (uint32_t h = 0; h < library->hidden.count; h += 1)
-        {
-            library->hidden.version[h] = (uint16_t)(library->hidden.version[h] + *base);
-        }
-        const uint16_t shift = *base;
-        *base = (uint16_t)(*base + top);
-        const ImportReferences* references = &library->references;
-        result = import_index_build(&libraries->references[libraries->count], references->hash, references->count, &libraries->arena) ? result : RUNTIME_ERROR_MEMORY;
-        RuntimeLibraryVersions versions = { 0 };
-        result = result == RUNTIME_ERROR_NONE ? runtime_library_dependencies(bytes, &libraries->arena, &versions) : result;
-        result = result == RUNTIME_ERROR_NONE ? runtime_library_versions(library, bytes, shift, &libraries->arena, &versions, &libraries->import) : result;
-        const uint32_t l = libraries->count;
-        libraries->dependencies[l] = versions.dependencies;
-        libraries->dependency_count[l] = versions.dependency_count;
-        libraries->reference_versions[l] = versions.reference_versions;
-        libraries->reference_files[l] = versions.reference_files;
-        libraries->hidden[l] = versions.hidden;
-        libraries->needs[l] = versions.needs;
-    }
-    if (result == RUNTIME_ERROR_NONE && !repeated)
-    {
-        char* copy = arena_push(&libraries->arena, file.length + 1, 1);
-        result = copy != 0 ? result : RUNTIME_ERROR_MEMORY;
-        if (copy != 0)
-        {
-            memcpy(copy, path, file.length + 1);
-            libraries->libraries[libraries->count] = imported;
-            libraries->paths[libraries->count] = (String8){
-                .pointer = copy,
-                .length = file.length,
-            };
-            libraries->searched[libraries->count] = searched;
-            libraries->required |= required ? UINT32_C(1) << libraries->count : 0;
-            libraries->count += 1;
-        }
-    }
-    if (result != RUNTIME_ERROR_NONE)
-    {
-        snprintf(libraries->failed, sizeof(libraries->failed), "%s", path);
-    }
-    return result;
-}
-
-// Whether `bytes` are an ELF file: a library to import, where anything else is read as a script.
-static bool runtime_libraries_elf(String8 bytes)
-{
-    return bytes.length >= SELFMAG && memcmp(bytes.pointer, ELFMAG, SELFMAG) == 0;
-}
-
-#include "runtime_library_search.c"
-
-// For each of `count` names, the first of them that is the same name with the same `kinds` byte (`kinds` may be null),
-// itself for the first: an index of their hashes (link_hash, import_index_build) and a comparison per place of the
-// name's bucket, about one each, rather than one with every earlier name (#4210). Null without the memory.
-static uint32_t* runtime_names_first(const String8* names, const uint8_t* kinds, uint32_t count, Arena* arena)
-{
-    uint64_t* hashes = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)count + 1);
-    uint32_t* first = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 1);
-    ImportNameIndex index = { 0 };
-    bool ready = hashes != 0 && first != 0;
-    for (uint32_t n = 0; ready && n < count; n += 1)
-    {
-        const uint64_t kind = kinds != 0 ? kinds[n] : 0;
-        hashes[n] = link_hash((const uint8_t*)names[n].pointer, names[n].length) ^ (kind * UINT64_C(0x9e3779b97f4a7c15));
-    }
-    ready = ready && (count == 0 || import_index_build(&index, hashes, count, arena));
-    for (uint32_t n = 0; ready && n < count; n += 1)
-    {
-        uint32_t begin = 0;
-        uint32_t end = 0;
-        import_index_bucket(&index, hashes[n], &begin, &end);
-        first[n] = n;
-        // The bucket's places are in the names' order: the first that matches is the first such name.
-        for (uint32_t place = begin; first[n] == n && place < end; place += 1)
-        {
-            const uint32_t m = index.order[place];
-            const bool same = m < n && index.hash[place] == hashes[n] && names[m].length == names[n].length && (kinds == 0 || kinds[m] == kinds[n]) &&
-                              (names[n].length == 0 || memcmp(names[m].pointer, names[n].pointer, names[n].length) == 0);
-            first[n] = same ? m : n;
-        }
-    }
-    return ready ? first : 0;
-}
-
-BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import_options(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names, uint32_t name_count,
-                                                                 const String8* directories, uint32_t directory_count, const bool* required)
-{
-    *libraries = (RuntimeLibraries){ 0 };
-    libraries->arena = arena_reserve(BUSTER_RUNTIME_LIBRARIES_BYTES);
-    RuntimeError result = libraries->arena.base != 0 ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_MEMORY;
-    // Past libc.so.6's, the loader's and libgcc_s.so.1's indices, which runtime_move_versions made apart.
-    const ImportLibrary* const runtime_libraries[] = { &runtime->libc, &runtime->loader, &runtime->gcc_s };
-    uint16_t base = runtime_versions_top(runtime_libraries, BUSTER_ARRAY_LENGTH(runtime_libraries));
-    const bool static_only = runtime->kind == RUNTIME_KIND_STATIC || runtime->kind == RUNTIME_KIND_STATIC_PIE;
-    const uint32_t* first = result == RUNTIME_ERROR_NONE ? runtime_names_first(names, 0, name_count, &libraries->arena) : 0;
-    result = result == RUNTIME_ERROR_NONE && first == 0 ? RUNTIME_ERROR_MEMORY : result;
-    for (uint32_t n = 0; result == RUNTIME_ERROR_NONE && n < name_count; n += 1)
-    {
-        const bool retained = required != NULL && required[n];
-        // A name an earlier one repeats finds the same file, whose libraries that one linked (#4210): it is searched
-        // for and read again only to retain them where the first didn't, and then a library linked already isn't read
-        // (runtime_libraries_again).
-        const bool repeated = first[n] != n && (!retained || required[first[n]]);
-        char path[BUSTER_RUNTIME_PATH_BYTES];
-        bool archive = false;
-        const bool found = !repeated && runtime_libraries_find(runtime, names[n], directories, directory_count, path, &archive, static_only);
-        if (!repeated && !found)
-        {
-            result = RUNTIME_ERROR_MISSING;
-            snprintf(libraries->failed, sizeof(libraries->failed), "-l%.*s", (int)names[n].length, names[n].pointer);
-        }
-        const bool read = found && !runtime_libraries_again(libraries, path, true, retained);
-        const String8 bytes = read ? runtime_libraries_read(libraries, path, &result) : (String8){ 0 };
-        // An archive without members (glibc's libpthread.a, libdl.a and librt.a since 2.34) adds nothing, as GNU ld links
-        // it; one with members is refused. -l:<file> names an archive by its bytes, whatever its name (#4197).
-        const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
-        const bool archived = bytes.length >= magic && (memcmp(bytes.pointer, BUSTER_IMPORT_ARCHIVE_MAGIC, magic) == 0 ||
-                                                         memcmp(bytes.pointer, BUSTER_IMPORT_THIN_ARCHIVE_MAGIC, magic) == 0);
-        archive = archive || archived;
-        const bool empty = archived && bytes.length == magic;
-        if (result == RUNTIME_ERROR_NONE && read && archive && !empty)
-        {
-            result = RUNTIME_ERROR_ARCHIVE;
-            snprintf(libraries->failed, sizeof(libraries->failed), "%s", path);
-        }
-        // A static link searches only archives, but -l:<file> takes the file whatever it is: GNU ld and lld refuse a
-        // shared library there. A script goes on as an -l name's does.
-        uint16_t type = 0;
-        if (runtime_libraries_elf(bytes) && bytes.length >= sizeof(Elf64_Ehdr))
-        {
-            memcpy(&type, bytes.pointer + offsetof(Elf64_Ehdr, e_type), sizeof(type));
-        }
-        const bool shared = type == ET_DYN;
-        if (result == RUNTIME_ERROR_NONE && read && shared && static_only)
-        {
-            result = RUNTIME_ERROR_STATIC;
-            snprintf(libraries->failed, sizeof(libraries->failed), "%s", path);
-        }
-        if (result != RUNTIME_ERROR_NONE || !read || archive)
-        {
-            // A repeated name, a library linked already, a failure or the empty archive.
-        }
-        else if (runtime_libraries_elf(bytes))
-        {
-            result = runtime_libraries_add(libraries, path, true, bytes, &base, retained);
-        }
-        else
-        {
-            result = runtime_libraries_script(libraries, runtime, path, bytes, directories, directory_count, static_only, retained, &base);
-        }
-    }
-    return result;
-}
-
-BUSTER_LINKER_ENTRY RuntimeError runtime_libraries_import(RuntimeLibraries* libraries, const Runtime* runtime, const String8* names, uint32_t name_count,
-                                                         const String8* directories, uint32_t directory_count)
-{
-    return runtime_libraries_import_options(libraries, runtime, names, name_count, directories, directory_count, NULL);
-}
-
-static String8 runtime_libraries_name(const RuntimeLibraries* libraries, uint32_t l)
-{
-    return runtime_libraries_needed_name(libraries->libraries[l].soname, libraries->paths[l], libraries->searched[l]);
 }
 
 static bool runtime_library_defines_version(const ImportLibrary* library, String8 name, uint32_t hash)
