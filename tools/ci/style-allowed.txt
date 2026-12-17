@@ -30,10 +30,10 @@ braces src/buster/compiler/c_wavefront_lex.c 125
 brace-line src/buster/compiler/c_wavefront_lex.c 33
 statements src/buster/compiler/c_wavefront_lex.c 65
 goto src/buster/compiler/c_wavefront_lex.c 3
-braces src/buster/compiler/c_wavefront_lower.c 871
+braces src/buster/compiler/c_wavefront_lower.c 872
 brace-line src/buster/compiler/c_wavefront_lower.c 134
 statements src/buster/compiler/c_wavefront_lower.c 334
-goto src/buster/compiler/c_wavefront_lower.c 17
+goto src/buster/compiler/c_wavefront_lower.c 18
 braces src/buster/compiler/c_wavefront_pp.c 544
 brace-line src/buster/compiler/c_wavefront_pp.c 148
 statements src/buster/compiler/c_wavefront_pp.c 347
@@ -82,7 +82,7 @@ braces tools/wavefront/wf_cc.c 15
 braces tools/wavefront/wf_driver.c 97
 brace-line tools/wavefront/wf_driver.c 6
 statements tools/wavefront/wf_driver.c 13
-braces tools/wavefront/wf_gates.c 65
+braces tools/wavefront/wf_gates.c 66
 brace-line tools/wavefront/wf_gates.c 4
 statements tools/wavefront/wf_gates.c 17
 braces tools/wavefront/wf_kernels.c 250
