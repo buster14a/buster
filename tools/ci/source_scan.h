@@ -3,7 +3,7 @@
 //
 // What the source checks share (single_return.c, #5182; style.c, #5338): a growing byte buffer, reading a file into
 // it, and the lexer's skips over what the checks don't read: string and character literals, block comments and
-// preprocessor directives. Each check is one file built with `cc` and includes this beside it; the functions are
+// preprocessor directives. Each check is one file built with `clang` and includes this beside it; the functions are
 // `static inline` so that a check which doesn't call one still builds with -Wall -Wextra -Werror.
 //
 // Layout: Text (source_grow, text_append, read_file); the character classes; the skips (skip_literal,

@@ -1773,7 +1773,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/single_return" tools/ci/single_return.c
           git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | "$RUNNER_TEMP/single_return" check
 
       # The coding style's layout rules (#5338): braces, brace placement, one statement a line, one field a
@@ -1785,7 +1785,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cc -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c
+          clang -std=c17 -O2 -Wall -Wextra -Werror -o "$RUNNER_TEMP/style" tools/ci/style.c
           "$RUNNER_TEMP/style" self-test
           git ls-files -z | "$RUNNER_TEMP/style" check tools/ci/style-allowed.txt
 

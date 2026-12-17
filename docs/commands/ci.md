@@ -153,7 +153,7 @@ nothing, since the queue tested it before it landed.
   called or not awaited, and its list unchecked.
 
 - **One return per function.** The policy job's `Check one return per
-  function` builds `tools/ci/single_return.c` with `cc` and runs `check`
+  function` builds `tools/ci/single_return.c` with `clang` and runs `check`
   over every tracked C file under `src/` and `tools/` (#5182). It lexes each
   file, skipping comments, literals and directives; each `#elif`/`#else` arm
   starts from its `#if`'s state, and `#endif` resumes from the first arm's end.
@@ -162,7 +162,7 @@ nothing, since the queue tested it before it landed.
   `path function`.
 
 - **Layout rules.** The policy job's `Check the coding style's layout rules`
-  builds `tools/ci/style.c` with `cc`, runs its samples (`style self-test`) and
+  builds `tools/ci/style.c` with `clang`, runs its samples (`style self-test`) and
   then `style check tools/ci/style-allowed.txt` over every tracked path
   (#5338, part of #5337). In C files under `src/` and `tools/` it checks
   `braces` (a block for every `if`, `else`, `for`, `while`, `switch` and `do`),

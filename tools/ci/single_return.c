@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The coding style's "one `return` per function, at the end" (docs/coding-style.md, "Explicit control flow"),
-// checked mechanically (#5182). It needs no compiler build: `cc -O2 -o build/single_return tools/ci/single_return.c`.
+// checked mechanically (#5182). It needs no compiler build: `clang -O2 -o build/single_return tools/ci/single_return.c`.
 //
 //   single_return list                     print `path function` for every function that breaks the rule
 //   single_return check                    fail on any function that breaks the rule, printing each

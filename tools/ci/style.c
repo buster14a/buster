@@ -3,7 +3,7 @@
 //
 // The coding style's layout rules (docs/coding-style.md, "Language, formatting, and naming" and "Explicit control
 // flow"), checked mechanically (#5338, part of #5337). It needs no compiler build:
-// `cc -O2 -o build/style tools/ci/style.c`.
+// `clang -O2 -o build/style tools/ci/style.c`.
 //
 //   style list                 print `rule path count` for every file that breaks a rule: the allowlist's format
 //   style show                 print every break as `path:line: rule: what`
