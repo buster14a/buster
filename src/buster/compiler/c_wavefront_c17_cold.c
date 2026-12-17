@@ -1692,7 +1692,7 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
 {
     uint32_t result;
     const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
-    const uint32_t total = elem_sz * elem_count;
+    const uint32_t total = wf_checked_size(eng, (uint64_t)elem_sz * elem_count);
     // O(1) open-addressed hash table dedup (4096 slots, <=50% load, zero-touch on empty units).
     const uint32_t h = (elem_ty * 2654435761u) ^ (elem_count * 2246822519u) ^ (elem_sz * 3266489917u);
     uint32_t slot = (h ^ (h >> 12)) & 4095u;
@@ -2292,7 +2292,7 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
     {
         const int32_t st_sz = (int32_t)((sz + 7u) & ~7u);
         if (st_sz >= 16) eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-        eng->fn_next_slot -= st_sz;
+        (void)wf_frame_sub(eng, (uint32_t)st_sz);
         const int32_t slot = eng->fn_next_slot;
         wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, WF_REG_R11, 0, sz);
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, arg_ty, slot);
@@ -2384,7 +2384,7 @@ static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz)
 {
     const uint32_t alloc_sz = ((sz > 0u ? sz : 16u) + 15u) & ~15u;
     eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-    eng->fn_next_slot -= (int32_t)alloc_sz;
+    (void)wf_frame_sub(eng, alloc_sz);
     return eng->fn_next_slot;
 }
 
@@ -3383,7 +3383,7 @@ static WfVal wf_emit_call_full_cold(
         if (ret_is_struct)
         {
             eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-            eng->fn_next_slot -= (int32_t)((ret_st_sz + 15u) & ~15u);
+            (void)wf_frame_sub(eng, (ret_st_sz + 15u) & ~15u);
             ret_slot = eng->fn_next_slot;
         }
 
@@ -3549,7 +3549,7 @@ static WfVal wf_emit_call_full_cold(
                 {
                     const uint32_t alloc_sz = (ssz + 7u) & ~7u;
                     if (alloc_sz >= 16u) eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-                    eng->fn_next_slot -= (int32_t)(alloc_sz > 0u ? alloc_sz : 8u);
+                    (void)wf_frame_sub(eng, alloc_sz > 0u ? alloc_sz : 8u);
                     arg_slots[a] = eng->fn_next_slot;
                     const uint8_t sbase = wf_val_is_stack(av) ? WF_REG_RBP : wf_val_reg(av);
                     const int32_t sdisp = wf_val_disp(av);
