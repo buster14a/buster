@@ -937,8 +937,6 @@ static __attribute__((unused)) void foreign_release(Foreign* foreign);
 static __attribute__((unused)) uint32_t foreign_symbol_object(const Foreign* foreign, uint32_t symbol);
 // The round a global symbol belongs to; its columns are that round's, at the symbol's id less the round's first.
 static __attribute__((unused)) const ForeignRound* foreign_symbol_round(const Foreign* foreign, uint32_t symbol);
-// The index in its object's symbol table of a global symbol.
-static __attribute__((unused)) uint32_t foreign_symbol_index(const Foreign* foreign, uint32_t symbol);
 // The name id of `name` (link_hash `hash`), plus 1, or 0 if no loaded object has a global symbol of it.
 static __attribute__((unused)) uint32_t foreign_find_name(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash);
 // Whether a definition before library `provider` on the line satisfies library `referrer`'s reference `reference`: an
@@ -6408,8 +6406,8 @@ static bool foreign_library_version_is(const ImportLibrary* library, uint16_t in
 }
 
 // Whether `library` exports the name at `version`: its name's default export, at that version if one is required, or
-// with a version, an export at it that isn't its name's default (ImportLibrary.hidden, indexed by hash), as
-// runtime_libraries_export_at finds one. Two probes of an index, and a version's name compared only for an export of
+// with a version, an export at it that isn't its name's default (ImportLibrary.hidden, indexed by hash).
+// Two probes of an index, and a version's name compared only for an export of
 // the name: on a C program's mixed link, a lookup scanned libc.so.6's version definitions and 537 hidden exports, and
 // the lookups were most of the 307,000 instructions the checks first added to it.
 static bool foreign_library_exports_at(const ForeignLibrary* library, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
@@ -8771,12 +8769,6 @@ static const ForeignRound* foreign_symbol_round(const Foreign* foreign, uint32_t
         }
     }
     return &foreign->rounds[low];
-}
-
-static uint32_t foreign_symbol_index(const Foreign* foreign, uint32_t symbol)
-{
-    const ForeignObject* object = &foreign->objects[foreign_symbol_object(foreign, symbol)];
-    return object->first_global + (symbol - object->global_begin);
 }
 
 static uint32_t foreign_find_name(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash)

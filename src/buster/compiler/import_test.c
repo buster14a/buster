@@ -4834,14 +4834,6 @@ static String8 import_test_version_name(const ImportLibrary* library, uint16_t i
     return result;
 }
 
-// The name of a version a link's symbol holds (LinkSymbols.version): libc.so.6's, the loader's or libgcc_s.so.1's,
-// whose indices runtime.c numbers apart.
-static __attribute__((unused)) String8 import_test_runtime_version_name(const Runtime* runtime, uint16_t index)
-{
-    const String8 libc = import_test_version_name(&runtime->libc, index);
-    const String8 loader = libc.length != 0 ? libc : import_test_version_name(&runtime->loader, index);
-    return loader.length != 0 ? loader : import_test_version_name(&runtime->gcc_s, index);
-}
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Whether libc exports `name` at version `version` ("" for unversioned).
 static bool import_test_exported(const ImportLibrary* library, const char* name, const char* version)
