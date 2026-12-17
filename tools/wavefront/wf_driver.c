@@ -3,12 +3,14 @@
 // Lean standalone Wavefront Engine driver, Milestone 0/1 benchmark harness & Clang oracle test suite.
 #define _GNU_SOURCE
 #include "buster/compiler/c_wavefront.c"
+#include "wf_cli.c"
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
 static WfEngine eng;
+static WfCli wf_driver_cli;
 static WfCensus g_census;
 static WfRecorder g_rec;
 static WfPerfStages g_perf_stages;
@@ -3250,32 +3252,18 @@ int main(int argc, char** argv)
                                                     }
                                                     else
                                                     {
-                                                        const char* in_files[2048];
-                                                        uint32_t in_count = 0u;
-                                                        const char* out_path = NULL;
+                                                        WfCli* const cli = &wf_driver_cli;
                                                         bool do_census = false;
                                                         bool no_write = false;
                                                         bool preamble_pool = true;
                                                         bool preamble_stats = false;
                                                         const char* census_json_path = NULL;
                                                         const char* record_path = NULL;
+                                                        cli->tool = "buster-wf";
                                                         for (int i = 1; i < argc; i += 1)
                                                         {
                                                             const char* const a = argv[i];
-                                                            if (strcmp(a, "-c") == 0 || strcmp(a, "-pipe") == 0 || strcmp(a, "-pthread") == 0 ||
-                                                                strcmp(a, "-MMD") == 0 || strcmp(a, "-MD") == 0 || strcmp(a, "-MP") == 0)
-                                                            {
-                                                                continue;
-                                                            }
-                                                            else if (strcmp(a, "-nostdinc") == 0)
-                                                            {
-                                                                eng.pp_nostdinc = true;
-                                                            }
-                                                            else if (strcmp(a, "-o") == 0 && i + 1 < argc)
-                                                            {
-                                                                out_path = argv[++i];
-                                                            }
-                                                            else if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+                                                            if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
                                                             {
                                                                 eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
                                                             }
@@ -3318,65 +3306,20 @@ int main(int argc, char** argv)
                                                                 eng.hdr_cache_dir = NULL;
                                                                 eng.hdr_cache_enabled = false;
                                                             }
-                                                            else if ((strcmp(a, "-MF") == 0 || strcmp(a, "-MT") == 0 || strcmp(a, "-MQ") == 0 ||
-                                                                      strcmp(a, "-x") == 0 || strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) &&
-                                                                     i + 1 < argc)
+                                                            else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
                                                             {
                                                                 i += 1;
                                                             }
-                                                            else if (strncmp(a, "-I", 2u) == 0)
+                                                            else
                                                             {
-                                                                const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                                if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
-                                                                {
-                                                                    eng.inc_dirs[eng.inc_dir_count++] = dir;
-                                                                }
-                                                            }
-                                                            else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
-                                                            {
-                                                                if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
-                                                                {
-                                                                    eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
-                                                                }
-                                                            }
-                                                            else if (strncmp(a, "-D", 2u) == 0)
-                                                            {
-                                                                const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                                if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
-                                                                {
-                                                                    eng.cli_defines[eng.cli_define_count++] = def;
-                                                                }
-                                                            }
-                                                            else if (strncmp(a, "-U", 2u) == 0)
-                                                            {
-                                                                const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                                if (ud != NULL && eng.cli_undef_count < 64u)
-                                                                {
-                                                                    eng.cli_undefs[eng.cli_undef_count++] = ud;
-                                                                }
-                                                            }
-                                                            else if (strcmp(a, "-include") == 0 && i + 1 < argc)
-                                                            {
-                                                                if (eng.cli_include_count < 16u)
-                                                                {
-                                                                    eng.cli_includes[eng.cli_include_count++] = argv[++i];
-                                                                }
-                                                            }
-                                                            else if (strncmp(a, "-std=c", 6u) == 0)
-                                                            {
-                                                                eng.pp_strict_ansi = true;
-                                                            }
-                                                            else if (a[0] == '-')
-                                                            {
-                                                                // Ignore optimization/debug/warning/target flags (-O*, -g*, -W*, -f*, -m*, -std=gnu*).
-                                                                continue;
-                                                            }
-                                                            else if (in_count < 2048u)
-                                                            {
-                                                                in_files[in_count++] = a;
+                                                                wf_cli_take(cli, argc, argv, &i);
                                                             }
                                                         }
-                                                        if (in_count == 0u || (in_count > 1u && out_path != NULL))
+                                                        wf_cli_apply(cli, &eng);
+                                                        const uint32_t in_count = cli->in_count;
+                                                        char* const* const in_files = cli->in_files;
+                                                        const char* const out_path = cli->out_path;
+                                                        if (!wf_cli_check(cli))
                                                         {
                                                             fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--record out.wfr] [--no-write] -c input.c [-o output.o]\n");
                                                             result = 1;
@@ -3422,8 +3365,13 @@ int main(int argc, char** argv)
                                                                     (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
                                                                 }
                                                                 if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
-                                                                    (!no_write && !wf_write_elf_file(&eng, dst_o)))
+                                                                    (!no_write && !wf_write_elf_file(&eng, dst_o)) ||
+                                                                    (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
                                                                 {
+                                                                    if (dst_o != NULL)
+                                                                    {
+                                                                        wf_cli_remove_depfile(cli, dst_o);
+                                                                    }
                                                                     if (eng.elf_map != NULL)
                                                                     {
                                                                         wf_elf_map_abort_cold(&eng, true);

@@ -618,6 +618,26 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; found, __has_include and skipped unchanged) PASS\n");
         }
     }
+    if (ok)
+    {
+        // The drivers' options against clang: rejected and ignored options, include order, depfiles (#5301).
+        char script[PATH_MAX];
+        char dlog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/driver/check.sh", cfg->repo);
+        snprintf(dlog, sizeof(dlog), "%s/self-driver.log", cfg->tmp_dir);
+        char* dargv[] = { "/bin/sh", script, (char*)cfg->wf_bin, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int drc = wf_run_proc(dargv, cfg->tmp_dir, NULL, dlog, dlog, NULL, 0u, 300u);
+        ok = drc == 0;
+        if (ok)
+        {
+            printf("  [self] driver options (rejected, ignored, include order, depfiles, ninja) PASS against clang\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/driver/check.sh exited %d:\n", drc);
+            wf_print_file_tail(dlog, 4096u);
+        }
+    }
     return ok;
 }
 
