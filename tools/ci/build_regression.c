@@ -1765,7 +1765,7 @@ static void check_incremental(void)
         { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c " },
         { "src/buster/compiler/branch_sizing_test.c", "main.c main_unit_x86.c " },
         { "src/buster/compiler/link_test.c", "main_unit_executable.c main_unit_link.c " },
-        { "src/buster/compiler/executable_test.c", "main_unit_assembler.c main_unit_executable.c main_unit_link.c " },
+        { "src/buster/compiler/executable_test.c", "main_unit_assembler.c main_unit_executable.c " },
         { "src/buster/compiler/object_writer_test.c", "main_unit_assembler.c main_unit_executable.c main_unit_link.c main_unit_x86.c " },
         { "src/buster/compiler/x86_64_encoder_test.c", "main.c main_unit_assembler.c main_unit_link.c main_unit_x86.c " },
     };
