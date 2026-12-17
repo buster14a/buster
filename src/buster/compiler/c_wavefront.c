@@ -7,6 +7,20 @@
 #include <sys/uio.h>
 #include <time.h>
 #include "buster/compiler/c_wavefront_base.h"
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define BUSTER_WF_HAS_ASAN 1
+#else
+#define BUSTER_WF_HAS_ASAN 0
+#endif
+#elif defined(__SANITIZE_ADDRESS__)
+#define BUSTER_WF_HAS_ASAN 1
+#else
+#define BUSTER_WF_HAS_ASAN 0
+#endif
+#if BUSTER_WF_HAS_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
 #include "buster/compiler/c_wavefront_predefs_baked.h"
 #endif
@@ -949,7 +963,15 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
 #endif
         eng->t1l_mask = t1l_size - 1u;
+#if BUSTER_WF_HAS_ASAN
+        eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(s, t1l_bytes * 2u, 64u);
+        if (eng->t1_long != NULL)
+        {
+            ASAN_POISON_MEMORY_REGION((uint8_t*)eng->t1_long + t1l_bytes, t1l_bytes);
+        }
+#else
         eng->t1_long = (WfT1LongEntry*)wf_slab_alloc(is_unity ? hs : med_ws, t1l_bytes, 64u);
+#endif
         eng->hdr_cache = (WfHdrCacheEntry*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(WfHdrCacheEntry), 64u);
         eng->hdr_ino_ht = (uint16_t*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_HDR_HT_SIZE * sizeof(uint16_t), 64u);
         eng->hdr_ino_slots = (uint16_t*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_MAX_HDR_CACHE * sizeof(uint16_t), 64u);
@@ -1382,6 +1404,13 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
     }
+#if BUSTER_WF_HAS_ASAN
+    if (eng->t1_long != NULL)
+    {
+        const uint64_t t1l_bytes = (uint64_t)(eng->t1l_mask + 1u) * sizeof(WfT1LongEntry);
+        ASAN_UNPOISON_MEMORY_REGION((uint8_t*)eng->t1_long + t1l_bytes, t1l_bytes);
+    }
+#endif
     wf_slab_destroy(&eng->grow_slab);
     wf_slab_destroy(&eng->dense_slab);
     wf_slab_destroy(&eng->work_slab);

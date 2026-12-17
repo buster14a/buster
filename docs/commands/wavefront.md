@@ -366,6 +366,12 @@ compiled them all.
     gives up returns the values it took before the call is expanded again (`wf_pp_phase2_slow_stop_cold`), and
     the Prosser expander prescans an argument once however many times its parameter is used
     (`WfPpExpFrame.pre_done`). Verified at every tile target from 16 to 80.
+  - `t1l_pp.c` ([#5322](https://github.com/buster14a/buster/issues/5322)): `25–56 B` preprocessor-interned
+    identifiers via `##` token pastes (64 distinct identifiers spanning lengths 25–56), `#define`/`#ifdef`/
+    `#ifndef`/`#undef`/redefine directives, a 40-byte include guard (`t1l_pp_guard.h`), dynamic `__LINE__`
+    macro eviction, within-batch repeat patterns (1-, 4-, 8-, and 12-period), and `>56 B` identifiers.
+    Verified at every tile target from 16 to 80; under ASan, `eng->t1_long` carries a poisoned trailing guard
+    region so any out-of-bounds `T1L` access fails immediately.
   - `elide.c` ([#5375](https://github.com/buster14a/buster/issues/5375)): values that leave out struct elements'
     braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU
     empty structs given their braces, alone and as members; verified at every tile target from 16 to 80. Locals are

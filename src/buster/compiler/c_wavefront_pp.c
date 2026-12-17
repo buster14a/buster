@@ -325,18 +325,14 @@ static __attribute__((noinline)) uint64_t wf_pp_intern_baked_zmm56(
     WfEngine* eng, __m512i vk, uint32_t len)
 {
     const uint32_t hash = wf_t1l_hash_zmm(vk);
-    const uint32_t sl0 = (hash & eng->t1l_mask) << 1;
-    WfT1LongEntry* const el0 = eng->t1_long + sl0;
+    const uint32_t sl0 = hash & eng->t1l_mask;
+    const WfT1LongEntry* const el0 = eng->t1_long + sl0;
     const __m512i vk_g = _mm512_mask_blend_epi64((__mmask8)0x80, vk, _mm512_set1_epi64((long long)((uint64_t)eng->t1_gen << 48)));
     const __m512i vm = _mm512_setr_epi64(-1LL, -1LL, -1LL, -1LL, -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
     uint64_t ret;
     if (__builtin_expect(_mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)el0), vk_g), vm) == 0, 1))
     {
         ret = wf_pp_finish_baked(eng, (uint64_t)el0->data | ((uint64_t)el0->kind << 32));
-    }
-    else if (__builtin_expect(_mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)(el0 + 1u)), vk_g), vm) == 0, 1))
-    {
-        ret = wf_pp_finish_baked(eng, (uint64_t)el0[1].data | ((uint64_t)el0[1].kind << 32));
     }
     else
     {
