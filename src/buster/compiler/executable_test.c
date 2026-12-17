@@ -96,7 +96,7 @@ struct ExecutableTestTally
     uint64_t checked;
     uint64_t failures;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static void executable_test_expect(ExecutableTestTally* tally, bool condition, const char* what, uint64_t index)
 {
     tally->checked += 1;
@@ -110,7 +110,7 @@ static void executable_test_expect(ExecutableTestTally* tally, bool condition, c
     }
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static bool executable_test_report(const ExecutableTestTally* tally)
 {
     printf("%s: %llu checks, %llu failed\n", tally->check, (unsigned long long)tally->checked, (unsigned long long)tally->failures);
@@ -150,7 +150,7 @@ static String8 executable_test_path(const ExecutableTestDirectory* directory, co
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable `arguments` name first with them (a null-terminated list), in `environment`: what it writes to
 // standard output, and how it ended. What it writes past BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES is read and dropped, so
 // that it ends as it would have, not by SIGPIPE.
@@ -190,7 +190,7 @@ static bool executable_test_run_arguments(char** arguments, char** environment, 
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable at `path` without arguments, in `environment`: what it writes to standard output, and how it
 // ended.
 static bool executable_test_run_with(const char* path, char** environment, uint8_t* output, uint64_t* output_length, int* status)
@@ -199,7 +199,7 @@ static bool executable_test_run_with(const char* path, char** environment, uint8
     return executable_test_run_arguments(arguments, environment, output, output_length, status);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable at `path` without arguments, in an environment of its own: what it writes to standard output, and
 // how it ended.
 static bool executable_test_run(const char* path, uint8_t* output, uint64_t* output_length, int* status)
@@ -208,7 +208,7 @@ static bool executable_test_run(const char* path, uint8_t* output, uint64_t* out
     return executable_test_run_with(path, environment, output, output_length, status);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether the executable at `path` exits with status 0 having written exactly `expected`.
 static bool executable_test_runs(const char* path, const uint8_t* expected, uint64_t expected_length)
 {
@@ -273,7 +273,7 @@ static bool executable_test_runs_fixture(const ExecutableTestDirectory* director
     return image != 0 && executable_test_runs(image, expected, expected_length);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The file at `path`, read whole into `arena`: its bytes, or a null pointer.
 static String8 executable_test_read(Arena* arena, const char* path)
 {
@@ -318,7 +318,7 @@ struct ExecutableTestWrite
     uint64_t room;
     bool succeeded;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static void executable_test_lane_main(void* argument)
 {
     ExecutableTestWrite* write = argument;
@@ -403,7 +403,7 @@ static bool executable_test_write_staged(Link* link, SymbolId entry, String8 pat
     return ran && write.succeeded;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Undoes what a write left, so that the next write has all of it to do again: every fixup's field in the atoms' bytes
 // back to zeros, as the generator leaves them, and the output, if it exists, overwritten with 0x5a over its whole
 // length, so that a write in place over it must write every byte. Returns whether the output could be overwritten.
@@ -436,7 +436,7 @@ static bool executable_test_reset(Link* link, const char* path)
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The atoms' bytes as the link's maker left them, all in one copy on `arena`, or null if it has no room. A write
 // patches them in place, and its relaxations rewrite instructions (a TLS access's sequence, a load's or a call's
 // through the GOT), which a TLS access's next write would no longer find, and which an object written from the link
@@ -462,7 +462,7 @@ static uint8_t* executable_test_save(const Link* link, Arena* arena)
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static void executable_test_restore(Link* link, const uint8_t* saved)
 {
     uint64_t at = 0;
@@ -490,7 +490,7 @@ static const char* const executable_test_error_names[] = {
     [EXECUTABLE_ERROR_UNWIND] = "unwind",
 };
 _Static_assert(BUSTER_ARRAY_LENGTH(executable_test_error_names) == EXECUTABLE_ERROR_UNWIND + 1, "every error has a name");
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static void executable_test_print_failure(const char* what, const ExecutableResult* result)
 {
     printf("  %s: %s error, atom %u, symbol %u, fixup %u, %s: %s\n", what, executable_test_error_names[result->error], result->atom, result->symbol, result->fixup,
@@ -512,7 +512,7 @@ struct ExecutableTestImage
     const char* names;
     bool valid;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The file read as an executable of ELF type `type` (ET_EXEC, or ET_DYN for a PIE): valid if its headers are within it.
 static ExecutableTestImage executable_test_image_of(String8 file, uint16_t type)
 {
@@ -533,13 +533,13 @@ static ExecutableTestImage executable_test_image_of(String8 file, uint16_t type)
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static ExecutableTestImage executable_test_image(String8 file)
 {
     return executable_test_image_of(file, ET_EXEC);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // A section by name, or null.
 static const Elf64_Shdr* executable_test_section(const ExecutableTestImage* image, const char* name)
 {
@@ -594,7 +594,7 @@ static uint64_t executable_test_file_offset(const ExecutableTestImage* image, ui
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Native LOADs share one mapping base, even without intermediate segments. Gaps between their file bytes are zero.
 static bool executable_test_load_gaps(String8 file, uint64_t base)
 {
@@ -985,7 +985,7 @@ struct ExecutableTestFde
     int64_t initial;
     uint64_t range;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Reads the LEB128 at *at, before `end`, past it, as unsigned. False if it runs past `end`.
 static bool executable_test_leb128(const uint8_t* bytes, uint64_t end, uint64_t* at, uint64_t* value)
 {
@@ -1003,7 +1003,7 @@ static bool executable_test_leb128(const uint8_t* bytes, uint64_t end, uint64_t*
     return !more;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The FDE pointers' encoding of the CIE at `cie` among .eh_frame's `size` bytes, from its augmentation's 'R', or 0xff
 // if it isn't a CIE the test reads: version 1 or 3, and an augmentation of 'z' then 'R', 'P', 'L' and 'S'.
 static uint8_t executable_test_cie_encoding(const uint8_t* bytes, uint64_t size, uint64_t cie)
@@ -1074,7 +1074,7 @@ static uint8_t executable_test_cie_encoding(const uint8_t* bytes, uint64_t size,
     return valid && at <= data_end ? result : 0xff;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Walks .eh_frame's records, `size` bytes at `address`, one after another: each FDE into `fdes` (room for `capacity`),
 // which must point back to a CIE met before it with pc-relative sdata4 pointers. A zero length is a terminator, which
 // must be the last record, as it is where an unwinder that walks the records stops. Returns how many FDEs, or
@@ -1138,7 +1138,7 @@ static uint64_t executable_test_walk_frames(const uint8_t* bytes, uint64_t size,
     return valid ? count : UINT64_MAX;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The table's entry for `pc`, as libgcc's unwinder looks it up: a binary search for the last initial location at or
 // before it. Returns its index, or UINT64_MAX if every one is after it.
 static uint64_t executable_test_lookup(const uint8_t* table, uint64_t count, uint64_t header, int64_t pc)
@@ -1157,7 +1157,7 @@ static uint64_t executable_test_lookup(const uint8_t* table, uint64_t count, uin
     return low == 0 ? UINT64_MAX : low - 1;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The walked FDE at `address`, by a binary search of `fdes` (in address order), or UINT64_MAX.
 static uint64_t executable_test_fde_at(const ExecutableTestFde* fdes, uint64_t count, uint64_t address)
 {
@@ -1172,7 +1172,7 @@ static uint64_t executable_test_fde_at(const ExecutableTestFde* fdes, uint64_t c
     return low < count && fdes[low].address == address ? low : UINT64_MAX;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The first rule that `file`'s unwind tables break, or 0 if they keep them all. The file is an executable of `link`
 // whose image starts at `base` (BUSTER_EXECUTABLE_BASE, or 0 for a PIE); the program's own atoms are its units' below
 // `units`; `result` is its write's, or null.
@@ -2013,7 +2013,7 @@ static bool executable_test_failing(ExecutableTestLink* test, SymbolId* start, u
     return result && link_check(link) == LINK_ERROR_NONE;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static bool executable_test_same_file(Arena* arena, const char* path, String8 bytes)
 {
     const String8 file = executable_test_read(arena, path);
