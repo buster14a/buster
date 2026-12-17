@@ -53,7 +53,9 @@ refused with more than one input.
 A depfile needs `hdr_cache` to hold every file the unit entered. Units the preamble pool restores have the
 preamble's entries in their restored table, but header replay variants keep entries only for nested headers that
 have a VFS entry, and the disk cache (`--hdr-cache`) keeps only `#pragma once` files' `dev`/`ino`. So a requested
-depfile sets `dep_track`, which turns replay off (`wf_hdr_replay_on`) and the disk cache with it. Objects are the
+depfile sets `dep_track`: the disk cache is off, and `wf_hdr_rec_start_cold` records nothing, so `hdr_pool` stays
+NULL and neither variants nor conditional headers are replayed. The test sits in that cold function; in
+`wf_hdr_replay_on` it moved the batch's hot code and cost the musl batch 0.7% in cycles. Objects are the
 same either way. The single-unit compile that build systems run never replays, so it pays only the depfile's write;
 a batch or `--hdr-cache` compile with `-MD` loses replay's speed-up.
 

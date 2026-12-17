@@ -1793,7 +1793,7 @@ struct WfEngine
     bool batch_mode;
     bool hdr_cache_enabled;
     // A driver writes a depfile from hdr_cache, which then must hold every file the unit entered: header replay,
-    // whose variants keep only some nested headers' entries, stays off (#5301).
+    // whose variants keep only some nested headers' entries, stays off (#5301, wf_hdr_rec_start_cold).
     bool dep_track;
     bool hdr_compose;
     bool pp_has_line_macros;

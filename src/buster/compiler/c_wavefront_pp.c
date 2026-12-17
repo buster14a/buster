@@ -958,7 +958,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
 
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
-    return (eng->batch_mode || eng->hdr_cache_enabled) && !eng->dep_track;
+    return eng->batch_mode || eng->hdr_cache_enabled;
 }
 
 BUSTER_WF_WARM_FE
@@ -1330,7 +1330,11 @@ static inline uint32_t wf_hdr_ino_hash(uint64_t dev, uint64_t ino)
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, uint32_t hdr_cache_base)
 {
-    bool done = false;
+    // A unit that writes a depfile records nothing (#5301): with neither recordings nor the disk cache, hdr_pool stays
+    // NULL, so no variant or conditional header is replayed, and hdr_cache keeps every file the unit enters. The test
+    // is here, in cold code, rather than in wf_hdr_replay_on: there it moved the batch's hot code and cost the musl
+    // batch 0.7% in cycles on the 9700X at 0.08% more instructions.
+    bool done = eng->dep_track;
     if (!eng->batch_mode && eng->hdr_cache_enabled)
     {
         const WfIncFrame* const cf = &eng->inc_stack[eng->inc_depth];
