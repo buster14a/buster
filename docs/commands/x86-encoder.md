@@ -28,6 +28,7 @@ requirements. [Command index](README.md).
   `x86_64_encoder_test.c` holds its tests (`main.c` includes it;
   `./build/compiler test-x86-encoder` runs them) and
   `x86_64_encoder_benchmark.c` provides `benchmark-x86-encoder`.
+
 ## x86-64 encoder tests
 
 `./build/compiler test-x86-encoder` (about 1.8 s) checks that every form fits a

@@ -75,7 +75,7 @@ runs the row's inventory as its configuration's items, a qualifying runner each
 --costs tools/ci/costs/ROW.costs`: the runner deals the commands to the shards by
 the row's own costs on a hosted runner, the costliest first, each to the shard
 that would end the earliest with it, the same deal on every shard's runner, so
-that a row's shards run every command once (docs/commands/parallel.md). Each
+that a row's shards run every command once ([parallel guide](commands/parallel.md)). Each
 configuration runs as 4 items (#2031; [Shard costs](commands/ci.md#shard-costs)
 has the tables and the plans). Unsharded, a plain row's test step took 14.6
 minutes of its 18-minute job on one 4-CPU runner, and the MSan rows took up to
@@ -147,9 +147,7 @@ CPU placements and benchmark selection. Native tests use eight CPUs under the
 lock, and separate `benchmark-blocks` jobs reuse that tested executable.
 Each block releases the runner-hook lock when its job ends. A native test
 failure prevents the measurement matrix from starting. The hosted `benchmarks`
-collector requires every declared block's complete evidence. The benchmarks
-still check their paths against
-their scalar twins, so a vector-path defect they reach fails them there.
+collector requires every declared block's complete evidence.
 
 An optional `measurement_bundle=qualify` dispatch also requires successful
 hosted `prepare-zen5` preparation before `benchmark-prepare` can request the
@@ -301,8 +299,7 @@ candidate has none of those reasons, and its run is cancelled at its first
 failure (#2703; see "The merge queue").
 
 To check CI edits locally, run the selector's self-test and validate the shell
-and workflow syntax. To exercise fallback code on a capable machine, set
-`BUSTER_HOST_ARCH=x86-64` for `build.sh`; keep Zen 5 performance measurements on
+and workflow syntax; keep Zen 5 performance measurements on
 Benchpress.
 
 ## Shared row products
@@ -1239,7 +1236,7 @@ The cycle's snapshot also needs **full** coverage, which adds every benchmark,
 the isolated samples and the oracle-cache audit. Plain coverage, every plain
 run as pushes measured before the nightly mode, satisfies neither.
 
-A state is measured behind its own plain hosted rows (both architectures,
+A state is measured behind its own plain hosted rows (the hosted plain rows,
 every shard), the gate a pull request needs: its merge-queue candidate's run,
 whose sanitizer and fuzz results are the state's too. Before the queue they
 came from the snapshot's daily run and, before the nightly mode, its pushes. They are
@@ -1902,7 +1899,7 @@ diagnostic builds. The hosted matrix runs at `-O3` throughout, without separate
 `-O1` sanitizer rows. Its sanitizer rows and the fuzz campaigns run on
 merge-queue candidates and on the daily and dispatched runs, not on pull
 requests, whose
-hosted jobs are the plain builds of both architectures.
+hosted job is the plain `vector` row.
 The sanitizer rows' job limit is 360 minutes and each command's is 7200 seconds:
 the driver's in-process checks run the whole compiler per fixture and take tens
 of minutes each with a detector, while the plain rows have a 120-minute job
@@ -1913,8 +1910,8 @@ limit and 600-second command limit.
 | `none` (default) | Ordinary optimized build |
 | `address` | ASan, UBSan, bounds, leaks, stack use after scope and return |
 | `undefined` (manual only) | Standalone UBSan and bounds for targeted investigations |
-| `thread` | TSan across the correctness inventory, but the compiler's own `main.c` checking comparison |
-| `memory` | MSan with level-two origin tracking across the correctness inventory, but the compiler's own `main.c` checking comparison |
+| `thread` | TSan across the correctness inventory |
+| `memory` | MSan with level-two origin tracking across the correctness inventory |
 
 The `address` mode combines ASan, UBSan, bounds and leak checking in one build
 and run; its detector probes verify each kind of failure before the full suite.
@@ -1968,9 +1965,8 @@ These proofs use a separate directory. An unconditional report audit rejects
 diagnostics from the actual suite even when a negative test expected its child
 to fail. The libFuzzer crash-replay proof's planted abort writes its stack traces
 to a directory of its own, and each one must name the probe's source. No
-suppression file is used, and the only command a row leaves out is the `main.c`
-checking comparison above, for its measured memory; `parallel` reports it as
-skipped and counts it apart. Reports, detector proofs and compile commands are
+suppression file is used, and every command runs in every row. Reports,
+detector proofs and compile commands are
 retained as workflow artifacts.
 
 Every sanitizer row and fuzz campaign first runs `tools/ci/sanitizers.sh host`,
@@ -1986,7 +1982,7 @@ changes no option and no audit: every non-empty report still fails the job.
 For example, on a supported Linux host:
 
 ```sh
-BUSTER_HOST_ARCH=x86-64 BUSTER_SANITIZER=address ./build.sh
+BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address ./build.sh
 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ./build/compiler test-lanes
 ```
 
@@ -2037,15 +2033,15 @@ call their APIs directly. Its definition is that unit's alone (#4616): every
 other unit's command is the same for every entry, so one fuzzing tree serves
 them all, and switching `BUSTER_FUZZ_ENTRY` recompiles `main.c` and relinks.
 The shipped override exercises the ELF object/shared header reader. It is an
-actual replacement for the default frontend callback. Do not retain borrowed
+actual replacement for the default assembler callback. Do not retain borrowed
 input pointers after the callback returns.
 
-Hosted CI runs bounded frontend and ELF campaigns with seed 133, original C
+Hosted CI runs bounded assembler and ELF campaigns with seed 133, original assembly
 seeds and newly compiled original ELF fixtures. Merge-queue candidates (main
 pushes before the queue) run 10,000 inputs per campaign; scheduled/manual runs use 100,000. A third, deliberately
 crashing entry proves the override, saved crash bytes and exact-input replay.
 One drawn job runs the three campaigns in order in one tree for the explicit
-vector target (#4616): the frontend's build makes the tree, and each later
+vector target (#4616): the assembler's build makes the tree, and each later
 campaign's build must compile `main.c` alone, or the step fails. A later
 campaign runs once the tree is built, even after an earlier campaign failed.
 Every run keeps each campaign's corpus, crash inputs, fuzzer and build logs

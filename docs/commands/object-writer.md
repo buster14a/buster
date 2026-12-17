@@ -17,6 +17,7 @@ requirements. [Command index](README.md).
   debug.c's units (`main.c` includes both; `./build/compiler
   test-object-writer` runs them), and `object_writer_benchmark.c` provides
   `benchmark-object-writer`.
+
 ## Object writer tests
 
 `./build/compiler test-object-writer [--seed N] [--cross-check] [--keep]` checks
