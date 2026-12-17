@@ -130,6 +130,14 @@ static inline bool wf_dep_entry_sys(const WfEngine* eng, uint32_t dir_idx)
     return wf_dep_dir_is_sys(eng, dir_idx) || (parent >= 0 && eng->hdr_cache[parent].dep_sys);
 }
 
+// Marks hdr_cache entry idx, just created for a header found through dir_idx and not yet pushed, as a system header
+// when wf_dep_entry_sys says so. Only under dep_track, out of the push paths' hot code (#5301).
+BUSTER_WF_COLD
+static void wf_dep_mark_sys_cold(WfEngine* eng, uint32_t idx, uint32_t dir_idx)
+{
+    eng->hdr_cache[idx].dep_sys = wf_dep_entry_sys(eng, dir_idx);
+}
+
 // Records a file the depfile lists although the unit never enters it (#5301): a header `__has_include` found, or one
 // skipped through the VFS because its guard was already defined. gcc and clang list both. Only under dep_track.
 BUSTER_WF_COLD
@@ -156,6 +164,21 @@ static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool
             eng->dep_extra_count += 1u;
         }
     }
+}
+
+// A header __has_include found (path, through dir_idx): clang's HasInclude callback classifies it by its directory
+// alone (#5301).
+BUSTER_WF_COLD
+static void wf_dep_note_probe_cold(WfEngine* eng, const char* path, uint32_t dir_idx)
+{
+    wf_dep_note_cold(eng, path, (uint32_t)strlen(path), wf_dep_dir_is_sys(eng, dir_idx));
+}
+
+// A header skipped through its VFS entry ve because its guard was already defined (#5301).
+BUSTER_WF_COLD
+static void wf_dep_note_skipped_cold(WfEngine* eng, const WfVfsEntry* ve)
+{
+    wf_dep_note_cold(eng, (const char*)(eng->src_arena + ve->path_off), ve->path_len, wf_dep_entry_sys(eng, ve->dir_idx));
 }
 
 BUSTER_WF_WARM_FE
@@ -4045,12 +4068,15 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                 .req_angled = ve->req_angled,
                 .pragma_once = he->pragma_once != 0u,
                 .guard_checked = false,
-                .dep_sys = wf_dep_entry_sys(eng, ve->dir_idx),
                 .vfs_idx = (int16_t)hvi,
                 .dir_idx = ve->dir_idx,
                 .guard_id = 0u,
             };
             wf_hdr_ino_put(eng, nidx, ve->dev, ve->ino);
+            if (__builtin_expect(eng->dep_track, 0))
+            {
+                wf_dep_mark_sys_cold(eng, nidx, ve->dir_idx);
+            }
             if (ve->req_angled)
             {
                 wf_hdr_ang_put(eng, nidx, ve->req_hash);
@@ -10646,12 +10672,15 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                                 .req_angled = false,
                                 .pragma_once = false,
                                 .guard_checked = false,
-                                .dep_sys = wf_dep_entry_sys(eng, dir_idx),
                                 .vfs_idx = found_vidx,
                                 .dir_idx = dir_idx,
                                 .guard_id = 0u,
                             };
                             wf_hdr_ino_put(eng, (uint32_t)cidx, (uint64_t)st.st_dev, (uint64_t)st.st_ino);
+                            if (__builtin_expect(eng->dep_track, 0))
+                            {
+                                wf_dep_mark_sys_cold(eng, (uint32_t)cidx, dir_idx);
+                            }
                         }
                         else
                         {
@@ -10859,7 +10888,7 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                                         // gcc and clang open it and list it.
                                         if (__builtin_expect(eng->dep_track, 0))
                                         {
-                                            wf_dep_note_cold(eng, (const char*)(eng->src_arena + ve->path_off), ve->path_len, wf_dep_entry_sys(eng, ve->dir_idx));
+                                            wf_dep_note_skipped_cold(eng, ve);
                                         }
                                         result = next;
                                         done = true;
@@ -10908,12 +10937,15 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                                             .req_angled = is_angled,
                                             .pragma_once = false,
                                             .guard_checked = false,
-                                            .dep_sys = wf_dep_entry_sys(eng, ve->dir_idx),
                                             .vfs_idx = (int16_t)(eidx - 1u),
                                             .dir_idx = ve->dir_idx,
                                             .guard_id = 0u,
                                         };
                                         wf_hdr_ino_put(eng, (uint32_t)cidx, ve->dev, ve->ino);
+                                        if (__builtin_expect(eng->dep_track, 0))
+                                        {
+                                            wf_dep_mark_sys_cold(eng, (uint32_t)cidx, ve->dir_idx);
+                                        }
                                         if (is_angled)
                                         {
                                             wf_hdr_ang_put(eng, (uint32_t)cidx, nhash);
@@ -11437,8 +11469,7 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                 result = wf_pp_resolve_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), &dir_idx) ? 1 : 0;
                 if (__builtin_expect(result != 0 && eng->dep_track, 0))
                 {
-                    // clang's HasInclude callback classifies the file by its directory alone.
-                    wf_dep_note_cold(eng, resolved, (uint32_t)strlen(resolved), wf_dep_dir_is_sys(eng, dir_idx));
+                    wf_dep_note_probe_cold(eng, resolved, dir_idx);
                 }
             }
         }
