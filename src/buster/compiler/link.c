@@ -705,9 +705,6 @@ static __attribute__((unused)) NameId link_add_name(Link* link, const uint8_t* b
 static __attribute__((unused)) NameId link_add_name_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
 // Registers a NUL-terminated borrowed name pointer without copying bytes into name_arena (#4273).
 static __attribute__((unused)) NameId link_add_name_borrowed_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
-// link_add_name_hashed for each of `count` names in order, the ones before the first it would fail at (which it fails as
-// it would), their bytes copied with one push: how many it added, the first's id the table's count before.
-static __attribute__((unused)) uint32_t link_add_names(Link* link, const uint8_t* const* names, const uint32_t* lengths, const uint64_t* hashes, uint32_t count);
 // An atom: its id, or 0. Its fixups are added after it, with link_add_fixup or link_add_code_fixups, and its address
 // starts at 0.
 static __attribute__((unused)) AtomId link_add_atom(Link* link, uint8_t class, uint8_t alignment_log2, uint64_t size, uint8_t* bytes, uint32_t unit);
@@ -717,15 +714,6 @@ static __attribute__((unused)) bool link_set_atom_section(Link* link, AtomId ato
 // The suffix of `name` after __start_ or __stop_, and whether it is __stop_'s: an empty String8 for another name, or
 // one whose suffix isn't a C identifier, which no output section name in C can be.
 static __attribute__((unused)) String8 link_bound_suffix(const Link* link, NameId name, bool* stop);
-// The first atom in the named section, or zero if the section is absent.
-static __attribute__((unused)) AtomId link_section_atom(const Link* link, String8 name);
-// Moves `count` records of every column of a table from `from` to `to`, at or below it, so that the ranges may
-// overlap: what puts the records that lanes added in rooms of their own (foreign_link_objects_lanes) one after another.
-// A new column of a table is moved here too.
-static __attribute__((unused)) void link_move_names(Link* link, NameId to, NameId from, uint32_t count);
-static __attribute__((unused)) void link_move_atoms(Link* link, AtomId to, AtomId from, uint32_t count);
-static __attribute__((unused)) void link_move_symbols(Link* link, SymbolId to, SymbolId from, uint32_t count);
-static __attribute__((unused)) void link_move_priorities(Link* link, uint32_t to, uint32_t from, uint32_t count);
 // Takes `delta` off each of `count` ids that isn't 0, the id of nothing: the ids of records that link_move_* moved down
 // by it, 16 at a time, the last ones under a mask.
 static __attribute__((unused)) void link_rebase_ids(uint32_t* ids, uint64_t count, uint32_t delta);
@@ -1186,50 +1174,6 @@ static NameId link_add_name_borrowed_hashed(Link* link, const uint8_t* bytes, ui
     return result;
 }
 
-// The names that fit, and the first that would fail: past the table's room, or empty. Their copies are contiguous, as
-// link_add_name_hashed's pushes of a byte's alignment make them; a name of fewer than 64 bytes is copied with its NUL by
-// a masked load and store, a longer one by memcpy.
-static uint32_t link_add_names(Link* link, const uint8_t* const* names, const uint32_t* lengths, const uint64_t* hashes, uint32_t count)
-{
-    LinkNames* names_table = &link->names;
-    const uint32_t room = names_table->capacity - names_table->count;
-    uint32_t fitting = count < room ? count : room;
-    uint64_t total = 0;
-    for (uint32_t i = 0; i < fitting; i += 1)
-    {
-        fitting = lengths[i] == 0 ? i : fitting;
-        total += lengths[i] == 0 ? 0 : (uint64_t)lengths[i] + 1;
-    }
-    uint8_t* copy = fitting != 0 ? arena_push(link->name_arena, total, 1) : 0;
-    const bool pushed = fitting == 0 || copy != 0;
-    const uint32_t added = pushed ? fitting : 0;
-    const uint32_t first = names_table->count;
-    for (uint32_t i = 0; i < added; i += 1)
-    {
-        const uint32_t length = lengths[i];
-        if (length < 64)
-        {
-            const __m512i bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, length), names[i]);
-            _mm512_mask_storeu_epi8(copy, _bzhi_u64(~0ull, length + 1), bytes);
-        }
-        else
-        {
-            memcpy(copy, names[i], length);
-            copy[length] = 0;
-        }
-        names_table->bytes[first + i] = copy;
-        names_table->length[first + i] = length;
-        names_table->hash[first + i] = hashes[i];
-        copy += (uint64_t)length + 1;
-    }
-    names_table->count += added;
-    if (added < count)
-    {
-        link_fail(link, !pushed || added == room ? LINK_ERROR_FULL : LINK_ERROR_RECORD);
-    }
-    return added;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Tables
 
@@ -1536,53 +1480,6 @@ static __attribute__((unused)) uint32_t* link_section_slot(const LinkSectionInde
     return &index->slots[slot];
 }
 
-static void link_move_names(Link* link, NameId to, NameId from, uint32_t count)
-{
-    LinkNames* names = &link->names;
-    memmove(names->bytes + to, names->bytes + from, (uint64_t)count * sizeof(*names->bytes));
-    memmove(names->length + to, names->length + from, (uint64_t)count * sizeof(*names->length));
-    memmove(names->hash + to, names->hash + from, (uint64_t)count * sizeof(*names->hash));
-}
-
-static void link_move_atoms(Link* link, AtomId to, AtomId from, uint32_t count)
-{
-    LinkAtoms* atoms = &link->atoms;
-    memmove(atoms->class + to, atoms->class + from, (uint64_t)count * sizeof(*atoms->class));
-    memmove(atoms->alignment_log2 + to, atoms->alignment_log2 + from, (uint64_t)count * sizeof(*atoms->alignment_log2));
-    memmove(atoms->unit + to, atoms->unit + from, (uint64_t)count * sizeof(*atoms->unit));
-    memmove(atoms->size + to, atoms->size + from, (uint64_t)count * sizeof(*atoms->size));
-    memmove(atoms->section + to, atoms->section + from, (uint64_t)count * sizeof(*atoms->section));
-    memmove(atoms->bytes + to, atoms->bytes + from, (uint64_t)count * sizeof(*atoms->bytes));
-    memmove(atoms->fixup_begin + to, atoms->fixup_begin + from, (uint64_t)count * sizeof(*atoms->fixup_begin));
-    memmove(atoms->fixup_count + to, atoms->fixup_count + from, (uint64_t)count * sizeof(*atoms->fixup_count));
-    memmove(atoms->address + to, atoms->address + from, (uint64_t)count * sizeof(*atoms->address));
-    memmove(atoms->type + to, atoms->type + from, (uint64_t)count * sizeof(*atoms->type));
-    memmove(atoms->entsize + to, atoms->entsize + from, (uint64_t)count * sizeof(*atoms->entsize));
-    memmove(atoms->flags + to, atoms->flags + from, (uint64_t)count * sizeof(*atoms->flags));
-}
-
-static void link_move_symbols(Link* link, SymbolId to, SymbolId from, uint32_t count)
-{
-    LinkSymbols* symbols = &link->symbols;
-    memmove(symbols->name + to, symbols->name + from, (uint64_t)count * sizeof(*symbols->name));
-    memmove(symbols->atom + to, symbols->atom + from, (uint64_t)count * sizeof(*symbols->atom));
-    memmove(symbols->value + to, symbols->value + from, (uint64_t)count * sizeof(*symbols->value));
-    memmove(symbols->size + to, symbols->size + from, (uint64_t)count * sizeof(*symbols->size));
-    memmove(symbols->flags + to, symbols->flags + from, (uint64_t)count * sizeof(*symbols->flags));
-    memmove(symbols->source + to, symbols->source + from, (uint64_t)count * sizeof(*symbols->source));
-    memmove(symbols->got_slot + to, symbols->got_slot + from, (uint64_t)count * sizeof(*symbols->got_slot));
-    memmove(symbols->dynamic_index + to, symbols->dynamic_index + from, (uint64_t)count * sizeof(*symbols->dynamic_index));
-    memmove(symbols->version + to, symbols->version + from, (uint64_t)count * sizeof(*symbols->version));
-    memmove(symbols->reference + to, symbols->reference + from, (uint64_t)count * sizeof(*symbols->reference));
-}
-
-static void link_move_priorities(Link* link, uint32_t to, uint32_t from, uint32_t count)
-{
-    LinkPriorities* priorities = &link->priorities;
-    memmove(priorities->atom + to, priorities->atom + from, (uint64_t)count * sizeof(*priorities->atom));
-    memmove(priorities->priority + to, priorities->priority + from, (uint64_t)count * sizeof(*priorities->priority));
-}
-
 static void link_rebase_ids(uint32_t* ids, uint64_t count, uint32_t delta)
 {
     const __m512i step = _mm512_set1_epi32((int)delta);
@@ -1593,21 +1490,6 @@ static void link_rebase_ids(uint32_t* ids, uint64_t count, uint32_t delta)
         const __m512i old = _mm512_maskz_loadu_epi32(loaded, ids + first);
         _mm512_mask_storeu_epi32(ids + first, loaded, _mm512_mask_sub_epi32(old, _mm512_test_epi32_mask(old, old), old, step));
     }
-}
-
-static AtomId link_section_atom(const Link* link, String8 name)
-{
-    const LinkAtoms* atoms = &link->atoms;
-    AtomId found = 0;
-    for (AtomId atom = 1; found == 0 && atom < atoms->count; atom += 1)
-    {
-        const String8 section = atoms->section[atom];
-        if (section.length == name.length && section.length != 0 && memcmp(section.pointer, name.pointer, name.length) == 0)
-        {
-            found = atom;
-        }
-    }
-    return found;
 }
 
 // Flags whose type is one the representation has: each of its bindings exists.

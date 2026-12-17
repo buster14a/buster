@@ -93,7 +93,7 @@ symbol, which neither path read. The reader now:
   (`import_vector_relocations`), which is told when the fields were out of
   order and reads their sorted copy first. The foreign linker's conversion
   reads its objects' relocation sections by the same pass
-  (`foreign_link_relocations`). Before, every section set the pass up again
+  (`foreign_link_relocations_range_checked`). Before, every section set the pass up again
   and a pass over the stored kinds, 64 at a time, found the GOT kinds:
   about 500 instructions a section of a `-ffunction-sections` object, so
   that one import of an object of 400 functions (410 relocation sections,
