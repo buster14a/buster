@@ -6042,6 +6042,13 @@ struct WfPpExpFrame
     uint32_t arg_tok_base;
     uint32_t arg_start[64];
     uint32_t arg_len[64];
+    // Parameters whose argument this call has already prescanned, and where that expansion lies in scratch: a
+    // parameter used again copies it, since an argument is macro-replaced once (C17 6.10.3.1) and a second
+    // expansion would take new __COUNTER__ values (#5332).
+    uint64_t pre_done;
+    uint32_t pre_param;
+    uint32_t pre_start[64];
+    uint32_t pre_len[64];
     bool is_prescan;
 };
 
@@ -6089,6 +6096,8 @@ static uint32_t wf_pp_expand_stream_cold(
         frames[0].cur_body_i = 0u;
         frames[0].arg_count = 0u;
         frames[0].arg_tok_base = 0u;
+        frames[0].pre_done = 0u;
+        frames[0].pre_param = 0u;
         frames[0].is_prescan = false;
 
         uint32_t scr_used = 0u;
@@ -6179,7 +6188,19 @@ static uint32_t wf_pp_expand_stream_cold(
                         if (prescan)
                         {
                             // Normal parameter: C17 prescan argument tokens first!
-                            if (al > 0u)
+                            const bool pre_cached = pi < 64u && ((fr->pre_done >> pi) & 1u) != 0u;
+                            if (pre_cached)
+                            {
+                                const uint32_t pl = fr->pre_len[pi];
+                                const uint32_t cp = (su + pl <= scr_cap) ? pl : (scr_cap - su);
+                                if (cp > 0u)
+                                {
+                                    memcpy(scratch + su, scratch + fr->pre_start[pi], (size_t)cp * sizeof(WfPpTok));
+                                    scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
+                                    su += cp;
+                                }
+                            }
+                            else if (al > 0u)
                             {
                                 bool has_mac = false;
                                 for (uint32_t k = 0u; k < al; k += 1u)
@@ -6224,7 +6245,10 @@ static uint32_t wf_pp_expand_stream_cold(
                                         frames[fp].cur_body_i = 0u;
                                         frames[fp].arg_count = 0u;
                                         frames[fp].arg_tok_base = 0u;
+                                        frames[fp].pre_done = 0u;
+                                        frames[fp].pre_param = 0u;
                                         frames[fp].is_prescan = true;
+                                        fr->pre_param = pi;
                                         paused_for_prescan = true;
                                         break;
                                     }
@@ -6468,6 +6492,11 @@ static uint32_t wf_pp_expand_stream_cold(
                     scratch[fr->out_base].flags = (uint8_t)((scratch[fr->out_base].flags & ~BUSTER_WF_PP_SPACE) | (fr->inv_flags & BUSTER_WF_PP_SPACE));
                 }
                 scr_used = fr->out_base + fr->out_cnt;
+                WfPpExpFrame* const parent = &frames[fp - 1u];
+                const uint32_t pp = parent->pre_param;
+                parent->pre_start[pp & 63u] = fr->out_base;
+                parent->pre_len[pp & 63u] = fr->out_cnt;
+                parent->pre_done |= pp < 64u ? UINT64_C(1) << pp : UINT64_C(0);
                 fp -= 1u;
                 continue;
             }
@@ -6835,6 +6864,7 @@ static uint32_t wf_pp_expand_stream_cold(
                     wf_pp_hs_intersect_add_fast(eng, tok.hs_off, tok.hs_len, rparen_tok.hs_off, rparen_tok.hs_len, id, &nhs_off, &nhs_len);
 
                     fr->arg_count = (uint16_t)total_args;
+                    fr->pre_done = 0u;
                     fr->subst_base = scr_used;
                     fr->macro_id = id;
                     fr->hs_off = nhs_off;
@@ -18183,7 +18213,11 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         ctx.saw_float = false;
         ctx.kw_mac = kw_mac;
         ctx.need_defer = false;
+        const uint32_t counter0 = eng->pp_counter;
         const uint32_t next_i = wf_pp_exec_mac_soa(&ctx, mid, st->src_k, st->src_d, in_i, st->count);
+        // A failed attempt drops its output and the call is expanded again (#5332): give back the __COUNTER__ values
+        // it took, so that the retry numbers them from the same base.
+        eng->pp_counter = next_i != UINT32_MAX ? eng->pp_counter : counter0;
         if (next_i != UINT32_MAX)
         {
             out_n = ctx.out_n;

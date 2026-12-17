@@ -373,6 +373,12 @@ compiled them all.
     groups, splices between tokens and in strings, `__LINE__` on and after each kind, and 64 records of each of
     four kinds whose splices reach every lane of a 64-byte block. `check.sh` also builds `splice_token_crlf`, a CRLF
     copy it writes, with the same harness; both run at every tile target from 16 to 80.
+  - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
+    arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
+    two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
+    gives up returns the values it took before the call is expanded again (`wf_pp_phase2_slow_stop_cold`), and
+    the Prosser expander prescans an argument once however many times its parameter is used
+    (`WfPpExpFrame.pre_done`). Verified at every tile target from 16 to 80.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
