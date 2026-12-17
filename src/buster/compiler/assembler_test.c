@@ -1262,7 +1262,11 @@ static void asm_test_token_marks(AsmTest* test, uint64_t* random)
         end = statement + (uint32_t)snprintf(source + statement, sizeof(source) - statement, "movl %%eax,%%ecx]\n");
         asm_test_marks_error(test, source, end, "unmatched operand delimiter", statement + 14, "a delimiter closed with none open after the last operand names its byte");
     }
-    enum { TOKENS = 1024, WORDS = TOKENS / 64 + 1 };
+    enum
+    {
+        TOKENS = 1024,
+        WORDS = TOKENS / 64 + 1,
+    };
     static uint8_t codes[WORDS * 64];
     static const uint8_t opening[] = { '(', '[', '{' };
     static const uint8_t closing[] = { ')', ']', '}' };

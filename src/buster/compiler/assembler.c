@@ -119,8 +119,8 @@ struct AsmSymbol
     // A size that reaches past its section's end, which GNU as writes and the Link's symbol, within its atom, can't
     // hold: the object's st_size (ObjectOptions.symbol_sizes), or 0.
     uint64_t beyond;
-    // `.comm` and `.lcomm` (#1115): ASM_COMMON_GLOBAL for a common symbol (SHN_COMMON, of common_size bytes aligned to
-    // common_alignment: a COMMON symbol of its own atom in the Link, asm_emit), ASM_COMMON_BSS for one .bss holds
+    // `.comm` and `.lcomm` (#1115): BUSTER_ASM_COMMON_GLOBAL for a common symbol (SHN_COMMON, of common_size bytes aligned to
+    // common_alignment: a COMMON symbol of its own atom in the Link, asm_emit), BUSTER_ASM_COMMON_BSS for one .bss holds
     // (.lcomm, or a local's .comm), placed after .bss's other contents in directive order (common_next, from
     // AsmParser.common_first), as GNU as places them.
     uint8_t common;
@@ -136,8 +136,8 @@ struct AsmSymbol
     uint32_t pending_name_next;
 };
 
-#define ASM_COMMON_GLOBAL 1
-#define ASM_COMMON_BSS 2
+#define BUSTER_ASM_COMMON_GLOBAL 1
+#define BUSTER_ASM_COMMON_BSS 2
 
 typedef enum AsmFragmentKind
 {
@@ -266,7 +266,7 @@ struct AsmAbsolute
 
 // Per Link symbol, the directives the source gave it: a binding directive (`.globl`, `.local`, `.weak`) and a `.size`.
 // The C checker applies them to a program symbol a template's name maps to, as clang's assembled module does. And an
-// `.lcomm` or a local's `.comm` (ASM_COMMON_BSS), whose local binding clang's assembler reports when C's definition of
+// `.lcomm` or a local's `.comm` (BUSTER_ASM_COMMON_BSS), whose local binding clang's assembler reports when C's definition of
 // the name is global (#1848).
 #define BUSTER_ASM_DIRECTIVE_BINDING 0x01
 #define BUSTER_ASM_DIRECTIVE_SIZE 0x02
@@ -2584,10 +2584,10 @@ struct AsmStringOperand
     bool narrow;
 };
 
-#define ASM_STRING_NONE 0
-#define ASM_STRING_MEMORY 1
-#define ASM_STRING_ACCUMULATOR 2
-#define ASM_STRING_PORT 3
+#define BUSTER_ASM_STRING_NONE 0
+#define BUSTER_ASM_STRING_MEMORY 1
+#define BUSTER_ASM_STRING_ACCUMULATOR 2
+#define BUSTER_ASM_STRING_PORT 3
 
 static AsmStringOperand asm_string_operand(const AsmParser* parser, uint32_t at, uint32_t end)
 {
@@ -2615,11 +2615,11 @@ static AsmStringOperand asm_string_operand(const AsmParser* parser, uint32_t at,
         {
             if (asm_is_case(parser, reg, accumulators[i]))
             {
-                result.kind = ASM_STRING_ACCUMULATOR;
+                result.kind = BUSTER_ASM_STRING_ACCUMULATOR;
                 result.width = (uint8_t)(1u << i);
             }
         }
-        result.kind = asm_is_case(parser, reg, "dx") ? ASM_STRING_PORT : result.kind;
+        result.kind = asm_is_case(parser, reg, "dx") ? BUSTER_ASM_STRING_PORT : result.kind;
     }
     else if (at < end && parser->tokens[at].kind == (intel ? '[' : '('))
     {
@@ -2627,7 +2627,7 @@ static AsmStringOperand asm_string_operand(const AsmParser* parser, uint32_t at,
         const bool shaped = base + 2 == end && parser->tokens[end - 1].kind == (intel ? ']' : ')') && (intel || parser->tokens[at + 1].kind == '%');
         const bool source = shaped && (asm_is_case(parser, base, "rsi") || asm_is_case(parser, base, "esi"));
         const bool destination = shaped && (asm_is_case(parser, base, "rdi") || asm_is_case(parser, base, "edi"));
-        result.kind = source || destination ? ASM_STRING_MEMORY : !intel && shaped && result.segment == 0 && asm_is_case(parser, base, "dx") ? ASM_STRING_PORT : ASM_STRING_NONE;
+        result.kind = source || destination ? BUSTER_ASM_STRING_MEMORY : !intel && shaped && result.segment == 0 && asm_is_case(parser, base, "dx") ? BUSTER_ASM_STRING_PORT : BUSTER_ASM_STRING_NONE;
         result.destination = destination;
         result.narrow = (source || destination) && asm_token_text(parser, base).pointer[0] != 'r' && asm_token_text(parser, base).pointer[0] != 'R';
     }
@@ -2692,12 +2692,12 @@ static uint32_t asm_string_operands(AsmParser* parser, String8* name, uint32_t e
         {
             const char shape = shapes[base][i];
             const AsmStringOperand* operand = &operands[i];
-            shaped &= shape == 'S' ? operand->kind == ASM_STRING_MEMORY && !operand->destination : shape == 'D' ? operand->kind == ASM_STRING_MEMORY && operand->destination :
-                      shape == 'A' ? operand->kind == ASM_STRING_ACCUMULATOR : operand->kind == ASM_STRING_PORT;
+            shaped &= shape == 'S' ? operand->kind == BUSTER_ASM_STRING_MEMORY && !operand->destination : shape == 'D' ? operand->kind == BUSTER_ASM_STRING_MEMORY && operand->destination :
+                      shape == 'A' ? operand->kind == BUSTER_ASM_STRING_ACCUMULATOR : operand->kind == BUSTER_ASM_STRING_PORT;
             agree &= operand->width == 0 || width == 0 || operand->width == width;
             width = width == 0 ? operand->width : width;
-            narrow |= operand->kind == ASM_STRING_MEMORY && operand->narrow;
-            wide |= operand->kind == ASM_STRING_MEMORY && !operand->narrow;
+            narrow |= operand->kind == BUSTER_ASM_STRING_MEMORY && operand->narrow;
+            wide |= operand->kind == BUSTER_ASM_STRING_MEMORY && !operand->narrow;
             segment = shape == 'S' && operand->segment != 0x3e ? operand->segment : segment;
             destination_segment &= shape != 'D' || operand->segment == 0 || operand->segment == 0x26;
         }
@@ -3465,13 +3465,13 @@ static void asm_common_directive(AsmParser* parser, uint32_t token, uint32_t end
         }
         else if (parser->result.error == 0)
         {
-            const uint8_t kind = local ? ASM_COMMON_BSS : ASM_COMMON_GLOBAL;
-            const bool repeated = symbol->common == ASM_COMMON_GLOBAL && kind == ASM_COMMON_GLOBAL;
+            const uint8_t kind = local ? BUSTER_ASM_COMMON_BSS : BUSTER_ASM_COMMON_GLOBAL;
+            const bool repeated = symbol->common == BUSTER_ASM_COMMON_GLOBAL && kind == BUSTER_ASM_COMMON_GLOBAL;
             // A global common made local and declared again (`.comm x,4,4`, `.local x`, then `.comm x` or `.lcomm x`):
             // GNU as keeps its first size, as for a repeated .comm, and places it in .bss with the new directive's
             // alignment, but at its common size past that place, as the symbol's value is still that size when
             // bss_alloc gives it its frag; the .bss it takes is twice the size (#1115).
-            const bool relocal = symbol->common == ASM_COMMON_GLOBAL && kind == ASM_COMMON_BSS;
+            const bool relocal = symbol->common == BUSTER_ASM_COMMON_GLOBAL && kind == BUSTER_ASM_COMMON_BSS;
             const uint32_t bytes = (repeated || relocal) && symbol->common_size != 0 ? (uint32_t)symbol->common_size : (uint32_t)size;
             uint32_t power = 1;
             while (power < bytes && power < 16)
@@ -3500,8 +3500,8 @@ static void asm_common_directive(AsmParser* parser, uint32_t token, uint32_t end
                 symbol->flags = (uint8_t)((symbol->flags & ~BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_OBJECT);
                 symbol->size = (AsmExpr){ .value = bytes };
                 symbol->has_size = true;
-                parser->common_count += kind == ASM_COMMON_GLOBAL;
-                if (kind == ASM_COMMON_BSS)
+                parser->common_count += kind == BUSTER_ASM_COMMON_GLOBAL;
+                if (kind == BUSTER_ASM_COMMON_BSS)
                 {
                     if (parser->common_last != 0)
                     {
@@ -3632,7 +3632,7 @@ static void asm_resolve_aliases(AsmParser* parser)
             symbol->alias = false;
             parser->alias_count -= 1;
         }
-        else if (symbol->alias && target->common == ASM_COMMON_GLOBAL)
+        else if (symbol->alias && target->common == BUSTER_ASM_COMMON_GLOBAL)
         {
             // GNU as refuses it too, whichever comes first (#1115): a common symbol has no place yet to be one of.
             asm_fail(parser, symbol->location, "a symbol can't be equated to a common symbol");
@@ -3756,9 +3756,9 @@ static void asm_resolve_aliases(AsmParser* parser)
 enum
 {
     ASM_DOT_NONE,
-#define X(id, text) ASM_DOT_##id,
-    BUSTER_ASM_DOTS(X)
-#undef X
+#define BUSTER_ASM_DOT_ENTRY(id, text) ASM_DOT_##id,
+    BUSTER_ASM_DOTS(BUSTER_ASM_DOT_ENTRY)
+#undef BUSTER_ASM_DOT_ENTRY
     ASM_DOT_COUNT,
     ASM_DOT_CFI = ASM_DOT_CFI_SECTIONS,
 };
@@ -3769,9 +3769,9 @@ _Static_assert(ASM_DOT_COUNT <= BUSTER_ASM_DOT_GROUPS * 8, "the directive keys' 
 // Each name after its dot, in 32 bytes with its zeros: one compare reads a whole name.
 static const char asm_dot_names[BUSTER_ASM_DOT_GROUPS * 8][32] __attribute__((aligned(64))) = {
     "",
-#define X(id, text) text,
-    BUSTER_ASM_DOTS(X)
-#undef X
+#define BUSTER_ASM_DOT_ENTRY(id, text) text,
+    BUSTER_ASM_DOTS(BUSTER_ASM_DOT_ENTRY)
+#undef BUSTER_ASM_DOT_ENTRY
 };
 
 // The directive `token` names, or ASM_DOT_NONE.
@@ -4151,7 +4151,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
                     // An alias of a symbol plus a constant, which may come later (asm_resolve_aliases): GCC's constant
                     // pools write one entry within another so (#1115: `.set .LC4, .LC11+4`).
                     const AsmSymbol* target = &parser->symbols[value.plus];
-                    const bool placed = target->defined || target->common == ASM_COMMON_BSS;
+                    const bool placed = target->defined || target->common == BUSTER_ASM_COMMON_BSS;
                     symbol->alias = true;
                     symbol->alias_target = value;
                     symbol->defined = true;
@@ -4988,32 +4988,32 @@ static uint32_t asm_leb_fragment_size(AsmParser* parser, const AsmFragment* frag
 //   1.0 s in all.
 // - A section whose last pass changed nothing has nothing to change, and one without branches changes only from its
 //   first due LEB128 on. One of LEB128s alone that nothing reads a place of, a debug section, only takes the due sizes.
-#define ASM_RELAX_PLAIN 0
-#define ASM_RELAX_ALIGN 1
-#define ASM_RELAX_LEB 2
-#define ASM_RELAX_BRANCH 3
+#define BUSTER_ASM_RELAX_PLAIN 0
+#define BUSTER_ASM_RELAX_ALIGN 1
+#define BUSTER_ASM_RELAX_LEB 2
+#define BUSTER_ASM_RELAX_BRANCH 3
 // A short branch whose target the pass reaches after it with no alignment between them: the stretch moves both.
-#define ASM_RELAX_NEAR 4
+#define BUSTER_ASM_RELAX_NEAR 4
 // An alignment whose padding alone parts a line row from the row before it (asm_relax_seams).
-#define ASM_RELAX_SEAM 4
+#define BUSTER_ASM_RELAX_SEAM 4
 // A LEB128's own bits. A signed one. One whose size no label's place changes, a constant's or a view number's. One of
 // a view number. One asm_relax_lebs leaves to asm_leb_fragment_size: its value isn't a label's place, two labels'
 // difference or a constant in range, or the directive is an error.
-#define ASM_RELAX_SIGNED 4
-#define ASM_RELAX_FIXED 8
-#define ASM_RELAX_VIEW 16
-#define ASM_RELAX_ODD 32
+#define BUSTER_ASM_RELAX_SIGNED 4
+#define BUSTER_ASM_RELAX_FIXED 8
+#define BUSTER_ASM_RELAX_VIEW 16
+#define BUSTER_ASM_RELAX_ODD 32
 // A LEB128's due size that asm_leb_fragment_size gives.
-#define ASM_RELAX_ASKED 255
+#define BUSTER_ASM_RELAX_ASKED 255
 // A section's state between passes: its last pass changed a size, it has LEB128s, one of them is due a new size, a
 // LEB128 somewhere reads a label of the section, it has short branches, and its events are LEB128s alone with no line
 // row in it.
-#define ASM_RELAX_ACTIVE 1
-#define ASM_RELAX_SWEPT 2
-#define ASM_RELAX_DUE 4
-#define ASM_RELAX_AIMED 8
-#define ASM_RELAX_BRANCHY 16
-#define ASM_RELAX_LOOSE 32
+#define BUSTER_ASM_RELAX_ACTIVE 1
+#define BUSTER_ASM_RELAX_SWEPT 2
+#define BUSTER_ASM_RELAX_DUE 4
+#define BUSTER_ASM_RELAX_AIMED 8
+#define BUSTER_ASM_RELAX_BRANCHY 16
+#define BUSTER_ASM_RELAX_LOOSE 32
 
 // The sections' events, a column each, in the sections' order.
 typedef struct AsmRelax AsmRelax;
@@ -5040,7 +5040,7 @@ struct AsmRelax
     // By fragment id, the events before the fragment when asm_relax_first reached it: a label's anchor.
     uint32_t* before;
     // The LEB128s that aren't fixed, in the events' order: the event, the anchors of the label it adds and of the one
-    // it takes away, the constant past their ends, and its ASM_RELAX_SIGNED and _ODD.
+    // it takes away, the constant past their ends, and its BUSTER_ASM_RELAX_SIGNED and _ODD.
     uint32_t* leb_events;
     uint32_t* leb_added;
     uint32_t* leb_taken;
@@ -5072,7 +5072,7 @@ struct AsmRelax
 
 static void asm_relax_add(AsmRelax* relax, const AsmFragment* fragment, uint32_t id, uint32_t region, uint32_t role)
 {
-    const bool align = role == ASM_RELAX_ALIGN;
+    const bool align = role == BUSTER_ASM_RELAX_ALIGN;
     const uint32_t e = relax->event_count;
     relax->roles[e] = (uint8_t)role;
     relax->ends[e] = fragment->offset + fragment->size;
@@ -5089,7 +5089,7 @@ static uint32_t asm_relax_role(const AsmRelax* relax, const AsmFragment* fragmen
 {
     const bool leb = fragment->kind == ASM_ULEB || fragment->kind == ASM_SLEB;
     const bool branch = (relax->branches[id / 64] >> (id % 64) & 1) != 0;
-    return leb ? ASM_RELAX_LEB : branch ? ASM_RELAX_BRANCH : ASM_RELAX_PLAIN;
+    return leb ? BUSTER_ASM_RELAX_LEB : branch ? BUSTER_ASM_RELAX_BRANCH : BUSTER_ASM_RELAX_PLAIN;
 }
 
 // GNU as's first addresses, every branch short and every LEB128 one byte, recording the section's events. The offsets
@@ -5114,8 +5114,8 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
             const uint32_t padding = -offset & (fragment->alignment - 1);
             fragment->size = padding <= fragment->maximum ? padding : 0;
             fragment->offset = offset;
-            asm_relax_add(relax, fragment, id, region, ASM_RELAX_ALIGN);
-            roles |= 1u << ASM_RELAX_ALIGN;
+            asm_relax_add(relax, fragment, id, region, BUSTER_ASM_RELAX_ALIGN);
+            roles |= 1u << BUSTER_ASM_RELAX_ALIGN;
             region += 1;
             offset += fragment->size;
             at += 1;
@@ -5124,7 +5124,7 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
         {
             fragment->offset = offset;
             const uint32_t role = asm_relax_role(relax, fragment, id);
-            if (role != ASM_RELAX_PLAIN)
+            if (role != BUSTER_ASM_RELAX_PLAIN)
             {
                 asm_relax_add(relax, fragment, id, region, role);
                 roles |= 1u << role;
@@ -5139,9 +5139,9 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
     }
     parser->sections[section].size = offset;
     // A section's first pass is due where it has branches; its alignments pad as they will until something moves them.
-    const bool branchy = (roles >> ASM_RELAX_BRANCH & 1) != 0;
-    const bool loose = roles == 1u << ASM_RELAX_LEB && parser->sections[section].line_last == 0;
-    relax->states[section] = (uint8_t)((branchy ? ASM_RELAX_BRANCHY | ASM_RELAX_ACTIVE : 0) | ((roles >> ASM_RELAX_LEB & 1) != 0 ? ASM_RELAX_SWEPT : 0) | (loose ? ASM_RELAX_LOOSE : 0));
+    const bool branchy = (roles >> BUSTER_ASM_RELAX_BRANCH & 1) != 0;
+    const bool loose = roles == 1u << BUSTER_ASM_RELAX_LEB && parser->sections[section].line_last == 0;
+    relax->states[section] = (uint8_t)((branchy ? BUSTER_ASM_RELAX_BRANCHY | BUSTER_ASM_RELAX_ACTIVE : 0) | ((roles >> BUSTER_ASM_RELAX_LEB & 1) != 0 ? BUSTER_ASM_RELAX_SWEPT : 0) | (loose ? BUSTER_ASM_RELAX_LOOSE : 0));
 }
 
 // A fragment's anchor, an event's index plus one, or 0 for its section's start: the events before the fragment are
@@ -5165,7 +5165,7 @@ static void asm_relax_targets(AsmParser* parser, AsmRelax* relax)
 {
     for (uint32_t e = 0; e < relax->event_count; e += 1)
     {
-        if (relax->roles[e] == ASM_RELAX_BRANCH)
+        if (relax->roles[e] == BUSTER_ASM_RELAX_BRANCH)
         {
             const AsmInstruction* instruction = &parser->instructions[parser->fragments[relax->fragments[e]].instruction];
             __int128 local = 0;
@@ -5177,8 +5177,8 @@ static void asm_relax_targets(AsmParser* parser, AsmRelax* relax)
             relax->locals[e] = local > reach ? reach : local < -reach ? -reach : (int32_t)local;
             relax->anchors[e] = anchor;
             // An anchor the pass reaches after the branch, or the branch itself, with no alignment up to it.
-            const bool near = anchor > e && relax->regions[anchor - 1] + (relax->roles[anchor - 1] == ASM_RELAX_ALIGN) == relax->regions[e];
-            relax->roles[e] = (uint8_t)(ASM_RELAX_BRANCH | (near ? ASM_RELAX_NEAR : 0));
+            const bool near = anchor > e && relax->regions[anchor - 1] + (relax->roles[anchor - 1] == BUSTER_ASM_RELAX_ALIGN) == relax->regions[e];
+            relax->roles[e] = (uint8_t)(BUSTER_ASM_RELAX_BRANCH | (near ? BUSTER_ASM_RELAX_NEAR : 0));
         }
     }
 }
@@ -5205,12 +5205,12 @@ static void asm_relax_seams(const AsmParser* parser, AsmRelax* relax)
         uint32_t bytes = parser->fragments[row->fragment].offset - parser->fragments[from].offset;
         relax->row_locals[r] = parser->fragments[row->fragment].offset - (anchor != 0 ? relax->ends[anchor - 1] : 0);
         // Joined to the previous row whatever the seams do, and joined where every seam between them is empty.
-        const bool follows = row->previous != 0 && row->view_kind != ASM_VIEW_RESET;
+        const bool follows = row->previous != 0 && row->view_kind != BUSTER_ASM_VIEW_RESET;
         const bool joined = follows && low == high && bytes == 0;
         bool seamed = follows;
         for (uint32_t e = low; e < high && seamed; e += 1)
         {
-            seamed = relax->roles[e] == ASM_RELAX_ALIGN && bytes >= relax->sizes[e];
+            seamed = relax->roles[e] == BUSTER_ASM_RELAX_ALIGN && bytes >= relax->sizes[e];
             bytes -= relax->sizes[e];
         }
         seamed = seamed && bytes == 0;
@@ -5229,7 +5229,7 @@ static void asm_relax_seams(const AsmParser* parser, AsmRelax* relax)
         const uint32_t high = marked ? relax->before[row->fragment] : 0;
         for (uint32_t e = low; e < high; e += 1)
         {
-            relax->roles[e] = ASM_RELAX_ALIGN | ASM_RELAX_SEAM;
+            relax->roles[e] = BUSTER_ASM_RELAX_ALIGN | BUSTER_ASM_RELAX_SEAM;
         }
         if (marked)
         {
@@ -5264,7 +5264,7 @@ static void asm_relax_views(const AsmParser* parser, AsmRelax* relax)
 {
     for (uint32_t e = 0; e < relax->event_count; e += 1)
     {
-        if ((relax->roles[e] & 3) == ASM_RELAX_LEB && (relax->roles[e] & ASM_RELAX_VIEW) != 0)
+        if ((relax->roles[e] & 3) == BUSTER_ASM_RELAX_LEB && (relax->roles[e] & BUSTER_ASM_RELAX_VIEW) != 0)
         {
             const AsmFragment* fragment = &parser->fragments[relax->fragments[e]];
             relax->anchors[e] = asm_leb_size(parser->line_rows[parser->symbols[fragment->expression.plus].view - 1].view, fragment->kind == ASM_SLEB);
@@ -5284,7 +5284,7 @@ static void asm_relax_operands(const AsmParser* parser, AsmRelax* relax)
         relax->leb_begin[section] = relax->leb_count;
         for (uint32_t e = relax->event_begin[section]; e < relax->event_begin[section + 1]; e += 1)
         {
-            if (relax->roles[e] == ASM_RELAX_LEB)
+            if (relax->roles[e] == BUSTER_ASM_RELAX_LEB)
             {
                 const AsmFragment* fragment = &parser->fragments[relax->fragments[e]];
                 const AsmExpr expression = fragment->expression;
@@ -5295,14 +5295,14 @@ static void asm_relax_operands(const AsmParser* parser, AsmRelax* relax)
                 const bool ranged = is_signed ? expression.value >= INT64_MIN && expression.value <= INT64_MAX : expression.value >= 0 && expression.value <= (__int128)UINT64_MAX;
                 const bool plain = expression.relocation == ASM_RELOCATION_NONE && (plus == 0 || !plus->absolute) && (minus == 0 || !minus->absolute);
                 const bool view = plain && plus != 0 && plus->view != 0;
-                uint32_t kind = ASM_RELAX_ODD;
+                uint32_t kind = BUSTER_ASM_RELAX_ODD;
                 uint32_t added = 0;
                 uint32_t taken = 0;
                 __int128 constant = 0;
                 if (view)
                 {
-                    kind = minus == 0 && expression.value == 0 ? ASM_RELAX_FIXED | ASM_RELAX_VIEW : ASM_RELAX_ODD;
-                    relax->views_odd |= kind == ASM_RELAX_ODD;
+                    kind = minus == 0 && expression.value == 0 ? BUSTER_ASM_RELAX_FIXED | BUSTER_ASM_RELAX_VIEW : BUSTER_ASM_RELAX_ODD;
+                    relax->views_odd |= kind == BUSTER_ASM_RELAX_ODD;
                 }
                 else if (plain && minus != 0)
                 {
@@ -5327,20 +5327,20 @@ static void asm_relax_operands(const AsmParser* parser, AsmRelax* relax)
                 else if (plain && ranged)
                 {
                     relax->anchors[e] = asm_leb_size(expression.value, is_signed);
-                    kind = ASM_RELAX_FIXED;
+                    kind = BUSTER_ASM_RELAX_FIXED;
                 }
-                if ((kind & ASM_RELAX_FIXED) == 0)
+                if ((kind & BUSTER_ASM_RELAX_FIXED) == 0)
                 {
                     const uint32_t k = relax->leb_count;
                     relax->leb_events[k] = e;
                     relax->leb_added[k] = added;
                     relax->leb_taken[k] = taken;
                     relax->leb_constants[k] = (int64_t)constant;
-                    relax->leb_kinds[k] = (uint8_t)((is_signed ? ASM_RELAX_SIGNED : 0) | kind);
+                    relax->leb_kinds[k] = (uint8_t)((is_signed ? BUSTER_ASM_RELAX_SIGNED : 0) | kind);
                     relax->leb_count = k + 1;
-                    relax->states[parser->fragments[plus != 0 && kind == 0 ? plus->fragment : relax->fragments[e]].section] |= kind == 0 ? ASM_RELAX_AIMED : 0;
+                    relax->states[parser->fragments[plus != 0 && kind == 0 ? plus->fragment : relax->fragments[e]].section] |= kind == 0 ? BUSTER_ASM_RELAX_AIMED : 0;
                 }
-                relax->roles[e] = (uint8_t)(ASM_RELAX_LEB | (is_signed ? ASM_RELAX_SIGNED : 0) | kind);
+                relax->roles[e] = (uint8_t)(BUSTER_ASM_RELAX_LEB | (is_signed ? BUSTER_ASM_RELAX_SIGNED : 0) | kind);
             }
         }
     }
@@ -5351,11 +5351,11 @@ static void asm_relax_operands(const AsmParser* parser, AsmRelax* relax)
 // Notes that the event `e` of the section is due a new size.
 static void asm_relax_due(AsmRelax* relax, uint32_t section, uint32_t e, uint32_t size)
 {
-    const bool first = (relax->states[section] & ASM_RELAX_DUE) == 0;
+    const bool first = (relax->states[section] & BUSTER_ASM_RELAX_DUE) == 0;
     relax->dues[e] = (uint8_t)size;
     relax->due_low[section] = first || e < relax->due_low[section] ? e : relax->due_low[section];
     relax->due_high[section] = first || e > relax->due_high[section] ? e : relax->due_high[section];
-    relax->states[section] |= ASM_RELAX_DUE;
+    relax->states[section] |= BUSTER_ASM_RELAX_DUE;
 }
 
 // A section's fixed LEB128s whose size isn't the one recorded, sixteen events at a time: all of them before the first
@@ -5368,8 +5368,8 @@ static void asm_relax_fixed(AsmRelax* relax, uint32_t section)
         const uint32_t count = last - e < 16 ? last - e : 16;
         const __mmask16 live = (__mmask16)_bzhi_u32(0xffff, count);
         const __m128i roles = _mm_maskz_loadu_epi8(live, relax->roles + e);
-        const __m128i fixed = _mm_set1_epi8(ASM_RELAX_LEB | ASM_RELAX_FIXED);
-        const __mmask16 lanes = _mm_cmpeq_epi8_mask(_mm_and_si128(roles, _mm_set1_epi8(3 | ASM_RELAX_FIXED)), fixed);
+        const __m128i fixed = _mm_set1_epi8(BUSTER_ASM_RELAX_LEB | BUSTER_ASM_RELAX_FIXED);
+        const __mmask16 lanes = _mm_cmpeq_epi8_mask(_mm_and_si128(roles, _mm_set1_epi8(3 | BUSTER_ASM_RELAX_FIXED)), fixed);
         const __m512i sized = _mm512_maskz_loadu_epi32(lanes, relax->anchors + e);
         uint32_t due = _mm512_cmpneq_epi32_mask(sized, _mm512_maskz_loadu_epi32(lanes, relax->sizes + e));
         while (due != 0)
@@ -5398,14 +5398,14 @@ static bool asm_relax_lebs(AsmRelax* relax, uint32_t section, bool every)
         const uint32_t count = last - k < 8 ? last - k : 8;
         const __mmask8 live = (__mmask8)_bzhi_u32(0xff, count);
         const __m128i kinds = _mm_maskz_loadu_epi8(live, relax->leb_kinds + k);
-        const __mmask8 odd = (__mmask8)_mm_test_epi8_mask(kinds, _mm_set1_epi8(ASM_RELAX_ODD));
+        const __mmask8 odd = (__mmask8)_mm_test_epi8_mask(kinds, _mm_set1_epi8(BUSTER_ASM_RELAX_ODD));
         const __m256i plus = _mm256_sub_epi32(_mm256_maskz_loadu_epi32(live, relax->leb_added + k), _mm256_set1_epi32(1));
         const __m256i minus = _mm256_sub_epi32(_mm256_maskz_loadu_epi32(live, relax->leb_taken + k), _mm256_set1_epi32(1));
         const __mmask8 moved = _mm256_cmplt_epu32_mask(_mm256_sub_epi32(plus, low), span) | _mm256_cmplt_epu32_mask(_mm256_sub_epi32(minus, low), span);
         if ((every ? live : (__mmask8)(odd | (live & moved))) != 0)
         {
             const __mmask8 placed = live & (__mmask8)~odd;
-            const __mmask8 is_signed = (__mmask8)_mm_test_epi8_mask(kinds, _mm_set1_epi8(ASM_RELAX_SIGNED));
+            const __mmask8 is_signed = (__mmask8)_mm_test_epi8_mask(kinds, _mm_set1_epi8(BUSTER_ASM_RELAX_SIGNED));
             const __m256i events = _mm256_maskz_loadu_epi32(live, relax->leb_events + k);
             const __m256i added = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), placed & _mm256_cmpneq_epi32_mask(plus, none), plus, relax->ends, 4);
             const __m256i taken = _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), placed & _mm256_cmpneq_epi32_mask(minus, none), minus, relax->ends, 4);
@@ -5418,7 +5418,7 @@ static bool asm_relax_lebs(AsmRelax* relax, uint32_t section, bool every)
             // A byte for each seven bits: 37 / 256 is a seventh for 7 to 70.
             const __m256i bytes = _mm512_cvtepi64_epi32(_mm512_srli_epi64(_mm512_mullo_epi64(_mm512_add_epi64(bits, _mm512_set1_epi64(6)), _mm512_set1_epi64(37)), 8));
             const __mmask8 asked = odd | (placed & (__mmask8)~is_signed & _mm512_movepi64_mask(values));
-            const __m256i sized = _mm256_mask_mov_epi32(bytes, asked, _mm256_set1_epi32(ASM_RELAX_ASKED));
+            const __m256i sized = _mm256_mask_mov_epi32(bytes, asked, _mm256_set1_epi32(BUSTER_ASM_RELAX_ASKED));
             uint32_t due = asked | (placed & _mm256_cmpneq_epi32_mask(bytes, sizes));
             asks |= asked != 0;
             while (due != 0)
@@ -5459,10 +5459,10 @@ static bool asm_relax_pass(AsmParser* parser, AsmRelax* relax, uint32_t section,
         const __mmask16 live = (__mmask16)_bzhi_u32(0xffff, count);
         const __m128i roles = _mm_maskz_loadu_epi8(live, relax->roles + e);
         const __m128i role = _mm_and_si128(roles, _mm_set1_epi8(3));
-        const __mmask16 branch = _mm_cmpeq_epi8_mask(role, _mm_set1_epi8(ASM_RELAX_BRANCH));
-        const __mmask16 align = _mm_cmpeq_epi8_mask(role, _mm_set1_epi8(ASM_RELAX_ALIGN));
-        const __mmask16 leb = _mm_mask_test_epi8_mask(_mm_cmpeq_epi8_mask(role, _mm_set1_epi8(ASM_RELAX_LEB)), _mm_maskz_loadu_epi8(live, relax->dues + e), _mm_set1_epi8(-1));
-        const __mmask16 near = _mm_mask_test_epi8_mask(branch, roles, _mm_set1_epi8(ASM_RELAX_NEAR));
+        const __mmask16 branch = _mm_cmpeq_epi8_mask(role, _mm_set1_epi8(BUSTER_ASM_RELAX_BRANCH));
+        const __mmask16 align = _mm_cmpeq_epi8_mask(role, _mm_set1_epi8(BUSTER_ASM_RELAX_ALIGN));
+        const __mmask16 leb = _mm_mask_test_epi8_mask(_mm_cmpeq_epi8_mask(role, _mm_set1_epi8(BUSTER_ASM_RELAX_LEB)), _mm_maskz_loadu_epi8(live, relax->dues + e), _mm_set1_epi8(-1));
+        const __mmask16 near = _mm_mask_test_epi8_mask(branch, roles, _mm_set1_epi8(BUSTER_ASM_RELAX_NEAR));
         const __m512i sizes = _mm512_maskz_loadu_epi32(live, relax->sizes + e);
         const __m512i anchors = _mm512_maskz_loadu_epi32(live, relax->anchors + e);
         const __m512i locals = _mm512_maskz_loadu_epi32(live, relax->locals + e);
@@ -5512,13 +5512,13 @@ static bool asm_relax_pass(AsmParser* parser, AsmRelax* relax, uint32_t section,
             else if ((leb >> lane & 1) != 0)
             {
                 // An asked one reads its labels' fragments, which asm_layout placed where the last round put them.
-                sized = relax->dues[e] == ASM_RELAX_ASKED ? asm_leb_fragment_size(parser, fragment) : relax->dues[e];
+                sized = relax->dues[e] == BUSTER_ASM_RELAX_ASKED ? asm_leb_fragment_size(parser, fragment) : relax->dues[e];
                 relax->dues[e] = 0;
             }
             else if ((align >> lane & 1) != 0)
             {
                 sized = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(_mm512_maskz_compress_epi32((__mmask16)(1u << lane), padded)));
-                relax->views_stale |= (relax->roles[e] & ASM_RELAX_SEAM) != 0 && (sized == 0) != (size == 0);
+                relax->views_stale |= (relax->roles[e] & BUSTER_ASM_RELAX_SEAM) != 0 && (sized == 0) != (size == 0);
             }
             else
             {
@@ -5528,7 +5528,7 @@ static bool asm_relax_pass(AsmParser* parser, AsmRelax* relax, uint32_t section,
                 instruction->record.form += 1;
                 fragment->size += growth;
                 sized = size + growth;
-                relax->roles[e] = ASM_RELAX_PLAIN;
+                relax->roles[e] = BUSTER_ASM_RELAX_PLAIN;
             }
             relax->sizes[e] = sized;
             relax->ends[e] = end + sized - size;
@@ -5547,7 +5547,7 @@ static bool asm_relax_pass(AsmParser* parser, AsmRelax* relax, uint32_t section,
         asm_fail(parser, 0, "section exceeds the 256 MiB layout limit");
     }
     parser->sections[section].size = (uint32_t)size;
-    if ((relax->states[section] & ASM_RELAX_AIMED) != 0 && moved_low < moved_high)
+    if ((relax->states[section] & BUSTER_ASM_RELAX_AIMED) != 0 && moved_low < moved_high)
     {
         relax->moved_low = relax->moved_low < moved_low ? relax->moved_low : moved_low;
         relax->moved_high = relax->moved_high > moved_high ? relax->moved_high : moved_high;
@@ -5572,7 +5572,7 @@ static bool asm_relax_loose(AsmParser* parser, AsmRelax* relax, uint32_t section
         while (due != 0)
         {
             const uint32_t at = e + (uint32_t)_tzcnt_u64(due);
-            const uint32_t sized = relax->dues[at] == ASM_RELAX_ASKED ? asm_leb_fragment_size(parser, &parser->fragments[relax->fragments[at]]) : relax->dues[at];
+            const uint32_t sized = relax->dues[at] == BUSTER_ASM_RELAX_ASKED ? asm_leb_fragment_size(parser, &parser->fragments[relax->fragments[at]]) : relax->dues[at];
             stretch += (int64_t)sized - (int64_t)relax->sizes[at];
             stretched |= sized != relax->sizes[at];
             relax->sizes[at] = sized;
@@ -5671,7 +5671,7 @@ static void asm_layout(AsmParser* parser)
             uint64_t lebs = 0;
             for (uint32_t e = 0; e < relax.event_count; e += 1)
             {
-                lebs += relax.roles[e] == ASM_RELAX_LEB;
+                lebs += relax.roles[e] == BUSTER_ASM_RELAX_LEB;
             }
             relax.lebs = lebs != 0;
             relax.limit += lebs * 9;
@@ -5710,7 +5710,7 @@ static void asm_layout(AsmParser* parser)
                 bool asks = false;
                 for (uint32_t section = 1; relax.lebs && section < parser->section_count; section += 1)
                 {
-                    if ((relax.states[section] & ASM_RELAX_SWEPT) != 0)
+                    if ((relax.states[section] & BUSTER_ASM_RELAX_SWEPT) != 0)
                     {
                         if (every)
                         {
@@ -5734,14 +5734,14 @@ static void asm_layout(AsmParser* parser)
                 for (uint32_t section = 1; section < parser->section_count; section += 1)
                 {
                     const uint32_t state = relax.states[section];
-                    const bool branchy = (state & ASM_RELAX_BRANCHY) != 0;
-                    if ((state & ASM_RELAX_DUE) != 0 || (branchy && (state & ASM_RELAX_ACTIVE) != 0))
+                    const bool branchy = (state & BUSTER_ASM_RELAX_BRANCHY) != 0;
+                    if ((state & BUSTER_ASM_RELAX_DUE) != 0 || (branchy && (state & BUSTER_ASM_RELAX_ACTIVE) != 0))
                     {
                         const uint32_t from = branchy ? relax.event_begin[section] : relax.due_low[section];
                         const uint32_t until = branchy ? relax.event_begin[section + 1] : relax.due_high[section];
-                        const bool loose = (state & (ASM_RELAX_LOOSE | ASM_RELAX_AIMED)) == ASM_RELAX_LOOSE;
+                        const bool loose = (state & (BUSTER_ASM_RELAX_LOOSE | BUSTER_ASM_RELAX_AIMED)) == BUSTER_ASM_RELAX_LOOSE;
                         const bool changed = loose ? asm_relax_loose(parser, &relax, section) : asm_relax_pass(parser, &relax, section, from, until);
-                        relax.states[section] = (uint8_t)((state & ~(ASM_RELAX_ACTIVE | ASM_RELAX_DUE)) | (changed ? ASM_RELAX_ACTIVE : 0));
+                        relax.states[section] = (uint8_t)((state & ~(BUSTER_ASM_RELAX_ACTIVE | BUSTER_ASM_RELAX_DUE)) | (changed ? BUSTER_ASM_RELAX_ACTIVE : 0));
                         stretched |= changed;
                     }
                 }
@@ -6260,8 +6260,8 @@ static void asm_emit(AsmParser* parser)
         const uint8_t type = symbol->flags & BUSTER_LINK_SYMBOL_TYPE;
         // A global common (#147's representation, BUSTER_LINK_SYMBOL_COMMON): a symbol of its own zero-filled atom,
         // which the object writer leaves to the linker as SHN_COMMON, its value the atom's alignment (#1115).
-        const bool common = symbol->common == ASM_COMMON_GLOBAL && !symbol->defined;
-        if (symbol->common == ASM_COMMON_GLOBAL && symbol->defined)
+        const bool common = symbol->common == BUSTER_ASM_COMMON_GLOBAL && !symbol->defined;
+        if (symbol->common == BUSTER_ASM_COMMON_GLOBAL && symbol->defined)
         {
             asm_fail(parser, symbol->location, "duplicate symbol definition");
         }
@@ -6322,7 +6322,7 @@ static void asm_emit(AsmParser* parser)
             {
                 parser->result.directives[symbol->link] |=
                     (uint8_t)((symbol->explicit_binding ? BUSTER_ASM_DIRECTIVE_BINDING : 0) | (symbol->has_size ? BUSTER_ASM_DIRECTIVE_SIZE : 0) |
-                              (symbol->common == ASM_COMMON_BSS ? BUSTER_ASM_DIRECTIVE_LOCAL_COMMON : 0));
+                              (symbol->common == BUSTER_ASM_COMMON_BSS ? BUSTER_ASM_DIRECTIVE_LOCAL_COMMON : 0));
             }
         }
     }

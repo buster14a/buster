@@ -687,7 +687,11 @@ static bool link_test_fixup_ranges(void)
 {
     LinkTestTally tally = { .check = "fixup ranges" };
     LinkTestArenas arenas = link_test_reserve();
-    enum { FIRST_COUNT = 128, TOTAL = FIRST_COUNT + 9 };
+    enum
+    {
+        FIRST_COUNT = 128,
+        TOTAL = FIRST_COUNT + 9,
+    };
     uint8_t bytes[2][8 * TOTAL];
     Link link;
     const LinkCapacity capacity = {

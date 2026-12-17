@@ -871,8 +871,8 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
                 for (uint32_t index = 0; moved[owner] != 0 && index < parts[p].meaning_count; index += 1)
                 {
                     const uint64_t meaning = parts[p].meanings[index];
-                    const bool linked = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT == EXECUTABLE_DEBUG_SYMBOL;
-                    moved[owner][index] = linked ? EXECUTABLE_DEBUG_SYMBOL << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT | state->symbols[meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK] : meaning;
+                    const bool linked = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT == BUSTER_EXECUTABLE_DEBUG_SYMBOL;
+                    moved[owner][index] = linked ? BUSTER_EXECUTABLE_DEBUG_SYMBOL << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT | state->symbols[meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK] : meaning;
                 }
             }
             parts[p].meanings = parts[p].meanings != 0 && owner < foreign->object_count ? moved[owner] : parts[p].meanings;

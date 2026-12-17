@@ -170,7 +170,8 @@ nothing, since the queue tested it before it landed.
   its line; `else` gets a line of its own), `statements` (nothing after a
   statement's `;` on its line, bar the `break;` that ends a one-line `case`
   arm), `fields` (one field a declaration, one enumerator a line), `tabs`,
-  `goto` and `macros` (the `BUSTER_` prefix). `paths` fails a repository path
+  `goto` and `macros` (the `BUSTER_` prefix; a fallback `#define NAME` under its
+  own `#ifndef NAME` and `#define main` aside). `paths` fails a repository path
   with a file extension that those files' comments or a Markdown file name and
   Git doesn't track; a path inside a longer one (a URL, another repository's)
   or with a component in capitals (`NAME.c`) is not read as one. Macro bodies

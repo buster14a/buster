@@ -95,24 +95,24 @@
 #include <llvm-c/TargetMachine.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 
-#define PRESPLIT_ALIAS_SUFFIX ".buster_split"
+#define BUSTER_PRESPLIT_ALIAS_SUFFIX ".buster_split"
 // --first's sections (presplit_order_first): a listed function's, and part 0's other functions' of that section.
-#define PRESPLIT_FIRST_SUFFIX ".buster_first."
-#define PRESPLIT_REST_SUFFIX ".buster_rest"
-#define PRESPLIT_FIRST_SECTIONS 4
+#define BUSTER_PRESPLIT_FIRST_SUFFIX ".buster_first."
+#define BUSTER_PRESPLIT_REST_SUFFIX ".buster_rest"
+#define BUSTER_PRESPLIT_FIRST_SECTIONS 4
 // A part is a bit of a 64-bit mask, and the data part one more.
-#define PRESPLIT_MAXIMUM_PARTS 62
+#define BUSTER_PRESPLIT_MAXIMUM_PARTS 62
 // Each instruction counts one, and each function this much more: a function's own cost to the optimizer.
-#define PRESPLIT_FUNCTION_COST 8
-#define PRESPLIT_DEFAULT_IMPORT 100
-#define PRESPLIT_DEFAULT_ANCHOR 24
-#define PRESPLIT_DEFAULT_COHERE 150000
-#define PRESPLIT_PATH_BYTES 4096
+#define BUSTER_PRESPLIT_FUNCTION_COST 8
+#define BUSTER_PRESPLIT_DEFAULT_IMPORT 100
+#define BUSTER_PRESPLIT_DEFAULT_ANCHOR 24
+#define BUSTER_PRESPLIT_DEFAULT_COHERE 150000
+#define BUSTER_PRESPLIT_PATH_BYTES 4096
 // An optnone function's weight is its cost over this.
-#define PRESPLIT_INERT_SHARE 4
-#define PRESPLIT_DEFAULT_SPREAD 1
+#define BUSTER_PRESPLIT_INERT_SHARE 4
+#define BUSTER_PRESPLIT_DEFAULT_SPREAD 1
 // --report names every function of at least this cost.
-#define PRESPLIT_REPORT_COST 5000
+#define BUSTER_PRESPLIT_REPORT_COST 5000
 
 // split_bitcode.cpp: `module`'s clone with the `count` definitions in `keep` and declarations of the rest, the bodies
 // it keeps but doesn't own without their debug information, and its struct types without names; and a module's bitcode
@@ -240,7 +240,7 @@ struct PresplitPlan
     bool* promoted;
     // --first's list, and the named sections whose functions it put first (presplit_order_first).
     const char* first;
-    char* first_sections[PRESPLIT_FIRST_SECTIONS];
+    char* first_sections[BUSTER_PRESPLIT_FIRST_SECTIONS];
     uint32_t first_section_count;
     bool verify;
     bool report;
@@ -427,7 +427,7 @@ static void presplit_scan(PresplitPlan* plan, PresplitFunction* entry)
             }
         }
     }
-    entry->cost = count + PRESPLIT_FUNCTION_COST;
+    entry->cost = count + BUSTER_PRESPLIT_FUNCTION_COST;
     // LLVM's inliner raises its threshold by 150% for a callee whose instructions are more than half vectors, by 75%
     // for more than a tenth: asm_word_registers_vector, 721 unoptimized instructions and 337 left by SROA, inlined at
     // cost 710 against a threshold of 1574 into the assembler's register cache.
@@ -873,7 +873,7 @@ static void presplit_content_names(PresplitPlan* plan)
                 uint64_t hash = presplit_hash((const char*)shape, sizeof(shape));
                 hash = presplit_mix(hash, presplit_type_hash(LLVMGlobalGetValueType(global)));
                 hash = presplit_mix(hash, presplit_constant_hash(LLVMGetInitializer(global)));
-                char fresh[PRESPLIT_PATH_BYTES];
+                char fresh[BUSTER_PRESPLIT_PATH_BYTES];
                 int written = presplit_content_name(fresh, sizeof(fresh), name, stem, hash, 0);
                 if (written != 0 && LLVMGetNamedGlobal(plan->module, fresh) != 0)
                 {
@@ -1040,7 +1040,7 @@ static void presplit_assign(PresplitPlan* plan)
         const PresplitFunction* entry = &plan->functions[i];
         if (entry->defined)
         {
-            const uint64_t weight = entry->inert ? entry->cost / PRESPLIT_INERT_SHARE : entry->cost;
+            const uint64_t weight = entry->inert ? entry->cost / BUSTER_PRESPLIT_INERT_SHARE : entry->cost;
             plan->files[entry->file].cost += weight;
             total += weight;
             defined += 1;
@@ -1088,7 +1088,7 @@ static void presplit_assign(PresplitPlan* plan)
         }
         const PresplitFile* source = &plan->files[file];
         entry->part = (uint32_t)(((source->hash >> 20) % plan->parts + slice % source->run) % plan->parts);
-        before += entry->inert ? entry->cost / PRESPLIT_INERT_SHARE : entry->cost;
+        before += entry->inert ? entry->cost / BUSTER_PRESPLIT_INERT_SHARE : entry->cost;
     }
     free(order);
 }
@@ -1367,7 +1367,7 @@ static void presplit_plan(PresplitPlan* plan)
             entry->always = always;
             entry->inert = presplit_has_attribute(entry->function, "optnone");
             entry->opaque = presplit_has_attribute(entry->function, "noinline") || entry->inert || presplit_has_attribute(entry->function, "naked");
-            const bool small = plan->simplified_size ? entry->import_size <= plan->import_limit : entry->cost <= plan->import_limit + PRESPLIT_FUNCTION_COST;
+            const bool small = plan->simplified_size ? entry->import_size <= plan->import_limit : entry->cost <= plan->import_limit + BUSTER_PRESPLIT_FUNCTION_COST;
             entry->importable = !entry->opaque && !entry->pinned && (always || small);
         }
     }
@@ -1563,8 +1563,8 @@ static bool presplit_part(const PresplitPlan* plan, uint32_t part, const char* p
         {
             if (strcmp(section, plan->first_sections[s]) == 0)
             {
-                char rest[PRESPLIT_PATH_BYTES];
-                snprintf(rest, sizeof(rest), "%s" PRESPLIT_REST_SUFFIX, plan->first_sections[s]);
+                char rest[BUSTER_PRESPLIT_PATH_BYTES];
+                snprintf(rest, sizeof(rest), "%s" BUSTER_PRESPLIT_REST_SUFFIX, plan->first_sections[s]);
                 LLVMSetSection(function, rest);
                 section = 0;
             }
@@ -1583,9 +1583,9 @@ static bool presplit_part(const PresplitPlan* plan, uint32_t part, const char* p
             const bool imported = !mine && (entry->imported & bit) != 0;
             if (function != 0 && entry->aliased)
             {
-                char* alias = presplit_allocate(length + sizeof(PRESPLIT_ALIAS_SUFFIX), 1);
+                char* alias = presplit_allocate(length + sizeof(BUSTER_PRESPLIT_ALIAS_SUFFIX), 1);
                 memcpy(alias, name, length);
-                memcpy(alias + length, PRESPLIT_ALIAS_SUFFIX, sizeof(PRESPLIT_ALIAS_SUFFIX));
+                memcpy(alias + length, BUSTER_PRESPLIT_ALIAS_SUFFIX, sizeof(BUSTER_PRESPLIT_ALIAS_SUFFIX));
                 if (mine)
                 {
                     presplit_hide(LLVMAddAlias2(module, LLVMGlobalGetValueType(function), 0, function, alias));
@@ -1702,7 +1702,7 @@ static bool presplit_part(const PresplitPlan* plan, uint32_t part, const char* p
 // line, which the merge checks no part left undefined. Whether it was written.
 static bool presplit_locals(const PresplitPlan* plan, const char* directory)
 {
-    char path[PRESPLIT_PATH_BYTES];
+    char path[BUSTER_PRESPLIT_PATH_BYTES];
     const int length = snprintf(path, sizeof(path), "%s/locals.txt", directory);
     FILE* file = length > 0 && (size_t)length < sizeof(path) ? fopen(path, "w") : 0;
     bool written = file != 0;
@@ -1720,7 +1720,7 @@ static bool presplit_locals(const PresplitPlan* plan, const char* directory)
                 fprintf(file, "%.*s\n", (int)size, name);
                 if (kind == 0 && presplit_local(value))
                 {
-                    fprintf(file, "%.*s" PRESPLIT_ALIAS_SUFFIX "\n", (int)size, name);
+                    fprintf(file, "%.*s" BUSTER_PRESPLIT_ALIAS_SUFFIX "\n", (int)size, name);
                 }
             }
         }
@@ -1794,7 +1794,7 @@ static bool presplit_parts(const PresplitPlan* plan, const char* directory)
             const pid_t child = fork();
             if (child == 0)
             {
-                char path[PRESPLIT_PATH_BYTES];
+                char path[BUSTER_PRESPLIT_PATH_BYTES];
                 const int length = snprintf(path, sizeof(path), "%s/part%u.bc", directory, part);
                 _exit(length > 0 && (size_t)length < sizeof(path) && presplit_part(plan, part, path) ? 0 : 1);
             }
@@ -1878,7 +1878,7 @@ static void presplit_report(const PresplitPlan* plan)
     for (uint32_t i = 0; i < plan->function_count; i += 1)
     {
         const PresplitFunction* entry = &plan->functions[i];
-        if (entry->defined && entry->cost >= PRESPLIT_REPORT_COST)
+        if (entry->defined && entry->cost >= BUSTER_PRESPLIT_REPORT_COST)
         {
             size_t length = 0;
             const char* name = LLVMGetValueName2(entry->function, &length);
@@ -2143,14 +2143,14 @@ static uint32_t presplit_order_first(PresplitPlan* plan, const char* path)
         LLVMValueRef function = line[0] != 0 ? LLVMGetNamedFunction(plan->module, line) : 0;
         const bool defined = function != 0 && !LLVMIsDeclaration(function) && LLVMGetLinkage(function) != LLVMAvailableExternallyLinkage;
         const char* section = defined ? LLVMGetSection(function) : 0;
-        if (section != 0 && section[0] != 0 && strstr(section, PRESPLIT_FIRST_SUFFIX) == 0)
+        if (section != 0 && section[0] != 0 && strstr(section, BUSTER_PRESPLIT_FIRST_SUFFIX) == 0)
         {
             uint32_t known = 0;
             while (known < plan->first_section_count && strcmp(plan->first_sections[known], section) != 0)
             {
                 known += 1;
             }
-            if (known == plan->first_section_count && known < PRESPLIT_FIRST_SECTIONS)
+            if (known == plan->first_section_count && known < BUSTER_PRESPLIT_FIRST_SECTIONS)
             {
                 const size_t length = strlen(section);
                 plan->first_sections[known] = presplit_allocate(length + 1, 1);
@@ -2159,8 +2159,8 @@ static uint32_t presplit_order_first(PresplitPlan* plan, const char* path)
             }
             if (known < plan->first_section_count)
             {
-                char name[PRESPLIT_PATH_BYTES];
-                snprintf(name, sizeof(name), "%s" PRESPLIT_FIRST_SUFFIX "%05u", plan->first_sections[known], number);
+                char name[BUSTER_PRESPLIT_PATH_BYTES];
+                snprintf(name, sizeof(name), "%s" BUSTER_PRESPLIT_FIRST_SUFFIX "%05u", plan->first_sections[known], number);
                 LLVMSetSection(function, name);
                 moved += 1;
             }
@@ -2322,7 +2322,7 @@ static bool presplit_options(PresplitPlan* plan, int argc, char** argv)
             else if (strcmp(argv[i], "--spread") == 0)
             {
                 plan->spread = value;
-                valid = valid && value != 0 && value <= PRESPLIT_MAXIMUM_PARTS;
+                valid = valid && value != 0 && value <= BUSTER_PRESPLIT_MAXIMUM_PARTS;
             }
             else
             {
@@ -2344,19 +2344,19 @@ int main(int argc, char** argv)
     const double started = presplit_seconds();
     int status = 2;
     PresplitPlan plan = {
-        .anchor = PRESPLIT_DEFAULT_ANCHOR,
-        .import_limit = PRESPLIT_DEFAULT_IMPORT,
+        .anchor = BUSTER_PRESPLIT_DEFAULT_ANCHOR,
+        .import_limit = BUSTER_PRESPLIT_DEFAULT_IMPORT,
         .copy_limit = UINT64_MAX,
-        .cohere = PRESPLIT_DEFAULT_COHERE,
-        .spread = PRESPLIT_DEFAULT_SPREAD,
+        .cohere = BUSTER_PRESPLIT_DEFAULT_COHERE,
+        .spread = BUSTER_PRESPLIT_DEFAULT_SPREAD,
     };
     const bool valid = argc >= 4 && presplit_options(&plan, argc, argv);
     char* end = 0;
     const unsigned long parts = argc >= 4 ? strtoul(argv[2], &end, 10) : 0;
-    if (!valid || end == argv[2] || *end != 0 || parts == 0 || parts > PRESPLIT_MAXIMUM_PARTS)
+    if (!valid || end == argv[2] || *end != 0 || parts == 0 || parts > BUSTER_PRESPLIT_MAXIMUM_PARTS)
     {
         fprintf(stderr, "usage: presplit INPUT.bc PARTS DIRECTORY [--import LIMIT] [--anchor M] [--cohere CAP] [--spread S] [--tests-optnone] [--strip-debug] [--source-piece] [--keep-statics] [--benchmark-bodies] [--simplified-size] [--constant-arguments] [--promote-arguments] [--copy-limit SIZE] [--first LIST] [--verify] [--report]  (PARTS from 1 to %u)\n",
-                PRESPLIT_MAXIMUM_PARTS);
+                BUSTER_PRESPLIT_MAXIMUM_PARTS);
     }
     else
     {
