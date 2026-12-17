@@ -5,8 +5,3 @@
 goto src/buster/compiler/c_wavefront_lex.c 3
 goto src/buster/compiler/c_wavefront_lower.c 18
 goto src/buster/compiler/c_wavefront_pp.c 1
-braces tools/wavefront/wf_kernels.c 250
-brace-line tools/wavefront/wf_kernels.c 156
-statements tools/wavefront/wf_kernels.c 782
-fields tools/wavefront/wf_kernels.c 113
-macros tools/wavefront/wf_kernels.c 53

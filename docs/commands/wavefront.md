@@ -289,7 +289,7 @@ compiled them all.
   ```sh
   ./build/buster-wf --census --census-json /dev/shm/census.json --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
-  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms) and writes a binary `WFR1` recording for M1 kernel prototyping in `tools/wavefront/wf_kernels.c`.
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms) and writes a binary `WFR1` recording, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it).
 
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
