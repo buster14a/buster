@@ -1,0 +1,219 @@
+#!/usr/bin/env sh
+# usage: tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]
+# The drivers' command line (#5301, #5324), against clang where it decides:
+#  1. each rejected option, separate and joined, with and without -o, exits non-zero, names the option and writes no
+#     object; an option's operand is never compiled as an input;
+#  2. each ignored option leaves the object byte-identical; -pthread, -std= and -ffreestanding give clang's values;
+#  3. include search: -iquote, -I, -isystem, the system directories, -idirafter, joined and separate, and -oFILE;
+#  4. depfiles: -MD and -MMD list clang's files (after realpath) for single units and for a batch whose later units
+#     restore the preamble pool; -MT and -MQ with ' ', '$' and '#' give clang's bytes; -MP; a failed compile leaves
+#     no depfile;
+#  5. where ninja is installed, editing a transitive header rebuilds exactly the objects that include it;
+#  6. objects are the same with and without a depfile.
+set -eu
+wf="$1"; cc="$2"; clang="${3:-clang}"
+# The script works in a temporary directory: name the drivers from anywhere.
+wf="$(cd "$(dirname "$wf")" && pwd)/$(basename "$wf")"
+cc="$(cd "$(dirname "$cc")" && pwd)/$(basename "$cc")"
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+cd "$out"
+bad=0
+fail() { echo "FAIL: $*"; bad=$((bad + 1)); }
+
+# Fixtures. Each header defines `which`, so the header chosen shows in the linked program's output.
+mkdir -p A B Q d1 inc sys run
+echo 'int which = 1;' > A/x.h
+echo 'int which = 2;' > B/x.h
+printf '#define QUOTE_SERVED_ANGLED 1\n' > Q/time.h
+printf 'int which = 3;\n' > Q/q.h
+printf 'int which = 4;\n' > d1/after.h
+printf '#include <x.h>\nint get(void) { return which; }\n' > order.c
+printf '#include <time.h>\n#include "q.h"\n#ifdef QUOTE_SERVED_ANGLED\nint get(void) { return -1; }\n#else\nint get(void) { return which + (int)sizeof(time_t); }\n#endif\n' > quote.c
+printf '#include <after.h>\nint get(void) { return which; }\n' > after.c
+printf 'int get(void) { return 5; }\n' > t.c
+printf '#define M 1\n' > m.h
+printf '#include <stdio.h>\nint get(void);\nint main(void) { printf("%%d\\n", get()); return 0; }\n' > main.c
+"$clang" -c main.c -o main.o
+# Prints get()'s value from the unit compiled by $1 with the remaining arguments ("-" when the compile fails).
+value()
+{
+    compiler="$1"
+    shift
+    rm -f run/v.o
+    if "$compiler" -c "$@" -o run/v.o 2> /dev/null && "$clang" main.o run/v.o -o run/v; then ./run/v; else echo "-"; fi
+}
+
+# 1. Rejected options. Operands are files that exist, so taking one for an input would compile it.
+for spec in -E -S -M -MM -MG -m32 -mx32 -mno-red-zone -funsigned-char -fno-signed-char -fshort-enums -fshort-wchar \
+            -fpack-struct -fpack-struct=4 -fPIC -fpic -fcommon -ffast-math -Ofast -ansi -std=c89 -std=gnu89 -std=c2x \
+            -std=c23 -Wp,-MD,x.d -Wa,--noexecstack -I- -x:c++ -xc++ \
+            -imacros:m.h -imacrosm.h -isysroot:A -isysrootA --sysroot:A --sysroot=A -iprefix:A -iprefixA \
+            -iwithprefix:A -iwithprefixA -iwithprefixbefore:A -isystem-after:A -include-pch:m.h -Xclang:m.h \
+            -Xpreprocessor:m.h -Xassembler:m.h -Xlinker:m.h -MJ:m.h -MJm.h -target:m.h --target=x86_64 --param:m.h \
+            --param=max=1 -L:A -lm -; do
+    opt=$(printf '%s' "$spec" | cut -d: -f1)
+    operand=$(printf '%s' "$spec" | cut -s -d: -f2)
+    for drv in "$cc" "$wf"; do
+        for with_o in yes no; do
+            rm -rf rej && mkdir rej rej/A && cp t.c m.h rej/
+            set -- "$opt"
+            if [ -n "$operand" ]; then set -- "$@" "$operand"; fi
+            if [ "$with_o" = yes ]; then set -- "$@" -o o.o; fi
+            if (cd rej && "$drv" -c "$@" t.c) > err.txt 2>&1; then
+                fail "$(basename "$drv") accepted $* (with -o: $with_o)"
+            elif ! grep -qF -- "'$opt'" err.txt; then
+                fail "$(basename "$drv") rejected $* without naming it: $(head -1 err.txt)"
+            elif [ -n "$(cd rej && ls ./*.o 2> /dev/null)" ]; then
+                fail "$(basename "$drv") wrote an object for rejected $*: $(cd rej && ls ./*.o)"
+            fi
+        done
+    done
+done
+for drv in "$cc" "$wf"; do
+    if "$drv" -c t.c -o 2> /dev/null; then fail "$(basename "$drv") accepted -o without its operand"; fi
+done
+
+# 2. Ignored options: the object is byte-identical. Values: clang's.
+"$cc" -c t.c -o base.o
+for opt in -O -O0 -O1 -O2 -O3 -Os -Oz -Og -g -g0 -g3 -ggdb -gdwarf-5 -Wall -Wextra -Werror -Wno-unused -Wl,--as-needed -w \
+           -pedantic -pipe -march=znver5 -mtune=generic -m64 -std=c17 -std=gnu17 -std=gnu18 -fno-strict-aliasing -fwrapv \
+           -fno-omit-frame-pointer -fno-common -fsigned-char -fno-stack-protector -fPIE -fpie -fno-pic -fno-PIE \
+           -fno-builtin -fno-builtin-memcpy -fno-asynchronous-unwind-tables -fdiagnostics-color=always \
+           -fvisibility=default -x:c -xc; do
+    set -- $(printf '%s' "$opt" | tr ':' ' ')
+    "$cc" -c "$@" t.c -o ign.o || fail "buster-wf-cc rejected ignored $opt"
+    cmp -s base.o ign.o || fail "ignored $opt changed the object"
+done
+cat > macros.c << 'EOF'
+#ifndef _REENTRANT
+#define _REENTRANT 0
+#endif
+#ifndef __STRICT_ANSI__
+#define __STRICT_ANSI__ 0
+#endif
+int get(void) { return (int)(__STDC_VERSION__ % 100000) * 1000 + __STDC_HOSTED__ * 100 + _REENTRANT * 10 + __STRICT_ANSI__; }
+EOF
+for opts in "" -pthread "-pthread -U_REENTRANT" -std=c99 -std=gnu99 -std=c11 -std=gnu11 -std=iso9899:2011 -std=c17 \
+             -std=gnu17 "-std=c99 -std=gnu17" -ffreestanding "-ffreestanding -fhosted" "-U_REENTRANT -D_REENTRANT=7" \
+             "-D_REENTRANT=7 -U_REENTRANT" "-D_REENTRANT=7 -U_REENTRANT -D_REENTRANT=8" "-U_REENTRANT -pthread"; do
+    for drv in "$cc" "$wf"; do
+        got=$(value "$drv" $opts macros.c)
+        want=$(value "$clang" $opts macros.c)
+        [ "$got" = "$want" ] || fail "$(basename "$drv") $opts: value $got, clang's $want"
+    done
+done
+
+# 3. Include search order, against clang.
+for opts in "-isystem A -I B order.c" "-isystemA -IB order.c" "-I A -isystem B order.c" "-iquote A -I B order.c" \
+            "-iquote Q -I Q quote.c" "-iquote Q quote.c" "-iquoteQ quote.c" "-idirafter d1 after.c" "-idirafterd1 after.c" \
+            "-idirafter A -I B order.c" "-isystem A -idirafter B order.c" "-include Q/q.h t.c"; do
+    for drv in "$cc" "$wf"; do
+        got=$(value "$drv" $opts)
+        want=$(value "$clang" $opts)
+        [ "$got" = "$want" ] || fail "$(basename "$drv") $opts: value $got, clang's $want"
+    done
+done
+rm -f order_joined.o && "$cc" -c order.c -IB -oorder_joined.o && [ -e order_joined.o ] || fail "-oFILE did not write FILE"
+
+# 4. Depfiles.
+printf '#ifndef COMMON_H\n#define COMMON_H\n#include "trans.h"\nint common(void);\n#endif\n' > inc/common.h
+printf '#ifndef TRANS_H\n#define TRANS_H\n#define TRANS 3\n#endif\n' > inc/trans.h
+printf '#ifndef SYS_H\n#define SYS_H\n#include "sys_rel.h"\n#endif\n' > sys/sys.h
+printf '#define SYS_REL 1\n' > sys/sys_rel.h
+printf '#define PRE 1\n' > pre.h
+for i in 1 2 3 4; do
+    printf '#include <stdio.h>\n#include <stdlib.h>\n#include "common.h"\n#include "common.h"\nint u%d(void) { return TRANS; }\n' "$i" > "u$i.c"
+done
+printf '#include <stdio.h>\n#include <stdlib.h>\n#include "common.h"\n#include <sys.h>\nint u5(void) { return SYS_REL; }\n' > u5.c
+printf '#include <stdio.h>\nint u6(void) { return 6; }\n' > u6.c
+# A depfile's files, one per line, through realpath: clang names its resource directory through a symbolic link.
+files() { tr -d '\\\n' < "$1" | tr ' ' '\n' | grep -v -e '^$' -e ':$' | while read -r f; do realpath -m "$f"; done | sort -u; }
+units="u1.c u2.c u3.c u4.c u5.c u6.c"
+for mode in -MD -MMD; do
+    mkdir -p "clang$mode"
+    for u in $units; do
+        "$clang" -c "$mode" -Iinc -isystem sys -include pre.h "$u" -o "clang$mode/${u%.c}.o"
+    done
+    for drv in "$cc" "$wf"; do
+        name=$(basename "$drv")
+        rm -rf single batch && mkdir single batch
+        for u in $units; do
+            "$drv" -c "$mode" -Iinc -isystem sys -include pre.h "$u" -o "single/${u%.c}.o"
+        done
+        (cd batch && "$drv" -c "$mode" -I../inc -isystem ../sys --preamble-stats $(for u in $units; do printf '../%s ' "$u"; done) 2> stats.txt)
+        grep -q 'restored=[1-9]' batch/stats.txt || fail "$name $mode: the batch restored no preamble: $(cat batch/stats.txt)"
+        for u in $units; do
+            d=${u%.c}.d
+            files "clang$mode/$d" > want.txt
+            files "single/$d" > got.txt
+            cmp -s want.txt got.txt || { fail "$name $mode $u: files differ from clang's"; diff want.txt got.txt || true; }
+            "$clang" -c "$mode" -Iinc -isystem sys "$u" -o "clang$mode/batch.o"
+            files "clang$mode/batch.d" > want.txt
+            (cd batch && files "$d") > got.txt
+            cmp -s want.txt got.txt || { fail "$name $mode $u in a batch: files differ from clang's"; diff want.txt got.txt || true; }
+        done
+    done
+done
+mkdir 'sp ace$#d'
+cp inc/*.h 'sp ace$#d/'
+printf '#include "common.h"\nint z(void) { return TRANS; }\n' > 'sp ace$#d/z c.c'
+for targets in "-MT:ob j\$x#y.o:-MT:second" "-MQ:ob j\$x#y.o:-MQ:second" "-MQ:ob j\$x#y.o:-MT:t\$2" "-MTjoined" ""; do
+    for extra in "" -MP; do
+        IFS=:
+        set -- $targets
+        unset IFS
+        for drv in "$cc" "$wf" "$clang"; do
+            rm -f quoted.d
+            "$drv" -c -MD -MF quoted.d $extra "$@" 'sp ace$#d/z c.c' -o 'o $#.o'
+            mv quoted.d "quoted-$(basename "$drv").d"
+        done
+        cmp -s "quoted-$(basename "$clang").d" "quoted-$(basename "$cc").d" || fail "buster-wf-cc $extra $*: the depfile differs from clang's"
+        cmp -s "quoted-$(basename "$clang").d" "quoted-$(basename "$wf").d" || fail "buster-wf $extra $*: the depfile differs from clang's"
+    done
+done
+"$cc" -c -MD -MFjoined.d -Iinc u1.c -o joined.o && [ -s joined.d ] || fail "-MFFILE did not write FILE"
+"$cc" -c -MD -Iinc u1.c -o 'dir.o' && [ -s dir.d ] || fail "-MD did not write the object's .d"
+printf '#include "common.h"\n#error stop\n' > failing.c
+for drv in "$cc" "$wf"; do
+    echo stale > failing.d
+    if "$drv" -c -MD -Iinc failing.c -o failing.o 2> /dev/null; then fail "$(basename "$drv") compiled failing.c"; fi
+    [ ! -e failing.d ] || fail "$(basename "$drv") left a depfile after a failed compile"
+    [ -z "$(ls ./*.wftmp* 2> /dev/null)" ] || fail "$(basename "$drv") left a temporary depfile"
+done
+if "$cc" -c -MD -MF x.d u1.c u2.c 2> /dev/null; then fail "-MF with two inputs was accepted"; fi
+
+# 5. Ninja: an edit of the transitive header rebuilds exactly the objects that include it.
+if command -v ninja > /dev/null 2>&1; then
+    mkdir nj && cd nj
+    mkdir inc
+    printf '#ifndef C_H\n#define C_H\n#include "t.h"\n#endif\n' > inc/c.h
+    printf '#define T 1\n' > inc/t.h
+    printf '#define O 1\n' > inc/o.h
+    printf '#include "c.h"\nint a(void) { return T; }\n' > a.c
+    printf '#include "c.h"\nint b(void) { return 2; }\n' > b.c
+    printf '#include "o.h"\nint c(void) { return O; }\n' > c.c
+    printf 'rule cc\n  command = %s -MD -MF $out.d -Iinc -c $in -o $out\n  depfile = $out.d\n  deps = gcc\nbuild a.o: cc a.c\nbuild b.o: cc b.c\nbuild c.o: cc c.c\n' "$cc" > build.ninja
+    ninja > /dev/null
+    sleep 1
+    touch inc/t.h
+    rebuilt=$(ninja -v | grep -o ' -o [a-z]\.o' | sort | tr -d ' \n')
+    [ "$rebuilt" = "-oa.o-ob.o" ] || fail "ninja rebuilt [$rebuilt] after editing t.h, not a.o and b.o"
+    cd ..
+else
+    echo "ninja is not installed: the incremental test is skipped"
+fi
+
+# 6. Objects with and without a depfile.
+rm -rf plain dep && mkdir plain dep
+for u in $units; do
+    "$cc" -c -Iinc -isystem sys "$u" -o "plain/${u%.c}.o"
+    "$cc" -c -MD -Iinc -isystem sys "$u" -o "dep/${u%.c}.o"
+    cmp -s "plain/${u%.c}.o" "dep/${u%.c}.o" || fail "$u: the object changes with -MD"
+done
+(cd plain && "$cc" -c -I../inc -isystem ../sys $(for u in $units; do printf '../%s ' "$u"; done))
+(cd dep && "$cc" -c -MD -I../inc -isystem ../sys $(for u in $units; do printf '../%s ' "$u"; done))
+for u in $units; do cmp -s "plain/${u%.c}.o" "dep/${u%.c}.o" || fail "$u: the batch object changes with -MD"; done
+
+echo "driver fixtures: $bad failures"
+[ "$bad" -eq 0 ]

@@ -1701,6 +1701,13 @@ struct WfEngine
     bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
     uint32_t inc_dir_count;
     uint32_t inc_sys_start;
+    // The driver's directories come in gcc's search order (#5301): inc_quote_count `-iquote` directories, which
+    // only `#include "..."` searches, then `-I`, then inc_isystem_count `-isystem` directories, then
+    // inc_after_count `-idirafter` directories. wf_pp_init_sys_dirs_cold puts the system directories between the
+    // `-isystem` and `-idirafter` ones, and inc_sys_start at the first `-isystem` directory.
+    uint32_t inc_quote_count;
+    uint32_t inc_isystem_count;
+    uint32_t inc_after_count;
     uint32_t cli_define_count;
     const char* cli_undefs[64];
     uint32_t cli_undef_count;
@@ -1785,6 +1792,9 @@ struct WfEngine
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
+    // A driver writes a depfile from hdr_cache, which then must hold every file the unit entered: header replay,
+    // whose variants keep only some nested headers' entries, stays off (#5301).
+    bool dep_track;
     bool hdr_compose;
     bool pp_has_line_macros;
     bool pp_baked_lazy;

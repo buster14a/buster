@@ -2386,7 +2386,9 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         wf_pp_init_sys_dirs_cold(eng);
     }
     {
-        uint64_t vprint = ((uint64_t)eng->inc_dir_count << 1) | UINT64_C(1);
+        // The directory kinds change which directory serves a name, so they key the VFS too (#5301).
+        const uint64_t dir_kinds = (uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32);
+        uint64_t vprint = (((uint64_t)eng->inc_dir_count << 1) | UINT64_C(1)) ^ (dir_kinds * UINT64_C(0x9e3779b97f4a7c15));
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
         {
             vprint = (vprint ^ (uint64_t)(uintptr_t)eng->inc_dirs[d]) * UINT64_C(0x9e3779b97f4a7c15);
@@ -2394,7 +2396,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         vprint |= UINT64_C(1);
         if (__builtin_expect(vprint != eng->vfs_inc_print || eng->vfs_inc_hash == 0u, 0))
         {
-            uint64_t vh = UINT64_C(0xcbf29ce484222325) ^ (uint64_t)eng->inc_dir_count;
+            uint64_t vh = (UINT64_C(0xcbf29ce484222325) ^ (uint64_t)eng->inc_dir_count) ^ (dir_kinds * UINT64_C(0x100000001b3));
             for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
             {
                 const char* const ds = eng->inc_dirs[d];
@@ -4147,6 +4149,7 @@ BUSTER_WF_COLD
 static uint64_t wf_pre_config_hash(const WfEngine* eng)
 {
     uint64_t h = wf_predef_cfg_hash_cold(eng) ^ (eng->pp_nostdinc ? UINT64_C(0x9e3779b97f4a7c15) : 0u);
+    h = (h ^ ((uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32))) * UINT64_C(0x100000001b3);
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
         const char* const ds = eng->inc_dirs[d];
@@ -4169,6 +4172,7 @@ static uint64_t wf_pre_config_print(const WfEngine* eng)
 {
     uint64_t h = (uint64_t)eng->inc_dir_count | ((uint64_t)eng->cli_define_count << 16) | ((uint64_t)eng->cli_undef_count << 32) |
                  ((uint64_t)eng->pp_strict_ansi << 48) | ((uint64_t)eng->pp_nostdinc << 49);
+    h = (h ^ ((uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32))) * UINT64_C(0x9e3779b97f4a7c15);
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u) h = (h ^ (uint64_t)(uintptr_t)eng->inc_dirs[d]) * UINT64_C(0x9e3779b97f4a7c15);
     for (uint32_t d = 0u; d < eng->cli_define_count; d += 1u) h = (h ^ (uint64_t)(uintptr_t)eng->cli_defines[d]) * UINT64_C(0x9e3779b97f4a7c15);
     for (uint32_t d = 0u; d < eng->cli_undef_count; d += 1u) h = (h ^ (uint64_t)(uintptr_t)eng->cli_undefs[d]) * UINT64_C(0x9e3779b97f4a7c15);

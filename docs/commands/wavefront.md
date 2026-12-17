@@ -10,6 +10,55 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--record`, `--dump-baked-predefs` |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep with the label check) |
 
+## Command-line options and depfiles (#5301, #5324)
+
+Both drivers read their gcc/clang options through `tools/wavefront/wf_cli.c` (`wf_cli_take`, `wf_cli_check`,
+`wf_cli_apply`). Each option is supported, ignored or rejected; nothing is skipped silently.
+
+| Class | Options | Behaviour |
+| --- | --- | --- |
+| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | As clang |
+| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
+| Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-ansi`, `-std=c89`/`c23`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
+
+An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,
+`-Xpreprocessor`, `-MJ`, `-target`, `--param`, `-L`, `-l`, ...) consumes it whether it is supported or rejected, so
+the operand is never compiled as an input. Limits (64 include directories, 253 `-D`, 64 `-U`, 16 `-include`, 2,048
+inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
+`PLT32`, `64`, `TPOFF32`, `GOTTPOFF`) link into non-PIC and PIE executables; `-fpic`/`-fPIC` are rejected, since
+`PC32` data references and local-exec TLS cannot go into a shared object.
+
+**Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
+directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
+the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind
+with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_sys_dirs_cold` puts the system
+directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
+`-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
+
+**Depfiles** (`wf_cli_write_depfile`): after a unit's object, `-MD`/`-MMD` write one make rule to `-MF`'s file or
+to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
+quotes); its prerequisites are the main file and each entry of the unit's `hdr_cache`, `-include` files among them,
+once each. `-MMD` leaves out headers found in a system directory, or found next to their includer or by absolute
+name inside one (clang also leaves out a user-directory header that a system header includes; this does not).
+`-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
+for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a temporary file renamed over the depfile;
+a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
+refused with more than one input.
+
+A depfile needs `hdr_cache` to hold every file the unit entered. Units the preamble pool restores have the
+preamble's entries in their restored table, but header replay variants keep entries only for nested headers that
+have a VFS entry, and the disk cache (`--hdr-cache`) keeps only `#pragma once` files' `dev`/`ino`. So a requested
+depfile sets `dep_track`, which turns replay off (`wf_hdr_replay_on`) and the disk cache with it. Objects are the
+same either way. The single-unit compile that build systems run never replays, so it pays only the depfile's write;
+a batch or `--hdr-cache` compile with `-MD` loses replay's speed-up.
+
+**Tests:** `tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
+rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
+`-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, depfile file sets against clang's
+`-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
+with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
+installed, and objects unchanged by `-MD`.
+
 ## Build commands (Zen 5 / `benchpress`)
 
 ```sh

@@ -958,7 +958,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
 
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
-    return eng->batch_mode || eng->hdr_cache_enabled;
+    return (eng->batch_mode || eng->hdr_cache_enabled) && !eng->dep_track;
 }
 
 BUSTER_WF_WARM_FE
@@ -7451,7 +7451,13 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
     if (!eng->pp_sys_dirs_inited)
     {
         eng->pp_sys_dirs_inited = true;
-        eng->inc_sys_start = eng->inc_dir_count;
+        // The `-idirafter` directories come after the system ones: set them aside while those are appended.
+        const char* after_dirs[BUSTER_WF_MAX_INC_DIRS];
+        const uint32_t after_count = eng->inc_after_count <= eng->inc_dir_count ? eng->inc_after_count : eng->inc_dir_count;
+        const uint32_t user_end = eng->inc_dir_count - after_count;
+        for (uint32_t i = 0u; i < after_count; i += 1u) after_dirs[i] = eng->inc_dirs[user_end + i];
+        eng->inc_dir_count = user_end;
+        eng->inc_sys_start = eng->inc_isystem_count <= user_end ? user_end - eng->inc_isystem_count : 0u;
 
         if (!eng->pp_nostdinc)
         {
@@ -7490,6 +7496,10 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
                     eng->inc_dirs[eng->inc_dir_count++] = std_dirs[i];
                 }
             }
+        }
+        for (uint32_t i = 0u; i < after_count; i += 1u)
+        {
+            if (eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng->inc_dirs[eng->inc_dir_count++] = after_dirs[i];
         }
 
         // Lazily open dir FDs when reached and defer getdents64 bloom build until a directory misses repeatedly!
@@ -7708,7 +7718,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
         if (access(name, R_OK) == 0)
         {
             (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
-            if (out_dir_idx != NULL) *out_dir_idx = 0u;
+            if (out_dir_idx != NULL) *out_dir_idx = UINT32_MAX;
             result = true;
         }
         else
@@ -7764,7 +7774,9 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
         if (!done)
         {
             wf_pp_init_sys_dirs_cold(eng);
-            const uint32_t start_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            // `#include <...>` skips the `-iquote` directories (#5301).
+            const uint32_t next_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
             for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
                 if (eng->inc_dir_empty[d]) continue;
@@ -7809,7 +7821,7 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
         if (fd >= 0)
         {
             (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
-            if (out_dir_idx != NULL) *out_dir_idx = 0u;
+            if (out_dir_idx != NULL) *out_dir_idx = UINT32_MAX;
             result = fd;
         }
         else
@@ -7865,7 +7877,9 @@ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angl
         if (!done)
         {
             wf_pp_init_sys_dirs_cold(eng);
-            const uint32_t start_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            // `#include <...>` skips the `-iquote` directories (#5301).
+            const uint32_t next_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
+            const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
             for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
                 if (eng->inc_dir_empty[d]) continue;
