@@ -14,6 +14,7 @@ requirements. [Command index](README.md).
   differs. `oracle_cache_test.c` holds its tests
   (`./build/compiler test-oracle-cache`);
   [The oracle cache](#the-oracle-cache) describes both.
+
 ## The oracle cache
 
 Most of the 9700X job's test step is clang and gcc processes that tests run as
@@ -24,13 +25,13 @@ runs. A test runs a tool through it as an `OracleRun` (`oracle_run_start` and
 `oracle_run_finish`, or `oracle_run`): the tool, its arguments, environment,
 standard input and working directory, and the files it writes. Its result,
 its wait status, standard output and errors and those files' bytes, is kept
-as an entry in its key's directory in `oracle/` under the cache directory (the
-runtime snapshot's: `$XDG_CACHE_HOME/buster` or `$HOME/.cache/buster`). The
+as an entry in its key's directory in `oracle/` under the cache directory
+(`$XDG_CACHE_HOME/buster` or `$HOME/.cache/buster`). The
 key is SHA-256 of:
 
 - the kind of run, as its caller names it;
 - the tool: its path on `PATH` and what `stat` gives of the file it resolves
-  to, as the runtime snapshot's probes; the same of the package database
+  to; the same of the package database
   (pacman's, dpkg's or rpm's), which any package's update changes, so that a
   new clang, its libraries or its headers make new keys; and the CPU's model
   and flags, which `-march=native` reads;
@@ -221,11 +222,13 @@ mode: `use` takes an entry rather than run the tool and writes an entry for
 each run; `check` runs every one and writes it, and where the entry it would
 have taken, found before it runs, holds another result reports it as stale,
 which fails the run; anything else, or unset, keeps nothing (local runs). The
-hosted native and baseline correctness jobs use `check` on every revision.
-Only after both succeed does Benchpress run native correctness: its persistent
-cache uses `use` on pushes and pull requests, and `check` on daily and
-dispatched runs. Thus reuse never replaces the triggering revision's independent
-hosted oracles. Check runs then remove the entries no
+hosted correctness jobs (`hosted-correctness.yml`) use `check` on every
+revision. Only after hosted correctness succeeds does Benchpress run native
+correctness: its persistent cache uses `use` on pull requests, merge-queue
+runs and nightly `backlog` dispatches, and `check` on scheduled daily runs and
+non-backlog manual dispatches (including `full` and `snapshot`). Thus reuse
+never replaces the triggering revision's independent hosted oracles. Check
+runs then remove the entries no
 test has written for two days, and the keys left without one. An entry is only
 as right as the run that wrote it: the daily check finds one a pull request's
 run left wrong. The counts of what runs did (taken, run, stale, not kept) are

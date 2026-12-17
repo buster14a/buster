@@ -12,13 +12,16 @@ requirements. [Command index](README.md).
   copies of each executable, #509) and the reports of perf's
   and objdump's text, `hot-loops`, `label-spills`, `spill-report` and
   `branch-misses`. `profile_test.c` holds their tests (`main.c` includes both;
-  `./build/compiler test-profile` runs them). `docs/profiling.md` is how the
-  lexer and the encoder were measured and profiled on the 9700X, with these
-  tools: read it before tuning a stage.
+  `./build/compiler test-profile` runs them). [docs/profiling.md](../profiling.md)
+  is how the lexer and the encoder were measured and profiled on the 9700X, with
+  these tools: read it before tuning a stage. See also [peak RSS
+  accounting](../peak-rss.md) and [the performance profile
+  notes](../performance/profile.md).
 - **Measure Release.** `./build.sh` builds Develop, the edit loop's
   configuration ([the build guide](build.md#configurations)); every tree that
   `ab` or `time-runs` compares, and every executable `perf` profiles, is built
-  with `./build.sh --config Release` (`shifts` builds Release by default).
+  with `./build.sh --config Release` (`./build.sh shifts` builds Release by
+  default).
 
 ## Measuring a hand edit
 

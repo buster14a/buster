@@ -14,6 +14,7 @@ requirements. [Command index](README.md).
   that IR in the build's tree and runs it. `call_graph_test.c` holds its
   tests (`main.c` includes both; `./build/compiler test-call-graph` runs them),
   and `call_graph_capture/` the C fixture that checks the IR capture itself.
+
 ## Call graph check
 
 The coding style forbids recursion over input-dependent structures, and

@@ -1,4 +1,8 @@
-# Wavefront Engine (`wavefront-engine`)
+# Wavefront Engine
+
+Run commands and resolve source paths from the repository root. Follow the
+[shared agent rules](../../AGENTS.md), including the 9700X lock and `cores`
+requirements. [Command index](README.md).
 
 Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compiler/c_wavefront*.c`), tracked under [#4961](https://github.com/buster14a/buster/issues/4961).
 
@@ -9,6 +13,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--record`, `--dump-baked-predefs` |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep with the label check, value fixtures included) |
+| `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 
 ## Build commands (Zen 5 / `benchpress`)
 
@@ -16,10 +21,13 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
 clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
 
-CI's `Clang Static Analyzer` job compiles these three on every pull request and merge-queue candidate, without `-g`,
-and fails if any does not build ([CI guide](ci.md#clang-static-analyzer)); it runs none of them.
+CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
+`buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
+without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
+it runs none of them.
 
 The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
@@ -121,7 +129,6 @@ about 2,100 cycles.
   exit (`wf_hdr_fd_done`), up to half its descriptor limit and 2,048, unless the limit is under 512: on top of the
   table below, c-testsuite's 220 units and 67 of musl's 0.9% fewer cycles each, a unit with `<stdio.h>` alone 1.7%,
   and RAD's `radbin_main.c`, `lnk.c` and `raddbg_main.c` 0.43 M, 0.34 M and 0.45 M fewer kernel cycles.
-
 - **First pages in one call.** A unit with an include maps the first page of each tile array and of the tables the
   baked macros, the first declaration and the object are written to with one `process_madvise`
   (`wf_map_ranges_cold`; `madvise` a range on kernels before 6.14), with the identifier and macro prefixes of #5059:
@@ -154,7 +161,7 @@ Objects are byte-identical to the previous driver's on 1,657 units, and `wf_gate
 Merged with `main` at `61b855bf` (#5210's shared huge page and vector paths), against that `main`: c-testsuite's
 220 units one process each 257.52 to 212.75 (-17.4%), 67 of musl's units 111.36 to 99.18 (-10.9%), Lua's
 `lstrlib.c`, `lapi.c` and `lvm.c` alone -6.3%, -6.2% and -3.6%, `sqlite3.c` -0.5%, `shell.c` -1.0%, musl's batch
-154.12 to 150.91 (-2.1%), Lua's batch -1.2%; with the unity change above, `radbin_main.c` -6.9% and `lnk.c` -5.2%.
+154.12 to 150.91 (-2.1%), Lua's batch -1.2%; with the unity change below, `radbin_main.c` -6.9% and `lnk.c` -5.2%.
 
 ## Unity units: a static function is emitted once something names it (#4961)
 
@@ -424,7 +431,7 @@ Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-1
 
 - Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`.
 - Defining `__SSE2__` pulls `<emmintrin.h>` into six RAD files.
-- Because the wavefront engine does not implement x86 SIMD intrinsics, omitting `__clang__` and `__SSE2__` selects RAD's portable C fallbacks. As a result, RAD compiles 2% to 9% fewer functions under `wavefront-engine` than under `--tape`. This is recorded as intentional for fair cross-compiler comparisons rather than treated as a bug.
+- Because the wavefront engine does not implement x86 SIMD intrinsics, omitting `__clang__` and `__SSE2__` selects RAD's portable C fallbacks. As a result, RAD compiles 2% to 9% fewer functions in the wavefront engine than under the retired `--tape` path (#5156). This is recorded as intentional for fair cross-compiler comparisons rather than treated as a bug.
 
 ## Explicit hard-limit failures
 

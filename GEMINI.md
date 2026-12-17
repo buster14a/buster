@@ -19,7 +19,9 @@ your first GitHub call:
   the same author/committer/message, then refs) and check the tree SHA matches.
   The plugin can read and create issues but gets 403 on comments, closing
   issues, PRs and `git push`.
-- davidgmbb/llm-memory: the PAT gets 404; the plugin works. Use
-  `env -u GH_TOKEN git ...` and `env -u GH_TOKEN bin/llm-memory sync`.
+- buster14a/llm-memory (moved from davidgmbb/llm-memory on 2026-12-15): both
+  the PAT and the plugin can read it; check which can push before relying on
+  either (`env -u GH_TOKEN bin/llm-memory sync`, or Git Data API pushes via
+  Bearer curl if the plugin gets 403).
 
-Details: `projects/buster-fast/antigravity-vm-github-and-benchpress.md` in davidgmbb/llm-memory.
+Details: `projects/buster-fast/antigravity-vm-github-and-benchpress.md` in buster14a/llm-memory.

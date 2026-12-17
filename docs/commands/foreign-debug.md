@@ -31,12 +31,12 @@ requirements. [Command index](README.md).
   `--emit-relocs` writes the kept sections' imported relocations back as
   `.rela.*` sections (checked in `foreign_debug_test_emit_relocs`);
   `test-foreign --cross-check` (`foreign_debug_test.c`) links gcc's and clang's
-  `-g` fixtures by both paths and on lanes, against lld with
+  `-g` fixtures on lanes, against lld with
   `llvm-dwarfdump --verify` and gdb; checks the relocations' check and the
   writer's batches against one relocation at a time, the part whole and cut
   where a chunk boundary would cut it; and links a fixture of 340,000
   relocated fields over nine chunks, some cut by the chunks' boundaries, on 1,
-  2, 3 and 8 lanes, by `--scalar` and into a FIFO, into the same bytes, each
+  2, 3 and 8 lanes and into a FIFO, into the same bytes, each
   field holding its value. The strings' merge is checked against its rule a
   string at a time on 1, 2, 3 and 8 lanes, with a table that starts at 64
   slots and grows under the lanes, and on 80,000 strings that differ, twice;
@@ -46,7 +46,7 @@ requirements. [Command index](README.md).
   and the refusals); and, with
   `--cross-check`, against lld's sections: the same sizes and the same
   strings, each once.
-  The driver's contract ("Debug information") has the details.
+  The driver's contract ([Debug information](../foreign-driver.md#debug-information)) has the details.
 
 Every part's bytes are the input object's own through the final write, or
 what the conversion decompressed; the gaps between parts, alignment padding,

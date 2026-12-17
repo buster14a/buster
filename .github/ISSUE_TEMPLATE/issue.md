@@ -10,8 +10,8 @@ assignees: ""
 
 The C compile path -- the tape path, the full pipeline and legacy front ends,
 Tier 0, all of Tier 1, the IR middle-end and the C front end -- was deleted
-from `main` in #5156; the C compiler is the wavefront engine (#4961, branch
-`wavefront-engine`). An issue of any kind (bug, enhancement, performance,
+from `main` in #5156; the C compiler is the wavefront engine (#4961,
+`src/buster/compiler/c_wavefront*.c`). An issue of any kind (bug, enhancement, performance,
 cleanup, test or documentation) whose only subject is that deleted code must
 not be filed: comment evidence that bears on wavefront on #4961 instead
 ([CONTRIBUTING.md](https://github.com/buster14a/buster/blob/main/CONTRIBUTING.md#reporting-issues-in-paths-being-deleted)).
