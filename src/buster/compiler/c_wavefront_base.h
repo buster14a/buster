@@ -2919,6 +2919,68 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     }
 }
 
+// Layout limits (#5311): every type and object is below 2^31 bytes, a function's frame below %rbp is below 2^31
+// bytes and .bss and .tbss each end at or below 2^32 - 16 bytes, so their 16-byte alignment cannot wrap. The records hold sizes and offsets in 32 bits, so layout
+// computes them in 64 bits and a compile that reaches a limit stops here instead of wrapping.
+#define BUSTER_WF_OBJ_LIMIT (UINT64_C(1) << 31)
+#define BUSTER_WF_SECTION_LIMIT (UINT64_C(1) << 32)
+
+static inline __attribute__((always_inline)) uint32_t wf_checked_size(WfEngine* eng, uint64_t bytes)
+{
+    uint32_t result = (uint32_t)bytes;
+    if (__builtin_expect(bytes >= BUSTER_WF_OBJ_LIMIT, 0))
+    {
+        wf_fail_cold(eng, "type or object size reaches 2^31 bytes");
+        result = 0u;
+    }
+    return result;
+}
+
+// An array dimension from a constant expression: 0 for none or a non-positive value, refused from 2^31.
+static inline __attribute__((always_inline)) uint32_t wf_array_dim(WfEngine* eng, int64_t dim)
+{
+    uint32_t result = 0u;
+    if (dim > 0)
+    {
+        if (__builtin_expect((uint64_t)dim >= BUSTER_WF_OBJ_LIMIT, 0))
+        {
+            wf_fail_cold(eng, "array dimension reaches 2^31");
+        }
+        else
+        {
+            result = (uint32_t)dim;
+        }
+    }
+    return result;
+}
+
+// The end of an object placed at `off` in .bss or .tbss, refused past 2^32 - 16 bytes.
+static inline __attribute__((always_inline)) uint32_t wf_section_end(WfEngine* eng, uint32_t off, uint32_t size)
+{
+    const uint64_t end = (uint64_t)off + size;
+    uint32_t result = (uint32_t)end;
+    if (__builtin_expect(end > BUSTER_WF_SECTION_LIMIT - 16u, 0))
+    {
+        wf_fail_cold(eng, ".bss or .tbss passes 2^32 - 16 bytes");
+        result = off;
+    }
+    return result;
+}
+
+// Moves the frame's next slot down by `bytes`; refuses a frame that reaches 2^31 bytes below %rbp.
+static inline __attribute__((always_inline)) int32_t wf_frame_sub(WfEngine* eng, uint32_t bytes)
+{
+    const int64_t next = (int64_t)eng->fn_next_slot - (int64_t)bytes;
+    int32_t result = (int32_t)next;
+    if (__builtin_expect(next <= -(int64_t)BUSTER_WF_OBJ_LIMIT + 16 || next > 0, 0))
+    {
+        wf_fail_cold(eng, "local frame reaches 2^31 bytes");
+        result = eng->fn_next_slot;
+    }
+    eng->fn_next_slot = result;
+    return result;
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_type(const WfEngine* eng, const WfFnSig* sig, uint32_t idx)
 {
     uint32_t result;

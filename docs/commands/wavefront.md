@@ -422,3 +422,22 @@ Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-1
 ## Explicit hard-limit failures
 
 Every fixed capacity across `c_wavefront_{base.h,lex.c,intern.c,pp.c,c17_cold.c,lower.c,encode.c}` (floating and integer literal pools, macros, hide-set pool, header cache, pragma-pack stack, string pool, structs/unions, struct fields, arrays, function signatures and `BUSTER_WF_MAX_PARAMS`, undo log, control frames, goto labels, switch cases, label data fixups, symbol aliases, section buffers, `label_off`, `patches`, `relocs`, `syms`, and dynamic `__LINE__` slots) sets `eng->failed = true` and `eng->fail_reason` via `wf_fail_cold` instead of silently dropping or clamping data.
+
+### Type, object, frame and `.bss` size limits (#5311)
+
+Sizes and offsets live in 32-bit records (`WfStructInfo.size`, `WfStructField.byte_off`, `WfArrayInfo.total_bytes`,
+`WfObjSym.value` and `.size`), so layout computes them in 64 bits and refuses what the records cannot hold. Below
+these limits `sizeof`, `offsetof`, member offsets, symbol sizes and `.bss`/`.tbss` placement match clang; at a limit
+the compile stops with exit 1, a `fatal error: wavefront compile failed` message and no object:
+
+| What | Accepted | Message |
+| --- | --- | --- |
+| A type or object (struct, union, array, member offset) | below 2^31 bytes (largest `char[0x7fffffff]`) | `type or object size reaches 2^31 bytes` |
+| An array dimension | below 2^31 | `array dimension reaches 2^31` |
+| A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
+| `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
+
+C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
+exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and
+`wf_section_end` in `c_wavefront_base.h`; struct layout keeps its running bit offset in 64 bits. `.data`, `.tdata`
+and `.rodata` are bounded by their buffers first. Constant-subscript and pointer-arithmetic displacements are #5310.
