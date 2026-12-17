@@ -425,7 +425,7 @@ runs them, with the same guard around their command branches. This avoids
 parsing those tests in the other units during a clean build, and Ninja's
 depfiles keep their edits local: for example, `oracle_cache_test.c` rebuilds
 only `main.c`, `x86_target_test.c` only `main_unit_x86.c`, `assembler_test.c`
-only `main_unit_assembler.c`, `debug_test.c` and `import_test.c` only
+only `main_unit_assembler.c`, `import_test.c` only
 `main_unit_link.c`, and `foreign_test.c` and `inflate_test.c` only
 `main_unit_executable.c`, followed by the link and post-link checks. Shared
 helper spans stay at their original positions; editing a root that several

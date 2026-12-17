@@ -35,18 +35,18 @@ command_case()
     if [[ -n "$selector" ]]; then has "$work/command.txt" "selector=$selector" "$name: wrong selector"; fi
 }
 command_case default /bench command selected -
-command_case named '/bench debug' command named debug
+command_case named '/bench import' command named import
 command_case compare '/bench compare' command compare -
 command_case full '/bench full' command full -
 command_case terminal-lf $'/bench\n' command selected -
-command_case terminal-crlf $'/bench debug\r\n' command named debug
+command_case terminal-crlf $'/bench import\r\n' command named import
 command_case unrelated 'please look at this' ignore
 command_case embedded 'please /bench' ignore
 command_case quoted '> /bench' ignore
-command_case shell '/bench debug; touch injected' reject
+command_case shell '/bench import; touch injected' reject
 command_case substitution '/bench $(touch injected)' reject
 command_case extra-mode '/bench compare full' reject
-command_case multiline $'/bench debug\n/bench full' reject
+command_case multiline $'/bench import\n/bench full' reject
 command_case extra-blank-line $'/bench\n\n' reject
 command_case unknown '/bench lexre' reject
 command_case path '/bench ../../secret' reject
@@ -232,8 +232,8 @@ git -C "$control" update-ref refs/heads/main "$controller"
 base=$controller
 base_tree=$(git -C "$control" rev-parse "$base^{tree}")
 GIT_INDEX_FILE="$work/fixture.index" git -C "$control" read-tree "$base"
-blob=$( { cat "$control/src/buster/compiler/debug.c"; printf '\n// Offline request fixture.\n'; } | git -C "$control" hash-object -w --stdin)
-GIT_INDEX_FILE="$work/fixture.index" git -C "$control" update-index --cacheinfo "100644,$blob,src/buster/compiler/debug.c"
+blob=$( { cat "$control/src/buster/compiler/import_benchmark.c"; printf '\n// Offline request fixture.\n'; } | git -C "$control" hash-object -w --stdin)
+GIT_INDEX_FILE="$work/fixture.index" git -C "$control" update-index --cacheinfo "100644,$blob,src/buster/compiler/import_benchmark.c"
 head_tree=$(GIT_INDEX_FILE="$work/fixture.index" git -C "$control" write-tree)
 head=$(GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_AUTHOR_DATE="@$reviewed +0000" \
     GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid GIT_COMMITTER_DATE="@$reviewed +0000" \
@@ -245,7 +245,7 @@ created=$(date -u -d "@$requested" '+%Y-%m-%dT%H:%M:%SZ')
 review_time=$(date -u -d "@$reviewed" '+%Y-%m-%dT%H:%M:%SZ')
 jq -n --arg created "$created" '{action:"created",repository:{id:1421805693,full_name:"buster14a/buster",default_branch:"main"},
     issue:{number:42,state:"open",pull_request:{url:"https://api.github.com/repos/buster14a/buster/pulls/42"}},
-    comment:{id:101,user:{id:1,login:"requester",type:"User"},body:"/bench debug",created_at:$created,updated_at:$created}}' > "$fixtures/event.json"
+    comment:{id:101,user:{id:1,login:"requester",type:"User"},body:"/bench import",created_at:$created,updated_at:$created}}' > "$fixtures/event.json"
 jq '.comment + {issue_url:"https://api.github.com/repos/buster14a/buster/issues/42"}' "$fixtures/event.json" > "$fixtures/comment.json"
 jq -n --arg head "$head" --arg base "$base" '{number:42,state:"open",draft:false,user:{id:2,login:"author",type:"User"},
     head:{sha:$head,ref:"candidate",repo:{id:1421805693,full_name:"buster14a/buster"}},
@@ -402,7 +402,7 @@ checked
 
 request_case()
 {
-    local name=$1 accepted=$2 expected=${3:-0} body=${4:-/bench debug} comment_id=${5:-101} status=0
+    local name=$1 accepted=$2 expected=${3:-0} body=${4:-/bench import} comment_id=${5:-101} status=0
     state="$work/request-$name"
     mkdir "$state"
     : > "$state/calls"
@@ -454,7 +454,7 @@ checked
 # imitation of its marker. Replayed comments must not create another request.
 jq -s '.' "$work/request-complete/receipt.json" > "$fixtures/comments.json"
 request_case replay false
-request_case duplicate false 0 '/bench debug' 102
+request_case duplicate false 0 '/bench import' 102
 jq '.[0].user={id:5,login:"impostor",type:"User"}' "$fixtures/comments.json" > "$fixtures/comments.tmp"
 mv "$fixtures/comments.tmp" "$fixtures/comments.json"
 request_case forged-receipt true
@@ -627,7 +627,7 @@ report_case()
 {
     local name=$1 expected=$2 status=0
     state="$work/report-$name"
-    mkdir -p "$state/result/debug"
+    mkdir -p "$state/result/import"
     : > "$state/calls"
     : > "$state/outputs"
     : > "$state/summary"
@@ -638,7 +638,7 @@ report_case()
     pack_request
     jq -n --arg sha "$controller" '{id:701,run_attempt:1,workflow_id:1701,path:".github/workflows/bench-run.yml",event:"workflow_run",
         head_branch:"main",head_sha:$sha,head_repository:{id:1421805693},repository:{id:1421805693},status:"completed",conclusion:"success",display_title:"Bench request 700"}' > "$state/worker.json"
-    cat > "$state/result/debug/timing.txt" <<'TIMING'
+    cat > "$state/result/import/timing.txt" <<'TIMING'
 time-runs: completed warmups: rounds=1 slots=1
 run 1 list 1: 9.000000 ms wall, 8.000 ms user, 0.000 ms system, 1 KiB wait4 peak, 0 minor faults, 0 major, 0 user cycles, 0 instructions, status 0
 run 2 list 1: 10.000000 ms wall, 8.000 ms user, 0.000 ms system, 1 KiB wait4 peak, 0 minor faults, 0 major, 0 user cycles, 0 instructions, status 0
@@ -646,13 +646,13 @@ run 3 list 1: 11.000000 ms wall, 8.000 ms user, 0.000 ms system, 1 KiB wait4 pea
 time-runs: done, 0 failed processes
 TIMING
     jq -n --rawfile request "$state/payload/request.tsv" --arg tree "$base_tree" \
-        --arg timing_hash "$(sha256sum "$state/result/debug/timing.txt" | cut -d' ' -f1)" --argjson timing_bytes "$(stat -c %s "$state/result/debug/timing.txt")" '
+        --arg timing_hash "$(sha256sum "$state/result/import/timing.txt" | cut -d' ' -f1)" --argjson timing_bytes "$(stat -c %s "$state/result/import/timing.txt")" '
         ($request | split("\n") | map(select(length > 0) | split("\t") | {key:.[0],value:.[1]}) | from_entries) as $r |
         {version:1,key:$r.key,pr:($r.pr|tonumber),group:"block-0",head:$r.head,head_tree:$r.head_tree,base:$r.base,base_tree:$r.base_tree,
          controller:$r.controller,control_tree:$tree,recipe:$r.recipe,selection:$r.selection,mode:$r.mode,
-         status:"complete",exit_status:0,metrics:[{group:"debug",status:"complete",metric:"complete recipe wall time",unit:"ms",
+         status:"complete",exit_status:0,metrics:[{group:"import",status:"complete",metric:"complete recipe wall time",unit:"ms",
          direction:"lower is better",verdict:"descriptive_only",values:{head:{samples:3,median:10,min:9,max:11}},
-         timing_path:"debug/timing.txt",timing_sha256:$timing_hash,timing_bytes:$timing_bytes,
+         timing_path:"import/timing.txt",timing_sha256:$timing_hash,timing_bytes:$timing_bytes,
          limitations:["Includes recipe startup, validation, internal repetitions and external reference tools",
              "One host and one build layout; repeated runs are not independent layouts",
              "Host lock and process snapshots do not establish uncontaminated isolation; isolation remains unknown",
@@ -667,8 +667,8 @@ TIMING
         false-median) jq '.metrics[0].values.head.median=10.5' "$state/result/record.json" > "$state/result/record.tmp" ;;
         duplicate-metric) jq '.metrics += [.metrics[0]]' "$state/result/record.json" > "$state/result/record.tmp" ;;
         failed-build) jq '.status="invalid_incomplete" | .exit_status=1 | .metrics=[]' "$state/result/record.json" > "$state/result/record.tmp" ;;
-        missing-timing) rm "$state/result/debug/timing.txt" ;;
-        changed-timing) printf 'run 4 list 1: 1 ms wall, status 0\n' >> "$state/result/debug/timing.txt" ;;
+        missing-timing) rm "$state/result/import/timing.txt" ;;
+        changed-timing) printf 'run 4 list 1: 1 ms wall, status 0\n' >> "$state/result/import/timing.txt" ;;
         worker-failure) jq '.conclusion="failure"' "$state/worker.json" > "$state/worker.tmp"; mv "$state/worker.tmp" "$state/worker.json" ;;
         duplicate-worker) jq '.body |= sub("worker\\t701";"worker\t702")' "$state/receipt.json" > "$state/receipt.tmp"; mv "$state/receipt.tmp" "$state/receipt.json" ;;
     esac

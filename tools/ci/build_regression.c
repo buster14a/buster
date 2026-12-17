@@ -367,7 +367,6 @@ static void check_standalone_preprocessing(void)
         const char* source;
         const char* entry;
     } files[] = {
-        { "src/buster/compiler/debug_benchmark.c", "run_debug_benchmark(" },
         { "src/buster/compiler/lane_test.c", "run_lane_tests(" },
         { "src/buster/compiler/branch_sizing_test.c", "run_branch_sizing_tests(" },
         { "src/buster/compiler/x86_64_encoder_test.c", "run_x86_encoder_tests(" },
@@ -376,8 +375,6 @@ static void check_standalone_preprocessing(void)
         { "src/buster/compiler/link_test.c", "run_link_tests(" },
         { "src/buster/compiler/link_order_test.c", "link_test_permute_names(" },
         { "src/buster/compiler/object_writer_test.c", "run_object_writer_tests(" },
-        { "src/buster/compiler/debug_test.c", "run_debug_tests(" },
-        { "src/buster/compiler/debug_executable_test.c", "debug_test_native_write(" },
         { "src/buster/compiler/executable_test.c", "run_executable_tests(" },
         { "src/buster/compiler/foreign_test.c", "run_foreign_tests(" },
         { "src/buster/compiler/test_tool.c", "test_tool_test(" },
@@ -1756,9 +1753,6 @@ static void check_incremental(void)
         { "src/buster/compiler/assembler_test.c", "main_unit_assembler.c " },
         { "src/buster/compiler/baked.c", "main_unit_assembler.c " },
         { "src/buster/compiler/import_test.c", "main_unit_link.c " },
-        { "src/buster/compiler/object_debug_test.c", "main_unit_link.c " },
-        { "src/buster/compiler/debug_executable_test.c", "main_unit_link.c " },
-        { "src/buster/compiler/debug_benchmark.c", "main_unit_link.c " },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_test.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_unwind_runtime_test.c", "main_unit_executable.c " },

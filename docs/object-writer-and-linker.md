@@ -1654,7 +1654,7 @@ page, preserving 4 KB congruence. The current four-segment layout adds at most
 12 KiB of zero-filled file gaps, which the writer includes in the build ID.
 This keeps the mapping base used by perf/libdw consistent across segments;
 compact file offsets previously made native DWARF unwinding fail with
-overlapping modules. See [the debug consumer checks](debug.md#checks).
+overlapping modules. See [the debug consumer checks](https://github.com/buster14a/buster/blob/e994f0063e567c44ce8ab0da8df041ca8ed90134/docs/debug.md#checks) (the DWARF writer and its guide were deleted in #5361).
 
 The TLS segment then needn't start on a multiple of its alignment: `.tdata`
 starts at its own alignment, which can be less than `.tbss`'s. The TLS block
@@ -3965,7 +3965,7 @@ builds an object in its scratch arena and writes it with one `pwrite`.
   (each unit's fields that point into the other four, `R_X86_64_32` against
   their sections' symbols), and with functions `.debug_line` and
   `.debug_addr` by theirs (each function's address, `R_X86_64_64` against its
-  section's symbol). [The debug guide](debug.md) ("Relocatable objects") has
+  section's symbol). [The debug guide](https://github.com/buster14a/buster/blob/e994f0063e567c44ce8ab0da8df041ca8ed90134/docs/debug.md) ("Relocatable objects", deleted with the DWARF writer in #5361) has
   the rules;
 - `.note.GNU-stack`, which must be there or linkers assume an executable
   stack, and `.comment`;

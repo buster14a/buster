@@ -868,18 +868,18 @@ static int bench_self_test(const char* root)
     unsigned checks = 0;
     unsigned failed = 0;
     BenchSelection selection;
-    const char* valid_selection = "code=true\nmeasure=,debug,\nbaselines=false\nauxiliary=,\n";
+    const char* valid_selection = "code=true\nmeasure=,import,\nbaselines=false\nauxiliary=,\n";
     bool good = bench_selection(text_c(valid_selection), false, &selection);
     checks += 1;
     failed += !good;
     const char* invalid[] = {
-        "measure=,debug,debug,\n",
-        "measure=,debug,x-not-real,\n",
-        "measure=,debug,$(id),\n",
-        "measure=all\nmeasure=,debug,\n",
-        "measure=,debug,\nunknown=true\n",
-        "measure=,debug,\nbaselines=TRUE\n",
-        "measure=,debug,\r\n",
+        "measure=,import,import,\n",
+        "measure=,import,x-not-real,\n",
+        "measure=,import,$(id),\n",
+        "measure=all\nmeasure=,import,\n",
+        "measure=,import,\nunknown=true\n",
+        "measure=,import,\nbaselines=TRUE\n",
+        "measure=,import,\r\n",
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i += 1)
     {
@@ -893,16 +893,16 @@ static int bench_self_test(const char* root)
         bool valid;
         bool value;
     } expressions[] = {
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',debug,')", true, true },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',import,')", true, true },
         { "needs.changes.outputs.baselines != 'false'", true, false },
         { "${{ github.event_name == 'pull_request' && needs.changes.outputs.branch_sizing != 'false' }}", true, false },
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',import,')", true, false },
-        { "contains(env.MEASURE, ',debug,') && (needs.changes.outputs.baselines == 'false')", true, true },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')", true, false },
+        { "contains(env.MEASURE, ',import,') && (needs.changes.outputs.baselines == 'false')", true, true },
         { "secrets.GITHUB_TOKEN == ''", false, false },
         { "env.MEASURE == 'all' || needs.changes.outputs.unknown != 'false'", false, false },
-        { "true || contains(env.MEASURE, ',debug,')", false, false },
-        { "contains(env.MEASURE, ',debug,'); rm -rf /", false, false },
-        { "contains(env.MEASURE, ',debug,') && (env.MEASURE == 'all'", false, false },
+        { "true || contains(env.MEASURE, ',import,')", false, false },
+        { "contains(env.MEASURE, ',import,'); rm -rf /", false, false },
+        { "contains(env.MEASURE, ',import,') && (env.MEASURE == 'all'", false, false },
     };
     for (size_t i = 0; i < sizeof(expressions) / sizeof(expressions[0]); i += 1)
     {
@@ -915,7 +915,7 @@ static int bench_self_test(const char* root)
     BenchPlan plan;
     good = read_file(path_join(root, text_c(BUSTER_CHANGES_WORKFLOW)), &workflow) && bench_plan(workflow, &selection, &plan);
     checks += 1;
-    failed += !good || plan.group_count != 1 || !text_equal_c(plan.groups[0], "debug");
+    failed += !good || plan.group_count != 1 || !text_equal_c(plan.groups[0], "import");
     BenchSelection full;
     good = bench_selection(text_c(valid_selection), true, &full) && bench_plan(workflow, &full, &plan);
     checks += 1;

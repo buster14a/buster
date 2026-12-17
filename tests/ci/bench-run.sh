@@ -11,13 +11,13 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$root/tools/ci/bench
 "$work/bench-run" --self-test --root "$root"
 cc -std=c17 -O2 -Wall -Wextra -Werror "$root/tools/ci/bench-run-observe.c" -lm -o "$work/bench-run-observe"
 "$work/bench-run-observe" --self-test
-printf 'measure=,debug,\nbaselines=false\n' > "$work/selection"
+printf 'measure=,import,\nbaselines=false\n' > "$work/selection"
 "$work/bench-run" plan --mode named --selection "$work/selection" --workflow "$root/.github/workflows/9700x.yml" \
-    --directory "$work/debug" > "$work/debug.json"
-jq -e '.include == [{group:"block-0"}]' "$work/debug.json" > /dev/null
-test "$(cat "$work/debug/blocks.tsv")" = $'block-0\tdebug'
-grep -F './build/compiler benchmark-debug' "$work/debug/"step-*.sh > /dev/null
-! grep -R -F 'benchmark-link' "$work/debug" > /dev/null
+    --directory "$work/import" > "$work/import.json"
+jq -e '.include == [{group:"block-0"}]' "$work/import.json" > /dev/null
+test "$(cat "$work/import/blocks.tsv")" = $'block-0\timport'
+grep -F './build/compiler benchmark-import' "$work/import/"step-*.sh > /dev/null
+! grep -R -F 'benchmark-link' "$work/import" > /dev/null
 cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$root/tools/ci/bench.c" -lm -o "$work/bench"
 "$work/bench" select --mode named --selector baselines --output "$work/baselines-selection"
 "$work/bench-run" plan --mode named --selection "$work/baselines-selection" --workflow "$root/.github/workflows/9700x.yml" \
@@ -94,7 +94,7 @@ mode	named
 EOF
 export RUNNER_TEMP="$work/runner"
 bash "$repo/tools/ci/bench-run.sh" --validate "$work/request" "$work/selection" block-0 "$work/validated"
-test "$(cat "$work/validated/groups.txt")" = debug
+test "$(cat "$work/validated/groups.txt")" = import
 reject()
 {
     if bash "$repo/tools/ci/bench-run.sh" --validate "$1" "$2" "${3:-block-0}" "$work/rejected" > /dev/null 2>&1; then
@@ -108,7 +108,7 @@ sed "s/^controller.*/controller\t$(printf '%040d' 1)/" "$work/request" > "$work/
 reject "$work/moved-controller" "$work/selection"
 sed 's/^mode.*/mode\tunknown/' "$work/request" > "$work/unknown-mode"
 reject "$work/unknown-mode" "$work/selection"
-printf 'measure=,import,\nbaselines=false\n' > "$work/tampered-selection"
+printf 'measure=,lanes,\nbaselines=false\n' > "$work/tampered-selection"
 reject "$work/request" "$work/tampered-selection"
 reject "$work/request" "$work/selection" block-8
 printf '\n# changed without a controller revision\n' >> "$repo/tools/ci/bench-run.sh"

@@ -8,7 +8,7 @@ requirements. [Command index](README.md).
 
 - `ExecutableOptions.symbols` provides optional regular symbol output without
   DWARF. `test-executable` covers the attachment and unchanged-destination
-  refusal; `test-debug --cross-check` covers the debug-only consumers. The
+  refusal. The
   [symbol-output contract](../../docs/executable-symbols.md) records producer
   ownership, supported definitions and pending parallel/performance gates.
 

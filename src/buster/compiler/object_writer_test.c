@@ -26,9 +26,6 @@
 //     against its TLS symbol over a zero field (not a frozen offset), each call through the GOT as
 //     R_X86_64_GOTPCRELX, and each reference to a local IFUNC against the IFUNC. Then links with an absolute symbol,
 //     which object_prepare refuses.
-//   - Debug: units' objects with the DWARF of their functions (ObjectOptions.debug), compared as above and with what
-//     object_debug_test.c works out again from the descriptor, the descriptors object_build refuses, and every unit's
-//     object with its own entry, written by object_write_units on 1, 2, 3 and 8 lanes.
 //   - Many sections: one unit of BUSTER_OBJECT_TEST_MANY_FUNCTIONS functions in sections of their own, past
 //     SHN_LORESERVE: e_shnum and e_shstrndx in section 0, SHN_XINDEX and .symtab_shndx, compared as above.
 //   - Lanes: every unit's object (a trailing one without atoms among them) written by object_write_units in groups of 1,
@@ -48,8 +45,6 @@
 //         must exit with BUSTER_OBJECT_TEST_IFUNC_STATUS;
 //       - GNU as assembles each program's units as link_test_print_program writes them, and its objects must match
 //         the writer's (object_test_same_as; the comment that opens its part of the file says where they may differ);
-//       - objects with DWARF, listed by both tools and linked by GNU ld, lld and mold, whose programs' DWARF
-//         llvm-dwarfdump --verify passes and is the objects', relocated (object_debug_test.c).
 // The objects and programs go in a new directory under $TMPDIR (or /tmp), removed at the end unless --keep. The exit
 // status is 1 if the arguments are invalid or a check fails.
 //
@@ -731,7 +726,7 @@ static bool object_test_same_symbol(const ObjectView* view, uint64_t index, cons
 
 // Checks unit `unit`'s object, as `view` read it, against the representation: everything is worked out again here
 // from the link alone (the orientation comment of object_writer.c says what the object holds, in what order), but the
-// DWARF's `debug_headers` sections after the sections of atoms, which object_test_debug_compare checks.
+// DWARF's `debug_headers` sections after the sections of atoms, which no test gives since #5361 deleted debug.c.
 // Whether `descriptor` is no descriptor or `class`'s own section's, by the test's own formats: its atom goes in that
 // section, as without descriptors.
 static bool object_test_default_descriptor(const ObjectAtomSection* descriptor, uint8_t class)
@@ -2015,12 +2010,6 @@ static String8 object_test_source_name(char* buffer, uint64_t size, uint32_t uni
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
-// The DWARF's checks, in object_debug_test.c, which main.c includes after debug.c.
-static bool object_test_debug_compare(ObjectTestTally* tally, const ObjectView* view, const Link* link, const ObjectDebug* debug);
-static bool object_test_debug(uint64_t seed, Arena* arena);
-static bool object_test_debug_cross_check(uint64_t seed, const char* directory, bool keep, Arena* arena);
-static bool object_test_debug_lanes(uint64_t seed, const char* directory, bool keep, Arena* arena);
-
 // Builds unit `unit`'s object in memory, reads it back and compares it with the representation, and with its DWARF's
 // descriptor if it has one. It builds it again over bytes set to BUSTER_OBJECT_TEST_POISON, which must come out the
 // same: object_build writes every byte.
@@ -2068,7 +2057,6 @@ static bool object_test_unit(ObjectTestTally* tally, const Link* link, ObjectUni
         debug = absent ? 0 : debug;
         const uint64_t debug_headers = debug == 0 ? 0 : 6 + (debug->function_count != 0 ? 2 : 0);
         result = result && object_test_compare(tally, &view, link, unit, options.function_sections, options.atom_sections, debug_headers, counts, arena);
-        result = result && (debug == 0 || object_test_debug_compare(tally, &view, link, debug));
         const char* file_name = result ? object_view_string(view.symbol_names, view.symbol_names_size, view.symbols[1].st_name) : 0;
         object_test_expect(tally, !result || (file_name != 0 && strcmp(file_name, source) == 0), "STT_FILE's name", unit);
         object_test_expect(tally, !result || (object.section_count == view.section_count && object.symbol_count == view.symbol_count && object.size == view.length),
@@ -3251,7 +3239,7 @@ static bool object_test_compared_section(const ObjectView* view, uint64_t index)
     return type != SHT_SYMTAB && type != SHT_STRTAB && type != SHT_RELA && type != SHT_SYMTAB_SHNDX && strcmp(object_view_section_name(view, index), ".comment") != 0;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER
 // The index of the compared section named `name`, or with `relocations` of the relocation section for it; 0 if none.
 static uint64_t object_test_section_named(const ObjectView* view, const char* name, bool relocations)
 {
@@ -3823,15 +3811,12 @@ static int run_object_writer_tests(int argc, char** argv)
     else
     {
         bool passed = object_test_objects(seed, &arena);
-        passed = object_test_debug(seed, &arena) && passed;
         passed = object_test_many_sections(seed, &arena) && passed;
         passed = object_test_lanes(seed, id_order, directory, keep, &arena) && passed;
-        passed = object_test_debug_lanes(seed, directory, keep, &arena) && passed;
         passed = object_test_files(directory, &arena) && passed;
         if (cross_check)
         {
             passed = object_test_cross_check(seed, directory, keep, &arena) && passed;
-            passed = object_test_debug_cross_check(seed, directory, keep, &arena) && passed;
         }
         if (keep)
         {

@@ -340,10 +340,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .unit = "branch_sizing_benchmark.c",
     },
     {
-        .name = "debug",
-        .sources = "debug[a-z0-9_]*|lane",
-    },
-    {
         .name = "executable",
         .unit = "executable_benchmark.c",
     },
@@ -1684,21 +1680,21 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/branch_sizing.c src/buster/compiler/branch_sizing_generate.c",
         .outputs_true = "branch_sizing",
         .measured = "branch-sizing assembler",
-        .unmeasured = "debug",
+        .unmeasured = "foreign-strings",
     },
     {
         .name = "a unit's closure through its includes",
         .files = "src/buster/compiler/x86_64_disassembler.c",
         .outputs_false = "branch_sizing",
         .measured = "x86-disassembler",
-        .unmeasured = "debug foreign-strings",
+        .unmeasured = "foreign-strings",
     },
     {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
         .files = "src/buster/compiler/executable_impl.c",
         .outputs_true = "code",
         .measured = "executable foreign-strings",
-        .unmeasured = "x86-disassembler debug",
+        .unmeasured = "x86-disassembler",
     },
     {
         .name = "the linkers' harnesses",
@@ -1725,23 +1721,16 @@ static const ChangesFixture changes_fixtures[] = {
         .measured = "foreign",
     },
     {
-        .name = "debug.c's unit",
-        .files = "src/buster/compiler/debug.c",
-        .outputs_false = "baselines foreign",
-        .measured = "debug",
-        .unmeasured = "x86-encoder",
-    },
-    {
         .name = "the assembler's words",
         .files = "src/buster/compiler/assembler_words.c",
         .measured = "assembler",
-        .unmeasured = "debug foreign-strings",
+        .unmeasured = "foreign-strings",
     },
     {
         .name = "the x86 semantics, which the assembler's matcher admits forms by",
         .files = "src/buster/compiler/x86_semantics.c",
         .measured = "x86-semantics assembler",
-        .unmeasured = "debug",
+        .unmeasured = "foreign-strings",
     },
     {
         .name = "zlib, which foreign debug sections are read through",
@@ -1860,20 +1849,20 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     };
     result = changes_decide(&targeted_documentation);
     changes_expect(test, result.code && !result.all && !changes_any_gate(&result) && changes_measured_count(&result) == 0, "a targeted push of documentation tests and measures nothing", (Text){ 0 });
-    ChangesInput targeted_debug = {
+    ChangesInput targeted_assembler = {
         .push = true,
         .targeted = true,
-        .files = changes_words("src/buster/compiler/debug.c"),
+        .files = changes_words("src/buster/compiler/assembler_words.c"),
         .base_workflow = workflow,
         .head_workflow = workflow,
         .root = root,
     };
-    ChangesInput pull_debug = targeted_debug;
-    pull_debug.push = false;
-    pull_debug.targeted = false;
-    result = changes_decide(&targeted_debug);
-    ChangesResult pull = changes_decide(&pull_debug);
-    changes_expect(test, result.code && changes_measures(&result, "debug") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
+    ChangesInput pull_assembler = targeted_assembler;
+    pull_assembler.push = false;
+    pull_assembler.targeted = false;
+    result = changes_decide(&targeted_assembler);
+    ChangesResult pull = changes_decide(&pull_assembler);
+    changes_expect(test, result.code && changes_measures(&result, "assembler") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
     changes_expect(test, strcmp(changes_measure(&result), changes_measure(&pull)) == 0 && memcmp(result.fixed, pull.fixed, sizeof(result.fixed)) == 0, "a targeted push selects what its pull request would", (Text){ 0 });
 
     // Both measurement modes must test every main revision, including empty and documentation-only changes (#1271).
@@ -1881,7 +1870,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
         "",
         "README.md AGENTS.md",
         "docs/ci.md docs/notes.txt",
-        "src/buster/compiler/debug.c",
+        "src/buster/compiler/assembler_words.c",
         "src/buster/compiler/link_test.c",
         "build.sh CMakeLists.txt cmake/BusterSettings.cmake",
         ".github/workflows/9700x.yml",
@@ -1907,7 +1896,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     // A merge-queue candidate (#1430) runs the full integration contract whatever it changes, documentation alone and
     // nothing at all included: code, every plain benchmark and the performance readers' qualification (its hosted rows'
     // shard 1), and no gate of the 9700X job's steps, which a candidate never runs.
-    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/debug.c", "tools/ci/qualification.c" };
+    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/assembler_words.c", "tools/ci/qualification.c" };
     for (uint32_t i = 0; i < sizeof(candidate_files) / sizeof(candidate_files[0]); i += 1)
     {
         ChangesInput candidate = {
@@ -3015,7 +3004,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 17 && assigned == cases && groups.count == 3;
+    valid = valid && cases == 16 && assigned == cases && groups.count == 3;
     return valid;
 }
 

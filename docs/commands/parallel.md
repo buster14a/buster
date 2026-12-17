@@ -30,7 +30,7 @@ takes the whole group so a wrapper's subprocesses die with it. A skipped section
 not a correctness failure, so the rest of the command still runs and its real
 failures still fail; a tool
 that is present and compatible and gives wrong output still fails. The callers
-probe before their sections: perf in `test-debug --cross-check`, GCC 15 or
+probe before their sections: GCC 15 or
 later (16.2.1 is the qualified 9700X version) in `test-x86-target`, and
 binutils 2.46 or later's `as` in `test-x86-target` and `as`/`objdump` in
 `test-x86-disassembler --objdump` and `--file` (2.47 is the qualified 9700X
