@@ -1,0 +1,33 @@
+# clang-format's configuration for laying out the lines the layout check flags (tools/ci/style.c, #5353):
+#   clang-format --style=file:tools/ci/style.clang-format $(git ls-files -z | build/style lines PATH) -i PATH
+# It matches the tree's layout (docs/coding-style.md) and inserts braces; it is for those lines only, not for whole
+# files, whose other lines it would also touch.
+BasedOnStyle: LLVM
+IndentWidth: 4
+UseTab: Never
+BreakBeforeBraces: Allman
+ColumnLimit: 0
+InsertBraces: true
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: None
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+PointerAlignment: Left
+IndentCaseLabels: true
+SortIncludes: Never
+Cpp11BracedListStyle: false
+SpaceAfterCStyleCast: false
+AlignAfterOpenBracket: DontAlign
+AlignOperands: DontAlign
+AlignTrailingComments: false
+ReflowComments: false
+IndentPPDirectives: None
+MaxEmptyLinesToKeep: 2
+KeepEmptyLinesAtTheStartOfBlocks: true
+SpacesBeforeTrailingComments: 1
+ContinuationIndentWidth: 4
+BreakBeforeBinaryOperators: None
+BinPackArguments: true
+BinPackParameters: true

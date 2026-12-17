@@ -171,7 +171,8 @@ nothing, since the queue tested it before it landed.
   statement's `;` on its line, bar the `break;` that ends a one-line `case`
   arm), `fields` (one field a declaration, one enumerator a line), `tabs`,
   `goto` and `macros` (the `BUSTER_` prefix; a fallback `#define NAME` under its
-  own `#ifndef NAME` and `#define main` aside). `paths` fails a repository path
+  own `#ifndef NAME` and a lower-case name, which renames an identifier as
+  `#define main tool_main` does, aside). `paths` fails a repository path
   with a file extension that those files' comments or a Markdown file name and
   Git doesn't track; a path inside a longer one (a URL, another repository's)
   or with a component in capitals (`NAME.c`) is not read as one. Macro bodies
@@ -182,6 +183,11 @@ nothing, since the queue tested it before it landed.
   than its file needs is only reported. `style show` prints every break as
   `path:line: rule: what`, and `style list` the counts in the allowlist's
   format. After fixing a file, lower or remove its lines in the same change.
+  `style lines PATH` prints clang-format's `--lines=N:N` arguments for PATH's
+  breaks of `braces`, `brace-line` and `statements`, so that
+  `clang-format --style=file:tools/ci/style.clang-format $(git ls-files -z | build/style lines PATH) -i PATH`
+  lays out those lines and no others (#5353 did the wavefront engine so, its
+  machine code unchanged); run it again until it prints nothing.
 
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
