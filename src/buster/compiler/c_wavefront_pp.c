@@ -8897,6 +8897,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                         {
                             // Verify the opening `#ifndef` stays at depth >= 1 all the way to the final `#endif` (no trailing tokens after it!).
                             uint32_t depth = 1u;
+                            WfSkipLine skip_line = BUSTER_WF_SKIP_LINE_AT(p);
                             bool in_bc = false;
 
                             const __m512i v_nl = _mm512_set1_epi8('\n');
@@ -9031,7 +9032,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             continue;
                                         }
                                     }
-                                    if (__builtin_expect(hpos > start && src[hpos - 1u] != '\n', 0) && !wf_is_line_start_hash(src, hpos))
+                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line))
                                     {
                                         continue;
                                     }
@@ -9124,7 +9125,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         }
                                         continue;
                                     }
-                                    if (c == '#' && (p == start || wf_is_line_start_hash(src, p)))
+                                    if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
                                     {
                                         uint32_t q = p + 1u;
                                         while (q < end && (src[q] == ' ' || src[q] == '\t'))
