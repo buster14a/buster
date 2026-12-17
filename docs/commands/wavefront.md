@@ -263,9 +263,16 @@ compiled them all.
     (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
     constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full
     width; one that fits keeps its disp32 or imm32, and one that doesn't is formed with `movabs` and an add.
+    A subscript also takes that form when `disp + stride` doesn't fit, so a member offset after it never
+    carries the postfix loop's 32-bit `.` add past the limit and the hot loop needs no check.
     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
+  - `zero_fill.c` (#5315): local stack-slot zero-fill, including a 64 MiB zero-initialized local array (run on a
+    72 MiB pthread stack after dirtying the stack), 512-byte `rep stosq` threshold boundaries (`503..520` B),
+    partial and designated initializers, string-array and struct-array initializers, and deep expressions
+    preserving live `wf_sreg[]` registers across large compound literals and GNU statement-expressions.
+    Verified against clang and at every tile target from 16 to 80.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

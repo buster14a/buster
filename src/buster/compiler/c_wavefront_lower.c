@@ -7839,6 +7839,54 @@ static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
 
 // Compact cold helpers for rare atoms, compound literals, indirect calls, and short-circuit/ternary/comma operators
 // (replaces the 7.5 KB duplicated wf_lower_expr_nested_run engine, keeping the entire hot expression loop in one L1I/OpCache copy!).
+// Threshold for replacing unrolled 8-byte zero stores with `rep stosq` (#5315).
+// Measured on Ryzen 7 9700X (Zen 5): ERMS startup jumps at 128 B (~8.5 ns vs 1.2 ns unrolled),
+// crossing over near ~850 B (1024 B: 9.7 ns vs 11.0 ns; 4096 B: 14.6 ns vs 45.6 ns). At 512 B
+// (64 qwords), sqlite3.o (max 192 B), shell.o (144 B), Lua (0) and musl (max 336 B) stay byte-identical
+// while raddbg.o (-190 KB, 328 sites), resources.o (-64.5%), campaign.o (-19.2%), and 64 MiB locals emit 20 B.
+#define BUSTER_WF_ZERO_REP_THRESHOLD 512u
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask)
+{
+    const uint64_t nbytes64 = ((uint64_t)zsz + 7u) & ~UINT64_C(7);
+    if (nbytes64 >= BUSTER_WF_OBJ_LIMIT)
+    {
+        wf_fail_cold(eng, "local frame reaches 2^31 bytes");
+    }
+    else if (nbytes64 < (uint64_t)BUSTER_WF_ZERO_REP_THRESHOLD)
+    {
+        const uint32_t nbytes = (uint32_t)nbytes64;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+        for (uint32_t zo = 0u; zo < nbytes; zo += 8u)
+        {
+            wf_maybe_flush_mops(eng);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+        }
+    }
+    else if (slot_off >= 0 || (int64_t)slot_off + (int64_t)nbytes64 > 0)
+    {
+        wf_fail_cold(eng, "local frame reaches 2^31 bytes");
+    }
+    else
+    {
+        const uint32_t clobber = live_mask & ((UINT32_C(1) << WF_REG_RDI) | (UINT32_C(1) << WF_REG_RCX) | (UINT32_C(1) << WF_REG_RAX));
+        if (clobber != 0u)
+        {
+            wf_call_save_regs_cold(eng, clobber);
+        }
+        wf_maybe_flush_mops(eng);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, WF_REG_RDI, WF_REG_RBP, 0u, 0u, slot_off));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RCX, 0u, 0u, 0u, (int32_t)(nbytes64 >> 3)));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+        wf_emit_raw_u32(eng, UINT32_C(0x00AB48F3), 3u); // rep stosq (SysV AMD64 ABI guarantees DF=0)
+        if (clobber != 0u)
+        {
+            wf_call_restore_regs_cold(eng, clobber);
+        }
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cnext, uint32_t end, uint32_t* out_p)
 {
@@ -7870,16 +7918,14 @@ static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cne
     const uint32_t sz = wf_type_byte_size(eng, cty);
     const uint32_t alloc_sz = (sz + 15u) & ~15u;
     eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-    (void)wf_frame_sub(eng, alloc_sz > 0u ? alloc_sz : 16u);
-    const int32_t slot = eng->fn_next_slot;
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
-    for (uint32_t zo = 0u; zo < (alloc_sz > 0u ? alloc_sz : 8u); zo += 8u)
-    {
-        wf_maybe_flush_mops(eng);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot + (int32_t)zo));
-    }
+    const int32_t slot = wf_frame_sub(eng, alloc_sz > 0u ? alloc_sz : 16u);
     uint32_t p = cnext;
-    wf_init_local_mem_cold(eng, slot, cty, &p, end);
+    if (!eng->failed)
+    {
+        // Caller wf_expr_lparen_rare_cold already saved save_mask (outer_live | vstk volatile regs, including rdi/rcx/rax).
+        wf_emit_zero_slot_cold(eng, slot, alloc_sz > 0u ? alloc_sz : 8u, 0u);
+        wf_init_local_mem_cold(eng, slot, cty, &p, end);
+    }
     *out_p = p;
     return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
 }
@@ -8152,17 +8198,14 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
     const uint8_t sreg_v = wf_sreg[rb + vsp];
     const uint8_t pk = tile->kind[p];
 
-    // `.` comes here from the postfix loop only when its member offset carries the displacement past 32 bits (#5310).
-    if (pk == WF_TOK_ARROW || pk == WF_TOK_DOT)
+    if (pk == WF_TOK_ARROW)
     {
         if (p + 1u < end)
         {
-            const bool is_dot = pk == WF_TOK_DOT;
             const uint8_t base_reg = wf_val_reg(vtop);
-            const uint32_t sid = is_dot ? wf_val_struct_id(vtop) : wf_val_arrow_struct_id(eng, vtop);
-            const WfVal mf = wf_member_lookup(eng, sid, tile->data[p + 1u]);
+            const WfVal mf = wf_member_lookup(eng, wf_val_arrow_struct_id(eng, vtop), tile->data[p + 1u]);
             eng->expr_io[1] = (uint64_t)(p + 2u);
-            if (!is_dot && !wf_val_is_lval(vtop))
+            if (!wf_val_is_lval(vtop))
             {
                 result = mf | (uint64_t)base_reg;
             }
@@ -8273,7 +8316,9 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
                         br = sreg_v;
                     }
                 }
-                if (!wf_disp_fits32(disp))
+                // A member offset is below the element's stride, and only a subscript makes a displacement this
+                // large, so `disp + stride` fitting keeps the postfix loop's 32-bit `.` add from overflowing.
+                if (!wf_disp_fits32(disp) || !wf_disp_fits32(disp + (uint64_t)stride))
                 {
                     wf_emit_wide_addr_cold(eng, sreg_v, br, disp);
                     br = sreg_v;
@@ -9287,11 +9332,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                     uint8_t base_reg = wf_val_reg(vtop);
                     const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
-                    int32_t dot_disp;
-                    if (__builtin_expect(!is_arr && __builtin_add_overflow(wf_val_disp(mf), wf_val_disp(vtop), &dot_disp), 0))
-                    {
-                        goto wf_postfix_cold;
-                    }
                     const uint32_t need_ld = (uint32_t)(is_arr && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
                     wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
                     mc += need_ld;
@@ -14714,6 +14754,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 uint8_t preg = 0xffu;
                 int32_t slot_off = 0;
                 const uint32_t total_sz = (bsz + 7u) & ~7u;
+                const uint32_t slot_sz = total_sz < 8u ? 8u : total_sz;
                 if (promote_reg)
                 {
                     preg = wf_callee_regs[next_callee++];
@@ -14725,8 +14766,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     {
                         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
                     }
-                    (void)wf_frame_sub(eng, total_sz < 8u ? 8u : total_sz);
-                    slot_off = eng->fn_next_slot;
+                    slot_off = wf_frame_sub(eng, slot_sz);
                     wf_bind_push(eng, vid, wf_bind_local_stack(slot_off, var_ty));
                 }
                 eng->fn_next_callee = (uint8_t)next_callee;
@@ -14737,14 +14777,16 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     if (p < stmt_semi && (kinds[p] == WF_TOK_LBRACE ||
                                           (is_arr && (arr_esz == 1u || arr_esz == 4u) && kinds[p] == WF_TOK_STR)))
                     {
-                        const uint32_t zsz = total_sz < 8u ? 8u : total_sz;
-                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
-                        for (uint32_t zo = 0u; zo < zsz; zo += 8u)
+                        if (!eng->failed)
                         {
-                            wf_maybe_flush_mops(eng);
-                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+                            // Statement boundaries (and wf_eval_stmt_expr_cold's save_mask) guarantee rdi/rcx/rax are dead here.
+                            wf_emit_zero_slot_cold(eng, slot_off, slot_sz, 0u);
+                            wf_init_local_mem_cold(eng, slot_off, var_ty, &p, stmt_semi);
                         }
-                        wf_init_local_mem_cold(eng, slot_off, var_ty, &p, stmt_semi);
+                        else
+                        {
+                            p = stmt_semi;
+                        }
                     }
                     else
                     {

@@ -12,13 +12,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 bad=0
-for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide str_subscript; do
+for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill str_subscript; do
     "$clang" -w -c "$here/$unit.c" -o "$out/$unit-clang.o"
     "$clang" -w -c "$here/${unit}_main.c" -o "$out/$unit-main.o"
-    "$clang" "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
+    "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
     "$out/$unit-clang" > "$out/$unit-clang.txt"
     "$cc" -c -w "$here/$unit.c" -o "$out/$unit-wf.o"
-    "$clang" "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
+    "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
     if ! "$out/$unit-wf" > "$out/$unit-wf.txt"; then echo "$unit: the wavefront build exited non-zero"; bad=$((bad + 1)); continue; fi
     if ! cmp -s "$out/$unit-clang.txt" "$out/$unit-wf.txt"; then
         echo "$unit: values differ from clang's (clang <, wavefront >):"
@@ -59,11 +59,11 @@ if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
 targets=0
 t=16
 while [ "$t" -le 80 ]; do
-    for unit in tiles dense pp_tmpl two_phase unity; do
+    for unit in tiles dense pp_tmpl two_phase unity zero_fill; do
         "$cc" --tile-target "$t" -c -w "$here/$unit.c" -o "$out/$unit-$t.o"
         if ! cmp -s "$out/$unit-$t.o" "$out/$unit-wf.o"; then echo "$unit.c: tile target $t gives another object"; targets=$((targets + 1)); fi
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of 10 units differ from clang or compile a refusal ($refused of $nrefuse refused); $targets of 325 tile builds differ from the default"
+echo "value fixtures: $bad of 11 units differ from clang or compile a refusal ($refused of $nrefuse refused); $targets of 390 tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$targets" -eq 0 ]
