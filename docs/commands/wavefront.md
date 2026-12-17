@@ -263,6 +263,8 @@ compiled them all.
     (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
     constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full
     width; one that fits keeps its disp32 or imm32, and one that doesn't is formed with `movabs` and an add.
+    A subscript also takes that form when `disp + stride` doesn't fit, so a member offset after it never
+    carries the postfix loop's 32-bit `.` add past the limit and the hot loop needs no check.
     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
