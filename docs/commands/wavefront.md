@@ -345,6 +345,13 @@ compiled them all.
     about once there. The skipped-group scan makes that call between blocks, not inside its event loop, where a
     call kept the loop's state on the stack: on the 9700X `sqlite3.c`'s LEX stage retired 0.17 M more
     instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
+  - `hide_chain.c` ([#5372](https://github.com/buster14a/buster/issues/5372)): macro chains up to 300 levels deep,
+    object-like and function-like, with `##`, through arguments and in `#if`, each ending in the macro at its top or
+    entered in its middle, which the hide set must still hold. A hide set is a chain of nodes in `pp_hs_pool`
+    (identifier, parent index plus one), named by its newest node and its size saturated at 255
+    (`wf_pp_hs_link`). A nested expansion links one node to the hide set around it, so a chain costs a node a level
+    and no size limit applies; the flat runs before were capped at 63 identifiers and copied at each level.
+    Parenthesized chains stay below 256 nested parentheses, and `#if` chains use none.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

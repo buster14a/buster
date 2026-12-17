@@ -5410,69 +5410,80 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
 // 5. Hide-Set Operations & Iterative Prosser C17 Macro Expander
 // ---------------------------------------------------------------------------
 
+// A hide set is a chain of nodes in pp_hs_pool. Node k holds its macro's identifier in word 2k and its parent's
+// index plus one in word 2k + 1, 0 ending the chain. A token names its set by the newest node (hs_off) and the
+// set's size saturated at 255 (hs_len); hs_len 0 is the empty set, whatever hs_off holds. A chain holds no
+// identifier twice, and its node determines the set, so two sets with the same hs_off and hs_len are equal.
+// Adding a macro links one node to the set it extends, so a nested expansion shares the hide set around it and a
+// chain of any depth costs one node a level (#5372). A link always names a lower node, so the walk stops even on a
+// stale index.
+static inline uint8_t wf_pp_hs_grow(uint8_t len)
+{
+    return len == 255u ? (uint8_t)255u : (uint8_t)(len + 1u);
+}
+
+static inline bool wf_pp_hs_has(const WfEngine* eng, uint32_t off, uint8_t len, uint32_t id)
+{
+    bool found = false;
+    uint32_t link = len != 0u ? off + 1u : 0u;
+    while (link != 0u && !found)
+    {
+        const uint32_t k = link - 1u;
+        const uint32_t next = eng->pp_hs_pool[2u * k + 1u];
+        found = eng->pp_hs_pool[2u * k] == id;
+        link = next < link ? next : 0u;
+    }
+    return found;
+}
+
+// Whether set (off, len) is set (sub_off, sub_len) with nodes added, so it holds every identifier of that set.
+static inline bool wf_pp_hs_extends(const WfEngine* eng, uint32_t off, uint8_t len, uint32_t sub_off, uint8_t sub_len)
+{
+    bool found = sub_len == 0u;
+    uint32_t link = len != 0u ? off + 1u : 0u;
+    while (link != 0u && !found)
+    {
+        const uint32_t k = link - 1u;
+        const uint32_t next = eng->pp_hs_pool[2u * k + 1u];
+        found = k == sub_off;
+        link = next < link ? next : 0u;
+    }
+    return found;
+}
+
 static inline bool wf_pp_hs_contains(const WfEngine* eng, const WfPpTok* t, uint32_t id)
 {
-    bool result;
-    bool done = false;
-    const uint32_t n = t->hs_len;
-    if (n == 0u)
+    return wf_pp_hs_has(eng, t->hs_off, t->hs_len, id);
+}
+
+// Links a node for id to set (base_off, base_len), which must not hold id. Returns false when the pool is full.
+static inline __attribute__((always_inline)) bool wf_pp_hs_link(
+    WfEngine* eng, uint32_t base_off, uint8_t base_len, uint32_t id, uint32_t* out_off, uint8_t* out_len)
+{
+    const uint32_t used = eng->pp_hs_used;
+    const bool ok = used + 2u <= eng->pp_hs_cap;
+    if (__builtin_expect(ok, 1))
     {
-        result = false;
+        eng->pp_hs_pool[used] = id;
+        eng->pp_hs_pool[used + 1u] = base_len != 0u ? base_off + 1u : 0u;
+        eng->pp_hs_used = used + 2u;
+        *out_off = used >> 1;
+        *out_len = wf_pp_hs_grow(base_len);
     }
-    else
-    {
-        const uint32_t* const hs = eng->pp_hs_pool + t->hs_off;
-        for (uint32_t i = 0u; i < n; i += 1u)
-        {
-            if (hs[i] == id)
-            {
-                result = true;
-                done = true;
-                break;
-            }
-        }
-        if (!done)
-        {
-            result = false;
-        }
-    }
-    return result;
+    return ok;
 }
 
 BUSTER_WF_WARM_FE
 static void wf_pp_hs_union_add(WfEngine* eng, uint32_t base_off, uint8_t base_len, uint32_t add_id,
                                uint32_t* out_off, uint8_t* out_len)
 {
-    bool done = false;
-    for (uint32_t i = 0u; i < base_len; i += 1u)
+    *out_off = base_off;
+    *out_len = base_len;
+    if (!wf_pp_hs_has(eng, base_off, base_len, add_id))
     {
-        if (eng->pp_hs_pool[base_off + i] == add_id)
-        {
-            *out_off = base_off;
-            *out_len = base_len;
-            done = true;
-            break;
-        }
-    }
-    if (!done)
-    {
-        if (__builtin_expect(base_len >= 63u || eng->pp_hs_used + (uint32_t)base_len + 1u >= eng->pp_hs_cap, 0))
+        if (__builtin_expect(!wf_pp_hs_link(eng, base_off, base_len, add_id, out_off, out_len), 0))
         {
             wf_fail_cold(eng, "macro hide-set pool exhausted");
-            *out_off = base_off;
-            *out_len = base_len;
-        }
-        else
-        {
-            const uint32_t noff = eng->pp_hs_used;
-            for (uint32_t i = 0u; i < base_len; i += 1u)
-            {
-                eng->pp_hs_pool[noff + i] = eng->pp_hs_pool[base_off + i];
-            }
-            eng->pp_hs_pool[noff + base_len] = add_id;
-            eng->pp_hs_used = noff + (uint32_t)base_len + 1u;
-            *out_off = noff;
-            *out_len = (uint8_t)(base_len + 1u);
         }
     }
 }
@@ -5480,13 +5491,9 @@ static void wf_pp_hs_union_add(WfEngine* eng, uint32_t base_off, uint8_t base_le
 static inline __attribute__((always_inline)) void wf_pp_hs_union_add_fast(
     WfEngine* eng, uint32_t base_off, uint8_t base_len, uint32_t add_id, uint32_t* out_off, uint8_t* out_len)
 {
-    if (__builtin_expect(base_len == 0u && eng->pp_hs_used + 1u < eng->pp_hs_cap, 1))
+    if (__builtin_expect(base_len == 0u && eng->pp_hs_used + 2u <= eng->pp_hs_cap, 1))
     {
-        const uint32_t noff = eng->pp_hs_used;
-        eng->pp_hs_pool[noff] = add_id;
-        eng->pp_hs_used = noff + 1u;
-        *out_off = noff;
-        *out_len = 1u;
+        wf_pp_hs_link(eng, 0u, 0u, add_id, out_off, out_len);
     }
     else
     {
@@ -5494,133 +5501,92 @@ static inline __attribute__((always_inline)) void wf_pp_hs_union_add_fast(
     }
 }
 
+// The union of two sets. When one already holds the other, it is the union; otherwise the smaller set's
+// identifiers that the larger lacks are linked onto the larger.
 BUSTER_WF_WARM_FE
 static void wf_pp_hs_union_two(WfEngine* eng, uint32_t a_off, uint8_t a_len, uint32_t b_off, uint8_t b_len,
                                uint32_t* out_off, uint8_t* out_len)
 {
-    if (a_len == 0u)
+    const bool b_bigger = b_len > a_len;
+    const uint32_t big_off = b_bigger ? b_off : a_off;
+    const uint8_t big_len = b_bigger ? b_len : a_len;
+    const uint32_t small_off = b_bigger ? a_off : b_off;
+    const uint8_t small_len = b_bigger ? a_len : b_len;
+    *out_off = big_off;
+    *out_len = big_len;
+    if (!wf_pp_hs_extends(eng, big_off, big_len, small_off, small_len))
     {
-        *out_off = b_off;
-        *out_len = b_len;
-    }
-    else
-    {
-        if (b_len == 0u || (a_off == b_off && a_len == b_len))
+        if (wf_pp_hs_extends(eng, small_off, small_len, big_off, big_len))
         {
-            *out_off = a_off;
-            *out_len = a_len;
+            *out_off = small_off;
+            *out_len = small_len;
         }
         else
         {
-            if (b_len == 1u)
+            bool ok = true;
+            uint32_t link = small_off + 1u;
+            while (link != 0u && ok)
             {
-                wf_pp_hs_union_add(eng, a_off, a_len, eng->pp_hs_pool[b_off], out_off, out_len);
+                const uint32_t k = link - 1u;
+                const uint32_t id = eng->pp_hs_pool[2u * k];
+                const uint32_t next = eng->pp_hs_pool[2u * k + 1u];
+                if (!wf_pp_hs_has(eng, big_off, big_len, id))
+                {
+                    ok = wf_pp_hs_link(eng, *out_off, *out_len, id, out_off, out_len);
+                }
+                link = next < link ? next : 0u;
             }
-            else
+            if (__builtin_expect(!ok, 0))
             {
-                if (a_len == 1u)
-                {
-                    wf_pp_hs_union_add(eng, b_off, b_len, eng->pp_hs_pool[a_off], out_off, out_len);
-                }
-                else
-                {
-                    uint32_t tmp[64];
-                    uint32_t n = 0u;
-                    for (uint32_t i = 0u; i < a_len && n < 64u; i += 1u)
-                    {
-                        tmp[n++] = eng->pp_hs_pool[a_off + i];
-                    }
-                    bool added = false;
-                    for (uint32_t j = 0u; j < b_len && n < 64u; j += 1u)
-                    {
-                        const uint32_t id = eng->pp_hs_pool[b_off + j];
-                        bool dup = false;
-                        for (uint32_t i = 0u; i < n; i += 1u)
-                        {
-                            if (tmp[i] == id)
-                            {
-                                dup = true;
-                                break;
-                            }
-                        }
-                        if (!dup)
-                        {
-                            tmp[n++] = id;
-                            added = true;
-                        }
-                    }
-                    if (!added)
-                    {
-                        *out_off = a_off;
-                        *out_len = a_len;
-                    }
-                    else
-                    {
-                        if (__builtin_expect(eng->pp_hs_used + n >= eng->pp_hs_cap, 0))
-                        {
-                            wf_fail_cold(eng, "macro hide-set pool exhausted");
-                            *out_off = a_off;
-                            *out_len = a_len;
-                        }
-                        else
-                        {
-                            const uint32_t noff = eng->pp_hs_used;
-                            memcpy(eng->pp_hs_pool + noff, tmp, (size_t)n * sizeof(uint32_t));
-                            eng->pp_hs_used = noff + n;
-                            *out_off = noff;
-                            *out_len = (uint8_t)n;
-                        }
-                    }
-                }
+                wf_fail_cold(eng, "macro hide-set pool exhausted");
             }
         }
     }
 }
 
+// (a ∩ b) ∪ {add_id}, the hide set of a function-like expansion (C17 Prosser). When one set holds the other the
+// intersection is the smaller set and shares its nodes; otherwise a's identifiers that b holds are linked anew.
 BUSTER_WF_WARM_FE
 static void wf_pp_hs_intersect_add(WfEngine* eng, uint32_t a_off, uint8_t a_len, uint32_t b_off, uint8_t b_len,
                                    uint32_t add_id, uint32_t* out_off, uint8_t* out_len)
 {
-    uint32_t tmp[64];
-    uint32_t n = 0u;
-    for (uint32_t i = 0u; i < a_len && n < 63u; i += 1u)
+    if (wf_pp_hs_extends(eng, a_off, a_len, b_off, b_len))
     {
-        const uint32_t id = eng->pp_hs_pool[a_off + i];
-        for (uint32_t j = 0u; j < b_len; j += 1u)
-        {
-            if (eng->pp_hs_pool[b_off + j] == id)
-            {
-                tmp[n++] = id;
-                break;
-            }
-        }
-    }
-    bool dup = false;
-    for (uint32_t i = 0u; i < n; i += 1u)
-    {
-        if (tmp[i] == add_id)
-        {
-            dup = true;
-            break;
-        }
-    }
-    if (!dup && n < 64u)
-    {
-        tmp[n++] = add_id;
-    }
-    if (__builtin_expect(eng->pp_hs_used + n >= eng->pp_hs_cap, 0))
-    {
-        wf_fail_cold(eng, "macro hide-set pool exhausted");
-        *out_off = 0u;
-        *out_len = 0u;
+        wf_pp_hs_union_add(eng, b_off, b_len, add_id, out_off, out_len);
     }
     else
     {
-        const uint32_t noff = eng->pp_hs_used;
-        memcpy(eng->pp_hs_pool + noff, tmp, (size_t)n * sizeof(uint32_t));
-        eng->pp_hs_used = noff + n;
-        *out_off = noff;
-        *out_len = (uint8_t)n;
+        if (wf_pp_hs_extends(eng, b_off, b_len, a_off, a_len))
+        {
+            wf_pp_hs_union_add(eng, a_off, a_len, add_id, out_off, out_len);
+        }
+        else
+        {
+            bool ok = true;
+            uint32_t off = 0u;
+            uint8_t len = 0u;
+            uint32_t link = a_off + 1u;
+            while (link != 0u && ok)
+            {
+                const uint32_t k = link - 1u;
+                const uint32_t id = eng->pp_hs_pool[2u * k];
+                const uint32_t next = eng->pp_hs_pool[2u * k + 1u];
+                if (id != add_id && wf_pp_hs_has(eng, b_off, b_len, id))
+                {
+                    ok = wf_pp_hs_link(eng, off, len, id, &off, &len);
+                }
+                link = next < link ? next : 0u;
+            }
+            ok = ok && wf_pp_hs_link(eng, off, len, add_id, &off, &len);
+            *out_off = off;
+            *out_len = len;
+            if (__builtin_expect(!ok, 0))
+            {
+                wf_fail_cold(eng, "macro hide-set pool exhausted");
+                *out_off = 0u;
+                *out_len = 0u;
+            }
+        }
     }
 }
 
@@ -5628,13 +5594,9 @@ static inline __attribute__((always_inline)) void wf_pp_hs_intersect_add_fast(
     WfEngine* eng, uint32_t a_off, uint8_t a_len, uint32_t b_off, uint8_t b_len,
     uint32_t add_id, uint32_t* out_off, uint8_t* out_len)
 {
-    if (__builtin_expect((a_len == 0u || b_len == 0u) && eng->pp_hs_used + 1u < eng->pp_hs_cap, 1))
+    if (__builtin_expect((a_len == 0u || b_len == 0u) && eng->pp_hs_used + 2u <= eng->pp_hs_cap, 1))
     {
-        const uint32_t noff = eng->pp_hs_used;
-        eng->pp_hs_pool[noff] = add_id;
-        eng->pp_hs_used = noff + 1u;
-        *out_off = noff;
-        *out_len = 1u;
+        wf_pp_hs_link(eng, 0u, 0u, add_id, out_off, out_len);
     }
     else
     {
@@ -5644,31 +5606,7 @@ static inline __attribute__((always_inline)) void wf_pp_hs_intersect_add_fast(
         }
         else
         {
-            if (a_len == 1u && b_len == 1u && eng->pp_hs_used + 2u < eng->pp_hs_cap)
-            {
-                const uint32_t a0 = eng->pp_hs_pool[a_off];
-                const uint32_t b0 = eng->pp_hs_pool[b_off];
-                const uint32_t noff = eng->pp_hs_used;
-                if (a0 == b0 && a0 != add_id)
-                {
-                    eng->pp_hs_pool[noff] = a0;
-                    eng->pp_hs_pool[noff + 1u] = add_id;
-                    eng->pp_hs_used = noff + 2u;
-                    *out_off = noff;
-                    *out_len = 2u;
-                }
-                else
-                {
-                    eng->pp_hs_pool[noff] = add_id;
-                    eng->pp_hs_used = noff + 1u;
-                    *out_off = noff;
-                    *out_len = 1u;
-                }
-            }
-            else
-            {
-                wf_pp_hs_intersect_add(eng, a_off, a_len, b_off, b_len, add_id, out_off, out_len);
-            }
+            wf_pp_hs_intersect_add(eng, a_off, a_len, b_off, b_len, add_id, out_off, out_len);
         }
     }
 }
