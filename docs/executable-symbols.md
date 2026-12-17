@@ -76,15 +76,15 @@ slice and remains part of measured coexistence cost.
 names, sizes, visibility, TLS offsets, IFUNC definitions and linker boundaries.
 Guarded ID inputs exercise every length through 33 and every split point,
 including duplicate, zero and out-of-range IDs. It compares complete output
-across exact/vector writers and 1, 2, 3 and 8
-lanes, recomputes the build ID, executes the original fixture, and checks that
+across 1, 2, 3 and 8
+lanes (and against the exact scalar twin before #2924 removed it), recomputes the build ID, executes the original fixture, and checks that
 invalid selections and missing TLS sections preserve an existing destination.
 PIE and shared-output fixtures also cover imported functions, initial-exec TLS,
 owned TLS and relocatable image boundaries. Removing the attachment must
 restore the complete output produced without it.
 Existing `test-debug --cross-check` covers the debug-only attachment's consumers.
 It also compares all five finalized DWARF sections with explicit empty and
-single-function symbol selections across exact/vector writers and all four
+single-function symbol selections across all four
 lane counts, then restores the debug-only file for the external consumers.
 Builds and tests run on the approved 9700X through the shared host lock.
 
@@ -96,9 +96,11 @@ Buster GDB/perf consumers). The archive SHA256 was
 These are correctness results; whole-path performance qualification remains
 pending.
 
-The exact twin retains the scalar lane-zero baseline. The vector path's ID
-classification and lane-partitioned validation/emission must be compared with
-that baseline, including selection construction, validation, name copies,
+The exact scalar lane-zero twin was removed in #2924, leaving the vector path
+as the single implementation (verified by `test-executable`'s independent ELF
+reference checks). The vector path's ID
+classification and lane-partitioned validation/emission must still be measured
+whole-path, including selection construction, validation, name copies,
 output and cleanup, before making a performance claim or qualifying the
 foreign CLI adapter's default output. The variable-length name copies and
 individual ELF row packing remain

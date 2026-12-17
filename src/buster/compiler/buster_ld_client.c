@@ -191,15 +191,15 @@ static const char* bld_getcwd(char* buf, size_t size)
 
 #include <sys/syscall.h>
 
-#define BLD_AF_UNIX 1
-#define BLD_SOCK_STREAM 1
-#define BLD_SOCK_CLOEXEC 0x80000
-#define BLD_MSG_NOSIGNAL 0x4000
-#define BLD_EINTR 4
-#define BLD_PROT_READ 1
-#define BLD_PROT_WRITE 2
-#define BLD_MAP_PRIVATE 2
-#define BLD_MAP_ANONYMOUS 0x20
+#define BUSTER_BLD_AF_UNIX 1
+#define BUSTER_BLD_SOCK_STREAM 1
+#define BUSTER_BLD_SOCK_CLOEXEC 0x80000
+#define BUSTER_BLD_MSG_NOSIGNAL 0x4000
+#define BUSTER_BLD_EINTR 4
+#define BUSTER_BLD_PROT_READ 1
+#define BUSTER_BLD_PROT_WRITE 2
+#define BUSTER_BLD_MAP_PRIVATE 2
+#define BUSTER_BLD_MAP_ANONYMOUS 0x20
 
 struct bld_sockaddr_un
 {
@@ -308,14 +308,14 @@ static int bld_connect_unix(const char* socket_path)
         struct bld_sockaddr_un addr = { 0 };
         if (len < sizeof(addr.sun_path))
         {
-            const int fd = (int)bld_sys3(SYS_socket, BLD_AF_UNIX, BLD_SOCK_STREAM | BLD_SOCK_CLOEXEC, 0);
+            const int fd = (int)bld_sys3(SYS_socket, BUSTER_BLD_AF_UNIX, BUSTER_BLD_SOCK_STREAM | BUSTER_BLD_SOCK_CLOEXEC, 0);
             if (fd >= 0)
             {
-                addr.sun_family = BLD_AF_UNIX;
+                addr.sun_family = BUSTER_BLD_AF_UNIX;
                 bld_copy(addr.sun_path, socket_path, len + 1);
                 const long alen = (long)(offsetof(struct bld_sockaddr_un, sun_path) + len + 1);
-                long rc = -BLD_EINTR;
-                while (rc == -BLD_EINTR)
+                long rc = -BUSTER_BLD_EINTR;
+                while (rc == -BUSTER_BLD_EINTR)
                 {
                     rc = bld_sys3(SYS_connect, fd, (long)&addr, alen);
                 }
@@ -340,13 +340,13 @@ static bool bld_write_all(int fd, const void* buf, size_t len, bool is_socket)
     bool ok = true;
     while (ok && off < len)
     {
-        const long n = is_socket ? bld_sys6(SYS_sendto, fd, (long)(p + off), (long)(len - off), BLD_MSG_NOSIGNAL, 0, 0)
+        const long n = is_socket ? bld_sys6(SYS_sendto, fd, (long)(p + off), (long)(len - off), BUSTER_BLD_MSG_NOSIGNAL, 0, 0)
                                  : bld_sys3(SYS_write, fd, (long)(p + off), (long)(len - off));
         if (n > 0)
         {
             off += (size_t)n;
         }
-        else if (n != -BLD_EINTR)
+        else if (n != -BUSTER_BLD_EINTR)
         {
             ok = false;
         }
@@ -366,7 +366,7 @@ static bool bld_read_all(int fd, void* buf, size_t len)
         {
             off += (size_t)n;
         }
-        else if (n != -BLD_EINTR)
+        else if (n != -BUSTER_BLD_EINTR)
         {
             ok = false;
         }
@@ -379,7 +379,7 @@ static uint8_t* bld_alloc_wire(size_t size, uint8_t* stack_buf)
     uint8_t* result = stack_buf;
     if (size > BUSTER_LD_STACK_WIRE)
     {
-        const long addr = bld_sys6(SYS_mmap, 0, (long)size, BLD_PROT_READ | BLD_PROT_WRITE, BLD_MAP_PRIVATE | BLD_MAP_ANONYMOUS, -1, 0);
+        const long addr = bld_sys6(SYS_mmap, 0, (long)size, BUSTER_BLD_PROT_READ | BUSTER_BLD_PROT_WRITE, BUSTER_BLD_MAP_PRIVATE | BUSTER_BLD_MAP_ANONYMOUS, -1, 0);
         result = (unsigned long)addr > (unsigned long)-4096L ? 0 : (uint8_t*)addr;
     }
     return result;

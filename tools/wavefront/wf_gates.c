@@ -128,8 +128,14 @@ static bool wf_files_equal(const char* a, const char* b)
             }
         }
     }
-    if (fa >= 0) close(fa);
-    if (fb >= 0) close(fb);
+    if (fa >= 0)
+    {
+        close(fa);
+    }
+    if (fb >= 0)
+    {
+        close(fb);
+    }
     return eq;
 }
 
@@ -149,8 +155,14 @@ static int wf_run_proc(
     {
         if (pid == 0)
         {
-            if (timeout_sec > 0u) alarm(timeout_sec);
-            if (cwd != NULL && chdir(cwd) != 0) _exit(126);
+            if (timeout_sec > 0u)
+            {
+                alarm(timeout_sec);
+            }
+            if (cwd != NULL && chdir(cwd) != 0)
+            {
+                _exit(126);
+            }
             for (uint32_t i = 0u; i < env_cnt; i += 1u)
             {
                 putenv((char*)env_kv[i]);
@@ -158,14 +170,20 @@ static int wf_run_proc(
             if (stdin_path != NULL)
             {
                 const int fd = open(stdin_path, O_RDONLY);
-                if (fd < 0) _exit(126);
+                if (fd < 0)
+                {
+                    _exit(126);
+                }
                 dup2(fd, STDIN_FILENO);
                 close(fd);
             }
             if (stdout_path != NULL)
             {
                 const int fd = open(stdout_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd < 0) _exit(126);
+                if (fd < 0)
+                {
+                    _exit(126);
+                }
                 dup2(fd, STDOUT_FILENO);
                 if (stderr_path != NULL && strcmp(stderr_path, stdout_path) == 0)
                 {
@@ -176,7 +194,10 @@ static int wf_run_proc(
             if (stderr_path != NULL && (stdout_path == NULL || strcmp(stderr_path, stdout_path) != 0))
             {
                 const int fd = open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd < 0) _exit(126);
+                if (fd < 0)
+                {
+                    _exit(126);
+                }
                 dup2(fd, STDERR_FILENO);
                 close(fd);
             }
@@ -283,11 +304,20 @@ static bool wf_copy_file(const char* src, const char* dst)
                         }
                         w += n;
                     }
-                    if (!ok) break;
+                    if (!ok)
+                    {
+                        break;
+                    }
                 }
-                if (r < 0) ok = false;
+                if (r < 0)
+                {
+                    ok = false;
+                }
                 close(fi);
-                if (close(fo) != 0) ok = false;
+                if (close(fo) != 0)
+                {
+                    ok = false;
+                }
                 result = ok;
             }
         }
@@ -392,6 +422,142 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 // ---------------------------------------------------------------------------
 // Gate 2: Self-tests (--test: oracle + >32,768 FP cap + __LINE__ tile straddle)
 // ---------------------------------------------------------------------------
+// Whether the file holds `text` with its terminating NUL right after a NUL: a symbol name in an object's string table.
+static bool wf_file_has_symbol_name(const char* path, const char* text)
+{
+    bool found = false;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        static char buf[1u << 20];
+        const size_t n = fread(buf, 1u, sizeof(buf), fp);
+        const size_t tl = strlen(text) + 1u;
+        for (size_t i = 1u; i + tl <= n && !found; i += 1u)
+        {
+            found = buf[i - 1u] == '\0' && memcmp(buf + i, text, tl) == 0;
+        }
+        fclose(fp);
+    }
+    return found;
+}
+
+typedef struct WfIncludeCase WfIncludeCase;
+struct WfIncludeCase
+{
+    const char* src;
+    const char* dir_a;
+    const char* dir_b;
+    const char* missing;
+    const char* symbol;
+    const char* absent_symbol;
+};
+
+// An active #include or #include_next that finds no header exits nonzero, names the header and leaves no object at
+// -o; a stale object there is removed or left untouched. Includes that resolve, __has_include and skipped groups
+// compile as before (#5316, tests/wavefront/include).
+static bool wf_gate_self_include(const WfGateCfg* cfg)
+{
+    static const WfIncludeCase cases[] = {
+        { "missing_angled.c", NULL, NULL, "'missing.h'", NULL, NULL },
+        { "missing_quoted.c", NULL, NULL, "'missing.h'", NULL, NULL },
+        { "config.c", NULL, NULL, "'config.h'", NULL, NULL },
+        { "config.c", "gen", NULL, NULL, "fast_path", "slow_path" },
+        { "probe.c", NULL, NULL, "'nonexistent_xyz.h'", NULL, NULL },
+        { "next.c", "next_a", NULL, "'nx.h'", NULL, NULL },
+        { "next.c", "next_a", "next_b", NULL, "second_nx", NULL },
+        { "has_include.c", NULL, NULL, NULL, "no_header", "have_header" },
+        { "skipped.c", NULL, NULL, NULL, "skipped_ok", NULL },
+        { "found.c", NULL, NULL, NULL, "found_ok", NULL },
+    };
+    const uint32_t case_count = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+    char dir[PATH_MAX];
+    char obj[PATH_MAX];
+    char log[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s/tests/wavefront/include", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/self-include.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/self-include.log", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t ci = 0u; ci < case_count + 1u && ok; ci += 1u)
+    {
+        // The last pass repeats the first case over a stale object.
+        const bool stale = ci == case_count;
+        const WfIncludeCase* const c = &cases[stale ? 0u : ci];
+        char src[PATH_MAX];
+        char inc_a[PATH_MAX + 2];
+        char inc_b[PATH_MAX + 2];
+        snprintf(src, sizeof(src), "%s/%s", dir, c->src);
+        snprintf(inc_a, sizeof(inc_a), "-I%s/%s", dir, c->dir_a != NULL ? c->dir_a : "");
+        snprintf(inc_b, sizeof(inc_b), "-I%s/%s", dir, c->dir_b != NULL ? c->dir_b : "");
+        char* argv[9];
+        uint32_t k = 0u;
+        argv[k++] = (char*)cfg->wf_cc_bin;
+        argv[k++] = "-c";
+        argv[k++] = src;
+        argv[k++] = "-o";
+        argv[k++] = obj;
+        if (c->dir_a != NULL)
+        {
+            argv[k++] = inc_a;
+        }
+        if (c->dir_b != NULL)
+        {
+            argv[k++] = inc_b;
+        }
+        argv[k] = NULL;
+        (void)unlink(obj);
+        if (stale)
+        {
+            ok = wf_write_text(obj, "stale");
+        }
+        const int rc = ok ? wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) : -1;
+        if (c->missing != NULL)
+        {
+            char text[4096];
+            size_t n = 0u;
+            FILE* const fp = fopen(log, "rb");
+            if (fp != NULL)
+            {
+                n = fread(text, 1u, sizeof(text) - 1u, fp);
+                fclose(fp);
+            }
+            text[n] = '\0';
+            char want[256];
+            snprintf(want, sizeof(want), "%s file not found", c->missing);
+            const bool named = strstr(text, want) != NULL;
+            char left[8] = { 0 };
+            FILE* const op = fopen(obj, "rb");
+            if (op != NULL)
+            {
+                (void)fread(left, 1u, sizeof(left) - 1u, op);
+                fclose(op);
+            }
+            const bool no_object = !wf_path_exists(obj) || (stale && strcmp(left, "stale") == 0);
+            ok = ok && rc > 0 && named && no_object;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s%s: exit %d, %s, %s (want nonzero, \"%s\", no object)\n",
+                        c->src, stale ? " over a stale object" : "", rc, named ? "named" : "not named",
+                        wf_path_exists(obj) ? "object present" : "no object", want);
+                wf_print_file_tail(log, 4096u);
+            }
+        }
+        else
+        {
+            const bool has = wf_file_has_symbol_name(obj, c->symbol);
+            const bool clean = c->absent_symbol == NULL || !wf_file_has_symbol_name(obj, c->absent_symbol);
+            ok = rc == 0 && has && clean;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s %s: exit %d, %s %s, %s\n", c->src, c->dir_b != NULL ? c->dir_b : (c->dir_a != NULL ? c->dir_a : ""),
+                        rc, c->symbol, has ? "defined" : "missing", clean ? "clean" : "the other branch is defined too");
+                wf_print_file_tail(log, 4096u);
+            }
+        }
+    }
+    (void)unlink(obj);
+    return ok;
+}
+
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     char log[PATH_MAX];
@@ -442,6 +608,14 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             fprintf(stderr, "[self] FAIL: tests/wavefront/values/check.sh exited %d:\n", vrc);
             wf_print_file_tail(vlog, 4096u);
+        }
+    }
+    if (ok)
+    {
+        ok = wf_gate_self_include(cfg);
+        if (ok)
+        {
+            printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; found, __has_include and skipped unchanged) PASS\n");
         }
     }
     return ok;
@@ -519,7 +693,10 @@ static bool wf_gate_tile(const WfGateCfg* cfg)
                         {
                             char full[PATH_MAX];
                             snprintf(full, sizeof(full), "%s/%s", cfg->lua_src, de->d_name);
-                            if (lua_cnt < 128u) lua_files[lua_cnt++] = strdup(full);
+                            if (lua_cnt < 128u)
+                            {
+                                lua_files[lua_cnt++] = strdup(full);
+                            }
                         }
                     }
                     closedir(d);
@@ -540,12 +717,18 @@ static bool wf_gate_tile(const WfGateCfg* cfg)
                         argv[k++] = "-DLUA_COMPAT_5_3";
                         argv[k++] = "-DLUA_USE_LINUX";
                         argv[k++] = "-c";
-                        for (uint32_t i = 0u; i < lua_cnt; i += 1u) argv[k++] = lua_files[i];
+                        for (uint32_t i = 0u; i < lua_cnt; i += 1u)
+                        {
+                            argv[k++] = lua_files[i];
+                        }
                         argv[k] = NULL;
                         if (wf_run_proc(argv, lua_dirs[ti], NULL, log, log, NULL, 0u, 60u) != 0)
                         {
                             fprintf(stderr, "[tile] FAIL: Lua batch failed at %s\n", targets[ti]);
-                            for (uint32_t i = 0u; i < lua_cnt; i += 1u) free(lua_files[i]);
+                            for (uint32_t i = 0u; i < lua_cnt; i += 1u)
+                            {
+                                free(lua_files[i]);
+                            }
                             result = false;
                             done = true;
                             break;
@@ -565,7 +748,10 @@ static bool wf_gate_tile(const WfGateCfg* cfg)
                             if (!wf_files_equal(p0, p1) || !wf_files_equal(p1, p2))
                             {
                                 fprintf(stderr, "[tile] FAIL: Lua %.*s.o differs across 4096/24576/49152\n", (int)blen, base);
-                                for (uint32_t j = 0u; j < lua_cnt; j += 1u) free(lua_files[j]);
+                                for (uint32_t j = 0u; j < lua_cnt; j += 1u)
+                                {
+                                    free(lua_files[j]);
+                                }
                                 result = false;
                                 done = true;
                                 break;
@@ -573,7 +759,10 @@ static bool wf_gate_tile(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            for (uint32_t i = 0u; i < lua_cnt; i += 1u) free(lua_files[i]);
+                            for (uint32_t i = 0u; i < lua_cnt; i += 1u)
+                            {
+                                free(lua_files[i]);
+                            }
 
                             // 3c. RAD raddbg_main.c across 4096 / 24576 / 49152 (retry once if __TIME__ ticked across second boundary)
                             char rad_build[PATH_MAX];
@@ -662,7 +851,10 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
             {
                 char full[PATH_MAX];
                 snprintf(full, sizeof(full), "%s/%s", cfg->ctest, de->d_name);
-                if (cnt < 512u) files[cnt++] = strdup(full);
+                if (cnt < 512u)
+                {
+                    files[cnt++] = strdup(full);
+                }
             }
         }
         closedir(d);
@@ -670,7 +862,10 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
         if (cnt < 220u)
         {
             fprintf(stderr, "[ctest] FAIL: expected >=220 tests, found %u\n", cnt);
-            for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                free(files[i]);
+            }
             result = false;
         }
         else
@@ -689,13 +884,19 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
                 argv[k++] = (char*)cfg->wf_bin;
                 argv[k++] = "-w";
                 argv[k++] = "-c";
-                for (uint32_t i = 0u; i < cnt; i += 1u) argv[k++] = files[i];
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    argv[k++] = files[i];
+                }
                 argv[k] = NULL;
                 if (wf_run_proc(argv, dir_b, NULL, log, log, NULL, 0u, 120u) != 0)
                 {
                     fprintf(stderr, "[ctest] FAIL: batch compile failed\n");
                     wf_print_file_tail(log, 2048u);
-                    for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+                    for (uint32_t i = 0u; i < cnt; i += 1u)
+                    {
+                        free(files[i]);
+                    }
                     result = false;
                     done = true;
                 }
@@ -751,8 +952,14 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
                     }
                     passed += 1u;
                 }
-                for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
-                if (ok) printf("  [ctest] %u/%u PASS (single==batch, link+run==expected)\n", passed, cnt);
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    free(files[i]);
+                }
+                if (ok)
+                {
+                    printf("  [ctest] %u/%u PASS (single==batch, link+run==expected)\n", passed, cnt);
+                }
                 result = ok;
             }
         }
@@ -838,11 +1045,17 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
                 char* argv[40];
                 uint32_t k = 0u;
                 argv[k++] = who == 0u ? (char*)cfg->wf_cc_bin : (char*)cfg->clang_bin;
-                if (who == 1u) argv[k++] = "-O0";
+                if (who == 1u)
+                {
+                    argv[k++] = "-O0";
+                }
                 argv[k++] = "-w";
                 argv[k++] = "-c";
                 argv[k++] = sql_inc;
-                for (uint32_t e = 0u; e < ne; e += 1u) argv[k++] = (char*)extra[e];
+                for (uint32_t e = 0u; e < ne; e += 1u)
+                {
+                    argv[k++] = (char*)extra[e];
+                }
                 argv[k++] = f == 0u ? sql_c : shell_c;
                 argv[k++] = "-o";
                 argv[k++] = who == 0u ? (f == 0u ? o_wf : o_sh_wf) : (f == 0u ? o_c0 : o_sh_c0);
@@ -916,7 +1129,10 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
             {
                 char full[PATH_MAX];
                 snprintf(full, sizeof(full), "%s/%s", cfg->lua_src, de->d_name);
-                if (cnt < 128u) files[cnt++] = strdup(full);
+                if (cnt < 128u)
+                {
+                    files[cnt++] = strdup(full);
+                }
             }
         }
         closedir(d);
@@ -941,12 +1157,18 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
             argv[k++] = "-DLUA_COMPAT_5_3";
             argv[k++] = "-DLUA_USE_LINUX";
             argv[k++] = "-c";
-            for (uint32_t i = 0u; i < cnt; i += 1u) argv[k++] = files[i];
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                argv[k++] = files[i];
+            }
             argv[k] = NULL;
             if (wf_run_proc(argv, d_wf_b, NULL, log, log, NULL, 0u, 60u) != 0)
             {
                 fprintf(stderr, "[lua] FAIL: batch compile failed\n");
-                for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    free(files[i]);
+                }
                 result = false;
                 done = true;
             }
@@ -974,8 +1196,14 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     wf_run_proc(av_c, d_c0, NULL, log, log, NULL, 0u, 30u) != 0)
                 {
                     fprintf(stderr, "[lua] FAIL: unit %s compile or batch==single failed\n", oname);
-                    for (uint32_t j = 0u; j <= i; j += 1u) free(obj_names[j]);
-                    for (uint32_t j = 0u; j < cnt; j += 1u) free(files[j]);
+                    for (uint32_t j = 0u; j <= i; j += 1u)
+                    {
+                        free(obj_names[j]);
+                    }
+                    for (uint32_t j = 0u; j < cnt; j += 1u)
+                    {
+                        free(files[j]);
+                    }
                     result = false;
                     done = true;
                     break;
@@ -1033,7 +1261,11 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     if (wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
                     {
                         fprintf(stderr, "[lua] FAIL: link failed (order %u)\n", p);
-                        for (uint32_t i = 0u; i < cnt; i += 1u) { free(obj_names[i]); free(files[i]); }
+                        for (uint32_t i = 0u; i < cnt; i += 1u)
+                        {
+                            free(obj_names[i]);
+                            free(files[i]);
+                        }
                         result = false;
                         done = true;
                         break;
@@ -1047,7 +1279,10 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     {
                         char sp[PATH_MAX], oc[PATH_MAX], ow[PATH_MAX];
                         snprintf(sp, sizeof(sp), "%s/%s.lua", cfg->lua_scripts, scripts[s]);
-                        if (!wf_path_exists(sp)) continue;
+                        if (!wf_path_exists(sp))
+                        {
+                            continue;
+                        }
                         snprintf(oc, sizeof(oc), "%s/lua_%s_c0.out", cfg->tmp_dir, scripts[s]);
                         char* av_c[] = { exe_c0, sp, NULL };
                         if (wf_run_proc(av_c, cfg->tmp_dir, "/dev/null", oc, log, NULL, 0u, 30u) != 0)
@@ -1069,8 +1304,15 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                             }
                         }
                     }
-                    for (uint32_t i = 0u; i < cnt; i += 1u) { free(obj_names[i]); free(files[i]); }
-                    if (ok) printf("  [lua] %u units (batch==single) x 3 link orders x 5 scripts PASS byte-equal\n", cnt);
+                    for (uint32_t i = 0u; i < cnt; i += 1u)
+                    {
+                        free(obj_names[i]);
+                        free(files[i]);
+                    }
+                    if (ok)
+                    {
+                        printf("  [lua] %u units (batch==single) x 3 link orders x 5 scripts PASS byte-equal\n", cnt);
+                    }
                     result = ok;
                 }
             }
@@ -1099,7 +1341,10 @@ static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t m
         struct dirent* de = NULL;
         while ((de = readdir(root)) != NULL)
         {
-            if (de->d_name[0] == '.') continue;
+            if (de->d_name[0] == '.')
+            {
+                continue;
+            }
             char full[PATH_MAX];
             snprintf(full, sizeof(full), "%s/%s", src_dir, de->d_name);
             struct stat st;
@@ -1119,10 +1364,19 @@ static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t m
             for (uint32_t si = 0u; si < nsub; si += 1u)
             {
                 char dir[PATH_MAX];
-                if (pass == 0u) snprintf(dir, sizeof(dir), "%s/%s/x86_64", src_dir, subdirs[si]);
-                else snprintf(dir, sizeof(dir), "%s/%s", src_dir, subdirs[si]);
+                if (pass == 0u)
+                {
+                    snprintf(dir, sizeof(dir), "%s/%s/x86_64", src_dir, subdirs[si]);
+                }
+                else
+                {
+                    snprintf(dir, sizeof(dir), "%s/%s", src_dir, subdirs[si]);
+                }
                 DIR* const sd = opendir(dir);
-                if (sd == NULL) continue;
+                if (sd == NULL)
+                {
+                    continue;
+                }
                 char* local[512];
                 uint32_t nloc = 0u;
                 while ((de = readdir(sd)) != NULL)
@@ -1157,8 +1411,14 @@ static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t m
                 }
             }
         }
-        for (uint32_t i = 0u; i < nsub; i += 1u) free(subdirs[i]);
-        for (uint32_t i = 0u; i < nseen; i += 1u) free(seen[i]);
+        for (uint32_t i = 0u; i < nsub; i += 1u)
+        {
+            free(subdirs[i]);
+        }
+        for (uint32_t i = 0u; i < nseen; i += 1u)
+        {
+            free(seen[i]);
+        }
         result = cnt;
     }
     return result;
@@ -1173,7 +1433,10 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
     if (cnt < 1300u)
     {
         fprintf(stderr, "[musl] FAIL: expected >=1300 units, found %u\n", cnt);
-        for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            free(files[i]);
+        }
         result = false;
     }
     else
@@ -1212,13 +1475,19 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
             argv[k++] = i5;
             argv[k++] = i6;
             argv[k++] = "-c";
-            for (uint32_t i = 0u; i < cnt; i += 1u) argv[k++] = files[i];
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                argv[k++] = files[i];
+            }
             argv[k] = NULL;
             if (wf_run_proc(argv, d_b, NULL, log, log, NULL, 0u, 120u) != 0)
             {
                 fprintf(stderr, "[musl] FAIL: batch compile failed\n");
                 wf_print_file_tail(log, 2048u);
-                for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    free(files[i]);
+                }
                 result = false;
                 done = true;
             }
@@ -1308,8 +1577,14 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                     ok = false;
                 }
             }
-            for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
-            if (ok) printf("  [musl] %u/%u compiled (batch==single on %u sampled + run set PASS)\n", cnt, cnt, checked);
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                free(files[i]);
+            }
+            if (ok)
+            {
+                printf("  [musl] %u/%u compiled (batch==single on %u sampled + run set PASS)\n", cnt, cnt, checked);
+            }
             result = ok;
         }
     }
@@ -1395,7 +1670,10 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                     lk[k++] = "-no-pie";
                     lk[k++] = "-Wl,--start-group";
                     lk[k++] = who == 0u ? o_wf : o_c0;
-                    for (uint32_t b = 0u; b < 4u; b += 1u) lk[k++] = b3_o[b];
+                    for (uint32_t b = 0u; b < 4u; b += 1u)
+                    {
+                        lk[k++] = b3_o[b];
+                    }
                     lk[k++] = "-latomic";
                     lk[k++] = "-Wl,--end-group";
                     lk[k++] = "-lpthread";
@@ -1404,8 +1682,13 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                     lk[k++] = "-ldl";
                     if (u == 4u)
                     {
-                        lk[k++] = "-lX11"; lk[k++] = "-lXext"; lk[k++] = "-lXfixes";
-                        lk[k++] = "-lXrandr"; lk[k++] = "-lGL"; lk[k++] = "-lEGL"; lk[k++] = "-lfreetype";
+                        lk[k++] = "-lX11";
+                        lk[k++] = "-lXext";
+                        lk[k++] = "-lXfixes";
+                        lk[k++] = "-lXrandr";
+                        lk[k++] = "-lGL";
+                        lk[k++] = "-lEGL";
+                        lk[k++] = "-lfreetype";
                     }
                     lk[k++] = "-o";
                     lk[k++] = who == 0u ? exe_wf[u] : exe_c0[u];
@@ -1484,7 +1767,15 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                     if (!done)
                     {
                         // Tests 2..6: radbin --rdi (radbin, raddbg_server, raddbg), --breakpad raddbg_server, raddbg --bin --rdi raddbg_server
-                        static const struct { const char* name; uint32_t prog; uint32_t inp; const char* a1; const char* a2; const char* out; } rdi_tests[5] = {
+                        static const struct
+                        {
+                            const char* name;
+                            uint32_t prog;
+                            uint32_t inp;
+                            const char* a1;
+                            const char* a2;
+                            const char* out;
+                        } rdi_tests[5] = {
                             { "T2 radbin --rdi radbin", 2u, 2u, "--rdi", NULL, "out.rdi" },
                             { "T3 radbin --rdi server", 2u, 1u, "--rdi", NULL, "out.rdi" },
                             { "T4 radbin --rdi raddbg", 2u, 4u, "--rdi", NULL, "out.rdi" },
@@ -1506,7 +1797,10 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                                 uint32_t k = 0u;
                                 av[k++] = who == 0u ? exe_c0[rdi_tests[t].prog] : exe_wf[rdi_tests[t].prog];
                                 av[k++] = (char*)rdi_tests[t].a1;
-                                if (rdi_tests[t].a2 != NULL) av[k++] = (char*)rdi_tests[t].a2;
+                                if (rdi_tests[t].a2 != NULL)
+                                {
+                                    av[k++] = (char*)rdi_tests[t].a2;
+                                }
                                 av[k++] = exe_c0[rdi_tests[t].inp];
                                 av[k++] = out_arg;
                                 av[k++] = "--thread_count:1";
@@ -1747,7 +2041,10 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         files[cnt++] = strdup(full);
                     }
                 }
-                if (d != NULL) closedir(d);
+                if (d != NULL)
+                {
+                    closedir(d);
+                }
                 char* av[160];
                 uint32_t k = 0u;
                 av[k++] = (char*)cfg->wf_san_bin;
@@ -1757,10 +2054,16 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                 av[k++] = "-DLUA_USE_LINUX";
                 av[k++] = "--no-write";
                 av[k++] = "-c";
-                for (uint32_t i = 0u; i < cnt; i += 1u) av[k++] = files[i];
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    av[k++] = files[i];
+                }
                 av[k] = NULL;
                 const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u);
-                for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    free(files[i]);
+                }
                 if (rc != 0)
                 {
                     fprintf(stderr, "[san] FAIL: Lua batch under ASan+UBSan:\n");
@@ -1829,10 +2132,16 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         av[k++] = i6;
                         av[k++] = "--no-write";
                         av[k++] = "-c";
-                        for (uint32_t i = 0u; i < cnt; i += 1u) av[k++] = files[i];
+                        for (uint32_t i = 0u; i < cnt; i += 1u)
+                        {
+                            av[k++] = files[i];
+                        }
                         av[k] = NULL;
                         const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 180u);
-                        for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+                        for (uint32_t i = 0u; i < cnt; i += 1u)
+                        {
+                            free(files[i]);
+                        }
                         if (rc != 0)
                         {
                             fprintf(stderr, "[san] FAIL: musl 1,336u batch under ASan+UBSan:\n");
@@ -1859,17 +2168,26 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                     files[cnt++] = strdup(full);
                                 }
                             }
-                            if (d != NULL) closedir(d);
+                            if (d != NULL)
+                            {
+                                closedir(d);
+                            }
                             char* av[600];
                             uint32_t k = 0u;
                             av[k++] = (char*)cfg->wf_san_bin;
                             av[k++] = "-w";
                             av[k++] = "--no-write";
                             av[k++] = "-c";
-                            for (uint32_t i = 0u; i < cnt; i += 1u) av[k++] = files[i];
+                            for (uint32_t i = 0u; i < cnt; i += 1u)
+                            {
+                                av[k++] = files[i];
+                            }
                             av[k] = NULL;
                             const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u);
-                            for (uint32_t i = 0u; i < cnt; i += 1u) free(files[i]);
+                            for (uint32_t i = 0u; i < cnt; i += 1u)
+                            {
+                                free(files[i]);
+                            }
                             if (rc != 0)
                             {
                                 fprintf(stderr, "[san] FAIL: c-testsuite 220 batch under ASan+UBSan:\n");
@@ -1880,7 +2198,41 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u\n");
+                            // 9g. The value fixtures under ASan+UBSan: wide.c's constant offsets past 32 bits (#5310).
+                            char vdir[PATH_MAX];
+                            snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
+                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide" };
+                            char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
+                            char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
+                            uint32_t k = 0u;
+                            av[k++] = (char*)cfg->wf_san_bin;
+                            av[k++] = "-w";
+                            av[k++] = "--no-write";
+                            av[k++] = "-c";
+                            for (uint32_t i = 0u; i < sizeof(vunits) / sizeof(vunits[0]); i += 1u)
+                            {
+                                char full[PATH_MAX + 64];
+                                snprintf(full, sizeof(full), "%s/%s.c", vdir, vunits[i]);
+                                vfiles[i] = strdup(full);
+                                av[k++] = vfiles[i];
+                            }
+                            av[k] = NULL;
+                            const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u);
+                            for (uint32_t i = 0u; i < sizeof(vunits) / sizeof(vunits[0]); i += 1u)
+                            {
+                                free(vfiles[i]);
+                            }
+                            if (rc != 0)
+                            {
+                                fprintf(stderr, "[san] FAIL: value fixtures under ASan+UBSan:\n");
+                                wf_print_file_tail(log, 4096u);
+                                result = false;
+                                done = true;
+                            }
+                        }
+                        if (!done)
+                        {
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 9u\n");
                             result = true;
                         }
                     }
@@ -1897,30 +2249,69 @@ int main(int argc, char** argv)
     WfGateCfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     const char* const home = getenv("HOME") != NULL ? getenv("HOME") : "/tmp";
-    if (getcwd(cfg.repo, sizeof(cfg.repo)) == NULL) snprintf(cfg.repo, sizeof(cfg.repo), ".");
+    if (getcwd(cfg.repo, sizeof(cfg.repo)) == NULL)
+    {
+        snprintf(cfg.repo, sizeof(cfg.repo), ".");
+    }
     snprintf(cfg.corpus, sizeof(cfg.corpus), "/var/lib/buster-9700x/corpora/preprocessor-391e729af658");
-    if (!wf_path_exists(cfg.corpus)) snprintf(cfg.corpus, sizeof(cfg.corpus), "%s/buster-fast-bench/wf-corpus", home);
+    if (!wf_path_exists(cfg.corpus))
+    {
+        snprintf(cfg.corpus, sizeof(cfg.corpus), "%s/buster-fast-bench/wf-corpus", home);
+    }
     snprintf(cfg.ctest, sizeof(cfg.ctest), "%s/buster-fast-bench/wf-c-testsuite/tests/single-exec", home);
     snprintf(cfg.lua_src, sizeof(cfg.lua_src), "%s/buster-fast-bench/wf-m1/corpora/lua-5.4.8/src", home);
     snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s/buster-fast-bench/wf-m1/lua", home);
     snprintf(cfg.rad_root, sizeof(cfg.rad_root), "%s/buster-fast-bench/wf-vs-tape-agy/rad/raddebugger-tape-5b0d5f6", home);
     snprintf(cfg.clang_bin, sizeof(cfg.clang_bin),
              "%s/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang", home);
-    if (!wf_path_exists(cfg.clang_bin)) snprintf(cfg.clang_bin, sizeof(cfg.clang_bin), "clang");
+    if (!wf_path_exists(cfg.clang_bin))
+    {
+        snprintf(cfg.clang_bin, sizeof(cfg.clang_bin), "clang");
+    }
     snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "/dev/shm/wf_gates_%d", (int)getpid());
 
     for (int i = 1; i < argc; i += 1)
     {
-        if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc) snprintf(cfg.repo, sizeof(cfg.repo), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--corpus") == 0 && i + 1 < argc) snprintf(cfg.corpus, sizeof(cfg.corpus), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--ctest") == 0 && i + 1 < argc) snprintf(cfg.ctest, sizeof(cfg.ctest), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--lua") == 0 && i + 1 < argc) snprintf(cfg.lua_src, sizeof(cfg.lua_src), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--lua-scripts") == 0 && i + 1 < argc) snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--rad") == 0 && i + 1 < argc) snprintf(cfg.rad_root, sizeof(cfg.rad_root), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--clang") == 0 && i + 1 < argc) snprintf(cfg.clang_bin, sizeof(cfg.clang_bin), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc) cfg.only = argv[++i];
-        else if (strcmp(argv[i], "--tmp") == 0 && i + 1 < argc) snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--keep-tmp") == 0) cfg.keep_tmp = true;
+        if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.repo, sizeof(cfg.repo), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--corpus") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.corpus, sizeof(cfg.corpus), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--ctest") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.ctest, sizeof(cfg.ctest), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--lua") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.lua_src, sizeof(cfg.lua_src), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--lua-scripts") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--rad") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.rad_root, sizeof(cfg.rad_root), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--clang") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.clang_bin, sizeof(cfg.clang_bin), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--only") == 0 && i + 1 < argc)
+        {
+            cfg.only = argv[++i];
+        }
+        else if (strcmp(argv[i], "--tmp") == 0 && i + 1 < argc)
+        {
+            snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "%s", argv[++i]);
+        }
+        else if (strcmp(argv[i], "--keep-tmp") == 0)
+        {
+            cfg.keep_tmp = true;
+        }
     }
 
     if (!wf_mkdir_p(cfg.tmp_dir))
@@ -1935,7 +2326,11 @@ int main(int argc, char** argv)
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
 
         const double t_start = wf_now_sec();
-        static const struct { const char* name; bool (*fn)(const WfGateCfg*); } gates[9] = {
+        static const struct
+        {
+            const char* name;
+            bool (*fn)(const WfGateCfg*);
+        } gates[9] = {
             { "build", wf_gate_build },
             { "self", wf_gate_self },
             { "tile", wf_gate_tile },
@@ -1950,7 +2345,10 @@ int main(int argc, char** argv)
         bool all_ok = true;
         for (uint32_t g = 0u; g < 9u; g += 1u)
         {
-            if (g > 0u && !wf_gate_selected(&cfg, gates[g].name)) continue;
+            if (g > 0u && !wf_gate_selected(&cfg, gates[g].name))
+            {
+                continue;
+            }
             if (g == 0u && cfg.only != NULL && strcmp(cfg.only, "all") != 0 && strcmp(cfg.only, "build") != 0 &&
                 wf_path_exists(cfg.wf_bin) && wf_path_exists(cfg.wf_cc_bin) && wf_path_exists(cfg.wf_san_bin))
             {

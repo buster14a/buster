@@ -6,14 +6,14 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `docs/object-writer-and-linker.md` is the design of the object writer and the
-  linker, with the 9700X measurements of mold, wild, lld and the kernel's file
-  costs behind it, and the order to build it in. The lane base layer, the
-  encoder's fixups, the representation, the object writer, the direct path's
-  executables (static ones and dynamic PIEs) and the import, binding and
-  snapshot of the C runtime below are implemented, and `benchmark-link`
-  measures the direct path against the linkers; the rest of the linker isn't
-  yet.
+- [docs/object-writer-and-linker.md](../object-writer-and-linker.md) is the
+  design of the object writer and the linker, with the 9700X measurements of
+  mold, wild, lld and the kernel's file costs behind it. The lane base layer,
+  the encoder's fixups, the representation, the object writer, the foreign
+  linker (`link-foreign`, `buster-ld`), and the executable writer are
+  implemented, and `benchmark-link` measures `link-foreign` against the other
+  linkers (#5001 retired the direct path's binding, runtime snapshot and dynamic
+  inputs, and #5156 deleted the earlier C compile path).
 - `src/buster/compiler/link.c` is the representation the object writer and the
   linker share: names, atoms, symbols and fixups in column arrays indexed by
   32-bit ids, in arenas, and `link_add_code_fixups`, which turns the encoder's
@@ -41,8 +41,9 @@ of sqlite3.c and 2.0% on gcc's `-O2` assembly of it
 
 - random records of every table read back from the columns, with ids from 1
   and record 0 zero;
-- the name hash: `link_hash`'s values for known names, which pin it (it is
-  part of the snapshot's format), and `link_hash_names` against `link_hash`
+- the name hash: `link_hash`'s values for known names, which pin it
+  (originally pinned for the retired runtime snapshot format and still pinned
+  by `test-link`), and `link_hash_names` against `link_hash`
   on random names of 0 to 200 bytes, every count to 40, every length in every
   lane of a batch, and names ending at a `PROT_NONE` page;
 - every table at its capacity, the side table of wide addends full, a name

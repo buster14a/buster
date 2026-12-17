@@ -937,8 +937,6 @@ static __attribute__((unused)) void foreign_release(Foreign* foreign);
 static __attribute__((unused)) uint32_t foreign_symbol_object(const Foreign* foreign, uint32_t symbol);
 // The round a global symbol belongs to; its columns are that round's, at the symbol's id less the round's first.
 static __attribute__((unused)) const ForeignRound* foreign_symbol_round(const Foreign* foreign, uint32_t symbol);
-// The index in its object's symbol table of a global symbol.
-static __attribute__((unused)) uint32_t foreign_symbol_index(const Foreign* foreign, uint32_t symbol);
 // The name id of `name` (link_hash `hash`), plus 1, or 0 if no loaded object has a global symbol of it.
 static __attribute__((unused)) uint32_t foreign_find_name(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash);
 // Whether a definition before library `provider` on the line satisfies library `referrer`'s reference `reference`: an
@@ -6408,8 +6406,8 @@ static bool foreign_library_version_is(const ImportLibrary* library, uint16_t in
 }
 
 // Whether `library` exports the name at `version`: its name's default export, at that version if one is required, or
-// with a version, an export at it that isn't its name's default (ImportLibrary.hidden, indexed by hash), as
-// runtime_libraries_export_at finds one. Two probes of an index, and a version's name compared only for an export of
+// with a version, an export at it that isn't its name's default (ImportLibrary.hidden, indexed by hash).
+// Two probes of an index, and a version's name compared only for an export of
 // the name: on a C program's mixed link, a lookup scanned libc.so.6's version definitions and 537 hidden exports, and
 // the lookups were most of the 307,000 instructions the checks first added to it.
 static bool foreign_library_exports_at(const ForeignLibrary* library, const uint8_t* name, uint32_t length, uint64_t hash, String8 version)
@@ -6502,12 +6500,12 @@ static uint32_t foreign_library_export_at(const Foreign* foreign, const uint8_t*
 }
 
 // A library's bits in foreign_retain_providers's `wanted`, where two libraries share a name: a reference followed in
-// the pass has it for a fresh provider (FOREIGN_WANTED), a reference of a library that doesn't list its name
-// (FOREIGN_WANTED_BY).
-#define FOREIGN_WANTED 1u
-#define FOREIGN_WANTED_BY 2u
+// the pass has it for a fresh provider (BUSTER_FOREIGN_WANTED), a reference of a library that doesn't list its name
+// (BUSTER_FOREIGN_WANTED_BY).
+#define BUSTER_FOREIGN_WANTED 1u
+#define BUSTER_FOREIGN_WANTED_BY 2u
 // In foreign_retain_unversioned's `wanted`: a reference that wants it would place it.
-#define FOREIGN_WANTED_PLACING 32u
+#define BUSTER_FOREIGN_WANTED_PLACING 32u
 
 // Whether library `l`'s reference `r`, whose provider (ForeignLibrary.providers) comes after it, would now go to
 // another library (foreign_library_export_at, with the libraries made needed in the round, `needed`, or 0): GNU ld's
@@ -6586,7 +6584,7 @@ static bool foreign_follow_library(Foreign* foreign, uint8_t* needed, uint8_t* w
         if (fresh && wanted != 0)
         {
             const bool by = !foreign_library_lists(library, foreign_library_name(foreign, provider));
-            wanted[m] |= FOREIGN_WANTED | (by ? FOREIGN_WANTED_BY : 0);
+            wanted[m] |= BUSTER_FOREIGN_WANTED | (by ? BUSTER_FOREIGN_WANTED_BY : 0);
         }
         else if (fresh && foreign_library_retains(foreign, library, m))
         {
@@ -6617,7 +6615,7 @@ __attribute__((cold, noinline)) static uint8_t foreign_wanted_again(const Foreig
             if (library->providers[r] == m && library->versions.reference_versions[r].length != 0)
             {
                 const bool by = !foreign_library_lists(library, foreign_library_name(foreign, provider));
-                result |= FOREIGN_WANTED | (by ? FOREIGN_WANTED_BY : 0);
+                result |= BUSTER_FOREIGN_WANTED | (by ? BUSTER_FOREIGN_WANTED_BY : 0);
             }
         }
     }
@@ -6657,7 +6655,7 @@ __attribute__((cold, noinline)) static uint64_t foreign_refollow_stale(Foreign* 
             if (next != 0 && !next->needed && needed[now] == 0)
             {
                 const bool by = !foreign_library_lists(library, foreign_library_name(foreign, next));
-                wanted[now] |= FOREIGN_WANTED | (by ? FOREIGN_WANTED_BY : 0);
+                wanted[now] |= BUSTER_FOREIGN_WANTED | (by ? BUSTER_FOREIGN_WANTED_BY : 0);
             }
         }
         library->followed_at = live ? foreign->list_epoch : library->followed_at;
@@ -6692,7 +6690,7 @@ __attribute__((cold, noinline)) static bool foreign_decide_providers(Foreign* fo
     bool moved = false;
     for (uint32_t m = 0; m <= count; m += 1)
     {
-        const bool deciding = m == count || (wanted[m] & FOREIGN_WANTED) != 0;
+        const bool deciding = m == count || (wanted[m] & BUSTER_FOREIGN_WANTED) != 0;
         if (deciding && dirty)
         {
             foreign_list_names(foreign, needed, lane);
@@ -6714,7 +6712,7 @@ __attribute__((cold, noinline)) static bool foreign_decide_providers(Foreign* fo
         }
         ForeignLibrary* library = m < count ? &foreign->libraries[m] : 0;
         const bool listed = library != 0 && library->listed && foreign_library_listable(foreign, m);
-        const bool retained = library != 0 && deciding && !listed && !library->shadowed && !library->needed && needed[m] == 0 && (wanted[m] & FOREIGN_WANTED_BY) != 0;
+        const bool retained = library != 0 && deciding && !listed && !library->shadowed && !library->needed && needed[m] == 0 && (wanted[m] & BUSTER_FOREIGN_WANTED_BY) != 0;
         if (library != 0 && deciding)
         {
             wanted[m] = 0;
@@ -6732,7 +6730,7 @@ __attribute__((cold, noinline)) static bool foreign_decide_providers(Foreign* fo
     // A provider wanted before the sweep's place waits for the next pass.
     for (uint32_t m = 0; m < count; m += 1)
     {
-        more = more || (wanted[m] & FOREIGN_WANTED) != 0;
+        more = more || (wanted[m] & BUSTER_FOREIGN_WANTED) != 0;
     }
     return more;
 }
@@ -6857,7 +6855,7 @@ static uint32_t foreign_load_library(Foreign* foreign, uint32_t index)
 }
 
 // Where two libraries share a name: the unversioned providers that foreign_retain_unversioned's references want
-// (`wanted`, FOREIGN_WANTED, and FOREIGN_WANTED_PLACING where a reference would place one, foreign_library_unplaced),
+// (`wanted`, BUSTER_FOREIGN_WANTED, and BUSTER_FOREIGN_WANTED_PLACING where a reference would place one, foreign_library_unplaced),
 // decided in link order, as GNU ld comes to them, each with GNU ld's needed list as the libraries before it leave it
 // (foreign_list_names, read again after each retention): one that the list names is not retained. A choice of a
 // library that the list came to name is stale where foreign_library_export_at now passes over it
@@ -6869,7 +6867,7 @@ __attribute__((cold, noinline)) static uint32_t foreign_decide_unversioned(Forei
     bool dirty = false;
     for (uint32_t m = 0; m < foreign->library_count; m += 1)
     {
-        if ((wanted[m] & FOREIGN_WANTED) != 0)
+        if ((wanted[m] & BUSTER_FOREIGN_WANTED) != 0)
         {
             if (dirty)
             {
@@ -6878,7 +6876,7 @@ __attribute__((cold, noinline)) static uint32_t foreign_decide_unversioned(Forei
             ForeignLibrary* provider = &foreign->libraries[m];
             const bool listed = provider->listed && foreign_library_listable(foreign, m);
             added += !listed && !provider->needed ? foreign_load_library(foreign, m) : 0;
-            provider->pinned = provider->pinned || (!listed && (wanted[m] & FOREIGN_WANTED_PLACING) != 0 && provider->needed);
+            provider->pinned = provider->pinned || (!listed && (wanted[m] & BUSTER_FOREIGN_WANTED_PLACING) != 0 && provider->needed);
             provider->placed = provider->placed || provider->pinned;
             dirty = !listed;
         }
@@ -6926,7 +6924,7 @@ static uint32_t foreign_retain_unversioned(Foreign* foreign, ForeignLane* lane)
             const bool wants = provider != 0 && (!provider->needed || unplaced) && unsatisfied;
             if (wants && wanted != 0 && !foreign_library_lists(library, foreign_library_name(foreign, provider)))
             {
-                wanted[m] |= FOREIGN_WANTED | (unplaced ? FOREIGN_WANTED_PLACING : 0);
+                wanted[m] |= BUSTER_FOREIGN_WANTED | (unplaced ? BUSTER_FOREIGN_WANTED_PLACING : 0);
             }
             else if (wants && wanted == 0 && foreign_library_retains(foreign, library, m))
             {
@@ -8771,12 +8769,6 @@ static const ForeignRound* foreign_symbol_round(const Foreign* foreign, uint32_t
         }
     }
     return &foreign->rounds[low];
-}
-
-static uint32_t foreign_symbol_index(const Foreign* foreign, uint32_t symbol)
-{
-    const ForeignObject* object = &foreign->objects[foreign_symbol_object(foreign, symbol)];
-    return object->first_global + (symbol - object->global_begin);
 }
 
 static uint32_t foreign_find_name(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash)

@@ -440,7 +440,7 @@ a digest of the forms frozen while the two agreed.
   Inside the loop, the same terms cost the common block: a branch a block read
   plain calls of 9 records and more 2 to 5% slower on the 9700X, and the terms
   inline made the loop spill ZMM registers (buster-performance's
-  `phase-d-3451-rare-records/`).
+  [`phase-d-3451-rare-records/`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/phase-d-3451-rare-records)).
   Code generators emit them rarely (Tier 0's long double code, its vector
   constants' zeroing, a function's vzeroupper, a gather), so the common lane
   pays the test alone, rather than the x87's resources in every lane. An EVEX
@@ -581,7 +581,7 @@ run (its native target lacks their features) are listed too, and not executed.
 printer, must assemble with GNU as to the chosen form's bytes, 18,603 of them.
 So GNU as picks the same encoding for the instruction the chooser picked.
 
-**`x86_match.c`:** its scalar rule and its vector path's intervals against
+**`x86_match.c`:** its intervals (`x86_match_range`) against
 `x86_immediate_encodes` (above), exactly.
 
 Mutations of the tables, each built and run once, are caught. Among them:

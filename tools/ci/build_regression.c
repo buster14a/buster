@@ -327,8 +327,8 @@ static int build_with(const char* const* assignments, int may_fail, ...)
     return status;
 }
 
-#define BUILD(...) build_with(0, false, __VA_ARGS__, (char*)0)
-#define BUILD_ENV(assignments, ...) build_with(assignments, false, __VA_ARGS__, (char*)0)
+#define BUSTER_BUILD(...) build_with(0, false, __VA_ARGS__, (char*)0)
+#define BUSTER_BUILD_ENV(assignments, ...) build_with(assignments, false, __VA_ARGS__, (char*)0)
 
 // `argv`'s standard output and errors, which must succeed, as text.
 static Text capture(char* const* argv)
@@ -1543,7 +1543,7 @@ static void check_ignored_flags(void)
         snprintf(log, sizeof(log), "%s/flags-%u.log", work, test);
         if (wrapper)
         {
-            BUILD("clean");
+            BUSTER_BUILD("clean");
             snprintf(directory, sizeof(directory), "%s", tree);
         }
         else
@@ -1620,7 +1620,7 @@ static void check_ignored_flags(void)
         }
         pass("%s: fresh probes, Debug/Release compile/link commands and real unit compiles ignore the flags", names[test]);
     }
-    BUILD("clean");
+    BUSTER_BUILD("clean");
 }
 
 // The fresh build, the unchanged one and the edits.
@@ -1634,7 +1634,7 @@ static void check_incremental(void)
     char tmpdir[PATH_MAX + 8];
     snprintf(tmpdir, sizeof(tmpdir), "TMPDIR=%s", temporary);
     const char* const scratch[] = { tmpdir, "CFLAGS=-f" BUSTER_REGRESSION_INVALID_FLAG "-cflags", "LDFLAGS=-Wl,--" BUSTER_REGRESSION_INVALID_FLAG "-ldflags", 0 };
-    BUILD_ENV(scratch, "build", "--config", "Release", "--verbose");
+    BUSTER_BUILD_ENV(scratch, "build", "--config", "Release", "--verbose");
     check_ignored_flag_text(build_log);
     if (access(release, X_OK) != 0 || !same_file("build/compiler", release))
     {
@@ -1688,7 +1688,7 @@ static void check_incremental(void)
     snprintf(cache_path, sizeof(cache_path), "%s/CMakeCache.txt", tree);
     const struct stat cache = status_of(cache_path);
     const struct stat commands = status_of("build/compile_commands.json");
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (!contains_line(build_log, "ninja: no work to do.") || names[0] != 0)
     {
@@ -1709,7 +1709,7 @@ static void check_incremental(void)
     {
         fail("can't remove the cached Release compile commands");
     }
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (strcmp(names, "compile_commands.json ") != 0 || !compile_commands_of("Release") ||
         status_of("build/compiler").st_ino != compiler.st_ino ||
@@ -1722,7 +1722,7 @@ static void check_incremental(void)
     {
         fail("can't remove the published compile commands");
     }
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (names[0] != 0 || !compile_commands_of("Release") || status_of("build/compiler").st_ino != compiler.st_ino)
     {
@@ -1820,7 +1820,7 @@ static void check_incremental(void)
     snapshot(&before);
     const struct stat selected_before = status_of(selected);
     utimensat(AT_FDCWD, edited_unit, 0, 0);
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (strcmp(names, "compiler compiler.link floors_benchmark.c.o ") != 0 || !same_file("build/compiler", release) ||
         !same_time(status_of(selected), selected_before))
@@ -1833,7 +1833,7 @@ static void check_incremental(void)
 static void check_configurations(void)
 {
     const struct stat release_status = status_of(release);
-    BUILD("--config", "Debug");
+    BUSTER_BUILD("--config", "Debug");
     if (access(debug, X_OK) != 0 || !same_file("build/compiler", debug) || !compile_commands_of("Debug"))
     {
         fail("the Debug build didn't publish its executable and compile commands");
@@ -1845,26 +1845,26 @@ static void check_configurations(void)
     static Snapshot before;
     char names[8192];
     snapshot(&before);
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (names[0] != 0 || !same_file("build/compiler", release) || !compile_commands_of("Release"))
     {
         fail("switching back to Release ran %s or didn't publish it", names);
     }
-    BUILD("--config", "Debug");
+    BUSTER_BUILD("--config", "Debug");
     ran_since(&before, names, sizeof(names));
     if (names[0] != 0 || !same_file("build/compiler", debug) || !compile_commands_of("Debug"))
     {
         fail("switching back to Debug ran %s or didn't publish it", names);
     }
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     pass("Debug and Release share the tree and switch without building");
 
     static const char* const bakes[][2] = { { "BUSTER_BAKE=0", 0 }, { "BUSTER_BAKE=1", 0 } };
     for (uint32_t i = 0; i < 2; i += 1)
     {
         snapshot(&before);
-        BUILD_ENV(bakes[i], "build", "--config", "Release");
+        BUSTER_BUILD_ENV(bakes[i], "build", "--config", "Release");
         ran_since(&before, names, sizeof(names));
         if (strcmp(compiler_outputs(names), "compiler ") != 0)
         {
@@ -1887,7 +1887,7 @@ static void check_configurations(void)
         free(graph_before.data);
         const char* const linker[] = { "BUSTER_LINKER=bfd", 0 };
         snapshot(&before);
-        BUILD_ENV(linker, "build", "--config", "Release");
+        BUSTER_BUILD_ENV(linker, "build", "--config", "Release");
         ran_since(&before, names, sizeof(names));
         Text graph_after = read_file(graph);
         const bool rejoined = joined && merged_before != (strstr(graph_after.data, "-DMERGES=1") != 0);
@@ -1896,7 +1896,7 @@ static void check_configurations(void)
         {
             fail("BUSTER_LINKER=bfd ran %s", names);
         }
-        BUILD("build", "--config", "Release");
+        BUSTER_BUILD("build", "--config", "Release");
         pass("BUSTER_LINKER relinks alone, and joins the parts again where it changes whether the link merges constants");
         // An absolute BUSTER_LINKER whose symlink named lld and then GNU ld (#4212): CMake chose lld's flags (-O0, the
         // start's order) by the file's --version, which GNU ld refuses, so the retarget configures and relinks, as the
@@ -1928,7 +1928,7 @@ static void check_configurations(void)
                 fail("can't link %s to %s", alias, lld);
             }
             const char* const aliased[] = { assignment, 0 };
-            BUILD_ENV(aliased, "build", "--config", "Release");
+            BUSTER_BUILD_ENV(aliased, "build", "--config", "Release");
             unlink(alias);
             if (symlink(gnu, alias) != 0)
             {
@@ -1941,7 +1941,7 @@ static void check_configurations(void)
                 fail("can't touch %s", object);
             }
             snapshot(&before);
-            BUILD_ENV(aliased, "build", "--config", "Release");
+            BUSTER_BUILD_ENV(aliased, "build", "--config", "Release");
             ran_since(&before, names, sizeof(names));
             if (strstr(compiler_outputs(names), "compiler.link ") == 0)
             {
@@ -1949,7 +1949,7 @@ static void check_configurations(void)
             }
             unlink(alias);
             rmdir(directory);
-            BUILD("build", "--config", "Release");
+            BUSTER_BUILD("build", "--config", "Release");
             pass("a BUSTER_LINKER symlink retargeted from lld to GNU ld configures and relinks with GNU ld's flags");
         }
     }
@@ -2117,8 +2117,8 @@ static void check_develop(void)
     snprintf(build_log, sizeof(build_log), "%s/build.log", work);
     const struct stat release_status = status_of(release);
     // A clean build, which the edits' incremental builds below must come back to.
-    BUILD("clean", "--config", "Develop");
-    BUILD("--config", "Develop");
+    BUSTER_BUILD("clean", "--config", "Develop");
+    BUSTER_BUILD("--config", "Develop");
     if (access(develop, X_OK) != 0 || !same_file("build/compiler", develop) || !compile_commands_of("Develop"))
     {
         fail("the Develop build didn't publish its executable and compile commands");
@@ -2157,14 +2157,14 @@ static void check_develop(void)
     static Snapshot before;
     char names[8192];
     snapshot(&before);
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (names[0] != 0 || !same_file("build/compiler", release) || !compile_commands_of("Release"))
     {
         fail("switching to Release ran %s or didn't publish it", names);
     }
     // The default configuration (#2559): a build without --config is Develop's.
-    BUILD("build");
+    BUSTER_BUILD("build");
     ran_since(&before, names, sizeof(names));
     if (names[0] != 0 || !same_file("build/compiler", develop) || !compile_commands_of("Develop"))
     {
@@ -2208,7 +2208,7 @@ static void check_develop(void)
     static const char tested[] = "\n__attribute__((used)) static const char* buster_regression_develop_test(void)\n"
                                  "{\n    return \"develop test\";\n}\n";
     develop_edit(0, appended, false, NULL);
-    BUILD("--config", "Develop");
+    BUSTER_BUILD("--config", "Develop");
     const char* const unit_optimization = "Optimizing and generating main_unit_executable's part";
     const uint32_t append_parts = occurrences(build_log, unit_optimization);
     if (append_parts != 1 || occurrences(build_log, "Optimizing ") != 1)
@@ -2217,7 +2217,7 @@ static void check_develop(void)
              occurrences(build_log, "Optimizing "));
     }
     develop_edit(0, prepended, true, NULL);
-    BUILD("--config", "Develop");
+    BUSTER_BUILD("--config", "Develop");
     const uint32_t prepend_parts = occurrences(build_log, unit_optimization);
     if (prepend_parts == 0 || occurrences(build_log, "Optimizing ") != prepend_parts)
     {
@@ -2225,7 +2225,7 @@ static void check_develop(void)
              occurrences(build_log, "Optimizing "));
     }
     develop_edit(1, tested, false, NULL);
-    BUILD("--config", "Develop");
+    BUSTER_BUILD("--config", "Develop");
     if (occurrences(build_log, "Optimizing ") != 1)
     {
         fail("a function appended to foreign_driver_test.c optimized %u parts, expected 1", occurrences(build_log, "Optimizing "));
@@ -2236,7 +2236,7 @@ static void check_develop(void)
     {
         fail("can't update host_isa.h's time");
     }
-    BUILD("--config", "Develop");
+    BUSTER_BUILD("--config", "Develop");
     // Every unit compiles its bitcode again and splits it, but the parts' bitcode is the same and stays current.
     const uint32_t unit_splits = occurrences(build_log, "Partitioning main_unit_executable's IR before the optimizer");
     if (occurrences(build_log, "Optimizing ") != 0 || occurrences(build_log, "Combining") != 0 || unit_splits != 1)
@@ -2254,7 +2254,7 @@ static void check_develop(void)
             fail("can't undo the edit of %s", develop_edited[i]);
         }
     }
-    BUILD("--config", "Develop");
+    BUSTER_BUILD("--config", "Develop");
     if (occurrences(build_log, unit_optimization) == 0 || !same_bytes(develop, clean_develop))
     {
         fail("undoing the edits optimized %u of the executable unit's parts, or Develop's executable after it isn't the clean build's of the "
@@ -2281,7 +2281,7 @@ static void check_develop(void)
         develop_saved[i] = false;
     }
     snapshot(&before);
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (strstr(names, ".c.o") != 0 || !same_time(status_of(release), release_status))
     {
@@ -2525,7 +2525,7 @@ static void check_failures(void)
     {
         fail("a failed post-link step published build/compiler or left %s", release);
     }
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     if (!same_file("build/compiler", release))
     {
         fail("the build after a failed post-link step didn't publish");
@@ -2620,7 +2620,7 @@ static void check_failures(void)
     static Snapshot before;
     char names[8192];
     snapshot(&before);
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
     if (access(debug, F_OK) == 0 || strstr(names, ".c.o") != 0 || !same_file("build/compiler", release))
     {
@@ -2698,7 +2698,7 @@ static void check_experiments(void)
     // The shifted links, 64 given twice.
     char directory[PATH_MAX];
     snprintf(directory, sizeof(directory), "%s/shifts", work);
-    BUILD("shifts", directory, "lane_benchmark.c", "0", "64", "64");
+    BUSTER_BUILD("shifts", directory, "lane_benchmark.c", "0", "64", "64");
     for (uint32_t i = 0; i < 2; i += 1)
     {
         char executable[PATH_MAX + 16];
@@ -2715,7 +2715,7 @@ static void check_experiments(void)
     {
         fail("compiler-64 is build/compiler, or doesn't run");
     }
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
     pass("shifts link padded executables, each shift once");
 }
 
@@ -3253,7 +3253,10 @@ static void check_parallel_codegen(void)
     const char* exports = "out/Release/codegen/main_unit_checker/exports.txt";
     const struct stat initial_exports = status_of(exports);
     // BusterCodegen.cmake's eight code parts and the data part (tools/codegen/split.c).
-    enum { BUSTER_CODEGEN_FIXTURE_PARTITIONS = 9 };
+    enum
+    {
+        BUSTER_CODEGEN_FIXTURE_PARTITIONS = 9,
+    };
     char partitions[BUSTER_CODEGEN_FIXTURE_PARTITIONS][PATH_MAX];
     struct stat initial_partitions[BUSTER_CODEGEN_FIXTURE_PARTITIONS];
     for (uint32_t part = 0; part < BUSTER_CODEGEN_FIXTURE_PARTITIONS; part += 1)
@@ -3969,7 +3972,7 @@ static void check_parallel_codegen_compiler(void)
         "BUSTER_PARALLEL_CODEGEN=1", "BUSTER_RELEASE_PARTS=1", "BUSTER_DEBUG_INFO=0", "BUSTER_SANITIZER=none",
         "BUSTER_FUZZ_AVAILABLE=0", "BUSTER_FUZZ_ENTRY=", "BUSTER_BUILD_DEFINES=", 0,
     };
-    BUILD_ENV(settings, "build", "--config", "Release");
+    BUSTER_BUILD_ENV(settings, "build", "--config", "Release");
     char path[PATH_MAX];
     char* print[] = { "./build.sh", "print-output", "--config", "Release", 0 };
     char log[PATH_MAX];
@@ -4006,7 +4009,7 @@ static void check_parallel_codegen_compiler(void)
     output = capture(baked);
     free(output.data);
     const struct stat compiler = status_of(path);
-    BUILD_ENV(settings, "build", "--config", "Release");
+    BUSTER_BUILD_ENV(settings, "build", "--config", "Release");
     if (!same_time(status_of(path), compiler) || !same_file("build/compiler", path))
     {
         fail("an unchanged build of the compiler in parts regenerated or failed to publish its executable");
@@ -4047,7 +4050,7 @@ static void capture_outputs(void)
 // A fresh tree, whose probes ignore hostile flags.
 static void check_fresh_tree(void)
 {
-    BUILD("clean");
+    BUSTER_BUILD("clean");
     check_ignored_flags();
 }
 
@@ -4055,7 +4058,7 @@ static void check_fresh_tree(void)
 // builds nothing.
 static void build_release(void)
 {
-    BUILD("build", "--config", "Release");
+    BUSTER_BUILD("build", "--config", "Release");
 }
 
 // The full run, in its order, and the item of build.yml's regressions row (drawn.yml's r1 to r3,

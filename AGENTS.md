@@ -172,7 +172,8 @@ provenance is separate from human authorship and DCO sign-off.
 
 Raw measurement evidence lives in
 [buster-performance/docs/measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements):
-put new logs, receipts, harnesses and artifacts there (within its size limits);
+put new logs, receipts, one-off scripts and artifacts there (within its size
+limits; reusable measurement harnesses live in `tools/` here);
 push that repo and `buster14a/llm-memory` straight to `main` (rebase,
 `git push origin HEAD:main`; no PRs there), keep design summaries/links
 here, and migrate PR evidence there before merging it (the
@@ -363,9 +364,10 @@ index](docs/commands/README.md#detailed-sections).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
 - `single_return list, check` (one return per function) — `tools/ci/single_return.c` — [guide](docs/commands/ci.md).
+- `style list, show, lines, check, self-test` (layout rules, allowlist) — `tools/ci/style.c` — [guide](docs/commands/ci.md).
 - `test-debug, benchmark-debug` — `debug.c` — [guide](docs/commands/debug.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
-- `test-executable` — `executable.c` — [guide](docs/commands/executable.md).
+- `test-executable, benchmark-executable` — `executable.c` — [guide](docs/commands/executable.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
 - `test-foreign, benchmark-foreign` — `foreign.c` — [guide](docs/commands/foreign.md).
 - `test-foreign-corpus` — `foreign_corpus_test.c` — [guide](docs/commands/foreign-corpus.md).
@@ -383,9 +385,9 @@ index](docs/commands/README.md#detailed-sections).
 - `test-object-writer, benchmark-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
 - `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
-- `dev.sh, ab, time-runs, test-profile, paired` — [CI](docs/commands/ci.md).
-- `buster-wf, buster-wf-cc, wf_gates` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
-- `disassemble, test-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
+- `dev.sh, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
+- `buster-wf, buster-wf-cc, wf_gates, wf_bench` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
+- `disassemble, test-x86-disassembler, benchmark-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
 - `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).
 - `test-x86-semantics, benchmark-x86-semantics` — `x86_semantics.c` — [guide](docs/commands/x86-semantics.md).
 - `test-x86-target` — `x86_target.c` — [guide](docs/commands/x86-target.md).

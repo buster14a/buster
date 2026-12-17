@@ -119,7 +119,7 @@ applies a part's relocations to each chunk of the output as a lane stages it
 (not a stub's), a thread-local's offset in the TLS segment, or lld's tombstone
 for a reference to discarded code (all ones in `.debug_names`, 1 in
 `.debug_ranges` and `.debug_loc`, 0 elsewhere).
-The driver's contract ("Debug information") has the rest.
+The driver's contract ([Debug information](foreign-driver.md#debug-information)) has the rest.
 
 The consumer fixture exposed an existing loaded-segment layout issue in perf
 7.2.9 with libdw: compact file offsets made its mapping-base calculation differ
@@ -278,7 +278,7 @@ written at the first's sizes). GNU as supplies its machine code and CFI; both GN
 ld and Buster's `executable_write` attach the debug sections, the latter with
 its own final layout and address patches, the two units in one descriptor.
 Descriptors whose unit counts don't add up, or move or don't match a unit's
-`.debug_addr` header, are refused. The native fixture also checks scalar/vector and
+`.debug_addr` header, are refused. The native fixture also checks
 lane-count identity, poisoned prior output, malformed descriptors and unchanged
 caller bytes. `readelf` reads the sections,
 GDB sets a breakpoint by source file and line and checks all three stack
@@ -328,7 +328,7 @@ standalone-head consumer evidence, separate from the hosted merge result.
 [#395](https://github.com/buster14a/buster/issues/395) attaches several units
 through `executable_write` (above), writes them into relocatable objects
 (`ObjectOptions.debug`, which the C driver's `-c -g` used until #5156) and keeps other compilers' DWARF
-through `link-foreign` (the driver's contract, "Debug information"); `Link`
+through `link-foreign` (the driver's contract, [Debug information](foreign-driver.md#debug-information)); `Link`
 still has no debug-section atom classes, since those sections are built whole
 beside it.
 This module does not modify the assembler-owned CFI/section adapter in #233.

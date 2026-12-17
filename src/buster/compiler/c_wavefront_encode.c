@@ -437,8 +437,14 @@ static uint32_t wf_encode_flush_sib_cold(
         {
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
             {
-                if (__builtin_expect(imm < BUSTER_WF_MAX_LABELS, 1)) eng->label_off[imm] = insn_off;
-                else wf_fail_cold(eng, "label capacity exceeded");
+                if (__builtin_expect(imm < BUSTER_WF_MAX_LABELS, 1))
+                {
+                    eng->label_off[imm] = insn_off;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "label capacity exceeded");
+                }
             }
             else if ((fl & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
             {
@@ -748,7 +754,10 @@ static void wf_encode_flush(WfEngine* eng)
                 // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
                 const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
                 const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
-                if (__builtin_expect(km_lbl != km_lbl_raw, 0)) wf_fail_cold(eng, "label capacity exceeded");
+                if (__builtin_expect(km_lbl != km_lbl_raw, 0))
+                {
+                    wf_fail_cold(eng, "label capacity exceeded");
+                }
                 const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
                 const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
                 const __m128i lid_x = _mm512_castsi512_si128(c_lid);
@@ -768,7 +777,10 @@ static void wf_encode_flush(WfEngine* eng)
                     uint32_t loffs[16] __attribute__((aligned(64)));
                     _mm512_store_si512((void*)lids, c_lid);
                     _mm512_store_si512((void*)loffs, c_loff);
-                    for (uint32_t li = 4u; li < n_lbl; li += 1u) label_off[lids[li]] = loffs[li];
+                    for (uint32_t li = 4u; li < n_lbl; li += 1u)
+                    {
+                        label_off[lids[li]] = loffs[li];
+                    }
                 }
 
                 // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
@@ -961,8 +973,14 @@ static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
         if (rem != 0u)
         {
             uint32_t w = (uint32_t)bytes[i];
-            if (rem >= 2u) w |= (uint32_t)bytes[i + 1u] << 8;
-            if (rem == 3u) w |= (uint32_t)bytes[i + 2u] << 16;
+            if (rem >= 2u)
+            {
+                w |= (uint32_t)bytes[i + 1u] << 8;
+            }
+            if (rem == 3u)
+            {
+                w |= (uint32_t)bytes[i + 2u] << 16;
+            }
             wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
         }
         eng->mop_count = mc;
@@ -1157,7 +1175,10 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
         }
         if (__builtin_expect(eng->data_reloc_count < eng->data_reloc_cap, 1))
         {
-            if (data_off > eng->data_reloc_max_off) eng->data_reloc_max_off = data_off;
+            if (data_off > eng->data_reloc_max_off)
+            {
+                eng->data_reloc_max_off = data_off;
+            }
             const uint32_t idx = eng->data_reloc_count++;
             eng->data_relocs[idx] = (WfObjReloc){
                 .offset = data_off,
@@ -1214,7 +1235,10 @@ static bool wf_build_elf(WfEngine* eng)
         {
             const WfSymAlias al = eng->sym_aliases[ai];
             const uint32_t tsym = eng->ident_sym_idx[al.target_id];
-            if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF) continue;
+            if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF)
+            {
+                continue;
+            }
             const WfObjSym ts = eng->syms[tsym];
             uint32_t asym = eng->ident_sym_idx[al.alias_id];
             if (asym != 0u && asym < eng->sym_count)
@@ -1223,8 +1247,14 @@ static bool wf_build_elf(WfEngine* eng)
                 const bool is_local = (al.bind == STB_LOCAL);
                 if (was_local != is_local)
                 {
-                    if (is_local) eng->local_sym_count += 1u;
-                    else eng->local_sym_count -= 1u;
+                    if (is_local)
+                    {
+                        eng->local_sym_count += 1u;
+                    }
+                    else
+                    {
+                        eng->local_sym_count -= 1u;
+                    }
                 }
                 eng->syms[asym].shndx = ts.shndx;
                 eng->syms[asym].value = ts.value;

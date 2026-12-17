@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 bad=0
-for unit in literals cond holes tiles dense pp_tmpl two_phase unity counter_if; do
+for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide counter_if; do
     "$clang" -w -c "$here/$unit.c" -o "$out/$unit-clang.o"
     "$clang" -w -c "$here/${unit}_main.c" -o "$out/$unit-main.o"
     "$clang" "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
@@ -38,5 +38,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of 9 units differ from clang; $targets of 390 tile builds differ from the default"
+echo "value fixtures: $bad of 10 units differ from clang; $targets of 390 tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$targets" -eq 0 ]

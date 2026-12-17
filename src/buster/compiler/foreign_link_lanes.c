@@ -1423,10 +1423,26 @@ static void foreign_link_objects_lanes(ForeignLinkLanes* state)
                     uint32_t cnt = 0;
                     switch (info.table)
                     {
-                        case 0: dst_i = dst_base.names; src_i = src_base.names; cnt = added.names; break;
-                        case 1: dst_i = dst_base.atoms; src_i = src_base.atoms; cnt = added.atoms; break;
-                        case 2: dst_i = dst_base.symbols; src_i = src_base.symbols; cnt = added.symbols; break;
-                        case 3: dst_i = dst_base.priorities; src_i = src_base.priorities; cnt = added.priorities; break;
+                        case 0:
+                            dst_i = dst_base.names;
+                            src_i = src_base.names;
+                            cnt = added.names;
+                            break;
+                        case 1:
+                            dst_i = dst_base.atoms;
+                            src_i = src_base.atoms;
+                            cnt = added.atoms;
+                            break;
+                        case 2:
+                            dst_i = dst_base.symbols;
+                            src_i = src_base.symbols;
+                            cnt = added.symbols;
+                            break;
+                        case 3:
+                            dst_i = dst_base.priorities;
+                            src_i = src_base.priorities;
+                            cnt = added.priorities;
+                            break;
                     }
                     if (zero_unnamed && !state->object_named[other])
                     {

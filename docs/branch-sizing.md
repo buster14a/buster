@@ -263,7 +263,7 @@ together 3.0 and 3.7% faster (3.3% on the mix). The
 figures hold the stores of the phases before them: with the growth columns
 moved into a pass of their own, the same ranks code read 1.2 to 1.5 cycles per
 branch, and with an `mfence` closing every run, so that each phase pays only
-for its own stores, the write read 3.6 to 3.9 with the 8-branch passes below.
+for its own stores, the write read 3.6 to 3.9 with the 8-branch passes above.
 The [small-function measurements](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/branch-sizing-small-2946-2026-11-23) record these earlier experiments and the comparison with direct target growth.
 
 ### Lengths and memory
@@ -323,7 +323,7 @@ per branch.
 
 Compare old and new versions with the same workload, harness and conditioning,
 and include `size_encode` when assessing the effect on the caller. The
-"Results" and "Zen 5's costs" sections below are historical: their scalar
+"Results" (above) and "Zen 5's costs" (below) sections are historical: their scalar
 columns are the path #2924 removed.
 
 ## Compiled code
@@ -515,7 +515,7 @@ are as before.
 
 ## Correctness
 
-`./build/compiler test-branch-sizing` (AGENTS.md, "Branch sizing tests"): every
+`./build/compiler test-branch-sizing` ([Branch sizing tests](commands/branch-sizing.md#branch-sizing-tests)): every
 function sized is one `branch_sizing_validate` accepts, and each result must be
 the reference's (relaxation over the records, each record
 re-encoded by `x86_encode`), pass `x86_validate`, have

@@ -404,14 +404,14 @@ struct ExecutableDebug
 // relocation's value:
 //   - without a symbol (index 0), its addend;
 //   - else by `meanings[index]`, what the part's object's symbol of that index means, its class in the top two bits
-//     and a value in the others: EXECUTABLE_DEBUG_PLACE, a place in a debug section, the value plus the addend (the
-//     producer has checked that a 4-byte field holds it); EXECUTABLE_DEBUG_SYMBOL, the link's symbol of that id (0: a
+//     and a value in the others: BUSTER_EXECUTABLE_DEBUG_PLACE, a place in a debug section, the value plus the addend (the
+//     producer has checked that a 4-byte field holds it); BUSTER_EXECUTABLE_DEBUG_SYMBOL, the link's symbol of that id (0: a
 //     symbol of discarded code, which section GC dropped), whose value the layout decides: an address (R_X86_64_64,
 //     and R_X86_64_32, which must fit 32 unsigned bits) of the symbol's definition (its atom's place, not a stub's, an
 //     absolute symbol's value, or for a symbol without a definition its reference: address 0 for a weak one defined
 //     nowhere), plus the addend, as a debugger reads it from the file (a PIE's at its base of 0: no dynamic relocation
 //     reaches a section that isn't loaded); or a thread-local's offset in the TLS segment (R_X86_64_DTPOFF32, which
-//     must fit 32 signed bits, and R_X86_64_DTPOFF64) plus the addend; EXECUTABLE_DEBUG_STRING, a place in an input
+//     must fit 32 signed bits, and R_X86_64_DTPOFF64) plus the addend; BUSTER_EXECUTABLE_DEBUG_STRING, a place in an input
 //     section whose strings the producer merged (ExecutableDebugStrings): the value's bits from
 //     BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT up, below BUSTER_EXECUTABLE_DEBUG_STRING_OWN, are the section's index in
 //     `strings`, and its low 32 bits the symbol's place in that input section, at most the section's size. The
@@ -420,7 +420,7 @@ struct ExecutableDebug
 //     symbol of its own (BUSTER_EXECUTABLE_DEBUG_STRING_OWN) names its string: the value is where the output has the
 //     symbol's place, plus the addend, which must fit 32 unsigned bits in a 4-byte field. The output has a place where
 //     it has the string that holds it (the section's end is its last string's), that far past the string's start. And
-//     EXECUTABLE_DEBUG_NOTHING, or a symbol of id 0: lld's tombstone (executable_debug_tombstone).
+//     BUSTER_EXECUTABLE_DEBUG_NOTHING, or a symbol of id 0: lld's tombstone (executable_debug_tombstone).
 // Each section's alignment (`alignments`, 0 or 1 for none, else a power of two to 4096), its parts' largest, places it
 // in the file and is its sh_addralign, as GNU ld and lld align an output section. `strings` holds the `string_count`
 // input sections whose strings were merged, each as a map from a place in it to its string's place in the output:
@@ -430,15 +430,15 @@ struct ExecutableDebug
 // contribution is no part); `owner` is the producer's own, which the writer doesn't read. The parts, their bytes,
 // relocations and meanings stay alive and unchanged through executable_write; the writer takes this or
 // ExecutableDebug, not both.
-#define EXECUTABLE_DEBUG_ABS64 0
-#define EXECUTABLE_DEBUG_ABS32 1
-#define EXECUTABLE_DEBUG_DTPOFF32 2
-#define EXECUTABLE_DEBUG_DTPOFF64 3
+#define BUSTER_EXECUTABLE_DEBUG_ABS64 0
+#define BUSTER_EXECUTABLE_DEBUG_ABS32 1
+#define BUSTER_EXECUTABLE_DEBUG_DTPOFF32 2
+#define BUSTER_EXECUTABLE_DEBUG_DTPOFF64 3
 
-#define EXECUTABLE_DEBUG_NOTHING 0ull
-#define EXECUTABLE_DEBUG_PLACE 1ull
-#define EXECUTABLE_DEBUG_SYMBOL 2ull
-#define EXECUTABLE_DEBUG_STRING 3ull
+#define BUSTER_EXECUTABLE_DEBUG_NOTHING 0ull
+#define BUSTER_EXECUTABLE_DEBUG_PLACE 1ull
+#define BUSTER_EXECUTABLE_DEBUG_SYMBOL 2ull
+#define BUSTER_EXECUTABLE_DEBUG_STRING 3ull
 #define BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT 61
 #define BUSTER_EXECUTABLE_DEBUG_VALUE_MASK ((1ull << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT) - 1)
 #define BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT 32

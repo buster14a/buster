@@ -1467,7 +1467,7 @@ static const NightlyKey nightly_record_keys[NIGHTLY_FIELD_COUNT] = {
     { "selector", NIGHTLY_KIND_SHA, NULL },
     { "inventory", NIGHTLY_KIND_SHA, NULL },
     { "toolchain", NIGHTLY_KIND_SHA, NULL },
-    // The frozen corpus's fetcher (tools/ci/fetch-corpus.sh), `-` since #5156 deleted the corpus with the C path.
+    // The frozen corpus's fetcher (fetch-corpus.sh), `-` since #5156 deleted the corpus with the C path.
     { "corpus", NIGHTLY_KIND_SHA_OR_DASH, NULL },
     { "mode", NIGHTLY_KIND_ENUM, "on off" },
     { "code", NIGHTLY_KIND_ENUM, "true false -" },
