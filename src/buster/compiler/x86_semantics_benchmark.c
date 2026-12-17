@@ -360,7 +360,7 @@ static void x86_semantics_benchmark_request(uint64_t* state, uint16_t* row, int6
 // The cases
 
 // Each wrapper starts a 64-byte line, so that every build lays the paths' loops out the same way (dataflow_benchmark.c's
-// lesson: docs/dataflow.md, "Where the scalar twin's code falls").
+// lesson, in dataflow.md's "Where the scalar twin's code falls"; #5156 deleted both).
 static __attribute__((noinline, aligned(64))) void x86_semantics_benchmark_choose_vector(const uint16_t* rows, const int64_t* values, const uint16_t* contexts,
                                                                                          uint64_t count, uint16_t* forms)
 {

@@ -72,8 +72,8 @@
 #include <llvm-c/Error.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 
-#define SPLIT_ALIAS_SUFFIX ".buster_split"
-#define SPLIT_MAXIMUM_PARTS 62
+#define BUSTER_SPLIT_ALIAS_SUFFIX ".buster_split"
+#define BUSTER_SPLIT_MAXIMUM_PARTS 62
 
 // split_bitcode.cpp: writes `module` to `path` with its use-list order.
 bool split_write_bitcode(LLVMModuleRef module, const char* path);
@@ -183,14 +183,14 @@ static bool split_local(LLVMValueRef value)
 // destructors, which go to .init_array or .fini_array, in the group of the entry's key where it has one
 // (AddressSanitizer's). Each part keeps the entries of what it emits (split_part_entries).
 static const char* const split_entry_arrays[] = { "llvm.used", "llvm.global_ctors", "llvm.global_dtors" };
-#define SPLIT_ENTRY_ARRAYS (sizeof(split_entry_arrays) / sizeof(split_entry_arrays[0]))
+#define BUSTER_SPLIT_ENTRY_ARRAYS (sizeof(split_entry_arrays) / sizeof(split_entry_arrays[0]))
 
 static bool split_entry_array(LLVMValueRef global)
 {
     size_t length = 0;
     const char* name = LLVMGetValueName2(global, &length);
     bool found = false;
-    for (uint32_t i = 0; i < SPLIT_ENTRY_ARRAYS; i += 1)
+    for (uint32_t i = 0; i < BUSTER_SPLIT_ENTRY_ARRAYS; i += 1)
     {
         found = found || strcmp(name, split_entry_arrays[i]) == 0;
     }
@@ -426,7 +426,7 @@ static uint32_t split_owner(const SplitPlan* plan, LLVMValueRef value)
 static bool split_entries_kept(const SplitPlan* plan)
 {
     bool kept = true;
-    for (uint32_t n = 1; n < SPLIT_ENTRY_ARRAYS; n += 1)
+    for (uint32_t n = 1; n < BUSTER_SPLIT_ENTRY_ARRAYS; n += 1)
     {
         LLVMValueRef array = LLVMGetNamedGlobal(plan->module, split_entry_arrays[n]);
         if (array != 0 && !LLVMIsDeclaration(array))
@@ -532,7 +532,7 @@ static void split_readable_closure(LLVMModuleRef module)
 }
 
 // The named sections split_order_first orders at most: main.c has one, .text.buster_checker.
-#define SPLIT_MAXIMUM_SECTIONS 16
+#define BUSTER_SPLIT_MAXIMUM_SECTIONS 16
 
 // The index of `section` in `sections`, or `count` when it isn't there.
 static uint32_t split_section_index(const char* const* sections, uint32_t count, const char* section)
@@ -591,8 +591,8 @@ static uint32_t split_order_first(LLVMModuleRef module, const char* path)
         const bool read = ferror(file) == 0;
         fclose(file);
         // Each named section's first unlisted function, before which its listed ones go.
-        const char* sections[SPLIT_MAXIMUM_SECTIONS];
-        LLVMValueRef anchors[SPLIT_MAXIMUM_SECTIONS];
+        const char* sections[BUSTER_SPLIT_MAXIMUM_SECTIONS];
+        LLVMValueRef anchors[BUSTER_SPLIT_MAXIMUM_SECTIONS];
         uint32_t section_count = 0;
         bool fits = true;
         for (LLVMValueRef function = LLVMGetFirstFunction(module); function != 0 && fits; function = LLVMGetNextFunction(function))
@@ -600,7 +600,7 @@ static uint32_t split_order_first(LLVMModuleRef module, const char* path)
             const char* section = split_named_section(function);
             if (section != 0 && split_map_get(&seen, function) == UINT32_MAX && split_section_index(sections, section_count, section) == section_count)
             {
-                fits = section_count < SPLIT_MAXIMUM_SECTIONS;
+                fits = section_count < BUSTER_SPLIT_MAXIMUM_SECTIONS;
                 if (fits)
                 {
                     sections[section_count] = section;
@@ -615,7 +615,7 @@ static uint32_t split_order_first(LLVMModuleRef module, const char* path)
         }
         else if (!fits)
         {
-            fprintf(stderr, "split: the module has more than %u named sections to order\n", SPLIT_MAXIMUM_SECTIONS);
+            fprintf(stderr, "split: the module has more than %u named sections to order\n", BUSTER_SPLIT_MAXIMUM_SECTIONS);
         }
         else
         {
@@ -744,7 +744,7 @@ static void split_delete_body(LLVMValueRef function)
 static void split_part_entries(const SplitPlan* plan, uint32_t part)
 {
     LLVMModuleRef module = plan->module;
-    for (uint32_t n = 0; n < SPLIT_ENTRY_ARRAYS; n += 1)
+    for (uint32_t n = 0; n < BUSTER_SPLIT_ENTRY_ARRAYS; n += 1)
     {
         LLVMValueRef array = LLVMGetNamedGlobal(module, split_entry_arrays[n]);
         if (array != 0 && !LLVMIsDeclaration(array))
@@ -804,9 +804,9 @@ static bool split_part(const SplitPlan* plan, uint32_t part, const char* path)
         {
             size_t length = 0;
             const char* name = LLVMGetValueName2(entry->function, &length);
-            char* alias = malloc(length + sizeof(SPLIT_ALIAS_SUFFIX));
+            char* alias = malloc(length + sizeof(BUSTER_SPLIT_ALIAS_SUFFIX));
             memcpy(alias, name, length);
-            memcpy(alias + length, SPLIT_ALIAS_SUFFIX, sizeof(SPLIT_ALIAS_SUFFIX));
+            memcpy(alias + length, BUSTER_SPLIT_ALIAS_SUFFIX, sizeof(BUSTER_SPLIT_ALIAS_SUFFIX));
             if (owned)
             {
                 split_hide(LLVMAddAlias2(module, LLVMGlobalGetValueType(entry->function), 0, entry->function, alias));
@@ -998,7 +998,7 @@ static bool split_locals(const SplitPlan* plan, const char* directory)
                 fprintf(file, "%.*s\n", (int)size, name);
                 if (kind == 0 && split_local(value))
                 {
-                    fprintf(file, "%.*s" SPLIT_ALIAS_SUFFIX "\n", (int)size, name);
+                    fprintf(file, "%.*s" BUSTER_SPLIT_ALIAS_SUFFIX "\n", (int)size, name);
                 }
             }
         }
@@ -1107,10 +1107,10 @@ int main(int argc, char** argv)
     }
     char* end = 0;
     const unsigned long parts = argc >= 4 ? strtoul(argv[2], &end, 10) : 0;
-    if (!flags || end == argv[2] || *end != 0 || parts == 0 || parts > SPLIT_MAXIMUM_PARTS)
+    if (!flags || end == argv[2] || *end != 0 || parts == 0 || parts > BUSTER_SPLIT_MAXIMUM_PARTS)
     {
         fprintf(stderr, "usage: split INPUT.bc PARTS DIRECTORY [--verify] [--report] [--first LIST] [--codegen-costs] [--padded-starts]  (PARTS from 1 to %u)\n",
-                SPLIT_MAXIMUM_PARTS);
+                BUSTER_SPLIT_MAXIMUM_PARTS);
     }
     else
     {

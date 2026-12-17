@@ -44,14 +44,38 @@ static const char *serve_mime(const char *path)
     const char *result = "application/octet-stream";
     if (suffix != NULL)
     {
-        if (strcmp(suffix, ".html") == 0) result = "text/html; charset=utf-8";
-        else if (strcmp(suffix, ".js") == 0 || strcmp(suffix, ".mjs") == 0) result = "application/javascript";
-        else if (strcmp(suffix, ".css") == 0) result = "text/css";
-        else if (strcmp(suffix, ".json") == 0 || strcmp(suffix, ".jsonl") == 0) result = "application/json";
-        else if (strcmp(suffix, ".wasm") == 0) result = "application/wasm";
-        else if (strcmp(suffix, ".svg") == 0) result = "image/svg+xml";
-        else if (strcmp(suffix, ".png") == 0) result = "image/png";
-        else if (strcmp(suffix, ".woff2") == 0) result = "font/woff2";
+        if (strcmp(suffix, ".html") == 0)
+        {
+            result = "text/html; charset=utf-8";
+        }
+        else if (strcmp(suffix, ".js") == 0 || strcmp(suffix, ".mjs") == 0)
+        {
+            result = "application/javascript";
+        }
+        else if (strcmp(suffix, ".css") == 0)
+        {
+            result = "text/css";
+        }
+        else if (strcmp(suffix, ".json") == 0 || strcmp(suffix, ".jsonl") == 0)
+        {
+            result = "application/json";
+        }
+        else if (strcmp(suffix, ".wasm") == 0)
+        {
+            result = "application/wasm";
+        }
+        else if (strcmp(suffix, ".svg") == 0)
+        {
+            result = "image/svg+xml";
+        }
+        else if (strcmp(suffix, ".png") == 0)
+        {
+            result = "image/png";
+        }
+        else if (strcmp(suffix, ".woff2") == 0)
+        {
+            result = "font/woff2";
+        }
     }
     return result;
 }
@@ -77,7 +101,10 @@ static void serve_client(int client, const char *root)
     bool head = valid && strcmp(method, "HEAD") == 0;
     valid = valid && (strcmp(method, "GET") == 0 || head) && uri[0] == '/';
     char *query = valid ? strchr(uri, '?') : NULL;
-    if (query != NULL) *query = 0;
+    if (query != NULL)
+    {
+        *query = 0;
+    }
     char path[PATH_MAX];
     char resolved[PATH_MAX];
     int length = valid ? snprintf(path, sizeof(path), "%s%s%s", root, uri, uri[strlen(uri) - 1] == '/' ? "index.html" : "") : -1;
@@ -104,7 +131,10 @@ static void serve_client(int client, const char *root)
         const char response[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         serve_send(client, response, sizeof(response) - 1);
     }
-    if (file >= 0) close(file);
+    if (file >= 0)
+    {
+        close(file);
+    }
 }
 
 int main(int argc, char **argv)
@@ -133,7 +163,10 @@ int main(int argc, char **argv)
         while (valid)
         {
             int client = accept(server, NULL, NULL);
-            if (client < 0 && errno == EINTR) continue;
+            if (client < 0 && errno == EINTR)
+            {
+                continue;
+            }
             valid = client >= 0;
             if (valid)
             {
@@ -145,7 +178,13 @@ int main(int argc, char **argv)
             }
         }
     }
-    if (server >= 0) close(server);
-    if (!valid) fprintf(stderr, "serve: root/port/listener unavailable\n");
+    if (server >= 0)
+    {
+        close(server);
+    }
+    if (!valid)
+    {
+        fprintf(stderr, "serve: root/port/listener unavailable\n");
+    }
     return valid ? 0 : 1;
 }

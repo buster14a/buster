@@ -144,25 +144,40 @@ static int wf_cc_main(int argc, char** argv)
         else if (strncmp(a, "-I", 2u) == 0)
         {
             const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (dir != NULL && inc_dir_count < BUSTER_WF_MAX_INC_DIRS) inc_dirs[inc_dir_count++] = dir;
+            if (dir != NULL && inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+            {
+                inc_dirs[inc_dir_count++] = dir;
+            }
         }
         else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
         {
-            if (inc_dir_count < BUSTER_WF_MAX_INC_DIRS) inc_dirs[inc_dir_count++] = argv[++i];
+            if (inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+            {
+                inc_dirs[inc_dir_count++] = argv[++i];
+            }
         }
         else if (strncmp(a, "-D", 2u) == 0)
         {
             const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (def != NULL && cli_define_count < BUSTER_WF_MAX_CLI_DEFS) cli_defines[cli_define_count++] = def;
+            if (def != NULL && cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
+            {
+                cli_defines[cli_define_count++] = def;
+            }
         }
         else if (strncmp(a, "-U", 2u) == 0)
         {
             const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-            if (ud != NULL && cli_undef_count < 64u) cli_undefs[cli_undef_count++] = ud;
+            if (ud != NULL && cli_undef_count < 64u)
+            {
+                cli_undefs[cli_undef_count++] = ud;
+            }
         }
         else if (strcmp(a, "-include") == 0 && i + 1 < argc)
         {
-            if (cli_include_count < 16u) cli_includes[cli_include_count++] = argv[++i];
+            if (cli_include_count < 16u)
+            {
+                cli_includes[cli_include_count++] = argv[++i];
+            }
         }
         else if (strncmp(a, "-std=c", 6u) == 0)
         {
@@ -220,7 +235,10 @@ static int wf_cc_main(int argc, char** argv)
                         while (got < single_sz)
                         {
                             const ssize_t r = read(single_fd, wf_cc_prebuf + got, (size_t)(single_sz - got));
-                            if (r <= 0) break;
+                            if (r <= 0)
+                            {
+                                break;
+                            }
                             got += (uint64_t)r;
                         }
                         (void)close(single_fd);
@@ -248,7 +266,10 @@ static int wf_cc_main(int argc, char** argv)
                             {
                                 init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
                                 // Larger units with headers touch enough of the tile to amortize a huge page.
-                                if (single_sz >= 16384u) init_flags |= BUSTER_WF_INIT_DENSE_TILE;
+                                if (single_sz >= 16384u)
+                                {
+                                    init_flags |= BUSTER_WF_INIT_DENSE_TILE;
+                                }
                             }
                         }
                     }
@@ -297,7 +318,10 @@ static int wf_cc_main(int argc, char** argv)
 
             if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags))
             {
-                if (single_fd >= 0) (void)close(single_fd);
+                if (single_fd >= 0)
+                {
+                    (void)close(single_fd);
+                }
                 fprintf(stderr, "fatal error: wavefront engine init failed\n");
                 result = 1;
             }
@@ -313,26 +337,44 @@ static int wf_cc_main(int argc, char** argv)
                 eng.hdr_compose = hdr_compose;
                 eng.batch_mode = in_count > 1u;
                 eng.pre_pool_off = !preamble_pool;
-                for (uint32_t i = 0u; i < inc_dir_count; i += 1u) eng.inc_dirs[i] = inc_dirs[i];
+                for (uint32_t i = 0u; i < inc_dir_count; i += 1u)
+                {
+                    eng.inc_dirs[i] = inc_dirs[i];
+                }
                 eng.inc_dir_count = inc_dir_count;
-                for (uint32_t i = 0u; i < cli_define_count; i += 1u) eng.cli_defines[i] = cli_defines[i];
+                for (uint32_t i = 0u; i < cli_define_count; i += 1u)
+                {
+                    eng.cli_defines[i] = cli_defines[i];
+                }
                 eng.cli_define_count = cli_define_count;
-                for (uint32_t i = 0u; i < cli_undef_count; i += 1u) eng.cli_undefs[i] = cli_undefs[i];
+                for (uint32_t i = 0u; i < cli_undef_count; i += 1u)
+                {
+                    eng.cli_undefs[i] = cli_undefs[i];
+                }
                 eng.cli_undef_count = cli_undef_count;
-                for (uint32_t i = 0u; i < cli_include_count; i += 1u) eng.cli_includes[i] = cli_includes[i];
+                for (uint32_t i = 0u; i < cli_include_count; i += 1u)
+                {
+                    eng.cli_includes[i] = cli_includes[i];
+                }
                 eng.cli_include_count = cli_include_count;
 
                 char obuf[1024];
                 for (uint32_t fi = 0u; fi < in_count; fi += 1u)
                 {
-                    if (fi != 0u) wf_engine_reset_warm(&eng);
+                    if (fi != 0u)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
                     const char* dst_o = out_path;
                     if (dst_o == NULL)
                     {
                         const char* slash = strrchr(in_files[fi], '/');
                         const char* base = slash != NULL ? slash + 1 : in_files[fi];
                         size_t blen = strlen(base);
-                        if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                        if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+                        {
+                            blen -= 2u;
+                        }
                         (void)wf_str_put(obuf, (uint32_t)sizeof(obuf), wf_str_put(obuf, (uint32_t)sizeof(obuf), 0u, base, (uint32_t)blen), ".o", 2u);
                         dst_o = obuf;
                     }
@@ -372,7 +414,10 @@ static int wf_cc_main(int argc, char** argv)
                 }
                 if (!done)
                 {
-                    if (preamble_stats) wf_pre_pool_report(&eng, stderr);
+                    if (preamble_stats)
+                    {
+                        wf_pre_pool_report(&eng, stderr);
+                    }
                     _exit(0);
                 }
             }

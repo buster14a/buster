@@ -243,13 +243,13 @@ static ImportError foreign_debug_extent(const ForeignObject* input, const Elf64_
     return result;
 }
 
-// A relocation's reference kind (EXECUTABLE_DEBUG_ABS64 and the others) and its field's width, or false for a type
+// A relocation's reference kind (BUSTER_EXECUTABLE_DEBUG_ABS64 and the others) and its field's width, or false for a type
 // debug sections don't take.
 static bool foreign_debug_type(uint32_t type, uint8_t* kind, uint32_t* width)
 {
     const bool known = type == R_X86_64_64 || type == R_X86_64_32 || type == R_X86_64_DTPOFF32 || type == R_X86_64_DTPOFF64;
-    *kind = type == R_X86_64_64 ? EXECUTABLE_DEBUG_ABS64 : type == R_X86_64_32 ? EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? EXECUTABLE_DEBUG_DTPOFF32 :
-            EXECUTABLE_DEBUG_DTPOFF64;
+    *kind = type == R_X86_64_64 ? BUSTER_EXECUTABLE_DEBUG_ABS64 : type == R_X86_64_32 ? BUSTER_EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? BUSTER_EXECUTABLE_DEBUG_DTPOFF32 :
+            BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
     *width = type == R_X86_64_64 || type == R_X86_64_DTPOFF64 ? 8 : 4;
     return known;
 }
@@ -287,37 +287,37 @@ static inline uint64_t foreign_debug_resolve_one(const ForeignObject* input, con
     // A place past the value's bits, or past a section of strings' reach: the check's own to refuse.
     const bool wide = sectioned && (stringed ? symbol.st_value > UINT32_MAX : place < symbol.st_value || place > BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
     const uint64_t class = !indexed || wide ? BUSTER_FOREIGN_DEBUG_LEFT :
-                           stringed         ? EXECUTABLE_DEBUG_STRING :
-                           sectioned        ? EXECUTABLE_DEBUG_PLACE :
-                           target != 0      ? EXECUTABLE_DEBUG_SYMBOL :
-                                              EXECUTABLE_DEBUG_NOTHING;
+                           stringed         ? BUSTER_EXECUTABLE_DEBUG_STRING :
+                           sectioned        ? BUSTER_EXECUTABLE_DEBUG_PLACE :
+                           target != 0      ? BUSTER_EXECUTABLE_DEBUG_SYMBOL :
+                                              BUSTER_EXECUTABLE_DEBUG_NOTHING;
     const uint64_t own = ELF64_ST_TYPE(symbol.st_info) != STT_SECTION ? BUSTER_EXECUTABLE_DEBUG_STRING_OWN : 0;
-    const uint64_t value = class == EXECUTABLE_DEBUG_PLACE  ? place :
-                           class == EXECUTABLE_DEBUG_STRING ? own | (uint64_t)strings[slot] << BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT | symbol.st_value :
-                           class == EXECUTABLE_DEBUG_SYMBOL ? target :
+    const uint64_t value = class == BUSTER_EXECUTABLE_DEBUG_PLACE  ? place :
+                           class == BUSTER_EXECUTABLE_DEBUG_STRING ? own | (uint64_t)strings[slot] << BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT | symbol.st_value :
+                           class == BUSTER_EXECUTABLE_DEBUG_SYMBOL ? target :
                                                               0;
     return class << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT | value;
 }
 
-// Each of `input`'s symbols, as its debug relocations take it, into `meanings`: EXECUTABLE_DEBUG_PLACE with its place
+// Each of `input`'s symbols, as its debug relocations take it, into `meanings`: BUSTER_EXECUTABLE_DEBUG_PLACE with its place
 // in its output section (`bases` of its section, plus its value) for a symbol in a kept debug section;
-// EXECUTABLE_DEBUG_STRING, with its section's index among the link's sections of merged strings (`strings` of its
+// BUSTER_EXECUTABLE_DEBUG_STRING, with its section's index among the link's sections of merged strings (`strings` of its
 // section, or none) and its value, for one in such a section, and BUSTER_EXECUTABLE_DEBUG_STRING_OWN unless it is the
-// section's own symbol (STT_SECTION), whose addends are places in the section; EXECUTABLE_DEBUG_SYMBOL with the link's symbol
-// (`object`'s map) for another; EXECUTABLE_DEBUG_NOTHING for one the link has none of; and LEFT. Symbol 0 is NOTHING,
+// section's own symbol (STT_SECTION), whose addends are places in the section; BUSTER_EXECUTABLE_DEBUG_SYMBOL with the link's symbol
+// (`object`'s map) for another; BUSTER_EXECUTABLE_DEBUG_NOTHING for one the link has none of; and LEFT. Symbol 0 is NOTHING,
 // but the relocations of no symbol don't read it.
 static void foreign_debug_resolve(const ForeignObject* input, const ImportObject* object, const uint64_t* bases, const uint32_t* strings, uint64_t* meanings)
 {
     const uint32_t sec_begin = foreign_debug_section_begin(input);
     const uint32_t sec_end = foreign_debug_section_end(input);
-    meanings[0] = EXECUTABLE_DEBUG_NOTHING << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
+    meanings[0] = BUSTER_EXECUTABLE_DEBUG_NOTHING << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
     const __m512i offsets_first = _mm512_set_epi64(0, 0, 15, 12, 9, 6, 3, 0);
     const __m512i offsets_last = _mm512_set_epi64(13, 10, 5, 4, 3, 2, 1, 0);
     const __m512i xindex_vec = _mm512_set1_epi64((long long)SHN_XINDEX);
     const __m512i sec_begin_vec = _mm512_set1_epi64((long long)sec_begin);
     const __m512i sec_end_vec = _mm512_set1_epi64((long long)sec_end);
-    const __m512i nothing_vec = _mm512_set1_epi64((long long)(EXECUTABLE_DEBUG_NOTHING << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT));
-    const __m512i symbol_class_vec = _mm512_set1_epi64((long long)(EXECUTABLE_DEBUG_SYMBOL << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT));
+    const __m512i nothing_vec = _mm512_set1_epi64((long long)(BUSTER_EXECUTABLE_DEBUG_NOTHING << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT));
+    const __m512i symbol_class_vec = _mm512_set1_epi64((long long)(BUSTER_EXECUTABLE_DEBUG_SYMBOL << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT));
     uint32_t index = 1;
     for (; index + 8 <= input->symbols.count && index + 8 <= object->symbol_count; index += 8)
     {
@@ -431,7 +431,7 @@ static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section,
         }
         else
         {
-            const bool module_offset = relocation_kind == EXECUTABLE_DEBUG_DTPOFF32 || relocation_kind == EXECUTABLE_DEBUG_DTPOFF64;
+            const bool module_offset = relocation_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 || relocation_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
             const bool in_bounds = index != 0 && target_section >= sec_begin && target_section < sec_end;
             const uint32_t target_slot = in_bounds ? target_section - sec_begin : 0;
             const bool sectioned = in_bounds && section->bases[target_slot] != UINT64_MAX;
@@ -610,12 +610,12 @@ BUSTER_INLINE bool foreign_debug_check_batch(const ForeignDebugSection* section,
     const __mmask8 none = skips ? skipped : _mm512_mask_test_epi64_mask(present, bits, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_NONE));
     const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
     const __m512i values = _mm512_and_si512(meanings, value_mask);
-    const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named & fields, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
+    const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named & fields, classes, _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_PLACE));
     // A place in a section of merged strings is in it or at its end: the section's own symbol's with the addend,
     // another symbol's by itself, each against its own section's size. A relocation section's references are into
     // its own object's sections, so a batch's are into one of them, or two (a gcc object's first .rela.debug_info batch
     // has .debug_str's and .debug_line_str's): each section's lanes are taken at once, the lowest lane's section first.
-    const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(named & fields, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_STRING));
+    const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(named & fields, classes, _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING));
     if (pass && stringed != 0)
     {
         const __mmask8 own = _mm512_mask_test_epi64_mask(stringed, values, _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_STRING_OWN));
@@ -774,8 +774,8 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
                         const uint64_t meaning0 = sym0 != 0 && sym0 < input->symbols.count ? section->meanings[sym0] : 0;
                         const uint64_t class0 = meaning0 >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
                         const uint64_t val0 = meaning0 & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
-                        cached_is_place = cached_named && class0 == EXECUTABLE_DEBUG_PLACE;
-                        cached_is_string = cached_named && class0 == EXECUTABLE_DEBUG_STRING;
+                        cached_is_place = cached_named && class0 == BUSTER_EXECUTABLE_DEBUG_PLACE;
+                        cached_is_string = cached_named && class0 == BUSTER_EXECUTABLE_DEBUG_STRING;
                         const bool is_left = cached_named && class0 == BUSTER_FOREIGN_DEBUG_LEFT;
                         cached_valid = known_type && sym0 < input->symbols.count && !is_left && (!is_module || (!cached_is_place && !cached_is_string));
                         if (cached_valid && cached_is_string)

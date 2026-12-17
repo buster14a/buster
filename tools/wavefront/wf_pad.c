@@ -6,12 +6,12 @@
 #ifndef WF_PAD_BYTES
 #define WF_PAD_BYTES 0
 #endif
-#define WF_PAD_STR_I(x) #x
-#define WF_PAD_STR(x) WF_PAD_STR_I(x)
+#define BUSTER_WF_PAD_STR_I(x) #x
+#define BUSTER_WF_PAD_STR(x) BUSTER_WF_PAD_STR_I(x)
 
 __asm__(
     ".text\n"
     ".globl wf_text_pad\n"
     "wf_text_pad:\n"
-    ".space " WF_PAD_STR(WF_PAD_BYTES) ", 0xcc\n"
+    ".space " BUSTER_WF_PAD_STR(WF_PAD_BYTES) ", 0xcc\n"
 );

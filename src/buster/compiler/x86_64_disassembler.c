@@ -143,7 +143,12 @@ struct X86DecodePagePair
     uint16_t form;
     uint16_t registers;
 };
-typedef struct { uint32_t form, operands; } X86DecodeStart;
+typedef struct X86DecodeStart X86DecodeStart;
+struct X86DecodeStart
+{
+    uint32_t form;
+    uint32_t operands;
+};
 BUSTER_X86_SHARED BUSTER_BAKED X86DecodeStart x86_decode_starts[256][256];
 // A REX prefix, single-byte opcode and direct ModRM encode a complete record at this key.
 BUSTER_X86_SHARED BUSTER_BAKED uint16_t x86_decode_rex_direct[16][256];

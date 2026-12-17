@@ -7,10 +7,13 @@
 //
 //   style list                 print `rule path count` for every file that breaks a rule: the allowlist's format
 //   style show                 print every break as `path:line: rule: what`
+//   style lines PATH           print clang-format's `--lines=N:N` for PATH's lines that break braces, brace-line or
+//                              statements: `clang-format --style=file:tools/ci/style.clang-format $(... | style
+//                              lines PATH) -i PATH` lays those lines out, and no others
 //   style check ALLOWED        fail on a break the allowlist doesn't cover, and on an entry nothing needs
 //   style self-test            run each rule on samples that keep it and samples that break it
 //
-// list, show and check read every tracked path from standard input, NUL-separated (`git ls-files -z`). C sources
+// list, show, lines and check read every tracked path from standard input, NUL-separated (`git ls-files -z`). C sources
 // and headers under src/ and tools/ are lexed once each (comments, literals and preprocessor directives skipped;
 // each #elif/#else arm starts from its #if's state and #endif resumes from the first arm's end, as single_return.c
 // does) and checked against:
@@ -23,7 +26,9 @@
 //   fields       a struct or union member declares one field, and an enumerator has its own line
 //   tabs         no tab characters
 //   goto         no `goto`
-//   macros       a `#define`'s name starts with `BUSTER_` (or `_`, a feature-test macro's)
+//   macros       a `#define`'s name starts with `BUSTER_`, or with `_` (a feature-test macro's), or is the name its
+//                own `#ifndef` tests (a fallback for a system name the headers may lack), or is lower-case (it
+//                renames an identifier: `#define main tool_main`)
 //
 // and the comments of those files, and the whole of every Markdown file, against:
 //
@@ -727,6 +732,23 @@ static bool style_token(Style* style, size_t file, StyleState* s, const Token* t
     return balanced;
 }
 
+// The first word after a directive's name: its start, and its end in *end.
+static size_t style_directive_word(const char* bytes, size_t length, size_t after, size_t* end)
+{
+    size_t start = after;
+    while (start < length && (bytes[start] == ' ' || bytes[start] == '\t'))
+    {
+        start += 1;
+    }
+    size_t stop = start;
+    while (stop < length && is_identifier_part(bytes[stop]))
+    {
+        stop += 1;
+    }
+    *end = stop;
+    return start;
+}
+
 // Checks one C source's layout, and its comments' paths; false when it doesn't balance.
 static bool style_scan_source(Style* style, size_t file, const char* path, const char* bytes, size_t length)
 {
@@ -741,6 +763,9 @@ static bool style_scan_source(Style* style, size_t file, const char* path, const
     Cursor cursor = { .line = 1 };
     bool balanced = true;
     bool more = true;
+    // The name the innermost open `#ifndef` tests, which a `#define` under it may give a fallback: a system name.
+    size_t guard_start = 0;
+    size_t guard_length = 0;
     uint32_t tab_line = 0;
     uint32_t line = 1;
     for (size_t i = 0; i < length; i += 1)
@@ -760,6 +785,11 @@ static bool style_scan_source(Style* style, size_t file, const char* path, const
         {
             if (token.directive == DIRECTIVE_IF)
             {
+                static const char ifndef[] = "ifndef";
+                bool tests_absence = token.directive_name >= sizeof(ifndef) - 1 && memcmp(bytes + token.directive_name - (sizeof(ifndef) - 1), ifndef, sizeof(ifndef) - 1) == 0;
+                size_t guard_end = 0;
+                guard_start = tests_absence ? style_directive_word(bytes, length, token.directive_name, &guard_end) : 0;
+                guard_length = tests_absence ? guard_end - guard_start : 0;
                 balanced = conditional_count < BUSTER_STYLE_MAX_CONDITIONALS;
                 if (balanced)
                 {
@@ -771,6 +801,7 @@ static bool style_scan_source(Style* style, size_t file, const char* path, const
             }
             else if (token.directive == DIRECTIVE_ELSE)
             {
+                guard_length = 0;
                 balanced = conditional_count > 0;
                 if (balanced)
                 {
@@ -785,6 +816,7 @@ static bool style_scan_source(Style* style, size_t file, const char* path, const
             }
             else if (token.directive == DIRECTIVE_ENDIF)
             {
+                guard_length = 0;
                 balanced = conditional_count > 0;
                 if (balanced)
                 {
@@ -797,19 +829,18 @@ static bool style_scan_source(Style* style, size_t file, const char* path, const
             }
             else if (token.directive == DIRECTIVE_DEFINE)
             {
-                size_t start = token.directive_name;
-                while (start < length && (bytes[start] == ' ' || bytes[start] == '\t'))
-                {
-                    start += 1;
-                }
-                size_t end = start;
-                while (end < length && is_identifier_part(bytes[end]))
-                {
-                    end += 1;
-                }
+                size_t end = 0;
+                size_t start = style_directive_word(bytes, length, token.directive_name, &end);
                 static const char prefix[] = "BUSTER_";
                 bool named = end - start >= sizeof(prefix) - 1 && memcmp(bytes + start, prefix, sizeof(prefix) - 1) == 0;
-                if (end > start && !named && bytes[start] != '_')
+                bool fallback = guard_length != 0 && end - start == guard_length && memcmp(bytes + start, bytes + guard_start, guard_length) == 0;
+                // A lower-case name renames an identifier (`#define main tool_main`, `#define open wf_sys_open`).
+                bool renames = true;
+                for (size_t k = start; k < end; k += 1)
+                {
+                    renames = renames && !(bytes[k] >= 'A' && bytes[k] <= 'Z');
+                }
+                if (end > start && !named && !fallback && !renames && bytes[start] != '_')
                 {
                     style_break(style, file, STYLE_RULE_MACROS, token.line, "the macro's name lacks the BUSTER_ prefix", bytes + start, end - start);
                 }
@@ -914,6 +945,23 @@ static void style_list(const Style* style)
             {
                 printf("%s %s %u\n", style_rule_names[rule], style->text.bytes + style->files[file].path, style->files[file].counts[rule]);
             }
+        }
+    }
+}
+
+// Prints clang-format's `--lines=N:N` arguments, one a line, for the lines of `path` that break a rule laying the
+// line out again fixes: braces, brace-line and statements.
+static void style_lines(const Style* style, const char* path)
+{
+    uint32_t printed = 0;
+    for (size_t k = 0; k < style->break_count; k += 1)
+    {
+        const StyleBreak* item = &style->breaks[k];
+        bool layout = item->rule == STYLE_RULE_BRACES || item->rule == STYLE_RULE_BRACE_LINE || item->rule == STYLE_RULE_STATEMENTS;
+        if (layout && item->line != printed && strcmp(style->text.bytes + style->files[item->file].path, path) == 0)
+        {
+            printf("--lines=%u:%u\n", item->line, item->line);
+            printed = item->line;
         }
     }
 }
@@ -1108,13 +1156,13 @@ static const StyleSample style_samples[] = {
         "src/macros-kept.c",
         STYLE_RULE_MACROS,
         0,
-        "#define _GNU_SOURCE\n#define BUSTER_LIMIT 4\n#  define BUSTER_MAX(a, b) \\\n    ((a) > (b) ? (a) : (b))\n#undef LIMIT\n",
+        "#define _GNU_SOURCE\n#define BUSTER_LIMIT 4\n#  define BUSTER_MAX(a, b) \\\n    ((a) > (b) ? (a) : (b))\n#undef LIMIT\n#ifndef MADV_COLLAPSE\n#define MADV_COLLAPSE 25\n#endif\n#define main tool_main\n#define open wf_sys_open\n",
     },
     {
         "src/macros-broken.c",
         STYLE_RULE_MACROS,
-        2,
-        "#define LIMIT 4\n#  define WF_MAX(a, b) ((a) > (b) ? (a) : (b))\n",
+        4,
+        "#define LIMIT 4\n#  define WF_MAX(a, b) ((a) > (b) ? (a) : (b))\n#ifndef MADV_COLLAPSE\n#define COLLAPSE 25\n#endif\n#define MADV_COLLAPSE 25\n",
     },
     {
         "docs/paths-kept.md",
@@ -1188,11 +1236,12 @@ int main(int argc, char** argv)
     bool list = argc == 2 && strcmp(argv[1], "list") == 0;
     bool show = argc == 2 && strcmp(argv[1], "show") == 0;
     bool check = argc == 3 && strcmp(argv[1], "check") == 0;
+    bool lines = argc == 3 && strcmp(argv[1], "lines") == 0;
     if (argc == 2 && strcmp(argv[1], "self-test") == 0)
     {
         status = style_self_test();
     }
-    else if (list || show || check)
+    else if (list || show || check || lines)
     {
         Style style = { 0 };
         Text allowed = { 0 };
@@ -1207,6 +1256,11 @@ int main(int argc, char** argv)
             style_show(&style);
             status = 0;
         }
+        else if (scanned && lines)
+        {
+            style_lines(&style, argv[2]);
+            status = 0;
+        }
         else if (scanned && read_file(argv[2], &allowed))
         {
             status = style_check(&style, argv[2], allowed.bytes, allowed.length);
@@ -1219,7 +1273,8 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: style list < paths\n       style show < paths\n       style check ALLOWED < paths\n       style self-test\n"
+        fprintf(stderr, "usage: style list < paths\n       style show < paths\n       style lines PATH < paths\n       style check ALLOWED < paths\n"
+            "       style self-test\n"
             "(paths NUL-separated, every tracked one, as `git ls-files -z` prints them)\n");
     }
     return status;
