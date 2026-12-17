@@ -2043,7 +2043,7 @@ static void foreign_driver_test_startup(ForeignTestTally* tally, const char* dir
     {
         const char* kind = pie != 0 ? "static_pie" : "static";
         Runtime system;
-        const bool found = (pie != 0 ? runtime_import_static_pie(&system) : runtime_import_static(&system)) == RUNTIME_ERROR_NONE;
+        const bool found = runtime_discover(&system, pie != 0 ? RUNTIME_KIND_STATIC_PIE : RUNTIME_KIND_STATIC) == RUNTIME_ERROR_NONE;
         ForeignTestPath objects[RUNTIME_OBJECTS] = { 0 };
         ForeignTestPath archives[BUSTER_RUNTIME_ARCHIVES] = { 0 };
         const uint32_t archive_count = found ? system.archive_count : 0;
@@ -2446,26 +2446,20 @@ static void foreign_driver_test_oracles(ForeignTestTally* tally, const char* dir
     }
 }
 
-static void foreign_driver_test_interpreter(ForeignTestTally* tally, const char* directory, const Runtime* imported)
+static void foreign_driver_test_interpreter(ForeignTestTally* tally, const char* directory, const Runtime* searched)
 {
     Runtime discovered;
     const RuntimeError found = runtime_discover_interpreter(&discovered);
-    const bool same = found == RUNTIME_ERROR_NONE && discovered.loader_path.length == imported->loader_path.length &&
-                      memcmp(discovered.loader_path.pointer, imported->loader_path.pointer, imported->loader_path.length) == 0;
-    foreign_test_expect(tally, same, "path-only discovery matches the complete runtime interpreter", 0);
-    bool unloaded = discovered.tables.base == 0 && discovered.names.base == 0 && discovered.gcc_directory.length == 0 &&
-                    discovered.gcc_versions.length == 0 && discovered.libc_bytes.length == 0 && discovered.loader_bytes.length == 0 &&
-                    discovered.member_count == 0 && discovered.link.atoms.count == 0 && discovered.link.symbols.count == 0;
+    const bool same = found == RUNTIME_ERROR_NONE && discovered.loader_path.length == searched->loader_path.length &&
+                      memcmp(discovered.loader_path.pointer, searched->loader_path.pointer, searched->loader_path.length) == 0;
+    foreign_test_expect(tally, same, "interpreter-only discovery matches the whole search's interpreter", 0);
+    bool unsearched = discovered.gcc_directory.length == 0 && discovered.gcc_versions.length == 0 && discovered.gcc_s_path.length == 0;
     for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
     {
-        unloaded = unloaded && discovered.object_paths[i].length == 0 && discovered.object_bytes[i].length == 0;
+        unsearched = unsearched && discovered.object_paths[i].length == 0;
     }
-    for (uint32_t i = 0; i < discovered.archive_count; i += 1)
-    {
-        unloaded = unloaded && discovered.archives[i].bytes.length == 0 && discovered.archives[i].archive.member_count == 0;
-    }
-    foreign_test_expect(tally, unloaded && discovered.probe_count != 0 && runtime_probes_current(&discovered),
-                        "discovery records paths without loading or reserving runtime symbol tables", 0);
+    foreign_test_expect(tally, unsearched && discovered.probe_count != 0 && runtime_probes_current(&discovered),
+                        "interpreter-only discovery records its paths without searching for GCC or the crt objects", 0);
     runtime_release(&discovered);
 
     char path[BUSTER_FOREIGN_TEST_PATH_BYTES];
@@ -2473,18 +2467,18 @@ static void foreign_driver_test_interpreter(ForeignTestTally* tally, const char*
     char text[4 * BUSTER_RUNTIME_PATH_BYTES];
     const RuntimeError expected[] = { RUNTIME_ERROR_NONE, RUNTIME_ERROR_MISSING, RUNTIME_ERROR_MISSING, RUNTIME_ERROR_IMPORT, RUNTIME_ERROR_FILE, RUNTIME_ERROR_MEMORY };
     // libc.so's archive, which the scripts name as the system's does.
-    const String8 nonshared = runtime_libc_archive(imported)->path;
+    const String8 nonshared = searched->archives[searched->archive_count - 1].path;
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(expected); i += 1)
     {
         int length = 0;
         if (i == 0 || i == 5)
         {
-            length = snprintf(text, sizeof(text), "GROUP ( %.*s %.*s AS_NEEDED ( %.*s ) )\n", (int)imported->libc_path.length, imported->libc_path.pointer,
-                              (int)nonshared.length, nonshared.pointer, (int)imported->loader_path.length, imported->loader_path.pointer);
+            length = snprintf(text, sizeof(text), "GROUP ( %.*s %.*s AS_NEEDED ( %.*s ) )\n", (int)searched->libc_path.length, searched->libc_path.pointer,
+                              (int)nonshared.length, nonshared.pointer, (int)searched->loader_path.length, searched->loader_path.pointer);
         }
         else if (i == 1)
         {
-            length = snprintf(text, sizeof(text), "GROUP ( %.*s %.*s )\n", (int)imported->libc_path.length, imported->libc_path.pointer, (int)nonshared.length,
+            length = snprintf(text, sizeof(text), "GROUP ( %.*s %.*s )\n", (int)searched->libc_path.length, searched->libc_path.pointer, (int)nonshared.length,
                               nonshared.pointer);
         }
         else if (i == 2)
@@ -2502,8 +2496,8 @@ static void foreign_driver_test_interpreter(ForeignTestTally* tally, const char*
         scripted.libc_script = begun ? runtime_copy_path(&scripted, path) : (String8){ 0 };
         scripted.probe_count = i == 5 ? scripted.probe_capacity : scripted.probe_count;
         const RuntimeError result = written && removed && scripted.libc_script.length != 0 ? runtime_read_interpreter(&scripted) : RUNTIME_ERROR_MEMORY;
-        const bool loader = i == 0 ? scripted.loader_path.length == imported->loader_path.length &&
-                            memcmp(scripted.loader_path.pointer, imported->loader_path.pointer, imported->loader_path.length) == 0 : scripted.loader_path.length == 0;
+        const bool loader = i == 0 ? scripted.loader_path.length == searched->loader_path.length &&
+                            memcmp(scripted.loader_path.pointer, searched->loader_path.pointer, searched->loader_path.length) == 0 : scripted.loader_path.length == 0;
         foreign_test_expect(tally, result == expected[i] && loader, "interpreter script requirements and failure do not publish a partial path", path);
         runtime_release(&scripted);
     }
@@ -7862,7 +7856,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
     foreign_driver_test_runpath_storage(&tally);
     ForeignDriverTestFiles files = { 0 };
     Runtime runtime;
-    const bool found = runtime_import(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
+    const bool found = runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
     foreign_test_expect(&tally, found, "find system loader for raw driver tests", 0);
     if (found && foreign_driver_test_compile(&tally, directory, &files, arena))
     {

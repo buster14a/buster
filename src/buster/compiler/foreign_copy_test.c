@@ -661,7 +661,7 @@ static bool foreign_copy_test(const char* directory, Arena* arena, bool cross_ch
     foreign_copy_test_marks(&tally);
     foreign_copy_test_aliases(&tally, arena);
     Runtime runtime;
-    const bool found = runtime_import(&runtime) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
+    const bool found = runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;
     foreign_test_expect(&tally, found, "find system dynamic loader", 0);
     if (found && foreign_copy_test_compile(directory, &tally))
     {

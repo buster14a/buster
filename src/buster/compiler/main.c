@@ -16,7 +16,7 @@
 //
 // The modules that several units' commands run compile in one unit alone, their home, which the others call (#270):
 // the disassembler's decoder in the driver's unit, the target tables' data in the x86 unit, and the linker's (the
-// runtime's import and binding, a PIE's inputs and the executable writer) in the dynamic PIEs' unit. A module's entry
+// objects' import, a PIE's inputs and the executable writer) in the dynamic PIEs' unit. A module's entry
 // points take its macro (BUSTER_LINKER_ENTRY and the others, below) where its other functions take static: in the home
 // it is nothing, so that they have external linkage there, and in the other units BUSTER_ELSEWHERE, which makes their
 // definitions inline ones that are never inlined, which clang doesn't emit: their calls go to the home's, and the static
@@ -51,7 +51,7 @@
 #else
 #define BUSTER_HOME_DYNAMIC BUSTER_ELSEWHERE
 #endif
-// The linker's home (link.c's, the import's, the runtime's and the executable writer's entry points).
+// The linker's home (link.c's, the import's and the executable writer's entry points).
 #define BUSTER_LINKER_ENTRY BUSTER_HOME_DYNAMIC
 
 // The ISA requirement tables are immutable and need no initialization. Share their x86 unit's copy without sharing
@@ -151,7 +151,7 @@ int run_lane_benchmark(int argc, char** argv);
 int run_object_writer_benchmark(int argc, char** argv);
 
 // The import path's readers (ELF objects, archives, shared libraries and linker scripts into the link representation),
-// the C runtime's files, found and imported with them, and their tests, for the test-import command.
+// the search for the C runtime's files, and their tests, for the test-import command.
 #include "buster/compiler/import.c"
 #include "buster/compiler/runtime.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)

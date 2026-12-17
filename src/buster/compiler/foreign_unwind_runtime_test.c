@@ -82,7 +82,7 @@ static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, boo
     };
     const uint64_t saved = arena->length;
     Runtime runtime;
-    bool ready = runtime_import(&runtime) == RUNTIME_ERROR_NONE && system->found;
+    bool ready = runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && system->found;
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
     ready = ready && line != 0;
     foreign_test_expect(&tally, ready, "find system runtime and reserve command", 0);

@@ -479,7 +479,7 @@ static void foreign_unwind_dedup_link_test_program(ForeignTestTally* tally, cons
     const uint64_t saved = scratch->length;
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(scratch, ForeignTestLine, 1);
     Runtime runtime = { 0 };
-    bool ready = line != 0 && (!cpp || (system->found && runtime_import(&runtime) == RUNTIME_ERROR_NONE));
+    bool ready = line != 0 && (!cpp || (system->found && runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE));
     foreign_test_expect(tally, ready, "prepare composition command and runtime", cpp ? "C++" : "assembly");
     if (ready)
     {

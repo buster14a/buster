@@ -2030,7 +2030,7 @@ struct ImportVectorSections
     bool grouped;
 };
 
-static ImportMark import_mark(const Link* link, const Arena* arena)
+static __attribute__((unused)) ImportMark import_mark(const Link* link, const Arena* arena)
 {
     ImportMark result = {
         .names = link->names.count,
