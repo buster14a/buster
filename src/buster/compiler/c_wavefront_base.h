@@ -1936,6 +1936,7 @@ struct WfEngine
     uint64_t hdr_vfs_po[16];
     uint16_t snap_dirty_ids[128];
     uint16_t snap_dirty_mids[64];
+    char fail_text[576]; // a failure that names its input (a header not found); fail_reason points here
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
@@ -2915,6 +2916,44 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     if (!eng->failed)
     {
         eng->failed = true;
+        eng->fail_reason = reason;
+    }
+}
+
+// Fails with `'NAME' SUFFIX`, kept in the engine's own text buffer: an input that couldn't be read is
+// named, as the drivers name the source file they couldn't open (#5316).
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_named_cold(WfEngine* eng, const char* name, const char* suffix)
+{
+    if (!eng->failed)
+    {
+        const uint32_t cap = (uint32_t)sizeof(eng->fail_text);
+        const size_t name_len = strlen(name);
+        const size_t suffix_len = strlen(suffix);
+        const uint32_t nl = name_len < (size_t)(cap - 4u) ? (uint32_t)name_len : cap - 4u;
+        const uint32_t room = cap - 3u - nl;
+        const uint32_t sl = suffix_len < (size_t)room ? (uint32_t)suffix_len : room;
+        eng->fail_text[0] = '\'';
+        memcpy(eng->fail_text + 1u, name, nl);
+        eng->fail_text[1u + nl] = '\'';
+        memcpy(eng->fail_text + 2u + nl, suffix, sl);
+        eng->fail_text[2u + nl + sl] = '\0';
+        wf_fail_cold(eng, eng->fail_text);
+    }
+}
+
+// Copies a failure reason from another engine, taking its text along when the reason lives in that
+// engine's buffer: the pipe's frontend engine is unmapped before the driver prints the reason.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_adopt_cold(WfEngine* eng, const WfEngine* from, const char* reason)
+{
+    if (reason == from->fail_text)
+    {
+        memcpy(eng->fail_text, from->fail_text, sizeof(eng->fail_text));
+        eng->fail_reason = eng->fail_text;
+    }
+    else
+    {
         eng->fail_reason = reason;
     }
 }
