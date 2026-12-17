@@ -1883,7 +1883,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // 9g. The value fixtures under ASan+UBSan: wide.c's constant offsets past 32 bits (#5310).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
-                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide" };
+                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "str_subscript" };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
                             uint32_t k = 0u;

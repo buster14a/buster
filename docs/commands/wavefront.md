@@ -259,6 +259,13 @@ compiled them all.
     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
+  - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
+    expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
+    and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
+    value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
+    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array, a
+    string literal inside the index, and, until the shared unescaper decodes them, a `\u` or `\U` escape in
+    any literal and a `\x` or octal escape in a wide one.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

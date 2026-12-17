@@ -3,14 +3,16 @@
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c and
 # unity.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
-# functions nothing names are left out, and its two `used` functions must be in the object.
+# functions nothing names are left out, and its two `used` functions must be in the object. Each one-line unit in
+# the refusal list subscripts a string literal in a constant expression in a way the engine does not fold (#5343),
+# and must fail with a diagnostic instead of compiling.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 bad=0
-for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide; do
+for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide str_subscript; do
     "$clang" -w -c "$here/$unit.c" -o "$out/$unit-clang.o"
     "$clang" -w -c "$here/${unit}_main.c" -o "$out/$unit-main.o"
     "$clang" "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
@@ -29,6 +31,31 @@ if command -v nm > /dev/null 2>&1; then
         if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept is marked used, and the object lacks it"; bad=$((bad + 1)); fi
     done
 fi
+refused=0
+nrefuse=0
+while IFS= read -r body; do
+    nrefuse=$((nrefuse + 1))
+    printf '%s\n' "$body" > "$out/refuse.c"
+    if "$cc" -c -w "$out/refuse.c" -o "$out/refuse.o" > "$out/refuse.txt" 2>&1; then
+        echo "refusal $nrefuse compiled, and must fail: $body"
+    elif ! grep -q 'string literal' "$out/refuse.txt"; then
+        echo "refusal $nrefuse failed without the string literal diagnostic: $body"
+        cat "$out/refuse.txt"
+    else
+        refused=$((refused + 1))
+    fi
+done <<'UNITS'
+int x = "abc"[4];
+int x = "abc"[-1];
+int x[] = { 1, "7"[2] };
+int x = L"ab"[3];
+int x = "ab" "c"[4];
+int x = u"\u00e9"[0];
+int x = L"\x100"[0];
+int x = "ab"["c"[0]];
+void f(void) { switch (0) { case "abc"[9]: break; } }
+UNITS
+if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
 targets=0
 t=16
 while [ "$t" -le 80 ]; do
@@ -38,5 +65,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of 9 units differ from clang; $targets of 325 tile builds differ from the default"
+echo "value fixtures: $bad of 10 units differ from clang or compile a refusal ($refused of $nrefuse refused); $targets of 325 tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$targets" -eq 0 ]
