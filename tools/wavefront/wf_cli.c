@@ -744,28 +744,48 @@ BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_pat
     }
 }
 
-// Whether a header the unit entered counts as a system header for -MMD: found in a system directory (from
-// -isystem on), or, when it was found next to the file that included it or by an absolute name, lying in one.
-BUSTER_WF_COLD static bool wf_cli_dep_is_system(const WfEngine* eng, const WfHdrCacheEntry* ce, const char* path)
+// Entry fi of a unit's depfile list: 0 is the main file, 1 to hdr_cache_count the files it entered, and the rest the
+// files it lists unentered (dep_extra). Sets the path's length and whether -MMD leaves it out.
+BUSTER_WF_COLD static const char* wf_cli_dep_entry(const WfEngine* eng, const char* in_file, uint32_t fi, uint32_t* out_len, bool* out_sys)
 {
-    bool result = false;
-    if (eng->pp_sys_dirs_inited)
+    const char* result;
+    if (fi == 0u)
     {
-        if (ce->dir_idx != UINT32_MAX)
-        {
-            result = ce->dir_idx >= eng->inc_sys_start && ce->dir_idx < eng->inc_dir_count;
-        }
-        else
-        {
-            for (uint32_t d = eng->inc_sys_start; !result && d < eng->inc_dir_count; d += 1u)
-            {
-                const char* const dir = eng->inc_dirs[d];
-                const size_t dlen = strlen(dir);
-                result = dlen > 0u && strncmp(path, dir, dlen) == 0 && (dir[dlen - 1u] == '/' || path[dlen] == '/');
-            }
-        }
+        result = in_file;
+        *out_len = (uint32_t)strlen(in_file);
+        *out_sys = false;
+    }
+    else if (fi <= eng->hdr_cache_count)
+    {
+        const WfHdrCacheEntry* const ce = &eng->hdr_cache[fi - 1u];
+        result = (const char*)(eng->src_arena + ce->path_off);
+        *out_len = ce->path_len;
+        *out_sys = ce->dep_sys;
+    }
+    else
+    {
+        const WfDepExtra* const de = &eng->dep_extra[fi - 1u - eng->hdr_cache_count];
+        result = (const char*)(eng->src_arena + de->path_off);
+        *out_len = de->path_len;
+        *out_sys = de->sys != 0u;
     }
     return result;
+}
+
+// Whether entry fi repeats an earlier one: the main file among the entered files, or any earlier one for an unentered
+// file. hdr_cache holds each file once, so only those two cases compare paths.
+BUSTER_WF_COLD static bool wf_cli_dep_repeats(const WfEngine* eng, const char* in_file, uint32_t fi, const char* fp, uint32_t flen)
+{
+    bool found = false;
+    const uint32_t last = fi <= eng->hdr_cache_count ? 1u : fi;
+    for (uint32_t pi = 0u; !found && fi != 0u && pi < last; pi += 1u)
+    {
+        uint32_t plen = 0u;
+        bool psys = false;
+        const char* const pp = wf_cli_dep_entry(eng, in_file, pi, &plen, &psys);
+        found = plen == flen && memcmp(pp, fp, flen) == 0;
+    }
+    return found;
 }
 
 // Removes the depfile of a unit that failed, so that no stale rule survives it (as gcc and clang do).
@@ -780,10 +800,12 @@ BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* o
 }
 
 // Writes the make rule of a unit compiled into obj_path, after its object: its targets (-MT/-MQ, or the object), then
-// the main file and each file the unit entered, -include files among them, once each, in hdr_cache order (first
-// entry). -MMD leaves out system headers; -MP adds a phony rule for each header. hdr_cache holds every file the unit
-// entered, including those the preamble pool restored, since dep_track keeps header replay off. The rule goes to a
-// temporary file that is renamed over the depfile, so a reader never sees part of one. True when it was written.
+// the main file, each file the unit entered (-include files among them, in hdr_cache order) and each it lists
+// unentered (dep_extra: __has_include hits, guard-skipped headers), once each. -MMD leaves out system headers
+// (dep_sys: found in a system directory or entered from a system header). -MP adds a phony rule for each header.
+// hdr_cache and dep_extra hold every such file, including those the preamble pool restored, since dep_track keeps
+// header replay off. The rule goes to a temporary file that is renamed over the depfile, so a reader never sees part
+// of one. True when it was written.
 BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
 {
     bool result = false;
@@ -843,17 +865,16 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
         }
         wf_cli_dep_byte(w, ':');
         columns += 1u;
-        // The main file, then each entered file: index 0 is the main file, i + 1 is hdr_cache[i].
-        const uint32_t main_len = (uint32_t)strlen(in_file);
+        // The main file, the files the unit entered, then those it lists unentered (wf_cli_dep_entry), each once.
+        const uint32_t entry_count = 1u + eng->hdr_cache_count + eng->dep_extra_count;
         for (uint32_t pass = 0u; pass < 2u; pass += 1u)
         {
-            for (uint32_t fi = 0u; fi <= eng->hdr_cache_count; fi += 1u)
+            for (uint32_t fi = 0u; fi < entry_count; fi += 1u)
             {
-                const WfHdrCacheEntry* const ce = fi != 0u ? &eng->hdr_cache[fi - 1u] : NULL;
-                const char* const fp = ce != NULL ? (const char*)(eng->src_arena + ce->path_off) : in_file;
-                const uint32_t flen = ce != NULL ? ce->path_len : main_len;
-                const bool same_as_main = ce != NULL && flen == main_len && memcmp(fp, in_file, main_len) == 0;
-                const bool listed = !same_as_main && !(ce != NULL && cli->dep_user_only && wf_cli_dep_is_system(eng, ce, fp));
+                uint32_t flen = 0u;
+                bool sys = false;
+                const char* const fp = wf_cli_dep_entry(eng, in_file, fi, &flen, &sys);
+                const bool listed = !(cli->dep_user_only && sys) && !wf_cli_dep_repeats(eng, in_file, fi, fp, flen);
                 if (listed && pass == 0u)
                 {
                     if (columns + flen + 3u > BUSTER_WF_CLI_DEP_COLUMNS)
@@ -865,7 +886,7 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
                     (void)wf_cli_dep_escaped(w, fp, flen);
                     columns += flen + 1u;
                 }
-                else if (listed && ce != NULL && cli->dep_phony)
+                else if (listed && fi != 0u && cli->dep_phony)
                 {
                     (void)wf_cli_dep_escaped(w, fp, flen);
                     wf_cli_dep_text(w, ":\n", 2u);
