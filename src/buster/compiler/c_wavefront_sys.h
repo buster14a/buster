@@ -150,6 +150,11 @@ static inline int wf_sys_madvise(void* address, size_t length, int advice)
     return (int)wf_sys_result(wf_sys_call3(SYS_madvise, (long)address, (long)length, advice));
 }
 
+static inline int wf_sys_mprotect(void* address, size_t length, int protection)
+{
+    return (int)wf_sys_result(wf_sys_call3(SYS_mprotect, (long)address, (long)length, protection));
+}
+
 static inline int wf_sys_unlink(const char* path)
 {
     return (int)wf_sys_result(wf_sys_call3(SYS_unlink, (long)path, 0, 0));

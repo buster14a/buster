@@ -2219,10 +2219,12 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         if (!done)
                         {
                             // 9g. The value fixtures under ASan+UBSan: wide.c (#5310), zero_fill.c (#5315), splice_skip.c's
-                            // logical-line checks in skipped groups and include guards (#5293) and hide_chain.c's hide-set chains (#5372).
+                            // logical-line checks in skipped groups and include guards (#5293), and splice_token.c's
+                            // joining splices, whose rewrite writes the source in place (#5312), and hide_chain.c's
+                            // hide-set chains (#5372).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
-                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "zero_fill", "splice_skip", "hide_chain", "str_subscript" };
+                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "zero_fill", "splice_skip", "str_subscript", "splice_token", "hide_chain" };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
                             uint32_t k = 0u;
@@ -2253,7 +2255,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 13u\n");
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 14u\n");
                             result = true;
                         }
                     }
