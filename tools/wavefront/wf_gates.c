@@ -2198,10 +2198,10 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            // 9g. The value fixtures under ASan+UBSan: wide.c's constant offsets past 32 bits (#5310).
+                            // 9g. The value fixtures under ASan+UBSan: wide.c (#5310) and zero_fill.c (#5315).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
-                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide" };
+                            static const char* const vunits[] = { "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase", "unity", "wide", "zero_fill" };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
                             uint32_t k = 0u;
@@ -2232,7 +2232,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 9u\n");
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 10u\n");
                             result = true;
                         }
                     }
