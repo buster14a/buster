@@ -1765,7 +1765,7 @@ static void wf_parse_struct_body_cold(
                             if (p < limit && kinds[p] != WF_TOK_RBRACKET)
                             {
                                 const int64_t dim = wf_eval_const_expr_cold(eng, p, limit, &p);
-                                dval = wf_array_dim(eng, dim);
+                                if (dim > 0) dval = wf_array_dim(eng, dim);
                             }
                             if (p < limit && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                             if (ndims < 8u) dims[ndims++] = dval;
@@ -1890,7 +1890,7 @@ static void wf_parse_struct_body_cold(
                     if (p < limit && kinds[p] != WF_TOK_RBRACKET)
                     {
                         const int64_t dv = wf_eval_const_expr_cold(eng, p, limit, &p);
-                        d = wf_array_dim(eng, dv);
+                        if (dv > 0) d = wf_array_dim(eng, dv);
                     }
                     if (p < limit && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                     if (inner_nd < 8u) inner_dims[inner_nd++] = d;
@@ -1986,7 +1986,7 @@ static void wf_parse_struct_body_cold(
                     if (p < limit && kinds[p] != WF_TOK_RBRACKET)
                     {
                         const int64_t dim = wf_eval_const_expr_cold(eng, p, limit, &p);
-                        dval = wf_array_dim(eng, dim);
+                        if (dim > 0) dval = wf_array_dim(eng, dim);
                     }
                     if (p < limit && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                     if (ndims < 8u) dims[ndims++] = dval;
@@ -5851,7 +5851,7 @@ static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end
                             if (cp < end && kinds[cp] != WF_TOK_RBRACKET)
                             {
                                 const int64_t dv = wf_eval_const_expr_cold(eng, cp, end, &cp);
-                                d = wf_array_dim(eng, dv);
+                                if (dv > 0) d = wf_array_dim(eng, dv);
                             }
                             if (cp < end && kinds[cp] == WF_TOK_RBRACKET) cp += 1u;
                             if (nd < 8u) dims[nd++] = d;
@@ -5894,7 +5894,7 @@ static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end
                 if (cp < end && kinds[cp] != WF_TOK_RBRACKET)
                 {
                     const int64_t dv = wf_eval_const_expr_cold(eng, cp, end, &cp);
-                    d = wf_array_dim(eng, dv);
+                    if (dv > 0) d = wf_array_dim(eng, dv);
                 }
                 if (cp < end && kinds[cp] == WF_TOK_RBRACKET) cp += 1u;
                 if (nd < 8u) dims[nd++] = d;
@@ -11950,7 +11950,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     else if (p < stmt_semi)
                     {
                         const int64_t dv = wf_eval_const_expr_cold(eng, p, stmt_semi, &p);
-                        d = wf_array_dim(eng, dv);
+                        if (dv > 0) d = wf_array_dim(eng, dv);
                     }
                     if (p < stmt_semi && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                     if (fp_nd < 8u) fp_dims[fp_nd++] = d;
@@ -11969,7 +11969,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         if (p < stmt_semi && kinds[p] != WF_TOK_RBRACKET)
                         {
                             const int64_t dv = wf_eval_const_expr_cold(eng, p, stmt_semi, &p);
-                            d = wf_array_dim(eng, dv);
+                            if (dv > 0) d = wf_array_dim(eng, dv);
                         }
                         if (p < stmt_semi && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                         if (nd < 8u) dims[nd++] = d;
@@ -12034,7 +12034,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         else if (p < stmt_semi)
                         {
                             const int64_t dv = wf_eval_const_expr_cold(eng, p, stmt_semi, &p);
-                            d = wf_array_dim(eng, dv);
+                            if (dv > 0) d = wf_array_dim(eng, dv);
                         }
                         if (p < stmt_semi && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                         if (nd < 8u) dims[nd++] = d;
@@ -12353,7 +12353,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                         if (p < stmt_semi && kinds[p] != WF_TOK_RBRACKET)
                         {
                             const int64_t dv = wf_eval_const_expr_cold(eng, p, stmt_semi, &p);
-                            d = wf_array_dim(eng, dv);
+                            if (dv > 0) d = wf_array_dim(eng, dv);
                         }
                         if (p < stmt_semi && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                         if (nd < 8u) dims[nd++] = d;
@@ -14297,7 +14297,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             else if (p < count)
             {
                 const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                d = wf_array_dim(eng, dv);
+                if (dv > 0) d = wf_array_dim(eng, dv);
             }
             if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
             if (nd < 8u) dims[nd++] = d;
@@ -14819,7 +14819,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                     if (p < count && kinds[p] != WF_TOK_RBRACKET)
                     {
                         const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                        d = wf_array_dim(eng, dv);
+                        if (dv > 0) d = wf_array_dim(eng, dv);
                     }
                     if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                     if (nd < 8u) dims[nd++] = d;
@@ -14851,7 +14851,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                 if (p < count && kinds[p] != WF_TOK_RBRACKET)
                 {
                     const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                    d = wf_array_dim(eng, dv);
+                    if (dv > 0) d = wf_array_dim(eng, dv);
                 }
                 if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                 if (nd < 8u) dims[nd++] = d;
@@ -15430,7 +15430,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         else if (p < count)
                         {
                             const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                            d = wf_array_dim(eng, dv);
+                            if (dv > 0) d = wf_array_dim(eng, dv);
                         }
                         if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                         if (nd < 8u) dims[nd++] = d;
@@ -15541,7 +15541,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
                     if (p < count && kinds[p] != WF_TOK_RBRACKET)
                     {
                         const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                        d = wf_array_dim(eng, dv);
+                        if (dv > 0) d = wf_array_dim(eng, dv);
                     }
                     if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                     if (nd < 8u) dims[nd++] = d;
@@ -15576,7 +15576,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
                 if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN)
                 {
                     const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                    d = wf_array_dim(eng, dv);
+                    if (dv > 0) d = wf_array_dim(eng, dv);
                 }
                 if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                 if (nd < 8u) dims[nd++] = d;
@@ -16163,7 +16163,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                             if (p < count && kinds[p] != WF_TOK_RBRACKET)
                             {
                                 const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                                d = wf_array_dim(eng, dv);
+                                if (dv > 0) d = wf_array_dim(eng, dv);
                             }
                             if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                             if (inner_nd < 8u) inner_dims[inner_nd++] = d;
@@ -16182,7 +16182,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                                 if (p < count && kinds[p] != WF_TOK_RBRACKET)
                                 {
                                     const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                                    d = wf_array_dim(eng, dv);
+                                    if (dv > 0) d = wf_array_dim(eng, dv);
                                 }
                                 if (p < count && kinds[p] == WF_TOK_RBRACKET) p += 1u;
                                 if (nd < 8u) dims[nd++] = d;
