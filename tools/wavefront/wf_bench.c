@@ -104,15 +104,24 @@ static bool wfb_pin_cpu(int cpu, char* sib_info, size_t sib_cap, int* sibling)
             if (fgets(sib_info, (int)sib_cap, f) != NULL)
             {
                 size_t n = strlen(sib_info);
-                while (n > 0u && (sib_info[n - 1u] == '\n' || sib_info[n - 1u] == '\r')) sib_info[--n] = '\0';
+                while (n > 0u && (sib_info[n - 1u] == '\n' || sib_info[n - 1u] == '\r'))
+                {
+                    sib_info[--n] = '\0';
+                }
                 // "2,10" or "2-3": the sibling is the listed CPU that is not `cpu`.
                 const char* q = sib_info;
                 while (*q != '\0')
                 {
                     char* end = NULL;
                     const long v = strtol(q, &end, 10);
-                    if (end == q) break;
-                    if (v != cpu) *sibling = (int)v;
+                    if (end == q)
+                    {
+                        break;
+                    }
+                    if (v != cpu)
+                    {
+                        *sibling = (int)v;
+                    }
                     q = (*end == ',' || *end == '-') ? end + 1 : end;
                 }
             }
@@ -144,7 +153,10 @@ static bool wfb_cpu_jiffies(int cpu, uint64_t* busy, uint64_t* total)
                                      &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
                 if (n >= 4)
                 {
-                    for (int i = 0; i < 8; i += 1) *total += v[i];
+                    for (int i = 0; i < 8; i += 1)
+                    {
+                        *total += v[i];
+                    }
                     *busy = *total - v[3] - v[4];
                     found = true;
                 }
@@ -168,7 +180,10 @@ static void wfb_sibling_begin(WfbSibling* s, int cpu)
     s->cpu = cpu;
     s->busy0 = 0u;
     s->total0 = 0u;
-    if (cpu >= 0) (void)wfb_cpu_jiffies(cpu, &s->busy0, &s->total0);
+    if (cpu >= 0)
+    {
+        (void)wfb_cpu_jiffies(cpu, &s->busy0, &s->total0);
+    }
 }
 
 // The sibling's busy share since wfb_sibling_begin, in percent (-1 if unknown).
@@ -197,7 +212,10 @@ static bool wfb_json_get_str(const char* line, const char* key, char* out, size_
     else
     {
         p += strlen(pat);
-        while (*p == ' ' || *p == '\t' || *p == ':') p += 1;
+        while (*p == ' ' || *p == '\t' || *p == ':')
+        {
+            p += 1;
+        }
         if (*p != '"')
         {
             result = false;
@@ -208,7 +226,10 @@ static bool wfb_json_get_str(const char* line, const char* key, char* out, size_
             size_t n = 0u;
             while (*p != '\0' && *p != '"' && n + 1u < cap)
             {
-                if (*p == '\\' && p[1] != '\0') p += 1;
+                if (*p == '\\' && p[1] != '\0')
+                {
+                    p += 1;
+                }
                 out[n++] = *p++;
             }
             out[n] = '\0';
@@ -232,9 +253,16 @@ static bool wfb_json_get_num(const char* line, const char* key, double* out)
     else
     {
         p += strlen(pat);
-        while (*p == ' ' || *p == '\t' || *p == ':') p += 1;
+        while (*p == ' ' || *p == '\t' || *p == ':')
+        {
+            p += 1;
+        }
         bool quoted = false;
-        if (*p == '"') { quoted = true; p += 1; }
+        if (*p == '"')
+        {
+            quoted = true;
+            p += 1;
+        }
         char* endp = NULL;
         errno = 0;
         const double v = strtod(p, &endp);
@@ -276,7 +304,10 @@ static WfbPerfPass wfb_parse_perf_json(const char* text, const char* expected_cs
     while (tok != NULL && *tok != '\0' && res.count < 16u)
     {
         char* comma = strchr(tok, ',');
-        if (comma != NULL) *comma = '\0';
+        if (comma != NULL)
+        {
+            *comma = '\0';
+        }
         snprintf(res.ev[res.count].name, sizeof(res.ev[res.count].name), "%s", tok);
         res.count += 1u;
         tok = (comma != NULL) ? (comma + 1) : NULL;
@@ -297,7 +328,10 @@ static WfbPerfPass wfb_parse_perf_json(const char* text, const char* expected_cs
             {
                 for (uint32_t i = 0u; i < res.count; i += 1u)
                 {
-                    if (strcmp(res.ev[i].name, ev_name) != 0) continue;
+                    if (strcmp(res.ev[i].name, ev_name) != 0)
+                    {
+                        continue;
+                    }
                     double val = 0.0, pcnt = -1.0;
                     if (!wfb_json_get_num(buf, "counter-value", &val))
                     {
@@ -335,7 +369,10 @@ static WfbPerfPass wfb_parse_perf_json(const char* text, const char* expected_cs
                     res.ev[i].value = val;
                     res.ev[i].pcnt_running = pcnt;
                     res.ev[i].valid = true;
-                    if (pcnt < res.min_pcnt) res.min_pcnt = pcnt;
+                    if (pcnt < res.min_pcnt)
+                    {
+                        res.min_pcnt = pcnt;
+                    }
                     if (pcnt < min_pcnt_req)
                     {
                         res.ok = false;
@@ -467,11 +504,18 @@ static bool wfb_run_perf_stat(char* const* cmd, const char* events, int reps, Wf
         pargv[n++] = (char*)"perf";
         pargv[n++] = (char*)"stat";
         pargv[n++] = (char*)"-j";
-        if (reps > 1) { pargv[n++] = (char*)"-r"; pargv[n++] = rbuf; }
+        if (reps > 1)
+        {
+            pargv[n++] = (char*)"-r";
+            pargv[n++] = rbuf;
+        }
         pargv[n++] = (char*)"-e";
         pargv[n++] = (char*)events;
         pargv[n++] = (char*)"--";
-        for (int i = 0; cmd[i] != NULL && n < 254; i += 1) pargv[n++] = cmd[i];
+        for (int i = 0; cmd[i] != NULL && n < 254; i += 1)
+        {
+            pargv[n++] = cmd[i];
+        }
         pargv[n] = NULL;
 
         posix_spawn_file_actions_t fa;
@@ -517,8 +561,18 @@ static bool wfb_run_perf_stat(char* const* cmd, const char* events, int reps, Wf
                         }
                     }
                     const ssize_t r = read(pipefd[0], buf + len, cap - len - 1u);
-                    if (r < 0) { if (errno == EINTR) continue; break; }
-                    if (r == 0) break;
+                    if (r < 0)
+                    {
+                        if (errno == EINTR)
+                        {
+                            continue;
+                        }
+                        break;
+                    }
+                    if (r == 0)
+                    {
+                        break;
+                    }
                     len += (size_t)r;
                 }
                 if (!done)
@@ -527,7 +581,13 @@ static bool wfb_run_perf_stat(char* const* cmd, const char* events, int reps, Wf
                     close(pipefd[0]);
 
                     int status = 0;
-                    while (waitpid(pid, &status, 0) < 0) { if (errno != EINTR) break; }
+                    while (waitpid(pid, &status, 0) < 0)
+                    {
+                        if (errno != EINTR)
+                        {
+                            break;
+                        }
+                    }
                     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
                     {
                         fprintf(stderr, "wf_bench: perf stat failed:\n%s\n", buf);
@@ -537,8 +597,14 @@ static bool wfb_run_perf_stat(char* const* cmd, const char* events, int reps, Wf
                     else
                     {
                         *out = wfb_parse_perf_json(buf, events, 99.5);
-                        if (raw_out != NULL) *raw_out = buf;
-                        else free(buf);
+                        if (raw_out != NULL)
+                        {
+                            *raw_out = buf;
+                        }
+                        else
+                        {
+                            free(buf);
+                        }
                         if (!out->ok)
                         {
                             fprintf(stderr, "wf_bench: perf validation REJECTED: %s\n", out->err);
@@ -584,8 +650,14 @@ static bool wfb_load_cmd_list(const char* path, WfbCmdList* out)
         ssize_t n = 0;
         while ((n = getline(&line, &lcap, f)) > 0)
         {
-            while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
-            if (n == 0) continue;
+            while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+            {
+                line[--n] = '\0';
+            }
+            if (n == 0)
+            {
+                continue;
+            }
             if (out->count >= cap)
             {
                 cap *= 2u;
@@ -598,23 +670,46 @@ static bool wfb_load_cmd_list(const char* path, WfbCmdList* out)
             char* p = copy;
             while (*p != '\0' && na < 255)
             {
-                while (*p == ' ' || *p == '\t') p += 1;
-                if (*p == '\0') break;
+                while (*p == ' ' || *p == '\t')
+                {
+                    p += 1;
+                }
+                if (*p == '\0')
+                {
+                    break;
+                }
                 if (*p == '\'' || *p == '"')
                 {
                     char q = *p++;
                     argv[na++] = p;
-                    while (*p != '\0' && *p != q) p += 1;
-                    if (*p != '\0') *p++ = '\0';
+                    while (*p != '\0' && *p != q)
+                    {
+                        p += 1;
+                    }
+                    if (*p != '\0')
+                    {
+                        *p++ = '\0';
+                    }
                 }
                 else
                 {
                     argv[na++] = p;
-                    while (*p != '\0' && *p != ' ' && *p != '\t') p += 1;
-                    if (*p != '\0') *p++ = '\0';
+                    while (*p != '\0' && *p != ' ' && *p != '\t')
+                    {
+                        p += 1;
+                    }
+                    if (*p != '\0')
+                    {
+                        *p++ = '\0';
+                    }
                 }
             }
-            if (na == 0) { free(copy); free(argv); continue; }
+            if (na == 0)
+            {
+                free(copy);
+                free(argv);
+                continue;
+            }
             argv[na] = NULL;
             out->lines[out->count] = copy;
             out->argvs[out->count] = argv;
@@ -643,7 +738,10 @@ static bool wfb_run_list_once(const WfbCmdList* list, WfbRun* out)
             break;
         }
         tot_faults += r.faults;
-        if (r.maxrss_kb > max_rss) max_rss = r.maxrss_kb;
+        if (r.maxrss_kb > max_rss)
+        {
+            max_rss = r.maxrss_kb;
+        }
     }
     if (!done)
     {
@@ -778,14 +876,14 @@ static bool wfb_sibling_ok(double pct, double max_pct, int sibling)
     return ok;
 }
 
-#define WFB_MAX_VARIANTS 8
-#define WFB_MAX_REPS 1024
-#define WFB_MAX_REPEAT 4
-#define WFB_DEFAULT_REPEAT 2
-#define WFB_MAX_STATE_SAMPLES (WFB_MAX_REPS * WFB_MAX_REPEAT)
-#define WFB_MAX_PAIR_SAMPLES ((WFB_MAX_REPS + 1) * WFB_MAX_REPEAT * WFB_MAX_VARIANTS)
+#define BUSTER_WFB_MAX_VARIANTS 8
+#define BUSTER_WFB_MAX_REPS 1024
+#define BUSTER_WFB_MAX_REPEAT 4
+#define BUSTER_WFB_DEFAULT_REPEAT 2
+#define BUSTER_WFB_MAX_STATE_SAMPLES (BUSTER_WFB_MAX_REPS * BUSTER_WFB_MAX_REPEAT)
+#define BUSTER_WFB_MAX_PAIR_SAMPLES ((BUSTER_WFB_MAX_REPS + 1) * BUSTER_WFB_MAX_REPEAT * BUSTER_WFB_MAX_VARIANTS)
 // The predecessor of the first run of a --pair invocation: no arm of ours ran before it.
-#define WFB_PREV_NONE 255u
+#define BUSTER_WFB_PREV_NONE 255u
 
 // One timed run of --pair, in run order. `prev` is the arm whose process ran just before this one.
 typedef struct WfbPairSample WfbPairSample;
@@ -831,7 +929,7 @@ static WfbArmState wfb_arm_state(const uint64_t* values, uint32_t count)
     result.count = count;
     if (count > 0u)
     {
-        uint64_t sorted[WFB_MAX_STATE_SAMPLES];
+        uint64_t sorted[BUSTER_WFB_MAX_STATE_SAMPLES];
         memcpy(sorted, values, (size_t)count * sizeof(uint64_t));
         qsort(sorted, (size_t)count, sizeof(uint64_t), wfb_cmp_u64);
         const uint32_t middle = count / 2u;
@@ -847,8 +945,8 @@ static WfbArmState wfb_arm_state(const uint64_t* values, uint32_t count)
 // the machine settles, so no round-0 sample is counted.
 static void wfb_pair_summarize(const WfbPairSample* samples, uint32_t sample_count, uint32_t arm_count, WfbArmSummary* out)
 {
-    static uint64_t self_values[WFB_MAX_STATE_SAMPLES];
-    static uint64_t other_values[WFB_MAX_STATE_SAMPLES];
+    static uint64_t self_values[BUSTER_WFB_MAX_STATE_SAMPLES];
+    static uint64_t other_values[BUSTER_WFB_MAX_STATE_SAMPLES];
     for (uint32_t arm = 0u; arm < arm_count; arm += 1u)
     {
         uint32_t self_count = 0u;
@@ -857,12 +955,12 @@ static void wfb_pair_summarize(const WfbPairSample* samples, uint32_t sample_cou
         {
             const WfbPairSample* sample = &samples[i];
             const bool counted = sample->round > 0u && sample->arm == arm;
-            if (counted && sample->prev == arm && self_count < WFB_MAX_STATE_SAMPLES)
+            if (counted && sample->prev == arm && self_count < BUSTER_WFB_MAX_STATE_SAMPLES)
             {
                 self_values[self_count] = sample->wall_ns;
                 self_count += 1u;
             }
-            else if (counted && sample->prev != arm && other_count < WFB_MAX_STATE_SAMPLES)
+            else if (counted && sample->prev != arm && other_count < BUSTER_WFB_MAX_STATE_SAMPLES)
             {
                 other_values[other_count] = sample->wall_ns;
                 other_count += 1u;
@@ -914,29 +1012,32 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, int repeat, 
 {
     int result;
     bool done = false;
-    char** var_argv[WFB_MAX_VARIANTS];
-    const char* var_label[WFB_MAX_VARIANTS];
+    char** var_argv[BUSTER_WFB_MAX_VARIANTS];
+    const char* var_label[BUSTER_WFB_MAX_VARIANTS];
     int nv = 0;
     int i = 0;
-    while (i < ngroups_args && nv < WFB_MAX_VARIANTS)
+    while (i < ngroups_args && nv < BUSTER_WFB_MAX_VARIANTS)
     {
         var_label[nv] = groups[i];
         var_argv[nv] = groups + i + 1;
         int j = i + 1;
-        while (j < ngroups_args && strcmp(groups[j], ":::") != 0) j += 1;
+        while (j < ngroups_args && strcmp(groups[j], ":::") != 0)
+        {
+            j += 1;
+        }
         groups[j < ngroups_args ? j : ngroups_args] = NULL;
         nv += 1;
         i = j + 1;
     }
-    if (nv < 1 || reps < 1 || repeat < 1 || repeat > WFB_MAX_REPEAT)
+    if (nv < 1 || reps < 1 || repeat < 1 || repeat > BUSTER_WFB_MAX_REPEAT)
     {
         result = 2;
     }
     else
     {
-        static WfbPairSample samples[WFB_MAX_PAIR_SAMPLES];
+        static WfbPairSample samples[BUSTER_WFB_MAX_PAIR_SAMPLES];
         uint32_t sample_count = 0u;
-        uint32_t prev = WFB_PREV_NONE;
+        uint32_t prev = BUSTER_WFB_PREV_NONE;
         for (int v = 0; v < nv; v += 1)
         {
             WfbRun first;
@@ -972,7 +1073,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, int repeat, 
                     sample->arm = (uint8_t)v;
                     sample->prev = (uint8_t)prev;
                     sample_count += 1u;
-                    const char* prev_label = (prev == WFB_PREV_NONE) ? "-" : var_label[prev];
+                    const char* prev_label = (prev == BUSTER_WFB_PREV_NONE) ? "-" : var_label[prev];
                     const char* state = (prev == v) ? "self" : "other";
                     fprintf(raw, "%s round=%d slot=%u label=%s prev=%s state=%s wall_ns=%llu faults=%ld rss_kb=%ld\n", (r == 0) ? "warmup" : "sample", r, slot,
                             var_label[v], prev_label, state, (unsigned long long)cur.wall_ns, cur.faults, cur.maxrss_kb);
@@ -982,11 +1083,17 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, int repeat, 
             if (!done)
             {
                 const double sib_pct = wfb_sibling_end(&sw);
-                WfbArmSummary summary[WFB_MAX_VARIANTS];
+                WfbArmSummary summary[BUSTER_WFB_MAX_VARIANTS];
                 wfb_pair_summarize(samples, sample_count, (uint32_t)nv, summary);
                 printf("pair | rounds=%d after warm-up round 0 | %d runs of each arm in a row", reps, repeat);
-                if (sibling >= 0) printf(" | sibling cpu%d busy %.2f%%\n", sibling, sib_pct);
-                else printf(" | no SMT sibling online\n");
+                if (sibling >= 0)
+                {
+                    printf(" | sibling cpu%d busy %.2f%%\n", sibling, sib_pct);
+                }
+                else
+                {
+                    printf(" | no SMT sibling online\n");
+                }
                 for (int v = 0; v < nv; v += 1)
                 {
                     const WfbArmSummary* arm = &summary[v];
@@ -995,10 +1102,16 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, int repeat, 
                     const bool gbs_self = arm->self.count > 0u;
                     const bool gbs_other = !gbs_self && arm->other.count > 0u;
                     wfb_print_state("itself", &arm->self);
-                    if (src_bytes > 0u && gbs_self && arm->self.median_ns > 0.0) printf(" %5.3f GB/s", (double)src_bytes / arm->self.median_ns);
+                    if (src_bytes > 0u && gbs_self && arm->self.median_ns > 0.0)
+                    {
+                        printf(" %5.3f GB/s", (double)src_bytes / arm->self.median_ns);
+                    }
                     printf(" | ");
                     wfb_print_state("other", &arm->other);
-                    if (src_bytes > 0u && gbs_other && arm->other.median_ns > 0.0) printf(" %5.3f GB/s", (double)src_bytes / arm->other.median_ns);
+                    if (src_bytes > 0u && gbs_other && arm->other.median_ns > 0.0)
+                    {
+                        printf(" %5.3f GB/s", (double)src_bytes / arm->other.median_ns);
+                    }
                     if (v > 0)
                     {
                         printf(" | to %s: ", var_label[0]);
@@ -1092,7 +1205,7 @@ static int wfb_self_test_pair(void)
     uint8_t doubled[4];
     for (uint32_t position = 0u; position < 4u; position += 1u)
     {
-        doubled[position] = (uint8_t)wfb_pair_order(position, WFB_DEFAULT_REPEAT);
+        doubled[position] = (uint8_t)wfb_pair_order(position, BUSTER_WFB_DEFAULT_REPEAT);
     }
     WfbArmSummary new_design[2];
     const uint32_t new_count = wfb_self_test_sequence(samples, 7u, doubled, 4u, false, self_ns, other_ns, round0_ns, 1u);
@@ -1130,7 +1243,7 @@ int main(int argc, char** argv)
     int cpu = 2;
     int reps = 11;
     int perf_reps = 0;
-    int repeat = WFB_DEFAULT_REPEAT;
+    int repeat = BUSTER_WFB_DEFAULT_REPEAT;
     uint64_t src_bytes = 0u;
     double sib_max = 2.0;
     bool pair = false;
@@ -1167,9 +1280,9 @@ int main(int argc, char** argv)
             const char* text = argv[++i];
             char* end = NULL;
             const long value = strtol(text, &end, 10);
-            if (end == text || *end != '\0' || value < 1 || value > WFB_MAX_REPEAT)
+            if (end == text || *end != '\0' || value < 1 || value > BUSTER_WFB_MAX_REPEAT)
             {
-                fprintf(stderr, "wf_bench: --repeat takes a count from 1 to %d, not '%s'\n", WFB_MAX_REPEAT, text);
+                fprintf(stderr, "wf_bench: --repeat takes a count from 1 to %d, not '%s'\n", BUSTER_WFB_MAX_REPEAT, text);
                 result = 2;
                 done = true;
                 break;
@@ -1224,8 +1337,14 @@ int main(int argc, char** argv)
     }
     if (!done)
     {
-        if (reps < 1) reps = 1;
-        if (reps > WFB_MAX_REPS) reps = WFB_MAX_REPS;
+        if (reps < 1)
+        {
+            reps = 1;
+        }
+        if (reps > BUSTER_WFB_MAX_REPS)
+        {
+            reps = BUSTER_WFB_MAX_REPS;
+        }
         if (cwd != NULL && chdir(cwd) != 0)
         {
             perror("chdir");
@@ -1272,15 +1391,18 @@ int main(int argc, char** argv)
                             else
                             {
                                 const int rc = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, reps, repeat, src_bytes, raw, sibling, sib_max);
-                                if (raw != stdout) fclose(raw);
+                                if (raw != stdout)
+                                {
+                                    fclose(raw);
+                                }
                                 result = rc;
                             }
                         }
                         else
                         {
                             const char* const ev_core = "task-clock,cycles:u,cycles:k,instructions:u,branch-misses:u,page-faults";
-                            uint64_t walls[WFB_MAX_REPS];
-                            long faults[WFB_MAX_REPS], rss[WFB_MAX_REPS];
+                            uint64_t walls[BUSTER_WFB_MAX_REPS];
+                            long faults[BUSTER_WFB_MAX_REPS], rss[BUSTER_WFB_MAX_REPS];
                             WfbRun first_r;
                             char** cmd = NULL;
                             WfbCmdList list;
@@ -1335,12 +1457,15 @@ int main(int argc, char** argv)
                                     walls[r] = cur.wall_ns;
                                     faults[r] = cur.faults;
                                     rss[r] = cur.maxrss_kb;
-                                    if (raw_path != NULL) fprintf(raw, "sample round=%d label=%s wall_ns=%llu faults=%ld rss_kb=%ld\n", r, label, (unsigned long long)cur.wall_ns, cur.faults, cur.maxrss_kb);
+                                    if (raw_path != NULL)
+                                    {
+                                        fprintf(raw, "sample round=%d label=%s wall_ns=%llu faults=%ld rss_kb=%ld\n", r, label, (unsigned long long)cur.wall_ns, cur.faults, cur.maxrss_kb);
+                                    }
                                 }
                                 if (!done)
                                 {
                                     const double sib_pct = wfb_sibling_end(&sw);
-                                    uint64_t sorted[WFB_MAX_REPS];
+                                    uint64_t sorted[BUSTER_WFB_MAX_REPS];
                                     memcpy(sorted, walls, (size_t)reps * sizeof(uint64_t));
                                     qsort(sorted, (size_t)reps, sizeof(uint64_t), wfb_cmp_u64);
                                     qsort(faults, (size_t)reps, sizeof(long), wfb_cmp_long);
@@ -1348,12 +1473,24 @@ int main(int argc, char** argv)
                                     const double med_ms = wfb_median_u64(walls, reps) * 1e-6;
                                     const double gbs = (src_bytes > 0u && med_ms > 0.0) ? ((double)src_bytes / (med_ms * 1e6)) : 0.0;
 
-                                    if (sibling >= 0) printf("%-26s | cpu=%d(sib=%s, busy %.2f%%)", label, cpu, sib, sib_pct);
-                                    else printf("%-26s | cpu=%d(no SMT sibling online)", label, cpu);
-                                    if (list_path != NULL) printf(" | units=%4u", list.count);
+                                    if (sibling >= 0)
+                                    {
+                                        printf("%-26s | cpu=%d(sib=%s, busy %.2f%%)", label, cpu, sib, sib_pct);
+                                    }
+                                    else
+                                    {
+                                        printf("%-26s | cpu=%d(no SMT sibling online)", label, cpu);
+                                    }
+                                    if (list_path != NULL)
+                                    {
+                                        printf(" | units=%4u", list.count);
+                                    }
                                     printf(" | first=%7.3f ms | med=%7.3f ms (min=%7.3f max=%7.3f)", (double)first_r.wall_ns * 1e-6, med_ms,
                                            (double)sorted[0] * 1e-6, (double)sorted[reps - 1] * 1e-6);
-                                    if (src_bytes > 0u) printf(" | %5.3f GB/s", gbs);
+                                    if (src_bytes > 0u)
+                                    {
+                                        printf(" | %5.3f GB/s", gbs);
+                                    }
                                     printf(" | flt=%5ld | rss=%6ld KB", faults[reps / 2], rss[reps / 2]);
 
                                     if (perf_reps > 0)
@@ -1361,7 +1498,10 @@ int main(int argc, char** argv)
                                         // List mode counts the whole list through this binary's --run-list-once (perf follows children).
                                         char self_path[4096];
                                         const ssize_t sl = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1u);
-                                        if (sl > 0) self_path[sl] = '\0';
+                                        if (sl > 0)
+                                        {
+                                            self_path[sl] = '\0';
+                                        }
                                         char* list_cmd[] = { self_path, (char*)"--run-list-once", (char*)list_path, NULL };
                                         char** pcmd = (list_path != NULL) ? list_cmd : cmd;
                                         WfbPerfPass pcore;
@@ -1383,7 +1523,11 @@ int main(int argc, char** argv)
                                                 if (perf_raw_path != NULL && praw != NULL)
                                                 {
                                                     FILE* rf = fopen(perf_raw_path, "w");
-                                                    if (rf != NULL) { fputs(praw, rf); fclose(rf); }
+                                                    if (rf != NULL)
+                                                    {
+                                                        fputs(praw, rf);
+                                                        fclose(rf);
+                                                    }
                                                     free(praw);
                                                 }
                                                 const double cu = wfb_perf_find(&pcore, "cycles:u");
@@ -1398,7 +1542,10 @@ int main(int argc, char** argv)
                                     if (!done)
                                     {
                                         printf("\n");
-                                        if (raw != stdout) fclose(raw);
+                                        if (raw != stdout)
+                                        {
+                                            fclose(raw);
+                                        }
                                         result = wfb_sibling_ok(sib_pct, sib_max, sibling) ? 0 : 3;
                                     }
                                 }
