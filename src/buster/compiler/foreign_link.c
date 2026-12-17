@@ -1645,20 +1645,10 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     return result;
 }
 
-static __attribute__((unused)) ImportResult foreign_link_relocations_range(ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t reloc_begin, uint32_t reloc_end, Arena* arena)
-{
-    return foreign_link_relocations_range_checked(output, foreign, id, reloc_begin, reloc_end, 0, 0, arena);
-}
-
 static __attribute__((unused)) ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id,
                                                                              const ImportFixupCheck* check, bool* out_all_checked, Arena* arena)
 {
     return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, check, out_all_checked, arena);
-}
-
-static __attribute__((unused)) ImportResult foreign_link_relocations(ForeignLink* output, const Foreign* foreign, uint32_t id, Arena* arena)
-{
-    return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, 0, 0, arena);
 }
 
 // Preserve the resolver's needed-library choices, including an unversioned as-needed DSO. Original ELF version

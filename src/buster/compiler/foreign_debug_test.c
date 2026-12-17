@@ -2777,7 +2777,10 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
 static bool foreign_debug_test_missing_symbols(void)
 {
     static const uint32_t types[] = { R_X86_64_NONE, R_X86_64_64, R_X86_64_32, R_X86_64_DTPOFF32, R_X86_64_DTPOFF64, R_X86_64_PC32, UINT32_MAX };
-    enum { maximum = 17 };
+    enum
+    {
+        maximum = 17,
+    };
     ForeignTestEdge edge;
     bool valid = foreign_test_edge(&edge, 2 * sizeof(Elf64_Shdr) + maximum * sizeof(Elf64_Rela));
     for (uint32_t n = 0; valid && n <= maximum; n += 1)
@@ -2836,11 +2839,26 @@ static void foreign_debug_test_change(uint32_t change, Elf64_Rela* entries, uint
         case 11: changed->r_addend = -changed->r_addend - 3; break;
         case 12: *symbol_value = index; break;
         // No symbol: R_X86_64_DTPOFF32's value is signed, R_X86_64_32's unsigned.
-        case 13: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = -1; break;
-        case 14: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT64_C(0x80000000); break;
-        case 15: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT32_MIN; break;
-        case 16: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = -1; break;
-        case 17: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = INT64_C(0xffffffff); break;
+        case 13:
+            changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32);
+            changed->r_addend = -1;
+            break;
+        case 14:
+            changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32);
+            changed->r_addend = INT64_C(0x80000000);
+            break;
+        case 15:
+            changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32);
+            changed->r_addend = INT32_MIN;
+            break;
+        case 16:
+            changed->r_info = ELF64_R_INFO(0, R_X86_64_32);
+            changed->r_addend = -1;
+            break;
+        case 17:
+            changed->r_info = ELF64_R_INFO(0, R_X86_64_32);
+            changed->r_addend = INT64_C(0xffffffff);
+            break;
         // An R_X86_64_NONE without a symbol, as tools write one; and eight of them from here, a batch of no field where
         // the relocation starts one.
         case 18: changed->r_info = ELF64_R_INFO(0, R_X86_64_NONE); break;
@@ -3125,7 +3143,11 @@ static uint32_t foreign_debug_test_string(uint64_t choice, uint8_t* out)
 static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
 {
     const uint64_t mark = arena->length;
-    enum { section_count = 23, string_room = 4096 };
+    enum
+    {
+        section_count = 23,
+        string_room = 4096,
+    };
     static ForeignDebugStringSection sections[section_count];
     static uint64_t costs[section_count];
     // The sections' bytes: each a run of generated strings, the sections' sizes and contents from a counter.
@@ -3277,7 +3299,11 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
     // Many strings that differ: four sections of 20,000 each, none twice, half of them alike for their first 70 bytes,
     // and the four again. Enough of them meet another's slot with its hash's tag that only their bytes, all of them,
     // tell them apart: the block must be the first four sections, and each string of the others where its first is.
-    enum { many_sections = 8, many_strings = 20000 };
+    enum
+    {
+        many_sections = 8,
+        many_strings = 20000,
+    };
     static ForeignDebugStringSection many[many_sections];
     static uint64_t many_costs[many_sections];
     uint8_t* many_bytes = held ? arena_push(arena, (uint64_t)(many_sections / 2) * many_strings * 84, 64) : 0;

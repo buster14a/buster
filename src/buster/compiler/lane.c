@@ -33,8 +33,8 @@
 // thread after its start. Each part declares its interface first, then defines it. In this order:
 //   - Arenas: Arena, arena_reserve, arena_release, arena_push, arena_push_array (BUSTER_ARENA_PUSH_ARRAY) and
 //     arena_pop_to. An arena reserves inaccessible address space up front, committing its prefix as pushes need it. A
-//     push that doesn't fit returns 0 and leaves the arena as it was: nothing is ever truncated. arena_poison
-//     overwrites what pushes took, for tests of code that reuses an arena, and a thread's ArenaPool (arena_pool) keeps
+//     push that doesn't fit returns 0 and leaves the arena as it was: nothing is ever truncated. A thread's
+//     ArenaPool (arena_pool) keeps
 //     the arenas it releases for its next reservations, which take them zero-filled, their committed prefixes still
 //     writable unless commit charge is bounded, and their mappings perhaps larger than the capacity asked for.
 //     arena_reserve_tables lays out tables of fixed sizes that are reserved and released together in one arena, each
@@ -293,9 +293,6 @@ static _Thread_local ArenaPool* arena_pool;
 #endif
 // Unmaps the arenas `pool` holds, and leaves it empty.
 static __attribute__((unused)) void arena_pool_release(ArenaPool* pool);
-// Unmaps the arenas `pool` holds that it took in at or before its release clock (ArenaPool.clock) read `clock`, and keeps
-// the later ones (#2658).
-static __attribute__((unused)) void arena_pool_trim(ArenaPool* pool, uint64_t clock);
 // The process's pages (#1109), set once at its start, before any arena is reserved: on a virtual machine (CPUID's
 // hypervisor bit), transparent huge pages off for the whole process (PR_SET_THP_DISABLE, which MADV_HUGEPAGE doesn't
 // override, and which the processes it starts inherit), so that the arenas take base pages. `setting`,
@@ -422,9 +419,6 @@ static __attribute__((unused)) void arena_clear(uint8_t* bytes, uint64_t size);
 // the peak, which becomes `length`), so that the arena's next pushes find what a fresh arena's do. Only for the arena's
 // owner, and only where no copy of the arena pushed past its peak, which a push through a copy doesn't move.
 static __attribute__((unused)) void arena_rewind(Arena* arena, uint64_t length);
-// Sets every byte pushes have taken (to the arena's peak) to `value`, and empties the arena: a test's way to make what
-// reuses the arena find no byte it didn't write as a fresh arena's zero (#152's --poison-arenas).
-static __attribute__((unused)) void arena_poison(Arena* arena, uint8_t value);
 // Whether every byte past the arena's length is still as the kernel mapped it, zero: the arena owns its mapping (not
 // borrowed storage, whose owner may have written it), and no push through it has reached past its length since its pages
 // were mapped, or discarded by the pool. A push through a copy of the arena doesn't move its peak, so only a caller that
@@ -443,10 +437,6 @@ static __attribute__((unused)) void arena_discard(Arena* arena);
 // kept, at most 2 MB: freeing it whole made each unit take a fresh one, cleared by the kernel, and synth's link by 8
 // lanes took 4.3% longer than with arena_discard, where keeping it took 2.2% less.
 static __attribute__((unused)) void arena_discard_huge(Arena* arena);
-// arena_discard, or with `whole` arena_discard_huge, of the pages past `kept` bytes from the arena's start, or past its
-// length if that is further: for an arena whose next users push about `kept` bytes into it again, which they then find
-// resident rather than fault in again, cleared (#628: the C driver's scratch after the reader).
-static __attribute__((unused)) void arena_discard_past(Arena* arena, uint64_t kept, bool whole);
 // Warm arenas (#2850): arenas whose pages outlive the process. The kernel clears every page a process touches for the
 // first time, which is the first cost of a large unit's compile (sqlite3.c's writes 250 MB so); a file of a tmpfs
 // keeps its pages when the process that wrote them has gone, and the next process maps them as they are. On the 9700X,
@@ -899,33 +889,6 @@ static uint32_t arena_pool_choose(ArenaPool* pool, uint64_t capacity, uint64_t s
         slot = match && better ? i : slot;
     }
     return slot;
-}
-
-// For an owner that runs one command line after another with the pool (main_source_command_pooled, #2658): each run's
-// end keeps the arenas that run released and unmaps those it left in the pool unused, so that the pool holds no more
-// address space than one run's arenas. Most reserve 64 GiB; under TSan a process maps about 200 such reservations
-// (12.75 TiB) before the address space refuses one, and a pool that kept every size it had seen, up to its 256 slots,
-// left a run's type table no room (merge-queue candidate 46327855035's driver part 6 of 16).
-static void arena_pool_trim(ArenaPool* pool, uint64_t clock)
-{
-    arena_pool_flush(pool);
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < pool->count; i += 1)
-    {
-        if (pool->released[i] > clock)
-        {
-            pool->arenas[kept] = pool->arenas[i];
-            pool->released[kept] = pool->released[i];
-            pool->resident[kept] = pool->resident[i];
-            kept += 1;
-        }
-        else
-        {
-            pool->resident_bytes -= pool->resident[i];
-            munmap(pool->arenas[i].base - pool->arenas[i].mapping_offset, pool->arenas[i].mapping_bytes);
-        }
-    }
-    pool->count = kept;
 }
 
 // PROCMAP_QUERY (Linux 6.11), which the C library's headers may not name: the ioctl of /proc/PID/maps that answers the
@@ -1396,13 +1359,6 @@ static Arena arena_reserve_small(uint64_t capacity, uint64_t small)
     return arena_reserve_policy(capacity, small, true);
 }
 
-// Fixed-size address-indexed tables cannot accept a shortened reservation: their producer's published ids already
-// determine the bound. This still reserves PROT_NONE and charges only pushes; it never changes that bound silently.
-static __attribute__((unused)) Arena arena_reserve_exact(uint64_t capacity, uint64_t small)
-{
-    return arena_reserve_policy(capacity, small, false);
-}
-
 // arena_reserve_tables' layout, from the first table's start: each table's start, the end of its base pages and its
 // end, in whole pages. A table larger than its base pages starts where they end on a huge-page boundary, as an arena of
 // its own lays them out (arena_reserve_policy); one of base pages alone starts at the previous table's end, as does the
@@ -1746,7 +1702,7 @@ static bool arena_kernel_maps_stack_base_pages(const char* release)
 // A huge page's first touch on a virtual machine made the host back all of it, whatever the arena used of it: on #1109's
 // 4-core VM a fault took about 1 ms, and the C driver's checking of main.c ran 2 to 4 times as long as with base pages, a
 // small unit 30% longer at the median and up to 7 times at the tail. On the 9700X a huge page clears in about 40 µs, and
-// a large unit's arenas fill theirs (docs/translation-units.md, "Memory"), but not where the other cores are busy
+// a large unit's arenas fill theirs (translation-units.md's "Memory", a guide #5156 deleted), but not where the other cores are busy
 // (arena_host_busy): then the arenas alone take base pages (arena_pages_busy), by their own advice, which no process this
 // one starts inherits. A process started with them off keeps them off.
 static void arena_page_policy(const char* setting, bool compiles)
@@ -2400,11 +2356,6 @@ static void arena_discard(Arena* arena)
     arena_discard_to(arena, 0, false);
 }
 
-static void arena_discard_past(Arena* arena, uint64_t kept, bool whole)
-{
-    arena_discard_to(arena, kept, whole);
-}
-
 static void arena_discard_huge(Arena* arena)
 {
     arena_discard_to(arena, 0, true);
@@ -2421,16 +2372,6 @@ static void arena_static_base_pages(void)
     {
         madvise((void*)begin, end - begin, MADV_NOHUGEPAGE);
     }
-}
-
-static void arena_poison(Arena* arena, uint8_t value)
-{
-    const uint64_t written = arena->peak > arena->length ? arena->peak : arena->length;
-    if (arena->base != 0)
-    {
-        memset(arena->base, value, written < arena->capacity ? written : arena->capacity);
-    }
-    arena->length = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

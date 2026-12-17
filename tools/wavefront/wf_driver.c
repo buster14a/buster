@@ -1220,7 +1220,10 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     uint32_t bl_cnt = 0u;
                     for (uint32_t i = 0u; i < 512u; i += 1u)
                     {
-                        if (eng.defined_bloom[i] != 0u) bl_cnt += 1u;
+                        if (eng.defined_bloom[i] != 0u)
+                        {
+                            bl_cnt += 1u;
+                        }
                     }
                     const uint32_t nid = eng.ident_count + 1u;
                     const uint32_t nmac = eng.macro_count + 1u;
@@ -1267,7 +1270,10 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                         const uint32_t len = (uint32_t)eng.ident_str_len[id];
                         const uint32_t hlo = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
                         uint32_t slot = hlo & 1023u;
-                        while (id_ht[slot] != 0u) slot = (slot + 1u) & 1023u;
+                        while (id_ht[slot] != 0u)
+                        {
+                            slot = (slot + 1u) & 1023u;
+                        }
                         id_ht[slot] = (uint16_t)id;
                     }
                     fprintf(fp, "static const uint16_t wf_baked_id_ht[1024] = {");
@@ -1280,13 +1286,19 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     fprintf(fp, "static const uint16_t wf_baked_bloom_idx[%u] = {", bl_cnt);
                     for (uint32_t i = 0u, k = 0u; i < 512u; i += 1u)
                     {
-                        if (eng.defined_bloom[i] != 0u) fprintf(fp, "%s%uu,", (k++ & 15u) == 0u ? "\n    " : " ", i);
+                        if (eng.defined_bloom[i] != 0u)
+                        {
+                            fprintf(fp, "%s%uu,", (k++ & 15u) == 0u ? "\n    " : " ", i);
+                        }
                     }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint64_t wf_baked_bloom_val[%u] = {", bl_cnt);
                     for (uint32_t i = 0u, k = 0u; i < 512u; i += 1u)
                     {
-                        if (eng.defined_bloom[i] != 0u) fprintf(fp, "%sUINT64_C(0x%016llx),", (k++ & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.defined_bloom[i]);
+                        if (eng.defined_bloom[i] != 0u)
+                        {
+                            fprintf(fp, "%sUINT64_C(0x%016llx),", (k++ & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.defined_bloom[i]);
+                        }
                     }
                     fprintf(fp, "\n};\n");
 
@@ -1297,77 +1309,137 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint32_t wf_baked_ident_str_off[%u] = {", nid);
-                    for (uint32_t i = 0u; i < nid; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.ident_str_off[i]);
+                    for (uint32_t i = 0u; i < nid; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.ident_str_off[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint16_t wf_baked_ident_str_len[%u] = {", nid);
-                    for (uint32_t i = 0u; i < nid; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.ident_str_len[i]);
+                    for (uint32_t i = 0u; i < nid; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.ident_str_len[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint64_t wf_baked_binds[%u] = {", nid);
-                    for (uint32_t i = 0u; i < nid; i += 1u) fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.binds[i]);
+                    for (uint32_t i = 0u; i < nid; i += 1u)
+                    {
+                        fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.binds[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     const uint32_t mac_bytes = nmac * (uint32_t)sizeof(WfMacro);
                     const uint8_t* const mac_raw = (const uint8_t*)eng.macros;
                     fprintf(fp, "static const uint8_t wf_baked_macros_raw[%u] __attribute__((aligned(8))) = {", mac_bytes);
-                    for (uint32_t i = 0u; i < mac_bytes; i += 1u) fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", mac_raw[i]);
+                    for (uint32_t i = 0u; i < mac_bytes; i += 1u)
+                    {
+                        fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", mac_raw[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint64_t wf_baked_macro_def_hash[%u] = {", nmac);
-                    for (uint32_t i = 0u; i < nmac; i += 1u) fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.macro_def_hash[i]);
+                    for (uint32_t i = 0u; i < nmac; i += 1u)
+                    {
+                        fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.macro_def_hash[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint32_t wf_baked_macro_of_ident[%u] = {", nid);
-                    for (uint32_t i = 0u; i < nid; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.macro_of_ident[i]);
+                    for (uint32_t i = 0u; i < nid; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.macro_of_ident[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint64_t wf_baked_is_macro_bits[%u] = {", nbw);
-                    for (uint32_t i = 0u; i < nbw; i += 1u) fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.is_macro_bits[i]);
+                    for (uint32_t i = 0u; i < nbw; i += 1u)
+                    {
+                        fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.is_macro_bits[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint64_t wf_baked_is_defined_bits[%u] = {", nbw);
-                    for (uint32_t i = 0u; i < nbw; i += 1u) fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.is_defined_bits[i]);
+                    for (uint32_t i = 0u; i < nbw; i += 1u)
+                    {
+                        fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.is_defined_bits[i]);
+                    }
                     fprintf(fp, "\n};\n");
 
                     const uint32_t ntok = eng.pp_tok_used > 0u ? eng.pp_tok_used : 1u;
                     fprintf(fp, "static const uint8_t wf_baked_pp_tok_kind[%u] = {", ntok);
-                    for (uint32_t i = 0u; i < ntok; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_kind[i] : 0u);
+                    for (uint32_t i = 0u; i < ntok; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_kind[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint8_t wf_baked_pp_tok_len[%u] = {", ntok);
-                    for (uint32_t i = 0u; i < ntok; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_len[i] : 0u);
+                    for (uint32_t i = 0u; i < ntok; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_len[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint8_t wf_baked_pp_tok_flags[%u] = {", ntok);
-                    for (uint32_t i = 0u; i < ntok; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_flags[i] : 0u);
+                    for (uint32_t i = 0u; i < ntok; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_flags[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint32_t wf_baked_pp_tok_data[%u] = {", ntok);
-                    for (uint32_t i = 0u; i < ntok; i += 1u) fprintf(fp, "%s0x%08xu,", (i & 7u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_data[i] : 0u);
+                    for (uint32_t i = 0u; i < ntok; i += 1u)
+                    {
+                        fprintf(fp, "%s0x%08xu,", (i & 7u) == 0u ? "\n    " : " ", i < eng.pp_tok_used ? eng.pp_tok_data[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
 
                     const uint32_t np = eng.pp_param_used > 0u ? eng.pp_param_used : 1u;
                     fprintf(fp, "static const uint32_t wf_baked_pp_param_ids[%u] = {", np);
-                    for (uint32_t i = 0u; i < np; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_param_used ? eng.pp_param_ids[i] : 0u);
+                    for (uint32_t i = 0u; i < np; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.pp_param_used ? eng.pp_param_ids[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
 
                     const uint32_t ni64 = eng.i64_count > 0u ? eng.i64_count : 1u;
                     fprintf(fp, "static const uint64_t wf_baked_i64_pool[%u] = {", ni64);
-                    for (uint32_t i = 0u; i < ni64; i += 1u) fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)(i < eng.i64_count ? eng.i64_pool[i] : 0u));
+                    for (uint32_t i = 0u; i < ni64; i += 1u)
+                    {
+                        fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)(i < eng.i64_count ? eng.i64_pool[i] : 0u));
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint32_t wf_baked_i64_type[%u] = {", ni64);
-                    for (uint32_t i = 0u; i < ni64; i += 1u) fprintf(fp, "%s0x%08xu,", (i & 7u) == 0u ? "\n    " : " ", i < eng.i64_count ? eng.i64_type[i] : 0u);
+                    for (uint32_t i = 0u; i < ni64; i += 1u)
+                    {
+                        fprintf(fp, "%s0x%08xu,", (i & 7u) == 0u ? "\n    " : " ", i < eng.i64_count ? eng.i64_type[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint8_t wf_baked_i64_is_ll[%u] = {", ni64);
-                    for (uint32_t i = 0u; i < ni64; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.i64_count ? eng.i64_is_ll[i] : 0u);
+                    for (uint32_t i = 0u; i < ni64; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.i64_count ? eng.i64_is_ll[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
 
                     const uint32_t nf64 = eng.f64_count > 0u ? eng.f64_count : 1u;
                     fprintf(fp, "static const uint64_t wf_baked_f64_pool[%u] = {", nf64);
-                    for (uint32_t i = 0u; i < nf64; i += 1u) fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)(i < eng.f64_count ? eng.f64_pool[i] : 0u));
+                    for (uint32_t i = 0u; i < nf64; i += 1u)
+                    {
+                        fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)(i < eng.f64_count ? eng.f64_pool[i] : 0u));
+                    }
                     fprintf(fp, "\n};\n");
                     fprintf(fp, "static const uint8_t wf_baked_f64_is_f32[%u] = {", nf64);
-                    for (uint32_t i = 0u; i < nf64; i += 1u) fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.f64_count ? eng.f64_is_f32[i] : 0u);
+                    for (uint32_t i = 0u; i < nf64; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.f64_count ? eng.f64_is_f32[i] : 0u);
+                    }
                     fprintf(fp, "\n};\n");
 
                     const uint8_t* const s1 = (const uint8_t*)&eng.structs[1];
                     fprintf(fp, "static const uint8_t wf_baked_struct1_raw[%zu] __attribute__((aligned(8))) = {", sizeof(WfStructInfo));
-                    for (size_t i = 0u; i < sizeof(WfStructInfo); i += 1u) fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", s1[i]);
+                    for (size_t i = 0u; i < sizeof(WfStructInfo); i += 1u)
+                    {
+                        fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", s1[i]);
+                    }
                     fprintf(fp, "\n};\n");
                     const uint8_t* const a1 = (const uint8_t*)&eng.arr_info[1];
                     fprintf(fp, "static const uint8_t wf_baked_arr1_raw[%zu] __attribute__((aligned(8))) = {", sizeof(WfArrayInfo));
-                    for (size_t i = 0u; i < sizeof(WfArrayInfo); i += 1u) fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", a1[i]);
+                    for (size_t i = 0u; i < sizeof(WfArrayInfo); i += 1u)
+                    {
+                        fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", a1[i]);
+                    }
                     fprintf(fp, "\n};\n\n#endif\n");
                     fclose(fp);
                     printf("dumped baked predefs: idents=%u macros=%u t1=%u l2=%u bloom=%u str=%uB pp_tok=%u i64=%u f64=%u\n",
@@ -1442,7 +1514,10 @@ static void wf_print_census_report(const WfCensus* c)
     printf("   by_kind:");
     for (uint32_t i = 0u; i < WF_CSTMT_COUNT; i += 1u)
     {
-        if (c->stmt_by_kind[i] != 0u) printf(" %s=%llu", g_wf_stmt_names[i], (unsigned long long)c->stmt_by_kind[i]);
+        if (c->stmt_by_kind[i] != 0u)
+        {
+            printf(" %s=%llu", g_wf_stmt_names[i], (unsigned long long)c->stmt_by_kind[i]);
+        }
     }
     printf("\n");
 
@@ -1450,12 +1525,18 @@ static void wf_print_census_report(const WfCensus* c)
            (unsigned long long)c->rec_total, (unsigned long long)c->rec_cold, cold_pct);
     for (uint32_t i = 0u; i < WF_REV_COUNT; i += 1u)
     {
-        if (c->rec_by_ev[i] != 0u) printf(" %s=%llu", g_wf_ev_names[i], (unsigned long long)c->rec_by_ev[i]);
+        if (c->rec_by_ev[i] != 0u)
+        {
+            printf(" %s=%llu", g_wf_ev_names[i], (unsigned long long)c->rec_by_ev[i]);
+        }
     }
     printf("\n   by_ty:");
     for (uint32_t i = 0u; i < WF_CTY_COUNT; i += 1u)
     {
-        if (c->rec_by_ty[i] != 0u) printf(" %s=%llu", g_wf_ty_names[i], (unsigned long long)c->rec_by_ty[i]);
+        if (c->rec_by_ty[i] != 0u)
+        {
+            printf(" %s=%llu", g_wf_ty_names[i], (unsigned long long)c->rec_by_ty[i]);
+        }
     }
     printf("\n   top_forms (lhs x rhs):");
     for (uint32_t lf = 0u; lf < WF_CFORM_COUNT; lf += 1u)
@@ -1479,7 +1560,10 @@ static void wf_print_census_report(const WfCensus* c)
     printf("   arg_forms:");
     for (uint32_t i = 0u; i < WF_CFORM_COUNT; i += 1u)
     {
-        if (c->call_arg_forms[i] != 0u) printf(" %s=%llu", g_wf_form_names[i], (unsigned long long)c->call_arg_forms[i]);
+        if (c->call_arg_forms[i] != 0u)
+        {
+            printf(" %s=%llu", g_wf_form_names[i], (unsigned long long)c->call_arg_forms[i]);
+        }
     }
     printf("\n");
 
@@ -1490,22 +1574,34 @@ static void wf_print_census_report(const WfCensus* c)
            (unsigned long long)c->memb_off_disp32);
 
     uint64_t mac_tot = 0u;
-    for (uint32_t i = 0u; i < WF_CMAC_COUNT; i += 1u) mac_tot += c->mac_stops[i];
+    for (uint32_t i = 0u; i < WF_CMAC_COUNT; i += 1u)
+    {
+        mac_tot += c->mac_stops[i];
+    }
     printf("5. macros: total_stops=%llu toks_out=%llu\n   by_plan:",
            (unsigned long long)mac_tot, (unsigned long long)c->mac_toks_out);
     for (uint32_t i = 0u; i < WF_CMAC_COUNT; i += 1u)
     {
-        if (c->mac_stops[i] != 0u) printf(" %s=%llu", g_wf_mac_names[i], (unsigned long long)c->mac_stops[i]);
+        if (c->mac_stops[i] != 0u)
+        {
+            printf(" %s=%llu", g_wf_mac_names[i], (unsigned long long)c->mac_stops[i]);
+        }
     }
     printf("\n");
 
     uint64_t dir_tot = 0u;
-    for (uint32_t i = 0u; i < WF_CDIR_COUNT; i += 1u) dir_tot += c->dir_lines[i];
+    for (uint32_t i = 0u; i < WF_CDIR_COUNT; i += 1u)
+    {
+        dir_tot += c->dir_lines[i];
+    }
     printf("6. directives: total=%llu skip_bytes=%llu skip_lines=%llu\n   by_kind:",
            (unsigned long long)dir_tot, (unsigned long long)c->skip_group_bytes, (unsigned long long)c->skip_group_lines);
     for (uint32_t i = 0u; i < WF_CDIR_COUNT; i += 1u)
     {
-        if (c->dir_lines[i] != 0u) printf(" %s=%llu", g_wf_dir_names[i], (unsigned long long)c->dir_lines[i]);
+        if (c->dir_lines[i] != 0u)
+        {
+            printf(" %s=%llu", g_wf_dir_names[i], (unsigned long long)c->dir_lines[i]);
+        }
     }
     printf("\n");
 
@@ -1679,7 +1775,10 @@ static bool wf_perf_open_group(WfPerfStages* ps, const WfPerfEvSpec* specs, uint
     bool result;
     bool done = false;
     memset(ps, 0, sizeof(*ps));
-    for (uint32_t i = 0u; i < BUSTER_WF_PERF_MAX_EVENTS; i += 1u) ps->fds[i] = -1;
+    for (uint32_t i = 0u; i < BUSTER_WF_PERF_MAX_EVENTS; i += 1u)
+    {
+        ps->fds[i] = -1;
+    }
     ps->num_events = count;
     ps->cur_stage = WF_STG_COUNT;
     for (uint32_t i = 0u; i < count; i += 1u)
@@ -1697,7 +1796,10 @@ static bool wf_perf_open_group(WfPerfStages* ps, const WfPerfEvSpec* specs, uint
         const int fd = (int)wf_perf_event_open(&attr, 0, -1, gfd, 0u);
         if (fd < 0)
         {
-            for (uint32_t j = 0u; j < i; j += 1u) close(ps->fds[j]);
+            for (uint32_t j = 0u; j < i; j += 1u)
+            {
+                close(ps->fds[j]);
+            }
             ps->fds[0] = -1;
             result = false;
             done = true;
@@ -1713,7 +1815,10 @@ static bool wf_perf_open_group(WfPerfStages* ps, const WfPerfEvSpec* specs, uint
         const size_t want = (size_t)(3u + count) * sizeof(uint64_t);
         if ((size_t)read(ps->fds[0], buf, want) != want)
         {
-            for (uint32_t j = 0u; j < count; j += 1u) close(ps->fds[j]);
+            for (uint32_t j = 0u; j < count; j += 1u)
+            {
+                close(ps->fds[j]);
+            }
             ps->fds[0] = -1;
             result = false;
         }
@@ -1721,7 +1826,10 @@ static bool wf_perf_open_group(WfPerfStages* ps, const WfPerfEvSpec* specs, uint
         {
             ps->prev_enabled = buf[1];
             ps->prev_running = buf[2];
-            for (uint32_t i = 0u; i < count; i += 1u) ps->prev_val[i] = buf[3u + i];
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                ps->prev_val[i] = buf[3u + i];
+            }
             ps->active = true;
             result = true;
         }
@@ -1779,31 +1887,52 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                     {
                         eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
                     }
-                    else if (strcmp(a, "-nostdinc") == 0) eng.pp_nostdinc = true;
+                    else if (strcmp(a, "-nostdinc") == 0)
+                    {
+                        eng.pp_nostdinc = true;
+                    }
                     else if (strncmp(a, "-I", 2u) == 0)
                     {
                         const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                        if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+                        if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                        {
+                            eng.inc_dirs[eng.inc_dir_count++] = dir;
+                        }
                     }
                     else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
                     {
-                        if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                        if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                        {
+                            eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                        }
                     }
                     else if (strncmp(a, "-D", 2u) == 0)
                     {
                         const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                        if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+                        if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
+                        {
+                            eng.cli_defines[eng.cli_define_count++] = def;
+                        }
                     }
                     else if (strncmp(a, "-U", 2u) == 0)
                     {
                         const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                        if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+                        if (ud != NULL && eng.cli_undef_count < 64u)
+                        {
+                            eng.cli_undefs[eng.cli_undef_count++] = ud;
+                        }
                     }
                     else if (strcmp(a, "-include") == 0 && i + 1 < argc)
                     {
-                        if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                        if (eng.cli_include_count < 16u)
+                        {
+                            eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                        }
                     }
-                    else if (strncmp(a, "-std=c", 6u) == 0) eng.pp_strict_ansi = true;
+                    else if (strncmp(a, "-std=c", 6u) == 0)
+                    {
+                        eng.pp_strict_ansi = true;
+                    }
                 }
 
                 // Warmup compile to pre-fault huge-page slab and warm page cache.
@@ -1868,7 +1997,10 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                                     const uint64_t en = buf[1] - g_perf_stages.prev_enabled;
                                     const uint64_t rn = buf[2] - g_perf_stages.prev_running;
                                     ref_run_pct = en > 0u ? (100.0 * (double)rn / (double)en) : 100.0;
-                                    for (uint32_t i = 0u; i < 4u; i += 1u) ref_val[i] = buf[3u + i] - g_perf_stages.prev_val[i];
+                                    for (uint32_t i = 0u; i < 4u; i += 1u)
+                                    {
+                                        ref_val[i] = buf[3u + i] - g_perf_stages.prev_val[i];
+                                    }
                                 }
                             }
                             wf_perf_close_group(&g_perf_stages);
@@ -1927,7 +2059,10 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                                             if (g_perf_stages.stage_enabled[s] > 0u)
                                             {
                                                 const double rp = 100.0 * (double)g_perf_stages.stage_running[s] / (double)g_perf_stages.stage_enabled[s];
-                                                if (rp < min_run_pct) min_run_pct = rp;
+                                                if (rp < min_run_pct)
+                                                {
+                                                    min_run_pct = rp;
+                                                }
                                             }
                                             for (uint32_t e = 0u; e < 4u; e += 1u)
                                             {
@@ -1960,7 +2095,10 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                                             uint64_t sum0[4] = { 0 };
                                             for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
                                             {
-                                                for (uint32_t e = 0u; e < 4u; e += 1u) sum0[e] += vals[0][s][e];
+                                                for (uint32_t e = 0u; e < 4u; e += 1u)
+                                                {
+                                                    sum0[e] += vals[0][s][e];
+                                                }
                                                 const double cyc = (double)vals[0][s][0] / (double)reps;
                                                 const double ins = (double)vals[0][s][1] / (double)reps;
                                                 const double br = (double)vals[0][s][2] / (double)reps;
@@ -1985,7 +2123,10 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                                                 uint64_t sum1[4] = { 0 };
                                                 for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
                                                 {
-                                                    for (uint32_t e = 0u; e < 4u; e += 1u) sum1[e] += vals[1][s][e];
+                                                    for (uint32_t e = 0u; e < 4u; e += 1u)
+                                                    {
+                                                        sum1[e] += vals[1][s][e];
+                                                    }
                                                     printf("%-11s %9.3f %9.2f %9.2f %9.2f\n",
                                                            g_wf_stage_names[s],
                                                            (double)vals[1][s][0] / (double)reps / 1e6,
@@ -2008,7 +2149,10 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                                                 uint64_t sum2[4] = { 0 };
                                                 for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
                                                 {
-                                                    for (uint32_t e = 0u; e < 4u; e += 1u) sum2[e] += vals[2][s][e];
+                                                    for (uint32_t e = 0u; e < 4u; e += 1u)
+                                                    {
+                                                        sum2[e] += vals[2][s][e];
+                                                    }
                                                     printf("%-11s %9.3f %9.3f %9.3f %9.3f\n",
                                                            g_wf_stage_names[s],
                                                            (double)vals[2][s][0] / (double)reps / 1e6,
@@ -2095,7 +2239,10 @@ static void wf_br_struct_diff(const char* path)
     for (uint32_t i = 0u; pool != NULL && skip != 0u && ent == NULL && i < pool->entry_count; i += 1u)
     {
         const WfPreEntry* const e = &pool->entries[i];
-        if (e->state == BUSTER_WF_PRE_READY && e->block_len == blen && memcmp(pool->store + e->block_off, block, blen) == 0) ent = e;
+        if (e->state == BUSTER_WF_PRE_READY && e->block_len == blen && memcmp(pool->store + e->block_off, block, blen) == 0)
+        {
+            ent = e;
+        }
     }
     if (ent != NULL)
     {
@@ -2125,7 +2272,10 @@ static void wf_br_struct_diff(const char* path)
                 size_t last = i;
                 while (j < sizeof(WfEngine) && j - last < 8u)
                 {
-                    if (a[j] != b[j]) last = j;
+                    if (a[j] != b[j])
+                    {
+                        last = j;
+                    }
                     j += 1u;
                 }
                 printf(" %zu:%zu", i, last - i + 1u);
@@ -2261,7 +2411,10 @@ static void wf_br_record_bytes(const WfPrePool* pool, const WfPreEntry* ent)
         {
             for (uint32_t f = 0u; f < nfields; f += 1u)
             {
-                if (r->arg >= fields[f].off && r->arg < fields[f].off + fields[f].size) by_field[f] += r->len;
+                if (r->arg >= fields[f].off && r->arg < fields[f].off + fields[f].size)
+                {
+                    by_field[f] += r->len;
+                }
             }
         }
         by_kind[r->kind & 7u] += r->len;
@@ -2315,7 +2468,10 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             }
             else if (after_sep)
             {
-                if (file_count < 4096u) files[file_count++] = a;
+                if (file_count < 4096u)
+                {
+                    files[file_count++] = a;
+                }
             }
             else if (strcmp(a, "--reps") == 0 && i + 1 < argc)
             {
@@ -2329,25 +2485,40 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             else if (strncmp(a, "-I", 2u) == 0)
             {
                 const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+                if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                {
+                    eng.inc_dirs[eng.inc_dir_count++] = dir;
+                }
             }
             else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
             {
-                if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                {
+                    eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                }
             }
             else if (strncmp(a, "-D", 2u) == 0)
             {
                 const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+                if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
+                {
+                    eng.cli_defines[eng.cli_define_count++] = def;
+                }
             }
             else if (strncmp(a, "-U", 2u) == 0)
             {
                 const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+                if (ud != NULL && eng.cli_undef_count < 64u)
+                {
+                    eng.cli_undefs[eng.cli_undef_count++] = ud;
+                }
             }
             else if (strcmp(a, "-include") == 0 && i + 1 < argc)
             {
-                if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                if (eng.cli_include_count < 16u)
+                {
+                    eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                }
             }
             else if (strcmp(a, "-nostdinc") == 0)
             {
@@ -2371,13 +2542,19 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             uint32_t* const order = malloc(file_count * sizeof(uint32_t));
             uint8_t** const ref = calloc(file_count, sizeof(uint8_t*));
             uint32_t* const ref_len = calloc(file_count, sizeof(uint32_t));
-            for (uint32_t u = 0u; u < file_count; u += 1u) order[u] = u;
+            for (uint32_t u = 0u; u < file_count; u += 1u)
+            {
+                order[u] = u;
+            }
 
             // Reference objects: a plain batch.
             bool ok = true;
             for (uint32_t u = 0u; ok && u < file_count; u += 1u)
             {
-                if (u != 0u) wf_engine_reset_warm(&eng);
+                if (u != 0u)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
                 eng.pre_pool_off = true;
                 ok = wf_compile_unit_pooled(&eng, files[u], false);
                 if (ok)
@@ -2412,18 +2589,27 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             if (ok)
             {
                 // The plain path in the same orders, so an order dependence the engine has without the pool reads as such.
-                for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = file_count - 1u - k;
+                for (uint32_t k = 0u; k < file_count; k += 1u)
+                {
+                    order[k] = file_count - 1u - k;
+                }
                 ok = wf_br_batch(files, order, file_count, 0u, cref, ref_len, "plain, reverse order", &plain_bad);
             }
             if (ok)
             {
-                for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = file_count - 1u - k;
+                for (uint32_t k = 0u; k < file_count; k += 1u)
+                {
+                    order[k] = file_count - 1u - k;
+                }
                 ok = wf_br_batch(files, order, file_count, 1u, cref, ref_len, "pooled, warm, reverse order", &bad);
             }
             if (ok)
             {
                 uint64_t x = UINT64_C(0x9e3779b97f4a7c15);
-                for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = k;
+                for (uint32_t k = 0u; k < file_count; k += 1u)
+                {
+                    order[k] = k;
+                }
                 for (uint32_t k = file_count - 1u; k > 0u; k -= 1u)
                 {
                     x ^= x << 13;
@@ -2440,14 +2626,20 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             }
             if (ok)
             {
-                for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = k;
+                for (uint32_t k = 0u; k < file_count; k += 1u)
+                {
+                    order[k] = k;
+                }
                 ok = wf_br_batch(files, order, file_count, 2u, cref, ref_len, "alternating plain and pooled", &bad);
             }
             printf("check: %s, %u object differences over four pooled batches of %u units; %u over two plain batches in the same orders\n",
                    ok ? "all compiled" : "a compile failed", bad, file_count, plain_bad);
             wf_pre_pool_report(&eng, stdout);
             fflush(stdout);
-            if (!ok) _exit(1);
+            if (!ok)
+            {
+                _exit(1);
+            }
 
             wf_br_struct_diff(files[file_count > 1u ? 1u : 0u]);
 
@@ -2457,7 +2649,10 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             for (uint32_t i = 0u; pool != NULL && i < pool->entry_count; i += 1u)
             {
                 const WfPreEntry* const e = &pool->entries[i];
-                if (e->state == BUSTER_WF_PRE_READY && (best == NULL || e->hits > best->hits)) best = e;
+                if (e->state == BUSTER_WF_PRE_READY && (best == NULL || e->hits > best->hits))
+                {
+                    best = e;
+                }
             }
             if (best != NULL)
             {
@@ -2471,7 +2666,10 @@ static int wf_bench_restore_cmd(int argc, char** argv)
                 const double ns_rr = (double)(t1 - t0) / (double)rounds;
                 wf_engine_reset_warm(&eng);
                 t0 = wf_now_ns();
-                for (uint32_t r = 0u; r < rounds; r += 1u) wf_engine_reset_warm(&eng);
+                for (uint32_t r = 0u; r < rounds; r += 1u)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
                 t1 = wf_now_ns();
                 const double ns_r = (double)(t1 - t0) / (double)rounds;
                 printf("kernel (%u rounds, entry with %u hits, %u record bytes): reset+restore %.3f us, reset alone %.3f us\n", rounds, best->hits,
@@ -2480,7 +2678,10 @@ static int wf_bench_restore_cmd(int argc, char** argv)
             }
 
             // Batches end to end, in process: pool off against pool on (warm pool), interleaved, best of reps.
-            for (uint32_t k = 0u; k < file_count; k += 1u) order[k] = k;
+            for (uint32_t k = 0u; k < file_count; k += 1u)
+            {
+                order[k] = k;
+            }
             uint64_t best_t[2] = { UINT64_MAX, UINT64_MAX };
             uint64_t sum_t[2] = { 0u, 0u };
             for (uint32_t k = 0u; ok && k < reps; k += 1u)
@@ -2492,7 +2693,10 @@ static int wf_bench_restore_cmd(int argc, char** argv)
                     ok = wf_br_batch(files, order, file_count, pooled, NULL, NULL, "timed", &bad);
                     const uint64_t b1 = wf_now_ns() - b0;
                     sum_t[pooled] += b1;
-                    if (b1 < best_t[pooled]) best_t[pooled] = b1;
+                    if (b1 < best_t[pooled])
+                    {
+                        best_t[pooled] = b1;
+                    }
                 }
             }
             printf("batch of %u units (%u reps each, interleaved): pool off best %.3f ms mean %.3f ms; pool on best %.3f ms mean %.3f ms\n",
@@ -2620,25 +2824,40 @@ int main(int argc, char** argv)
                                                     if (strncmp(a, "-I", 2u) == 0)
                                                     {
                                                         const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                        if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+                                                        if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                                                        {
+                                                            eng.inc_dirs[eng.inc_dir_count++] = dir;
+                                                        }
                                                     }
                                                     else if (strcmp(a, "-isystem") == 0 && i + 1 < argc)
                                                     {
-                                                        if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                                                        if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                                                        {
+                                                            eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                                                        }
                                                     }
                                                     else if (strncmp(a, "-D", 2u) == 0)
                                                     {
                                                         const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                        if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+                                                        if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
+                                                        {
+                                                            eng.cli_defines[eng.cli_define_count++] = def;
+                                                        }
                                                     }
                                                     else if (strncmp(a, "-U", 2u) == 0)
                                                     {
                                                         const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                        if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+                                                        if (ud != NULL && eng.cli_undef_count < 64u)
+                                                        {
+                                                            eng.cli_undefs[eng.cli_undef_count++] = ud;
+                                                        }
                                                     }
                                                     else if (strcmp(a, "-include") == 0 && i + 1 < argc)
                                                     {
-                                                        if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                                                        if (eng.cli_include_count < 16u)
+                                                        {
+                                                            eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                                                        }
                                                     }
                                                 }
                                                 if (!wf_read_source_into_slab(&eng, in_path))
@@ -2691,25 +2910,40 @@ int main(int argc, char** argv)
                                                         if (strncmp(a, "-I", 2u) == 0)
                                                         {
                                                             const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                            if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+                                                            if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                                                            {
+                                                                eng.inc_dirs[eng.inc_dir_count++] = dir;
+                                                            }
                                                         }
                                                         else if (strcmp(a, "-isystem") == 0 && i + 1 < argc)
                                                         {
-                                                            if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                                                            if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                                                            {
+                                                                eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                                                            }
                                                         }
                                                         else if (strncmp(a, "-D", 2u) == 0)
                                                         {
                                                             const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                            if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+                                                            if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
+                                                            {
+                                                                eng.cli_defines[eng.cli_define_count++] = def;
+                                                            }
                                                         }
                                                         else if (strncmp(a, "-U", 2u) == 0)
                                                         {
                                                             const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                            if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+                                                            if (ud != NULL && eng.cli_undef_count < 64u)
+                                                            {
+                                                                eng.cli_undefs[eng.cli_undef_count++] = ud;
+                                                            }
                                                         }
                                                         else if (strcmp(a, "-include") == 0 && i + 1 < argc)
                                                         {
-                                                            if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                                                            if (eng.cli_include_count < 16u)
+                                                            {
+                                                                eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                                                            }
                                                         }
                                                         else if (strcmp(a, "--hdr-cache") == 0 && i + 1 < argc)
                                                         {
@@ -2801,10 +3035,18 @@ int main(int argc, char** argv)
                                                         for (int i = 3; i < argc; i += 1)
                                                         {
                                                             const char* const a = argv[i];
-                                                            if (!after_sep && strcmp(a, "--") == 0) { after_sep = true; continue; }
+                                                            if (!after_sep && strcmp(a, "--") == 0)
+                                                            {
+                                                                after_sep = true;
+                                                                continue;
+                                                            }
                                                             if (!after_sep)
                                                             {
-                                                                if (strcmp(a, "--out-dir") == 0 && i + 1 < argc) { out_dir = argv[++i]; continue; }
+                                                                if (strcmp(a, "--out-dir") == 0 && i + 1 < argc)
+                                                                {
+                                                                    out_dir = argv[++i];
+                                                                    continue;
+                                                                }
                                                                 if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
                                                                 {
                                                                     eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
@@ -2816,41 +3058,79 @@ int main(int argc, char** argv)
                                                                     eng.hdr_cache_enabled = (eng.hdr_cache_dir != NULL && eng.hdr_cache_dir[0] != '\0');
                                                                     continue;
                                                                 }
-                                                                if (strcmp(a, "--no-hdr-cache") == 0) { eng.hdr_cache_dir = NULL; eng.hdr_cache_enabled = false; continue; }
-                                                                if (strcmp(a, "--no-preamble-pool") == 0) { eng.pre_pool_off = true; continue; }
-                                                                if (strcmp(a, "-nostdinc") == 0) { eng.pp_nostdinc = true; continue; }
+                                                                if (strcmp(a, "--no-hdr-cache") == 0)
+                                                                {
+                                                                    eng.hdr_cache_dir = NULL;
+                                                                    eng.hdr_cache_enabled = false;
+                                                                    continue;
+                                                                }
+                                                                if (strcmp(a, "--no-preamble-pool") == 0)
+                                                                {
+                                                                    eng.pre_pool_off = true;
+                                                                    continue;
+                                                                }
+                                                                if (strcmp(a, "-nostdinc") == 0)
+                                                                {
+                                                                    eng.pp_nostdinc = true;
+                                                                    continue;
+                                                                }
                                                                 if (strncmp(a, "-I", 2u) == 0)
                                                                 {
                                                                     const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                                    if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = dir;
+                                                                    if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                                                                    {
+                                                                        eng.inc_dirs[eng.inc_dir_count++] = dir;
+                                                                    }
                                                                     continue;
                                                                 }
                                                                 if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
                                                                 {
-                                                                    if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                                                                    if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
+                                                                    {
+                                                                        eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
+                                                                    }
                                                                     continue;
                                                                 }
                                                                 if (strncmp(a, "-D", 2u) == 0)
                                                                 {
                                                                     const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                                    if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) eng.cli_defines[eng.cli_define_count++] = def;
+                                                                    if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
+                                                                    {
+                                                                        eng.cli_defines[eng.cli_define_count++] = def;
+                                                                    }
                                                                     continue;
                                                                 }
                                                                 if (strncmp(a, "-U", 2u) == 0)
                                                                 {
                                                                     const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                                                                    if (ud != NULL && eng.cli_undef_count < 64u) eng.cli_undefs[eng.cli_undef_count++] = ud;
+                                                                    if (ud != NULL && eng.cli_undef_count < 64u)
+                                                                    {
+                                                                        eng.cli_undefs[eng.cli_undef_count++] = ud;
+                                                                    }
                                                                     continue;
                                                                 }
                                                                 if (strcmp(a, "-include") == 0 && i + 1 < argc)
                                                                 {
-                                                                    if (eng.cli_include_count < 16u) eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                                                                    if (eng.cli_include_count < 16u)
+                                                                    {
+                                                                        eng.cli_includes[eng.cli_include_count++] = argv[++i];
+                                                                    }
                                                                     continue;
                                                                 }
-                                                                if (strncmp(a, "-std=c", 6u) == 0) { eng.pp_strict_ansi = true; continue; }
-                                                                if (a[0] == '-') continue;
+                                                                if (strncmp(a, "-std=c", 6u) == 0)
+                                                                {
+                                                                    eng.pp_strict_ansi = true;
+                                                                    continue;
+                                                                }
+                                                                if (a[0] == '-')
+                                                                {
+                                                                    continue;
+                                                                }
                                                             }
-                                                            if (file_count < 2048u) files[file_count++] = a;
+                                                            if (file_count < 2048u)
+                                                            {
+                                                                files[file_count++] = a;
+                                                            }
                                                         }
                                                         if (file_count == 0u)
                                                         {
@@ -2864,7 +3144,10 @@ int main(int argc, char** argv)
                                                             char obuf[1024];
                                                             for (uint32_t fi = 0u; fi < file_count; fi += 1u)
                                                             {
-                                                                if (fi != 0u) wf_engine_reset_warm(&eng);
+                                                                if (fi != 0u)
+                                                                {
+                                                                    wf_engine_reset_warm(&eng);
+                                                                }
                                                                 if (!wf_compile_unit_pooled(&eng, files[fi], false))
                                                                 {
                                                                     fprintf(stderr, "batch warmup failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
@@ -2878,7 +3161,10 @@ int main(int argc, char** argv)
                                                                     const char* slash = strrchr(files[fi], '/');
                                                                     const char* base = slash != NULL ? slash + 1 : files[fi];
                                                                     size_t blen = strlen(base);
-                                                                    if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                                                                    if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+                                                                    {
+                                                                        blen -= 2u;
+                                                                    }
                                                                     snprintf(obuf, sizeof(obuf), "%s/%.*s.o", out_dir, (int)blen, base);
                                                                     if (!wf_write_elf_file(&eng, obuf))
                                                                     {
@@ -2895,7 +3181,10 @@ int main(int argc, char** argv)
                                                                 for (uint32_t r = 0u; !done && r < reps; r += 1u)
                                                                 {
                                                                     wf_hdr_pool_reset_cold(&eng);
-                                                                    if (eng.pre_pool != NULL) wf_pre_pool_clear_cold(eng.pre_pool);
+                                                                    if (eng.pre_pool != NULL)
+                                                                    {
+                                                                        wf_pre_pool_clear_cold(eng.pre_pool);
+                                                                    }
                                                                     for (uint32_t fi = 0u; fi < file_count; fi += 1u)
                                                                     {
                                                                         wf_engine_reset_warm(&eng);
@@ -2907,7 +3196,10 @@ int main(int argc, char** argv)
                                                                             const char* slash = strrchr(files[fi], '/');
                                                                             const char* base = slash != NULL ? slash + 1 : files[fi];
                                                                             size_t blen = strlen(base);
-                                                                            if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                                                                            if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+                                                                            {
+                                                                                blen -= 2u;
+                                                                            }
                                                                             snprintf(obuf, sizeof(obuf), "%s/%.*s.o", out_dir, (int)blen, base);
                                                                             wr = wf_write_elf_file(&eng, obuf);
                                                                         }
@@ -3051,14 +3343,20 @@ int main(int argc, char** argv)
                                                             char obuf[1024];
                                                             for (uint32_t fi = 0u; fi < in_count; fi += 1u)
                                                             {
-                                                                if (fi != 0u) wf_engine_reset_warm(&eng);
+                                                                if (fi != 0u)
+                                                                {
+                                                                    wf_engine_reset_warm(&eng);
+                                                                }
                                                                 const char* dst_o = out_path;
                                                                 if (dst_o == NULL && !no_write)
                                                                 {
                                                                     const char* slash = strrchr(in_files[fi], '/');
                                                                     const char* base = slash != NULL ? slash + 1 : in_files[fi];
                                                                     size_t blen = strlen(base);
-                                                                    if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                                                                    if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+                                                                    {
+                                                                        blen -= 2u;
+                                                                    }
                                                                     snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
                                                                     dst_o = obuf;
                                                                 }
@@ -3070,7 +3368,10 @@ int main(int argc, char** argv)
                                                                     (!no_write && !wf_write_elf_file(&eng, dst_o)) ||
                                                                     (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
                                                                 {
-                                                                    if (dst_o != NULL) wf_cli_remove_depfile(cli, dst_o);
+                                                                    if (dst_o != NULL)
+                                                                    {
+                                                                        wf_cli_remove_depfile(cli, dst_o);
+                                                                    }
                                                                     if (eng.elf_map != NULL)
                                                                     {
                                                                         wf_elf_map_abort_cold(&eng, true);
@@ -3085,7 +3386,10 @@ int main(int argc, char** argv)
                                                             }
                                                             if (!done)
                                                             {
-                                                                if (preamble_stats) wf_pre_pool_report(&eng, stderr);
+                                                                if (preamble_stats)
+                                                                {
+                                                                    wf_pre_pool_report(&eng, stderr);
+                                                                }
                                                                 if (do_census)
                                                                 {
                                                                     wf_print_census_report(&g_census);

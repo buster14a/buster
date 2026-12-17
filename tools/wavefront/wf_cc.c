@@ -168,7 +168,10 @@ static int wf_cc_main(int argc, char** argv)
                         while (got < single_sz)
                         {
                             const ssize_t r = read(single_fd, wf_cc_prebuf + got, (size_t)(single_sz - got));
-                            if (r <= 0) break;
+                            if (r <= 0)
+                            {
+                                break;
+                            }
                             got += (uint64_t)r;
                         }
                         (void)close(single_fd);
@@ -196,7 +199,10 @@ static int wf_cc_main(int argc, char** argv)
                             {
                                 init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
                                 // Larger units with headers touch enough of the tile to amortize a huge page.
-                                if (single_sz >= 16384u) init_flags |= BUSTER_WF_INIT_DENSE_TILE;
+                                if (single_sz >= 16384u)
+                                {
+                                    init_flags |= BUSTER_WF_INIT_DENSE_TILE;
+                                }
                             }
                         }
                     }
@@ -245,7 +251,10 @@ static int wf_cc_main(int argc, char** argv)
 
             if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags))
             {
-                if (single_fd >= 0) (void)close(single_fd);
+                if (single_fd >= 0)
+                {
+                    (void)close(single_fd);
+                }
                 fprintf(stderr, "fatal error: wavefront engine init failed\n");
                 result = 1;
             }
@@ -264,14 +273,20 @@ static int wf_cc_main(int argc, char** argv)
                 char obuf[1024];
                 for (uint32_t fi = 0u; fi < in_count; fi += 1u)
                 {
-                    if (fi != 0u) wf_engine_reset_warm(&eng);
+                    if (fi != 0u)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
                     const char* dst_o = out_path;
                     if (dst_o == NULL)
                     {
                         const char* slash = strrchr(in_files[fi], '/');
                         const char* base = slash != NULL ? slash + 1 : in_files[fi];
                         size_t blen = strlen(base);
-                        if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c') blen -= 2u;
+                        if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+                        {
+                            blen -= 2u;
+                        }
                         (void)wf_str_put(obuf, (uint32_t)sizeof(obuf), wf_str_put(obuf, (uint32_t)sizeof(obuf), 0u, base, (uint32_t)blen), ".o", 2u);
                         dst_o = obuf;
                     }
@@ -312,7 +327,10 @@ static int wf_cc_main(int argc, char** argv)
                 }
                 if (!done)
                 {
-                    if (preamble_stats) wf_pre_pool_report(&eng, stderr);
+                    if (preamble_stats)
+                    {
+                        wf_pre_pool_report(&eng, stderr);
+                    }
                     _exit(0);
                 }
             }

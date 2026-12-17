@@ -846,8 +846,7 @@ kind, which the loader checks: the other kind's file at its name is stale.
   rebased where they are, which copies their page alone. The members' names
   and the link's names' and atoms' bytes hold such offsets too, but stay as
   they are: the runtime's deltas make them pointers where binding reads them
-  (`runtime_view_name_bytes`, `runtime_view_atom_bytes` and
-  `runtime_member_name`), so loading writes none of those columns' pages.
+  (`runtime_view_name_bytes`), so loading writes none of those columns' pages.
 - **It is trusted a piece at a time:**
   - the directory, whole, when it loads: its magic, version and size must be
     right, its 128-bit packet hash must match everything from the header's
@@ -857,7 +856,7 @@ kind, which the loader checks: the other kind's file at its name is stale.
     must be aligned, monotone and within the data region; their contiguous
     record ranges must cover the tables, and each packet must hold all its
     columns and names. These checks read no packet bytes;
-  - each piece when binding first reads it (`runtime_piece_current`, in
+  - each piece when binding first reads it (in
     `bind_join`, and in `bind_begin` for `crtend.o`'s and `crtn.o`'s, whose
     symbols binding reads before they join): its records must hash as the
     directory says.
@@ -1341,7 +1340,7 @@ and hashes are finished 64 bytes a round, out of line.
     batch's lanes, which
     blends `GOTPCREL` into the kinds before their store: neither loads what
     the batch has just stored. An object's relocation sections are one pass
-    (`import_vector_relocation_sections`, and `foreign_link_relocations` for
+    (`import_vector_relocation_sections`, and `foreign_link_relocations_range_checked` for
     the foreign linker's objects) that keeps the object's tables, the fixups'
     columns and their counts in locals from one section to the next
     (`ImportFixupPass`) and stores a section's fixups straight into the
@@ -6396,7 +6395,7 @@ and with this document updated with what was measured:
   - the image built in memory and written by a background thread;
   - large pages for 25% on Windows.
 - Ryan Fleury, "Multi-Core By Default", Digital Grove (2025-10-10), and the RAD
-  Debugger's `src/base/base_thread_context.h`.
+  Debugger's `base_thread_context.h` (in its `src/base`).
 - uops.info's Zen 5 measurements for the gather, scatter and compress
   instructions above.
 - The measurements on the 9700X: the appendix has the inputs, the exact
