@@ -1824,7 +1824,11 @@ static bool import_test_objects(Arena* arena)
             import_test_object_check(&tally, test, import_test_bytes(&changed), "tables without sh_entsize", arena);
         }
         // Change the writable data section's name and check its independently specified class.
-        static const struct { ImportTestSpareName name; uint8_t class; } names_to_class[] = {
+        static const struct
+        {
+            ImportTestSpareName name;
+            uint8_t class;
+        } names_to_class[] = {
             { IMPORT_TEST_NAME_CTORS_EXTRA, BUSTER_LINK_CLASS_DATA },
             { IMPORT_TEST_NAME_DTORS_EXTRA, BUSTER_LINK_CLASS_DATA },
             { IMPORT_TEST_NAME_RELRO_EXACT, BUSTER_LINK_CLASS_DATA_RELRO },

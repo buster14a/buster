@@ -1746,7 +1746,7 @@ static bool arena_kernel_maps_stack_base_pages(const char* release)
 // A huge page's first touch on a virtual machine made the host back all of it, whatever the arena used of it: on #1109's
 // 4-core VM a fault took about 1 ms, and the C driver's checking of main.c ran 2 to 4 times as long as with base pages, a
 // small unit 30% longer at the median and up to 7 times at the tail. On the 9700X a huge page clears in about 40 µs, and
-// a large unit's arenas fill theirs (docs/translation-units.md, "Memory"), but not where the other cores are busy
+// a large unit's arenas fill theirs (translation-units.md's "Memory", a guide #5156 deleted), but not where the other cores are busy
 // (arena_host_busy): then the arenas alone take base pages (arena_pages_busy), by their own advice, which no process this
 // one starts inherits. A process started with them off keeps them off.
 static void arena_page_policy(const char* setting, bool compiles)

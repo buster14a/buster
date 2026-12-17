@@ -6396,7 +6396,7 @@ and with this document updated with what was measured:
   - the image built in memory and written by a background thread;
   - large pages for 25% on Windows.
 - Ryan Fleury, "Multi-Core By Default", Digital Grove (2025-10-10), and the RAD
-  Debugger's `src/base/base_thread_context.h`.
+  Debugger's `base_thread_context.h` (in its `src/base`).
 - uops.info's Zen 5 measurements for the gather, scatter and compress
   instructions above.
 - The measurements on the 9700X: the appendix has the inputs, the exact

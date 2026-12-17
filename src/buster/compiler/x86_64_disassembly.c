@@ -402,21 +402,45 @@ static inline __attribute__((always_inline)) char* x86_disassembly_write(const X
                     at = x86_disassembly_write_signed(at, plan->immediate == 1 ? (int8_t)instruction->immediate : instruction->immediate, false);
                 }
                 break;
-            case 't': *at = '.'; at = x86_disassembly_write_signed(at + 1, (int64_t)instruction->displacement + decoded->length, true); break;
+            case 't':
+                *at = '.';
+                at = x86_disassembly_write_signed(at + 1, (int64_t)instruction->displacement + decoded->length, true);
+                break;
             case 'a': at = x86_disassembly_write_register(at, 0, plan->accumulator); break;
-            case 'o': memcpy(at, "ds:0x", 5); at = x86_disassembly_write_hex(at + 5, (uint32_t)instruction->immediate | ((uint64_t)(uint32_t)instruction->displacement << 32)); break;
+            case 'o':
+                memcpy(at, "ds:0x", 5);
+                at = x86_disassembly_write_hex(at + 5, (uint32_t)instruction->immediate | ((uint64_t)(uint32_t)instruction->displacement << 32));
+                break;
             case 'l': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 65535); break;
             case 'h': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate >> 16); break;
             case 'j': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 255); break;
             case 'k': at = x86_disassembly_write_unsigned(at, ((uint32_t)instruction->immediate >> 8) & 255); break;
             case '4': at = x86_disassembly_write_register(at, (uint32_t)instruction->immediate >> 4, plan->reg); break;
             case 'z': at = x86_disassembly_write_unsigned(at, (uint32_t)instruction->immediate & 15); break;
-            case 'c': memcpy(at, "cl", 2); at += 2; break;
-            case 'd': memcpy(at, "dx", 2); at += 2; break;
-            case 's': memcpy(at, "st(0)", 5); at += 5; break;
-            case 'x': memcpy(at, "xmm0", 4); at += 4; break;
-            case 'q': memcpy(at, "[rcx]", 5); at += 5; break;
-            default: *at = '1'; at += 1; break;
+            case 'c':
+                memcpy(at, "cl", 2);
+                at += 2;
+                break;
+            case 'd':
+                memcpy(at, "dx", 2);
+                at += 2;
+                break;
+            case 's':
+                memcpy(at, "st(0)", 5);
+                at += 5;
+                break;
+            case 'x':
+                memcpy(at, "xmm0", 4);
+                at += 4;
+                break;
+            case 'q':
+                memcpy(at, "[rcx]", 5);
+                at += 5;
+                break;
+            default:
+                *at = '1';
+                at += 1;
+                break;
         }
         if (operand_index == 0 && (instruction->decorations & BUSTER_X86_DECORATION_MASK))
         {

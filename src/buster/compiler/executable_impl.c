@@ -544,7 +544,10 @@ static FixupId executable_patch_range(const ExecutablePatch* patch, uint8_t* byt
 static int executable_write_all_many(int file, const struct iovec* pieces, uint64_t piece_count, uint64_t offset, bool sequential)
 {
     // IOV_MAX on Linux.
-    enum { MAX_PIECES = 1024 };
+    enum
+    {
+        MAX_PIECES = 1024,
+    };
     struct iovec window[MAX_PIECES];
     uint64_t next = 0;
     uint64_t skip = 0;
@@ -8628,12 +8631,12 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
                 const uint64_t cls = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
                 uint32_t out_index = 0;
                 int64_t addend = 0;
-                if (index == 0 || cls == EXECUTABLE_DEBUG_PLACE)
+                if (index == 0 || cls == BUSTER_EXECUTABLE_DEBUG_PLACE)
                 {
                     out_index = section_index_of[field_section];
                     addend = (int64_t)(held + (uint64_t)relocation.r_addend);
                 }
-                else if (cls == EXECUTABLE_DEBUG_SYMBOL)
+                else if (cls == BUSTER_EXECUTABLE_DEBUG_SYMBOL)
                 {
                     out_index = held != 0 && held < link->symbols.count ? sym_index[held] : 0;
                     addend = relocation.r_addend;
@@ -8641,15 +8644,15 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
                     {
                         // The symtab does not hold it (a debug-only reference): its computed value, against the
                         // field's own section symbol (value 0), as executable_debug_exact writes it.
-                        const uint8_t debug_kind = type == R_X86_64_32 ? EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? EXECUTABLE_DEBUG_DTPOFF32 :
-                                                   type == R_X86_64_DTPOFF64 ? EXECUTABLE_DEBUG_DTPOFF64 : EXECUTABLE_DEBUG_ABS64;
+                        const uint8_t debug_kind = type == R_X86_64_32 ? BUSTER_EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? BUSTER_EXECUTABLE_DEBUG_DTPOFF32 :
+                                                   type == R_X86_64_DTPOFF64 ? BUSTER_EXECUTABLE_DEBUG_DTPOFF64 : BUSTER_EXECUTABLE_DEBUG_ABS64;
                         uint64_t value = 0;
                         result = executable_debug_symbol_value(link, layout, (SymbolId)held, debug_kind, field_section, relocation.r_addend, &value);
                         out_index = section_index_of[field_section];
                         addend = (int64_t)value;
                     }
                 }
-                else if (cls == EXECUTABLE_DEBUG_STRING)
+                else if (cls == BUSTER_EXECUTABLE_DEBUG_STRING)
                 {
                     const bool own = (held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) != 0;
                     const uint64_t map = (held & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
@@ -8662,8 +8665,8 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
                 }
                 else
                 {
-                    const uint8_t debug_kind = type == R_X86_64_32 ? EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? EXECUTABLE_DEBUG_DTPOFF32 :
-                                               type == R_X86_64_DTPOFF64 ? EXECUTABLE_DEBUG_DTPOFF64 : EXECUTABLE_DEBUG_ABS64;
+                    const uint8_t debug_kind = type == R_X86_64_32 ? BUSTER_EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? BUSTER_EXECUTABLE_DEBUG_DTPOFF32 :
+                                               type == R_X86_64_DTPOFF64 ? BUSTER_EXECUTABLE_DEBUG_DTPOFF64 : BUSTER_EXECUTABLE_DEBUG_ABS64;
                     out_index = section_index_of[field_section];
                     addend = (int64_t)executable_debug_tombstone(field_section, debug_kind);
                 }
@@ -8859,7 +8862,7 @@ static void executable_lane_fail_write(ExecutableLaneError* error, int system_er
 // doesn't fit its 4 bytes, and anything the producer's check should have refused, which fails the link here rather
 // than write outside the buffer.
 
-// lld's tombstone for a debug section's reference to discarded code or data (a field of EXECUTABLE_DEBUG_ABS64's kind or
+// lld's tombstone for a debug section's reference to discarded code or data (a field of BUSTER_EXECUTABLE_DEBUG_ABS64's kind or
 // another in `section`): all ones in .debug_names, whose name index would read 0 as its first unit's offset (an ABS32's
 // 32 bits, as lld truncates R_X86_64_32's), 1 in .debug_ranges and .debug_loc, whose lists 0 would end, and 0 elsewhere.
 static uint64_t executable_debug_tombstone(uint32_t section, uint8_t kind)
@@ -8867,7 +8870,7 @@ static uint64_t executable_debug_tombstone(uint32_t section, uint8_t kind)
     const uint64_t tombstone = section == EXECUTABLE_SECTION_DEBUG_NAMES                                          ? UINT64_MAX :
                                section == EXECUTABLE_SECTION_DEBUG_RANGES || section == EXECUTABLE_SECTION_DEBUG_LOC ? 1 :
                                                                                                                      0;
-    return kind == EXECUTABLE_DEBUG_ABS32 ? (uint32_t)tombstone : tombstone;
+    return kind == BUSTER_EXECUTABLE_DEBUG_ABS32 ? (uint32_t)tombstone : tombstone;
 }
 
 // Whether a producer's debug sections are ones the writer takes: none with ExecutableDebug; each kind's size within
@@ -8956,18 +8959,18 @@ static bool executable_debug_string_place(const ExecutableDebugStrings* strings,
     return result;
 }
 
-// The value a debug section's relocation of kind `kind` (EXECUTABLE_DEBUG_ABS64 and the others) in `section` gets for
+// The value a debug section's relocation of kind `kind` (BUSTER_EXECUTABLE_DEBUG_ABS64 and the others) in `section` gets for
 // the link's symbol `symbol` and `addend` (see ExecutableDebugSections), or false if it can't have one: a symbol the
 // link hasn't, a name of the linker's own that it doesn't know, an ABS32 whose value doesn't fit 32 unsigned bits or a
 // DTPOFF32 whose value doesn't fit 32 signed bits (as lld checks R_X86_64_32 and R_X86_64_DTPOFF32), or a DTPOFF to a
 // symbol that isn't thread-local. Symbol 0 is one of discarded code: lld's tombstone.
 static bool executable_debug_symbol_value(const Link* link, const ExecutableLayout* layout, SymbolId symbol, uint8_t kind, uint32_t section, int64_t addend, uint64_t* value)
 {
-    bool valid = kind <= EXECUTABLE_DEBUG_DTPOFF64 && symbol < link->symbols.count;
+    bool valid = kind <= BUSTER_EXECUTABLE_DEBUG_DTPOFF64 && symbol < link->symbols.count;
     const AtomId atom = valid && symbol != 0 ? link->symbols.atom[symbol] : 0;
     const bool tls = atom != 0 && link_class_is_tls(link->atoms.class[atom]);
-    const bool module_offset = kind == EXECUTABLE_DEBUG_DTPOFF32 || kind == EXECUTABLE_DEBUG_DTPOFF64;
-    const bool wide = kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_DTPOFF64;
+    const bool module_offset = kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 || kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
+    const bool wide = kind == BUSTER_EXECUTABLE_DEBUG_ABS64 || kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
     uint64_t result = 0;
     if (valid && symbol == 0)
     {
@@ -8997,7 +9000,7 @@ static bool executable_debug_symbol_value(const Link* link, const ExecutableLayo
     {
         result = layout->base + (uint64_t)(int64_t)(int32_t)link->symbols.reference[symbol] + (uint64_t)addend;
     }
-    const bool fits = kind == EXECUTABLE_DEBUG_DTPOFF32 ? result + UINT64_C(0x80000000) <= UINT32_MAX : result <= UINT32_MAX;
+    const bool fits = kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 ? result + UINT64_C(0x80000000) <= UINT32_MAX : result <= UINT32_MAX;
     *value = result;
     return valid && (wide || fits);
 }
@@ -9078,9 +9081,9 @@ static bool executable_debug_exact(const ExecutableDebugPatch* patch, const Exec
     const uint32_t type = ELF64_R_TYPE(relocation.r_info);
     const uint64_t index = ELF64_R_SYM(relocation.r_info);
     const bool known = type == R_X86_64_64 || type == R_X86_64_32 || type == R_X86_64_DTPOFF32 || type == R_X86_64_DTPOFF64;
-    const uint8_t kind = type == R_X86_64_64 ? EXECUTABLE_DEBUG_ABS64 : type == R_X86_64_32 ? EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? EXECUTABLE_DEBUG_DTPOFF32 :
-                         EXECUTABLE_DEBUG_DTPOFF64;
-    const uint64_t width = kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
+    const uint8_t kind = type == R_X86_64_64 ? BUSTER_EXECUTABLE_DEBUG_ABS64 : type == R_X86_64_32 ? BUSTER_EXECUTABLE_DEBUG_ABS32 : type == R_X86_64_DTPOFF32 ? BUSTER_EXECUTABLE_DEBUG_DTPOFF32 :
+                         BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
+    const uint64_t width = kind == BUSTER_EXECUTABLE_DEBUG_ABS64 || kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
     const uint64_t offset = relocation.r_offset;
     bool valid = known && offset <= part->size && width <= part->size - offset && (index == 0 || index < part->meaning_count);
     const uint64_t meaning = valid && index != 0 ? part->meanings[index] : 0;
@@ -9088,23 +9091,23 @@ static bool executable_debug_exact(const ExecutableDebugPatch* patch, const Exec
     const uint64_t held = meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
     uint64_t value = 0;
     *symbol = 0;
-    if (valid && (index == 0 || class == EXECUTABLE_DEBUG_PLACE))
+    if (valid && (index == 0 || class == BUSTER_EXECUTABLE_DEBUG_PLACE))
     {
         value = held + (uint64_t)relocation.r_addend;
-        valid = width == 8 || (kind == EXECUTABLE_DEBUG_DTPOFF32 ? value + UINT64_C(0x80000000) <= UINT32_MAX : value <= UINT32_MAX);
+        valid = width == 8 || (kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 ? value + UINT64_C(0x80000000) <= UINT32_MAX : value <= UINT32_MAX);
     }
-    else if (valid && class == EXECUTABLE_DEBUG_SYMBOL)
+    else if (valid && class == BUSTER_EXECUTABLE_DEBUG_SYMBOL)
     {
         *symbol = held < patch->link->symbols.count ? (SymbolId)held : 0;
         valid = held < patch->link->symbols.count && executable_debug_symbol_value(patch->link, patch->layout, (SymbolId)held, kind, section, relocation.r_addend, &value);
     }
-    else if (valid && class == EXECUTABLE_DEBUG_STRING)
+    else if (valid && class == BUSTER_EXECUTABLE_DEBUG_STRING)
     {
         // The section's symbol's addend is part of the place; another symbol's is added to its own place's.
         const bool own = (held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) != 0;
         const uint64_t map = (held & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
         const uint64_t at = (held & UINT32_MAX) + (own ? 0 : (uint64_t)relocation.r_addend);
-        valid = (kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_ABS32) && map < patch->debug->string_count &&
+        valid = (kind == BUSTER_EXECUTABLE_DEBUG_ABS64 || kind == BUSTER_EXECUTABLE_DEBUG_ABS32) && map < patch->debug->string_count &&
                 executable_debug_string_place(&patch->debug->strings[map], at, &value);
         value += own ? (uint64_t)relocation.r_addend : 0;
         valid = valid && (width == 8 || value <= UINT32_MAX);
@@ -9177,8 +9180,8 @@ BUSTER_INLINE void executable_debug_prepare_batch(const ExecutableDebugPatch* pa
     const __m512i meaning_count = _mm512_set1_epi64((long long)part->meaning_count);
     const __m512i symbol_count = _mm512_set1_epi64((long long)patch->link->symbols.count);
     const __m512i value_mask = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
-    const __m512i tombstone = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS64));
-    const __m512i tombstone32 = _mm512_set1_epi64((long long)executable_debug_tombstone(section, EXECUTABLE_DEBUG_ABS32));
+    const __m512i tombstone = _mm512_set1_epi64((long long)executable_debug_tombstone(section, BUSTER_EXECUTABLE_DEBUG_ABS64));
+    const __m512i tombstone32 = _mm512_set1_epi64((long long)executable_debug_tombstone(section, BUSTER_EXECUTABLE_DEBUG_ABS32));
 
     b->at = at;
     b->strings_map = 0;
@@ -9267,8 +9270,8 @@ BUSTER_INLINE void executable_debug_prepare_batch(const ExecutableDebugPatch* pa
     }
     const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
     const __m512i held = _mm512_and_si512(meanings, value_mask);
-    const __mmask8 placed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_PLACE));
-    const __mmask8 linked = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_SYMBOL)) & _mm512_test_epi64_mask(held, held);
+    const __mmask8 placed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_PLACE));
+    const __mmask8 linked = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_SYMBOL)) & _mm512_test_epi64_mask(held, held);
     const __mmask8 addressed = _mm512_mask_cmplt_epu64_mask(linked, held, symbol_count);
     __m512i written = _mm512_mask_blend_epi64(absolute32, tombstone, tombstone32);
     written = _mm512_mask_mov_epi64(written, (__mmask8)~named, addends);
@@ -9289,7 +9292,7 @@ BUSTER_INLINE void executable_debug_prepare_batch(const ExecutableDebugPatch* pa
     }
     b->unfit_base = _mm512_mask_cmpgt_epu64_mask((__mmask8)(((__mmask8)~named | placed | addressed) & absolute32), written, _mm512_set1_epi64(0xffffffff));
     _mm512_store_si512(b->val_lanes, written);
-    const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)EXECUTABLE_DEBUG_STRING));
+    const __mmask8 stringed = _mm512_mask_cmpeq_epi64_mask(symbolized, classes, _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_STRING));
     if (stringed != 0)
     {
         const __m512i own_bit = _mm512_set1_epi64((long long)BUSTER_EXECUTABLE_DEBUG_STRING_OWN);
@@ -9521,7 +9524,7 @@ static uint64_t executable_debug_apply_compact_str_run(const ExecutableDebugPatc
         const uint64_t m_class = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
         const uint64_t m_held = meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
         const uint64_t map_idx = m_held >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
-        if (m_class == EXECUTABLE_DEBUG_STRING && (m_held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) == 0 && map_idx < patch->debug->string_count &&
+        if (m_class == BUSTER_EXECUTABLE_DEBUG_STRING && (m_held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) == 0 && map_idx < patch->debug->string_count &&
             patch->debug->strings[map_idx].compact_strings != 0)
         {
             const ExecutableDebugStrings* strings = &patch->debug->strings[map_idx];
@@ -12918,11 +12921,11 @@ static bool executable_script_debug_symbol(ExecutableScriptLayout* layout, Symbo
                                            uint64_t* value)
 {
     const Link* link = layout->link;
-    bool valid = kind <= EXECUTABLE_DEBUG_DTPOFF64 && symbol < link->symbols.count;
+    bool valid = kind <= BUSTER_EXECUTABLE_DEBUG_DTPOFF64 && symbol < link->symbols.count;
     const AtomId atom = valid && symbol != 0 ? link->symbols.atom[symbol] : 0;
     const bool tls = atom != 0 && link_class_is_tls(link->atoms.class[atom]);
-    const bool module_offset = kind == EXECUTABLE_DEBUG_DTPOFF32 || kind == EXECUTABLE_DEBUG_DTPOFF64;
-    const bool wide = kind == EXECUTABLE_DEBUG_ABS64 || kind == EXECUTABLE_DEBUG_DTPOFF64;
+    const bool module_offset = kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 || kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
+    const bool wide = kind == BUSTER_EXECUTABLE_DEBUG_ABS64 || kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
     uint64_t result = 0;
     if (valid && symbol == 0)
     {
@@ -12957,7 +12960,7 @@ static bool executable_script_debug_symbol(ExecutableScriptLayout* layout, Symbo
         valid = executable_script_symbol_value(layout, symbol, &result);
         result += (uint64_t)addend;
     }
-    const bool fits = kind == EXECUTABLE_DEBUG_DTPOFF32 ? result + UINT64_C(0x80000000) <= UINT32_MAX : result <= UINT32_MAX;
+    const bool fits = kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 ? result + UINT64_C(0x80000000) <= UINT32_MAX : result <= UINT32_MAX;
     *value = result;
     return valid && (wide || fits);
 }
@@ -13013,38 +13016,38 @@ static bool executable_script_debug_fill(ExecutableScriptLayout* layout)
                     memcpy(&relocation, part->relocations + r * sizeof(Elf64_Rela), sizeof(relocation));
                     const uint32_t type = ELF64_R_TYPE(relocation.r_info);
                     const uint64_t index = ELF64_R_SYM(relocation.r_info);
-                    const uint8_t debug_kind = type == R_X86_64_64 ? EXECUTABLE_DEBUG_ABS64
+                    const uint8_t debug_kind = type == R_X86_64_64 ? BUSTER_EXECUTABLE_DEBUG_ABS64
                                                : type == R_X86_64_32
-                                                   ? EXECUTABLE_DEBUG_ABS32
+                                                   ? BUSTER_EXECUTABLE_DEBUG_ABS32
                                                    : type == R_X86_64_DTPOFF32
-                                                       ? EXECUTABLE_DEBUG_DTPOFF32
-                                                       : type == R_X86_64_DTPOFF64 ? EXECUTABLE_DEBUG_DTPOFF64 : BUSTER_EXECUTABLE_DEBUG_KINDS;
-                    const uint64_t width = debug_kind == EXECUTABLE_DEBUG_ABS64 || debug_kind == EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
-                    bool valid = debug_kind <= EXECUTABLE_DEBUG_DTPOFF64 && relocation.r_offset <= part->size && width <= part->size - relocation.r_offset &&
+                                                       ? BUSTER_EXECUTABLE_DEBUG_DTPOFF32
+                                                       : type == R_X86_64_DTPOFF64 ? BUSTER_EXECUTABLE_DEBUG_DTPOFF64 : BUSTER_EXECUTABLE_DEBUG_KINDS;
+                    const uint64_t width = debug_kind == BUSTER_EXECUTABLE_DEBUG_ABS64 || debug_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64 ? 8 : 4;
+                    bool valid = debug_kind <= BUSTER_EXECUTABLE_DEBUG_DTPOFF64 && relocation.r_offset <= part->size && width <= part->size - relocation.r_offset &&
                                  (index == 0 || index < part->meaning_count);
                     const uint64_t meaning = valid && index != 0 ? part->meanings[index] : 0;
                     const uint64_t meaning_class = meaning >> BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT;
                     const uint64_t held = meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
                     uint64_t value = 0;
                     SymbolId symbol = 0;
-                    if (valid && (index == 0 || meaning_class == EXECUTABLE_DEBUG_PLACE))
+                    if (valid && (index == 0 || meaning_class == BUSTER_EXECUTABLE_DEBUG_PLACE))
                     {
                         value = held + (uint64_t)relocation.r_addend;
-                        valid = width == 8 || (debug_kind == EXECUTABLE_DEBUG_DTPOFF32 ? value + UINT64_C(0x80000000) <= UINT32_MAX : value <= UINT32_MAX);
+                        valid = width == 8 || (debug_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 ? value + UINT64_C(0x80000000) <= UINT32_MAX : value <= UINT32_MAX);
                     }
-                    else if (valid && meaning_class == EXECUTABLE_DEBUG_SYMBOL)
+                    else if (valid && meaning_class == BUSTER_EXECUTABLE_DEBUG_SYMBOL)
                     {
                         symbol = held < link->symbols.count ? (SymbolId)held : 0;
                         valid = held < link->symbols.count &&
                                 executable_script_debug_symbol(layout, (SymbolId)held, debug_kind, EXECUTABLE_SECTION_DEBUG_INFO + kind,
                                                                relocation.r_addend, &value);
                     }
-                    else if (valid && meaning_class == EXECUTABLE_DEBUG_STRING)
+                    else if (valid && meaning_class == BUSTER_EXECUTABLE_DEBUG_STRING)
                     {
                         const bool own = (held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) != 0;
                         const uint64_t map = (held & ~BUSTER_EXECUTABLE_DEBUG_STRING_OWN) >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
                         const uint64_t at = (held & UINT32_MAX) + (own ? 0 : (uint64_t)relocation.r_addend);
-                        valid = (debug_kind == EXECUTABLE_DEBUG_ABS64 || debug_kind == EXECUTABLE_DEBUG_ABS32) && map < debug->string_count &&
+                        valid = (debug_kind == BUSTER_EXECUTABLE_DEBUG_ABS64 || debug_kind == BUSTER_EXECUTABLE_DEBUG_ABS32) && map < debug->string_count &&
                                 executable_debug_string_place(&debug->strings[map], at, &value);
                         value += own ? (uint64_t)relocation.r_addend : 0;
                         valid = valid && (width == 8 || value <= UINT32_MAX);
