@@ -9,7 +9,13 @@
 //   - Reports the SMT sibling's busy share over the timed window (from /proc/stat) and rejects a run
 //     where it exceeds --sibling-max (default 2%).
 //   - Keeps every sample in run order (--raw FILE) and labels the untimed warm-up run "first".
-//   - --pair: interleaves several commands round by round (rotating the start slot) for paired comparisons.
+//   - --pair: interleaves several commands round by round for paired comparisons (#5266). A fresh process
+//     runs faster after a run of its own binary than after another arm's, so each round runs every arm
+//     --repeat times in a row (default 2): the first run follows another arm, the rest follow themselves.
+//     Each sample carries the arm that ran before it; the summary reports, for each arm, the median after
+//     itself (the state a build is in, the one gates use) and the median after another arm, and their
+//     ratios to the first arm. Round 0 is warm-up and not counted. Layout: wfb_pair_order (who runs when),
+//     wfb_pair_summarize (medians by state), wfb_pair_main (runs and prints), wfb_self_test_pair.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -650,7 +656,7 @@ static bool wfb_run_list_once(const WfbCmdList* list, WfbRun* out)
     return result;
 }
 
-static int wfb_self_test(void)
+static int wfb_self_test_perf(void)
 {
     int result;
     bool done = false;
@@ -736,7 +742,7 @@ static int wfb_self_test(void)
                     }
                     if (!done)
                     {
-                        printf("wf_bench --self-test: 7/7 PASS (single=100.00%%, repeat=99.85%%, mux, missing, ns-as-share, NaN, zero runtime REJECTED)\n");
+                        printf("wf_bench --self-test: perf stat -j reader 7/7 PASS (single=100.00%%, repeat=99.85%%, mux, missing, ns-as-share, NaN, zero runtime REJECTED)\n");
                         result = 0;
                     }
                 }
@@ -774,12 +780,137 @@ static bool wfb_sibling_ok(double pct, double max_pct, int sibling)
 
 #define WFB_MAX_VARIANTS 8
 #define WFB_MAX_REPS 1024
+#define WFB_MAX_REPEAT 4
+#define WFB_DEFAULT_REPEAT 2
+#define WFB_MAX_STATE_SAMPLES (WFB_MAX_REPS * WFB_MAX_REPEAT)
+#define WFB_MAX_PAIR_SAMPLES ((WFB_MAX_REPS + 1) * WFB_MAX_REPEAT * WFB_MAX_VARIANTS)
+// The predecessor of the first run of a --pair invocation: no arm of ours ran before it.
+#define WFB_PREV_NONE 255u
 
-// --pair: variants separated by ":::" after "--", each "LABEL cmd args...". Each round starts one
-// slot later (A B C, B C A, C A B, ...), so every variant runs in every slot and none follows itself
-// more than another; every sample is printed in run order, then medians and per-round ratios of
-// each variant against the first.
-static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src_bytes, FILE* raw, int sibling, double sib_max)
+// One timed run of --pair, in run order. `prev` is the arm whose process ran just before this one.
+typedef struct WfbPairSample WfbPairSample;
+struct WfbPairSample
+{
+    uint64_t wall_ns;
+    uint32_t round;
+    uint8_t arm;
+    uint8_t prev;
+};
+
+// The counted samples of one arm in one state (after itself, or after another arm).
+typedef struct WfbArmState WfbArmState;
+struct WfbArmState
+{
+    double median_ns;
+    double q1_ns;
+    double q3_ns;
+    uint32_t count;
+};
+
+typedef struct WfbArmSummary WfbArmSummary;
+struct WfbArmSummary
+{
+    WfbArmState self;
+    WfbArmState other;
+};
+
+// The arm at `position` of a --pair round: arms run in the order given, each `repeat` times in a row
+// (A A B B C C with the default 2). The order is the same every round: rotating the start slot, as
+// --pair once did, makes a two-arm round start with the arm the previous round ended with, so the
+// rounds alternate between states (#5266). Which state a sample is in is read from its predecessor.
+static uint32_t wfb_pair_order(uint32_t position, uint32_t repeat)
+{
+    const uint32_t result = position / repeat;
+    return result;
+}
+
+static WfbArmState wfb_arm_state(const uint64_t* values, uint32_t count)
+{
+    WfbArmState result;
+    memset(&result, 0, sizeof(result));
+    result.count = count;
+    if (count > 0u)
+    {
+        uint64_t sorted[WFB_MAX_STATE_SAMPLES];
+        memcpy(sorted, values, (size_t)count * sizeof(uint64_t));
+        qsort(sorted, (size_t)count, sizeof(uint64_t), wfb_cmp_u64);
+        const uint32_t middle = count / 2u;
+        result.median_ns = (count % 2u == 1u) ? (double)sorted[middle] : 0.5 * ((double)sorted[middle - 1u] + (double)sorted[middle]);
+        result.q1_ns = (double)sorted[count / 4u];
+        result.q3_ns = (double)sorted[(3u * count) / 4u];
+    }
+    return result;
+}
+
+// Splits each arm's counted samples by state: after a run of the same arm, or after another arm's
+// (or, for the very first run, after none). Round 0 is warm-up: its first timed run reads high while
+// the machine settles, so no round-0 sample is counted.
+static void wfb_pair_summarize(const WfbPairSample* samples, uint32_t sample_count, uint32_t arm_count, WfbArmSummary* out)
+{
+    static uint64_t self_values[WFB_MAX_STATE_SAMPLES];
+    static uint64_t other_values[WFB_MAX_STATE_SAMPLES];
+    for (uint32_t arm = 0u; arm < arm_count; arm += 1u)
+    {
+        uint32_t self_count = 0u;
+        uint32_t other_count = 0u;
+        for (uint32_t i = 0u; i < sample_count; i += 1u)
+        {
+            const WfbPairSample* sample = &samples[i];
+            const bool counted = sample->round > 0u && sample->arm == arm;
+            if (counted && sample->prev == arm && self_count < WFB_MAX_STATE_SAMPLES)
+            {
+                self_values[self_count] = sample->wall_ns;
+                self_count += 1u;
+            }
+            else if (counted && sample->prev != arm && other_count < WFB_MAX_STATE_SAMPLES)
+            {
+                other_values[other_count] = sample->wall_ns;
+                other_count += 1u;
+            }
+        }
+        out[arm].self = wfb_arm_state(self_values, self_count);
+        out[arm].other = wfb_arm_state(other_values, other_count);
+    }
+}
+
+// Ratio of two arms' medians in one state; NaN when either has no sample in it or the base median is not positive.
+static double wfb_state_ratio(const WfbArmState* arm, const WfbArmState* base)
+{
+    const double result = (arm->count > 0u && base->count > 0u && base->median_ns > 0.0) ? arm->median_ns / base->median_ns : NAN;
+    return result;
+}
+
+static void wfb_print_state(const char* name, const WfbArmState* state)
+{
+    if (state->count > 0u)
+    {
+        printf("after %s med=%8.3f ms (q1 %.3f q3 %.3f, n=%u)", name, state->median_ns * 1e-6, state->q1_ns * 1e-6, state->q3_ns * 1e-6, state->count);
+    }
+    else
+    {
+        printf("after %s med=       - ms (n=0)", name);
+    }
+}
+
+static void wfb_print_ratio(const char* name, double ratio)
+{
+    if (isfinite(ratio))
+    {
+        printf("after %s %.4f", name, ratio);
+    }
+    else
+    {
+        printf("after %s -", name);
+    }
+}
+
+// --pair: variants separated by ":::" after "--", each "LABEL cmd args...". After one untimed run of
+// each arm ("first"), round 0 (warm-up, printed as "warmup") and rounds 1..reps run every arm `repeat`
+// times in a row, in the order given (wfb_pair_order). Every run is printed in run order with the arm
+// before it and its state; the summary gives each arm's medians after itself and after another arm,
+// and the ratio of each to the first arm's in the same state. The after-itself ratio is the one a
+// build lives in: a build starts the same compiler again and again.
+static int wfb_pair_main(char** groups, int ngroups_args, int reps, int repeat, uint64_t src_bytes, FILE* raw, int sibling, double sib_max)
 {
     int result;
     bool done = false;
@@ -797,13 +928,15 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src
         nv += 1;
         i = j + 1;
     }
-    if (nv < 1 || reps < 1)
+    if (nv < 1 || reps < 1 || repeat < 1 || repeat > WFB_MAX_REPEAT)
     {
         result = 2;
     }
     else
     {
-        static uint64_t walls[WFB_MAX_VARIANTS][WFB_MAX_REPS];
+        static WfbPairSample samples[WFB_MAX_PAIR_SAMPLES];
+        uint32_t sample_count = 0u;
+        uint32_t prev = WFB_PREV_NONE;
         for (int v = 0; v < nv; v += 1)
         {
             WfbRun first;
@@ -814,16 +947,18 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src
                 break;
             }
             fprintf(raw, "first label=%s wall_ns=%llu faults=%ld\n", var_label[v], (unsigned long long)first.wall_ns, first.faults);
+            prev = (uint32_t)v;
         }
         if (!done)
         {
+            const uint32_t round_runs = (uint32_t)nv * (uint32_t)repeat;
             WfbSibling sw;
             wfb_sibling_begin(&sw, sibling);
-            for (int r = 0; !done && r < reps; r += 1)
+            for (int r = 0; !done && r <= reps; r += 1)
             {
-                for (int k = 0; k < nv; k += 1)
+                for (uint32_t slot = 0u; slot < round_runs; slot += 1u)
                 {
-                    const int v = (r + k) % nv;
+                    const uint32_t v = wfb_pair_order(slot, (uint32_t)repeat);
                     WfbRun cur;
                     if (!wfb_spawn_wait4(var_argv[v], &cur))
                     {
@@ -831,33 +966,159 @@ static int wfb_pair_main(char** groups, int ngroups_args, int reps, uint64_t src
                         done = true;
                         break;
                     }
-                    walls[v][r] = cur.wall_ns;
-                    fprintf(raw, "sample round=%d slot=%d label=%s wall_ns=%llu faults=%ld rss_kb=%ld\n", r, k, var_label[v],
-                            (unsigned long long)cur.wall_ns, cur.faults, cur.maxrss_kb);
+                    WfbPairSample* sample = &samples[sample_count];
+                    sample->wall_ns = cur.wall_ns;
+                    sample->round = (uint32_t)r;
+                    sample->arm = (uint8_t)v;
+                    sample->prev = (uint8_t)prev;
+                    sample_count += 1u;
+                    const char* prev_label = (prev == WFB_PREV_NONE) ? "-" : var_label[prev];
+                    const char* state = (prev == v) ? "self" : "other";
+                    fprintf(raw, "%s round=%d slot=%u label=%s prev=%s state=%s wall_ns=%llu faults=%ld rss_kb=%ld\n", (r == 0) ? "warmup" : "sample", r, slot,
+                            var_label[v], prev_label, state, (unsigned long long)cur.wall_ns, cur.faults, cur.maxrss_kb);
+                    prev = v;
                 }
             }
             if (!done)
             {
                 const double sib_pct = wfb_sibling_end(&sw);
-                if (sibling >= 0) printf("pair | rounds=%d | sibling cpu%d busy %.2f%%\n", reps, sibling, sib_pct);
-                else printf("pair | rounds=%d | no SMT sibling online\n", reps);
+                WfbArmSummary summary[WFB_MAX_VARIANTS];
+                wfb_pair_summarize(samples, sample_count, (uint32_t)nv, summary);
+                printf("pair | rounds=%d after warm-up round 0 | %d runs of each arm in a row", reps, repeat);
+                if (sibling >= 0) printf(" | sibling cpu%d busy %.2f%%\n", sibling, sib_pct);
+                else printf(" | no SMT sibling online\n");
                 for (int v = 0; v < nv; v += 1)
                 {
-                    const double med = wfb_median_u64(walls[v], reps) * 1e-6;
-                    printf("  %-24s med=%8.3f ms", var_label[v], med);
-                    if (src_bytes > 0u) printf(" (%5.3f GB/s)", (double)src_bytes / (med * 1e6));
+                    const WfbArmSummary* arm = &summary[v];
+                    printf("  %-24s ", var_label[v]);
+                    // GB/s follows the state it is computed from: after itself, or after other when no run followed itself.
+                    const bool gbs_self = arm->self.count > 0u;
+                    const bool gbs_other = !gbs_self && arm->other.count > 0u;
+                    wfb_print_state("itself", &arm->self);
+                    if (src_bytes > 0u && gbs_self && arm->self.median_ns > 0.0) printf(" %5.3f GB/s", (double)src_bytes / arm->self.median_ns);
+                    printf(" | ");
+                    wfb_print_state("other", &arm->other);
+                    if (src_bytes > 0u && gbs_other && arm->other.median_ns > 0.0) printf(" %5.3f GB/s", (double)src_bytes / arm->other.median_ns);
                     if (v > 0)
                     {
-                        double ratio[WFB_MAX_REPS];
-                        for (int r = 0; r < reps; r += 1) ratio[r] = (double)walls[v][r] / (double)walls[0][r];
-                        qsort(ratio, (size_t)reps, sizeof(double), wfb_cmp_double);
-                        printf(" | per-round ratio to %s: median %.4f (quartiles %.4f %.4f)", var_label[0], ratio[reps / 2], ratio[reps / 4], ratio[(3 * reps) / 4]);
+                        printf(" | to %s: ", var_label[0]);
+                        wfb_print_ratio("itself", wfb_state_ratio(&arm->self, &summary[0].self));
+                        printf(", ");
+                        wfb_print_ratio("other", wfb_state_ratio(&arm->other, &summary[0].other));
                     }
                     printf("\n");
                 }
                 result = wfb_sibling_ok(sib_pct, sib_max, sibling) ? 0 : 3;
             }
         }
+    }
+    return result;
+}
+
+// Builds a --pair sequence from per-state times: rounds 0..rounds, arms in `order` (one entry per run of a round,
+// `order_count` entries; when `rotate`, each round starts one entry later, as --pair once did), with arm a's run taking
+// self_ns[a] after itself, other_ns[a] after another arm, and round0_ns[a] in round 0 after another arm.
+static uint32_t wfb_self_test_sequence(WfbPairSample* out, uint32_t rounds, const uint8_t* order, uint32_t order_count, bool rotate,
+                                       const uint64_t* self_ns, const uint64_t* other_ns, const uint64_t* round0_ns, uint32_t first_prev)
+{
+    uint32_t count = 0u;
+    uint32_t prev = first_prev;
+    for (uint32_t r = 0u; r <= rounds; r += 1u)
+    {
+        for (uint32_t k = 0u; k < order_count; k += 1u)
+        {
+            const uint32_t arm = order[rotate ? (r + k) % order_count : k];
+            const bool self = prev == arm;
+            WfbPairSample* sample = &out[count];
+            sample->wall_ns = self ? self_ns[arm] : ((r == 0u) ? round0_ns[arm] : other_ns[arm]);
+            sample->round = r;
+            sample->arm = (uint8_t)arm;
+            sample->prev = (uint8_t)prev;
+            count += 1u;
+            prev = arm;
+        }
+    }
+    return count;
+}
+
+// The two-group pattern of #5266 (#5212's radbin_main.c receipts, shaped): the base runs 5.5% slower after the
+// candidate than after itself, the candidate 3% slower after the base, and the base's round-0 sample reads 2% high.
+// With the old one-run rotation the per-round ratios fall in two groups (0.896 and 0.973) and their median lands on
+// round 0 (0.905); by state the ratios are 0.9450 after itself and 0.9226 after the other arm. The second case runs
+// the default design (each arm twice in a row) and must count one sample of each arm in each state a round.
+static int wfb_self_test_pair(void)
+{
+    int result;
+    static WfbPairSample samples[64];
+    const uint64_t self_ns[2] = {
+        1000000u,
+        945000u,
+    };
+    const uint64_t other_ns[2] = {
+        1055000u,
+        973350u,
+    };
+    const uint64_t round0_ns[2] = {
+        1075000u,
+        973350u,
+    };
+    const double want_self = 945000.0 / 1000000.0;
+    const double want_other = 973350.0 / 1055000.0;
+    const uint8_t rotated[2] = {
+        0u,
+        1u,
+    };
+    WfbArmSummary old_design[2];
+    const uint32_t old_count = wfb_self_test_sequence(samples, 6u, rotated, 2u, true, self_ns, other_ns, round0_ns, 1u);
+    wfb_pair_summarize(samples, old_count, 2u, old_design);
+    const double old_self = wfb_state_ratio(&old_design[1].self, &old_design[0].self);
+    const double old_other = wfb_state_ratio(&old_design[1].other, &old_design[0].other);
+    // Rounds 1..6 alternate: each arm follows itself in three and the other arm in three; round 0 is not counted.
+    const bool old_counts = old_design[0].self.count == 3u && old_design[0].other.count == 3u && old_design[1].self.count == 3u && old_design[1].other.count == 3u;
+    // What --pair used to report for the same samples: the median of the seven per-round ratios.
+    uint64_t round_ns[7][2];
+    memset(round_ns, 0, sizeof(round_ns));
+    for (uint32_t i = 0u; i < old_count; i += 1u)
+    {
+        round_ns[samples[i].round][samples[i].arm] = samples[i].wall_ns;
+    }
+    double round_ratio[7];
+    for (uint32_t r = 0u; r < 7u; r += 1u)
+    {
+        round_ratio[r] = (double)round_ns[r][1] / (double)round_ns[r][0];
+    }
+    qsort(round_ratio, 7u, sizeof(double), wfb_cmp_double);
+    const double per_round_median = round_ratio[3];
+    uint8_t doubled[4];
+    for (uint32_t position = 0u; position < 4u; position += 1u)
+    {
+        doubled[position] = (uint8_t)wfb_pair_order(position, WFB_DEFAULT_REPEAT);
+    }
+    WfbArmSummary new_design[2];
+    const uint32_t new_count = wfb_self_test_sequence(samples, 7u, doubled, 4u, false, self_ns, other_ns, round0_ns, 1u);
+    wfb_pair_summarize(samples, new_count, 2u, new_design);
+    const double new_self = wfb_state_ratio(&new_design[1].self, &new_design[0].self);
+    const double new_other = wfb_state_ratio(&new_design[1].other, &new_design[0].other);
+    const bool new_counts = new_design[0].self.count == 7u && new_design[0].other.count == 7u && new_design[1].self.count == 7u && new_design[1].other.count == 7u;
+    const bool old_ok = old_counts && fabs(old_self - want_self) < 1e-12 && fabs(old_other - want_other) < 1e-12;
+    const bool new_ok = new_counts && fabs(new_self - want_self) < 1e-12 && fabs(new_other - want_other) < 1e-12;
+    if (!old_ok)
+    {
+        fprintf(stderr, "FAIL self-test 8 (two-group pattern): after itself %.4f (want %.4f), after other %.4f (want %.4f), counts %u %u %u %u (want 3 each)\n", old_self, want_self,
+                old_other, want_other, old_design[0].self.count, old_design[0].other.count, old_design[1].self.count, old_design[1].other.count);
+        result = 1;
+    }
+    else if (!new_ok)
+    {
+        fprintf(stderr, "FAIL self-test 9 (each arm twice in a row): after itself %.4f, after other %.4f, counts %u %u %u %u (want 7 each)\n", new_self, new_other,
+                new_design[0].self.count, new_design[0].other.count, new_design[1].self.count, new_design[1].other.count);
+        result = 1;
+    }
+    else
+    {
+        printf("wf_bench --self-test: --pair by state 2/2 PASS (two-group pattern: after itself %.4f, after other %.4f, in the one-run rotation and with each arm twice in a row; "
+               "the old per-round median read %.4f)\n", old_self, old_other, per_round_median);
+        result = 0;
     }
     return result;
 }
@@ -869,6 +1130,7 @@ int main(int argc, char** argv)
     int cpu = 2;
     int reps = 11;
     int perf_reps = 0;
+    int repeat = WFB_DEFAULT_REPEAT;
     uint64_t src_bytes = 0u;
     double sib_max = 2.0;
     bool pair = false;
@@ -884,7 +1146,11 @@ int main(int argc, char** argv)
     {
         if (strcmp(argv[i], "--self-test") == 0)
         {
-            result = wfb_self_test();
+            result = wfb_self_test_perf();
+            if (result == 0)
+            {
+                result = wfb_self_test_pair();
+            }
             done = true;
             break;
         }
@@ -895,6 +1161,20 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--reps") == 0 && i + 1 < argc)
         {
             reps = atoi(argv[++i]);
+        }
+        else if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc)
+        {
+            const char* text = argv[++i];
+            char* end = NULL;
+            const long value = strtol(text, &end, 10);
+            if (end == text || *end != '\0' || value < 1 || value > WFB_MAX_REPEAT)
+            {
+                fprintf(stderr, "wf_bench: --repeat takes a count from 1 to %d, not '%s'\n", WFB_MAX_REPEAT, text);
+                result = 2;
+                done = true;
+                break;
+            }
+            repeat = (int)value;
         }
         else if (strcmp(argv[i], "--perf-reps") == 0 && i + 1 < argc)
         {
@@ -991,7 +1271,7 @@ int main(int argc, char** argv)
                             }
                             else
                             {
-                                const int rc = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, reps, src_bytes, raw, sibling, sib_max);
+                                const int rc = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, reps, repeat, src_bytes, raw, sibling, sib_max);
                                 if (raw != stdout) fclose(raw);
                                 result = rc;
                             }
@@ -1024,7 +1304,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }
