@@ -4210,6 +4210,22 @@ static void wf_emit_assign_divmod_cold(WfEngine* eng, uint8_t kind, uint32_t lty
     if (cur_reg != qreg) wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, rsz, cur_reg, qreg, 0u, 0u, 0));
 }
 
+// A constant byte offset is computed at full width, modulo 2^64 as the address is (#5310). It keeps the disp32 or
+// imm32 form when it sign-extends from 32 bits.
+static inline bool wf_disp_fits32(uint64_t disp)
+{
+    return (int64_t)disp == (int64_t)(int32_t)disp;
+}
+
+// dst = base + disp for a constant byte offset that does not fit a sign-extended 32-bit field (#5310): movabs, add.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_emit_wide_addr_cold(WfEngine* eng, uint8_t dst, uint8_t base, uint64_t disp)
+{
+    const uint8_t tmp = base != dst ? dst : (dst == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11);
+    wf_emit_movabs_i64_cold(eng, tmp, disp);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RR, 3u, dst, base != dst ? base : tmp, 0u, 0u, 0));
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg)
 {
@@ -4293,12 +4309,23 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
             const uint8_t iop = wf_cassign_ri_lut[kind & 63u];
             if (wf_val_is_imm(rhs) && iop != 0u)
             {
-                int32_t imm = wf_val_disp(rhs);
-                if ((lty & BUSTER_WF_TY_PTR_MASK) != 0u && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN))
+                uint64_t imm = (uint64_t)(int64_t)wf_val_disp(rhs);
+                const bool ptr_step = (lty & BUSTER_WF_TY_PTR_MASK) != 0u && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN);
+                if (ptr_step)
                 {
-                    imm *= (int32_t)wf_type_pointee_size(eng, lty);
+                    const bool zext = (rty & BUSTER_WF_TY_UNSIGNED) != 0u && wf_ty_size_log2(rty) < 3u;
+                    imm = (zext ? (uint64_t)(uint32_t)wf_val_disp(rhs) : imm) * (uint64_t)wf_type_pointee_size(eng, lty);
                 }
-                wf_emit_mop_fast(eng, wf_mop_pack(iop, rsz, cur_reg, 0u, 0u, 0u, imm));
+                if (!ptr_step || wf_disp_fits32(imm))
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(iop, rsz, cur_reg, 0u, 0u, 0u, (int32_t)imm));
+                }
+                else
+                {
+                    // A pointer step past signed 32 bits (#5310): movabs it, then add or subtract it whole.
+                    wf_emit_movabs_i64_cold(eng, r_safe, imm);
+                    wf_emit_mop_fast(eng, wf_mop_pack(kind == WF_TOK_ADD_ASSIGN ? WF_MOP_ADD_RR : WF_MOP_SUB_RR, 3u, cur_reg, r_safe, 0u, 0u, 0));
+                }
             }
             else if (wf_val_is_imm(rhs) && (kind == WF_TOK_SHL_ASSIGN || kind == WF_TOK_SHR_ASSIGN))
             {
@@ -4774,8 +4801,19 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
                 const uint32_t scale = wf_type_pointee_size(eng, lty);
                 if (wf_val_is_imm(rhs))
                 {
-                    const int32_t scaled = wf_val_disp(rhs) * (int32_t)scale;
-                    wf_emit_mop_fast(eng, wf_mop_pack(kind == WF_TOK_PLUS ? WF_MOP_ADD_RI : WF_MOP_SUB_RI, 3u, dst_reg, 0u, 0u, 0u, scaled));
+                    const bool zext = (rty & BUSTER_WF_TY_UNSIGNED) != 0u && wf_ty_size_log2(rty) < 3u;
+                    const uint64_t ival = zext ? (uint64_t)(uint32_t)wf_val_disp(rhs) : (uint64_t)(int64_t)wf_val_disp(rhs);
+                    const uint64_t scaled = ival * (uint64_t)scale;
+                    if (wf_disp_fits32(scaled))
+                    {
+                        wf_emit_mop_fast(eng, wf_mop_pack(kind == WF_TOK_PLUS ? WF_MOP_ADD_RI : WF_MOP_SUB_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)scaled));
+                    }
+                    else
+                    {
+                        const uint8_t tmp = (dst_reg == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
+                        wf_emit_movabs_i64_cold(eng, tmp, scaled);
+                        wf_emit_mop_fast(eng, wf_mop_pack(kind == WF_TOK_PLUS ? WF_MOP_ADD_RR : WF_MOP_SUB_RR, 3u, dst_reg, tmp, 0u, 0u, 0));
+                    }
                 }
                 else
                 {
@@ -6726,22 +6764,33 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
     const uint8_t sreg_v = wf_sreg[rb + vsp];
     const uint8_t pk = tile->kind[p];
 
-    if (pk == WF_TOK_ARROW)
+    // `.` comes here from the postfix loop only when its member offset carries the displacement past 32 bits (#5310).
+    if (pk == WF_TOK_ARROW || pk == WF_TOK_DOT)
     {
         if (p + 1u < end)
         {
+            const bool is_dot = pk == WF_TOK_DOT;
             const uint8_t base_reg = wf_val_reg(vtop);
-            const WfVal mf = wf_member_lookup(eng, wf_val_arrow_struct_id(eng, vtop), tile->data[p + 1u]);
+            const uint32_t sid = is_dot ? wf_val_struct_id(vtop) : wf_val_arrow_struct_id(eng, vtop);
+            const WfVal mf = wf_member_lookup(eng, sid, tile->data[p + 1u]);
             eng->expr_io[1] = (uint64_t)(p + 2u);
-            if (!wf_val_is_lval(vtop))
+            if (!is_dot && !wf_val_is_lval(vtop))
             {
                 result = mf | (uint64_t)base_reg;
             }
             else
             {
-                const uint32_t disp = (uint32_t)wf_val_disp(mf) + (uint32_t)wf_val_disp(vtop);
-                const uint32_t fl = wf_val_is_stack(vtop) ? BUSTER_WF_VAL_STACK : 0u;
-                result = (uint64_t)((uint32_t)mf | (uint32_t)base_reg | fl) | ((uint64_t)disp << 32);
+                const uint64_t disp = (uint64_t)(int64_t)wf_val_disp(mf) + (uint64_t)(int64_t)wf_val_disp(vtop);
+                if (wf_disp_fits32(disp))
+                {
+                    const uint32_t fl = wf_val_is_stack(vtop) ? BUSTER_WF_VAL_STACK : 0u;
+                    result = (uint64_t)((uint32_t)mf | (uint32_t)base_reg | fl) | ((uint64_t)(uint32_t)disp << 32);
+                }
+                else
+                {
+                    wf_emit_wide_addr_cold(eng, sreg_v, base_reg, disp);
+                    result = (uint64_t)((uint32_t)mf | (uint32_t)sreg_v);
+                }
             }
         }
         else
@@ -6819,14 +6868,21 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
             {
                 uint8_t br = wf_val_reg(vtop);
                 uint32_t fl = BUSTER_WF_VAL_LVAL;
-                int32_t disp = (int32_t)(datas[p + 1u] * stride);
+                uint64_t disp = (uint64_t)(int64_t)(int32_t)datas[p + 1u] * (uint64_t)stride;
                 if ((vtop & BUSTER_WF_VAL_LVAL) != 0u)
                 {
-                    if ((bty & BUSTER_WF_TY_ARRAY) != 0u) { fl |= wf_val_is_stack(vtop) ? BUSTER_WF_VAL_STACK : 0u; disp += wf_val_disp(vtop); }
+                    if ((bty & BUSTER_WF_TY_ARRAY) != 0u) { fl |= wf_val_is_stack(vtop) ? BUSTER_WF_VAL_STACK : 0u; disp += (uint64_t)(int64_t)wf_val_disp(vtop); }
                     else { wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, br, wf_val_disp(vtop)); br = sreg_v; }
                 }
+                if (!wf_disp_fits32(disp))
+                {
+                    wf_emit_wide_addr_cold(eng, sreg_v, br, disp);
+                    br = sreg_v;
+                    fl = BUSTER_WF_VAL_LVAL;
+                    disp = 0u;
+                }
                 eng->expr_io[1] = (uint64_t)(p + 3u);
-                result = wf_val_pack(br, fl, elem_ty, disp);
+                result = wf_val_pack(br, fl, elem_ty, (int32_t)disp);
                 done = true;
             }
             else
@@ -7717,6 +7773,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     if (__builtin_expect(is_arr && ((uint32_t)vtop & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u, 0)) goto wf_postfix_cold;
                     uint8_t base_reg = wf_val_reg(vtop);
                     const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
+                    int32_t dot_disp;
+                    if (__builtin_expect(!is_arr && __builtin_add_overflow(wf_val_disp(mf), wf_val_disp(vtop), &dot_disp), 0)) goto wf_postfix_cold;
                     const uint32_t need_ld = (uint32_t)(is_arr && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
                     wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
                     mc += need_ld;
