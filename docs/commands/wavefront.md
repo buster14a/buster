@@ -345,6 +345,13 @@ compiled them all.
     about once there. The skipped-group scan makes that call between blocks, not inside its event loop, where a
     call kept the loop's state on the stack: on the 9700X `sqlite3.c`'s LEX stage retired 0.17 M more
     instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
+  - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
+    expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
+    and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
+    value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
+    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array, a
+    string literal inside the index, and, until the shared unescaper decodes them (#5345), a `\u` or `\U` escape in
+    any literal and a `\x` or octal escape in a wide one.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
