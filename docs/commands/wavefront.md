@@ -281,6 +281,19 @@ compiled them all.
     directive before the tile text lexed ahead of it is expanded, so a directive that reads the counter while
     such text waits undoes its read and stops the lex at its `#`, as `#define` does (`wf_pp_eval_if_cold`);
     an `#elif` found while skipping is evaluated when the next lex starts (`wf_lex_resume_elif_cold`).
+  - `splice_skip.c` ([#5293](https://github.com/buster14a/buster/issues/5293)): in a skipped group a `#` is a
+    directive only at the start of a logical line. A `#endif`, `#else`, `#elif` or `#if` that begins the
+    physical line after a splice continues the line before it (a directive or code line, a `//` comment, a
+    quote), unless only whitespace and comments precede it there (spaces, `/* c */`, `/* " */`, a block comment
+    across lines). Its two includes of `splice_skip.h` check the same rule in include-guard detection. A CRLF copy
+    (`splice_skip_crlf`, written by `check.sh`) runs too, and both at every tile target from 16 to 80. Joining
+    splices inside tokens and directive names belong to `splice_token` ([#5312](https://github.com/buster14a/buster/issues/5312)).
+    The skipped-group scan and the guard scan take the logical-line check only for a line-start `#` whose newline
+    may be escaped (`wf_skip_hash_class` 2: a `\` or CR before it): `wf_skip_hash_after_splice_cold` lexes forward
+    from where the group's last check stopped, with comment, quote and splice state, so a group's text is lexed
+    about once there. The skipped-group scan makes that call between blocks, not inside its event loop, where a
+    call kept the loop's state on the stack: on the 9700X `sqlite3.c`'s LEX stage retired 0.17 M more
+    instructions with it inside, 0.03 M (0.18%) with it outside, for about 5,500 candidate `#`s in 2,600 groups.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
