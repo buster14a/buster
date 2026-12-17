@@ -11,7 +11,7 @@
 #include "buster/compiler/c_wavefront_predefs_baked.h"
 #endif
 // Defined below; the lexer and preprocessor units included next call it. Declared here, not in
-// c_wavefront_base.h, so that tools including only the header (wf_kernels.c) see no unused static declaration.
+// c_wavefront_base.h, so that a tool including only the header sees no unused static declaration.
 BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
 BUSTER_WF_COLD
