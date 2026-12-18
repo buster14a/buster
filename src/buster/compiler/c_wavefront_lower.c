@@ -1322,22 +1322,8 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
     const uint32_t* const datas = eng->tile->data;
     int64_t result = 0;
     uint32_t q = p;
-    bool ucn = false;
-    bool numeric = false;
     while (q < limit && kinds[q] == WF_TOK_STR)
     {
-        const uint32_t d = datas[q];
-        // \u, \U and a wide literal's \x or octal escapes are not folded yet (#5345).
-        const uint32_t raw_end = (uint32_t)wf_scan_string(eng->src, d, eng->src_arena_cap);
-        uint32_t i = d + 1u;
-        while (i + 1u < raw_end)
-        {
-            const uint8_t e = eng->src[i + 1u];
-            const bool esc = eng->src[i] == '\\';
-            ucn = ucn || (esc && (e == 'u' || e == 'U'));
-            numeric = numeric || (esc && (e == 'x' || (e >= '0' && e <= '7')));
-            i += esc ? 2u : 1u;
-        }
         q += 1u;
     }
     const uint32_t width = wf_str_adj_width(eng, p, q);
@@ -1364,14 +1350,6 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
     if (close >= limit)
     {
         wf_fail_cold(eng, "a subscript of a string literal has no closing ']'");
-    }
-    else if (ucn)
-    {
-        wf_fail_cold(eng, "a string literal with a \\u or \\U escape subscripted in a constant expression is not supported");
-    }
-    else if (numeric && width > 1u)
-    {
-        wf_fail_cold(eng, "a wide string literal with a \\x or octal escape subscripted in a constant expression is not supported");
     }
     else if (nested)
     {

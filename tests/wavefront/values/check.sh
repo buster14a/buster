@@ -10,13 +10,14 @@
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
-# does not fold (#5343), and must fail with a diagnostic instead of compiling.
+# does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
+# adjacent pieces with two encoding prefixes. Each must fail with a diagnostic instead of compiling.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr ucn"
 tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
@@ -257,10 +258,15 @@ int x = "abc"[-1];
 int x[] = { 1, "7"[2] };
 int x = L"ab"[3];
 int x = "ab" "c"[4];
-int x = u"\u00e9"[0];
-int x = L"\x100"[0];
 int x = "ab"["c"[0]];
 void f(void) { switch (0) { case "abc"[9]: break; } }
+unsigned short x[] = u"\x10000";
+unsigned x[] = U"\x100000000";
+const void* x = u"a" "\x12345";
+unsigned long x = sizeof(u"\x10000");
+const void* x = u"a" U"b";
+const void* x = u8"a" L"b";
+int f(void) { return sizeof(L"a" u"b"); }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
 refuse_bad=0
