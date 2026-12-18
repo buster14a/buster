@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-#ifndef BUSTER_PROFILE_ORDER_H
-#define BUSTER_PROFILE_ORDER_H
+#pragma once
 
 #include <stdint.h>
 
@@ -20,5 +19,3 @@ static uint64_t profile_ab_tree(uint64_t round, uint64_t position, uint64_t tree
     const uint64_t first = place == 0 ? 0 : place % 2 == 1 ? (place + 1) / 2 : tree_count - place / 2;
     return (first + row) % tree_count;
 }
-
-#endif

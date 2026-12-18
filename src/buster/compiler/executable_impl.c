@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Private executable writer bodies. executable.c includes these for DYNAMIC, EXECUTABLE, fuzz DRIVER and standalone users.
+#include "buster/base.h"
 
 static uint64_t executable_align(uint64_t value, uint64_t alignment)
 {
@@ -7357,7 +7358,7 @@ static __attribute__((noinline)) void executable_resolve_symbols(Link* link, Exe
         // the symbols' phase of 180,000 functions from 202 to 232 us). Any other block goes whole, by masks of what
         // its symbols are.
         const __mmask16 plain_lanes = (__mmask16)(defined & ~tls & ~ifuncs);
-        if (__builtin_expect(plain_lanes == lanes, 1))
+        if (BUSTER_LIKELY(plain_lanes == lanes))
         {
             executable_resolve_plain(shared, block, lanes, atoms, preempted, stubbed, value_of, slot_of, reference_of, address_of, got, base);
         }

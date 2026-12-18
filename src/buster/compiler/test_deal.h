@@ -8,8 +8,7 @@
 // run every item once. The runner's shards also have a deal that simulates each shard's schedule
 // (test_deal_scheduled), for costs that name the runner's CPUs (#2031), and its memory where they name it too, and the
 // order in which it then starts a shard's items (test_deal_run_order, #2658).
-#ifndef BUSTER_TEST_DEAL_INCLUDED
-#define BUSTER_TEST_DEAL_INCLUDED
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -186,5 +185,3 @@ static inline __attribute__((unused)) void test_deal_scheduled(const uint64_t* w
         loads[best] += weights[item];
     }
 }
-
-#endif

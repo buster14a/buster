@@ -15,8 +15,7 @@
 // The names below are glibc's on purpose: the function-like macros send every call in the engine and its drivers
 // through here, including calls written later. `struct stat` and `struct statfs` are the kernel's own on x86-64.
 // A new glibc function needs a line here; wf_gates' build gate lists what the driver's object still asks glibc for.
-#ifndef BUSTER_C_WAVEFRONT_SYS_H
-#define BUSTER_C_WAVEFRONT_SYS_H
+#pragma once
 
 // True while glibc has not initialised: set and cleared by the driver that owns the entry point.
 static bool wf_libc_late;
@@ -24,7 +23,7 @@ static void (*wf_libc_late_init)(void);
 
 static inline void wf_libc_need(void)
 {
-    if (__builtin_expect(wf_libc_late, 0))
+    if (BUSTER_UNLIKELY(wf_libc_late))
     {
         wf_libc_late_init();
     }
@@ -275,5 +274,3 @@ static inline uint32_t wf_str_u32(char* out, uint32_t value)
     }
     return count;
 }
-
-#endif

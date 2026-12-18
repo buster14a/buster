@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Host execution only: the instruction set this executable itself needs, not what a generated program may use.
-#ifndef BUSTER_HOST_ISA_H
-#define BUSTER_HOST_ISA_H
+#pragma once
 
 // The host compiler's ISA: AVX-512 with these extensions, nothing narrower (the owner's decision of 2026-11-17,
 // #2924). Each function has one implementation, the vector one; a build for a host without them stops here.
@@ -14,4 +13,3 @@
 #error "buster's host needs AVX-512 F, BW, VL, DQ, CD, VBMI, VBMI2, VPOPCNTDQ, BITALG and VNNI, GFNI, VAES, AES, BMI, BMI2, LZCNT, POPCNT and XSAVE: build with BUSTER_HOST_ARCH=native on such a CPU, znver5 or vector"
 #endif
 #include <immintrin.h>
-#endif

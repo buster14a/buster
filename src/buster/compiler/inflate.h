@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-#ifndef BUSTER_INFLATE_ZLIB_H
-#define BUSTER_INFLATE_ZLIB_H
+#pragma once
 
 #include <stdint.h>
 
@@ -24,5 +23,3 @@ typedef enum InflateError
 // import.c's ELF32 normalization calls it from unity units that may not include inflate.c, where the
 // definition (in the units that do) still resolves it; a unit with neither must not fail to link for it.
 __attribute__((weak)) InflateError inflate_zlib(const uint8_t* input, uint64_t input_length, uint8_t* output, uint64_t size);
-
-#endif

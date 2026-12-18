@@ -12,8 +12,7 @@
 // logical operators at GNU ld's precedences, the ternary operator, and the calls ABSOLUTE, ADDR, SIZEOF,
 // LOADADDR, ALIGN, MAX, MIN and ASSERT. Anything else is a parse failure at its offset, named by the caller;
 // MEMORY regions and sections placed into them are not in the subset.
-#ifndef BUSTER_LINKER_SCRIPT_INCLUDED
-#define BUSTER_LINKER_SCRIPT_INCLUDED
+#pragma once
 
 typedef struct LinkerScriptExpr LinkerScriptExpr;
 struct LinkerScriptExpr
@@ -1829,5 +1828,3 @@ static __attribute__((unused)) bool linker_script_glob(String8 pattern, String8 
     result = !mismatched && p >= pattern.length;
     return result;
 }
-
-#endif
