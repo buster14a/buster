@@ -23,8 +23,8 @@
 # since #2559) unless --config says Release or Debug; Release is the configuration every timing and benchmark measures,
 # and the default of the command that exists to measure (shifts). It runs at most one compile per core of the CPUs it may run on, and when it builds the executable,
 # build/cmake/VARIANT/CONFIG/compiler, it publishes that file as build/compiler (a hard link, the same file), the
-# linker's executable built with it, CONFIG/buster-ld, as build/buster-ld (#5465), and its configuration's compile
-# commands as build/compile_commands.json, once the build has succeeded. Builds of one tree, and publications, wait
+# linker's executable built with it in Release (or by --target buster-ld), CONFIG/buster-ld, as build/buster-ld
+# (#5465), and its configuration's compile commands as build/compile_commands.json, once the build has succeeded. Builds of one tree, and publications, wait
 # for each other.
 #
 # print-compile-flags, print-sanitizer-flags, print-host-flags and print-sources print expanded arguments and source
@@ -518,8 +518,9 @@ build()
 
 # Publishes the configuration's executable as build/compiler, a hard link to it (or a copy where the file system has
 # none), renamed into place, its buster-ld as build/buster-ld the same way, and its compile commands as
-# build/compile_commands.json, each only when it changed. A tree without buster-ld (a fuzzing tree's default build
-# leaves it out) removes the published one, so that build/buster-ld is never another build's beside build/compiler.
+# build/compile_commands.json, each only when it changed. A build that didn't build buster-ld (Develop, Debug or a
+# fuzzing tree, unless --target names it: with_linker is 0) removes the published one, even where an earlier build
+# left one in the tree, so that build/buster-ld is never another build's beside build/compiler.
 # Publications wait for each other.
 publish()
 {
@@ -533,7 +534,7 @@ publish()
         cp -f -- "$tree/$config/compile_commands.json" "$commands" || { rm -f -- "$commands"; return 1; }
         changed=1
     fi
-    if [ -f "$linker" ] && [ ! "$root/build/buster-ld" -ef "$linker" ]; then
+    if [ "$with_linker" = 1 ] && [ ! "$root/build/buster-ld" -ef "$linker" ]; then
         ln -f -- "$linker" "$next_linker" 2> /dev/null || cp -f -- "$linker" "$next_linker" ||
             { rm -f -- "$commands" "$next_linker"; return 1; }
     fi
@@ -544,28 +545,41 @@ publish()
     fi
     if [ -f "$next_linker" ]; then
         mv -f -T -- "$next_linker" "$root/build/buster-ld"
-    elif [ ! -f "$linker" ]; then
+    elif [ "$with_linker" = 0 ]; then
         rm -f -- "$root/build/buster-ld"
     fi
     if [ "$changed" = 1 ]; then
         mv -f -T -- "$commands" "$root/build/compile_commands.json"
     fi
     flock -u "$publication"
-    if [ -f "$linker" ]; then
+    if [ "$with_linker" = 1 ]; then
         echo "build.sh: $config: ${binary#"$root/"} and buster-ld, published as build/compiler and build/buster-ld" >&2
     else
         echo "build.sh: $config: ${binary#"$root/"}, published as build/compiler" >&2
     fi
 }
 
+# The default build's targets: the executable, and in Release outside a fuzzing tree buster-ld too, which CMake leaves
+# out of `all` since, one whole -O3 unit, it would slow Develop's edit loop (#5465).
+products=(all)
+with_linker=0
+if [ "$config" = Release ] && [ "${BUSTER_FUZZ_AVAILABLE:-0}" != 1 ]; then
+    products+=(buster-ld)
+    with_linker=1
+fi
+
 case "$command" in
     build)
         if [ "${#targets[@]}" -eq 0 ]; then
-            build
+            build "${products[@]}"
             publish
             phase publish
         else
             build "${targets[@]}"
+            with_linker=0
+            for target in "${targets[@]}"; do
+                [ "$target" != buster-ld ] || with_linker=1
+            done
             for target in "${targets[@]}"; do
                 if [ "$target" = compiler ] || [ "$target" = all ] || [ "$target" = buster-ld ]; then
                     publish
@@ -576,7 +590,7 @@ case "$command" in
         fi
         ;;
     test)
-        build
+        build "${products[@]}"
         publish
         flock -u "$lock"
         flock -u "$trees"
@@ -596,7 +610,7 @@ case "$command" in
         run "$cmake" "-DCOMPILER=$checker" "-DIR=$tree/call-graph" -P "$root/cmake/BusterCallGraph.cmake"
         ;;
     shifts)
-        build compiler shifts
+        build compiler shifts "${products[@]:1}"
         publish
         IFS=';' read -r -a shifted <<< "$shift_bytes"
         for bytes in "${shifted[@]}"; do

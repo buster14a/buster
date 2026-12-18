@@ -2845,7 +2845,7 @@ static void check_driver(void)
         "case $1 in\n"
         "    version) version_at_least \"$2\" \"$3\" ;;\n"
         "    describe) cmake=$2; describe sanitizer-flags | tr '\\n' '\\0' ;;\n"
-        "    publish) failure=$2; publish ;;\n"
+        "    publish) failure=$2; with_linker=0; [ ! -f \"$linker\" ] || with_linker=1; publish ;;\n"
         "esac\n", file) == EOF || fclose(file) != 0)
     {
         fail("can't finish the driver fixture script");

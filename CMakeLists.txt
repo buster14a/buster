@@ -402,13 +402,11 @@ function(buster_compile_commands target)
 endfunction()
 buster_compile_commands(compiler)
 
-# buster-ld, the linker's executable (docs/commands/foreign-driver.md): one unity unit with the compiler's host ISA,
-# sanitizer, optimization, linker and launcher, built with it by default and published as build/buster-ld (build.sh),
-# so that the correctness inventory runs the configuration's own (#5465). A fuzzing tree builds the fuzzing entry alone.
-add_executable(buster-ld src/buster/compiler/buster_ld.c)
-if(BUSTER_FUZZ_AVAILABLE)
-    set_target_properties(buster-ld PROPERTIES EXCLUDE_FROM_ALL TRUE)
-endif()
+# buster-ld, the linker's executable (docs/commands/driver.md): one unity unit with the compiler's host ISA, sanitizer,
+# optimization, linker and launcher. build.sh builds it with the compiler in Release, outside fuzzing trees, and
+# publishes it as build/buster-ld, so that the correctness inventory runs the configuration's own (#5465). It is out
+# of `all` because it is one whole -O3 unit: in Develop it took an edit of foreign.c from 4 s to 25 s.
+add_executable(buster-ld EXCLUDE_FROM_ALL src/buster/compiler/buster_ld.c)
 buster_unit_options(buster-ld "")
 set_target_properties(buster-ld PROPERTIES
     LINKER_LANGUAGE C
