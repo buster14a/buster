@@ -1,8 +1,6 @@
 # buster-campaign-inventory 1
 # block	bound_seconds	case	step_name
-machine	300	c008	Benchmark the x86-64 encoder
-object	300	c013	Benchmark the lanes
-object	300	c018	Benchmark the object writer
+machine	300	c013	Benchmark the lanes
 object	300	c020	Benchmark the import path
 object	300	c022	Benchmark the executable writer
 object	300	c024	Benchmark the foreign inputs against mold and wild

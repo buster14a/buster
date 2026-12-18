@@ -54,8 +54,6 @@ fi
 == Test the external tools' diagnostics
 # Fake, missing, quiet and hanging stand-ins for the tools the cross-checks probe; no external tool is needed.
 "$BUSTER_COMPILER" test-tool
-== Test the x86-64 encoder
-"$BUSTER_COMPILER" test-x86-encoder
 == Test the backend's baked tables
 "$BUSTER_COMPILER" test-baked-tables
 == Test zlib decompression of debug sections against gzip's streams

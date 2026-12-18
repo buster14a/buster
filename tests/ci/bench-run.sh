@@ -26,10 +26,10 @@ test "$(cat "$work/baselines/blocks.tsv")" = $'block-0\tbaselines'
 grep -F 'Benchmark-the-floors' "$work/baselines/plan.tsv" > /dev/null
 "$work/bench-run" plan --mode full --selection "$work/selection" --workflow "$root/.github/workflows/9700x.yml" \
     --directory "$work/full" > "$work/full.json"
-jq -e '.include | length == 8' "$work/full.json" > /dev/null
+jq -e '.include | length == 6' "$work/full.json" > /dev/null
 test "$(cut -f2 "$work/full/blocks.tsv" | sort -u | wc -l)" = "$(wc -l < "$work/full/blocks.tsv")"
 test "$(cut -f2 "$work/full/plan.tsv" | sort -u | wc -l)" = "$(wc -l < "$work/full/plan.tsv")"
-test "$(wc -l < "$work/full/blocks.tsv")" -ge 8
+test "$(wc -l < "$work/full/blocks.tsv")" -ge 6
 grep -F 'Benchmark-the-whole-link-against-GNU-ld-lld-mold-and-wild' "$work/full/plan.tsv" > /dev/null
 grep -F 'Benchmark-foreign-string-pooling-through-executable-output' "$work/full/plan.tsv" > /dev/null
 grep -F 'Benchmark-the-floors' "$work/full/plan.tsv" > /dev/null

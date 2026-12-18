@@ -47,7 +47,7 @@ env:
   BUSTER_DEBUG_INFO: '0'
   # The benchmark units leave every row's executable, as they always left a sanitizer build's (#2639): nothing these rows
   # run calls their commands (BUSTER_OMIT_BENCHMARKS, #4617; docs/commands/build.md, "Develop"), and "Confirm the vector
-  # kernels run on this CPU" runs a test, test-x86-encoder.
+  # kernels run on this CPU" runs a test, test-link.
   BUSTER_OMIT_BENCHMARKS: '1'
   # The prepared offline inputs' handoff, which a feedback record names so that its replay prefers them (#1427).
   BUSTER_FEEDBACK_HOSTED_TOOLS: ${{ inputs.hosted-tools }}
@@ -352,7 +352,7 @@ jobs:
 
       - name: Confirm the vector kernels run on this CPU
         # The item's evidence that its executable runs the vector path here (#2033): host_isa.h takes the build's target
-        # (which configuring requires; #2924), and test-x86-encoder runs the AVX-512 encoder on this CPU against its
+        # (which configuring requires; #2924), and test-link runs the AVX-512 encoder and name hashing on this CPU against its
         # semantic checks, which must pass (tools/ci/vector-kernels.sh).
         if: env.BUSTER_SHARD != ''
         run: bash tools/ci/vector-kernels.sh "$RUNNER_TEMP/vector-draw"

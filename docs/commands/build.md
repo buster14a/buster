@@ -414,9 +414,9 @@ C keeps what isn't data: independent oracles, generated inputs, guarded
 memory and the checks themselves. Nothing under `tests/` is a build input:
 no generated C array, `#include` or `#embed` brings it back.
 
-The six `main.c` units (the driver's `main.c`, and `main_unit_x86.c`,
-`main_unit_assembler.c`, `main_unit_link.c`, `main_unit_executable.c` and
-`main_unit_dynamic.c`) share the compiler interfaces and the fixtures used
+The four `main.c` units (the driver's `main.c`, and `main_unit_link.c`,
+`main_unit_executable.c` and `main_unit_dynamic.c`; #5383 folded the x86 and
+assembler units away with their commands) share the compiler interfaces and the fixtures used
 across test families. Production bodies are limited to their consumers, as
 described below. Independent test files are included only by the unit that
 runs them, with the same guard around their command branches. This avoids
@@ -1042,7 +1042,7 @@ hosted alike: `BUSTER_SANITIZER=address|thread|memory` (and the fuzzing builds,
 which are ASan's) leaves out the units `BUSTER_SANITIZER_ON_DEMAND` names,
 Develop's (until #5156 deleted it, `c_lexer_benchmark.c` stayed, since every
 vector item ran its `benchmark-lexer` as its evidence that its CPU runs the
-vector kernels; the evidence is `test-x86-encoder` now). Their stand-ins say that the command is in the builds
+vector kernels; the evidence is `test-link` now). Their stand-ins say that the command is in the builds
 without a sanitizer. No correctness command runs the others, and on a hosted
 runner's shape (4 jobs) they were 29% of a vector or native sanitizer build's
 unit time, 387.4 of 1,324.0 s ([buster-performance#492](https://github.com/buster14a/buster-performance/pull/492)); in a
@@ -1206,7 +1206,7 @@ build's parallel split, put the list's functions of that section first in it.
 - **Shifts:** a shifted link's padding (`.text.buster_shift_padding`, below)
   goes in `.text.buster_start` right before the shift source's first
   function when it has one there (`main.c` and the assembler's, the
-  executable's, the dynamic PIEs' and the x86 units have listed functions),
+  executable's and the dynamic PIEs' units have listed functions),
   so that the shift moves that unit's code there too, and a
   second one (`.text.buster_shift_padding_text`, first in the symbol ordering
   file) goes first in `.text`, so that every unit's code there moves by the

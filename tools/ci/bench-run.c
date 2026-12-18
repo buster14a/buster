@@ -919,7 +919,7 @@ static int bench_self_test(const char* root)
     BenchSelection full;
     good = bench_selection(text_c(valid_selection), true, &full) && bench_plan(workflow, &full, &plan);
     checks += 1;
-    failed += !good || plan.group_count < 8 || plan.group_count > BUSTER_BENCH_GROUPS;
+    failed += !good || plan.group_count < 5 || plan.group_count > BUSTER_BENCH_GROUPS;
     for (uint32_t i = 0; good && i < BUSTER_CHANGES_BENCHMARK_COUNT; i += 1)
     {
         Text selected = text_concat(text_c("measure=,"), text_c(changes_benchmarks[i].name));
@@ -939,26 +939,26 @@ static int bench_self_test(const char* root)
         { "run: ./build/compiler benchmark-lanes", "uses: untrusted/action@main" },
         { "run: ./build/compiler benchmark-lanes", "run: ${{ github.event.comment.body }}" },
         { "needs.changes.outputs.foreign != 'false'", "needs.changes.outputs.unknown != 'false'" },
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',x86-encoder,')", "always()" },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')", "always()" },
         { "      - name: Seal the block or retain its incomplete outcome", "      - name: Unrecognized section end" },
-        { "        id: c008\n", "        id: unexpected\n" },
-        { "        id: c008\n", "" },
-        { "        id: c008\n", "        id: c008\n        id: c008\n" },
-        { "          BUSTER_CAMPAIGN_CASE: c008\n", "" },
-        { "          BUSTER_CAMPAIGN_CASE: c008\n", "          BUSTER_CAMPAIGN_CASE: c013\n" },
-        { "          BUSTER_CAMPAIGN_CASE: c008\n", "          BUSTER_CAMPAIGN_CASE: c008\n          BUSTER_CAMPAIGN_CASE: c008\n" },
-        { "          BUSTER_CAMPAIGN_CASE: c008\n", "          BUSTER_CAMPAIGN_CASE: c008\n          UNTRUSTED: value\n" },
+        { "        id: c013\n", "        id: unexpected\n" },
+        { "        id: c013\n", "" },
+        { "        id: c013\n", "        id: c013\n        id: c013\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c013\n", "" },
+        { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c013\n          BUSTER_CAMPAIGN_CASE: c013\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c013\n          UNTRUSTED: value\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n", "        shell: bash\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n", "" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run != 'true' && matrix.block == 'machine'" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run == 'true' || matrix.block == 'machine'" },
         { "matrix.block == 'machine'", "matrix.block == 'unknown'" },
-        { "env.MEASURE == 'all' || contains(env.MEASURE, ',x86-encoder,')", "" },
+        { "env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')", "" },
     };
     for (size_t i = 0; i < sizeof(workflow_mutants) / sizeof(workflow_mutants[0]); i += 1)
     {
         bool found = false;
-        Text mutant = changes_mutant(workflow, "      - name: Benchmark the x86-64 encoder", workflow_mutants[i].before, workflow_mutants[i].after, &found);
+        Text mutant = changes_mutant(workflow, "      - name: Benchmark the lanes", workflow_mutants[i].before, workflow_mutants[i].after, &found);
         BenchPlan rejected;
         checks += 1;
         failed += !found || bench_plan(mutant, &selection, &rejected);

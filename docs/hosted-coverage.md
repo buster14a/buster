@@ -33,15 +33,16 @@ its own compiler there, so it is vector evidence of `-march=native` builds on
 whichever qualifying CPU models the draw found.
 
 Each drawn item, native or vector, records its target and predicate, then runs
-the vector kernel check (`tools/ci/vector-kernels.sh`): `test-x86-encoder`'s
-semantic checks of the vector encoder, which must pass on that CPU. This is
+the vector kernel check (`tools/ci/vector-kernels.sh`): `test-link`'s
+checks of the link representation, whose programs the vector encoder encodes,
+which must pass on that CPU (`test-x86-encoder` until #5383 deleted it). This is
 direct execution evidence for those kernels, not a counter proving that every
 vector implementation ran. Until #5156 deleted the lexer, the check was
 `benchmark-lexer` over `x86_64_encoder.c`. The verdict
 requires a passing qualified execution of every item. The plain vector
 builder also runs the [seeded failure fixture](../tests/ci/vector-seeds.sh): a
 one-item draw through the real evidence producer and verdict, with a stand-in
-compiler whose `test-x86-encoder` passes, then reports a difference and fails,
+compiler whose `test-link` passes, then reports a difference and fails,
 then crashes. Only the passing run may record the item's kernels and pass the
 verdict.
 
@@ -52,7 +53,6 @@ claim about every kernel or input:
 
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
-| Encoder (`x86_64_encoder.c`) | `test-x86-encoder` | Frozen digests, reference encoders and protected boundaries; see [encoder](commands/x86-encoder.md). |
 | Object writer, linkers and executable writer (`object_writer.c`, `link.c`, `foreign*.c`, `executable*.c`) | `test-object-writer --cross-check`, `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
 
 There is no scalar host build to fall back to: a host without the predicate

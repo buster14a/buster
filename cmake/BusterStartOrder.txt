@@ -10,29 +10,10 @@
 # program's object with clang's own lld command line, in that order: each command's functions that the one before it
 # didn't run, in address order. The C library's functions are the 9700X's static glibc's IFUNC choices (the earlier
 # list, traced in a cloud container, named variants this build doesn't have). Refresh it as docs/commands/build.md says,
-# when the commands' code moves. #5383 deleted `assemble`: its own functions' lines (asm_*, x86_match*, x86_target_*)
-# are gone from the list below, and the other lines of its unit place nothing until the list is traced again.
+# when the commands' code moves. #5383 deleted `assemble` and the two units it ran in: their lines are gone from the
+# list below, which keeps `link-foreign`'s until it is traced again.
 # start-order: 487 addresses, 0 of them in no function; 195 local functions of main.c's units (796 KB) and 150 by name (123 KB)
 main.c lane_threads_report
-main_unit_x86.c main_command
-main_unit_assembler.c main_command
-main_unit_assembler.c template_checks
-main_unit_assembler.c object_write_file
-main_unit_assembler.c arena_release
-main_unit_assembler.c arena_reserve_small
-main_unit_assembler.c arena_reservation_map
-main_unit_assembler.c arena_pool_flush
-main_unit_assembler.c arena_push
-main_unit_assembler.c encode_one
-main_unit_assembler.c instruction_is_valid
-main_unit_assembler.c x86_measure
-main_unit_assembler.c link_initialize
-main_unit_assembler.c link_add_name
-main_unit_assembler.c link_add_symbol
-main_unit_assembler.c x86_encode_16
-main_unit_assembler.c link_groups_valid
-main_unit_assembler.c object_prepare
-main_unit_assembler.c object_build
 - _start
 - _dl_relocate_static_pie
 - _dl_relocate_static_pie_ifunc

@@ -2107,15 +2107,14 @@ static int run_foreign_corpus_tests(int argc, char** argv)
                 .name = "self",
                 .directory = corpus->self,
                 .only_compiler = "clang",
-                .sources = { "src/buster/compiler/main.c", "src/buster/compiler/main_unit_x86.c", "src/buster/compiler/main_unit_assembler.c",
-                             "src/buster/compiler/main_unit_link.c", "src/buster/compiler/main_unit_executable.c", "src/buster/compiler/main_unit_dynamic.c",
-                             "src/buster/compiler/x86_64_encoder_benchmark.c", "src/buster/compiler/lane_benchmark.c",
-                             "src/buster/compiler/object_writer_benchmark.c", "src/buster/compiler/executable_benchmark.c", "src/buster/compiler/import_benchmark.c",
+                .sources = { "src/buster/compiler/main.c", "src/buster/compiler/main_unit_link.c", "src/buster/compiler/main_unit_executable.c",
+                             "src/buster/compiler/main_unit_dynamic.c", "src/buster/compiler/lane_benchmark.c",
+                             "src/buster/compiler/executable_benchmark.c", "src/buster/compiler/import_benchmark.c",
                              "src/buster/compiler/link_benchmark.c", "src/buster/compiler/foreign_benchmark.c", "src/buster/compiler/floors_benchmark.c" },
                 .libraries = { "-lm", "-ldl" },
                 .runs = {
                     { .arguments = { "test-floors-input" } },
-                    { .arguments = { "test-x86-encoder", "--count", "3000" } },
+                    { .arguments = { "test-link" } },
                 },
             };
             char* include = arena_push(&arena, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, 1);

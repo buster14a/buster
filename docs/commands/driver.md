@@ -11,9 +11,8 @@ requirements. [Command index](README.md).
   `link-foreign`, `bake-tables`, `parallel`,
   `check-call-graph`, the profile tools ([profiling](profiling.md)) and the
   `test-*` and `benchmark-*` commands the [command index](README.md) lists.
-  The driver's unit asks each of the other units (`main_unit_x86.c`,
-  `main_unit_assembler.c`, `main_unit_link.c`, `main_unit_executable.c` and
-  `main_unit_dynamic.c`) for the command in turn, then runs its own (#270;
+  The driver's unit asks each of the other units (`main_unit_link.c`,
+  `main_unit_executable.c` and `main_unit_dynamic.c`) for the command in turn, then runs its own (#270;
   [the build guide](build.md) has the units). A command line that names no
   command prints a usage message on standard error and exits with status 1;
   `--help` prints it on standard output and exits with status 0 (the hosted

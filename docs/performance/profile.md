@@ -11,8 +11,8 @@ readers used as qualification oracles remain outside the project.
 
 ```sh
 bash tools/performance/build.sh
-build/performance/capture NEW_CAPTURE_DIR 2 1000000 -- /absolute/buster benchmark-x86-encoder
-build/performance/capture --no-sampling NEW_CONTROL_DIR 2 1000000 -- /absolute/buster benchmark-x86-encoder
+build/performance/capture NEW_CAPTURE_DIR 2 1000000 -- /absolute/buster benchmark-import
+build/performance/capture --no-sampling NEW_CONTROL_DIR 2 1000000 -- /absolute/buster benchmark-import
 build/performance/profile NEW_CAPTURE_DIR /absolute/buster NEW_CAPTURE_DIR/capture.pftrace
 build/performance/trace-query NEW_CAPTURE_DIR/capture.pftrace [START_NS END_NS]
 ```

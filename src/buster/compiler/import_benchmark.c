@@ -9,7 +9,7 @@
 //
 // Run it under the 9700X's lock pinned to one CPU (taskset -c 2 ...). The object cases:
 //   - program: the objects the object writer makes of a generated program of --units units (64 by default) of
-//     --functions workers each (200), like benchmark-object-writer's: about one of synth's translation units each;
+//     --functions workers each (200), about one of synth's translation units each;
 //   - function sections: the same objects with a section per function;
 //   - many sections: one unit of 33,000 functions in sections of their own, past SHN_LORESERVE sections.
 // Each run imports every object of its case into a link of its own (import_object_capacity's room): the time per
@@ -699,7 +699,7 @@ int run_import_benchmark(int argc, char** argv)
         memset(cases, 0, BUSTER_IMPORT_BENCHMARK_CASES * sizeof(ImportBenchmarkCase));
         LinkProgramOptions options = link_program_default_options();
         options.seed = seed;
-        // Program-wide counts, as benchmark-object-writer's: per unit, --functions workers, 8 globals, 2 thread-locals,
+        // Program-wide counts: per unit, --functions workers, 8 globals, 2 thread-locals,
         // 20 strings, an init and a fini function.
         options.units = (uint32_t)units;
         options.functions = (uint32_t)(units * functions);

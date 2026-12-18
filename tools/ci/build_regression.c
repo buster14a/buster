@@ -368,7 +368,6 @@ static void check_standalone_preprocessing(void)
         const char* entry;
     } files[] = {
         { "src/buster/compiler/lane_test.c", "run_lane_tests(" },
-        { "src/buster/compiler/x86_64_encoder_test.c", "run_x86_encoder_tests(" },
         { "src/buster/compiler/import_test.c", "run_import_tests(" },
         { "src/buster/compiler/link_test.c", "run_link_tests(" },
         { "src/buster/compiler/link_order_test.c", "link_test_permute_names(" },
@@ -993,12 +992,12 @@ static void check_ownership_fixtures(void)
     check_ownership_include_fixtures();
     check_ownership_exception_fixtures();
     static const OwnershipUnits units = {
-        .names = { "main.c", "main_unit_link.c", "main_unit_assembler.c" },
+        .names = { "main.c", "main_unit_link.c", "main_unit_executable.c" },
         .count = 3,
     };
     static const OwnershipException shared[] = {
-        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_assembler.c", "fixture comparison helper", 0 },
-        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_assembler.c", "duplicate negative fixture", 0 },
+        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_executable.c", "fixture comparison helper", 0 },
+        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_executable.c", "duplicate negative fixture", 0 },
     };
     static const struct
     {
@@ -1029,19 +1028,19 @@ static void check_ownership_fixtures(void)
         { "duplicate unity record", { "", "", "" }, false,
           "CMakeFiles/buster_main.dir/Develop/src/buster/compiler/main.c.o: #deps 1, deps mtime 1 (VALID)\n", "duplicate unity dependency record" },
         { "truncated complete header set", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_assembler.dir/Develop/src/buster/compiler/main_unit_assembler.c.o: #deps 2, deps mtime 1 (VALID)\n"
-          "    /fixture/src/buster/compiler/main_unit_assembler.c\n", "incomplete unity dependency record" },
+          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/compiler/main_unit_executable.c.o: #deps 2, deps mtime 1 (VALID)\n"
+          "    /fixture/src/buster/compiler/main_unit_executable.c\n", "incomplete unity dependency record" },
         { "missing self-source", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_assembler.dir/Develop/src/buster/compiler/main_unit_assembler.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/compiler/main_unit_executable.c.o: #deps 1, deps mtime 1 (VALID)\n"
           "    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
         { "understated dependency count", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_assembler.dir/Develop/src/buster/compiler/main_unit_assembler.c.o: #deps 1, deps mtime 1 (VALID)\n"
-          "    /fixture/src/buster/compiler/main_unit_assembler.c\n    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
+          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/compiler/main_unit_executable.c.o: #deps 1, deps mtime 1 (VALID)\n"
+          "    /fixture/src/buster/compiler/main_unit_executable.c\n    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
         { "stale unity record", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_assembler.dir/Develop/src/buster/compiler/main_unit_assembler.c.o: #deps 0, deps mtime 1 (STALE)\n",
+          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/compiler/main_unit_executable.c.o: #deps 0, deps mtime 1 (STALE)\n",
           "invalid or stale unity dependency record" },
         { "wrong configuration", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_assembler.dir/Debug/src/buster/compiler/main_unit_assembler.c.o: #deps 0, deps mtime 1 (VALID)\n",
+          "CMakeFiles/buster_main_unit_executable.dir/Debug/src/buster/compiler/main_unit_executable.c.o: #deps 0, deps mtime 1 (VALID)\n",
           "invalid or stale unity dependency record" },
         { "unknown unity record", { "", "", "" }, false,
           "CMakeFiles/buster_main_unit_unknown.dir/Develop/src/buster/compiler/main_unit_unknown.c.o: #deps 0, deps mtime 1 (VALID)\n",
@@ -1126,16 +1125,15 @@ static void check_ownership_fixtures(void)
 // Only necessary sharing. Each path has an explicit owner set and a reason. The fingerprint records the current
 // shared declaration/include boundary, not function bodies or private islands; see the contributor rule in build.md.
 static const char ownership_main_units[] =
-    "main.c main_unit_x86.c main_unit_assembler.c main_unit_link.c main_unit_executable.c main_unit_dynamic.c";
+    "main.c main_unit_link.c main_unit_executable.c main_unit_dynamic.c";
 
 static const OwnershipException ownership_exceptions[] = {
-    { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0x2171324881aeda5c) },
-    { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0xf333f04efcd50426) },
-    { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x0f55fe051f0cb9c7) },
-    { "src/buster/compiler/object_writer_test.c", "main_unit_x86.c main_unit_link.c main_unit_executable.c", "object metadata types and readers for these three test families, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0x60a4149e6fb9e0c1) },
-    { "src/buster/compiler/x86_64_encoder_test.c", "main_unit_x86.c main_unit_link.c", "the encoder's tests and the guarded mapping the import's tests take", UINT64_C(0x23712e7dab2e91e1) },
-    { "src/buster/compiler/test_paths.h", ownership_main_units, "temporary-directory normalization, profiling paths and bounded runtime-fixture path joins", UINT64_C(0x1f29cb264f9b7ee3) },
-    { "src/buster/compiler/test_deal.h", ownership_main_units, "deterministic work assignment, by weight and by simulated shard schedule with shard 1's once-only time and the runner's memory by commands' peaks (#2031), in the shard's run order, the widest commands first (#2658), used by parallel.c's runner and tools/ci/costs.c", UINT64_C(0xda01fd7363dfa3d1) },
+    { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0xcf62d920155f5a40) },
+    { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0x8e9bcf373a8c4428) },
+    { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x397944e2f02e9bbd) },
+    { "src/buster/compiler/object_writer_test.c", "main_unit_link.c main_unit_executable.c", "object metadata types and readers for these two test families, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0xed4740ad1906e47b) },
+    { "src/buster/compiler/test_paths.h", ownership_main_units, "temporary-directory normalization, profiling paths and bounded runtime-fixture path joins", UINT64_C(0x001aee8990a0d3cf) },
+    { "src/buster/compiler/test_deal.h", ownership_main_units, "deterministic work assignment, by weight and by simulated shard schedule with shard 1's once-only time and the runner's memory by commands' peaks (#2031), in the shard's run order, the widest commands first (#2658), used by parallel.c's runner and tools/ci/costs.c", UINT64_C(0x9d84714d2e3e9911) },
 };
 
 static void ownership_classify(OwnershipGraph* graph)
@@ -1200,7 +1198,7 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
     const OwnershipBoundary files[] = {
         { "src/buster/compiler/test_tool_test.c", "main.c", true },
         { "src/buster/compiler/executable_impl.c", "main_unit_dynamic.c main_unit_executable.c", false },
-        { "src/buster/compiler/baked.c", "main_unit_assembler.c", false },
+        { "src/buster/compiler/baked.c", "main.c", false },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c", false },
     };
     ownership_report(units, ownership_boundaries(units, graph, files, sizeof(files) / sizeof(files[0])));
@@ -1656,7 +1654,7 @@ static void check_incremental(void)
     // Owner lists are sorted, as dependents gives them. Every main.c unit reads most production files, whose code each
     // module's home unit alone emits (main.c).
     static const char shared_main_units[] =
-        "main.c main_unit_assembler.c main_unit_dynamic.c main_unit_executable.c main_unit_link.c main_unit_x86.c ";
+        "main.c main_unit_dynamic.c main_unit_executable.c main_unit_link.c ";
     static const struct
     {
         const char* source;
@@ -1672,7 +1670,7 @@ static void check_incremental(void)
         { "src/buster/compiler/call_graph_test.c", "main.c " },
         { "src/buster/compiler/oracle_cache_test.c", "main.c " },
         { "src/buster/compiler/test_tool_test.c", "main.c " },
-        { "src/buster/compiler/baked.c", "main_unit_assembler.c " },
+        { "src/buster/compiler/baked.c", "main.c " },
         { "src/buster/compiler/import_test.c", "main_unit_link.c " },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_test.c", "main_unit_executable.c " },
@@ -1686,8 +1684,7 @@ static void check_incremental(void)
         { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c " },
         { "src/buster/compiler/link_test.c", "main_unit_executable.c main_unit_link.c " },
         { "src/buster/compiler/executable_test.c", "main_unit_executable.c " },
-        { "src/buster/compiler/object_writer_test.c", "main_unit_executable.c main_unit_link.c main_unit_x86.c " },
-        { "src/buster/compiler/x86_64_encoder_test.c", "main_unit_link.c main_unit_x86.c " },
+        { "src/buster/compiler/object_writer_test.c", "main_unit_executable.c main_unit_link.c " },
     };
     for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
     {

@@ -4576,6 +4576,21 @@ static uint64_t import_test_edge_next(uint64_t* state)
     return *state;
 }
 
+// Maps `bytes` rounded up to whole pages between two PROT_NONE pages, and returns the end of the readable part.
+static uint8_t* import_test_map_guarded(uint64_t bytes, uint64_t page, uint64_t* mapped_bytes)
+{
+    const uint64_t pages = (bytes + page - 1) / page;
+    const uint64_t total = (pages + 2) * page;
+    uint8_t* base = mmap(0, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t* result = 0;
+    if (base != MAP_FAILED && (pages == 0 || mprotect(base + page, pages * page, PROT_READ | PROT_WRITE) == 0))
+    {
+        result = base + page + pages * page;
+        *mapped_bytes = total;
+    }
+    return result;
+}
+
 static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count, uint64_t seed, Arena* arena)
 {
     ImportTestTally tally = {
@@ -4588,7 +4603,7 @@ static bool import_test_page_edges(const ImportTestInput* inputs, uint32_t count
         largest = inputs[i].size > largest ? inputs[i].size : largest;
     }
     uint64_t mapped = 0;
-    uint8_t* end = x86_map_guarded(largest, page, &mapped);
+    uint8_t* end = import_test_map_guarded(largest, page, &mapped);
     import_test_expect(&tally, end != 0, "the guarded mapping", 0);
     uint64_t prefixes = 0;
     uint64_t changes = 0;
