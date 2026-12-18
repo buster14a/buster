@@ -950,9 +950,28 @@ static inline uint32_t wf_bind_fn_sig(WfBind b)
     return (uint32_t)((b >> 33) & 0xffffu);
 }
 
+// Upper flags on WF_SYM_FUNC bindings (bits 55..57):
+//   bit 55: variadic all-GP fast call (set by wf_bind_func_sig_cold)
+//   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
+//   bit 57: prior file-scope `static` declaration also had `inline` (C17 6.7.4p6)
+#define BUSTER_WF_FUNC_GP_VAR_BIT (UINT64_C(1) << 55)
+#define BUSTER_WF_FUNC_STATIC_BIT (UINT64_C(1) << 56)
+#define BUSTER_WF_FUNC_INLINE_BIT (UINT64_C(1) << 57)
+#define BUSTER_WF_FUNC_LINKAGE_MASK (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT)
+
 static inline uint32_t wf_bind_fn_p64_mask(WfBind b)
 {
     return (uint32_t)((b >> 49) & 0x3fu);
+}
+
+static inline bool wf_bind_fn_is_static(WfBind b)
+{
+    return (b & BUSTER_WF_FUNC_STATIC_BIT) != 0u;
+}
+
+static inline bool wf_bind_fn_is_static_inline(WfBind b)
+{
+    return (b & BUSTER_WF_FUNC_INLINE_BIT) != 0u;
 }
 
 static inline bool wf_bind_is_fast(WfBind b)

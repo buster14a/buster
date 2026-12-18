@@ -5077,6 +5077,12 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_vec_size);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_attr_align);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_alias_target_id);
+        if (eng->keep_fn_count != 0u)
+        {
+            ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, keep_fn_count);
+            const uint32_t nk = eng->keep_fn_count < 32u ? eng->keep_fn_count : 32u;
+            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, keep_fn_ids), eng->keep_fn_ids, nk * 4u);
+        }
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, cond_ran_mask);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, cond_active_cidx);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, cond_active_inc_depth);

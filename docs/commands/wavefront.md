@@ -422,6 +422,12 @@ compiled them all.
     `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
     the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
     a frame (`wf_init_global_step_cold`, `wf_init_global_raw_bytes_cold` and `wf_init_local_mem_cold`'s two sites). The `san` gate compiles `elide.c` under ASan+UBSan.
+  - `static_linkage.c` ([#5394](https://github.com/buster14a/buster/issues/5394)): ISO C17 §6.2.2 ¶4–5 internal-linkage
+    inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
+    non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced
+    `static inline` deferral, `gnu_inline` external-linkage preservation, file-scope `static`+`extern` object
+    initializers, and multi-TU link, warm-engine, header-replay, and preamble-pool isolation (`static_linkage_hdr.h`).
+    Verified against clang values and `nm` bindings, at every tile target from 16 to 80, and under ASan+UBSan in `san`.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
