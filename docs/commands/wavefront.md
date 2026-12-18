@@ -436,6 +436,16 @@ compiled them all.
     preserved. `check.sh` checks `readelf -Wr` on `fold_reloc-wf.o` and on an all-static unit emptied to zero
     `.rela.text` entries, and verifies tile invariance from 16 to 80; the `san` gate compiles `fold_reloc.c` under
     ASan+UBSan.
+  - `callee_save.c` ([#5302](https://github.com/buster14a/buster/issues/5302)): trims unused tail callee-saved
+    prologue pushes (`WF_MOP_NOP`) and matching epilogue reloads (`wf_epilog_mops`) down to `eng->fn_next_callee`
+    on the unflushed path (`eng->flush_gen == fn_gen`, gated on `fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS` with
+    mid-body flushes at `BUSTER_WF_MOP_MID_FLUSH_AT` for `--tile-target` invariance), unconditionally patching
+    prologue `sub rsp` to keep the 16-byte-aligned frame floor for odd/even omitted push counts while leaving
+    flushed functions unchanged. `callee_save_main.c` checks all five callee-saved register canaries (`rbx`,
+    `r12`–`r15`), aligned `movaps` + `snprintf("%f")` calls across `0..5` used registers, small/large frames,
+    multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
+    borderline-mop unflushed functions, and large flushed functions; `check.sh` checks exact prologue push counts
+    via `objdump -d` and tile invariance from 16 to 80, and `san` compiles `callee_save.c` under ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

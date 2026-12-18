@@ -16,8 +16,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -174,6 +174,32 @@ if command -v readelf > /dev/null 2>&1; then
         echo "fold_reloc: all-static unit still emitted PC32/PLT32 relocations"
         bad=$((bad + 1))
     fi
+fi
+if command -v objdump > /dev/null 2>&1; then
+    objdump -d --no-show-raw-insn "$out/callee_save-wf.o" > "$out/callee_save.dis"
+    for spec in cs_use0_big:0 cs_use0_med:0 cs_use1_big:1 cs_use1_med:1 cs_use2_big:2 cs_use2_med:2 cs_use3_big:3 cs_use3_med:3 cs_use4_big:4 cs_use5_big:5 cs_multi_ret_zero:0 cs_variadic_odd:0 cs_cmpxchg16b_zero:0 cs_cpuid_zero:0 cs_borderline_mops:5 cs_flushed_large_frame:5 cs_flushed_small_frame:5; do
+        fn="${spec%:*}"
+        want="${spec#*:}"
+        got=$(awk -v fn="$fn" '
+            $0 ~ ("<" fn ">:") { infn = 1; inpro = 1; np = 0; nr = 0; nrun = 0; next }
+            infn && /^$/ { infn = 0; inpro = 0 }
+            infn {
+                if (inpro) {
+                    if ($0 ~ /push.*%rbp/ || $0 ~ /mov.*%rsp,%rbp/) next
+                    if ($0 ~ /push.*%(rbx|r12|r13|r14|r15)/) { np++; next }
+                    inpro = 0
+                }
+                if ($0 ~ /mov[[:space:]]+-0x[0-9a-f]+\(%rbp\),%(rbx|r12|r13|r14|r15)$/) { nrun++; next }
+                if ($0 ~ /[[:space:]]leaveq?$/) { nr = nrun; nrun = 0; next }
+                nrun = 0
+            }
+            END { printf "%d:%d\n", np + 0, nr + 0 }
+        ' "$out/callee_save.dis")
+        if [ "$got" != "$want:$want" ]; then
+            echo "callee_save: $fn emitted pushes:reloads=$got, expected $want:$want"
+            bad=$((bad + 1))
+        fi
+    done
 fi
 refused=0
 nrefuse=0

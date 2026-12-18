@@ -7083,7 +7083,7 @@ struct WfExprRes
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_flush_mops_cold(WfEngine* eng)
 {
-    wf_maybe_flush_mops(eng);
+    wf_encode_flush(eng);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -17071,14 +17071,28 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         eng->fn_next_slot = 0;
     }
     const int32_t total_below_rbp = (((-eng->fn_next_slot) + 15) & ~15);
-    const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
-    if (__builtin_expect(needed > initial_stack, 0))
+    uint32_t ep_callee = ep_used_callee;
+    if (__builtin_expect(eng->flush_gen == fn_gen && sub_rsp_idx < eng->mop_count, 1))
     {
-        if (eng->flush_gen == fn_gen && sub_rsp_idx < eng->mop_count)
-        {
-            eng->mops[sub_rsp_idx] = (eng->mops[sub_rsp_idx] & UINT64_C(0xffffffff)) | ((uint64_t)(uint32_t)needed << 32);
-        }
-        else
+        // Trim unused tail callee-saved pushes to WF_MOP_NOP (0 B) and grow sub rsp by 8 * dropped
+        // so the 16-byte-aligned frame floor stays unchanged regardless of odd/even omitted count (#5302).
+        // Gate trimming on fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS so the decision depends only on
+        // this function and never on prior functions' mop_count across --tile-target boundaries.
+        const uint32_t fn_mops = eng->mop_count - (sub_rsp_idx - 3u - ep_used_callee);
+        const uint32_t raw_assigned = eng->fn_next_callee <= ep_used_callee ? (uint32_t)eng->fn_next_callee : ep_used_callee;
+        const uint32_t assigned = fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS ? raw_assigned : ep_used_callee;
+        const int32_t init_frame_end = initial_stack + (int32_t)(ep_used_callee * 8u);
+        const int32_t frame_end = total_below_rbp > init_frame_end ? total_below_rbp : init_frame_end;
+        const int32_t patched_sub = frame_end - (int32_t)(assigned * 8u);
+        const __mmask8 drop_mask = (__mmask8)((1u << ep_used_callee) - (1u << assigned));
+        eng->mops[sub_rsp_idx] = wf_prolog_mops[0][3] | ((uint64_t)(uint32_t)patched_sub << 32);
+        _mm512_mask_storeu_epi64((void*)(eng->mops + (sub_rsp_idx - ep_used_callee)), drop_mask, _mm512_setzero_si512());
+        ep_callee = assigned;
+    }
+    else
+    {
+        const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
+        if (needed > initial_stack)
         {
             const uint32_t patch_off = eng->label_off[fn_start_lbl] + 8u + 2u * ep_used_callee;
             if (patch_off + 4u <= eng->text_used)
@@ -17096,14 +17110,14 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
 
     const uint32_t fn_end_lbl = eng->label_count++;
     const uint32_t emc = eng->mop_count;
-    const uint64_t* const emops = wf_epilog_mops[ep_used_callee];
+    const uint64_t* const emops = wf_epilog_mops[ep_callee];
     _mm_storeu_si128((__m128i*)(eng->mops + emc), _mm_load_si128((const __m128i*)emops));
     _mm_storeu_si128((__m128i*)(eng->mops + emc + 2u), _mm_load_si128((const __m128i*)(emops + 2u)));
     _mm_storeu_si128((__m128i*)(eng->mops + emc + 4u), _mm_load_si128((const __m128i*)(emops + 4u)));
     _mm_storeu_si128((__m128i*)(eng->mops + emc + 6u), _mm_load_si128((const __m128i*)(emops + 6u)));
     eng->mops[emc] |= ((uint64_t)epilogue_label << 32);
-    eng->mops[emc + 2u + ep_used_callee] |= ((uint64_t)fn_end_lbl << 32);
-    eng->mop_count = emc + 3u + ep_used_callee;
+    eng->mops[emc + 2u + ep_callee] |= ((uint64_t)fn_end_lbl << 32);
+    eng->mop_count = emc + 3u + ep_callee;
 
 #if BUSTER_WF_ENABLE_TRACE
     if (__builtin_expect(eng->trace_on != 0u, 0))
