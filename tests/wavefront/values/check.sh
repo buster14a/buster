@@ -16,8 +16,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -46,9 +46,99 @@ for unit in $units; do
     fi
 done
 if command -v nm > /dev/null 2>&1; then
-    for kept in un_b_kept un_b_kept_decl; do
-        if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept is marked used, and the object lacks it"; bad=$((bad + 1)); fi
+    for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do
+        if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept must be STB_LOCAL in the object"; bad=$((bad + 1)); fi
     done
+    for dropped in un_b_inh_dead un_b_inh_ext_dead; do
+        if nm "$out/unity-wf.o" | grep -q " $dropped\$"; then echo "unity: $dropped was unreferenced and must be omitted"; bad=$((bad + 1)); fi
+    done
+    for sl_loc in sl_plain sl_void sl_ext_def sl_ext_proto sl_called_early sl_fp_sig sl_kr sl_empty_proto sl_block_ext sl_block_shadow sl_sinl_live sl_plain_to_inl_live sl_used_on_proto sl_used_on_def sl_used_inl sl_ret_fp; do
+        if ! nm "$out/static_linkage-wf.o" | grep -q " t $sl_loc\$"; then echo "static_linkage: $sl_loc must be STB_LOCAL (t)"; bad=$((bad + 1)); fi
+        if ! nm "$out/static_linkage-clang.o" | grep -q " t $sl_loc\$"; then echo "static_linkage: clang oracle mismatch for $sl_loc"; bad=$((bad + 1)); fi
+    done
+    if ! nm "$out/static_linkage-wf.o" | grep -q " d sl_obj_ext\$"; then echo "static_linkage: sl_obj_ext must be STB_LOCAL (d)"; bad=$((bad + 1)); fi
+    for sl_glob in sl_gnu_inl sl_plain_global sl_check_int sl_check_fp; do
+        if ! nm "$out/static_linkage-wf.o" | grep -q " T $sl_glob\$"; then echo "static_linkage: $sl_glob must be STB_GLOBAL (T)"; bad=$((bad + 1)); fi
+    done
+    for sl_dead in sl_sinl_dead sl_plain_to_inl_dead; do
+        if nm "$out/static_linkage-wf.o" | grep -q " $sl_dead\$"; then echo "static_linkage: $sl_dead was unreferenced and must be omitted"; bad=$((bad + 1)); fi
+    done
+fi
+# Multi-TU link, warm-engine isolation, header-replay and preamble-pool isolation (#5394):
+mkdir -p "$out/sl_iso/pool" "$out/sl_iso/nopool" "$out/sl_iso/cold" "$out/sl_iso/clang"
+cat > "$out/sl_iso/sl_iso_1.c" <<'EOF'
+#include "static_linkage_hdr.h"
+int sl_never_defined(int x);
+static int sl_warm_iso(void);
+int sl_warm_iso(void) { return 11; }
+int slh_plain(int x) { return x + 10; }
+extern int slh_extern(int x) { return x + 11; }
+int slh_inl_live(int x) { return x + 12; }
+int slh_inl_dead(int x) { return sl_never_defined(x + 1); }
+int slh_kept(int x) { return x + 13; }
+int sl_tu1(int x) { return slh_plain(x) + slh_extern(x) + slh_inl_live(x) + sl_warm_iso(); }
+EOF
+cat > "$out/sl_iso/sl_iso_2.c" <<'EOF'
+#include "static_linkage_hdr.h"
+int sl_never_defined(int x);
+int slh_plain(int x) { return x + 20; }
+extern int slh_extern(int x) { return x + 21; }
+int slh_inl_live(int x) { return x + 22; }
+int slh_inl_dead(int x) { return sl_never_defined(x + 2); }
+int slh_kept(int x) { return x + 23; }
+int sl_tu2(int x) { return slh_plain(x) + slh_extern(x) + slh_inl_live(x); }
+EOF
+cat > "$out/sl_iso/sl_iso_3.c" <<'EOF'
+#include "static_linkage_hdr.h"
+int sl_never_defined(int x);
+int slh_plain(int x) { return x + 30; }
+extern int slh_extern(int x) { return x + 31; }
+int slh_inl_live(int x) { return x + 32; }
+int slh_inl_dead(int x) { return sl_never_defined(x + 3); }
+int slh_kept(int x) { return x + 33; }
+int sl_tu3(int x) { return slh_plain(x) + slh_extern(x) + slh_inl_live(x); }
+EOF
+cat > "$out/sl_iso/sl_iso_4.c" <<'EOF'
+int sl_warm_iso(void) { return 44; }
+int slh_plain(int x) { return x + 400; }
+EOF
+cat > "$out/sl_iso/sl_iso_main.c" <<'EOF'
+#include <stdio.h>
+int sl_tu1(int x);
+int sl_tu2(int x);
+int sl_tu3(int x);
+int sl_warm_iso(void);
+int slh_plain(int x);
+int main(void) { printf("%d %d %d %d %d\n", sl_tu1(5), sl_tu2(5), sl_tu3(5), sl_warm_iso(), slh_plain(5)); return 0; }
+EOF
+sl_iso_tus="$out/sl_iso/sl_iso_1.c $out/sl_iso/sl_iso_2.c $out/sl_iso/sl_iso_3.c $out/sl_iso/sl_iso_4.c"
+(cd "$out/sl_iso/pool" && "$cc" -c -w "-I$here" $sl_iso_tus)
+(cd "$out/sl_iso/nopool" && "$cc" -c -w --no-preamble-pool "-I$here" $sl_iso_tus)
+for tu in sl_iso_1 sl_iso_2 sl_iso_3 sl_iso_4; do
+    "$cc" -c -w "-I$here" "$out/sl_iso/$tu.c" -o "$out/sl_iso/cold/$tu.o"
+    "$clang" -w -c "-I$here" "$out/sl_iso/$tu.c" -o "$out/sl_iso/clang/$tu.o"
+    if ! cmp -s "$out/sl_iso/pool/$tu.o" "$out/sl_iso/cold/$tu.o"; then echo "static_linkage iso: pooled $tu.o differs from cold"; bad=$((bad + 1)); fi
+    if ! cmp -s "$out/sl_iso/nopool/$tu.o" "$out/sl_iso/cold/$tu.o"; then echo "static_linkage iso: nopool $tu.o differs from cold"; bad=$((bad + 1)); fi
+done
+if command -v nm > /dev/null 2>&1; then
+    for tu in sl_iso_1 sl_iso_2 sl_iso_3; do
+        for sym in slh_plain slh_extern slh_inl_live slh_kept; do
+            if ! nm "$out/sl_iso/pool/$tu.o" | grep -q " t $sym\$"; then echo "static_linkage iso: $tu.o $sym must be STB_LOCAL"; bad=$((bad + 1)); fi
+        done
+        if nm "$out/sl_iso/pool/$tu.o" | grep -q " slh_inl_dead\$"; then echo "static_linkage iso: $tu.o slh_inl_dead must be omitted"; bad=$((bad + 1)); fi
+    done
+    if ! nm "$out/sl_iso/pool/sl_iso_1.o" | grep -q " t sl_warm_iso\$"; then echo "static_linkage iso: sl_iso_1.o sl_warm_iso must be STB_LOCAL"; bad=$((bad + 1)); fi
+    for sym in sl_warm_iso slh_plain; do
+        if ! nm "$out/sl_iso/pool/sl_iso_4.o" | grep -q " T $sym\$"; then echo "static_linkage iso: sl_iso_4.o $sym leaked STB_LOCAL across TUs"; bad=$((bad + 1)); fi
+    done
+fi
+"$clang" -w -c "$out/sl_iso/sl_iso_main.c" -o "$out/sl_iso/sl_iso_main.o"
+"$clang" "$out/sl_iso/sl_iso_main.o" "$out/sl_iso/clang/sl_iso_1.o" "$out/sl_iso/clang/sl_iso_2.o" "$out/sl_iso/clang/sl_iso_3.o" "$out/sl_iso/clang/sl_iso_4.o" -o "$out/sl_iso/run-clang"
+"$clang" "$out/sl_iso/sl_iso_main.o" "$out/sl_iso/pool/sl_iso_1.o" "$out/sl_iso/pool/sl_iso_2.o" "$out/sl_iso/pool/sl_iso_3.o" "$out/sl_iso/pool/sl_iso_4.o" -o "$out/sl_iso/run-wf"
+"$out/sl_iso/run-clang" > "$out/sl_iso/clang.txt"
+if ! "$out/sl_iso/run-wf" > "$out/sl_iso/wf.txt" || ! cmp -s "$out/sl_iso/clang.txt" "$out/sl_iso/wf.txt"; then
+    echo "static_linkage iso: linked multi-TU output differs from clang"
+    bad=$((bad + 1))
 fi
 refused=0
 nrefuse=0

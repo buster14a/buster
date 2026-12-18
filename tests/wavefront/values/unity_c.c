@@ -4,7 +4,8 @@
 
 int un_check_chain(int x)
 {
-    return un_a_mid(x) + un_b_early(x) + un_b_uses_inl(x) + un_b_knr(x, 3);
+    return un_a_mid(x) + un_b_early(x) + un_b_uses_inl(x) + un_b_knr(x, 3) +
+           un_b_inh_live(x) + un_b_inh_ext_live(x);
 }
 
 int un_check_parity(unsigned n)
