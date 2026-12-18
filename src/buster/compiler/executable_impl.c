@@ -3679,7 +3679,9 @@ struct ExecutableShared
     String8 inserted_names[BUSTER_EXECUTABLE_INSERTED_NOTES];
     ExecutableSymbolCounts* symbol_counts;
     ExecutableHeaders headers;
-    const uint64_t* slot_sizes;
+    // ExecutableOptions.slot_sizes and atom_places, which executable_bound_sections reorders and fills.
+    uint64_t* slot_sizes;
+    AtomId* atom_places;
 };
 
 static void executable_lane_fail(ExecutableLaneError* error, ExecutableError kind, AtomId atom, SymbolId symbol, FixupId fixup)
@@ -4496,6 +4498,12 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 {
                     const AtomId other = current[p];
                     executable_swap_atoms(link, p, q);
+                    if (shared->slot_sizes != 0)
+                    {
+                        const uint64_t slot = shared->slot_sizes[p];
+                        shared->slot_sizes[p] = shared->slot_sizes[q];
+                        shared->slot_sizes[q] = slot;
+                    }
                     current[p] = old;
                     current[q] = other;
                     by_group[old] = p;
@@ -4568,6 +4576,10 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             {
                 const AtomId old = link->symbols.atom[symbol];
                 link->symbols.atom[symbol] = old != 0 ? by_group[old] : 0;
+            }
+            if (shared->atom_places != 0)
+            {
+                memcpy(shared->atom_places, by_group, (uint64_t)atoms->count * sizeof(*by_group));
             }
             // The linked atoms' column follows its atoms to their places, and names the linked atoms' new ids.
             for (uint32_t first = 0; links != 0 && first < atoms->count; first += 16)
@@ -8211,6 +8223,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->debug_sections = options->debug_sections;
         shared->crt = dynamic != 0 || shared->runtime;
         shared->slot_sizes = options->slot_sizes;
+        shared->atom_places = options->atom_places;
         shared->scope = dynamic == 0 || shared->runtime ? BUSTER_EXECUTABLE_SCOPE_STATIC : dynamic->shared ? BUSTER_EXECUTABLE_SCOPE_SHARED : BUSTER_EXECUTABLE_SCOPE_IMPORTS;
         shared->pie = dynamic != 0 && !dynamic->position_dependent;
         shared->symbolic_mode = dynamic != 0 ? dynamic->symbolic : 0;
@@ -10909,6 +10922,14 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         if (valid && allocated == NULL)
         {
             allocated = executable_allocate(scratch.arena, link, lanes, options);
+        }
+        if (allocated != 0 && allocated->atom_places != 0)
+        {
+            // The identity, which executable_bound_sections replaces when it reorders the atoms.
+            for (AtomId atom = 0; atom < link->atoms.count; atom += 1)
+            {
+                allocated->atom_places[atom] = atom;
+            }
         }
         if (allocated != 0)
         {

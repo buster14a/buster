@@ -107,6 +107,7 @@ int main(int argc, char** argv)
     bool is_ping = false;
     const char* socket_path = getenv("BUSTER_LD_SOCKET");
     uint32_t daemon_lanes = 0;
+    uint32_t daemon_entries = 0;
     bool mode_valid = true;
 
     for (int i = 1; mode_valid && i < argc; i += 1)
@@ -146,15 +147,26 @@ int main(int argc, char** argv)
         {
             mode_valid = buster_ld_parse_uint32(argv[i] + 8, &daemon_lanes);
         }
+        else if (strcmp(argv[i], "--entries") == 0 && i + 1 < argc)
+        {
+            mode_valid = buster_ld_parse_uint32(argv[i + 1], &daemon_entries) && daemon_entries != 0 && daemon_entries <= BUSTER_LD_LINK_LRU_MAX;
+            i += 1;
+        }
+        else if (foreign_starts_with(argv[i], "--entries="))
+        {
+            mode_valid = buster_ld_parse_uint32(argv[i] + 10, &daemon_entries) && daemon_entries != 0 && daemon_entries <= BUSTER_LD_LINK_LRU_MAX;
+        }
     }
 
+    // --entries sizes a daemon's cache of links (#5397): a link or a client request has none.
+    mode_valid = mode_valid && (daemon_entries == 0 || is_daemon);
     if (!mode_valid)
     {
-        fprintf(stderr, "buster-ld: invalid --socket or --lanes value\n");
+        fprintf(stderr, "buster-ld: invalid --socket, --lanes or --entries value (--entries takes 1 to %u, with --daemon)\n", BUSTER_LD_LINK_LRU_MAX);
     }
     else if (is_daemon)
     {
-        result = buster_ld_daemon_run(socket_path, daemon_lanes);
+        result = buster_ld_daemon_run(socket_path, daemon_lanes, daemon_entries);
     }
     else if (is_stop || is_ping)
     {

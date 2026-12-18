@@ -1011,19 +1011,24 @@ static void foreign_corpus_dynamic(const DynamicTestImage* image, ForeignCorpusR
 // The link of one program by one linker into `output`, as `kind`: the GCC driver's line for it around the objects and
 // archives (a shared library's are the program's library part); `lanes`, link-foreign's lanes option. lld and mold get
 // the options that describe what link-foreign writes anyway: a build ID, .eh_frame_hdr, .gnu.hash, and imports bound
-// at load under RELRO.
+// at load under RELRO. The linker "buster-incremental" is link-foreign with --incremental's slack slots (#5397).
 static bool foreign_corpus_link(ForeignCorpus* corpus, const ForeignCorpusProgram* program, const char* linker, const char* lanes, ForeignCorpusKind kind,
                                 char* const* inputs, uint32_t input_count, const char* output, const char* log)
 {
     char* arguments[BUSTER_FOREIGN_CORPUS_MAX_ARGUMENTS] = { 0 };
     uint32_t count = 0;
-    const bool ours = strcmp(linker, "buster") == 0;
+    const bool incremental = strcmp(linker, "buster-incremental") == 0;
+    const bool ours = incremental || strcmp(linker, "buster") == 0;
     const bool static_kind = kind == FOREIGN_CORPUS_STATIC || kind == FOREIGN_CORPUS_STATIC_PIE;
     foreign_corpus_append(arguments, &count, ours ? "/proc/self/exe" : linker);
     if (ours)
     {
         foreign_corpus_append(arguments, &count, "link-foreign");
         foreign_corpus_append(arguments, &count, lanes);
+    }
+    if (incremental)
+    {
+        foreign_corpus_append(arguments, &count, "--incremental");
     }
     static const char* const kind_options[FOREIGN_CORPUS_KINDS][6] = {
         [FOREIGN_CORPUS_PIE] = { "-pie" },
@@ -1702,6 +1707,21 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
         const bool same = file.pointer != 0 && file.length == files[0].length && memcmp(file.pointer, files[0].pointer, file.length) == 0;
         foreign_test_expect(&corpus->tally, same, "link-foreign writes the same bytes on eight lanes as on one", what);
     }
+    // link-foreign --incremental (#5397), whose slack slots must stay their own atoms' when the writer reorders the
+    // atoms: a slot that moved to a .init_array atom put null entries there, which the startup called. Its runs must be
+    // link-foreign's own.
+    bool incremental = false;
+    if (linked[0] && !shared)
+    {
+        char place[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+        char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 96];
+        char log[BUSTER_FOREIGN_TEST_PATH_BYTES + 96];
+        snprintf(place, sizeof(place), "%s/buster-incremental", base);
+        snprintf(output, sizeof(output), "%s/%s", place, output_name);
+        snprintf(log, sizeof(log), "%s/link", place);
+        incremental = mkdir(place, 0755) == 0 && foreign_corpus_link(corpus, program, "buster-incremental", "--lanes=1", kind, link_inputs, link_count, output, log);
+        foreign_test_expect(&corpus->tally, incremental, "link the corpus program with --incremental", what);
+    }
     // The shared kind's PIE, against the first reference linker's library, in every linker's directory.
     bool runnable = linked[0];
     if (shared && linked[0] && corpus->linker_count != 0 && linked[1])
@@ -1744,6 +1764,21 @@ static void foreign_corpus_kind(ForeignCorpus* corpus, const ForeignCorpusProgra
         const String8 output = foreign_test_read(arena, path);
         snprintf(path, sizeof(path), "%s/%s.err", place, stem);
         const String8 errors = foreign_test_read(arena, path);
+        if (incremental)
+        {
+            snprintf(place, sizeof(place), "%s/buster-incremental", base);
+            const int incremental_status = foreign_corpus_execute(place, &program->runs[r], stem, false);
+            snprintf(path, sizeof(path), "%s/%s.out", place, stem);
+            const String8 incremental_output = foreign_test_read(arena, path);
+            snprintf(path, sizeof(path), "%s/%s.err", place, stem);
+            const String8 incremental_errors = foreign_test_read(arena, path);
+            const bool same = status >= 0 && status == incremental_status && output.length == incremental_output.length && errors.length == incremental_errors.length &&
+                              memcmp(output.pointer, incremental_output.pointer, output.length) == 0 &&
+                              memcmp(errors.pointer, incremental_errors.pointer, errors.length) == 0;
+            char run_what[512];
+            snprintf(run_what, sizeof(run_what), "%s, run %u: status %d against --incremental's %d", what, r, status, incremental_status);
+            foreign_test_expect(&corpus->tally, same, "the --incremental program runs as link-foreign's does", run_what);
+        }
         for (uint32_t l = 1; l <= corpus->linker_count; l += 1)
         {
             if (linked[l])
