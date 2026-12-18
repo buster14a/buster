@@ -26,10 +26,10 @@ long cs_use0_big(void)
 {
     long acc = 17;
     {
-        long* p = &acc;
+        long* volatile p = &acc;
         *p += cs_check_align_clobber(*p, 1.5);
         *p += cs_check_align_clobber(*p + 3, 2.25);
-        long inner = *p * 3 - 5;
+        volatile long inner = *p * 3 - 5;
         *p = inner + cs_check_align_clobber(inner, 3.75);
     }
     return acc;
@@ -46,9 +46,9 @@ long cs_use1_big(long a)
 {
     long acc = 0;
     {
-        long r0 = cs_check_align_clobber(a, 1.125);
-        long r1 = cs_check_align_clobber(a + 5, 2.5);
-        long* p = &acc;
+        volatile long r0 = cs_check_align_clobber(a, 1.125);
+        volatile long r1 = cs_check_align_clobber(a + 5, 2.5);
+        long* volatile p = &acc;
         *p = r0 + r1 + a * 3;
     }
     return a * 11 + acc + cs_check_align_clobber(a - 1, 4.0);
@@ -65,9 +65,9 @@ long cs_use2_big(long a, long b)
 {
     long acc = 0;
     {
-        long x0 = cs_check_align_clobber(a + b, 3.25);
-        long x1 = cs_check_align_clobber(a - b, 6.5);
-        long* p = &acc;
+        volatile long x0 = cs_check_align_clobber(a + b, 3.25);
+        volatile long x1 = cs_check_align_clobber(a - b, 6.5);
+        long* volatile p = &acc;
         *p = (x0 ^ x1) + a * 5 - b * 3;
     }
     return a * 13 + b * 17 + acc + cs_check_align_clobber(a ^ b, 9.0);
@@ -84,9 +84,9 @@ long cs_use3_big(long a, long b, long c)
 {
     long acc = 0;
     {
-        long t0 = cs_check_align_clobber(a + b + c, 1.75);
-        long t1 = cs_check_align_clobber(a * 2 - b + c, 2.75);
-        long* p = &acc;
+        volatile long t0 = cs_check_align_clobber(a + b + c, 1.75);
+        volatile long t1 = cs_check_align_clobber(a * 2 - b + c, 2.75);
+        long* volatile p = &acc;
         *p = t0 + t1 + a + b + c;
     }
     return a * 3 + b * 5 + c * 7 + acc + cs_check_align_clobber(c - a, 5.5);
@@ -103,9 +103,9 @@ long cs_use4_big(long a, long b, long c, long d)
 {
     long acc = 0;
     {
-        long t0 = cs_check_align_clobber(a + b, 0.25);
-        long t1 = cs_check_align_clobber(c + d, 0.75);
-        long* p = &acc;
+        volatile long t0 = cs_check_align_clobber(a + b, 0.25);
+        volatile long t1 = cs_check_align_clobber(c + d, 0.75);
+        long* volatile p = &acc;
         *p = t0 + t1 + (a ^ b) + (c ^ d);
     }
     return a * 2 + b * 3 + c * 5 + d * 7 + acc + cs_check_align_clobber(d - b, 8.5);
@@ -141,9 +141,9 @@ long cs_large_frame_odd(long a, long b)
 {
     char buf[640];
     {
-        int n = snprintf(buf, sizeof(buf), "%.4f %ld %ld", (double)a * 0.5 + (double)b * 0.25, a, b);
+        volatile int n = snprintf(buf, sizeof(buf), "%.4f %ld %ld", (double)a * 0.5 + (double)b * 0.25, a, b);
         buf[639] = (char)(n & 127);
-        long r = cs_check_align_clobber(a + b + n, 12.75);
+        volatile long r = cs_check_align_clobber(a + b + n, 12.75);
         return a * 9 + b * 11 + r + (long)(unsigned char)buf[0] + (long)(unsigned char)buf[639];
     }
 }
@@ -153,9 +153,9 @@ long cs_large_frame_even(long a)
 {
     char buf[640];
     {
-        int n = snprintf(buf, sizeof(buf), "%.4f %ld", (double)a * 1.25, a);
+        volatile int n = snprintf(buf, sizeof(buf), "%.4f %ld", (double)a * 1.25, a);
         buf[639] = (char)(n & 127);
-        long r = cs_check_align_clobber(a + n, 6.125);
+        volatile long r = cs_check_align_clobber(a + n, 6.125);
         return a * 13 + r + (long)(unsigned char)buf[0] + (long)(unsigned char)buf[639];
     }
 }
@@ -190,7 +190,7 @@ long cs_multi_ret_zero(void)
 {
     long v = cs_check_align_clobber(3, 1.0);
     {
-        long* p = &v;
+        long* volatile p = &v;
         if ((*p & 1) == 0)
         {
             return *p + cs_check_align_clobber(4, 2.0);
@@ -209,12 +209,12 @@ long cs_variadic_odd(int count, ...)
     va_list ap;
     va_start(ap, count);
     {
-        int* pc = &count;
-        long sum = 0;
-        for (int i = 0; i < *pc; i += 1)
+        int* volatile pc = &count;
+        volatile long sum = 0;
+        for (volatile int i = 0; i < *pc; i += 1)
         {
-            long iv = va_arg(ap, long);
-            double dv = va_arg(ap, double);
+            volatile long iv = va_arg(ap, long);
+            volatile double dv = va_arg(ap, double);
             sum += cs_check_align_clobber(iv, dv);
         }
         va_end(ap);
@@ -240,10 +240,10 @@ long cs_indirect_odd(long (*fp)(long, long), long a)
 {
     {
         long (*fp_stk)(long, long) = fp;
-        long (**pp)(long, long) = &fp_stk;
-        long r0 = fp(a, a + 3);
-        long r1 = (*pp)(a + 7, a + 11);
-        long r2 = cs_check_align_clobber(r0 + r1, 4.5);
+        long (** volatile pp)(long, long) = &fp_stk;
+        volatile long r0 = fp(a, a + 3);
+        volatile long r1 = (*pp)(a + 7, a + 11);
+        volatile long r2 = cs_check_align_clobber(r0 + r1, 4.5);
         return a * 19 + r0 + r1 + r2;
     }
 }
@@ -256,7 +256,7 @@ long cs_cmpxchg16b_zero(void)
         __int128 expected = cell;
         __int128 desired = ((__int128)0x11223344 << 64) | (__int128)0x55667788u;
 #ifdef __clang__
-        int ok = 0;
+        volatile int ok = 0;
         if (cell == expected)
         {
             cell = desired;
@@ -267,10 +267,10 @@ long cs_cmpxchg16b_zero(void)
             expected = cell;
         }
 #else
-        int ok = __atomic_compare_exchange_n(&cell, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        volatile int ok = __atomic_compare_exchange_n(&cell, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 #endif
-        long lo = (long)(uint64_t)cell;
-        long hi = (long)(uint64_t)(cell >> 64);
+        volatile long lo = (long)(uint64_t)cell;
+        volatile long hi = (long)(uint64_t)(cell >> 64);
         return cs_check_align_clobber(lo ^ hi ^ (long)ok, 2.25);
     }
 }
@@ -279,10 +279,10 @@ long cs_cmpxchg16b_zero(void)
 long cs_cpuid_zero(void)
 {
     {
-        unsigned int eax = 0;
-        unsigned int ebx = 0;
-        unsigned int ecx = 0;
-        unsigned int edx = 0;
+        volatile unsigned int eax = 0;
+        volatile unsigned int ebx = 0;
+        volatile unsigned int ecx = 0;
+        volatile unsigned int edx = 0;
         __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0u), "c"(0u));
         return cs_check_align_clobber((long)(eax != 0u) + (long)((ebx | ecx | edx) != 0u), 3.5);
     }
@@ -293,10 +293,10 @@ long cs_setjmp_trim(long a, long b)
 {
     jmp_buf env;
     {
-        int code = setjmp(env);
+        volatile int code = setjmp(env);
         if (code == 0)
         {
-            long tmp = cs_check_align_clobber(a + b, 1.5);
+            volatile long tmp = cs_check_align_clobber(a + b, 1.5);
             cs_do_longjmp(env, (int)((tmp & 7) + 1));
         }
         return a * 23 + b * 29 + (long)code * 100 + cs_check_align_clobber(a - b + code, 2.5);
