@@ -15762,11 +15762,21 @@ static void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t
                                          pk == WF_TOK_RBRACKET || pk == WF_TOK_INC || pk == WF_TOK_DEC);
                 if (!is_bin_amp)
                 {
-                    // `&x...` and `&(x...` mark x as before. Behind two or more `(` (`&((x))`, a macro-wrapped
-                    // `&(M(x))`), x is marked when the `)`s right after it close every `(` and no `->` or `[`
-                    // follows them: the operand is then x itself. `&((base + i))->f`, `&((t)->a[i])` and a
-                    // binary `(s) & ((n) - 1)` name no local. Missing a mark leaves x in a register and is wrong
-                    // code; an extra one costs a frame slot.
+                    // Direct-pointee address-taken precision (#5278):
+                    // After `&` and `lp` opening `(`, an identifier `q` followed by at most `lp` closing `)` and then
+                    // `->` or `[` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&((p))->f`) addresses the
+                    // pointee/element rather than `q` itself and only reads `q` (pointer or integer index).
+                    // Invariant: all 4 register-allocation sites (`wf_lower_function`, `wf_bind_params_slow_cold`,
+                    // `wf_stmt_local_decl_warm`, `wf_lower_local_decl_loop_cold`) unconditionally stack-allocate local
+                    // arrays (`BUSTER_WF_TY_ARRAY`), structs/unions, and GCC vectors (`BUSTER_WF_TY_STRUCT` without
+                    // pointer bits) regardless of `addr_taken`, while array parameters decay to pointers
+                    // (`wf_ty_decay_array`) and pointer-to-array (`BUSTER_WF_TY_COMPLEX_ARR`) keeps
+                    // `BUSTER_WF_TY_PTR_MASK` and lives safely in a non-r12 register.
+                    // Closing `)` skips are capped at `lp` so `(&p)[0]`, `(&(p))[0]`, and `(&((p)))[0]` stop at the
+                    // outer `)` and still mark `p`. Struct member `.` (`&s.f`, `&(s.f)`, `&((s.f))`) and bare/parens
+                    // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) has its own
+                    // bit in `amp_mask` and marks `p` independently. Missing a mark leaves a variable in a register
+                    // and is wrong code; an extra one costs a frame slot.
                     uint32_t aid = 0u;
                     uint32_t q = ai + 1u;
                     while (q < body_end && kinds[q] == WF_TOK_LPAREN)
@@ -15775,23 +15785,19 @@ static void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t
                     }
                     if (q < body_end && kinds[q] == WF_TOK_IDENT)
                     {
-                        if (q - (ai + 1u) <= 1u)
+                        const uint32_t lp = q - (ai + 1u);
+                        uint32_t r = q + 1u;
+                        uint32_t closed = 0u;
+                        while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)
+                        {
+                            r += 1u;
+                            closed += 1u;
+                        }
+                        const uint8_t rk = r < body_end ? kinds[r] : WF_TOK_EOF;
+                        const bool pointee = (rk == WF_TOK_ARROW || rk == WF_TOK_LBRACKET);
+                        if (!pointee && (lp <= 1u || closed == lp || rk == WF_TOK_DOT))
                         {
                             aid = datas[q];
-                        }
-                        else
-                        {
-                            uint32_t r = q + 1u;
-                            while (r < body_end && kinds[r] == WF_TOK_RPAREN)
-                            {
-                                r += 1u;
-                            }
-                            const bool closes = (r - (q + 1u)) >= (q - (ai + 1u));
-                            const bool pointee = r < body_end && (kinds[r] == WF_TOK_ARROW || kinds[r] == WF_TOK_LBRACKET);
-                            if (closes && !pointee)
-                            {
-                                aid = datas[q];
-                            }
                         }
                     }
                     if (aid != 0u)
