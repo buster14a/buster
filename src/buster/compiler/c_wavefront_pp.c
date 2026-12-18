@@ -9368,7 +9368,7 @@ static inline int32_t wf_pp_cur_dir_find_slot(WfEngine* eng, const char* dir, ui
         const char* const paths = eng->cur_dir_paths;
         const uint32_t mask = BUSTER_WF_CUR_DIR_SLOTS - 1u;
         uint32_t sl = (uint32_t)(h ^ (h >> 32)) & mask;
-        for (uint32_t pr = 0u; pr < 4u; pr += 1u)
+        for (uint32_t pr = 0u; pr < 16u; pr += 1u)
         {
             const WfCurDirBloom* const b = &bs[sl];
             if (b->state == 0u ||
@@ -9385,74 +9385,275 @@ static inline int32_t wf_pp_cur_dir_find_slot(WfEngine* eng, const char* dir, ui
 }
 
 BUSTER_WF_COLD
-static void wf_pp_cur_dir_note_miss_cold(WfEngine* eng, int32_t slot, const char* dir, uint32_t len, uint64_t h)
+static void wf_pp_cur_dir_init_slot_cold(WfEngine* eng, int32_t slot, const char* dir, uint32_t len, uint64_t h)
 {
     if (slot >= 0 && len > 0u && len < BUSTER_WF_CUR_DIR_PATH_MAX)
     {
         WfCurDirBloom* const b = &eng->cur_dir_blooms[slot];
-        char* const dst = eng->cur_dir_paths + (size_t)(uint32_t)slot * BUSTER_WF_CUR_DIR_PATH_MAX;
         if (b->state == 0u)
         {
+            char* const dst = eng->cur_dir_paths + (size_t)(uint32_t)slot * BUSTER_WF_CUR_DIR_PATH_MAX;
             b->path_hash = h;
+            b->dev = 0u;
+            b->ino = 0u;
+            b->canon_id = 0u;
+            b->dfd = -2;
             b->path_len = (uint16_t)len;
-            b->state = eng->is_unity ? 6u : 4u;
+            b->state = 4u;
+            b->misses = 0u;
+            b->opens = 0u;
             memcpy(dst, dir, len);
             dst[len] = '\0';
         }
-        else if (b->state == 4u || b->state == 5u)
+    }
+}
+
+// Kernel-verified canonical directory identity via fstat(dfd) (dev, ino): lazily activated when an interior `/..`
+// directory path appears, so clean trees pay zero extra fstat(dfd) syscalls while never textually collapsing symlinks (#5247).
+BUSTER_WF_COLD
+static void wf_pp_cur_dir_assign_canon_cold(WfEngine* eng, WfCurDirBloom* b, int dfd)
+{
+    if (eng->cur_dir_has_dotdot && b != NULL && b->canon_id == 0u && dfd >= 0)
+    {
+        struct stat st;
+        if (fstat(dfd, &st) == 0)
         {
-            b->state += 1u;
-        }
-        else if (b->state == 6u)
-        {
-            const int dfd = open(dst, O_RDONLY | O_DIRECTORY);
-            if (dfd < 0)
+            const uint64_t dev = (uint64_t)st.st_dev;
+            const uint64_t ino = (uint64_t)st.st_ino;
+            uint32_t cid = 0u;
+            const WfCurDirBloom* const bs = eng->cur_dir_blooms;
+            for (uint32_t i = 0u; i < BUSTER_WF_CUR_DIR_SLOTS; i += 1u)
             {
-                b->state = 3u;
-            }
-            else
-            {
-                memset(b->bloom, 0, sizeof(b->bloom));
-                uint8_t dbuf[32768];
-                uint32_t entries = 0u;
-                bool reached_eof = false;
-                for (uint32_t pass = 0u; pass < 8u; pass += 1u)
+                if (bs[i].state != 0u && bs[i].canon_id != 0u && bs[i].dev == dev && bs[i].ino == ino)
                 {
-                    const long nread = syscall(SYS_getdents64, dfd, dbuf, (size_t)sizeof(dbuf));
-                    if (nread < 0)
+                    cid = bs[i].canon_id;
+                    break;
+                }
+            }
+            if (cid == 0u)
+            {
+                eng->cur_dir_canon_next += 1u;
+                cid = eng->cur_dir_canon_next;
+            }
+            b->dev = dev;
+            b->ino = ino;
+            b->canon_id = cid;
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_pp_cur_dir_enable_canon_cold(WfEngine* eng)
+{
+    if (!eng->cur_dir_has_dotdot)
+    {
+        eng->cur_dir_has_dotdot = true;
+        for (uint32_t i = 0u; i < BUSTER_WF_CUR_DIR_SLOTS; i += 1u)
+        {
+            WfCurDirBloom* const b = &eng->cur_dir_blooms[i];
+            if (b->state != 0u && b->canon_id == 0u && b->dfd >= 0)
+            {
+                wf_pp_cur_dir_assign_canon_cold(eng, b, b->dfd);
+            }
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static int wf_pp_cur_dir_borrow_fd_cold(const WfEngine* eng, const char* dir, uint32_t len, int32_t* out_inc_idx)
+{
+    int dfd = -1;
+    int32_t inc_idx = -1;
+    for (uint32_t i = 0u; i < 8u; i += 1u)
+    {
+        if (eng->src_dir_fd[i] > 0 && (uint32_t)eng->src_dir_len[i] == len &&
+            memcmp(eng->src_dir_path[i], dir, len) == 0)
+        {
+            dfd = eng->src_dir_fd[i];
+            break;
+        }
+    }
+    if (dfd < 0 && eng->pp_sys_dirs_inited)
+    {
+        for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
+        {
+            if (eng->inc_dir_fds[d] >= 0 && eng->inc_dirs[d] != NULL &&
+                strncmp(eng->inc_dirs[d], dir, len) == 0 && eng->inc_dirs[d][len] == '\0')
+            {
+                dfd = eng->inc_dir_fds[d];
+                inc_idx = (int32_t)d;
+                break;
+            }
+        }
+    }
+    if (out_inc_idx != NULL)
+    {
+        *out_inc_idx = inc_idx;
+    }
+    return dfd;
+}
+
+static inline bool wf_path_has_interior_dotdot(const char* s)
+{
+    while (s[0] == '.' && s[1] == '.' && s[2] == '/')
+    {
+        s += 3;
+    }
+    return strstr(s, "/..") != NULL;
+}
+
+BUSTER_WF_COLD
+static int wf_pp_cur_dir_get_fd_cold(WfEngine* eng, int32_t slot, const char* dir, uint32_t len, uint64_t h, bool force_open)
+{
+    int dfd = -1;
+    if (slot >= 0 && eng->cur_dir_blooms[slot].state != 0u && eng->cur_dir_blooms[slot].dfd >= 0)
+    {
+        dfd = eng->cur_dir_blooms[slot].dfd;
+    }
+    else
+    {
+        const int borrowed = wf_pp_cur_dir_borrow_fd_cold(eng, dir, len, NULL);
+        if (borrowed >= 0)
+        {
+            dfd = borrowed;
+            if (slot >= 0)
+            {
+                wf_pp_cur_dir_init_slot_cold(eng, slot, dir, len, h);
+            }
+        }
+        else if (slot >= 0 && len > 0u && len < BUSTER_WF_CUR_DIR_PATH_MAX)
+        {
+            wf_pp_cur_dir_init_slot_cold(eng, slot, dir, len, h);
+            WfCurDirBloom* const b = &eng->cur_dir_blooms[slot];
+            if (b->opens < 255u)
+            {
+                b->opens += 1u;
+            }
+            if (b->dfd == -2)
+            {
+                const char* const dst = eng->cur_dir_paths + (size_t)(uint32_t)slot * BUSTER_WF_CUR_DIR_PATH_MAX;
+                const bool has_interior_dotdot = wf_path_has_interior_dotdot(dst);
+                if (has_interior_dotdot)
+                {
+                    wf_pp_cur_dir_enable_canon_cold(eng);
+                }
+                if (force_open || b->opens >= 3u || has_interior_dotdot)
+                {
+                    b->dfd = open(dst, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                    if (b->dfd >= 0 && eng->cur_dir_has_dotdot)
                     {
-                        break;
-                    }
-                    if (nread == 0)
-                    {
-                        reached_eof = true;
-                        break;
-                    }
-                    long bpos = 0;
-                    while (bpos < nread)
-                    {
-                        const struct wf_linux_dirent64* const de = (const struct wf_linux_dirent64*)(dbuf + bpos);
-                        const char* const dn = de->d_name;
-                        if (!(dn[0] == '.' && (dn[1] == '\0' || (dn[1] == '.' && dn[2] == '\0'))))
-                        {
-                            wf_pp_dir_bloom_add(b->bloom, dn, (uint32_t)strlen(dn));
-                            entries += 1u;
-                        }
-                        if (de->d_reclen == 0u)
-                        {
-                            break;
-                        }
-                        bpos += (long)de->d_reclen;
+                        wf_pp_cur_dir_assign_canon_cold(eng, b, b->dfd);
                     }
                 }
-                (void)close(dfd);
-                if (reached_eof)
+            }
+            if (b->dfd >= 0)
+            {
+                dfd = b->dfd;
+            }
+        }
+    }
+    return dfd;
+}
+
+BUSTER_WF_COLD
+static void wf_pp_cur_dir_scan_bloom_cold(WfCurDirBloom* b, int dfd)
+{
+    memset(b->bloom, 0, sizeof(b->bloom));
+    uint8_t dbuf[32768];
+    uint32_t entries = 0u;
+    bool reached_eof = false;
+    for (uint32_t pass = 0u; pass < 8u; pass += 1u)
+    {
+        const long nread = syscall(SYS_getdents64, dfd, dbuf, (size_t)sizeof(dbuf));
+        if (nread < 0)
+        {
+            break;
+        }
+        if (nread == 0)
+        {
+            reached_eof = true;
+            break;
+        }
+        long bpos = 0;
+        while (bpos < nread)
+        {
+            const struct wf_linux_dirent64* const de = (const struct wf_linux_dirent64*)(dbuf + bpos);
+            const char* const dn = de->d_name;
+            if (!(dn[0] == '.' && (dn[1] == '\0' || (dn[1] == '.' && dn[2] == '\0'))))
+            {
+                wf_pp_dir_bloom_add(b->bloom, dn, (uint32_t)strlen(dn));
+                entries += 1u;
+            }
+            if (de->d_reclen == 0u)
+            {
+                break;
+            }
+            bpos += (long)de->d_reclen;
+        }
+    }
+    if (reached_eof)
+    {
+        b->state = entries == 0u ? 2u : 1u;
+    }
+    else
+    {
+        b->state = 3u;
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_pp_cur_dir_note_miss_cold(WfEngine* eng, int32_t slot, const char* dir, uint32_t len, uint64_t h)
+{
+    if (slot >= 0 && len > 0u && len < BUSTER_WF_CUR_DIR_PATH_MAX)
+    {
+        wf_pp_cur_dir_init_slot_cold(eng, slot, dir, len, h);
+        WfCurDirBloom* const b = &eng->cur_dir_blooms[slot];
+        if (b->state == 4u)
+        {
+            if (b->misses < 255u)
+            {
+                b->misses += 1u;
+            }
+            const uint8_t thresh = (eng->is_unity || eng->batch_mode) ? 2u : 4u;
+            if (b->misses >= thresh)
+            {
+                int32_t inc_idx = -1;
+                const int borrowed = wf_pp_cur_dir_borrow_fd_cold(eng, dir, len, &inc_idx);
+                if (inc_idx >= 0)
                 {
-                    b->state = entries == 0u ? 2u : 1u;
+                    const uint32_t d = (uint32_t)inc_idx;
+                    wf_pp_cur_dir_assign_canon_cold(eng, b, borrowed);
+                    wf_pp_build_dir_bloom_cold(eng, d);
+                    if (eng->inc_dir_empty[d])
+                    {
+                        b->state = 2u;
+                    }
+                    else if (eng->inc_dir_has_bloom[d])
+                    {
+                        memcpy(b->bloom, eng->inc_dir_bloom[d], sizeof(b->bloom));
+                        b->state = 1u;
+                    }
+                    else
+                    {
+                        b->state = 3u;
+                    }
+                }
+                else if (borrowed >= 0)
+                {
+                    wf_pp_cur_dir_assign_canon_cold(eng, b, borrowed);
+                    wf_pp_cur_dir_scan_bloom_cold(b, borrowed);
                 }
                 else
                 {
-                    b->state = 3u;
+                    const int dfd = wf_pp_cur_dir_get_fd_cold(eng, slot, dir, len, h, true);
+                    if (dfd < 0)
+                    {
+                        b->state = 3u;
+                    }
+                    else
+                    {
+                        wf_pp_cur_dir_scan_bloom_cold(b, dfd);
+                    }
                 }
             }
         }
@@ -9500,26 +9701,23 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             }
             const char* const dir_ptr = slash > 0u ? cp : ".";
             const uint32_t dir_len = slash > 0u ? (slash > 1u ? slash - 1u : 1u) : 1u;
-            uint64_t dh = 0u;
-            int32_t cd_slot = -1;
+            const uint64_t dh = wf_pp_cur_dir_hash(dir_ptr, dir_len);
+            const int32_t cd_slot = wf_pp_cur_dir_find_slot(eng, dir_ptr, dir_len, dh);
             bool skip_cur = false;
-            if (name[0] != '.')
+            if (name[0] != '.' && cd_slot >= 0)
             {
-                dh = wf_pp_cur_dir_hash(dir_ptr, dir_len);
-                cd_slot = wf_pp_cur_dir_find_slot(eng, dir_ptr, dir_len, dh);
-                if (cd_slot >= 0)
+                const WfCurDirBloom* const b = &eng->cur_dir_blooms[cd_slot];
+                if (b->state == 2u || (b->state == 1u && !wf_pp_dir_bloom_has(b->bloom, name, comp_len)))
                 {
-                    const WfCurDirBloom* const b = &eng->cur_dir_blooms[cd_slot];
-                    if (b->state == 2u || (b->state == 1u && !wf_pp_dir_bloom_has(b->bloom, name, comp_len)))
-                    {
-                        skip_cur = true;
-                    }
+                    skip_cur = true;
                 }
             }
             if (!skip_cur)
             {
+                const int dfd = slash == 0u ? AT_FDCWD : wf_pp_cur_dir_get_fd_cold(eng, cd_slot, dir_ptr, dir_len, dh, false);
                 (void)wf_str_put(out_path, out_cap, wf_str_put(out_path, out_cap, 0u, cp, slash), name, (uint32_t)strlen(name));
-                if (access(out_path, R_OK) == 0)
+                const int acc = (dfd >= 0 || dfd == AT_FDCWD) ? faccessat(dfd, name, R_OK, 0) : access(out_path, R_OK);
+                if (acc == 0)
                 {
                     if (out_dir_idx != NULL)
                     {
@@ -9531,7 +9729,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                 else if (name[0] != '.' && cd_slot >= 0)
                 {
                     const uint8_t st = eng->cur_dir_blooms[cd_slot].state;
-                    if (st == 0u || st >= 4u)
+                    if (st == 0u || st == 4u)
                     {
                         wf_pp_cur_dir_note_miss_cold(eng, cd_slot, dir_ptr, dir_len, dh);
                     }
@@ -9571,7 +9769,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                     if (!eng->inc_dir_has_bloom[d])
                     {
                         eng->inc_dir_misses[d] += 1u;
-                        const uint32_t thresh = eng->is_unity ? 1u : ((!eng->batch_mode && eng->src_len < 65536u && d < eng->inc_sys_start) ? 24u : 4u);
+                        const uint32_t thresh = eng->is_unity ? 1u : (eng->batch_mode ? 2u : ((eng->src_len < 65536u && d < eng->inc_sys_start) ? 8u : 4u));
                         if (eng->inc_dir_misses[d] == thresh && d + 1u < eng->inc_dir_count)
                         {
                             wf_pp_build_dir_bloom_cold(eng, d);
@@ -9589,130 +9787,43 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
 }
 
 BUSTER_WF_WARM_FE
-static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angled, bool is_next,
-                                   char* out_path, uint32_t out_cap, uint32_t* out_dir_idx)
+static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t comp_len, uint32_t start_d,
+                                       char* out_path, uint32_t out_cap, uint32_t* out_dir_idx)
 {
-    int result;
-    bool done = false;
-    if (name[0] == '/')
+    int result = -1;
+    wf_pp_init_sys_dirs_cold(eng);
+    for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
     {
-        const int fd = open(name, O_RDONLY);
-        if (fd >= 0)
+        if (eng->inc_dir_empty[d])
         {
-            (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
-            if (out_dir_idx != NULL)
-            {
-                *out_dir_idx = UINT32_MAX;
-            }
-            result = fd;
+            continue;
         }
-        else
+        if (eng->inc_dir_has_bloom[d] && !wf_pp_dir_bloom_has(eng->inc_dir_bloom[d], name, comp_len))
         {
-            result = -1;
+            continue;
         }
-    }
-    else
-    {
-        uint32_t comp_len = 0u;
-        while (name[comp_len] != '\0' && name[comp_len] != '/')
+        const int dfd = eng->inc_dir_fds[d] == -2 ? wf_pp_ensure_dir_fd_cold(eng, d) : eng->inc_dir_fds[d];
+        if (dfd >= 0)
         {
-            comp_len += 1u;
-        }
-        const WfIncFrame* const cur = &eng->inc_stack[eng->inc_depth];
-        if (!is_angled && !is_next && cur->file_path_len > 0u)
-        {
-            const char* const cp = (const char*)(eng->src_arena + cur->file_path_off);
-            uint32_t slash = cur->file_path_len;
-            while (slash > 0u && cp[slash - 1u] != '/')
+            const int fd = openat(dfd, name, O_RDONLY);
+            if (fd >= 0)
             {
-                slash -= 1u;
+                wf_pp_join_dir_path(eng->inc_dirs[d], name, out_path, out_cap);
+                if (out_dir_idx != NULL)
+                {
+                    *out_dir_idx = d;
+                }
+                result = fd;
+                break;
             }
-            const char* const dir_ptr = slash > 0u ? cp : ".";
-            const uint32_t dir_len = slash > 0u ? (slash > 1u ? slash - 1u : 1u) : 1u;
-            uint64_t dh = 0u;
-            int32_t cd_slot = -1;
-            bool skip_cur = false;
-            if (name[0] != '.')
+            if (!eng->inc_dir_has_bloom[d])
             {
-                dh = wf_pp_cur_dir_hash(dir_ptr, dir_len);
-                cd_slot = wf_pp_cur_dir_find_slot(eng, dir_ptr, dir_len, dh);
-                if (cd_slot >= 0)
+                eng->inc_dir_misses[d] += 1u;
+                const uint32_t thresh = eng->is_unity ? 1u : (eng->batch_mode ? 2u : ((eng->src_len < 65536u && d < eng->inc_sys_start) ? 8u : 4u));
+                if (eng->inc_dir_misses[d] == thresh && d + 1u < eng->inc_dir_count)
                 {
-                    const WfCurDirBloom* const b = &eng->cur_dir_blooms[cd_slot];
-                    if (b->state == 2u || (b->state == 1u && !wf_pp_dir_bloom_has(b->bloom, name, comp_len)))
-                    {
-                        skip_cur = true;
-                    }
+                    wf_pp_build_dir_bloom_cold(eng, d);
                 }
-            }
-            if (!skip_cur)
-            {
-                (void)wf_str_put(out_path, out_cap, wf_str_put(out_path, out_cap, 0u, cp, slash), name, (uint32_t)strlen(name));
-                const int fd = open(out_path, O_RDONLY);
-                if (fd >= 0)
-                {
-                    if (out_dir_idx != NULL)
-                    {
-                        *out_dir_idx = UINT32_MAX;
-                    }
-                    result = fd;
-                    done = true;
-                }
-                else if (name[0] != '.' && cd_slot >= 0)
-                {
-                    const uint8_t st = eng->cur_dir_blooms[cd_slot].state;
-                    if (st == 0u || st >= 4u)
-                    {
-                        wf_pp_cur_dir_note_miss_cold(eng, cd_slot, dir_ptr, dir_len, dh);
-                    }
-                }
-            }
-        }
-        if (!done)
-        {
-            wf_pp_init_sys_dirs_cold(eng);
-            // `#include <...>` skips the `-iquote` directories (#5301).
-            const uint32_t next_d = is_next ? (cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u) : 0u;
-            const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
-            for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
-            {
-                if (eng->inc_dir_empty[d])
-                {
-                    continue;
-                }
-                if (eng->inc_dir_has_bloom[d] && !wf_pp_dir_bloom_has(eng->inc_dir_bloom[d], name, comp_len))
-                {
-                    continue;
-                }
-                const int dfd = eng->inc_dir_fds[d] == -2 ? wf_pp_ensure_dir_fd_cold(eng, d) : eng->inc_dir_fds[d];
-                if (dfd >= 0)
-                {
-                    const int fd = openat(dfd, name, O_RDONLY);
-                    if (fd >= 0)
-                    {
-                        wf_pp_join_dir_path(eng->inc_dirs[d], name, out_path, out_cap);
-                        if (out_dir_idx != NULL)
-                        {
-                            *out_dir_idx = d;
-                        }
-                        result = fd;
-                        done = true;
-                        break;
-                    }
-                    if (!eng->inc_dir_has_bloom[d])
-                    {
-                        eng->inc_dir_misses[d] += 1u;
-                        const uint32_t thresh = eng->is_unity ? 1u : ((!eng->batch_mode && eng->src_len < 65536u && d < eng->inc_sys_start) ? 24u : 4u);
-                        if (eng->inc_dir_misses[d] == thresh && d + 1u < eng->inc_dir_count)
-                        {
-                            wf_pp_build_dir_bloom_cold(eng, d);
-                        }
-                    }
-                }
-            }
-            if (!done)
-            {
-                result = -1;
             }
         }
     }
@@ -11328,12 +11439,26 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
         ce->guard_checked = true;
         uint32_t goff = 0u;
         uint32_t glen = 0u;
-        if (ce->vfs_idx >= 0 && eng->vfs_entries[ce->vfs_idx].guard_checked)
+        if (ce->vfs_idx >= 0)
         {
-            goff = eng->vfs_entries[ce->vfs_idx].guard_off;
-            glen = eng->vfs_entries[ce->vfs_idx].guard_len;
+            const WfVfsEntry* const ve = &eng->vfs_entries[ce->vfs_idx];
+            const WfVfsEntry* const bve = &eng->vfs_entries[wf_vfs_base_vidx(ve)];
+            if (ve->guard_checked)
+            {
+                goff = ve->guard_off;
+                glen = ve->guard_len;
+            }
+            else if (bve->guard_checked)
+            {
+                goff = bve->guard_off;
+                glen = bve->guard_len;
+                WfVfsEntry* const wve = &eng->vfs_entries[ce->vfs_idx];
+                wve->guard_checked = true;
+                wve->guard_off = goff;
+                wve->guard_len = (uint16_t)glen;
+            }
         }
-        else
+        if (ce->vfs_idx < 0 || !eng->vfs_entries[ce->vfs_idx].guard_checked)
         {
             if (gep == UINT32_MAX)
             {
@@ -11356,9 +11481,15 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
             if (ce->vfs_idx >= 0)
             {
                 WfVfsEntry* const ve = &eng->vfs_entries[ce->vfs_idx];
+                const uint32_t go = glen > 0u ? goff : 0u;
+                const uint16_t gl = (uint16_t)(glen < 65535u ? glen : 0u);
                 ve->guard_checked = true;
-                ve->guard_off = glen > 0u ? goff : 0u;
-                ve->guard_len = (uint16_t)(glen < 65535u ? glen : 0u);
+                ve->guard_off = go;
+                ve->guard_len = gl;
+                WfVfsEntry* const bve = &eng->vfs_entries[wf_vfs_base_vidx(ve)];
+                bve->guard_checked = true;
+                bve->guard_off = go;
+                bve->guard_len = gl;
             }
         }
         ce->guard_id = glen > 0u ? wf_pp_intern_raw(eng, eng->src + goff, glen) : 0u;
@@ -11494,10 +11625,12 @@ static void wf_hdr_fd_done(WfEngine* eng, int fd)
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay)
+static uint64_t wf_pp_push_fd_cold(
+    WfEngine* eng, int fd, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay, int32_t* out_hdr_idx)
 {
     uint64_t result;
     bool done = false;
+    int32_t pushed_idx = -1;
     if (BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
     {
         wf_fail_cold(eng, "include nesting depth exceeded");
@@ -11519,6 +11652,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
 
             if (hit >= 0)
             {
+                pushed_idx = hit;
                 wf_hdr_fd_done(eng, fd);
                 result = wf_pp_push_cached_hdr_cold(eng, hit, dir_idx, resume_pos, allow_replay);
             }
@@ -11600,7 +11734,11 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                             {
                                 while (got < fsz)
                                 {
-                                    const ssize_t r = read(fd, eng->src_arena + start + got, (size_t)(fsz - got));
+                                    const long r = wf_sys_read_raw(fd, eng->src_arena + start + got, (size_t)(fsz - got));
+                                    if (r == -EINTR)
+                                    {
+                                        continue;
+                                    }
                                     if (r <= 0)
                                     {
                                         break;
@@ -11656,6 +11794,7 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
                         {
                             wf_fail_cold(eng, "header cache capacity exceeded");
                         }
+                        pushed_idx = cidx;
 
                         eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                         eng->inc_depth += 1u;
@@ -11681,6 +11820,10 @@ static uint64_t wf_pp_push_fd_cold(WfEngine* eng, int fd, const char* full_path,
             }
         }
     }
+    if (out_hdr_idx != NULL)
+    {
+        *out_hdr_idx = pushed_idx;
+    }
     return result;
 }
 
@@ -11695,15 +11838,260 @@ static uint64_t wf_pp_push_file_by_path_cold(WfEngine* eng, const char* full_pat
     }
     else
     {
-        result = wf_pp_push_fd_cold(eng, fd, full_path, dir_idx, resume_pos, false);
+        result = wf_pp_push_fd_cold(eng, fd, full_path, dir_idx, resume_pos, false, NULL);
     }
     return result;
+}
+
+static inline uint32_t wf_vfs_key_hash(uint8_t mode, uint32_t dir_key, uint32_t cdh, uint32_t nhash)
+{
+    uint32_t h = nhash;
+    if (mode == BUSTER_WF_VFS_MODE_QUOTE_DIR)
+    {
+        h ^= cdh * UINT32_C(0x9e3779b1);
+    }
+    else if (mode == BUSTER_WF_VFS_MODE_ANGLED)
+    {
+        h ^= UINT32_C(0x55555555);
+    }
+    else if (mode == BUSTER_WF_VFS_MODE_QUOTE_INC)
+    {
+        h ^= UINT32_C(0x22222222);
+    }
+    else if (mode == BUSTER_WF_VFS_MODE_NEXT)
+    {
+        h ^= (dir_key * UINT32_C(0x9e3779b1)) ^ UINT32_C(0x33333333);
+    }
+    else if (mode == BUSTER_WF_VFS_MODE_QUOTE_CANON)
+    {
+        h ^= (dir_key * UINT32_C(0x9e3779b1)) ^ UINT32_C(0x11111111);
+    }
+    else
+    {
+        h ^= UINT32_C(0x44444444);
+    }
+    return h;
+}
+
+BUSTER_WF_COLD
+static int32_t wf_vfs_ht_find_cold(
+    const WfEngine* eng, uint8_t mode, uint32_t dir_key, const char* cdp, uint32_t cdlen, uint32_t cdh,
+    const char* name, uint32_t nlen, uint32_t nhash, uint32_t* out_slot)
+{
+    int32_t hit = -1;
+    uint32_t empty_slot = UINT32_MAX;
+    uint32_t vslot = wf_vfs_key_hash(mode, dir_key, cdh, nhash) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    const uint16_t* const ht = eng->vfs_ht;
+    const WfVfsEntry* const entries = eng->vfs_entries;
+    const uint8_t* const sa = eng->src_arena;
+    for (uint32_t pr = 0u; pr < 64u; pr += 1u)
+    {
+        const uint16_t eidx = ht[vslot];
+        if (eidx == 0u)
+        {
+            empty_slot = vslot;
+            break;
+        }
+        const WfVfsEntry* const ve = &entries[eidx - 1u];
+        if (wf_vfs_key_mode(ve) == mode && ve->req_hash == nhash && (uint32_t)ve->req_len == nlen)
+        {
+            bool dir_match = true;
+            if (mode == BUSTER_WF_VFS_MODE_QUOTE_DIR)
+            {
+                dir_match = ve->cur_dir_hash == cdh && (uint32_t)ve->cur_dir_len == cdlen &&
+                            (cdlen == 0u || memcmp(sa + ve->cur_dir_off, cdp, cdlen) == 0);
+            }
+            else if (mode == BUSTER_WF_VFS_MODE_QUOTE_CANON || mode == BUSTER_WF_VFS_MODE_NEXT)
+            {
+                dir_match = ve->cur_dir_off == dir_key;
+            }
+            if (dir_match && memcmp(sa + ve->req_off, name, nlen) == 0)
+            {
+                hit = (int32_t)(eidx - 1u);
+                break;
+            }
+        }
+        vslot = (vslot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    }
+    if (out_slot != NULL)
+    {
+        *out_slot = empty_slot;
+    }
+    return hit;
+}
+
+BUSTER_WF_COLD
+static int32_t wf_vfs_ht_put_cold(
+    WfEngine* eng, uint8_t mode, uint32_t dir_key, const char* cdp, uint32_t cdlen, uint32_t cdh,
+    const char* name, uint32_t nlen, uint32_t nhash, uint64_t dev, uint64_t ino,
+    uint32_t src_start, uint32_t src_end, uint32_t path_off, uint32_t path_len, uint32_t dir_idx)
+{
+    uint32_t slot = UINT32_MAX;
+    int32_t result = wf_vfs_ht_find_cold(eng, mode, dir_key, cdp, cdlen, cdh, name, nlen, nhash, &slot);
+    if (result < 0 && slot != UINT32_MAX && eng->vfs_count < BUSTER_WF_MAX_VFS_HDRS &&
+        src_start >= BUSTER_WF_VFS_ARENA_BASE && path_off >= BUSTER_WF_VFS_ARENA_BASE &&
+        nlen < 65535u && cdlen < 65535u && path_len < 65535u)
+    {
+        const bool need_dir_str = (mode == BUSTER_WF_VFS_MODE_QUOTE_DIR && cdlen > 0u);
+        const uint32_t vreq_off = wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)name, nlen);
+        const uint32_t vcd_off = need_dir_str ? wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)cdp, cdlen) : 0u;
+        if (vreq_off != 0u && (!need_dir_str || vcd_off != 0u))
+        {
+            const int32_t bvi = wf_vfs_ino_find(eng, dev, ino);
+            const uint32_t vidx = eng->vfs_count++;
+            const uint32_t base_vidx = bvi >= 0 ? (uint32_t)bvi : vidx;
+            const bool prev_gc = bvi >= 0 ? eng->vfs_entries[bvi].guard_checked : false;
+            const uint32_t prev_go = prev_gc ? eng->vfs_entries[bvi].guard_off : 0u;
+            const uint16_t prev_gl = prev_gc ? eng->vfs_entries[bvi].guard_len : 0u;
+            eng->vfs_entries[vidx] = (WfVfsEntry){
+                .dev = dev,
+                .ino = ino,
+                .src_start = src_start,
+                .src_end = src_end,
+                .path_off = path_off,
+                .req_off = vreq_off,
+                .req_hash = nhash,
+                .cur_dir_off = mode == BUSTER_WF_VFS_MODE_QUOTE_DIR ? vcd_off : dir_key,
+                .cur_dir_hash = mode == BUSTER_WF_VFS_MODE_QUOTE_DIR ? cdh : 0u,
+                .dir_idx = dir_idx,
+                .guard_off = prev_go,
+                .path_len = (uint16_t)path_len,
+                .req_len = (uint16_t)nlen,
+                .cur_dir_len = mode == BUSTER_WF_VFS_MODE_QUOTE_DIR ? (uint16_t)cdlen : 0u,
+                .guard_len = prev_gl,
+                .base_vidx_mode = wf_vfs_pack_base_mode(base_vidx, mode),
+                .req_angled = mode == BUSTER_WF_VFS_MODE_ANGLED,
+                .guard_checked = prev_gc,
+            };
+            eng->vfs_ht[slot] = (uint16_t)(vidx + 1u);
+            wf_vfs_ino_put(eng, vidx, dev, ino);
+            result = (int32_t)vidx;
+        }
+    }
+    return result;
+}
+
+// Cold miss path for `#include`: checks canonical `/..` dir cache (`QUOTE_CANON`), cur_dir Bloom + `-I` cache
+// (`QUOTE_INC`, also seeding `QUOTE_DIR` so later TUs in the same subdir hit inline), then opens via cached dirfd.
+BUSTER_WF_WARM_FE
+static int wf_pp_open_or_vfs_cold(
+    WfEngine* eng, bool is_abs, bool is_quoted_rel, uint32_t start_d, const char* cp, uint32_t slash,
+    const char* dir_ptr, uint32_t dir_len, uint32_t cdh, const char* name, uint32_t nlen, uint32_t nhash,
+    char* resolved, uint32_t resolved_cap, uint32_t* out_dir_idx, uint32_t* out_canon_id, int32_t* out_vhit)
+{
+    int fd = -1;
+    int32_t vhit = -1;
+    uint32_t dir_idx = UINT32_MAX;
+    uint32_t canon_id = 0u;
+    uint32_t comp_len = 0u;
+    while (name[comp_len] != '\0' && name[comp_len] != '/')
+    {
+        comp_len += 1u;
+    }
+    if (is_abs)
+    {
+        fd = open(name, O_RDONLY);
+        if (fd >= 0)
+        {
+            (void)wf_str_put(resolved, resolved_cap, 0u, name, nlen);
+            dir_idx = UINT32_MAX;
+        }
+    }
+    else if (is_quoted_rel && cp != NULL)
+    {
+        const uint64_t dh = wf_pp_cur_dir_hash(dir_ptr, dir_len);
+        const int32_t cd_slot = wf_pp_cur_dir_find_slot(eng, dir_ptr, dir_len, dh);
+        if (eng->cur_dir_has_dotdot && cd_slot >= 0 && eng->cur_dir_blooms[cd_slot].state != 0u)
+        {
+            canon_id = eng->cur_dir_blooms[cd_slot].canon_id;
+            if (canon_id != 0u)
+            {
+                vhit = wf_vfs_ht_find_cold(eng, BUSTER_WF_VFS_MODE_QUOTE_CANON, canon_id, NULL, 0u, 0u, name, nlen, nhash, NULL);
+            }
+        }
+        bool skip_cur = false;
+        if (vhit < 0 && name[0] != '.' && cd_slot >= 0)
+        {
+            const WfCurDirBloom* const b = &eng->cur_dir_blooms[cd_slot];
+            if (b->state == 2u || (b->state == 1u && !wf_pp_dir_bloom_has(b->bloom, name, comp_len)))
+            {
+                skip_cur = true;
+            }
+        }
+        if (vhit < 0 && skip_cur)
+        {
+            const int32_t qhit = wf_vfs_ht_find_cold(eng, BUSTER_WF_VFS_MODE_QUOTE_INC, 0u, NULL, 0u, 0u, name, nlen, nhash, NULL);
+            if (qhit >= 0)
+            {
+                const WfVfsEntry* const qve = &eng->vfs_entries[qhit];
+                (void)wf_vfs_ht_put_cold(
+                    eng, BUSTER_WF_VFS_MODE_QUOTE_DIR, 0u, dir_ptr, dir_len, cdh, name, nlen, nhash,
+                    qve->dev, qve->ino, qve->src_start, qve->src_end, qve->path_off, qve->path_len, qve->dir_idx);
+                vhit = qhit;
+            }
+        }
+        else if (vhit < 0)
+        {
+            const int dfd = slash == 0u ? AT_FDCWD : wf_pp_cur_dir_get_fd_cold(eng, cd_slot, dir_ptr, dir_len, dh, false);
+            if (eng->cur_dir_has_dotdot && cd_slot >= 0 && canon_id == 0u &&
+                eng->cur_dir_blooms[cd_slot].state != 0u && eng->cur_dir_blooms[cd_slot].canon_id != 0u)
+            {
+                canon_id = eng->cur_dir_blooms[cd_slot].canon_id;
+                vhit = wf_vfs_ht_find_cold(eng, BUSTER_WF_VFS_MODE_QUOTE_CANON, canon_id, NULL, 0u, 0u, name, nlen, nhash, NULL);
+            }
+            if (vhit < 0)
+            {
+                wf_pp_join_slash_path(cp, slash, name, nlen, resolved, resolved_cap);
+                fd = (dfd >= 0 || dfd == AT_FDCWD) ? openat(dfd, name, O_RDONLY) : open(resolved, O_RDONLY);
+                if (fd >= 0)
+                {
+                    dir_idx = UINT32_MAX;
+                }
+                else
+                {
+                    if (name[0] != '.' && cd_slot >= 0)
+                    {
+                        const uint8_t st = eng->cur_dir_blooms[cd_slot].state;
+                        if (st == 0u || st == 4u)
+                        {
+                            wf_pp_cur_dir_note_miss_cold(eng, cd_slot, dir_ptr, dir_len, dh);
+                        }
+                        if (canon_id == 0u && eng->cur_dir_blooms[cd_slot].state != 0u)
+                        {
+                            canon_id = eng->cur_dir_blooms[cd_slot].canon_id;
+                        }
+                    }
+                    const int32_t qhit = wf_vfs_ht_find_cold(eng, BUSTER_WF_VFS_MODE_QUOTE_INC, 0u, NULL, 0u, 0u, name, nlen, nhash, NULL);
+                    if (qhit >= 0)
+                    {
+                        const WfVfsEntry* const qve = &eng->vfs_entries[qhit];
+                        (void)wf_vfs_ht_put_cold(
+                            eng, BUSTER_WF_VFS_MODE_QUOTE_DIR, 0u, dir_ptr, dir_len, cdh, name, nlen, nhash,
+                            qve->dev, qve->ino, qve->src_start, qve->src_end, qve->path_off, qve->path_len, qve->dir_idx);
+                        vhit = qhit;
+                    }
+                }
+            }
+        }
+        if (vhit < 0 && fd < 0)
+        {
+            fd = wf_pp_open_in_inc_dirs_cold(eng, name, comp_len, 0u, resolved, resolved_cap, &dir_idx);
+        }
+    }
+    else
+    {
+        fd = wf_pp_open_in_inc_dirs_cold(eng, name, comp_len, start_d, resolved, resolved_cap, &dir_idx);
+    }
+    *out_dir_idx = dir_idx;
+    *out_canon_id = canon_id;
+    *out_vhit = vhit;
+    return fd;
 }
 
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next)
 {
-    uint64_t result;
+    uint64_t result = next;
     bool done = false;
     if (BUSTER_UNLIKELY(eng->hdr_rec_active && is_next && eng->hdr_rec != NULL))
     {
@@ -11806,10 +12194,11 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
             else
             {
                 const uint32_t nlen = (uint32_t)strlen(name);
-                const uint32_t nhash = !is_next ? wf_pp_hash_name(name, nlen) : 0u;
-                if (is_angled && !is_next)
+                const uint32_t nhash = wf_pp_hash_name(name, nlen);
+                const bool is_abs = (name[0] == '/');
+                if (is_angled && !is_next && !is_abs)
                 {
-                    // Zero-syscall O(1) fast-path cache lookup for repeat `#include <...>` system headers in this TU!
+                    // Zero-syscall O(1) fast-path cache lookup for repeat `#include <...>` headers in this TU!
                     const int32_t ahit = wf_hdr_ang_find(eng, name, nlen, nhash);
                     if (ahit >= 0)
                     {
@@ -11819,174 +12208,241 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                 }
                 if (!done)
                 {
-                    // Persistent zero-copy cross-TU VFS cache lookup (zero openat/fstat/read/close/memcpy!).
-                    const uint8_t* cdp = NULL;
-                    uint32_t cdlen = 0u;
+                    const WfIncFrame* const cur = &eng->inc_stack[eng->inc_depth];
+                    const bool is_quoted_rel = !is_angled && !is_next && !is_abs;
+                    const char* cp = NULL;
+                    uint32_t slash = 0u;
+                    const char* dir_ptr = NULL;
+                    uint32_t dir_len = 0u;
                     uint32_t cdh = 0u;
-                    uint32_t vslot = 0u;
-                    if (!is_next)
+                    uint32_t start_d = 0u;
+                    uint8_t primary_mode = BUSTER_WF_VFS_MODE_ABS;
+                    uint32_t primary_dir_key = 0u;
+                    int32_t vhit = -1;
+
+                    if (BUSTER_LIKELY(!is_abs && !is_next))
                     {
-                        if (!is_angled)
+                        if (is_angled)
                         {
-                            const WfIncFrame* const cur = &eng->inc_stack[eng->inc_depth];
-                            cdp = eng->src_arena + cur->file_path_off;
-                            const uint32_t flen = cur->file_path_len;
-                            uint32_t slash = flen;
-                            while (slash > 0u && cdp[slash - 1u] != '/')
+                            start_d = eng->inc_quote_count;
+                            primary_mode = BUSTER_WF_VFS_MODE_ANGLED;
+                        }
+                        else if (cur->file_path_len > 0u)
+                        {
+                            primary_mode = BUSTER_WF_VFS_MODE_QUOTE_DIR;
+                            cp = (const char*)(eng->src_arena + cur->file_path_off);
+                            slash = cur->file_path_len;
+                            while (slash > 0u && cp[slash - 1u] != '/')
                             {
                                 slash -= 1u;
                             }
-                            cdlen = slash;
-                            if (cdlen > 0u)
-                            {
-                                cdh = wf_pp_hash_name((const char*)cdp, cdlen);
-                            }
+                            dir_ptr = slash > 0u ? cp : ".";
+                            dir_len = slash > 0u ? (slash > 1u ? slash - 1u : 1u) : 1u;
+                            cdh = wf_pp_hash_name(dir_ptr, dir_len);
                         }
-                        const uint32_t vkey = nhash ^ (cdh * UINT32_C(0x9e3779b1)) ^ (is_angled ? UINT32_C(0x55555555) : 0u);
-                        vslot = vkey & (BUSTER_WF_VFS_HT_SIZE - 1u);
-                        for (uint32_t pr = 0u; !done && pr < 32u; pr += 1u)
+                        else
                         {
-                            const uint16_t eidx = eng->vfs_ht[vslot];
+                            primary_mode = BUSTER_WF_VFS_MODE_QUOTE_INC;
+                        }
+                        // Inline fast VFS probe for the common QUOTE_DIR / ANGLED cases (zero call overhead on hit).
+                        const uint32_t vkey = is_angled ? (nhash ^ UINT32_C(0x55555555))
+                                                        : (cur->file_path_len > 0u ? (nhash ^ (cdh * UINT32_C(0x9e3779b1)))
+                                                                                   : (nhash ^ UINT32_C(0x22222222)));
+                        uint32_t vslot = vkey & (BUSTER_WF_VFS_HT_SIZE - 1u);
+                        const uint16_t* const ht = eng->vfs_ht;
+                        const WfVfsEntry* const entries = eng->vfs_entries;
+                        const uint8_t* const sa = eng->src_arena;
+                        for (uint32_t pr = 0u; pr < 32u; pr += 1u)
+                        {
+                            const uint16_t eidx = ht[vslot];
                             if (eidx == 0u)
                             {
                                 break;
                             }
-                            const WfVfsEntry* const ve = &eng->vfs_entries[eidx - 1u];
-                            if (ve->req_angled == is_angled && ve->req_hash == nhash && (uint32_t)ve->req_len == nlen &&
-                                ve->cur_dir_hash == cdh && (uint32_t)ve->cur_dir_len == cdlen &&
-                                memcmp(eng->src_arena + ve->req_off, name, nlen) == 0 &&
-                                (cdlen == 0u || memcmp(eng->src_arena + ve->cur_dir_off, cdp, cdlen) == 0))
+                            const WfVfsEntry* const ve = &entries[eidx - 1u];
+                            if (wf_vfs_key_mode(ve) == primary_mode && ve->req_hash == nhash && (uint32_t)ve->req_len == nlen &&
+                                ve->cur_dir_hash == cdh && (uint32_t)ve->cur_dir_len == dir_len &&
+                                memcmp(sa + ve->req_off, name, nlen) == 0 &&
+                                (dir_len == 0u || memcmp(sa + ve->cur_dir_off, dir_ptr, dir_len) == 0))
                             {
-                                if (BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
-                                {
-                                    wf_fail_cold(eng, "include nesting depth exceeded");
-                                    result = next;
-                                    done = true;
-                                    break;
-                                }
-                                const int32_t hhit = wf_hdr_ino_find(eng, ve->dev, ve->ino);
-                                if (hhit >= 0)
-                                {
-                                    result = wf_pp_push_cached_hdr_cold(eng, hhit, ve->dir_idx, next, true);
-                                    done = true;
-                                    break;
-                                }
-                                if (!done)
-                                {
-                                    if (ve->guard_checked && ve->guard_len > 0u &&
-                                        wf_is_macro_defined_src(eng, eng->src + ve->guard_off, ve->guard_len))
-                                    {
-                                        // Skipped unread: its guard is already defined, so the unit never enters it.
-                                        // gcc and clang open it and list it.
-                                        if (BUSTER_UNLIKELY(eng->dep_track))
-                                        {
-                                            wf_dep_note_skipped_cold(eng, ve);
-                                        }
-                                        result = next;
-                                        done = true;
-                                        break;
-                                    }
-                                    if (wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
-                                    {
-                                        uint64_t cpos = 0u;
-                                        if (wf_cond_hdr_try_cold(eng, ve->dev, ve->ino, ve->src_start, ve->src_end, ve->path_off, ve->path_len, ve->dir_idx, next, false, &cpos))
-                                        {
-                                            result = cpos;
-                                            done = true;
-                                            break;
-                                        }
-                                        const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx);
-                                        if (rv != NULL)
-                                        {
-                                            eng->hdr_replay_var = rv;
-                                            eng->lex_stopped_at_dir = true;
-                                            result = next;
-                                            done = true;
-                                            break;
-                                        }
-                                        if (wf_cond_hdr_try_cold(eng, ve->dev, ve->ino, ve->src_start, ve->src_end, ve->path_off, ve->path_len, ve->dir_idx, next, true, &cpos))
-                                        {
-                                            result = cpos;
-                                            done = true;
-                                            break;
-                                        }
-                                    }
-                                    const uint32_t hc_base = eng->hdr_cache_count;
-                                    int32_t cidx = -1;
-                                    if (BUSTER_LIKELY(eng->hdr_cache_count < BUSTER_WF_MAX_HDR_CACHE))
-                                    {
-                                        cidx = (int32_t)eng->hdr_cache_count++;
-                                        eng->hdr_cache[cidx] = (WfHdrCacheEntry){
-                                            .dev = ve->dev,
-                                            .ino = ve->ino,
-                                            .src_start = ve->src_start,
-                                            .src_end = ve->src_end,
-                                            .path_off = ve->path_off,
-                                            .path_len = ve->path_len,
-                                            .req_off = is_angled ? ve->req_off : 0u,
-                                            .req_hash = is_angled ? nhash : 0u,
-                                            .req_len = is_angled ? ve->req_len : 0u,
-                                            .req_angled = is_angled,
-                                            .pragma_once = false,
-                                            .guard_checked = false,
-                                            .vfs_idx = (int16_t)(eidx - 1u),
-                                            .dir_idx = ve->dir_idx,
-                                            .guard_id = 0u,
-                                        };
-                                        wf_hdr_ino_put(eng, (uint32_t)cidx, ve->dev, ve->ino);
-                                        if (BUSTER_UNLIKELY(eng->dep_track))
-                                        {
-                                            wf_dep_mark_sys_cold(eng, (uint32_t)cidx, ve->dir_idx);
-                                        }
-                                        if (is_angled)
-                                        {
-                                            wf_hdr_ang_put(eng, (uint32_t)cidx, nhash);
-                                        }
-                                        if ((eidx - 1u) < 1024u)
-                                        {
-                                            eng->hdr_vfs_seen[(eidx - 1u) >> 6] |= UINT64_C(1) << ((eidx - 1u) & 63u);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        wf_fail_cold(eng, "header cache capacity exceeded");
-                                    }
-                                    eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)next;
-                                    eng->inc_depth += 1u;
-                                    WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
-                                    nf->src_start = ve->src_start;
-                                    nf->src_end = ve->src_end;
-                                    nf->saved_pos = ve->src_start;
-                                    nf->line_off = ve->src_start;
-                                    nf->line_num = 1;
-                                    nf->dir_idx = ve->dir_idx;
-                                    nf->file_path_off = ve->path_off;
-                                    nf->file_path_len = ve->path_len;
-                                    nf->virt_file_off = ve->path_off;
-                                    nf->virt_file_len = ve->path_len;
-                                    nf->quoted_file_len = 0u;
-                                    nf->if_depth_base = eng->pp_if_depth;
-                                    nf->hdr_idx = cidx;
-                                    eng->cur_src_start = ve->src_start;
-                                    eng->cur_src_end = ve->src_end;
-                                    if (wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
-                                        !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_ARENA_BASE)
-                                    {
-                                        wf_hdr_rec_start_cold(eng, ve->dev, ve->ino, ve->dir_idx, hc_base);
-                                    }
-                                    result = (uint64_t)ve->src_start;
-                                    done = true;
-                                    break;
-                                }
+                                vhit = (int32_t)(eidx - 1u);
+                                break;
                             }
                             vslot = (vslot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
                         }
                     }
+                    else if (is_abs)
+                    {
+                        primary_mode = BUSTER_WF_VFS_MODE_ABS;
+                        vhit = wf_vfs_ht_find_cold(eng, BUSTER_WF_VFS_MODE_ABS, 0u, NULL, 0u, 0u, name, nlen, nhash, NULL);
+                    }
+                    else
+                    {
+                        const uint32_t next_d = cur->dir_idx == UINT32_MAX ? 0u : cur->dir_idx + 1u;
+                        start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
+                        primary_mode = BUSTER_WF_VFS_MODE_NEXT;
+                        primary_dir_key = start_d;
+                        vhit = wf_vfs_ht_find_cold(eng, BUSTER_WF_VFS_MODE_NEXT, start_d, NULL, 0u, 0u, name, nlen, nhash, NULL);
+                    }
+
+                    char resolved[1024];
+                    uint32_t dir_idx = UINT32_MAX;
+                    uint32_t canon_id = 0u;
+                    int fd = -1;
+                    if (BUSTER_UNLIKELY(vhit < 0))
+                    {
+                        fd = wf_pp_open_or_vfs_cold(
+                            eng, is_abs, is_quoted_rel, start_d, cp, slash, dir_ptr, dir_len, cdh, name, nlen, nhash,
+                            resolved, (uint32_t)sizeof(resolved), &dir_idx, &canon_id, &vhit);
+                    }
+
+                    if (vhit >= 0)
+                    {
+                        const uint32_t vidx = (uint32_t)vhit;
+                        const WfVfsEntry* const ve = &eng->vfs_entries[vidx];
+                        if (BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
+                        {
+                            wf_fail_cold(eng, "include nesting depth exceeded");
+                            result = next;
+                            done = true;
+                        }
+                        if (!done)
+                        {
+                            const int32_t hhit = wf_hdr_ino_find(eng, ve->dev, ve->ino);
+                            if (hhit >= 0)
+                            {
+                                result = wf_pp_push_cached_hdr_cold(eng, hhit, ve->dir_idx, next, !is_next);
+                                done = true;
+                            }
+                        }
+                        if (!done)
+                        {
+                            const WfVfsEntry* gve = ve;
+                            if (!ve->guard_checked)
+                            {
+                                const uint32_t bvidx = wf_vfs_base_vidx(ve);
+                                if (bvidx != vidx)
+                                {
+                                    gve = &eng->vfs_entries[bvidx];
+                                }
+                            }
+                            if (gve->guard_checked && gve->guard_len > 0u &&
+                                wf_is_macro_defined_src(eng, eng->src + gve->guard_off, gve->guard_len))
+                            {
+                                // Skipped unread: its guard is already defined, so the unit never enters it.
+                                // gcc and clang open it and list it.
+                                if (BUSTER_UNLIKELY(eng->dep_track))
+                                {
+                                    wf_dep_note_skipped_cold(eng, ve);
+                                }
+                                result = next;
+                                done = true;
+                            }
+                        }
+                        if (!done && !is_next && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
+                        {
+                            uint64_t cpos = 0u;
+                            if (wf_cond_hdr_try_cold(eng, ve->dev, ve->ino, ve->src_start, ve->src_end, ve->path_off, ve->path_len, ve->dir_idx, next, false, &cpos))
+                            {
+                                result = cpos;
+                                done = true;
+                            }
+                            else
+                            {
+                                const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx);
+                                if (rv != NULL)
+                                {
+                                    eng->hdr_replay_var = rv;
+                                    eng->lex_stopped_at_dir = true;
+                                    result = next;
+                                    done = true;
+                                }
+                                else if (wf_cond_hdr_try_cold(eng, ve->dev, ve->ino, ve->src_start, ve->src_end, ve->path_off, ve->path_len, ve->dir_idx, next, true, &cpos))
+                                {
+                                    result = cpos;
+                                    done = true;
+                                }
+                            }
+                        }
+                        if (!done)
+                        {
+                            const bool store_angled = is_angled && !is_next;
+                            const uint32_t hc_base = eng->hdr_cache_count;
+                            int32_t cidx = -1;
+                            if (BUSTER_LIKELY(eng->hdr_cache_count < BUSTER_WF_MAX_HDR_CACHE))
+                            {
+                                const uint32_t bvidx = wf_vfs_base_vidx(ve);
+                                const uint32_t ce_vidx = eng->vfs_entries[bvidx].dir_idx == ve->dir_idx ? bvidx : vidx;
+                                cidx = (int32_t)eng->hdr_cache_count++;
+                                eng->hdr_cache[cidx] = (WfHdrCacheEntry){
+                                    .dev = ve->dev,
+                                    .ino = ve->ino,
+                                    .src_start = ve->src_start,
+                                    .src_end = ve->src_end,
+                                    .path_off = ve->path_off,
+                                    .path_len = ve->path_len,
+                                    .req_off = store_angled ? ve->req_off : 0u,
+                                    .req_hash = store_angled ? nhash : 0u,
+                                    .req_len = store_angled ? ve->req_len : 0u,
+                                    .req_angled = store_angled,
+                                    .pragma_once = false,
+                                    .guard_checked = false,
+                                    .vfs_idx = (int16_t)ce_vidx,
+                                    .dir_idx = ve->dir_idx,
+                                    .guard_id = 0u,
+                                };
+                                wf_hdr_ino_put(eng, (uint32_t)cidx, ve->dev, ve->ino);
+                                if (BUSTER_UNLIKELY(eng->dep_track))
+                                {
+                                    wf_dep_mark_sys_cold(eng, (uint32_t)cidx, ve->dir_idx);
+                                }
+                                if (store_angled)
+                                {
+                                    wf_hdr_ang_put(eng, (uint32_t)cidx, nhash);
+                                }
+                                if (ce_vidx < 1024u)
+                                {
+                                    eng->hdr_vfs_seen[ce_vidx >> 6] |= UINT64_C(1) << (ce_vidx & 63u);
+                                }
+                                if (vidx != ce_vidx && vidx < 1024u)
+                                {
+                                    eng->hdr_vfs_seen[vidx >> 6] |= UINT64_C(1) << (vidx & 63u);
+                                }
+                            }
+                            else
+                            {
+                                wf_fail_cold(eng, "header cache capacity exceeded");
+                            }
+                            eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)next;
+                            eng->inc_depth += 1u;
+                            WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
+                            nf->src_start = ve->src_start;
+                            nf->src_end = ve->src_end;
+                            nf->saved_pos = ve->src_start;
+                            nf->line_off = ve->src_start;
+                            nf->line_num = 1;
+                            nf->dir_idx = ve->dir_idx;
+                            nf->file_path_off = ve->path_off;
+                            nf->file_path_len = ve->path_len;
+                            nf->virt_file_off = ve->path_off;
+                            nf->virt_file_len = ve->path_len;
+                            nf->quoted_file_len = 0u;
+                            nf->if_depth_base = eng->pp_if_depth;
+                            nf->hdr_idx = cidx;
+                            eng->cur_src_start = ve->src_start;
+                            eng->cur_src_end = ve->src_end;
+                            if (!is_next && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
+                                !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_ARENA_BASE)
+                            {
+                                wf_hdr_rec_start_cold(eng, ve->dev, ve->ino, ve->dir_idx, hc_base);
+                            }
+                            result = (uint64_t)ve->src_start;
+                            done = true;
+                        }
+                    }
+
                     if (!done)
                     {
-                        char resolved[1024];
-                        uint32_t dir_idx = 0u;
-                        const int fd = wf_pp_open_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), &dir_idx);
                         if (fd < 0)
                         {
                             // An active `#include`/`#include_next` that finds no file is an input that couldn't be
@@ -11998,108 +12454,113 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                         {
                             const uint32_t prev_cnt = eng->hdr_cache_count;
                             const uint32_t prev_depth = eng->inc_depth;
-                            const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, resolved, dir_idx, next, !is_next);
+                            int32_t pushed_hdr_idx = -1;
+                            const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, resolved, dir_idx, next, !is_next, &pushed_hdr_idx);
                             if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_ARENA_BASE)
                             {
                                 wf_hdr_rec_abort_cold(eng);
                             }
-                            if (!is_next && eng->hdr_replay_var != NULL && eng->vfs_count < BUSTER_WF_MAX_VFS_HDRS &&
-                                eng->vfs_ht[vslot] == 0u && nlen < 65535u && cdlen < 65535u)
+                            if (is_quoted_rel)
+                            {
+                                if (cur->file_path_len == 0u)
+                                {
+                                    primary_mode = BUSTER_WF_VFS_MODE_QUOTE_INC;
+                                    primary_dir_key = 0u;
+                                }
+                                else if (canon_id != 0u)
+                                {
+                                    primary_mode = BUSTER_WF_VFS_MODE_QUOTE_CANON;
+                                    primary_dir_key = canon_id;
+                                }
+                                else
+                                {
+                                    primary_mode = BUSTER_WF_VFS_MODE_QUOTE_DIR;
+                                    primary_dir_key = 0u;
+                                }
+                            }
+                            uint64_t vdev = 0u;
+                            uint64_t vino = 0u;
+                            uint32_t vstart = 0u;
+                            uint32_t vend = 0u;
+                            uint32_t vpoff = 0u;
+                            uint32_t vplen = 0u;
+                            bool have_vfs_meta = false;
+                            if (eng->hdr_replay_var != NULL)
                             {
                                 const WfHdrVariant* const rv = eng->hdr_replay_var;
                                 const int32_t bvi = wf_vfs_ino_find(eng, rv->dev, rv->ino);
                                 if (bvi >= 0)
                                 {
                                     const WfVfsEntry* const bve = &eng->vfs_entries[bvi];
-                                    const uint32_t vreq_off = wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)name, nlen);
-                                    const uint32_t vcd_off = cdlen > 0u ? wf_vfs_arena_copy_str_cold(eng, cdp, cdlen) : 0u;
-                                    if (vreq_off != 0u && (cdlen == 0u || vcd_off != 0u))
-                                    {
-                                        const uint32_t vidx = eng->vfs_count++;
-                                        eng->vfs_entries[vidx] = (WfVfsEntry){
-                                            .dev = bve->dev,
-                                            .ino = bve->ino,
-                                            .src_start = bve->src_start,
-                                            .src_end = bve->src_end,
-                                            .path_off = bve->path_off,
-                                            .path_len = bve->path_len,
-                                            .req_off = vreq_off,
-                                            .req_hash = nhash,
-                                            .cur_dir_off = vcd_off,
-                                            .cur_dir_hash = cdh,
-                                            .dir_idx = dir_idx,
-                                            .req_len = (uint16_t)nlen,
-                                            .cur_dir_len = (uint16_t)cdlen,
-                                            .req_angled = is_angled,
-                                            .guard_checked = bve->guard_checked,
-                                            .guard_len = bve->guard_len,
-                                            .guard_off = bve->guard_off,
-                                        };
-                                        eng->vfs_ht[vslot] = (uint16_t)(vidx + 1u);
-                                        wf_vfs_ino_put(eng, vidx, bve->dev, bve->ino);
-                                    }
+                                    vdev = bve->dev;
+                                    vino = bve->ino;
+                                    vstart = bve->src_start;
+                                    vend = bve->src_end;
+                                    vpoff = bve->path_off;
+                                    vplen = bve->path_len;
+                                    have_vfs_meta = true;
                                 }
                             }
-                            else if (!is_next && eng->hdr_cache_count > prev_cnt)
+                            else if (pushed_hdr_idx >= 0)
                             {
-                                const uint32_t nci = eng->hdr_cache_count - 1u;
-                                WfHdrCacheEntry* const ce = &eng->hdr_cache[nci];
-                                if (is_angled)
+                                WfHdrCacheEntry* const ce = &eng->hdr_cache[pushed_hdr_idx];
+                                if (is_angled && !is_next && !is_abs && (eng->hdr_cache_count > prev_cnt || !ce->req_angled))
                                 {
                                     ce->req_off = wf_src_arena_copy_str_cold(eng, (const uint8_t*)name, nlen);
                                     ce->req_hash = nhash;
                                     ce->req_len = (uint16_t)(nlen < 65535u ? nlen : 65535u);
                                     ce->req_angled = true;
-                                    wf_hdr_ang_put(eng, nci, nhash);
+                                    wf_hdr_ang_put(eng, (uint32_t)pushed_hdr_idx, nhash);
                                 }
-                                if (ce->src_start >= BUSTER_WF_VFS_ARENA_BASE && ce->path_off >= BUSTER_WF_VFS_ARENA_BASE &&
-                                    eng->vfs_count < BUSTER_WF_MAX_VFS_HDRS && eng->vfs_ht[vslot] == 0u &&
-                                    nlen < 65535u && cdlen < 65535u)
+                                vdev = ce->dev;
+                                vino = ce->ino;
+                                vstart = ce->src_start;
+                                vend = ce->src_end;
+                                vpoff = ce->path_off;
+                                vplen = ce->path_len;
+                                have_vfs_meta = true;
+                            }
+                            if (have_vfs_meta)
+                            {
+                                int32_t nvidx = -1;
+                                if (is_quoted_rel && dir_idx != UINT32_MAX && primary_mode != BUSTER_WF_VFS_MODE_QUOTE_INC)
                                 {
-                                    const uint32_t vreq_off = wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)name, nlen);
-                                    const uint32_t vcd_off = cdlen > 0u ? wf_vfs_arena_copy_str_cold(eng, cdp, cdlen) : 0u;
-                                    if (vreq_off != 0u && (cdlen == 0u || vcd_off != 0u))
+                                    nvidx = wf_vfs_ht_put_cold(
+                                        eng, BUSTER_WF_VFS_MODE_QUOTE_INC, 0u, NULL, 0u, 0u, name, nlen, nhash,
+                                        vdev, vino, vstart, vend, vpoff, vplen, dir_idx);
+                                }
+                                const int32_t pvidx = wf_vfs_ht_put_cold(
+                                    eng, primary_mode, primary_dir_key, dir_ptr, dir_len, cdh, name, nlen, nhash,
+                                    vdev, vino, vstart, vend, vpoff, vplen, dir_idx);
+                                if (nvidx < 0)
+                                {
+                                    nvidx = pvidx;
+                                }
+                                if (eng->hdr_cache_count > prev_cnt && pushed_hdr_idx >= 0)
+                                {
+                                    WfHdrCacheEntry* const ce = &eng->hdr_cache[pushed_hdr_idx];
+                                    if (ce->vfs_idx < 0 && nvidx >= 0)
                                     {
-                                        const bool prev_gc = ce->vfs_idx >= 0 ? eng->vfs_entries[ce->vfs_idx].guard_checked : false;
-                                        const uint32_t prev_go = prev_gc ? eng->vfs_entries[ce->vfs_idx].guard_off : 0u;
-                                        const uint16_t prev_gl = prev_gc ? eng->vfs_entries[ce->vfs_idx].guard_len : 0u;
-                                        const uint32_t vidx = eng->vfs_count++;
-                                        eng->vfs_entries[vidx] = (WfVfsEntry){
-                                            .dev = ce->dev,
-                                            .ino = ce->ino,
-                                            .src_start = ce->src_start,
-                                            .src_end = ce->src_end,
-                                            .path_off = ce->path_off,
-                                            .path_len = ce->path_len,
-                                            .req_off = vreq_off,
-                                            .req_hash = nhash,
-                                            .cur_dir_off = vcd_off,
-                                            .cur_dir_hash = cdh,
-                                            .dir_idx = dir_idx,
-                                            .req_len = (uint16_t)nlen,
-                                            .cur_dir_len = (uint16_t)cdlen,
-                                            .req_angled = is_angled,
-                                            .guard_checked = prev_gc,
-                                            .guard_len = prev_gl,
-                                            .guard_off = prev_go,
-                                        };
-                                        eng->vfs_ht[vslot] = (uint16_t)(vidx + 1u);
-                                        wf_vfs_ino_put(eng, vidx, ce->dev, ce->ino);
-                                        if (ce->vfs_idx < 0)
+                                        const WfVfsEntry* const nve = &eng->vfs_entries[nvidx];
+                                        const uint32_t bvidx = wf_vfs_base_vidx(nve);
+                                        const uint32_t ce_vidx = eng->vfs_entries[bvidx].dir_idx == nve->dir_idx ? bvidx : (uint32_t)nvidx;
+                                        ce->vfs_idx = (int16_t)ce_vidx;
+                                    }
+                                    if (ce->vfs_idx >= 0 && ce->vfs_idx < 1024)
+                                    {
+                                        const uint32_t uvi = (uint32_t)ce->vfs_idx;
+                                        const uint64_t vb = UINT64_C(1) << (uvi & 63u);
+                                        eng->hdr_vfs_seen[uvi >> 6] |= vb;
+                                        if (ce->pragma_once)
                                         {
-                                            ce->vfs_idx = (int16_t)vidx;
-                                            if (vidx < 1024u)
-                                            {
-                                                const uint64_t vb = UINT64_C(1) << (vidx & 63u);
-                                                eng->hdr_vfs_seen[vidx >> 6] |= vb;
-                                                if (ce->pragma_once)
-                                                {
-                                                    eng->hdr_vfs_po[vidx >> 6] |= vb;
-                                                }
-                                            }
+                                            eng->hdr_vfs_po[uvi >> 6] |= vb;
                                         }
                                     }
                                 }
+                            }
+                            if (!is_next && eng->hdr_cache_count > prev_cnt && pushed_hdr_idx >= 0)
+                            {
+                                const WfHdrCacheEntry* const ce = &eng->hdr_cache[pushed_hdr_idx];
                                 if (wf_hdr_replay_on(eng) && eng->inc_depth > prev_depth && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                                     !eng->pp_deferred_macro && ce->src_start >= BUSTER_WF_VFS_ARENA_BASE)
                                 {

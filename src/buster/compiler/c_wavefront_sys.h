@@ -67,9 +67,14 @@ static inline int wf_sys_open2(const char* path, int flags)
     return wf_sys_open3(path, flags, 0);
 }
 
+static inline long wf_sys_openat_raw(int dir_fd, const char* path, int flags, int mode)
+{
+    return wf_sys_call6(SYS_openat, dir_fd, (long)path, flags, mode, 0, 0);
+}
+
 static inline int wf_sys_openat4(int dir_fd, const char* path, int flags, int mode)
 {
-    return (int)wf_sys_result(wf_sys_call6(SYS_openat, dir_fd, (long)path, flags, mode, 0, 0));
+    return (int)wf_sys_result(wf_sys_openat_raw(dir_fd, path, flags, mode));
 }
 
 static inline int wf_sys_openat3(int dir_fd, const char* path, int flags)
@@ -82,9 +87,14 @@ static inline int wf_sys_close(int fd)
     return (int)wf_sys_result(wf_sys_call3(SYS_close, fd, 0, 0));
 }
 
+static inline long wf_sys_read_raw(int fd, void* buffer, size_t count)
+{
+    return wf_sys_call3(SYS_read, fd, (long)buffer, (long)count);
+}
+
 static inline ssize_t wf_sys_read(int fd, void* buffer, size_t count)
 {
-    return (ssize_t)wf_sys_result(wf_sys_call3(SYS_read, fd, (long)buffer, (long)count));
+    return (ssize_t)wf_sys_result(wf_sys_read_raw(fd, buffer, count));
 }
 
 static inline ssize_t wf_sys_pread(int fd, void* buffer, size_t count, off_t offset)
@@ -92,14 +102,24 @@ static inline ssize_t wf_sys_pread(int fd, void* buffer, size_t count, off_t off
     return (ssize_t)wf_sys_result(wf_sys_call6(SYS_pread64, fd, (long)buffer, (long)count, (long)offset, 0, 0));
 }
 
+static inline long wf_sys_write_raw(int fd, const void* buffer, size_t count)
+{
+    return wf_sys_call3(SYS_write, fd, (long)buffer, (long)count);
+}
+
 static inline ssize_t wf_sys_write(int fd, const void* buffer, size_t count)
 {
-    return (ssize_t)wf_sys_result(wf_sys_call3(SYS_write, fd, (long)buffer, (long)count));
+    return (ssize_t)wf_sys_result(wf_sys_write_raw(fd, buffer, count));
+}
+
+static inline long wf_sys_writev_raw(int fd, const struct iovec* vectors, int count)
+{
+    return wf_sys_call3(SYS_writev, fd, (long)vectors, count);
 }
 
 static inline ssize_t wf_sys_writev(int fd, const struct iovec* vectors, int count)
 {
-    return (ssize_t)wf_sys_result(wf_sys_call3(SYS_writev, fd, (long)vectors, count));
+    return (ssize_t)wf_sys_result(wf_sys_writev_raw(fd, vectors, count));
 }
 
 static inline int wf_sys_fstat(int fd, struct stat* out)
