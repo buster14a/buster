@@ -443,6 +443,23 @@ compiled them all.
     the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
     diagnostic, as clang refuses them; `check.sh` compiles one-line units for both. Character constants are
     decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
+  - `char_const.c` ([#5419](https://github.com/buster14a/buster/issues/5419)): character constants in
+    expressions, case labels, static initializers, enumerators, macro bodies and `#if`, LF and CRLF. A `\x` or octal
+    escape is one code unit of the prefix's width, `\u`, `\U` and a UTF-8 source character their code point, a plain
+    constant of one character a signed `char` and of more its last four bytes; `u'…'` is an `unsigned short`
+    (`WF_TOK_INT64`), `U'…'` an `unsigned int` and `L'…'` an `int`. `wf_scan_char` reads one character, a simple
+    escape and a short `\x` or octal escape below 0x80 inline; the rest go to `wf_char_const_cold`, which reads the
+    prefix back from the source, and a prefixed constant is decoded again where its prefix token is dropped
+    (`wf_lex_char_after_ident_cold`, and the preprocessor's prefixed branches). A constant whose prefix ends a tile
+    goes to the next tile with it (`wf_lex_tile_end_prefix_cold`, #5452). An `INT` token's value stays below 2^31 (`#if` and 8-byte array
+    elements read it zero-extended), so a negative one, `'\377'`, is an `int` `WF_TOK_INT64`. `check.sh` also
+    compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
+    its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
+    and unused macro bodies holding them, which compile. Verified against clang and at every tile target from 16 to
+    80. Left to [#5451](https://github.com/buster14a/buster/issues/5451): a prefixed constant of one character
+    without an escape keeps the lexer's hot path and type `int`, a negative constant in a macro body stays a negative
+    `INT` (wrong in 8-byte array elements, and in `#if` for a body of more tokens), and a lone byte above 0x7f that is
+    not UTF-8 keeps its unsigned value.
   - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
