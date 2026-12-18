@@ -4,4 +4,4 @@
 // main.c compiled as the unit of the link representation's, import's and binding's tests: main.c, at
 // its top, says how its units divide the build.
 #define BUSTER_UNIT BUSTER_UNIT_LINK
-#include "buster/compiler/main.c"
+#include <buster/compiler/main.c>

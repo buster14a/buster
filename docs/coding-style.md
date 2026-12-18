@@ -55,7 +55,9 @@ inherit its portability layers, build system, or performance-acceptance machiner
 ## Base header and branch hints
 
 - `src/buster/base.h` is the shared internal base header, included as
-  `"buster/base.h"`. It owns freestanding C basics and project-wide definitions
+  `<buster/base.h>`. Project headers are included through the `src` root with
+  angle brackets (`<buster/...>`), not quoted `"buster/..."` paths. It owns
+  freestanding C basics and project-wide definitions
   modules need everywhere: currently `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`,
   and the branch-prediction macros below. New or edited code includes it
   instead of repeating those standard includes; a module that already reaches

@@ -58,7 +58,7 @@
 // shared libraries, linker scripts, page edges, discovery, the
 // cross-check, and run_import_tests.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

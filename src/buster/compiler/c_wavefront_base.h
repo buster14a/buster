@@ -7,8 +7,8 @@
 #define _GNU_SOURCE
 #endif
 
-#include "buster/base.h"
-#include "buster/compiler/host_isa.h"
+#include <buster/base.h>
+#include <buster/compiler/host_isa.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -31,7 +31,7 @@
 #include <unistd.h>
 
 // After every system header: its macros carry glibc's names.
-#include "buster/compiler/c_wavefront_sys.h"
+#include <buster/compiler/c_wavefront_sys.h>
 
 // Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
 // the compile, naming the function (wf_flush_and_patch_tile). Production builds pay nothing for it.
@@ -2037,6 +2037,11 @@ struct WfEngine
     // included from a system header is recorded too (#5368).
     bool dep_local[BUSTER_WF_MAX_HDR_CACHE];
     int16_t dep_parent[BUSTER_WF_MAX_HDR_CACHE];
+    // wf_warp_inactive_if's seen-#else bits (#5294): bit n for the group n levels into the skip, and pp_skip_deep for
+    // groups nested 64 or more levels, mapped on first use. Kept here so the skip's block loop keeps its registers.
+    // Last, so no other member moves.
+    uint64_t pp_skip_else;
+    uint64_t* pp_skip_deep;
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)

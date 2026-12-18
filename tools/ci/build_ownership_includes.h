@@ -59,17 +59,18 @@ static bool ownership_normalize(const char* path, char output[PATH_MAX])
     return valid && written != 0;
 }
 
-static void ownership_mark_include(OwnershipGraph* graph, const OwnershipFile* parent, const char* include)
+static void ownership_mark_include(OwnershipGraph* graph, const OwnershipFile* parent, const char* include, bool quoted)
 {
     const char* slash = strrchr(parent->path, '/');
     const size_t directory = slash != 0 ? (size_t)(slash - parent->path) + 1 : 0;
     char path[PATH_MAX];
     char normalized[PATH_MAX];
-    // Quoted includes search their own directory first, followed by the build's -Isrc. Match both only against
-    // paths in the actual active graph: no directory or shared-root exception grants owners to a descendant.
-    for (uint32_t search = 0; search < 2; search += 1)
+    // Quoted includes search their own directory first, followed by the build's -Isrc; angle includes search only
+    // the build's -Isrc. Match both only against paths in the actual active graph: no directory or shared-root
+    // exception grants owners to a descendant.
+    for (uint32_t search = 0; search < (quoted ? 2u : 1u); search += 1)
     {
-        const int length = search == 0 ? snprintf(path, sizeof(path), "%.*s%s", (int)directory, parent->path, include) :
+        const int length = quoted && search == 0 ? snprintf(path, sizeof(path), "%.*s%s", (int)directory, parent->path, include) :
                                        snprintf(path, sizeof(path), "src/%s", include);
         if (length > 0 && (size_t)length < sizeof(path) && ownership_normalize(path, normalized))
         {
@@ -119,9 +120,10 @@ static bool ownership_mark_includes(OwnershipGraph* graph, const OwnershipFile* 
             if (strncmp(p, "include", 7) == 0 && !isalnum((unsigned char)p[7]) && p[7] != '_')
             {
                 p = ownership_directive_space(p + 7, &valid);
-                if (*p == '"')
+                const char terminator = *p == '"' ? '"' : *p == '<' ? '>' : 0;
+                if (terminator != 0)
                 {
-                    const char* end = strchr(p + 1, '"');
+                    const char* end = strchr(p + 1, terminator);
                     const size_t length = end != 0 ? (size_t)(end - p - 1) : 0;
                     valid = end != 0 && length != 0 && length < PATH_MAX;
                     if (valid)
@@ -129,7 +131,7 @@ static bool ownership_mark_includes(OwnershipGraph* graph, const OwnershipFile* 
                         char include[PATH_MAX];
                         memcpy(include, p + 1, length);
                         include[length] = 0;
-                        ownership_mark_include(graph, parent, include);
+                        ownership_mark_include(graph, parent, include, *p == '"');
                         p = end + 1;
                     }
                 }

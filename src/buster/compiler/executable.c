@@ -731,7 +731,7 @@ struct ExecutableRuntime
     SymbolId tls_get_addr;
 };
 
-#include "buster/compiler/linker_script.c"
+#include <buster/compiler/linker_script.c>
 
 typedef struct ExecutableOptions ExecutableOptions;
 struct ExecutableOptions
@@ -2241,5 +2241,5 @@ static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_
 }
 
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-#include "buster/compiler/executable_impl.c"
+#include <buster/compiler/executable_impl.c>
 #endif

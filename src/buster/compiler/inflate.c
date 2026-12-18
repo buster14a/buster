@@ -32,7 +32,7 @@
 // An entry's kind in place (its bits 12 and 13).
 #define BUSTER_INFLATE_KIND_MASK 0x3000u
 
-#include "buster/compiler/inflate.h"
+#include <buster/compiler/inflate.h>
 
 typedef struct InflateBits InflateBits;
 struct InflateBits

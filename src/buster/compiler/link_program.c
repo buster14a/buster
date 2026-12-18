@@ -82,7 +82,7 @@
 // (link_program_add_symbols); and generating (link_program_emit_unit, link_program_assemble, link_program_import,
 // link_program_bind and link_program_generate).
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>

@@ -3,7 +3,7 @@
 // Wavefront Stage 1 V3: Adaptive 128 B Comment/#if Warp + In-Register VPERMB Op Merge + Branch-Free VPCOMPRESSB Lexer.
 #pragma once
 
-#include "buster/compiler/c_wavefront_base.h"
+#include <buster/compiler/c_wavefront_base.h>
 
 #define BUSTER_WF_CLS_STR 0x81u
 #define BUSTER_WF_CLS_CHAR 0x82u
@@ -1648,6 +1648,103 @@ static void wf_hdr_guard_note_cold(WfEngine* eng, uint64_t after_pos, bool inval
     }
 }
 
+// C17 6.10.1's grammar per physical file (#5294). pp_if_stack holds 1 for an arm entered by #if, #ifdef, #ifndef or
+// #elif, and 2 for one entered by #else, so an #else or #elif after it is an error.
+#define BUSTER_WF_COND_ENDIF 0u
+#define BUSTER_WF_COND_ELSE 1u
+#define BUSTER_WF_COND_ELIF 2u
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_cond_misplaced_cold(WfEngine* eng, uint32_t dir, bool open)
+{
+    static const char* const without[3] = {
+        "#endif without #if",
+        "#else without #if",
+        "#elif without #if",
+    };
+    static const char* const after[3] = {
+        "#endif without #if",
+        "#else after #else",
+        "#elif after #else",
+    };
+    wf_fail_cold(eng, open ? after[dir] : without[dir]);
+}
+
+// An #endif ('n'), #else ('s') or #elif ('i'), named by its third byte, with no open level of its own file, or an #else
+// or #elif after its level's #else.
+BUSTER_WF_PRESERVE_COLD
+static void wf_cond_else_misplaced_cold(WfEngine* eng, uint32_t name2, bool open)
+{
+    wf_cond_misplaced_cold(eng, name2 == 's' ? BUSTER_WF_COND_ELSE : (name2 == 'i' ? BUSTER_WF_COND_ELIF : BUSTER_WF_COND_ENDIF), open);
+}
+
+// An active #endif, #else or #elif closes the innermost level its own file opened: none, or one the including file
+// opened (below the frame's if_depth_base), is an error, as is an #else or #elif after the level's #else.
+static inline __attribute__((always_inline)) void wf_cond_close(WfEngine* eng, uint32_t dir)
+{
+    const uint32_t d = eng->pp_if_depth;
+    const bool open = d > eng->inc_stack[eng->inc_depth].if_depth_base;
+    if (__builtin_expect(!open || (dir != BUSTER_WF_COND_ENDIF && eng->pp_if_stack[d - 1u] == 2u), 0))
+    {
+        wf_cond_misplaced_cold(eng, dir, open);
+    }
+    eng->pp_if_depth = d - (open ? 1u : 0u);
+}
+
+// wf_handle_directive's form: a level at or below the frame's if_depth_base is caught where the guard note already
+// tests pp_if_depth <= ib + 1, and no level at all where the pop already tests pp_if_depth > 0, so the valid path keeps
+// its instructions. name2 is the directive's third byte.
+static inline __attribute__((always_inline)) void wf_cond_pop_endif_fast(WfEngine* eng, uint32_t name2)
+{
+    const uint32_t d = eng->pp_if_depth;
+    if (__builtin_expect(d > 0u, 1))
+    {
+        eng->pp_if_depth = d - 1u;
+    }
+    else
+    {
+        wf_cond_else_misplaced_cold(eng, name2, false);
+    }
+}
+
+// Seen-#else bits for groups nested 64 or more levels into a skip (#5294): op 0 clears the bit of a group that opens,
+// op 1 reads it for an #elif and op 2 reads and sets it for an #else. Returns the bit as it was.
+#define BUSTER_WF_SKIP_DEEP_LEVELS (UINT64_C(1) << 23)
+
+BUSTER_WF_PRESERVE_COLD
+static bool wf_skip_else_deep_cold(WfEngine* eng, uint32_t nest, uint32_t op)
+{
+    bool result = false;
+    const uint64_t level = (uint64_t)nest - 64u;
+    if (eng->pp_skip_deep == NULL)
+    {
+        void* const m = mmap(NULL, (size_t)(BUSTER_WF_SKIP_DEEP_LEVELS / 8u), PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        eng->pp_skip_deep = m != MAP_FAILED ? (uint64_t*)m : NULL;
+    }
+    if (eng->pp_skip_deep == NULL || level >= BUSTER_WF_SKIP_DEEP_LEVELS)
+    {
+        wf_fail_cold(eng, "conditional nesting in a skipped group reaches 2^23 levels");
+    }
+    else
+    {
+        uint64_t* const w = &eng->pp_skip_deep[level >> 6];
+        const uint64_t bit = UINT64_C(1) << (level & 63u);
+        result = (*w & bit) != 0u;
+        *w = op == 0u ? (*w & ~bit) : (op == 2u ? (*w | bit) : *w);
+    }
+    return result;
+}
+
+// The unit's main file ends inside a conditional (#5294); an included file's end is checked when it is popped.
+static inline __attribute__((always_inline)) void wf_cond_check_eof(WfEngine* eng)
+{
+    if (__builtin_expect(eng->pp_if_depth != 0u, 0))
+    {
+        wf_fail_cold(eng, "unterminated conditional directive");
+    }
+}
+
 // zero bytes. In a block with no overlapping pairs, the last /* or */
 // determines the outgoing state regardless of how many comments we passed.
 BUSTER_WF_COLD
@@ -1680,13 +1777,29 @@ static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, bool allow_elif_else)
+// mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
+// ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
+static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode)
 {
+    const bool allow_elif_else = mode == 1u;
     const uint8_t* const restrict src = eng->src;
     const uint64_t start_pos = pos;
     WfSkipLine skip_line = BUSTER_WF_SKIP_LINE_AT(pos);
     bool splice_check = false;
     uint32_t nest = 0u;
+    // pp_skip_else bit n: the group n levels into the skip has had its #else (#5294); level 0 is the group being
+    // skipped, which has when its taken arm ended at an #else. Deeper groups keep theirs in pp_skip_deep.
+    if (__builtin_expect(!allow_elif_else, 0))
+    {
+        // Level 0's bit is read only here, after a taken arm; with allow_elif_else its #else ends the skip.
+        eng->pp_skip_else = mode == 's' ? 1u : 0u;
+        if (__builtin_expect(eng->pp_if_stack[eng->pp_if_depth & 63u] == 2u, 0))
+        {
+            // The taken arm that this #else or #elif ends was entered by an #else (#5294): the caller has just
+            // popped its level, whose byte stays behind.
+            wf_cond_else_misplaced_cold(eng, mode, true);
+        }
+    }
     bool in_bc = false;
     bool done = false;
     const __m512i vslash = _mm512_set1_epi8('/');
@@ -1856,12 +1969,41 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                     (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && !wf_ident_char_lut[src[q + 6u]]))
                 {
                     nest += 1u;
+                    if (__builtin_expect(nest < 64u, 1))
+                    {
+                        eng->pp_skip_else &= ~(UINT64_C(1) << nest);
+                    }
+                    else
+                    {
+                        (void)wf_skip_else_deep_cold(eng, nest, 0u);
+                    }
                 }
                 else if (wf_splice_skip_name_cold(eng, q, hpos))
                 {
                     pos = hpos;
                     jumped = true;
                     break;
+                }
+            }
+            else if (d2 == (uint16_t)('e' | ('l' << 8)) && (nest != 0u || !allow_elif_else) && q + 4u <= len &&
+                     (memcmp(src + q + 2u, "se", 2u) == 0 || memcmp(src + q + 2u, "if", 2u) == 0) && !wf_ident_char_lut[src[q + 4u]])
+            {
+                // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
+                const bool is_else = src[q + 2u] == 's';
+                bool seen;
+                if (__builtin_expect(nest < 64u, 1))
+                {
+                    const uint64_t bit = UINT64_C(1) << nest;
+                    seen = (eng->pp_skip_else & bit) != 0u;
+                    eng->pp_skip_else |= is_else ? bit : 0u;
+                }
+                else
+                {
+                    seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
+                }
+                if (__builtin_expect(seen, 0))
+                {
+                    wf_cond_misplaced_cold(eng, is_else ? BUSTER_WF_COND_ELSE : BUSTER_WF_COND_ELIF, true);
                 }
             }
             else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
@@ -1875,7 +2017,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
                     }
                     if (eng->pp_if_depth < 64u)
                     {
-                        eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+                        eng->pp_if_stack[eng->pp_if_depth++] = 2u;
                     }
                     else
                     {
@@ -1935,6 +2077,11 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
         {
             pos += 64u;
         }
+    }
+    if (__builtin_expect(!done, 0))
+    {
+        // The file ends inside the skipped group (#5294).
+        wf_fail_cold(eng, "unterminated conditional directive");
     }
     const uint64_t out_pos = pos < len ? pos : len;
 #if BUSTER_WF_ENABLE_TRACE
@@ -2016,6 +2163,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         DIR_LINE,
     };
     uint32_t kind = DIR_NONE;
+    bool is_elif = false;
     if (fkind != 0u)
     {
         if (next == 0u)
@@ -2050,6 +2198,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                     else if (dlen == 4u && (memcmp(src + ds, "else", 4u) == 0 || memcmp(src + ds, "elif", 4u) == 0))
                     {
                         kind = DIR_ELSE;
+                        is_elif = src[ds + 2u] == 'i';
                     }
                     else if (dlen == 5u && memcmp(src + ds, "error", 5u) == 0)
                     {
@@ -2137,10 +2286,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         wf_hdr_guard_note_cold(eng, next, false, eng->pp_if_depth <= ib);
                     }
                 }
-                if (eng->pp_if_depth > 0u)
-                {
-                    eng->pp_if_depth -= 1u;
-                }
+                wf_cond_close(eng, BUSTER_WF_COND_ENDIF);
                 break;
             case DIR_ELSE:
                 if (BUSTER_LIKELY(eng->inc_depth > 0u))
@@ -2151,11 +2297,8 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         wf_hdr_guard_note_cold(eng, 0u, true, eng->pp_if_depth <= ib);
                     }
                 }
-                if (eng->pp_if_depth > 0u)
-                {
-                    eng->pp_if_depth -= 1u;
-                }
-                result = wf_warp_inactive_if(eng, next, len, false);
+                wf_cond_close(eng, is_elif ? BUSTER_WF_COND_ELIF : BUSTER_WF_COND_ELSE);
+                result = wf_warp_inactive_if(eng, next, len, is_elif ? 'i' : 's');
                 break;
             case DIR_ERROR:
                 eng->failed = true;
@@ -2192,7 +2335,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 }
                 else
                 {
-                    result = wf_warp_inactive_if(eng, next, len, true);
+                    result = wf_warp_inactive_if(eng, next, len, 1u);
                 }
                 break;
             }
@@ -2239,7 +2382,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 }
                 else
                 {
-                    result = wf_warp_inactive_if(eng, next, len, true);
+                    result = wf_warp_inactive_if(eng, next, len, 1u);
                 }
                 break;
             }
@@ -3332,12 +3475,13 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             if (BUSTER_UNLIKELY(eng->pp_if_depth <= ib + 1u))
                             {
                                 wf_hdr_guard_note_cold(eng, pos, false, eng->pp_if_depth <= ib);
+                                if (eng->pp_if_depth <= ib)
+                                {
+                                    wf_cond_misplaced_cold(eng, BUSTER_WF_COND_ENDIF, false);
+                                }
                             }
                         }
-                        if (eng->pp_if_depth > 0u)
-                        {
-                            eng->pp_if_depth -= 1u;
-                        }
+                        wf_cond_pop_endif_fast(eng, 'n');
                         handled = true;
                     }
                     break;
@@ -3352,16 +3496,19 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             if (BUSTER_UNLIKELY(eng->pp_if_depth <= ib + 1u))
                             {
                                 wf_hdr_guard_note_cold(eng, 0u, true, eng->pp_if_depth <= ib);
+                                if (eng->pp_if_depth <= ib)
+                                {
+                                    wf_cond_else_misplaced_cold(eng, src[hp + 2u], false);
+                                }
                             }
                         }
-                        if (eng->pp_if_depth > 0u)
-                        {
-                            eng->pp_if_depth -= 1u;
-                        }
+                        // An #else or #elif after the level's #else is caught by the skip, which reads the level
+                        // this pop leaves behind (#5294).
+                        wf_cond_pop_endif_fast(eng, src[hp + 2u]);
                         const uint64_t after_line = (src[hp + 2u] == 's' && src[hp + 4u] == '\n')
                                                         ? (hp + 5u)
                                                         : wf_skip_dir_line_end_fast(src, hp + 4u, len);
-                        pos = wf_warp_inactive_if(eng, after_line, len, false);
+                        pos = wf_warp_inactive_if(eng, after_line, len, src[hp + 2u]);
                         handled = true;
                     }
                     break;
@@ -3584,7 +3731,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         }
                                         else
                                         {
-                                            pos = wf_warp_inactive_if(eng, next, len, true);
+                                            pos = wf_warp_inactive_if(eng, next, len, 1u);
                                             stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
                                         }
                                         handled = true;
@@ -3603,7 +3750,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                     {
                         if (memcmp(src + hp + 2u, " 0\n", 3u) == 0)
                         {
-                            pos = wf_warp_inactive_if(eng, hp + 5u, len, true);
+                            pos = wf_warp_inactive_if(eng, hp + 5u, len, 1u);
                             stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
                         }
                         else if (memcmp(src + hp + 2u, " 1\n", 3u) == 0)
@@ -3644,7 +3791,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             }
                             else
                             {
-                                pos = wf_warp_inactive_if(eng, next, len, true);
+                                pos = wf_warp_inactive_if(eng, next, len, 1u);
                                 stop_lex = eng->lex_stopped_at_dir; // an #elif in the skip can stop the lex (#5317)
                             }
                         }
@@ -5034,7 +5181,7 @@ static uint64_t wf_lex_resume_elif_cold(WfEngine* eng, uint64_t pos)
     }
     uint64_t el_end = len;
     const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
-    return cond_ok ? el_end : wf_warp_inactive_if(eng, el_end, len, true);
+    return cond_ok ? el_end : wf_warp_inactive_if(eng, el_end, len, 1u);
 }
 
 // wf_lex_tile's round that filled the tile or made no progress (it ended at round_pos), with `count` tokens: returns

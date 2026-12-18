@@ -360,6 +360,17 @@ compiled them all.
     directive before the tile text lexed ahead of it is expanded, so a directive that reads the counter while
     such text waits undoes its read and stops the lex at its `#`, as `#define` does (`wf_pp_eval_if_cold`);
     an `#elif` found while skipping is evaluated when the next lex starts (`wf_lex_resume_elif_cold`).
+  - `if_depth.c` ([#5374](https://github.com/buster14a/buster/issues/5374),
+    [#5364](https://github.com/buster14a/buster/issues/5364)): `#if` conditions nested 63 to 5,000 deep
+    (sums, bare parentheses, unary operators, `?:`, macros, a function-like macro the flat evaluator reads
+    through `wf_ifx` before a 3,000-pair nest, a spliced line over 4,096 bytes, `#elif`, a function body), a
+    short line and a 600-byte line whose macros expand to 2,047 tokens, and `__COUNTER__` in a line expanded
+    twice. `wf_pp_eval_if_cold` evaluates a line of fewer than 512 bytes in its stack buffers, as before, and
+    a longer one in buffers mapped a token per byte (`wf_pp_eval_if_long_cold`); its operator and value stacks
+    are as long as its token buffers, so nesting never overflows them. An expansion that fills its buffer is
+    expanded again, with `__COUNTER__` restored, into buffers as long as the expander's, 524,288 tokens
+    (`wf_pp_eval_if_regrown_cold`); a line past that fails the compile with a diagnostic, which `check.sh`
+    checks with a 540,000-token line.
   - `splice_skip.c` ([#5293](https://github.com/buster14a/buster/issues/5293)): in a skipped group a `#` is a
     directive only at the start of a logical line. A `#endif`, `#else`, `#elif` or `#if` that begins the
     physical line after a splice continues the line before it (a directive or code line, a `//` comment, a
@@ -386,13 +397,31 @@ compiled them all.
     `a00a9e09`, Lua's `lvm.c` retired 37 K fewer instructions (21.897 M to 21.860 M), Lua's batch 35 K fewer and
     `sqlite3.c` 0.9 K more; the gate corpora's objects are unchanged. Parenthesized chains stay below 256 nested
     parentheses, and `#if` chains use none.
+  - `brace_depth.c` ([#5418](https://github.com/buster14a/buster/issues/5418)): compound statements nested 253
+    deep inside function bodies, with and without a local a level, and unbraced `if`/`while`/`for` bodies at 252.
+    `WfTile.brace_depth` is a byte, and the control stack keeps 255 as the target depth of an unbraced body, so a
+    `{` at depth 255 read as that body (the program hung) and 256 wrapped to 0 (crashes, wrong code). The
+    structure scans fold their `{` bytes into an unsigned maximum (one masked `vpmaxub` a 64-token word) and test it
+    once a tile; a `{` holding 255 fails the compile with "braces nested 255 or more levels deep" and empties the
+    tile so nothing lowers it. `check.sh` requires that diagnostic at 254 to 257, 300, 511, 512 and 1000 nested
+    statements, where clang compiles and runs the unit. The executed cost is one instruction a full word plus 1, 5
+    and 8 a scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
-    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array, a
-    string literal inside the index, and, until the shared unescaper decodes them (#5345), a `\u` or `\U` escape in
-    any literal and a `\x` or octal escape in a wide one.
+    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
+    string literal inside the index.
+  - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
+    `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
+    literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
+    UCN gives its code point (a surrogate pair above U+FFFF in `u"..."`), a `\x` or octal escape one whole unit.
+    `wf_unescape_adj_str_cold` writes a literal's elements at the widest piece's width (`wf_str_adj_width`), so
+    `char16_t`, `char32_t` and `wchar_t` arrays (static, thread-local, local, members, rows, sized and unsized),
+    `.rodata` pointers (aligned to the unit, `wf_emit_wide_str_cold`), `sizeof` and folded subscripts all take
+    the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
+    diagnostic, as clang refuses them; `check.sh` compiles one-line units for both. Character constants are
+    decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
   - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
@@ -414,8 +443,17 @@ compiled them all.
     region so any out-of-bounds `T1L` access fails immediately.
   - `elide.c` ([#5375](https://github.com/buster14a/buster/issues/5375)): values that leave out struct elements'
     braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU
-    empty structs given their braces, alone and as members; verified at every tile target from 16 to 80. Locals are
-    sized: a local unsized array counts one element per value ([#5376](https://github.com/buster14a/buster/issues/5376)).
+    empty structs given their braces, alone and as members; verified at every tile target from 16 to 80.
+    `ev_unsized_locals` prints the size and bytes of local unsized arrays of aggregates
+    ([#5376](https://github.com/buster14a/buster/issues/5376)): partial final elements, packed runs, nested braces among
+    elided values, designators moving the index back and forward, multidimensional arrays, strings for `char` members,
+    values of the element's struct type and unions. Such a local is sized before its stores by
+    `wf_count_init_elems_cold`, a dry run of the initializer walk's frames that emits nothing (globals and static locals
+    are sized from the walk's written bytes); scalar elements keep `wf_count_brace_elems_cold`'s count.
+    `ev_designators` prints the size and bytes of globals and sized locals with designators after elided values: a
+    designator ends the frames brace elision opened inside the innermost brace (C17 6.7.9p17), and the values after a
+    chained designator (`[2].width = 1, 2`) go on inside the member it chose, in `wf_init_local_mem_cold` and
+    `wf_init_global_step_cold`.
     `elide_refuse.c` holds nine forms that give a struct with no named member values without its braces (global, local,
     static local, nested, an unnamed bit-field, a designator, an undeclared member type as in compiling the unity
     fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
@@ -724,3 +762,38 @@ name built from macros or a function-like macro, a stringized one) is unchanged.
   skipped groups and resolved includes. The `operand_*` units hold one operand each that is not a header name and
   must fail with its message and no object, under clang too; `operand_skipped.c` keeps them in skipped groups and
   `computed.c` the computed includes that name headers, which must compile under both.
+
+## Conditionals balance per physical file (#5294)
+
+C17 6.10.1's grammar holds in each file on its own, so the engine stops with exit 1, clang's message and no object
+when an active `#endif`, `#else` or `#elif` has no open level of its own file (`#endif without #if`), when an `#else`
+or `#elif` follows its level's `#else` (`#else after #else`, `#elif after #else`), and when a file ends inside a
+conditional it opened (`unterminated conditional directive`). Before, such units compiled silently.
+
+- Each include frame's `if_depth_base` is its entry depth. In `wf_handle_directive` a close at or below it is caught
+  inside the branch that already tests `pp_if_depth <= ib + 1` for the guard note, and a close with no level at all
+  in the `pp_if_depth > 0` test the pop already makes, so the valid path keeps its instructions
+  (`wf_cond_pop_endif_fast`); `wf_handle_directive_slow_cold` uses `wf_cond_close`. `wf_pp_pop_include_cold` refuses a
+  file that leaves above its entry depth, before `wf_hdr_rec_finish_cold`, so a malformed header's recording never
+  commits. The main file's end is checked where the frontend loops reach it (`wf_cond_check_eof`).
+- `pp_if_stack` holds 2 for an arm entered by `#else` (taken in `wf_warp_inactive_if`), 1 otherwise. An active `#else`
+  or `#elif` pops its level and calls the skip with its third byte as `mode` (`'s'` or `'i'`; 1 is the skip of a false
+  `#if` or `#elif`); the skip reads the byte the pop left behind, so an `#else` or `#elif` after an arm entered by
+  `#else` fails there, at any depth.
+- `wf_warp_inactive_if` keeps a seen-`#else` bit per nesting level in `pp_skip_else` (levels 0 to 63) and
+  `pp_skip_deep` (deeper levels, mapped on first use, `wf_skip_else_deep_cold`; 2^23 levels is an explicit limit), and
+  checks every `#else` and `#elif` it passes, nested groups included, as clang does; a skip that reaches the file's end
+  is unterminated. The bits live in the engine, not in a register, so the skip's 64-byte block loop compiles to the
+  same instructions; the new calls are `preserve_most`.
+- A guarded, `#pragma once`, replayed or conditional-dispatch header is skipped or replayed only after a full first
+  entry, which runs these checks; a header whose guard is predefined is read by the skip, which checks it too.
+
+- **Fixtures**: `tests/wavefront/cond/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: 26 malformed
+  units (each kind above, active, skipped and nested; the repeated `#else` 63, 64, 69 and 99 levels into a skip, at
+  and past the 64-bit word; per header: only `#endif`, `#else` or `#elif`, a header left open with an active or a
+  skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also over
+  `--hdr-cache` in two processes, and `#else` after `#else` in a guarded header, also with its guard predefined) must
+  fail under clang and under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
+  `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
+  and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's.
+  `check.sh` writes the deep units (`gen/deepN_*.c`, `gen/good_deep.c`) at run time.

@@ -959,6 +959,26 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     }
     if (ok)
     {
+        // Conditional-inclusion structure per physical file (#5294): malformed units fail as under clang.
+        char script[PATH_MAX];
+        char clog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/cond/check.sh", cfg->repo);
+        snprintf(clog, sizeof(clog), "%s/self-cond.log", cfg->tmp_dir);
+        char* cargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int crc = wf_run_proc(cargv, cfg->tmp_dir, NULL, clog, clog, NULL, 0u, 120u);
+        ok = crc == 0;
+        if (ok)
+        {
+            printf("  [self] conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/cond/check.sh exited %d:\n", crc);
+            wf_print_file_tail(clog, 4096u);
+        }
+    }
+    if (ok)
+    {
         ok = wf_gate_self_include(cfg);
         if (ok)
         {
@@ -2569,14 +2589,15 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // 9g. The value fixtures under ASan+UBSan: wide.c (#5310), zero_fill.c (#5315), splice_skip.c's
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
-                            // hide_chain.c's hide-set chains (#5372) and paren_depth.c's 255-deep parentheses (#5373).
+                            // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373) and
+                            // brace_depth.c's compound statements 253 deep (#5418).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
                                 "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase",
                                 "unity", "wide", "zero_fill", "splice_skip", "str_subscript", "splice_token", "t1l_pp",
                                 "hide_chain", "elide", "static_linkage", "fold_reloc", "callee_save", "local_init", "fold64", "pointee_addr",
-                                "paren_depth",
+                                "paren_depth", "brace_depth",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
@@ -2608,7 +2629,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 23u\n");
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 24u\n");
                             result = true;
                         }
                     }

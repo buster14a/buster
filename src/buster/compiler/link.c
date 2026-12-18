@@ -83,14 +83,14 @@
 //     link_fixup_fields_valid, link_check_fixup_range, link_check_own_fixups, link_check_fixups, link_check_first,
 //     link_check_symbols, link_check_priorities, link_check_atom_fixups and link_check.
 
-#include "buster/base.h"
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
 
 // CPU architecture dependent includes
 #include "host_isa.h"
-#include "buster/compiler/x86_instruction.h"
+#include <buster/compiler/x86_instruction.h>
 
 // The helpers the linker's files share (the encoder defined them until #5396 deleted it).
 #ifndef BUSTER_ARRAY_LENGTH

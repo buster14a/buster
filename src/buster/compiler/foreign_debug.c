@@ -48,7 +48,7 @@
 // pass's items costliest first (a section of a program like SQLite takes milliseconds to decompress, and one object's
 // sections are as many streams), with a sync between the passes; the calling thread takes them in order. Either way the
 // same parts come out, and the first failure in the items' order. foreign_link.c includes this file.
-#include "buster/base.h"
+#include <buster/base.h>
 
 static inline uint32_t foreign_debug_section_begin(const ForeignObject* input)
 {
@@ -267,7 +267,7 @@ static bool foreign_debug_type(uint32_t type, uint8_t* kind, uint32_t* width)
 #define BUSTER_FOREIGN_DEBUG_STRINGS_PENDING (UINT32_MAX - 1)
 #define BUSTER_FOREIGN_DEBUG_STRINGS_NONE UINT32_MAX
 
-#include "buster/compiler/foreign_debug_strings.c"
+#include <buster/compiler/foreign_debug_strings.c>
 
 _Static_assert((uint64_t)BUSTER_EXECUTABLE_DEBUG_KINDS * BUSTER_FOREIGN_DEBUG_STRING_SECTIONS <= BUSTER_EXECUTABLE_DEBUG_STRING_OWN >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT,
                "a meaning's bits below BUSTER_EXECUTABLE_DEBUG_STRING_OWN hold any section of merged strings' index");

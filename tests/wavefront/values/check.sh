@@ -6,20 +6,24 @@
 # hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
 # functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
 # every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
-# clang refuses it (#5375).
+# clang refuses it (#5375). if_depth.c nests #if conditions past the general evaluator's old limits (#5374, #5364).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
 # must fail with its diagnostic while clang compiles the unit (#5373).
+# brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
+# and beyond, with and without a local per level, where the tile's byte brace depth reaches the control stack's 255
+# sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
-# does not fold (#5343), and must fail with a diagnostic instead of compiling.
+# does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
+# adjacent pieces with two encoding prefixes. Each must fail with a diagnostic instead of compiling.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -240,6 +244,17 @@ if command -v objdump > /dev/null 2>&1; then
         fi
     done
 fi
+# An #if line holding more tokens than the macro expander (524,288) must fail and say so, not evaluate a truncated
+# condition (#5364). clang has no answer to compare with: it overflows its stack on this line.
+awk 'BEGIN { n = 270000; printf "#define IFD_ONE 1\n#if "; for (i = 0; i < n; i++) printf "("; printf "IFD_ONE"; for (i = 0; i < n; i++) printf ")"; printf "\nint x;\n#endif\n" }' > "$out/if_cap.c"
+if "$cc" -c -w "$out/if_cap.c" -o "$out/if_cap.o" > "$out/if_cap.txt" 2>&1; then
+    echo "if_cap: an #if line past the expander's token capacity compiled, and must fail"
+    bad=$((bad + 1))
+elif ! grep -q 'token capacity' "$out/if_cap.txt"; then
+    echo "if_cap: an #if line past the expander's token capacity failed without its diagnostic"
+    cat "$out/if_cap.txt"
+    bad=$((bad + 1))
+fi
 refused=0
 nrefuse=0
 while IFS= read -r body; do
@@ -259,10 +274,15 @@ int x = "abc"[-1];
 int x[] = { 1, "7"[2] };
 int x = L"ab"[3];
 int x = "ab" "c"[4];
-int x = u"\u00e9"[0];
-int x = L"\x100"[0];
 int x = "ab"["c"[0]];
 void f(void) { switch (0) { case "abc"[9]: break; } }
+unsigned short x[] = u"\x10000";
+unsigned x[] = U"\x100000000";
+const void* x = u"a" "\x12345";
+unsigned long x = sizeof(u"\x10000");
+const void* x = u"a" U"b";
+const void* x = u8"a" L"b";
+int f(void) { return sizeof(L"a" u"b"); }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
 refuse_bad=0
@@ -292,6 +312,24 @@ for depth in 256 257 300 511 512 513 1000; do
         deep_bad=$((deep_bad + 1))
     fi
 done
+brace_bad=0
+for depth in 254 255 256 257 300 511 512 1000; do
+    for locals in 0 1; do
+        awk -v d="$depth" -v l="$locals" 'BEGIN {
+            printf "int main(void) { int r = 0;\n"
+            for (i = 1; i <= d; i++) { if (l) printf "{ int v = %d; ", i; else printf "{ " }
+            if (!l) printf "r = 1; "
+            for (i = 1; i <= d; i++) { if (l) printf "r += v; } "; else printf "} " }
+            printf "\nreturn r == %d ? 0 : 1; }\n", l ? d * (d + 1) / 2 : 1 }' > "$out/braces.c"
+        if ! "$clang" -w "$out/braces.c" -o "$out/braces" 2> /dev/null || ! "$out/braces"; then echo "brace depth $depth/$locals: clang refuses it"; brace_bad=$((brace_bad + 1)); fi
+        status=0
+        timeout 60 "$cc" -c -w "$out/braces.c" -o "$out/braces.o" 2> "$out/braces.txt" || status=$?
+        if [ "$status" -eq 0 ] || ! grep -q "braces nested 255 or more levels deep" "$out/braces.txt"; then
+            echo "brace depth $depth/$locals: not refused with the diagnostic (exit $status)"
+            brace_bad=$((brace_bad + 1))
+        fi
+    done
+done
 targets=0
 builds=0
 t=16
@@ -303,5 +341,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$targets" -eq 0 ]

@@ -78,80 +78,80 @@
 // CPU architecture dependent includes
 #include "host_isa.h"
 
-#include "buster/compiler/string8.h"
+#include <buster/compiler/string8.h>
 
 // The tests' normalized temporary directory, for the test files and benchmarks that build their trees from it.
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 
 // The lane base layer (groups of threads, and the arenas they allocate from) and its tests, for the test-lanes command.
 // Its benchmark is another translation unit.
-#include "buster/compiler/lane.c"
+#include <buster/compiler/lane.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/lane_test.c"
+#include <buster/compiler/lane_test.c>
 #endif
 int run_lane_benchmark(int argc, char** argv);
 
 // The link representation (atoms, symbols, fixups and names, which the import and the linker share), with the
 // instructions its code-generator interface reads (x86_instruction.h).
-#include "buster/compiler/link.c"
+#include <buster/compiler/link.c>
 
 // The import path's readers (ELF objects, archives, shared libraries and linker scripts into the link representation)
 // and the search for the C runtime's files.
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
 
 // The tests' process helpers, the test programs (assembled by clang and imported into the link representation), and
 // the link and import tests, for the test-link and test-import commands.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/test_process.c"
+#include <buster/compiler/test_process.c>
 #endif
-#include "buster/compiler/link_program.c"
+#include <buster/compiler/link_program.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/link_test.c"
+#include <buster/compiler/link_test.c>
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/link_order_test.c"
+#include <buster/compiler/link_order_test.c>
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-#include "buster/compiler/import_test.c"
+#include <buster/compiler/import_test.c>
 #endif
 int run_import_benchmark(int argc, char** argv);
 
 // The executables (layout, patching, the build ID and the output file) and their tests, for the test-executable
 // command. Its benchmark is another translation unit.
-#include "buster/compiler/executable.c"
+#include <buster/compiler/executable.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/executable_test.c"
+#include <buster/compiler/executable_test.c>
 #endif
 int run_executable_benchmark(int argc, char** argv);
 
 // A dynamic executable's or shared library's file read back, for the tests of the linkers.
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/dynamic_image_test.c"
+#include <buster/compiler/dynamic_image_test.c>
 #endif
 
 // Foreign inputs (other compilers' objects, archives, shared libraries and scripts: opened, parsed and resolved, with
 // the archive members the link needs loaded and COMDAT groups picked) and their tests, for the test-foreign command. Its
 // benchmark is another translation unit.
-#include "buster/compiler/inflate.c"
-#include "buster/compiler/zstd_decompress.c"
+#include <buster/compiler/inflate.c>
+#include <buster/compiler/zstd_decompress.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/inflate_test.c"
-#include "buster/compiler/zstd_decompress_test.c"
+#include <buster/compiler/inflate_test.c>
+#include <buster/compiler/zstd_decompress_test.c>
 #endif
-#include "buster/compiler/foreign.c"
-#include "buster/compiler/foreign_unwind.c"
-#include "buster/compiler/foreign_gc.c"
-#include "buster/compiler/foreign_link.c"
-#include "buster/compiler/foreign_relink.c"
-#include "buster/compiler/foreign_gc_link.c"
-#include "buster/compiler/foreign_unwind_dedup.c"
-#include "buster/compiler/foreign_unwind_dedup_link.c"
-#include "buster/compiler/foreign_strings.c"
-#include "buster/compiler/foreign_strings_link.c"
+#include <buster/compiler/foreign.c>
+#include <buster/compiler/foreign_unwind.c>
+#include <buster/compiler/foreign_gc.c>
+#include <buster/compiler/foreign_link.c>
+#include <buster/compiler/foreign_relink.c>
+#include <buster/compiler/foreign_gc_link.c>
+#include <buster/compiler/foreign_unwind_dedup.c>
+#include <buster/compiler/foreign_unwind_dedup_link.c>
+#include <buster/compiler/foreign_strings.c>
+#include <buster/compiler/foreign_strings_link.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/foreign_driver.c"
-#include "buster/compiler/foreign_test.c"
+#include <buster/compiler/foreign_driver.c>
+#include <buster/compiler/foreign_test.c>
 #endif
 int run_foreign_benchmark(int argc, char** argv);
 // The link benchmark (link-foreign against the other linkers, on the same programs) and the floors' (what the machine
@@ -162,23 +162,23 @@ int run_floors_input_tests(void);
 
 // The call graph check (the style's rule against recursion, on the compiler's own LLVM IR) and its tests, for the
 // check-call-graph and test-call-graph commands.
-#include "buster/compiler/call_graph.c"
+#include <buster/compiler/call_graph.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include "buster/compiler/call_graph_test.c"
+#include <buster/compiler/call_graph_test.c>
 #endif
 
 // The profiling tools (ab, and the reports of perf's and objdump's text: hot-loops, label-spills, spill-report and
 // branch-misses) and their tests, for the test-profile command.
-#include "buster/compiler/profile.c"
+#include <buster/compiler/profile.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include "buster/compiler/profile_test.c"
+#include <buster/compiler/profile_test.c>
 #endif
 
 // The runner the 9700X job runs its tests through (a list of commands at once, each one's output printed in the list's
 // order) and its tests, for the parallel and test-parallel commands.
-#include "buster/compiler/parallel.c"
+#include <buster/compiler/parallel.c>
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include "buster/compiler/parallel_test.c"
+#include <buster/compiler/parallel_test.c>
 #endif
 
 // The other units' main_command, each in its own unit (at the top).
