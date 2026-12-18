@@ -890,6 +890,29 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   `%:include`, `%:if`/`%:elif`/`%:else`/`%:endif` in active and skipped groups, stringizing and pasting, and `%`, `%=`
   and digraph text in strings and comments.
 
+## Pragmas that change the object (#5303)
+
+`#pragma` and `_Pragma` either give clang's object or stop the compile with a diagnostic naming the pragma
+(`wf_pp_pragma_object_cold`); pragmas that only affect diagnostics stay ignored.
+
+- **`weak NAME`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_WEAK_BIT | id` in the token stream, so lowering
+  takes it in token order wherever it takes a pack, and its declaration dispatch keeps its code. `wf_apply_pragma_pack`
+  sends it to `wf_lower_pragma_weak_cold`. Clang's result for a name it has already seen depends on what it had
+  emitted: a declaration not yet used becomes weak, while a definition or a use stays global. So the name must have no
+  declaration, symbol or asm label yet, or the compile fails. `wf_build_elf` then binds every global symbol of the name
+  `STB_WEAK`, defined or undefined (`wf_apply_pragma_weak_cold`, one test per unit when no pragma was seen); a static
+  one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
+  `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
+  inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
+- **`GCC visibility`**: `push(default)` and `pop` change nothing. `push(hidden)`, `push(protected)` and `push(internal)`
+  fail, since the engine writes every symbol `STV_DEFAULT`.
+- **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
+- **Fixtures:** `tests/wavefront/pragma/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate.
+  - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a
+    macro), give clang's `readelf -s` binding, visibility and section kind, and the program linked with `-no-pie`
+    prints clang's value.
+  - 14 refused units each fail with a diagnostic and leave no object.
+
 ## Label check (`BUSTER_WF_CHECK_LABELS`)
 
 Built with `-DBUSTER_WF_CHECK_LABELS=1`, the engine fails a compile whose code branches to a label that is never placed, naming the function and the branch's offset in it (`wf_flush_and_patch_tile`). Without the check such a branch reads the offset its label number last had in an earlier tile or unit: the unit compiles to different bytes alone and in a batch, and jumps into unrelated code. `wf_gates` builds its ASan+UBSan driver with the check, so the sanitizer sweep also proves every branch of its corpora reaches a placed label. Production builds compile it out.

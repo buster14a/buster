@@ -2112,6 +2112,13 @@ struct WfEngine
     // unmapped by wf_engine_destroy. At the end, so that no other member moves.
     WfPpStreamArgs pp_stream_args;
     struct WfPpExpFrame* pp_exp_frames;
+    // Names `#pragma weak` made weak before any declaration of theirs (#5303); wf_build_elf binds their global
+    // symbols STB_WEAK.
+#define BUSTER_WF_MAX_PRAGMA_WEAK 64u
+// A WF_TOK_PRAGMA_PACK whose code has this bit is a #pragma weak, with NAME's ident id below it.
+#define BUSTER_WF_PRAGMA_WEAK_BIT 0x80000000u
+    uint32_t pragma_weak_count;
+    uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)

@@ -1891,11 +1891,46 @@ static void wf_flatten_anon_members_cold(WfEngine* eng, uint32_t parent_sid, uin
     }
 }
 
+// `#pragma weak NAME`, in token order (#5303): a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id, wherever
+// lowering takes a pack. Clang's result for a NAME already declared depends on
+// what it had emitted of it (a declaration not yet used becomes weak; a definition or a use stays global), so NAME must
+// have no declaration, symbol or asm label yet; it then joins pragma_weak_ids, whose global symbols wf_build_elf
+// binds STB_WEAK.
+BUSTER_WF_COLD
+static void wf_lower_pragma_weak_cold(WfEngine* eng, uint32_t id)
+{
+    if (id == 0u || id >= BUSTER_WF_MAX_IDENTS || eng->binds[id] != 0u || eng->ident_sym_idx[id] != 0u || eng->ident_asm_off[id] != 0u)
+    {
+        wf_fail_cold(eng, "#pragma weak after a declaration of its name is not supported");
+    }
+    else
+    {
+        bool known = false;
+        for (uint32_t i = 0u; i < eng->pragma_weak_count; i += 1u)
+        {
+            known = known || eng->pragma_weak_ids[i] == id;
+        }
+        if (!known && eng->pragma_weak_count >= BUSTER_WF_MAX_PRAGMA_WEAK)
+        {
+            wf_fail_cold(eng, "more than 64 names made weak by #pragma weak");
+        }
+        else if (!known)
+        {
+            eng->pragma_weak_ids[eng->pragma_weak_count] = id;
+            eng->pragma_weak_count += 1u;
+        }
+    }
+}
+
 static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
 {
     const uint32_t op = code >> 16;
     const uint32_t val = code & 0xffffu;
-    if (op == 1u)
+    if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u))
+    {
+        wf_lower_pragma_weak_cold(eng, code & ~BUSTER_WF_PRAGMA_WEAK_BIT);
+    }
+    else if (op == 1u)
     {
         if (BUSTER_LIKELY(eng->pragma_pack_sp < 16u))
         {
