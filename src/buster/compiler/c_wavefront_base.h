@@ -2655,6 +2655,11 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_MAX_BAKED_SEGS 1024u
 #define BUSTER_WF_HR_MAX_BAKED_MACS 12288u
 #define BUSTER_WF_HR_MAX_BAKED_WORDS 6144u
+#define BUSTER_WF_HR_MAX_BAKED_RUNS 4096u
+#define BUSTER_WF_HR_MAX_VAL_SEGS 2048u
+#define BUSTER_WF_HR_MAX_VAL_DW 4096u
+#define BUSTER_WF_HR_MAX_VAL_K1 2048u
+#define BUSTER_WF_HR_MAX_VAL_SW 3072u
 
 // #4961 compositional replay: a recording keeps each #include in its header's own text as an include point instead
 // of the child's tokens, so its variant does not depend on its children's state. At replay the directive is run
@@ -2674,6 +2679,8 @@ struct WfHdrIncPoint
     uint8_t rel_if_depth;
     uint8_t if_snap[BUSTER_WF_HR_IP_IF_SNAP];
     uint16_t baked_seg; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
+    uint16_t val_seg;   // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
+    uint16_t val_pad;
     uint32_t dx_start;  // depfiles (#5368): the unit's dep_extra count when the child starts and when the recording
     uint32_t dx_resume; // resumes, so the child's files stay out of the variant, and the variant's dep files up to
     uint32_t df_end;    // this include point: its segment's end in them
@@ -2773,7 +2780,7 @@ struct WfHdrVariant
     uint32_t ip_count;
     uint32_t batch_tok_epoch;
     uint16_t baked_seg0; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
-    uint16_t baked_pad;
+    uint16_t val_seg0;   // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -2942,6 +2949,35 @@ struct WfBatchTmpl
     WfPpTmpl tmpl;
 };
 
+typedef struct WfBakedRun WfBakedRun;
+struct WfBakedRun
+{
+    uint32_t id0;
+    uint16_t rel_off;
+    uint16_t len;
+};
+
+typedef struct WfBakedDepWord WfBakedDepWord;
+struct WfBakedDepWord
+{
+    uint64_t must1;
+    uint64_t must0;
+    uint32_t w;
+    uint32_t pad;
+};
+
+typedef struct WfBakedValSeg WfBakedValSeg;
+struct WfBakedValSeg
+{
+    uint32_t epoch;
+    uint16_t dw_off;
+    uint16_t dw_cnt;
+    uint16_t k1_off;
+    uint16_t k1_cnt;
+    uint16_t sw_off;
+    uint16_t sw_cnt;
+};
+
 typedef struct WfBakedMacSeg WfBakedMacSeg;
 struct WfBakedMacSeg
 {
@@ -2952,6 +2988,10 @@ struct WfBakedMacSeg
     uint32_t bit_cnt;
     uint32_t bl_off;
     uint32_t bl_cnt;
+    uint32_t min_id;
+    uint32_t run_off;
+    uint16_t run_cnt; // 0 = scalar scatter, 1 = full contiguous at min_id, >1 = pool->baked_runs[run_off..run_off+run_cnt)
+    uint16_t pad;
 };
 
 typedef struct WfHdrReplayPool WfHdrReplayPool;
@@ -2983,6 +3023,11 @@ struct WfHdrReplayPool
     uint32_t baked_mac_used;
     uint32_t baked_bit_used;
     uint32_t baked_bl_used;
+    uint32_t baked_run_used;
+    uint32_t baked_val_seg_count;
+    uint32_t baked_val_dw_used;
+    uint32_t baked_val_k1_used;
+    uint32_t baked_val_sw_used;
     WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
@@ -2994,6 +3039,11 @@ struct WfHdrReplayPool
     uint32_t baked_ids[BUSTER_WF_HR_MAX_BAKED_MACS] __attribute__((aligned(64)));
     WfBakedBit baked_bits[BUSTER_WF_HR_MAX_BAKED_WORDS];
     WfBakedBit baked_bl[BUSTER_WF_HR_MAX_BAKED_WORDS];
+    WfBakedRun baked_runs[BUSTER_WF_HR_MAX_BAKED_RUNS];
+    WfBakedValSeg baked_val_segs[BUSTER_WF_HR_MAX_VAL_SEGS];
+    WfBakedDepWord baked_val_dw[BUSTER_WF_HR_MAX_VAL_DW];
+    WfBatchDep baked_val_k1[BUSTER_WF_HR_MAX_VAL_K1];
+    WfBakedBit baked_val_sw[BUSTER_WF_HR_MAX_VAL_SW];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
     uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
     uint32_t replay_remap[BUSTER_WF_HR_REC_MAX_SYMS];
