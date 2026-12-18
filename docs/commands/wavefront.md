@@ -514,6 +514,19 @@ compiled them all.
     and the 64-entry `addr_taken_ids` overflow boundary at 63/64/65 real marks). `check.sh` verifies values
     against clang, checks `objdump -d` register vs stack homing, and verifies tile invariance from 16 to 80;
     the `san` gate compiles `pointee_addr.c` under ASan+UBSan.
+  - `nested_regs.c` ([#5300](https://github.com/buster14a/buster/issues/5300)): callee-saved register homing for
+    nested-block locals and `for`-loop counters in both `wf_stmt_local_decl_warm` and
+    `wf_lower_local_decl_loop_cold`, with block-exit register reuse (`WfUndo.prev_next_callee`, suppressed once
+    any `goto`, named label, `&&label`, or computed `goto *` sets `fn_pad0` bit 1), high-water
+    `eng->fn_peak_callee` for `#5302` prologue/epilogue trimming, top-level `volatile` tracking (bit 4 of
+    `ident_ty_extra`/`last_ty_extra`) pinning volatile locals across `setjmp`/`longjmp`, sub-32-bit integer
+    narrowing (`wf_emit_narrow_warm`) on register-homed initializers, `({ ... })` reentrancy, and braced scalar
+    initializers. `nested_regs_main.c` checks values against clang and all five callee-saved register canaries
+    across nested/sibling `for` loops, deep shadowing, forward/backward/computed `goto`, `switch` blocks and
+    Duff's-device loops, `> 5` concurrent locals (including pointer `r12` avoidance), `volatile` + `setjmp`,
+    `&x` vs `#5278` pointees, sub-32 narrowing, `({ ... })`, and nested floats/doubles; `check.sh` verifies exact
+    `objdump -d` push/reload counts and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
+    `san` compiles `nested_regs.c` under ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
