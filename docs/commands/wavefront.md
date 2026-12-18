@@ -428,6 +428,14 @@ compiled them all.
     `static inline` deferral, `gnu_inline` external-linkage preservation, file-scope `static`+`extern` object
     initializers, and multi-TU link, warm-engine, header-replay, and preamble-pool isolation (`static_linkage_hdr.h`).
     Verified against clang values and `nm` bindings, at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+  - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
+    relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
+    directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
+    while `STB_GLOBAL`, `STB_WEAK`, weak aliases (verified with strong overrides in `fold_reloc_main.c`),
+    `SHN_UNDEF`, cross-section (`.rodata`/`.data`/`.bss`), and `.rela.data` (`R_X86_64_64`) relocations are
+    preserved. `check.sh` checks `readelf -Wr` on `fold_reloc-wf.o` and on an all-static unit emptied to zero
+    `.rela.text` entries, and verifies tile invariance from 16 to 80; the `san` gate compiles `fold_reloc.c` under
+    ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
