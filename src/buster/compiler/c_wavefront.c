@@ -1028,7 +1028,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 
         eng->structs = (WfStructInfo*)wf_slab_alloc(ds, (uint64_t)eng->struct_cap * sizeof(WfStructInfo), 64u);
         eng->arr_info = (WfArrayInfo*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
-        eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint64_t), 64u);
+        eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * 2u * sizeof(uint64_t), 64u);
+        eng->f64_src = eng->f64_pool + BUSTER_WF_MAX_F64_POOL;
         eng->f64_is_f32 = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
         eng->pp_plan_dep_bits = (uint64_t*)wf_slab_alloc(med_s, (uint64_t)(BUSTER_WF_MAX_IDENTS / 64u) * sizeof(uint64_t), 64u);
         eng->patches = (WfBranchPatch*)wf_slab_alloc(ds, (uint64_t)(eng->patch_cap + 16u) * sizeof(WfBranchPatch), 64u);
@@ -1036,7 +1037,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->sym_remap = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->sym_cap * sizeof(uint32_t), 64u);
         eng->struct_fields = (WfStructField*)wf_slab_alloc(ds, (uint64_t)eng->struct_field_cap * sizeof(WfStructField), 64u);
         eng->pp_tmpl_buf = (WfFlatTok*)wf_slab_alloc(med_s, (uint64_t)2048u * sizeof(WfFlatTok), 64u);
-        eng->i64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint64_t), 64u);
+        // Each pool's second half holds its entries' spellings (eng->i64_src, eng->f64_src, #5448).
+        eng->i64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * 2u * sizeof(uint64_t), 64u);
+        eng->i64_src = eng->i64_pool + BUSTER_WF_MAX_I64_POOL;
         eng->i64_type = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint32_t), 64u);
         eng->i64_is_ll = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint8_t), 64u);
         eng->asm_str_top = (8u << 20) - 64u;

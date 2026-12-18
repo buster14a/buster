@@ -668,6 +668,10 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
+    pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant) keeps its exact
+    spelling at every macro level. The pool entry records where the literal is spelled (`eng->i64_src`,
+    `eng->f64_src`, tagged with the unit that wrote it), and `wf_pp_spell_tok_cold` copies it from there.
   - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
     `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
     so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
