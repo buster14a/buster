@@ -5,8 +5,8 @@
 // (9700X A/B proof vs 32-lane RMQ-NSV: -18.2% cycles, 4.63 vs 3.95 IPC, -12.8% branch misses.)
 #pragma once
 
-#include "buster/compiler/c_wavefront_base.h"
-#include "buster/compiler/c_wavefront_encode.c"
+#include <buster/compiler/c_wavefront_base.h>
+#include <buster/compiler/c_wavefront_encode.c>
 
 static const uint8_t wf_arg_regs[6] = {
     WF_REG_RDI,
@@ -3990,7 +3990,7 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
     return result;
 }
 
-#include "buster/compiler/c_wavefront_c17_cold.c"
+#include <buster/compiler/c_wavefront_c17_cold.c>
 
 // Reduces `c ? t : f` when an arm is passed by address (wf_ty_tern_in_memory). saved holds the end label, the true
 // arm's type and its register, which holds its address or, for a scalar arm, its value. The result's address ends in

@@ -99,7 +99,7 @@
 //     foreign_winners.
 //   - Running: foreign_lane_main, foreign_run, foreign_release and the accessors.
 
-#include "buster/base.h"
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -7975,7 +7975,7 @@ static void foreign_groups(Foreign* foreign, ForeignLane* lane)
     lane_sync();
 }
 
-#include "buster/compiler/foreign_order.c"
+#include <buster/compiler/foreign_order.c>
 
 // All lanes together on the vector path when names->count is large: validates keys, partitions regular vs library-only
 // keys in link order across lanes, then runs parallel 4-pass radix sort with L*256 histograms.

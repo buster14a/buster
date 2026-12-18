@@ -30,9 +30,9 @@
 // Each file's bytes are checked against the source after its last timed write, outside the time. The exit status is
 // 1 if the arguments are invalid, a call fails, or a file differs.
 
-#include "buster/compiler/test_paths.h"
-#include "buster/compiler/floors_input.c"
-#include "buster/compiler/floors_input_test.c"
+#include <buster/compiler/test_paths.h>
+#include <buster/compiler/floors_input.c>
+#include <buster/compiler/floors_input_test.c>
 #include "host_isa.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -62,7 +62,7 @@ struct String8
 #define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
 #endif
 
-#include "buster/compiler/lane.c"
+#include <buster/compiler/lane.c>
 
 #define BUSTER_FLOORS_BENCHMARK_PATH_BYTES 4096
 // The runs of a figure, and from BUSTER_FLOORS_BENCHMARK_LARGE_BYTES of output the large runs, with a syncfs after

@@ -5,7 +5,7 @@
 
 #include <sys/uio.h>
 #include <time.h>
-#include "buster/compiler/c_wavefront_base.h"
+#include <buster/compiler/c_wavefront_base.h>
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
 #define BUSTER_WF_HAS_ASAN 1
@@ -21,7 +21,7 @@
 #include <sanitizer/asan_interface.h>
 #endif
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
-#include "buster/compiler/c_wavefront_predefs_baked.h"
+#include <buster/compiler/c_wavefront_predefs_baked.h>
 #endif
 // Defined below; the lexer and preprocessor units included next call it. Declared here, not in
 // c_wavefront_base.h, so that a tool including only the header sees no unused static declaration.
@@ -653,11 +653,11 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
 {
     return BUSTER_LIKELY(eng->struct_count + 1u < eng->struct_cap) || wf_grow_structs_cold(eng);
 }
-#include "buster/compiler/c_wavefront_lex.c"
-#include "buster/compiler/c_wavefront_intern.c"
-#include "buster/compiler/c_wavefront_pp.c"
-#include "buster/compiler/c_wavefront_encode.c"
-#include "buster/compiler/c_wavefront_lower.c"
+#include <buster/compiler/c_wavefront_lex.c>
+#include <buster/compiler/c_wavefront_intern.c>
+#include <buster/compiler/c_wavefront_pp.c>
+#include <buster/compiler/c_wavefront_encode.c>
+#include <buster/compiler/c_wavefront_lower.c>
 
 static inline uint64_t wf_now_ns(void)
 {

@@ -13,7 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "buster/compiler/runtime_paths.h"
+#include <buster/compiler/runtime_paths.h>
 
 #define BUSTER_FLOORS_INPUT_PATH_BYTES 4096
 

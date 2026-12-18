@@ -19,7 +19,7 @@
 //
 // Layout: API; checked capacities/order; section and local-symbol import; canonical globals; relocation handoff;
 // foreign_link_build. main.c includes this after foreign.c and executable.c.
-#include "buster/base.h"
+#include <buster/base.h>
 
 typedef enum ForeignLinkError
 {
@@ -770,7 +770,7 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     return result && link->error == LINK_ERROR_NONE;
 }
 
-#include "buster/compiler/foreign_unwind_link.c"
+#include <buster/compiler/foreign_unwind_link.c>
 
 // The names the linker defines in a foreign output of `kind`: lld's for any output, which in a dynamic executable and a
 // shared library are the static PIE runtime's set (the image's and the sections' bounds, _DYNAMIC) with the dynamic
@@ -4808,7 +4808,7 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
     return error;
 }
 
-#include "buster/compiler/foreign_debug.c"
+#include <buster/compiler/foreign_debug.c>
 
 // The step after the check: a dynamic PIE's exports, a shared library's or a static executable's inputs for the writer.
 // Creates the .symver alias symbols (#5025): for each defined name@VER/name@@VER in a regular object, a
@@ -4918,7 +4918,7 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
     scratch_end(build->scratch);
 }
 
-#include "buster/compiler/foreign_link_lanes.c"
+#include <buster/compiler/foreign_link_lanes.c>
 
 static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
                                                  ForeignLinkOptions options)

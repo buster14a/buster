@@ -53,7 +53,7 @@
 // tables read back, the build IDs, the programs, hand-made links, the chunks, the files, the limits, the unwind tables,
 // the blocks, the patch kernel, and run_executable_tests.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -4790,7 +4790,7 @@ static bool executable_test_kernel(uint64_t seed)
 // ---------------------------------------------------------------------------------------------------------------------
 // The command
 
-#include "buster/compiler/executable_symbols_test.c"
+#include <buster/compiler/executable_symbols_test.c>
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static bool executable_test_parse_u64(const char* text, uint64_t* value)

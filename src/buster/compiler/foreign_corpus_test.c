@@ -38,7 +38,7 @@
 // LLVM installation prefix at DIR (include/ and lib/ beside bin/), each with runs of its own. --compilers and
 // --linkers choose others; --keep keeps the directory under --directory (TMPDIR or /tmp).
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #define BUSTER_FOREIGN_CORPUS_MAX_SOURCES 64
 #define BUSTER_FOREIGN_CORPUS_MAX_ARGUMENTS 160
 #define BUSTER_FOREIGN_CORPUS_MAX_ROWS 65536

@@ -45,7 +45,7 @@
 //
 // The exit status is 1 if a case fails.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

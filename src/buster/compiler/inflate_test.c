@@ -20,7 +20,7 @@
 //     the decoder accepts must give the input back (it changed bits the data doesn't use).
 // The files go in a directory under --directory (TMPDIR or /tmp), removed unless --keep.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 typedef struct InflateTestTally InflateTestTally;
 struct InflateTestTally
 {

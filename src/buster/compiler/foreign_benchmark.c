@@ -30,7 +30,7 @@
 // exit status is 1 if the arguments are invalid, a program can't be made, or a resolution fails or differs between the
 // paths.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include "host_isa.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -60,12 +60,12 @@ struct String8
 
 extern char** environ;
 
-#include "buster/compiler/lane.c"
-#include "buster/compiler/link.c"
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
-#include "buster/compiler/link_program.c"
-#include "buster/compiler/foreign.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/link_program.c>
+#include <buster/compiler/foreign.c>
 
 #define BUSTER_FOREIGN_BENCHMARK_RUNS 21
 #define BUSTER_FOREIGN_BENCHMARK_LINKER_RUNS 11

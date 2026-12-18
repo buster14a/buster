@@ -50,7 +50,7 @@
 // status is 1 if the arguments are invalid, a runtime doesn't import, the lanes don't start, a link fails, or a program
 // doesn't print what it should.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include "host_isa.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -80,13 +80,13 @@ struct String8
     uint64_t length;
 };
 
-#include "buster/compiler/lane.c"
-#include "buster/compiler/link.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
 // The snapshot's hash is executable.c's.
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
-#include "buster/compiler/link_program.c"
-#include "buster/compiler/executable.c"
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/link_program.c>
+#include <buster/compiler/executable.c>
 
 #define BUSTER_LINK_BENCHMARK_PATH_BYTES 4096
 #define BUSTER_LINK_BENCHMARK_MAX_PROGRAMS 16

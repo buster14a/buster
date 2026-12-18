@@ -3,7 +3,7 @@
 // Wavefront Stage 1 V3: Adaptive 128 B Comment/#if Warp + In-Register VPERMB Op Merge + Branch-Free VPCOMPRESSB Lexer.
 #pragma once
 
-#include "buster/compiler/c_wavefront_base.h"
+#include <buster/compiler/c_wavefront_base.h>
 
 #define BUSTER_WF_CLS_STR 0x81u
 #define BUSTER_WF_CLS_CHAR 0x82u

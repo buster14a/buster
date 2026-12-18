@@ -7,8 +7,8 @@
 #define _GNU_SOURCE
 #endif
 
-#include "buster/base.h"
-#include "buster/compiler/host_isa.h"
+#include <buster/base.h>
+#include <buster/compiler/host_isa.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -31,7 +31,7 @@
 #include <unistd.h>
 
 // After every system header: its macros carry glibc's names.
-#include "buster/compiler/c_wavefront_sys.h"
+#include <buster/compiler/c_wavefront_sys.h>
 
 // Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
 // the compile, naming the function (wf_flush_and_patch_tile). Production builds pay nothing for it.

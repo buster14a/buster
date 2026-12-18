@@ -76,7 +76,7 @@
 // profile_trace_follow, profile_start_trace), ab (profile_ab_tree, profile_ab_run), time-runs (profile_time_slot, profile_time_one,
 // profile_time_compare, profile_time_make_copies, profile_time_runs), and the commands (run_profile_command).
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
