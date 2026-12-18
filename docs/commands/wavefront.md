@@ -316,6 +316,17 @@ compiled them all.
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
     nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+  - `def_burst.c` ([#5271](https://github.com/buster14a/buster/issues/5271)): consecutive `#define` bursts exercising
+    inline 2-way AVX-512 T1M (`9..24 B`) zero-copy/`str_pool` interning + 4-way AVX2 T1S (`1..8 B`) hits in
+    `wf_define_intern_fast`, unified SIMD `WfMacro` registration in `wf_register_define`/`wf_register_define_empty`
+    (with out-of-line `BUSTER_WF_PRESERVE_COLD_OZ` cold hooks preserving `#5233` Part C's `batch_ident_persist`
+    invariant), and 16-wide zero-call burst T1M+T1S prefetching in `wf_prefetch_define_burst_leaf` (triggered in
+    `wf_handle_directive` on single-TU and header-recording runs). Covers duplicate-in-burst last-write-wins
+    transitions (`INT->INT`, `INT->EMPTY`, `EMPTY->INT`, `__LINE__->INT`, `INT->__LINE__`, `FULL->FULL`,
+    `FUNC->FUNC`), mixed `T1S`/`T1M`/`T1L`/`>56 B` tiers, `//` and spliced-`//` comment gaps, name splices,
+    multi-line `/* ... */` comments, keyword `#define`/`#undef`, and repeated `#include "def_burst_hdr.h"` header
+    bursts. Verified against clang on LF and CRLF, at every tile target from 16 to 80, and under ASan+UBSan in
+    `san`.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
@@ -571,17 +582,20 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
-  - `def_burst.c` ([#5271](https://github.com/buster14a/buster/issues/5271)): consecutive `#define` bursts exercising
-    inline 2-way AVX-512 T1M (`9..24 B`) zero-copy/`str_pool` interning + 4-way AVX2 T1S (`1..8 B`) hits in
-    `wf_define_intern_fast`, unified SIMD `WfMacro` registration in `wf_register_define`/`wf_register_define_empty`
-    (with out-of-line `BUSTER_WF_PRESERVE_COLD_OZ` cold hooks preserving `#5233` Part C's `batch_ident_persist`
-    invariant), and 16-wide zero-call burst T1M+T1S prefetching in `wf_prefetch_define_burst_leaf` (triggered in
-    `wf_handle_directive` on single-TU and header-recording runs). Covers duplicate-in-burst last-write-wins
-    transitions (`INT->INT`, `INT->EMPTY`, `EMPTY->INT`, `__LINE__->INT`, `INT->__LINE__`, `FULL->FULL`,
-    `FUNC->FUNC`), mixed `T1S`/`T1M`/`T1L`/`>56 B` tiers, `//` and spliced-`//` comment gaps, name splices,
-    multi-line `/* ... */` comments, keyword `#define`/`#undef`, and repeated `#include "def_burst_hdr.h"` header
-    bursts. Verified against clang on LF and CRLF, at every tile target from 16 to 80, and under ASan+UBSan in
-    `san`.
+  - `call_abi.c` ([#5274](https://github.com/buster14a/buster/issues/5274)): warm direct-call lowering
+    (`wf_eval_call_reg_warm` / `wf_expr_call_slow_cold` in `.text.wf_warm_be`, leaving `.text.wf_hot_be`
+    untouched) and shared SysV AMD64 `<= 16 B` eightbyte struct classification (`wf_sysv_classify_struct_cold`,
+    reused across warm calls, `wf_emit_call_full_cold`, callee prologue, and callee returns). Cross-checks both
+    directions (Wavefront caller to clang callee and clang caller to Wavefront callee, plus nested Wavefront
+    calls) for `String8` (`{uint8_t*, uint64_t}`), `{u32, u32}`, `{u8, u64}`, `{f32}`, `{f32, f32}`,
+    `{f32, f32, f32}`, `{f64, f64}`, `{i64, f64}`, `{f64, i64}`, `{f32, i32}`, `{f32, i32, f32, f32}`,
+    `{i64, f32}`, `{f32, f32, i32}`, packed unaligned (`MEMORY`) vs packed naturally-aligned (`INTEGER`),
+    bitfields, `aligned(16)` single-eightbyte structs, padding-only first eightbytes, empty `struct {}` with
+    side effects, nested calls producing `<= 16 B` structs as arguments, live outer registers, implicit
+    conversions and array decay, exact `6`-GP / `8`-XMM / simultaneous `6`-GP+`8`-XMM saturation, and
+    cold-fallback boundaries (`> 6` GP, `> 8` XMM, SysV non-splitting overflow, `> 16 B` hidden `sret`,
+    `_Bool`, variadic, and indirect calls). Verified against clang, at every tile target from 16 to 80, and
+    under ASan+UBSan in `san`.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

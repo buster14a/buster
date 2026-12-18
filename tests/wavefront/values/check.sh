@@ -12,6 +12,10 @@
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
+# last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
+# lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
+# the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
 # must fail with its diagnostic while clang compiles the unit (#5373).
 # brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
@@ -25,8 +29,6 @@
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
 # stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
 # after one stops inside them must start at the braces still open, not at depth 0 (#5453).
-# def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
-# last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -37,79 +39,83 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
-literals
+brace_depth
+call_abi
+callee_save
+cl_elide
+compact_encode
 cond
-holes
-stream_depth
-tiles
+counter_args
+counter_if
+def_burst
+def_burst_crlf
 dense
+elide
+esc_range
+fold64
+fold_reloc
+hide_chain
+holes
+if_depth
+lit_prefix
+literals
+local_init
+nested_regs
+paren_depth
+pointee_addr
 pp_tmpl
+pragma_pack_body
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+str_char
+str_subscript
+stray
+stream_depth
+t1l_pp
+tiles
 two_phase
+ucn
 unity
 wide
 zero_fill
-counter_if
-counter_args
-splice_skip
-splice_skip_crlf
-str_subscript
-splice_token
-splice_token_crlf
-t1l_pp
-hide_chain
-elide
-static_linkage
-fold_reloc
-callee_save
-local_init
-fold64
-pointee_addr
-paren_depth
-if_depth
-ucn
-brace_depth
-pragma_pack_body
-nested_regs
-compact_encode
-cl_elide
-esc_range
-scalar_excess
-str_char
-stray
-def_burst
-def_burst_crlf
 "
 tiled="
-stream_depth
-tiles
+brace_depth
+call_abi
+callee_save
+cl_elide
+compact_encode
+counter_args
+counter_if
+def_burst
+def_burst_crlf
 dense
+elide
+fold64
+fold_reloc
+hide_chain
+lit_prefix
+local_init
+nested_regs
+paren_depth
+pointee_addr
 pp_tmpl
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+stream_depth
+t1l_pp
+tiles
 two_phase
 unity
 zero_fill
-counter_if
-counter_args
-splice_skip
-splice_skip_crlf
-splice_token
-splice_token_crlf
-t1l_pp
-hide_chain
-elide
-static_linkage
-fold_reloc
-callee_save
-local_init
-fold64
-pointee_addr
-paren_depth
-brace_depth
-nested_regs
-compact_encode
-cl_elide
-scalar_excess
-def_burst
-def_burst_crlf
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
