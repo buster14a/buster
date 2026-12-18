@@ -20,8 +20,6 @@ main.c lane_threads_report
 - __wrap___register_frame_info
 - __wrap___deregister_frame_info
 - main
-- main_unit_x86
-- main_unit_assembler
 - call_fini
 - handle_amd
 - __libc_start_call_main

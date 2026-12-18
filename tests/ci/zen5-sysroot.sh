@@ -122,7 +122,7 @@ mv "$work/crtbeginT.o" "$gcc_root/crtbeginT.o"
 # Real CMake/Ninja command generation includes the custom native-code parts and every shifted link. Building
 # the host splitters is unnecessary: their command lines must use the host headers/GCC, never this target root.
 "$cmake" -S "$root" -B "$work/cmake" -G 'Ninja Multi-Config' "-DCMAKE_C_COMPILER=$clang" \
-    "-DCMAKE_MAKE_PROGRAM=$ninja" "${settings[@]}" -DBUSTER_PARALLEL_CODEGEN=1 -DBUSTER_SHIFT_SOURCE=main_unit_x86.c \
+    "-DCMAKE_MAKE_PROGRAM=$ninja" "${settings[@]}" -DBUSTER_PARALLEL_CODEGEN=1 -DBUSTER_SHIFT_SOURCE=main_unit_link.c \
     '-DBUSTER_SHIFTS=0;16;32;48' > "$work/configure.log" 2>&1 ||
     { cat "$work/configure.log"; exit 1; }
 : > "$work/commands"
@@ -214,7 +214,7 @@ C
     fi
     "$cmake" -S "$root" -B "$work/package-cmake" -G 'Ninja Multi-Config' "-DCMAKE_C_COMPILER=$clang" \
         "-DCMAKE_MAKE_PROGRAM=$ninja" "${package_settings[@]}" -DBUSTER_PARALLEL_CODEGEN=1 \
-        -DBUSTER_SHIFT_SOURCE=main_unit_x86.c '-DBUSTER_SHIFTS=0;16;32;48' \
+        -DBUSTER_SHIFT_SOURCE=main_unit_link.c '-DBUSTER_SHIFTS=0;16;32;48' \
         > "$work/package-configure.log" 2>&1 || { cat "$work/package-configure.log"; exit 1; }
     echo 'Zen 5 package sysroot: passed (real headers, static libc/libm/libgcc link, repository CMake configuration)'
 fi
