@@ -464,7 +464,10 @@ jobs:
           version=$(bash tools/ci/hosted-release.sh version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
           bash tools/ci/setup-build-tools.sh "$root/build-tools" >> "$GITHUB_PATH"
-      - name: Analyze each Release compiler translation unit
+      # Each Release compiler translation unit, buster-ld's (src/buster/compiler/buster_ld.c, the same flags) and the
+      # wavefront engine's two drivers (tools/wavefront/wf_cc.c and wf_driver.c, with docs/commands/wavefront.md's
+      # flags), analyzed at once, one unit per CPU (#5465).
+      - name: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
         shell: bash
         env:
           BUSTER_TOOLCHAIN: path
@@ -479,12 +482,17 @@ jobs:
           ./build.sh print-sources > "$report/sources.nul"
           test -s "$report/flags.nul"
           test -s "$report/sources.nul"
+          printf '%s\0' src/buster/compiler/buster_ld.c tools/wavefront/wf_cc.c tools/wavefront/wf_driver.c >> "$report/sources.nul"
+          printf '%s\0' -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc > "$report/wavefront-flags.nul"
 
           analyze_unit()
           {
-              local source=$1
+              local source=$1 list="$report/flags.nul"
               local -a flags
-              mapfile -d '' -t flags < "$report/flags.nul"
+              case "$source" in
+                  tools/wavefront/*) list="$report/wavefront-flags.nul" ;;
+              esac
+              mapfile -d '' -t flags < "$list"
               clang "${flags[@]}" --analyze -Xanalyzer -analyzer-output=text \
                   -Xclang -analyzer-werror -ferror-limit=0 -fno-color-diagnostics \
                   "$source" > "$report/${source##*/}.log" 2>&1
@@ -498,7 +506,9 @@ jobs:
       # The wavefront engine (#4961) is no build.sh translation unit: its drivers are standalone unity programs that
       # docs/commands/wavefront.md builds with plain clang. This compiles and links the three, with the guide's flags and
       # the pinned Clang, so that a change that breaks their build fails here. They are built for znver5 and not run:
-      # nothing here needs a Zen 5 runner. It runs after a failed analysis too, so that both report.
+      # nothing here needs a Zen 5 runner. It runs after a failed analysis too, so that both report. buster-wf-cc is
+      # compiled and linked apart, as wf_gates builds it, so that its object's undefined symbols are checked in between
+      # against the glibc functions it may call before glibc has initialised (tools/wavefront/wf_cc_glibc.allow, #5465).
       - name: Compile the wavefront drivers
         if: ${{ !cancelled() }}
         shell: bash
@@ -511,8 +521,21 @@ jobs:
           flags=(-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc)
           clang "${flags[@]}" tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
           wf=$!
-          clang "${flags[@]}" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info \
-              -Wl,-e,wf_cc_start tools/wavefront/wf_cc.c -o "$out/buster-wf-cc" > "$out/buster-wf-cc.log" 2>&1 &
+          wf_cc()
+          {
+              clang "${flags[@]}" -c tools/wavefront/wf_cc.c -o "$out/wf_cc.o" || return 1
+              nm -u "$out/wf_cc.o" |
+                  awk 'NR == FNR { if ($0 != "" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' \
+                  tools/wavefront/wf_cc_glibc.allow - > "$out/wf_cc.undefined"
+              if [ -s "$out/wf_cc.undefined" ]; then
+                  echo "::error title=buster-wf-cc start-up::wf_cc.o asks glibc for functions c_wavefront_sys.h does not gate:"
+                  cat "$out/wf_cc.undefined"
+                  return 1
+              fi
+              clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info \
+                  -Wl,-e,wf_cc_start "$out/wf_cc.o" -o "$out/buster-wf-cc"
+          }
+          wf_cc > "$out/buster-wf-cc.log" 2>&1 &
           cc=$!
           clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$out/wf_gates" > "$out/wf_gates.log" 2>&1 &
           gates=$!

@@ -651,11 +651,12 @@ static bool wf_gate_build_wf(const WfGateCfg* cfg)
             "-Wall", "-Wextra", "-Werror", src_inc, "-c", cc_c, "-o", cc_obj, NULL,
         };
         // buster-wf-cc compiles before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for
-        // the functions c_wavefront_sys.h gates. A call added without a gate fails here, not in someone's compile.
+        // the functions c_wavefront_sys.h gates, which tools/wavefront/wf_cc_glibc.allow lists (the analyze job reads
+        // it too, #5465). A call added without a gate fails here, not in someone's compile.
         char* argv_undef[] = {
             "/bin/sh", "-c",
-            "nm -u \"$1\" | awk '{print $2}' | grep -vxE '_start|exit|stderr|snprintf|fprintf|fwrite|strtod|strtoul|time|localtime_r|"
-            "clock_gettime|malloc|realloc|free|pthread_create|pthread_join' > \"$2\"; test ! -s \"$2\"",
+            "nm -u \"$1\" | awk 'NR == FNR { if ($0 != \"\" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' "
+            "tools/wavefront/wf_cc_glibc.allow - > \"$2\"; test ! -s \"$2\"",
             "sh", cc_obj, cc_undef, NULL,
         };
         char* argv_link[] = {

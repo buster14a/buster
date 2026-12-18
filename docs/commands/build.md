@@ -37,7 +37,12 @@ the binutils `nm` and `readelf`. CI stages the official Clang 23.1.4, CMake
   (the owner's default since #2559), unless `--config Release` or `--config
   Debug`, the executable unless `--target` names CMake targets, then publishes the
   configuration's executable, `build/cmake/VARIANT/CONFIG/compiler`, as
-  `build/compiler` and its compile commands as `build/compile_commands.json`.
+  `build/compiler`, the linker's executable built with it in Release (outside a
+  fuzzing tree) or by `--target buster-ld`, `CONFIG/buster-ld`, as
+  `build/buster-ld` (#5465), and its compile commands as
+  `build/compile_commands.json`. A build without `buster-ld` removes a published
+  `build/buster-ld`. Develop leaves it out because it is one whole `-O3` unit:
+  with it, an edit of `foreign.c` took 25 s instead of 4 s in a 4-CPU container.
   **Every timing, benchmark and `perf` run measures Release**: build it with
   `./build.sh --config Release`. `shifts`, which exists to measure, defaults to
   Release; so do the CI jobs, which name `--config Release` wherever they
@@ -284,7 +289,8 @@ headers and archives, check a real static libc/libm/libgcc link for host fallbac
 and configure the repository with that snapshot.
 
 `build/compiler` is a hard link to the configuration's executable (a copy where
-the file system has none): the same file, so a benchmark through it starts
+the file system has none), and `build/buster-ld` to its `buster-ld` the same
+way: the same file, so a benchmark through it starts
 exactly as through the tree's path, renamed into place only after the build
 succeeded, and only when it is another file. Publications wait for each other
 (`build/.publish.lock`), as do builds and cleans of one tree

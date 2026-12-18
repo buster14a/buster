@@ -6502,7 +6502,6 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             {
                 eng->stats.io_read_ns += read_ns;
             }
-            cap_live = false;
         }
         if (!did_restore)
         {

@@ -15,8 +15,10 @@ static WfCensus g_census;
 static WfRecorder g_rec;
 static WfPerfStages g_perf_stages;
 
-static void wf_print_stage_report(const char* label, uint64_t src_bytes, const WfTimings* st, uint64_t total_ns, uint32_t reps)
+static void wf_print_stage_report(const char* label, uint64_t src_bytes, const WfTimings* st, uint64_t total_ns, uint32_t rep_count)
 {
+    // A zero repetition count from the command line reports one pass rather than dividing by zero.
+    const uint32_t reps = rep_count != 0u ? rep_count : 1u;
     const double s_tot = (double)total_ns / (double)reps / 1e9;
     const double gbps = ((double)src_bytes / 1e9) / (s_tot > 0.0 ? s_tot : 1e-12);
     const double t0_pct = st->total_idents != 0u ? (100.0 * (double)st->t0_hits / (double)st->total_idents) : 0.0;

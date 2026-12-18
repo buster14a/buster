@@ -201,11 +201,13 @@ build_products()
     # which left the address row's build waiting on CPU (#2030).
     ./build.sh --config Release --jobs "$(nproc)"
     # The steps after this run the Release configuration's own executable (BUSTER_COMPILER); build/compiler, the
-    # compatibility path, is that same file, and the only executable build.sh leaves in build/ itself.
+    # compatibility path, is that same file, and build/buster-ld, its buster-ld beside it, which the inventory's daemon
+    # test runs (#5465), the only other executable build.sh leaves in build/ itself.
     compiler=$(./build.sh print-output --config Release)
     test -x "$compiler"
     test build/compiler -ef "$compiler"
-    test "$(find build -maxdepth 1 -type f -executable | wc -l)" -eq 1
+    test build/buster-ld -ef "$(dirname -- "$compiler")/buster-ld"
+    test "$(find build -maxdepth 1 -type f -executable | wc -l)" -eq 2
     printf 'BUSTER_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
     clang --version
     llvm-config --version
@@ -243,6 +245,7 @@ pack()
     product="$staging/product"
     mkdir -p "$product/bin"
     cp -- "${BUSTER_COMPILER:?}" "$product/bin/compiler"
+    cp -- "$(dirname -- "$BUSTER_COMPILER")/buster-ld" "$product/bin/buster-ld"
     chmod 0755 "$product"/bin/*
     cp -- build/compile_commands.json "$product/compile_commands.json"
     identity "$product" "$product/identity"
@@ -300,6 +303,7 @@ install_product()
     fi
     (cd "$product" && sha256sum --check --strict --quiet files.sha256) || die "a product file's SHA-256 differs from its list"
     test -x "$product/bin/compiler" || die "the product lacks its compiler"
+    test -x "$product/bin/buster-ld" || die "the product lacks its buster-ld"
     # The same identity, computed here from this checkout, these settings, this toolchain and this runner.
     identity "$product" "$staging/expected"
     if ! diff -r "$product/identity" "$staging/expected" > "$staging/difference"; then
@@ -319,9 +323,11 @@ install_product()
     # it.
     mkdir -p build
     test ! -e build/compiler || die "build/compiler already exists"
+    test ! -e build/buster-ld || die "build/buster-ld already exists"
     mv -- "$product/bin/compiler" build/compiler
+    mv -- "$product/bin/buster-ld" build/buster-ld
     mv -- "$product/compile_commands.json" build/compile_commands.json
-    test "$(find build -maxdepth 1 -type f -executable | wc -l)" -eq 1
+    test "$(find build -maxdepth 1 -type f -executable | wc -l)" -eq 2
     {
         printf 'BUSTER_COMPILER=%s\n' "$PWD/build/compiler"
         # The product's identity and provenance, which the inventory's ownership heading reads.

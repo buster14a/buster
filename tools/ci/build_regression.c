@@ -492,6 +492,25 @@ static const char* compiler_outputs(const char* names)
     return strncmp(names, prefix, strlen(prefix)) == 0 ? names + strlen(prefix) : names;
 }
 
+// `names` without buster-ld, which relinks with the executable on a link setting's change (#5465); the checks of that
+// change require it separately.
+static const char* without_linker(const char* names)
+{
+    static char kept[8192];
+    const char* token = "buster-ld ";
+    const char* found = strstr(names, token);
+    kept[0] = 0;
+    if (found == 0)
+    {
+        snprintf(kept, sizeof(kept), "%s", names);
+    }
+    else
+    {
+        snprintf(kept, sizeof(kept), "%.*s%s", (int)(found - names), names, found + strlen(token));
+    }
+    return kept;
+}
+
 static bool same_file(const char* a, const char* b)
 {
     struct stat first;
@@ -1289,7 +1308,9 @@ static void check_existing_ownership(const char* compiler)
     check_ownership(resolved, config);
 }
 
-// The objects' file names, without .o, whose depfiles name the source `file`, sorted, each followed by a space.
+// The objects' file names, without .o, whose depfiles name the source `file`, sorted, each followed by a space. buster-ld's
+// unit, which includes the linker's sources too (#5465), is another target's than the executable whose plan these
+// names are compared with (planned), so its object is left out.
 static void dependents(const char* file, char* names, size_t size)
 {
     char* argv[] = { "ninja", "-C", tree, "-f", "build-Release.ninja", "-t", "deps", 0 };
@@ -1309,7 +1330,7 @@ static void dependents(const char* file, char* names, size_t size)
         if (marker != 0)
         {
             *marker = 0;
-            object = line;
+            object = strstr(line, "/buster-ld.dir/") == 0 ? line : 0;
         }
         else if (object != 0 && strcmp(line, path) == 0 && count < BUSTER_REGRESSION_ENTRIES)
         {
@@ -1561,6 +1582,12 @@ static void check_incremental(void)
     {
         fail("build/compiler's compile commands aren't the Release configuration's alone");
     }
+    char linker[BUSTER_REGRESSION_PATH + 16];
+    snprintf(linker, sizeof(linker), "%.*s/buster-ld", (int)(strrchr(release, '/') - release), release);
+    if (access(linker, X_OK) != 0 || !same_file("build/buster-ld", linker))
+    {
+        fail("the fresh build didn't publish %s as build/buster-ld", linker);
+    }
     char names[8192];
     if (planned(names, sizeof(names)))
     {
@@ -1572,7 +1599,7 @@ static void check_incremental(void)
     {
         fail("build.sh left %s behind", left.data);
     }
-    pass("a fresh Release build publishes its executable and compile commands, and leaves no temporary file");
+    pass("a fresh Release build publishes its executable, buster-ld and compile commands, and leaves no temporary file");
     // Release splits its longest unit's optimized IR alone (BusterCodegen.cmake's buster_codegen_split_unit), where the
     // build splits any: the executable unit's.
     char codegen[PATH_MAX + 32];
@@ -1783,12 +1810,13 @@ static void check_configurations(void)
         Text graph_after = read_file(graph);
         const bool rejoined = joined && merged_before != (strstr(graph_after.data, "-DMERGES=1") != 0);
         free(graph_after.data);
-        if (strcmp(compiler_outputs(names), rejoined ? "compiler compiler.link native.o " : "compiler compiler.link ") != 0)
+        if (strcmp(compiler_outputs(without_linker(names)), rejoined ? "compiler compiler.link native.o " : "compiler compiler.link ") != 0 ||
+            strstr(names, "buster-ld ") == 0)
         {
             fail("BUSTER_LINKER=bfd ran %s", names);
         }
         BUSTER_BUILD("build", "--config", "Release");
-        pass("BUSTER_LINKER relinks alone, and joins the parts again where it changes whether the link merges constants");
+        pass("BUSTER_LINKER relinks the executable and buster-ld alone, and joins the parts again where it changes whether the link merges constants");
         // An absolute BUSTER_LINKER whose symlink named lld and then GNU ld (#4212): CMake chose lld's flags (-O0, the
         // start's order) by the file's --version, which GNU ld refuses, so the retarget configures and relinks, as the
         // stamp's linker identities make it, rather than relinking a touched object with the stale flags.
@@ -1938,7 +1966,8 @@ static void check_clean_all(void)
     char* build[] = { "./build.sh", "--config", "Debug", 0 };
     char* clean[] = { "./build.sh", "clean", "--all", 0 };
     overlap(build, clean, "waiting for the other builds and cleans to end", "clean --all during a build");
-    if (access("build/cmake", F_OK) == 0 || access("build/compiler", F_OK) == 0 || access("build/compile_commands.json", F_OK) == 0)
+    if (access("build/cmake", F_OK) == 0 || access("build/compiler", F_OK) == 0 || access("build/buster-ld", F_OK) == 0 ||
+        access("build/compile_commands.json", F_OK) == 0)
     {
         fail("clean --all left a tree or a published file");
     }
@@ -2801,7 +2830,7 @@ static void check_driver(void)
     driver_function(file, &script, "publish");
     free(script.data);
     if (fputs(
-        "root=$PWD\ntree=$root/tree\nconfig=Release\nbinary=$tree/$config/compiler\nsettings=()\nclang=clang\n"
+        "root=$PWD\ntree=$root/tree\nconfig=Release\nbinary=$tree/$config/compiler\nlinker=$tree/$config/buster-ld\nsettings=()\nclang=clang\n"
         "cp()\n{\n"
         "    local source=\"${@: -2:1}\" output=\"${!#}\"\n"
         "    printf '%s\\n' \"$source\" >> \"$root/copies\"\n"
@@ -2816,7 +2845,7 @@ static void check_driver(void)
         "case $1 in\n"
         "    version) version_at_least \"$2\" \"$3\" ;;\n"
         "    describe) cmake=$2; describe sanitizer-flags | tr '\\n' '\\0' ;;\n"
-        "    publish) failure=$2; publish ;;\n"
+        "    publish) failure=$2; with_linker=0; [ ! -f \"$linker\" ] || with_linker=1; publish ;;\n"
         "esac\n", file) == EOF || fclose(file) != 0)
     {
         fail("can't finish the driver fixture script");
@@ -2884,16 +2913,21 @@ static void check_driver(void)
         bool missing_cached;
         uint32_t copies;
         bool succeeds;
+        // The tree has a buster-ld (#5465); build/ always holds an older one, which a tree without one removes.
+        bool tree_linker;
     } publications[] = {
-        { "unchanged", "", true, true, false, false, 0, true },
-        { "new compiler, same database", "", false, true, false, false, 0, true },
-        { "changed database", "", false, false, false, false, 1, true },
-        { "missing published database", "", false, false, true, false, 1, true },
-        { "missing cached database", "", false, false, false, true, 1, false },
-        { "failed database copy", "database", false, false, false, false, 1, false },
-        { "partial database copy", "database-partial", false, false, false, false, 1, false },
-        { "hardlink fallback", "fallback", false, false, false, false, 2, true },
-        { "failed compiler staging", "compiler", false, false, false, false, 2, false },
+        { "unchanged", "", true, true, false, false, 0, true, false },
+        { "new compiler, same database", "", false, true, false, false, 0, true, false },
+        { "changed database", "", false, false, false, false, 1, true, false },
+        { "missing published database", "", false, false, true, false, 1, true, false },
+        { "missing cached database", "", false, false, false, true, 1, false, false },
+        { "failed database copy", "database", false, false, false, false, 1, false, false },
+        { "partial database copy", "database-partial", false, false, false, false, 1, false, false },
+        { "hardlink fallback", "fallback", false, false, false, false, 2, true, false },
+        { "failed compiler staging", "compiler", false, false, false, false, 2, false, false },
+        { "buster-ld", "", true, true, false, false, 0, true, true },
+        { "buster-ld, hardlink fallback", "fallback", false, false, false, false, 3, true, true },
+        { "buster-ld, failed compiler staging", "compiler", false, false, false, false, 3, false, true },
     };
     for (uint32_t i = 0; i < sizeof(publications) / sizeof(publications[0]); i += 1)
     {
@@ -2906,6 +2940,12 @@ static void check_driver(void)
         const char* compiler = publications[i].same_compiler ? "old compiler\n" : "new compiler\n";
         const char* commands = publications[i].same_database ? "old database\n" : "new database\n";
         write_file("tree/Release/compiler", compiler, 0755);
+        write_file("build/buster-ld", "old linker\n", 0755);
+        write_file("expected.linker", "old linker\n", 0644);
+        if (publications[i].tree_linker)
+        {
+            write_file("tree/Release/buster-ld", "new linker\n", 0755);
+        }
         if (publications[i].same_compiler)
         {
             if (link("tree/Release/compiler", "build/compiler") != 0)
@@ -2948,6 +2988,14 @@ static void check_driver(void)
             fputs(read_file("publication.log").data, stderr);
             fail("publication '%s': status %d, copies %u (expected %u), or published state changed", publications[i].name, status, copies, publications[i].copies);
         }
+        const bool linker_published = publications[i].tree_linker && publications[i].succeeds;
+        const bool linker_removed = !publications[i].tree_linker && publications[i].succeeds;
+        if ((linker_published && !same_bytes("build/buster-ld", "tree/Release/buster-ld")) ||
+            (linker_removed && access("build/buster-ld", F_OK) == 0) ||
+            (!publications[i].succeeds && !same_bytes("build/buster-ld", "expected.linker")))
+        {
+            fail("publication '%s' published, kept or removed build/buster-ld wrongly", publications[i].name);
+        }
         if (publications[i].succeeds)
         {
             write_file("tree/Release/compile_commands.json", "later cached database\n", 0644);
@@ -2963,7 +3011,8 @@ static void check_driver(void)
         }
         for (struct dirent* entry = readdir(published); entry != 0; entry = readdir(published))
         {
-            if (strncmp(entry->d_name, ".compiler.", 10) == 0 || strncmp(entry->d_name, ".compile_commands.json.", 23) == 0)
+            if (strncmp(entry->d_name, ".compiler.", 10) == 0 || strncmp(entry->d_name, ".buster-ld.", 11) == 0 ||
+                strncmp(entry->d_name, ".compile_commands.json.", 23) == 0)
             {
                 fail("publication '%s' left temporary %s", publications[i].name, entry->d_name);
             }
@@ -2978,7 +3027,8 @@ static void check_driver(void)
     {
         fail("can't return to %s", root);
     }
-    pass("driver versions and descriptions retain their contracts; publication skips unchanged copies and preserves both outputs on staging failure");
+    pass("driver versions and descriptions retain their contracts; publication skips unchanged copies, publishes or removes buster-ld with the "
+         "executable and preserves every output on staging failure");
 }
 
 // BusterCodegen.cmake's mapping of llvm-config's system libraries: one named by a path the host lacks (the official

@@ -200,7 +200,10 @@ Pull requests and merge-queue candidates each run a separate `Clang Static Analy
 job on GitHub-hosted Ubuntu 26.04. It checks the triggering merge revision,
 including documentation-only changes. The job uses the pinned CI Clang and
 the ordinary vector Release build's translation units and flags from
-`build.sh print-sources` and `build.sh print-compile-flags`. It uses one
+`build.sh print-sources` and `build.sh print-compile-flags`, plus `buster-ld`'s
+unit (`src/buster/compiler/buster_ld.c`, the same flags) and the wavefront
+engine's drivers (`tools/wavefront/wf_cc.c` and `wf_driver.c`, with the
+[wavefront guide](wavefront.md)'s flags, #5465). It uses one
 analyzer process per available CPU. Static analysis does not execute the
 compiler or need an AVX-512 runner.
 

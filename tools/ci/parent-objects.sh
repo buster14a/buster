@@ -215,11 +215,13 @@ publish()
     if [ -d "$tree/Release/codegen" ]; then directories+=("$tree/Release/codegen"); fi
     # Only export records for bytes the current product built or restored. Unused parent records stay in restored/.
     # The normal CMake objects include optimized bitcode for the partitioned units. Part objects are linked by Ninja.
+    # buster-ld's unit, which the product builds too (#5465), is shared the same way.
     while IFS= read -r -d '' record; do
         digest=$(sha256sum < "$record")
         used[${digest%% *}]=1
     done < <(find "${directories[@]}" -type f \
-        \( -path '*/CMakeFiles/buster_*.dir/Release/src/buster/compiler/*.c.o' -o -path '*/Release/codegen/main_unit_*/part*.o' \) -print0)
+        \( -path '*/CMakeFiles/buster_*.dir/Release/src/buster/compiler/*.c.o' -o -path '*/Release/codegen/main_unit_*/part*.o' \
+        -o -path '*/CMakeFiles/buster-ld.dir/Release/src/buster/compiler/buster_ld.c.o' \) -print0)
     mkdir "$extracted" "$root/publish"
     while IFS= read -r -d '' record; do
         relative=${record#"$root/local/"}
