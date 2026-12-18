@@ -21712,9 +21712,9 @@ static bool wf_unit_is_unity(const uint8_t* text, uint64_t size)
                 {
                     ls += 1u;
                 }
-                if (ls < pos && text[ls] == '#')
+                if (ls < pos && (text[ls] == '#' || (text[ls] == '%' && ls + 1u < pos && text[ls + 1u] == ':')))
                 {
-                    ls += 1u;
+                    ls += text[ls] == '#' ? 1u : 2u; // '%:' (#5303)
                     while (ls < pos && (text[ls] == ' ' || text[ls] == '\t'))
                     {
                         ls += 1u;

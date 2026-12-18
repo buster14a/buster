@@ -295,6 +295,7 @@ enum WfTokKind
     WF_TOK_PP_NUMBER = 148,
     WF_TOK_PRAGMA_PACK = 149,
     WF_TOK_RAW_BYTES = 150,
+    WF_TOK_PRAGMA_OP = 151, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -1962,6 +1963,8 @@ struct WfEngine
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
     bool pp_dyn_unit_bound;
+    // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
+    bool pp_pragma_pending;
     bool pre_pool_off;
     bool pre_trace;
     bool pre_capturing;

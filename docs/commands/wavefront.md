@@ -807,6 +807,59 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 `int v = 10\⏎;` repeated hung `buster-wf-cc` at tile targets 19, 24, 29, 34 and 39, and `int v = 7 / 1;` at
 18, 25, 32, 39, 46, 53 and 60; `tiles.c` and `splice_token.c` now cover it.
 
+## The _Pragma operator (#5303)
+
+`_Pragma ( string-literal )` (C17 6.10.9) is taken wherever it stands, written or produced by a macro, as clang takes it.
+
+- **Recognition.** `_Pragma` is a dynamic built-in macro (kind 7) in the baked tables, so it costs only the macro
+  lookup every identifier already gets. `wf_pp_seed_pragma_op_cold` installs it; `buster-wf --dump-baked-predefs` adds
+  it to tables that lack it. Its expansion is one `WF_TOK_PRAGMA_OP` token, and it sets `pp_pragma_pending`, so a
+  header that uses it isn't recorded for replay, as with any dynamic macro. `defined(_Pragma)` is 1, as in clang.
+- **Taking it out.** A PP step whose expansion set `pp_pragma_pending` ends in `wf_pp_pragma_ops_cold`; the valid path
+  pays one byte test per step, in `wf_pp_expand_tile` and `wf_pp_expand_raw_to_tile`. That function removes each
+  `WF_TOK_PRAGMA_OP ( string-literal )` from the tile's expanded part wherever it sits, so mid-expression and
+  call-argument uses read as if it weren't there. It destringizes the operand (`wf_pp_pragma_operand_cold`: prefix and
+  quotes dropped, `\"` and `\\` unescaped) and reads it as a `#pragma` line:
+  - A pack leaves a `WF_TOK_PRAGMA_PACK` in its place, coded by `wf_pp_pragma_pack_code_cold`, which is the same code
+    `#pragma pack` uses, so lowering applies it in token order. A pack whose `_Pragma` follows anything but `;`, `{`,
+    `}` or another pack sits inside a declaration or expression; it fails with a diagnostic.
+  - `once`, `push_macro` and `pop_macro` would act after the step's text was expanded; they fail with a diagnostic.
+  - Every other pragma is ignored, as `#pragma` ignores it.
+  - A `_Pragma` whose operand hasn't been lexed yet stays for a later step. One without `( string-literal )` fails.
+- **Fixtures.** `tests/wavefront/values/pragma_op.c`: pack push/pop through `_Pragma`, `DO_PRAGMA(x) _Pragma(#x)`,
+  `L`/`u8` operands and nested pushes, diagnostic macros at file scope, in bodies, after `if`/`else`/`for`, in an
+  expression and in a call argument, `STR(_Pragma("x"))` and `#ifdef _Pragma`. All match clang at every tile target
+  from 16 to 80, and the refused operands fail with a diagnostic.
+
+## Digraphs (#5303)
+
+`<:` `:>` `<%` `%>` `%:` `%:%:` (C17 6.4.6p3) are `[` `]` `{` `}` `#` `##`, everywhere, as in clang.
+
+- **Lexer.** `<:` and `:>` are two more pairs of the vector two-byte merge: `wf_op_first`/`wf_op_second` bits (no other
+  pair of those bytes matches) and two `wf_op_merge` slots, for which `&` gave up `BUSTER_WF_CLS_DUP`. `wf_lex_tile_core`
+  compiles to the same instructions. `%` is a rare special (`BUSTER_WF_CLS_RARE`), so `wf_lex_percent_cold` takes it:
+  - `%:` becomes `# ` in place (a mapped source is made writable first, as a splice rewrite is) and goes to
+    `wf_handle_directive` like a `#`, so every directive handler, and a lex that stops at the directive and resumes
+    there, sees an ordinary `#`;
+  - `%>` is `}`, `%=` and `%` are themselves, and a `%` right after a one-byte `<` token makes it `<%`, `{`;
+  - a full tile that ends between `<` and `%` joins them in `wf_lex_tile_end_cold`.
+- **What `%` costs.** Each `%` operator and each string literal whose closing quote follows a `%` in the same 64-byte
+  block now takes the rare path. Counted with an instrumented copy: `sqlite3.c` 90 operators and 261 strings, `shell.c`
+  9 and 182, Lua's 34 units 7 and 38, the 29-system-header batch none.
+- **Skipped groups.** `wf_skip_events` stops at `%` followed by `:` through a new first/follow bit, with the same
+  instructions. `wf_warp_inactive_if` reads the name after the `:` inside its existing unlikely branch, and
+  `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
+- **Headers.** A `%:` directive makes `wf_pp_detect_guard_cold` and `wf_cond_hdr_build_cold` read the header in full,
+  so it is never taken for a guarded or dispatch header. The preamble scan treats a `%:` in a `#define` value as it
+  treats `#`, and the unity check counts `%:include`.
+- **Macros.** `wf_pp_lex_buffer_cold` and `wf_pp_parse_macro_body_cold` lex the six digraphs with their length. 2 (4
+  for `%:%:`) keeps their spelling, which `wf_pp_spell_tok_cold` uses for `#`, as it does a tile token's source bytes:
+  `STR(<:)` is `"<:"` and `a %:%: b` pastes.
+- **Fixture.** `tests/wavefront/values/digraph.c` matches clang at every tile target from 16 to 80. It covers
+  `digraph.h`, a header guarded with `%:` directives and included twice, plus digraph punctuators, `%:define`,
+  `%:include`, `%:if`/`%:elif`/`%:else`/`%:endif` in active and skipped groups, stringizing and pasting, and `%`, `%=`
+  and digraph text in strings and comments.
+
 ## Label check (`BUSTER_WF_CHECK_LABELS`)
 
 Built with `-DBUSTER_WF_CHECK_LABELS=1`, the engine fails a compile whose code branches to a label that is never placed, naming the function and the branch's offset in it (`wf_flush_and_patch_tile`). Without the check such a branch reads the offset its label number last had in an earlier tile or unit: the unit compiles to different bytes alone and in a batch, and jumps into unrelated code. `wf_gates` builds its ASan+UBSan driver with the check, so the sanitizer sweep also proves every branch of its corpora reaches a placed label. Production builds compile it out.

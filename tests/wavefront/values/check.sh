@@ -13,6 +13,11 @@
 # anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
+# twice), in stringizing and pasting; also at every tile target.
+# pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
+# a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
+# fail with a diagnostic.
 # def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
 # last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
 # lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
@@ -58,6 +63,7 @@ counter_if
 def_burst
 def_burst_crlf
 dense
+digraph
 elide
 esc_range
 fold64
@@ -72,6 +78,7 @@ nested_regs
 paren_depth
 pointee_addr
 pp_tmpl
+pragma_op
 pragma_pack_body
 scalar_excess
 splice_skip
@@ -105,6 +112,7 @@ counter_if
 def_burst
 def_burst_crlf
 dense
+digraph
 elide
 fold64
 fold_reloc
@@ -115,6 +123,7 @@ nested_regs
 paren_depth
 pointee_addr
 pp_tmpl
+pragma_op
 scalar_excess
 splice_skip
 splice_skip_crlf
@@ -470,6 +479,25 @@ const char x[] = "\x100000000";
 const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+# _Pragma operands the engine refuses (#5303): each fails with a diagnostic naming _Pragma and writes no object.
+while IFS= read -r body; do
+    printf '%b\n' "$body" > "$out/pragma_refuse.c"
+    rm -f "$out/pragma_refuse.o"
+    if "$cc" -c -w "$out/pragma_refuse.c" -o "$out/pragma_refuse.o" > "$out/refuse.txt" 2>&1; then
+        echo "_Pragma refusal compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q '_Pragma' "$out/refuse.txt" || [ -e "$out/pragma_refuse.o" ]; then
+        echo "_Pragma refusal failed without its diagnostic or left an object: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+_Pragma("once") int x;
+_Pragma("push_macro(\"X\")") int x;
+_Pragma("pop_macro(\"X\")") int x;
+_Pragma(1) int x;
+int x = 1 _Pragma("pack(1)") + 2;
+int x; _Pragma
+UNITS
 cc_refused=0
 cc_nrefuse=0
 while IFS= read -r body; do
