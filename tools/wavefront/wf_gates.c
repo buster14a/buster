@@ -2599,6 +2599,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "literals",
                                 "cond",
                                 "holes",
+                                "narrow_cast",
                                 "tiles",
                                 "dense",
                                 "pp_tmpl",

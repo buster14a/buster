@@ -43,6 +43,7 @@ lit_prefix
 literals
 cond
 holes
+narrow_cast
 stream_depth
 tiles
 dense
@@ -80,10 +81,10 @@ scalar_excess
 str_char
 stray
 call_abi
-narrow_cast
 "
 tiled="
 lit_prefix
+narrow_cast
 stream_depth
 tiles
 dense
@@ -113,7 +114,6 @@ compact_encode
 cl_elide
 scalar_excess
 call_abi
-narrow_cast
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
