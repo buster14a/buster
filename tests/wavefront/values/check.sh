@@ -16,8 +16,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -222,6 +222,21 @@ if command -v objdump > /dev/null 2>&1; then
         echo "fold64: f_bf_const still emits bitfield scratch push or shift"
         bad=$((bad + 1))
     fi
+    objdump -d "$out/pointee_addr-wf.o" > "$out/pointee_addr.asm"
+    for fn in pa_reg_arrow pa_reg_index pa_reg_paren_arrow pa_reg_paren_index pa_reg_dbl_paren_arrow pa_reg_dbl_paren_index pa_reg_deref pa_overflow_exact64; do
+        awk -v f="<$fn>:" '$0 ~ f {p=1; next} /^$/ {p=0} p' "$out/pointee_addr.asm" > "$out/pa_fn.asm"
+        if ! grep -Eq 'mov[[:space:]]+%rdi,%rbx' "$out/pa_fn.asm"; then
+            echo "pointee_addr: $fn failed to keep pointer param p in %rbx"
+            bad=$((bad + 1))
+        fi
+    done
+    for fn in pa_stack_bare pa_stack_paren pa_stack_dbl_paren pa_stack_outer_sub1 pa_stack_outer_sub2 pa_stack_inner_amp pa_stack_later_amp pa_stack_typeof_cast pa_overflow_63_plus_p pa_overflow_65_plus_q; do
+        awk -v f="<$fn>:" '$0 ~ f {p=1; next} /^$/ {p=0} p' "$out/pointee_addr.asm" > "$out/pa_fn.asm"
+        if ! grep -Eq 'mov[[:space:]]+%rdi,-0x[0-9a-f]+\(%rbp\)' "$out/pa_fn.asm"; then
+            echo "pointee_addr: $fn failed to spill address-taken param p to stack frame"
+            bad=$((bad + 1))
+        fi
+    done
 fi
 refused=0
 nrefuse=0
