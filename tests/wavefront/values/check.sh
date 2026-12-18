@@ -25,6 +25,8 @@
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
 # stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
 # after one stops inside them must start at the braces still open, not at depth 0 (#5453).
+# def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
+# last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -74,6 +76,8 @@ esc_range
 scalar_excess
 str_char
 stray
+def_burst
+def_burst_crlf
 "
 tiled="
 stream_depth
@@ -104,6 +108,8 @@ nested_regs
 compact_encode
 cl_elide
 scalar_excess
+def_burst
+def_burst_crlf
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }

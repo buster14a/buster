@@ -2591,8 +2591,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
-                            // literals of aggregates (#5421) and scalar_excess.c's braced scalars with excess
-                            // values (#5422).
+                            // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
+                            // values (#5422) and def_burst.c's #define burst prefetching and interning (#5271).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
@@ -2624,6 +2624,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "compact_encode",
                                 "cl_elide",
                                 "scalar_excess",
+                                "def_burst",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
