@@ -360,6 +360,17 @@ compiled them all.
     directive before the tile text lexed ahead of it is expanded, so a directive that reads the counter while
     such text waits undoes its read and stops the lex at its `#`, as `#define` does (`wf_pp_eval_if_cold`);
     an `#elif` found while skipping is evaluated when the next lex starts (`wf_lex_resume_elif_cold`).
+  - `if_depth.c` ([#5374](https://github.com/buster14a/buster/issues/5374),
+    [#5364](https://github.com/buster14a/buster/issues/5364)): `#if` conditions nested 63 to 5,000 deep
+    (sums, bare parentheses, unary operators, `?:`, macros, a function-like macro the flat evaluator reads
+    through `wf_ifx` before a 3,000-pair nest, a spliced line over 4,096 bytes, `#elif`, a function body), a
+    short line and a 600-byte line whose macros expand to 2,047 tokens, and `__COUNTER__` in a line expanded
+    twice. `wf_pp_eval_if_cold` evaluates a line of fewer than 512 bytes in its stack buffers, as before, and
+    a longer one in buffers mapped a token per byte (`wf_pp_eval_if_long_cold`); its operator and value stacks
+    are as long as its token buffers, so nesting never overflows them. An expansion that fills its buffer is
+    expanded again, with `__COUNTER__` restored, into buffers as long as the expander's, 524,288 tokens
+    (`wf_pp_eval_if_regrown_cold`); a line past that fails the compile with a diagnostic, which `check.sh`
+    checks with a 540,000-token line.
   - `splice_skip.c` ([#5293](https://github.com/buster14a/buster/issues/5293)): in a skipped group a `#` is a
     directive only at the start of a logical line. A `#endif`, `#else`, `#elif` or `#if` that begins the
     physical line after a splice continues the line before it (a directive or code line, a `//` comment, a

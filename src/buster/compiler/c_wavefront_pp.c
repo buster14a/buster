@@ -5315,6 +5315,8 @@ BUSTER_WF_WARM_FE
 static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_t len, uint32_t base_src_off,
                                       bool in_src_arena, WfPpTok* out, uint32_t out_cap)
 {
+    // Every caller gives room for a token; their capacities were all constants until #5364.
+    __builtin_assume(out_cap != 0u);
     uint32_t n = 0u;
     uint32_t p = 0u;
     bool had_space = false;
@@ -12049,6 +12051,7 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap)
 {
+    __builtin_assume(cap != 0u);
     uint32_t w = 0u;
     uint32_t i = 0u;
     while (i < nin && w < cap)
@@ -12272,31 +12275,41 @@ static inline void wf_pp_eval_apply_cold(WfPpVal* vs, uint32_t* vsp_io, uint8_t 
     }
 }
 
-// __COUNTER__ read by #if or #elif (#5317). Its value counts every expansion above the directive in source order, as
-// clang's does, but the lexer evaluates a directive before the text it lexed ahead of it in the tile is expanded. So a
-// directive that reads the counter while such text waits undoes its read, gives 0 and sets pp_if_counter_stop: its
-// caller stops the lex at the directive's '#', as #define does, the text is expanded, and the directive is evaluated
-// again first in the next lex, where nothing waits. Text alone, and a directive with nothing lexed before it, count
-// as they did. The flat evaluator (wf_try_eval_if_flat) refuses dynamic macros, so every read comes here.
-BUSTER_WF_WARM_FE
-static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
+// Tokens wf_pp_eval_if_cold holds in its stack buffers, and the depth of its operator and value stacks. A line of fewer
+// bytes has fewer tokens and is evaluated there; a longer one in buffers mapped for it, a token per byte, so no part of
+// it is dropped however long it is (#5364).
+#define BUSTER_WF_IF_EVAL_TOKS 512u
+
+typedef struct WfPpIfBufs WfPpIfBufs;
+struct WfPpIfBufs
 {
-    const uint32_t counter = eng->pp_counter;
-    uint8_t sbuf[4096 + 64];
+    uint8_t* sbuf;
+    uint32_t scap;
+    uint32_t cap;
+    WfPpTok* raw;
+    WfPpTok* pre;
+    WfPpTok* exp;
+    WfPpTok* fin;
+    WfPpVal* vs;
+    uint16_t* ops;
+};
+
+// The line [p, end) as tokens with its queries rewritten, in b's buffers; *out_m when a macro remains to expand.
+static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(WfEngine* eng, uint64_t p, uint64_t end, const WfPpIfBufs* b,
+                                                                             uint32_t* out_n, bool* out_m)
+{
     const uint64_t raw_len = end > p ? (end - p) : 0u;
+    WfPpTok* const raw = b->raw;
+    WfPpTok* const pre = b->pre;
     const uint8_t* sptr = eng->src + p;
     uint32_t sl = (uint32_t)raw_len;
     if (raw_len > 0u && wf_pp_has_backslash_avx512(sptr, (uint32_t)raw_len))
     {
-        sl = wf_pp_copy_spliced_cold(eng->src, p, end, sbuf, 4096u);
-        sptr = sbuf;
+        sl = wf_pp_copy_spliced_cold(eng->src, p, end, b->sbuf, b->scap);
+        sptr = b->sbuf;
     }
-    WfPpTok raw[512];
-    WfPpTok pre[512];
-    WfPpTok exp[512];
-    WfPpTok fin_buf[512];
 
-    const uint32_t nr = wf_pp_lex_buffer_cold(eng, sptr, sl, (uint32_t)p, false, raw, 512u);
+    const uint32_t nr = wf_pp_lex_buffer_cold(eng, sptr, sl, (uint32_t)p, false, raw, b->cap);
     bool has_q = false;
     bool has_m = false;
     for (uint32_t i = 0u; i < nr; i += 1u)
@@ -12321,7 +12334,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
     uint32_t np = nr;
     if (has_q)
     {
-        np = wf_pp_rewrite_if_queries_cold(eng, raw, nr, pre, 512u);
+        np = wf_pp_rewrite_if_queries_cold(eng, raw, nr, pre, b->cap);
         pre_ptr = pre;
         has_m = false;
         for (uint32_t i = 0u; i < np; i += 1u)
@@ -12354,38 +12367,18 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
             }
         }
     }
-    const WfPpTok* fin = pre_ptr;
-    uint32_t nf = np;
-    if (has_m)
-    {
-        const uint32_t ne = wf_pp_expand_stream_cold(eng, pre_ptr, np, exp, 512u, false, NULL);
-        nf = wf_pp_rewrite_if_queries_cold(eng, exp, ne, fin_buf, 512u);
-        fin = fin_buf;
-        if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-        {
-            for (uint32_t i = 0u; i < nf; i += 1u)
-            {
-                const uint8_t k = fin[i].kind;
-                if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
-                {
-                    const uint32_t d = fin[i].data;
-                    const bool is_mac = d < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[d >> 6] >> (d & 63u)) & 1u) != 0u);
-                    const uint32_t mid = is_mac ? eng->macro_of_ident[d] : 0u;
-                    if (mid != 0u)
-                    {
-                        wf_hdr_rec_use_macro_cold(eng, mid);
-                    }
-                    else
-                    {
-                        wf_hdr_rec_dep_id_cold(eng, d, 0u, 0u);
-                    }
-                }
-            }
-        }
-    }
+    *out_n = np;
+    *out_m = has_m;
+    return pre_ptr;
+}
 
-    WfPpVal vs[64];
-    uint16_t ops[64];
+// Operator-precedence evaluation of n tokens; each push takes a token, so stacks of b->cap entries, as long as the
+// token buffers, never overflow however deeply the line nests (#5374).
+static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngine* eng, const WfPpTok* fin, uint32_t nf, const WfPpIfBufs* b)
+{
+    WfPpVal* const vs = b->vs;
+    uint16_t* const ops = b->ops;
+    const uint32_t cap = b->cap;
     uint32_t vsp = 0u;
     uint32_t osp = 0u;
     bool want_val = true;
@@ -12397,7 +12390,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
         {
             if (k == WF_TOK_LPAREN)
             {
-                if (osp < 64u)
+                if (osp < cap)
                 {
                     ops[osp++] = 0u; // lparen prec=0
                 }
@@ -12406,7 +12399,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
             if (k == WF_TOK_LNOT || k == WF_TOK_BITNOT || k == WF_TOK_MINUS || k == WF_TOK_PLUS)
             {
                 const uint8_t uop = k == WF_TOK_LNOT ? 20u : (k == WF_TOK_BITNOT ? 21u : (k == WF_TOK_MINUS ? 22u : 23u));
-                if (osp < 64u)
+                if (osp < cap)
                 {
                     ops[osp++] = (uint16_t)((13u << 8) | uop);
                 }
@@ -12423,7 +12416,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
                 v.uns = (eng->i64_type[fin[i].data] & BUSTER_WF_TY_UNSIGNED) != 0u;
             }
             // Any remaining identifier (undefined macro) evaluates to 0 per C17 6.10.1!
-            if (vsp < 64u)
+            if (vsp < cap)
             {
                 vs[vsp++] = v;
             }
@@ -12449,7 +12442,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
             {
                 wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
             }
-            if (osp < 64u)
+            if (osp < cap)
             {
                 ops[osp++] = (uint16_t)((2u << 8) | 18u); // ternary '?' marker
             }
@@ -12569,7 +12562,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
         {
             wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
         }
-        if (osp < 64u)
+        if (osp < cap)
         {
             ops[osp++] = (uint16_t)((prec << 8) | bop);
         }
@@ -12584,7 +12577,181 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
             wf_pp_eval_apply_cold(vs, &vsp, op);
         }
     }
-    int64_t result = vsp > 0u ? vs[0].v : 0;
+    return vsp > 0u ? vs[0].v : 0;
+}
+
+static int64_t wf_pp_eval_if_regrown_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, uint32_t counter);
+
+// Expands the line's tokens when has_m and evaluates them. An expansion that fills b's buffers is expanded again
+// into buffers as long as the expander's own when regrow (wf_pp_eval_if_regrown_cold), and fails the compile
+// otherwise, as does a line longer than the expander takes when check_n: never a truncated condition (#5364).
+static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEngine* eng, const WfPpTok* toks, uint32_t n, bool has_m,
+                                                                           const WfPpIfBufs* b, bool regrow, bool check_n)
+{
+    const WfPpTok* fin = toks;
+    uint32_t nf = n;
+    bool regrown = false;
+    int64_t result = 0;
+    if (has_m)
+    {
+        const uint32_t counter = eng->pp_counter;
+        const uint32_t ne = wf_pp_expand_stream_cold(eng, toks, n, b->exp, b->cap, false, NULL);
+        if (BUSTER_UNLIKELY(ne >= b->cap || (check_n && n > eng->pp_work_cap)))
+        {
+            if (regrow && !(check_n && n > eng->pp_work_cap))
+            {
+                regrown = true;
+                result = wf_pp_eval_if_regrown_cold(eng, toks, n, counter);
+            }
+            else
+            {
+                wf_fail_cold(eng, "#if line's macro expansion exceeds the preprocessor's token capacity");
+            }
+        }
+        if (!regrown)
+        {
+            nf = wf_pp_rewrite_if_queries_cold(eng, b->exp, ne, b->fin, b->cap);
+            fin = b->fin;
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                for (uint32_t i = 0u; i < nf; i += 1u)
+                {
+                    const uint8_t k = fin[i].kind;
+                    if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
+                    {
+                        const uint32_t d = fin[i].data;
+                        const bool is_mac = d < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[d >> 6] >> (d & 63u)) & 1u) != 0u);
+                        const uint32_t mid = is_mac ? eng->macro_of_ident[d] : 0u;
+                        if (mid != 0u)
+                        {
+                            wf_hdr_rec_use_macro_cold(eng, mid);
+                        }
+                        else
+                        {
+                            wf_hdr_rec_dep_id_cold(eng, d, 0u, 0u);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!regrown)
+    {
+        result = wf_pp_eval_if_stacks(eng, fin, nf, b);
+    }
+    return result;
+}
+
+// An expansion that filled the stack buffers or a long line's: __COUNTER__ goes back to before it, and the tokens
+// are expanded again into buffers of the expander's capacity and evaluated there.
+BUSTER_WF_WARM_FE
+static int64_t wf_pp_eval_if_regrown_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n, uint32_t counter)
+{
+    int64_t result = 0;
+    const size_t slots = (size_t)eng->pp_work_cap + 1u;
+    const size_t map_len = slots * (2u * sizeof(WfPpTok) + sizeof(WfPpVal) + sizeof(uint16_t));
+    void* const m = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED)
+    {
+        wf_fail_cold(eng, "no memory to evaluate a long #if line");
+    }
+    else
+    {
+        WfPpIfBufs b;
+        b.sbuf = NULL;
+        b.scap = 0u;
+        b.cap = (uint32_t)slots;
+        b.raw = NULL;
+        b.pre = NULL;
+        b.exp = (WfPpTok*)m;
+        b.fin = b.exp + slots;
+        b.vs = (WfPpVal*)(b.fin + slots);
+        b.ops = (uint16_t*)(b.vs + slots);
+        eng->pp_counter = counter;
+        result = wf_pp_eval_if_expanded(eng, toks, n, true, &b, false, false);
+        munmap(m, map_len);
+    }
+    return result;
+}
+
+// A line of BUSTER_WF_IF_EVAL_TOKS bytes or more, in buffers mapped for it: a token per byte, which no line can
+// exceed, since splices only remove bytes and every token takes at least one (#5364).
+BUSTER_WF_WARM_FE
+static int64_t wf_pp_eval_if_long_cold(WfEngine* eng, uint64_t p, uint64_t end)
+{
+    int64_t result = 0;
+    const uint64_t raw_len = end - p;
+    const size_t slots = (size_t)raw_len + 1u;
+    const size_t sbytes = (size_t)raw_len + 67u;
+    const size_t map_len = slots * (4u * sizeof(WfPpTok) + sizeof(WfPpVal) + sizeof(uint16_t)) + sbytes + 64u;
+    void* const m = raw_len < UINT32_MAX - 67u
+                        ? mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
+                        : MAP_FAILED;
+    if (m == MAP_FAILED)
+    {
+        wf_fail_cold(eng, "no memory to evaluate a long #if line");
+    }
+    else
+    {
+        WfPpIfBufs b;
+        b.cap = (uint32_t)slots;
+        b.raw = (WfPpTok*)m;
+        b.pre = b.raw + slots;
+        b.exp = b.pre + slots;
+        b.fin = b.exp + slots;
+        b.vs = (WfPpVal*)(b.fin + slots);
+        b.ops = (uint16_t*)(b.vs + slots);
+        b.sbuf = (uint8_t*)(b.ops + slots);
+        b.scap = (uint32_t)sbytes;
+        uint32_t n = 0u;
+        bool has_m = false;
+        const WfPpTok* const toks = wf_pp_eval_if_lex(eng, p, end, &b, &n, &has_m);
+        result = wf_pp_eval_if_expanded(eng, toks, n, has_m, &b, true, true);
+        munmap(m, map_len);
+    }
+    return result;
+}
+
+// __COUNTER__ read by #if or #elif (#5317). Its value counts every expansion above the directive in source order, as
+// clang's does, but the lexer evaluates a directive before the text it lexed ahead of it in the tile is expanded. So a
+// directive that reads the counter while such text waits undoes its read, gives 0 and sets pp_if_counter_stop: its
+// caller stops the lex at the directive's '#', as #define does, the text is expanded, and the directive is evaluated
+// again first in the next lex, where nothing waits. Text alone, and a directive with nothing lexed before it, count
+// as they did. The flat evaluator (wf_try_eval_if_flat) refuses dynamic macros, so every read comes here.
+BUSTER_WF_WARM_FE
+static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
+{
+    const uint32_t counter = eng->pp_counter;
+    int64_t result = 0;
+    if (BUSTER_UNLIKELY(end > p && end - p >= BUSTER_WF_IF_EVAL_TOKS))
+    {
+        result = wf_pp_eval_if_long_cold(eng, p, end);
+    }
+    else
+    {
+        // Fewer bytes than BUSTER_WF_IF_EVAL_TOKS: fewer tokens than the stack buffers hold.
+        uint8_t sbuf[4096 + 64];
+        WfPpTok raw[BUSTER_WF_IF_EVAL_TOKS];
+        WfPpTok pre[BUSTER_WF_IF_EVAL_TOKS];
+        WfPpTok exp[BUSTER_WF_IF_EVAL_TOKS];
+        WfPpTok fin_buf[BUSTER_WF_IF_EVAL_TOKS];
+        WfPpVal vs[BUSTER_WF_IF_EVAL_TOKS];
+        uint16_t ops[BUSTER_WF_IF_EVAL_TOKS];
+        WfPpIfBufs b;
+        b.sbuf = sbuf;
+        b.scap = 4096u;
+        b.cap = BUSTER_WF_IF_EVAL_TOKS;
+        b.raw = raw;
+        b.pre = pre;
+        b.exp = exp;
+        b.fin = fin_buf;
+        b.vs = vs;
+        b.ops = ops;
+        uint32_t n = 0u;
+        bool has_m = false;
+        const WfPpTok* const toks = wf_pp_eval_if_lex(eng, p, end, &b, &n, &has_m);
+        result = wf_pp_eval_if_expanded(eng, toks, n, has_m, &b, true, false);
+    }
     if (BUSTER_UNLIKELY(eng->pp_counter != counter) && eng->tile->count > eng->lex_start_count)
     {
         eng->pp_counter = counter;

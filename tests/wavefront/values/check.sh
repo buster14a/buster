@@ -6,7 +6,7 @@
 # hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
 # functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
 # every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
-# clang refuses it (#5375).
+# clang refuses it (#5375). if_depth.c nests #if conditions past the general evaluator's old limits (#5374, #5364).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
@@ -18,7 +18,7 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth"
 tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
@@ -239,6 +239,17 @@ if command -v objdump > /dev/null 2>&1; then
             bad=$((bad + 1))
         fi
     done
+fi
+# An #if line holding more tokens than the macro expander (524,288) must fail and say so, not evaluate a truncated
+# condition (#5364). clang has no answer to compare with: it overflows its stack on this line.
+awk 'BEGIN { n = 270000; printf "#define IFD_ONE 1\n#if "; for (i = 0; i < n; i++) printf "("; printf "IFD_ONE"; for (i = 0; i < n; i++) printf ")"; printf "\nint x;\n#endif\n" }' > "$out/if_cap.c"
+if "$cc" -c -w "$out/if_cap.c" -o "$out/if_cap.o" > "$out/if_cap.txt" 2>&1; then
+    echo "if_cap: an #if line past the expander's token capacity compiled, and must fail"
+    bad=$((bad + 1))
+elif ! grep -q 'token capacity' "$out/if_cap.txt"; then
+    echo "if_cap: an #if line past the expander's token capacity failed without its diagnostic"
+    cat "$out/if_cap.txt"
+    bad=$((bad + 1))
 fi
 refused=0
 nrefuse=0
