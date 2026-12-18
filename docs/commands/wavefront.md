@@ -423,8 +423,17 @@ compiled them all.
     region so any out-of-bounds `T1L` access fails immediately.
   - `elide.c` ([#5375](https://github.com/buster14a/buster/issues/5375)): values that leave out struct elements'
     braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU
-    empty structs given their braces, alone and as members; verified at every tile target from 16 to 80. Locals are
-    sized: a local unsized array counts one element per value ([#5376](https://github.com/buster14a/buster/issues/5376)).
+    empty structs given their braces, alone and as members; verified at every tile target from 16 to 80.
+    `ev_unsized_locals` prints the size and bytes of local unsized arrays of aggregates
+    ([#5376](https://github.com/buster14a/buster/issues/5376)): partial final elements, packed runs, nested braces among
+    elided values, designators moving the index back and forward, multidimensional arrays, strings for `char` members,
+    values of the element's struct type and unions. Such a local is sized before its stores by
+    `wf_count_init_elems_cold`, a dry run of the initializer walk's frames that emits nothing (globals and static locals
+    are sized from the walk's written bytes); scalar elements keep `wf_count_brace_elems_cold`'s count.
+    `ev_designators` prints the size and bytes of globals and sized locals with designators after elided values: a
+    designator ends the frames brace elision opened inside the innermost brace (C17 6.7.9p17), and the values after a
+    chained designator (`[2].width = 1, 2`) go on inside the member it chose, in `wf_init_local_mem_cold` and
+    `wf_init_global_step_cold`.
     `elide_refuse.c` holds nine forms that give a struct with no named member values without its braces (global, local,
     static local, nested, an unnamed bit-field, a designator, an undeclared member type as in compiling the unity
     fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
