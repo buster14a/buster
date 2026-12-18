@@ -446,6 +446,16 @@ compiled them all.
     multi-return, variadic, hidden `sret`, indirect calls, `cmpxchg16b`, `cpuid`, `setjmp`/`longjmp`,
     borderline-mop unflushed functions, and large flushed functions; `check.sh` checks exact prologue push counts
     via `objdump -d` and tile invariance from 16 to 80, and `san` compiles `callee_save.c` under ASan+UBSan.
+  - `local_init.c` ([#5275](https://github.com/buster14a/buster/issues/5275)): local aggregate initializers in
+    `wf_init_local_mem_cold`: `{0}` / `{}` / `{0L}` / `{0u}` / `{'\0'}` / `{0.0}` / `{NULL}` fast exit on nested
+    structs, unions, arrays and compound literals (preserving `-0.0` sign bits and empty-struct brace-elision
+    refusals), brace-elision struct-type probing for direct calls, scalar calls, parenthesized calls, trailing
+    operators (`f(...) + 1`, `f(...).x`, ternaries including `1 ? a : b`), compound literals, member/subscript/
+    address-of/deref postfix chains (`(&p->a)->b`, `arr[idx].f`, `(*p).f`, `*ptr`) and function-pointer calls,
+    flat single-level designated struct initializers with overrides, exact side-effect order and mid-initializer
+    bailouts, and qword/dword/word/byte-packed local `char[N] = "..."` across lengths `0..65` (exact fit without
+    NUL, truncated, padded, embedded NUL overrides, high-bit bytes, braced and 2D arrays). Verified against clang,
+    at every tile target from 16 to 80, and under ASan+UBSan in `san`.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
