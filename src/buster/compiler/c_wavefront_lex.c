@@ -5258,6 +5258,33 @@ static uint64_t wf_lex_resume_elif_cold(WfEngine* eng, uint64_t pos)
     return cond_ok ? el_end : wf_warp_inactive_if(eng, el_end, len, 1u);
 }
 
+// A tile that filled up right after a literal's prefix (`L`, `u`, `U` or `u8` with `"` or `'` next, #5452): the prefix
+// IDENT is the tile's last token, and the next tile would lex the literal without it (wf_strip_lit_prefix folds a
+// prefix only within one call). Takes the prefix back so that the next tile lexes it with its literal; if it is the
+// call's only token, the tile stops, as at a directive, so that the next one starts with room. Returns the count.
+// wf_lex_tile_end_cold calls it only when a quote comes next. Its section is laid out after the hot sections, so that
+// it moves none of them.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static uint32_t wf_lex_tile_end_prefix_cold(WfEngine* eng, uint32_t count)
+{
+    WfTile* const tile = eng->tile;
+    const uint8_t* const src = eng->src;
+    const uint64_t pos = eng->lex_pos;
+    uint32_t result = count;
+    if (count > eng->lex_start_count && pos < (uint64_t)eng->cur_src_end)
+    {
+        const uint32_t pi = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, count, (uint32_t)pos);
+        if (pi != count)
+        {
+            eng->lex_pos = tile->data[pi];
+            eng->lex_stopped_at_dir = pi == eng->lex_start_count;
+            tile->count = pi;
+            result = pi;
+        }
+    }
+    return result;
+}
+
 // wf_lex_tile's round that filled the tile or made no progress (it ended at round_pos), with `count` tokens: returns
 // the count to keep. A tile that fills up at a splice reads it now if it joins the token before it, while that token
 // is still in this tile (wf_splice_join_tokens_cold); any other splice waits for the next tile, and a round that stops
@@ -5280,6 +5307,12 @@ static uint32_t wf_lex_tile_end_cold(WfEngine* eng, uint32_t count, uint64_t rou
         tile->count = count;
         eng->lex_pos = wf_splice_join_tokens_cold(eng, eng->lex_pos, eng->lex_pos);
         result = tile->count;
+        // lex_pos is still below cur_src_end, where wf_lex_tile reads ahead.
+        const uint8_t next = eng->src[eng->lex_pos];
+        if (BUSTER_UNLIKELY(next == '"' || next == '\''))
+        {
+            result = wf_lex_tile_end_prefix_cold(eng, result);
+        }
     }
     return result;
 }

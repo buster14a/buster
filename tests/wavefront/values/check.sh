@@ -12,6 +12,8 @@
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
+# the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
 # must fail with its diagnostic while clang compiles the unit (#5373).
 # brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
@@ -36,6 +38,7 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
 brace_depth
+call_abi
 callee_save
 cl_elide
 compact_encode
@@ -50,6 +53,7 @@ fold_reloc
 hide_chain
 holes
 if_depth
+lit_prefix
 literals
 local_init
 nested_regs
@@ -77,6 +81,7 @@ zero_fill
 "
 tiled="
 brace_depth
+call_abi
 callee_save
 cl_elide
 compact_encode
@@ -87,6 +92,7 @@ elide
 fold64
 fold_reloc
 hide_chain
+lit_prefix
 local_init
 nested_regs
 paren_depth

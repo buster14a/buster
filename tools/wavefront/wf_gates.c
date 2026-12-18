@@ -2597,6 +2597,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
                                 "brace_depth",
+                                "call_abi",
                                 "callee_save",
                                 "cl_elide",
                                 "compact_encode",
