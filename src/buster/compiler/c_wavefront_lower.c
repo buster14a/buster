@@ -11760,6 +11760,229 @@ static bool wf_init_is_matching_struct_expr_cold(
     return is_struct_expr;
 }
 
+// The field brace elision moves to after `fi`: the next one, past the other members of a union that share its offset.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_count_next_field_cold(WfEngine* eng, uint32_t fi)
+{
+    const WfStructField f = eng->struct_fields[fi];
+    uint32_t nxt = f.next_field;
+    if (!wf_ty_is_bitfield(f.field_type) && wf_type_byte_size(eng, f.field_type) > 0u)
+    {
+        while (nxt != 0u && eng->struct_fields[nxt].byte_off <= f.byte_off && !wf_ty_is_bitfield(eng->struct_fields[nxt].field_type))
+        {
+            nxt = eng->struct_fields[nxt].next_field;
+        }
+    }
+    return nxt;
+}
+
+// The end of the initializer item at `p`: the comma or `}` that ends it at its own nesting level.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_count_skip_item_cold(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    uint32_t depth = 0u;
+    while (p < limit && (depth != 0u || (kinds[p] != WF_TOK_COMMA && kinds[p] != WF_TOK_RBRACE)))
+    {
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_LBRACE || k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET)
+        {
+            depth += 1u;
+        }
+        else if ((k == WF_TOK_RBRACE || k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET) && depth != 0u)
+        {
+            depth -= 1u;
+        }
+        p += 1u;
+    }
+    return p;
+}
+
+// Element count of an unsized array whose elements are aggregates, from the brace-enclosed initializer at
+// `lbrace_pos` (#5376). Brace elision gives an element as many values as it has scalar members, so the count follows
+// the element type as the initializer walk does (C17 6.7.9p20): a dry run of the walk's frames that emits nothing.
+// A designator applies to the object of the innermost brace, after any frames that brace elision opened; a
+// brace-enclosed list, a string for a character array or an expression of the member's struct type takes one member
+// whole; each value of a packed byte run is one scalar.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    WfInitFrame st[16];
+    uint32_t sp = 1u;
+    memset(&st[0], 0, sizeof(st[0]));
+    st[0].ty = elem_ty;
+    st[0].is_array = true;
+    st[0].elem_ty = elem_ty;
+    st[0].has_brace = true;
+    uint32_t max_cnt = 0u;
+    uint32_t raw_left = 0u;
+    uint32_t p = lbrace_pos + 1u;
+    while (sp > 0u && p < limit && !eng->failed)
+    {
+        WfInitFrame* fr = &st[sp - 1u];
+        const uint8_t k = kinds[p];
+        const bool full = (fr->is_array && fr->count != 0u && fr->idx >= fr->count) || (fr->is_struct && fr->cur_fi == 0u);
+        if (raw_left == 0u && k == WF_TOK_RBRACE)
+        {
+            if (fr->has_brace)
+            {
+                p += 1u;
+            }
+            sp -= 1u;
+            if (sp > 0u && p < limit && kinds[p] == WF_TOK_COMMA)
+            {
+                p += 1u;
+            }
+        }
+        else if (!fr->has_brace && full)
+        {
+            sp -= 1u;
+        }
+        else if (raw_left == 0u && k == WF_TOK_RAW_BYTES)
+        {
+            // A compact run includes the comma after its last element.
+            raw_left = eng->raw_bytes[datas[p]].length;
+            p += 1u;
+        }
+        else
+        {
+            uint32_t target_ty = 0u;
+            bool have_target = true;
+            if (raw_left == 0u && (k == WF_TOK_DOT || k == WF_TOK_LBRACKET))
+            {
+                while (sp > 1u && !st[sp - 1u].has_brace)
+                {
+                    sp -= 1u;
+                }
+                fr = &st[sp - 1u];
+                bool first_des = true;
+                while (have_target && p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
+                {
+                    if (!first_des)
+                    {
+                        // A later designator selects inside the member the previous one chose; brace elision opens it.
+                        if (sp < 16u && ((target_ty & BUSTER_WF_TY_ARRAY) != 0u ||
+                                         ((target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u)))
+                        {
+                            st[sp] = wf_make_init_frame_cold(eng, 0, target_ty, false);
+                            sp += 1u;
+                            fr = &st[sp - 1u];
+                        }
+                        else
+                        {
+                            have_target = false;
+                        }
+                    }
+                    if (have_target && kinds[p] == WF_TOK_DOT && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT && fr->is_struct)
+                    {
+                        const uint32_t sid = (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                        uint32_t fi = 0u;
+                        const WfVal mf = wf_member_lookup_fi(eng, sid, datas[p + 1u], &fi);
+                        target_ty = wf_val_type(mf);
+                        fr->cur_fi = fi != 0u ? wf_count_next_field_cold(eng, fi) : 0u;
+                        p += 2u;
+                    }
+                    else if (have_target && kinds[p] == WF_TOK_LBRACKET && fr->is_array)
+                    {
+                        p += 1u;
+                        const int64_t di = wf_eval_const_expr_cold(eng, p, limit, &p);
+                        int64_t di_hi = di;
+                        if (p + 2u < limit && kinds[p] == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT)
+                        {
+                            p += 3u;
+                            di_hi = wf_eval_const_expr_cold(eng, p, limit, &p);
+                        }
+                        if (p < limit && kinds[p] == WF_TOK_RBRACKET)
+                        {
+                            p += 1u;
+                        }
+                        const uint32_t idx_v = di >= 0 ? (uint32_t)di : 0u;
+                        fr->idx = (di_hi >= di ? (uint32_t)di_hi : idx_v) + 1u;
+                        target_ty = fr->elem_ty;
+                    }
+                    else
+                    {
+                        have_target = false;
+                    }
+                    first_des = false;
+                }
+                if (p < limit && kinds[p] == WF_TOK_ASSIGN)
+                {
+                    p += 1u;
+                }
+            }
+            else if (full)
+            {
+                // Excess values in a brace-enclosed list take no member.
+                have_target = false;
+            }
+            else if (fr->is_array)
+            {
+                target_ty = fr->elem_ty;
+                fr->idx += 1u;
+            }
+            else
+            {
+                target_ty = eng->struct_fields[fr->cur_fi].field_type;
+                fr->cur_fi = wf_count_next_field_cold(eng, fr->cur_fi);
+            }
+            const bool sub_arr = have_target && (target_ty & BUSTER_WF_TY_ARRAY) != 0u;
+            const bool sub_st = have_target && !sub_arr && (target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+            const bool sub_agg = (sub_arr || sub_st) && sp < 16u;
+            uint32_t pe = 0u;
+            if (raw_left != 0u)
+            {
+                if (sub_agg)
+                {
+                    st[sp] = wf_make_init_frame_cold(eng, 0, target_ty, false);
+                    sp = wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
+                }
+                else
+                {
+                    raw_left -= 1u;
+                }
+            }
+            else if (kinds[p] == WF_TOK_LBRACE && sub_agg)
+            {
+                st[sp] = wf_make_init_frame_cold(eng, 0, target_ty, true);
+                sp += 1u;
+                p += 1u;
+            }
+            else if (sub_agg && kinds[p] != WF_TOK_LBRACE &&
+                     !(sub_arr && kinds[p] == WF_TOK_STR && wf_type_byte_size(eng, wf_ty_deref_ext(eng, target_ty)) <= 4u) &&
+                     !(sub_st && wf_init_is_matching_struct_expr_cold(eng, p, limit, target_ty, &pe)))
+            {
+                // Brace elision: the member's own members take this value and the ones after it.
+                st[sp] = wf_make_init_frame_cold(eng, 0, target_ty, false);
+                sp = wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
+            }
+            else
+            {
+                p = wf_count_skip_item_cold(kinds, p, limit);
+                if (p < limit && kinds[p] == WF_TOK_COMMA)
+                {
+                    p += 1u;
+                }
+            }
+        }
+        if (st[0].idx > max_cnt)
+        {
+            max_cnt = st[0].idx;
+        }
+    }
+    return max_cnt > 0u ? max_cnt : 1u;
+}
+
+// Element count of an unsized array of `elem_ty` from its brace-enclosed initializer at `lbrace_pos`.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit)
+{
+    const bool agg = (elem_ty & BUSTER_WF_TY_ARRAY) != 0u || ((elem_ty & BUSTER_WF_TY_STRUCT) != 0u && (elem_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
+    return agg ? wf_count_init_elems_cold(eng, elem_ty, lbrace_pos, limit) : wf_count_brace_elems_cold(eng, lbrace_pos, limit);
+}
+
 // Unified iterative C17 local initializer (nested braces, brace elision, chained designators, strings, bitfields, FP, _Bool, struct copy).
 // Both callers (wf_expr_compound_lit_cold and local decl lowering) pre-zero the entire stack slot via wf_emit_zero_slot_cold.
 BUSTER_WF_PRESERVE_COLD
@@ -12147,9 +12370,31 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         // Designator chain (`.a.b[2].c =` or `[1 ... 5] =`):
                         if (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET)
                         {
+                            if (!fr->has_brace)
+                            {
+                                // A designator names a member of the innermost brace-enclosed object, so the frames
+                                // brace elision opened inside it end here (C17 6.7.9p17).
+                                sp -= 1u;
+                                continue;
+                            }
                             bool first_des = true;
+                            bool des_frame = true;
+                            WfInitFrame* dfr = fr;
                             while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
                             {
+                                if (!first_des)
+                                {
+                                    // A later designator selects inside the member the one before it chose. Brace elision opens that member, so
+                                    // the values after this one go on inside it (C17 6.7.9p17).
+                                    des_frame = sp < 16u && ((target_ty & BUSTER_WF_TY_ARRAY) != 0u ||
+                                                             ((target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u));
+                                    if (des_frame)
+                                    {
+                                        st[sp] = wf_make_init_frame_cold(eng, target_off, target_ty, false);
+                                        dfr = &st[sp];
+                                        sp += 1u;
+                                    }
+                                }
                                 if (kinds[p] == WF_TOK_DOT && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT &&
                                     (target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
                                 {
@@ -12159,7 +12404,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                     const WfVal mf = wf_member_lookup_fi(eng, sid, fid, &fi);
                                     target_off += wf_val_disp(mf);
                                     target_ty = wf_val_type(mf);
-                                    if (first_des && fr->is_struct && sid <= eng->struct_count)
+                                    if (des_frame && dfr->is_struct && sid <= eng->struct_count)
                                     {
                                         uint32_t nxt = fi != 0u ? eng->struct_fields[fi].next_field : 0u;
                                         if (BUSTER_UNLIKELY(fi != 0u && eng->structs[sid].has_overlap &&
@@ -12173,7 +12418,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                                 nxt = eng->struct_fields[nxt].next_field;
                                             }
                                         }
-                                        fr->cur_fi = nxt;
+                                        dfr->cur_fi = nxt;
                                     }
                                     p += 2u;
                                 }
@@ -12199,9 +12444,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                     target_ty = ety;
                                     range_cnt = (idx_hi - idx_v) + 1u;
                                     range_stride = estr;
-                                    if (first_des && fr->is_array)
+                                    if (des_frame && dfr->is_array)
                                     {
-                                        fr->idx = idx_hi + 1u;
+                                        dfr->idx = idx_hi + 1u;
                                     }
                                 }
                                 else
@@ -14621,9 +14866,31 @@ static uint32_t wf_init_global_step_cold(
 
         if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
         {
+            if (!fr->has_brace)
+            {
+                // A designator names a member of the innermost brace-enclosed object, so the frames brace elision
+                // opened inside it end here (C17 6.7.9p17).
+                sp -= 1u;
+                continue;
+            }
             bool first_des = true;
+            bool des_frame = true;
+            WfInitFrame* dfr = fr;
             while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
             {
+                if (!first_des)
+                {
+                    // A later designator selects inside the member the one before it chose. Brace elision opens that member, so
+                    // the values after this one go on inside it (C17 6.7.9p17).
+                    des_frame = sp < 16u && ((target_ty & BUSTER_WF_TY_ARRAY) != 0u ||
+                                             ((target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u));
+                    if (des_frame)
+                    {
+                        st[sp] = wf_make_init_frame_cold(eng, (int32_t)target_off, target_ty, false);
+                        dfr = &st[sp];
+                        sp += 1u;
+                    }
+                }
                 if (kinds[p] == WF_TOK_DOT && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT &&
                     (target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
                 {
@@ -14633,7 +14900,7 @@ static uint32_t wf_init_global_step_cold(
                     const WfVal mf = wf_member_lookup_fi(eng, sid, fid, &fi);
                     target_off += (uint32_t)wf_val_disp(mf);
                     target_ty = wf_val_type(mf);
-                    if (first_des && fr->is_struct && sid <= eng->struct_count)
+                    if (des_frame && dfr->is_struct && sid <= eng->struct_count)
                     {
                         uint32_t nxt = fi != 0u ? eng->struct_fields[fi].next_field : 0u;
                         if (BUSTER_UNLIKELY(fi != 0u && eng->structs[sid].has_overlap &&
@@ -14647,7 +14914,7 @@ static uint32_t wf_init_global_step_cold(
                                 nxt = eng->struct_fields[nxt].next_field;
                             }
                         }
-                        fr->cur_fi = nxt;
+                        dfr->cur_fi = nxt;
                     }
                     p += 2u;
                 }
@@ -14673,9 +14940,9 @@ static uint32_t wf_init_global_step_cold(
                     target_ty = ety;
                     range_cnt = (idx_hi - idx_v) + 1u;
                     range_stride = estr;
-                    if (first_des && fr->is_array)
+                    if (des_frame && dfr->is_array)
                     {
-                        fr->idx = idx_hi + 1u;
+                        dfr->idx = idx_hi + 1u;
                     }
                 }
                 else
@@ -15351,7 +15618,12 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     }
                     else if (!is_static && kinds[p + 1u] == WF_TOK_LBRACE)
                     {
-                        dims[0] = wf_count_brace_elems_cold(eng, p + 1u, stmt_semi);
+                        uint32_t count_ty = dty;
+                        for (int di = (int)nd - 1; di >= 1; di -= 1)
+                        {
+                            count_ty = wf_make_array_type_cold(eng, count_ty, dims[di]);
+                        }
+                        dims[0] = wf_count_unsized_elems_cold(eng, count_ty, p + 1u, stmt_semi);
                     }
                 }
                 wf_set_ty_extra(eng, vid, dex);
@@ -15363,7 +15635,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 uint32_t var_ty = nd > 0u ? wf_make_array_type_cold(eng, elem_ty, dims[0]) : dty;
                 if (pre_unsized && !is_static && p + 1u < stmt_semi && kinds[p] == WF_TOK_ASSIGN && kinds[p + 1u] == WF_TOK_LBRACE)
                 {
-                    var_ty = wf_make_array_type_cold(eng, elem_ty, wf_count_brace_elems_cold(eng, p + 1u, stmt_semi));
+                    var_ty = wf_make_array_type_cold(eng, elem_ty, wf_count_unsized_elems_cold(eng, elem_ty, p + 1u, stmt_semi));
                 }
                 const bool is_arr = (var_ty & BUSTER_WF_TY_ARRAY) != 0u;
                 const bool is_st = !is_arr && (var_ty & BUSTER_WF_TY_STRUCT) != 0u && (var_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
