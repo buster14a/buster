@@ -5721,6 +5721,25 @@ static const uint8_t wf_pp_single_tok[256] __attribute__((aligned(64))) = {
     ['#'] = WF_TOK_PP_STR,
 };
 
+// The digraph c c1 stands for (#5303), or 0.
+static inline uint8_t wf_pp_digraph_kind(uint8_t c, uint8_t c1)
+{
+    uint8_t k = 0u;
+    if (c == '<')
+    {
+        k = c1 == ':' ? WF_TOK_LBRACKET : (c1 == '%' ? WF_TOK_LBRACE : 0u);
+    }
+    else if (c == ':')
+    {
+        k = c1 == '>' ? WF_TOK_RBRACKET : 0u;
+    }
+    else
+    {
+        k = c1 == '>' ? WF_TOK_RBRACE : (c1 == ':' ? WF_TOK_PP_STR : 0u);
+    }
+    return k;
+}
+
 static const uint8_t wf_pp_eq_tok[128] = {
     ['='] = WF_TOK_EQ, ['!'] = WF_TOK_NE, ['<'] = WF_TOK_LE, ['>'] = WF_TOK_GE,
     ['+'] = WF_TOK_ADD_ASSIGN, ['-'] = WF_TOK_SUB_ASSIGN, ['*'] = WF_TOK_MUL_ASSIGN,
@@ -5975,6 +5994,19 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
 
         // Punctuators: O(1) LUT fast path (~85% of punctuators) + multi-char fallback:
         const uint8_t c1 = (p + 1u < len) ? buf[p + 1u] : 0u;
+        // Digraphs (#5303): '<:' '<%' ':>' '%>' '%:' '%:%:' are '[' '{' ']' '}' '#' '##'. Their len, 2 (4), keeps
+        // their spelling for # (wf_pp_spell_tok_cold).
+        const uint8_t dk = ((c == '<' || c == ':' || c == '%') && (c1 == ':' || c1 == '%' || c1 == '>'))
+                               ? wf_pp_digraph_kind(c, c1)
+                               : 0u;
+        if (BUSTER_UNLIKELY(dk != 0u))
+        {
+            const bool paste = dk == WF_TOK_PP_STR && p + 3u < len && buf[p + 2u] == '%' && buf[p + 3u] == ':';
+            const uint32_t step = paste ? 4u : 2u;
+            out[n++] = (WfPpTok){ .kind = paste ? WF_TOK_PP_PASTE : dk, .len = (uint8_t)step, .flags = fl, .hs_len = 0u, .data = cur_off, .src_off = cur_off, .hs_off = 0u };
+            p += step;
+            continue;
+        }
         if (BUSTER_LIKELY(c1 != '=' && c1 != c && !(c == '-' && c1 == '>') && !(c == '.' && c1 == '.')))
         {
             const uint8_t k = wf_pp_single_tok[c];
@@ -6186,6 +6218,18 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                                 case WF_TOK_PP_PASTE: s = "##"; break;
                                 case WF_TOK_PP_STR: s = "#"; break;
                                 default: s = ""; break;
+                            }
+                            // A digraph keeps its spelling (C17 6.4.6p3, #5303): a token the PP lexer read from
+                            // one has its length, and a token of the tile its source bytes.
+                            const bool bracket = k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE;
+                            if ((bracket || k == WF_TOK_PP_STR) &&
+                                (t->len == 2u || (t->len == 0u && bracket && eng->src[t->data] != (uint8_t)s[0])))
+                            {
+                                s = k == WF_TOK_LBRACKET ? "<:" : (k == WF_TOK_RBRACKET ? ":>" : (k == WF_TOK_LBRACE ? "<%" : (k == WF_TOK_RBRACE ? "%>" : "%:")));
+                            }
+                            else if (k == WF_TOK_PP_PASTE && t->len == 4u)
+                            {
+                                s = "%:%:";
                             }
                             const uint32_t sl = (uint32_t)strlen(s);
                             const uint32_t cp = sl < cap ? sl : cap;
@@ -8630,7 +8674,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             }
 
             const uint8_t c1 = (p + 1u < body_bytes) ? bp[p + 1u] : 0u;
-            if (BUSTER_LIKELY(c1 != '=' && c1 != c && !(c == '-' && c1 == '>') && !(c == '.' && c1 == '.')))
+            // A digraph (#5303) takes the multi-character path below.
+            const uint8_t dk = ((c == '<' || c == ':' || c == '%') && (c1 == ':' || c1 == '%' || c1 == '>'))
+                                   ? wf_pp_digraph_kind(c, c1)
+                                   : 0u;
+            if (BUSTER_LIKELY(dk == 0u && c1 != '=' && c1 != c && !(c == '-' && c1 == '>') && !(c == '.' && c1 == '.')))
             {
                 const uint8_t k = wf_pp_single_tok[c];
                 if (k != 0u)
@@ -8674,7 +8722,13 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 
             uint8_t k = wf_pp_single_tok[c];
             uint32_t step = 1u;
-            if (c < 128u)
+            if (dk != 0u)
+            {
+                const bool paste = dk == WF_TOK_PP_STR && c2 == '%' && p + 3u < body_bytes && bp[p + 3u] == ':';
+                k = paste ? WF_TOK_PP_PASTE : dk;
+                step = paste ? 4u : 2u;
+            }
+            else if (c < 128u)
             {
                 if (c1 == '=')
                 {
@@ -10053,7 +10107,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                 const uint64_t opens = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(1));
                                 const uint64_t closes = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(2));
                                 const uint64_t pairs = opens | closes;
-                                const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16));
+                                const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16 | 32));
                                 const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
                                 const uint64_t active_mask = UINT64_C(0) - (uint64_t)(((uint32_t)in_bc ^ 1u) | (closes != 0u));
                                 if (BUSTER_LIKELY((overlaps | (active_mask & stops)) == 0u))
@@ -10155,6 +10209,14 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     uint8_t c0 = src[q];
                                     if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
                                     {
+                                        if (c0 == ':' && src[hpos] == '%')
+                                        {
+                                            // A '%:' directive (#5303): the header is read in full, not taken for a
+                                            // guarded one.
+                                            result = 0u;
+                                            done = true;
+                                            break;
+                                        }
                                         if (c0 != ' ' && c0 != '\t')
                                         {
                                             continue;
@@ -10265,6 +10327,12 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             p += 1u;
                                         }
                                         continue;
+                                    }
+                                    if (c == '%' && p + 1u < end && src[p + 1u] == ':')
+                                    {
+                                        result = 0u;
+                                        done = true;
+                                        break;
                                     }
                                     if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
                                     {
@@ -10734,6 +10802,12 @@ static void wf_cond_hdr_build_cold(
                     }
                     const uint8_t* const le = p;
                     const uint8_t* q = wf_cond_skip_hws(ls, le);
+                    if (BUSTER_UNLIKELY(q + 1u < le && q[0] == '%' && q[1] == ':'))
+                    {
+                        // A '%:' directive (#5303): no conditional-dispatch header, the header is read in full.
+                        ok = false;
+                        break;
+                    }
                     if (q < le && *q == '#')
                     {
                         q = wf_cond_skip_hws(q + 1u, le);

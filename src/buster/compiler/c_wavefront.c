@@ -4860,6 +4860,7 @@ static uint32_t wf_pre_block_scan_ex(const WfEngine* eng, const WfPrePool* pool,
                             break;
                         }
                         if (vc == '\\' || vc == '#' || vc == '"' || vc == '\'' ||
+                            (vc == '%' && ve + 1u < lim && s[ve + 1u] == ':') ||
                             (vc == '_' && ve + 1u < lim && s[ve + 1u] == '_'))
                         {
                             okl = false;

@@ -18,7 +18,7 @@ static const uint8_t wf_ascii_lut_lo[64] __attribute__((aligned(64))) = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, WF_TOK_LNOT, BUSTER_WF_CLS_STR, BUSTER_WF_CLS_HASH,
-    WF_TOK_IDENT, WF_TOK_PERCENT, WF_TOK_AMP | BUSTER_WF_CLS_DUP, BUSTER_WF_CLS_CHAR,
+    WF_TOK_IDENT, BUSTER_WF_CLS_RARE, WF_TOK_AMP, BUSTER_WF_CLS_CHAR,
     WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS | BUSTER_WF_CLS_DUP,
     WF_TOK_COMMA, WF_TOK_MINUS | BUSTER_WF_CLS_DUP, WF_TOK_DOT, BUSTER_WF_CLS_SLASH,
     WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
@@ -61,26 +61,27 @@ static const uint8_t wf_shift1_64[64] __attribute__((aligned(64))) = {
 };
 
 // Each bit denotes one possible second byte of an operator. The two tables can be
-// looked up in parallel with classification. '/' already takes the comment path.
-// The bit assignments in wf_op_second also encode '->' without a separate test.
+// looked up in parallel with classification. '/' already takes the comment path, and '%' the rare one (its digraphs,
+// #5303). The bit assignments in wf_op_second also encode '->', and the digraphs '<:' '<%' ':>', without a separate
+// test; no other pair of these bytes matches ('::', ':<', '<>' stay two tokens).
 static const uint8_t wf_op_first[128] __attribute__((aligned(64))) = {
-    ['='] = 1, ['!'] = 1, ['*'] = 1, ['%'] = 1, ['^'] = 1,
+    ['='] = 1, ['!'] = 1, ['*'] = 1, ['^'] = 1,
     ['+'] = 1 | 2, ['-'] = 1 | 4 | 8, ['>'] = 1 | 8, ['<'] = 1 | 16,
-    ['&'] = 1 | 32, ['|'] = 1 | 64,
+    ['&'] = 1 | 32, ['|'] = 1 | 64, [':'] = 8,
 };
 static const uint8_t wf_op_second[128] __attribute__((aligned(64))) = {
-    ['='] = 1, ['+'] = 2, ['-'] = 4, ['>'] = 8, ['<'] = 16, ['&'] = 32, ['|'] = 64,
+    ['='] = 1, ['+'] = 2, ['-'] = 4, ['>'] = 8, ['<'] = 16, ['&'] = 32, ['|'] = 64, [':'] = 16,
 };
 
-// The 19 valid operator pairs have distinct (cls + v_next) & 127 indices.
+// The 18 operator pairs the tables match and the digraphs '<:' and ':>' have distinct (cls + v_next) & 127 indices
+// ('&' carries no BUSTER_WF_CLS_DUP so that '&=' leaves '<:' its slot). '<%' is fixed up by the rare path's '%'.
 #define BUSTER_WF_M_LO(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u))
 #define BUSTER_WF_M_HI(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u) - 64u)
 static const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64))) = {
-    [BUSTER_WF_M_LO(WF_TOK_AMP | BUSTER_WF_CLS_DUP, '&')]   = WF_TOK_LAND,
     [BUSTER_WF_M_LO(WF_TOK_PLUS | BUSTER_WF_CLS_DUP, '+')]  = WF_TOK_INC,
     [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '-')] = WF_TOK_DEC,
     [BUSTER_WF_M_LO(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '=')] = WF_TOK_OR_ASSIGN,
-    [BUSTER_WF_M_LO(WF_TOK_AMP | BUSTER_WF_CLS_DUP, '=')]   = WF_TOK_AND_ASSIGN,
+    [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, ':')]    = WF_TOK_LBRACKET,
     [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '<')]    = WF_TOK_SHL,
     [BUSTER_WF_M_LO(WF_TOK_LT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_LE,
     [BUSTER_WF_M_LO(WF_TOK_GT | BUSTER_WF_CLS_DUP, '=')]    = WF_TOK_GE,
@@ -91,12 +92,14 @@ static const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64))) = {
 };
 
 static const uint8_t wf_op_merge_hi[64] __attribute__((aligned(64))) = {
+    [BUSTER_WF_M_HI(WF_TOK_AMP, '&')]                       = WF_TOK_LAND,
+    [BUSTER_WF_M_HI(WF_TOK_AMP, '=')]                       = WF_TOK_AND_ASSIGN,
+    [BUSTER_WF_M_HI(WF_TOK_COLON, '>')]                     = WF_TOK_RBRACKET,
     [BUSTER_WF_M_HI(WF_TOK_ASSIGN, '=')]                    = WF_TOK_EQ,
     [BUSTER_WF_M_HI(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '|')] = WF_TOK_LOR,
     [BUSTER_WF_M_HI(WF_TOK_BITXOR, '=')]                    = WF_TOK_XOR_ASSIGN,
     [BUSTER_WF_M_HI(WF_TOK_STAR, '=')]                      = WF_TOK_MUL_ASSIGN,
     [BUSTER_WF_M_HI(WF_TOK_SLASH, '=')]                     = WF_TOK_DIV_ASSIGN,
-    [BUSTER_WF_M_HI(WF_TOK_PERCENT, '=')]                   = WF_TOK_MOD_ASSIGN,
     [BUSTER_WF_M_HI(WF_TOK_LNOT, '=')]                      = WF_TOK_NE,
 };
 #undef BUSTER_WF_M_LO
@@ -1589,16 +1592,16 @@ static bool wf_splice_skip_name_cold(WfEngine* eng, uint64_t q, uint64_t hpos)
     return (bs & 0xffu) != 0u && wf_splice_rewrite_cold(eng, hpos, true);
 }
 
-// Bits 0..2 require a specific follower. A '#' qualifies unless followed by
-// 'd', and either quote always stops the scan. Saturating the indices keeps
-// high bytes from aliasing ASCII punctuation through the permutes.
+// Bits 0..2 and 5 require a specific follower. A '#' qualifies unless followed by
+// 'd', '%' followed by ':' qualifies as a '#' (the digraph, #5303), and either quote always stops the scan. Saturating
+// the indices keeps high bytes from aliasing ASCII punctuation through the permutes.
 static inline __attribute__((always_inline)) __m512i wf_skip_events(__m512i cur, __m512i next)
 {
     static const uint8_t first[64] __attribute__((aligned(64))) = {
-        ['/'] = 1 | 4, ['*'] = 2, ['#'] = 8, ['"'] = 16, ['\''] = 16,
+        ['/'] = 1 | 4, ['*'] = 2, ['#'] = 8, ['"'] = 16, ['\''] = 16, ['%'] = 32,
     };
     static const uint8_t follow[128] __attribute__((aligned(64))) = {
-        ['*'] = 1, ['/'] = 2 | 4, ['d'] = 8,
+        ['*'] = 1, ['/'] = 2 | 4, ['d'] = 8, [':'] = 32,
     };
     const __m512i a = _mm512_permutexvar_epi8(_mm512_min_epu8(cur, _mm512_set1_epi8(63)), _mm512_load_si512(first));
     const __m512i b = _mm512_permutex2var_epi8(_mm512_load_si512(follow), _mm512_min_epu8(next, _mm512_set1_epi8(127)),
@@ -1839,7 +1842,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         const uint64_t opens = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(1));
         const uint64_t closes = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(2));
         const uint64_t pairs = opens | closes;
-        const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16));
+        const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16 | 32));
         // A delimiter at lane 63 can overlap one in the next vector.
         const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
         if (BUSTER_LIKELY((overlaps | stops) == 0u))
@@ -1909,10 +1912,15 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             remaining = ev & (ev - 1u);
             uint64_t q = hpos + 1u;
             uint8_t c0 = src[q];
-            // A backslash may start a splice in the name (#5308), which the last branch below joins.
+            // A backslash may start a splice in the name (#5308), which the last branch below joins. A '%:' (#5303)
+            // has its name after the ':'.
             if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
             {
-                if (c0 != ' ' && c0 != '\t' && c0 != '\\')
+                if (c0 == ':' && src[hpos] == '%')
+                {
+                    q += 1u;
+                }
+                else if (c0 != ' ' && c0 != '\t' && c0 != '\\')
                 {
                     continue;
                 }
@@ -4137,6 +4145,47 @@ static uint64_t wf_lex_char_warm(WfEngine* eng, uint64_t pos)
     return next;
 }
 
+// '%' takes the rare path (#5303), so its digraphs cost the vector loop nothing: '%:' is '#' and starts a directive
+// as '#' does; its two bytes become "# " in place (a read-only mapped source is made writable first, as a splice rewrite
+// does), so every directive handler and a lex that stops at the directive and resumes there see an ordinary '#'. '%>'
+// is '}', '%=' and '%' are themselves, and a '%' right after a '<' token turns it into '<%', '{'.
+BUSTER_WF_COLD
+static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
+{
+    uint8_t* const src = eng->src;
+    WfTile* const tile = eng->tile;
+    const uint8_t c1 = src[pos + 1u];
+    uint64_t next = pos + 1u;
+    const uint32_t n = tile->count;
+    if (c1 == ':')
+    {
+        if (eng->src_mapped_len != 0u && pos < eng->src_mapped_len)
+        {
+            const uintptr_t lo = (uintptr_t)(src + pos) & ~(uintptr_t)4095u;
+            const uintptr_t hi = ((uintptr_t)(src + pos + 2u) + 4095u) & ~(uintptr_t)4095u;
+            (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
+        }
+        src[pos] = '#';
+        src[pos + 1u] = ' ';
+        next = wf_handle_directive(eng, pos);
+    }
+    else if (n > 0u && tile->kind[n - 1u] == WF_TOK_LT && (uint64_t)tile->data[n - 1u] + 1u == pos && tile->tok_len[n - 1u] == 1u)
+    {
+        tile->kind[n - 1u] = WF_TOK_LBRACE;
+        tile->tok_len[n - 1u] = 2u;
+    }
+    else
+    {
+        const bool two = c1 == '>' || c1 == '=';
+        tile->kind[n] = c1 == '>' ? WF_TOK_RBRACE : (c1 == '=' ? WF_TOK_MOD_ASSIGN : WF_TOK_PERCENT);
+        tile->tok_len[n] = two ? 2u : 1u;
+        tile->data[n] = (uint32_t)pos;
+        tile->count = n + 1u;
+        next = pos + (two ? 2u : 1u);
+    }
+    return next;
+}
+
 // Single preserve_most full-O3 warm handler for #, multi-chunk ", escaped ', \, // (outside hot .text!).
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
@@ -4164,6 +4213,10 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
     else if (c0 == '\'')
     {
         next = wf_lex_char_warm(eng, pos);
+    }
+    else if (c0 == '%')
+    {
+        next = wf_lex_percent_cold(eng, pos);
     }
     else if (c0 == '/' && src[pos + 1u] == '/')
     {
@@ -5174,7 +5227,7 @@ static uint64_t wf_lex_resume_elif_cold(WfEngine* eng, uint64_t pos)
 {
     const uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
-    uint64_t q = pos + 1u;
+    uint64_t q = pos + (src[pos] == '%' ? 2u : 1u); // '%:' (#5303)
     while (q < len && (src[q] == ' ' || src[q] == '\t'))
     {
         q += 1u;
@@ -5206,6 +5259,16 @@ static uint32_t wf_lex_tile_end_cold(WfEngine* eng, uint32_t count, uint64_t rou
         tile->count = count;
         eng->lex_pos = wf_splice_join_tokens_cold(eng, eng->lex_pos, eng->lex_pos);
         result = tile->count;
+        const uint64_t lp = eng->lex_pos;
+        if (eng->src[lp] == '%' && result > 0u && tile->kind[result - 1u] == WF_TOK_LT && tile->tok_len[result - 1u] == 1u &&
+            (uint64_t)tile->data[result - 1u] + 1u == lp)
+        {
+            // A full tile that ends between the two bytes of '<%' (#5303): the '%' joins the '<' it follows, which
+            // becomes the digraph's '{', as the rare path's '%' does.
+            tile->kind[result - 1u] = WF_TOK_LBRACE;
+            tile->tok_len[result - 1u] = 2u;
+            eng->lex_pos = lp + 1u;
+        }
     }
     return result;
 }

@@ -868,3 +868,32 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   `L`/`u8` operands and nested pushes, diagnostic macros at file scope, in bodies, after `if`/`else`/`for`, in an
   expression and in a call argument, `STR(_Pragma("x"))` and `#ifdef _Pragma`. All match clang at every tile target
   from 16 to 80, and the refused operands fail with a diagnostic.
+
+## Digraphs (#5303)
+
+`<:` `:>` `<%` `%>` `%:` `%:%:` (C17 6.4.6p3) are `[` `]` `{` `}` `#` `##`, everywhere, as in clang.
+
+- **Lexer.** `<:` and `:>` are two more pairs of the vector two-byte merge: `wf_op_first`/`wf_op_second` bits (no other
+  pair of those bytes matches) and two `wf_op_merge` slots, for which `&` gave up `BUSTER_WF_CLS_DUP`. `wf_lex_tile_core`
+  compiles to the same instructions. `%` is a rare special (`BUSTER_WF_CLS_RARE`), so `wf_lex_percent_cold` takes it:
+  - `%:` becomes `# ` in place (a mapped source is made writable first, as a splice rewrite is) and goes to
+    `wf_handle_directive` like a `#`, so every directive handler, and a lex that stops at the directive and resumes
+    there, sees an ordinary `#`;
+  - `%>` is `}`, `%=` and `%` are themselves, and a `%` right after a one-byte `<` token makes it `<%`, `{`;
+  - a full tile that ends between `<` and `%` joins them in `wf_lex_tile_end_cold`.
+- **What `%` costs.** Each `%` operator and each string literal whose closing quote follows a `%` in the same 64-byte
+  block now takes the rare path. Counted with an instrumented copy: `sqlite3.c` 90 operators and 261 strings, `shell.c`
+  9 and 182, Lua's 34 units 7 and 38, the 29-system-header batch none.
+- **Skipped groups.** `wf_skip_events` stops at `%` followed by `:` through a new first/follow bit, with the same
+  instructions. `wf_warp_inactive_if` reads the name after the `:` inside its existing unlikely branch, and
+  `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
+- **Headers.** A `%:` directive makes `wf_pp_detect_guard_cold` and `wf_cond_hdr_build_cold` read the header in full,
+  so it is never taken for a guarded or dispatch header. The preamble scan treats a `%:` in a `#define` value as it
+  treats `#`, and the unity check counts `%:include`.
+- **Macros.** `wf_pp_lex_buffer_cold` and `wf_pp_parse_macro_body_cold` lex the six digraphs with their length. 2 (4
+  for `%:%:`) keeps their spelling, which `wf_pp_spell_tok_cold` uses for `#`, as it does a tile token's source bytes:
+  `STR(<:)` is `"<:"` and `a %:%: b` pastes.
+- **Fixture.** `tests/wavefront/values/digraph.c` matches clang at every tile target from 16 to 80. It covers
+  `digraph.h`, a header guarded with `%:` directives and included twice, plus digraph punctuators, `%:define`,
+  `%:include`, `%:if`/`%:elif`/`%:else`/`%:endif` in active and skipped groups, stringizing and pasting, and `%`, `%=`
+  and digraph text in strings and comments.
