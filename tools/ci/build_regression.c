@@ -1092,7 +1092,7 @@ static void check_ownership_fixtures(void)
                  cases[test].error != 0 ? cases[test].error : "success");
         }
     }
-    static const char* const runtime_paths[] = { "tests/assembler/program.s", "tests/foreign/input.o", "tests/assembler/input.expected", "tests/foreign/catalog.tsv" };
+    static const char* const runtime_paths[] = { "tests/foreign/link-order/lo_main.s", "tests/foreign/input.o", "tests/wavefront/input.expected", "tests/foreign/catalog.tsv" };
     for (uint32_t i = 0; i < sizeof(runtime_paths) / sizeof(runtime_paths[0]); i += 1)
     {
         const OwnershipGraph runtime = {
