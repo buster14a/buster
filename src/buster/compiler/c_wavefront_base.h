@@ -1276,8 +1276,6 @@ struct WfTile
     uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t comma_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t comma_p1_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint8_t* kind;
@@ -1589,7 +1587,6 @@ struct WfEngine
     int32_t fn_va_save_slot;
     int32_t fn_sret_slot;
     uint32_t fn_sret_size;
-    uint32_t last_bf_meta; // Sideband bitfield meta for most recent struct member lookup (0 = normal field)
     uint32_t va_list_type;
 
     // Persistent L2 tables & source cursors
@@ -2247,103 +2244,118 @@ static inline void wf_vfs_ino_put(WfEngine* eng, uint32_t vidx, uint64_t dev, ui
     }
 }
 
-BUSTER_WF_WARM_OZ
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
 {
-    if (eng->ident_sym_idx[id] == 0u && sym_idx != 0u)
+    uint32_t* const syms = eng->ident_sym_idx;
+    if (__builtin_expect(eng->sym_dirty_count <= 2048u && sym_idx != 0u && syms[id] == 0u, 0))
     {
-        if (eng->sym_dirty_count < 2048u)
+        const uint32_t cnt = eng->sym_dirty_count;
+        if (cnt < 2048u)
         {
-            eng->sym_dirty_ids[eng->sym_dirty_count++] = id;
+            eng->sym_dirty_ids[cnt] = id;
+            eng->sym_dirty_count = cnt + 1u;
         }
         else
         {
             eng->sym_dirty_count = 2049u;
         }
     }
-    eng->ident_sym_idx[id] = sym_idx;
+    syms[id] = sym_idx;
 }
 
 static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t val)
 {
-    if (eng->tag_struct_id[tid] == 0u && val != 0u)
+    uint32_t* const tags = eng->tag_struct_id;
+    if (__builtin_expect(eng->tag_dirty_count <= 1024u && val != 0u && tags[tid] == 0u, 0))
     {
-        if (eng->tag_dirty_count < 1024u)
+        const uint32_t cnt = eng->tag_dirty_count;
+        if (cnt < 1024u)
         {
-            eng->tag_dirty_ids[eng->tag_dirty_count++] = tid;
+            eng->tag_dirty_ids[cnt] = tid;
+            eng->tag_dirty_count = cnt + 1u;
         }
         else
         {
             eng->tag_dirty_count = 1025u;
         }
     }
-    eng->tag_struct_id[tid] = val;
+    tags[tid] = val;
 }
 
-BUSTER_WF_WARM_OZ
 static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 {
-    if (eng->binds[id] == 0u && val != 0u)
+    WfBind* const binds = eng->binds;
+    if (__builtin_expect(eng->bind_dirty_count <= 4096u && val != 0u && binds[id] == 0u, 0))
     {
-        if (eng->bind_dirty_count < 4096u)
+        const uint32_t cnt = eng->bind_dirty_count;
+        if (cnt < 4096u)
         {
-            eng->bind_dirty_ids[eng->bind_dirty_count++] = id;
+            eng->bind_dirty_ids[cnt] = id;
+            eng->bind_dirty_count = cnt + 1u;
         }
         else
         {
             eng->bind_dirty_count = 4097u;
         }
     }
-    eng->binds[id] = val;
+    binds[id] = val;
 }
 
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
 {
-    if (__builtin_expect(eng->binds[id] == 0u && val != 0u, 0))
+    WfBind* const binds = eng->binds;
+    if (__builtin_expect(eng->bind_dirty_count <= 4096u && val != 0u && binds[id] == 0u, 0))
     {
-        if (eng->bind_dirty_count < 4096u)
+        const uint32_t cnt = eng->bind_dirty_count;
+        if (cnt < 4096u)
         {
-            eng->bind_dirty_ids[eng->bind_dirty_count++] = id;
+            eng->bind_dirty_ids[cnt] = id;
+            eng->bind_dirty_count = cnt + 1u;
         }
         else
         {
             eng->bind_dirty_count = 4097u;
         }
     }
-    eng->binds[id] = val;
+    binds[id] = val;
 }
 
-BUSTER_WF_WARM_OZ
 static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 {
-    if (__builtin_expect(val != 0u && eng->ident_ty_extra[id] == 0u, 0))
+    uint8_t* const ty_extra = eng->ident_ty_extra;
+    if (__builtin_expect(eng->ty_extra_dirty_count <= 4096u && val != 0u && ty_extra[id] == 0u, 0))
     {
-        if (eng->ty_extra_dirty_count < 4096u)
+        const uint32_t cnt = eng->ty_extra_dirty_count;
+        if (cnt < 4096u)
         {
-            eng->ty_extra_dirty_ids[eng->ty_extra_dirty_count++] = id;
+            eng->ty_extra_dirty_ids[cnt] = id;
+            eng->ty_extra_dirty_count = cnt + 1u;
         }
         else
         {
             eng->ty_extra_dirty_count = 4097u;
         }
     }
-    eng->ident_ty_extra[id] = val;
+    ty_extra[id] = val;
 }
 
 static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
 {
-    if (eng->ident_asm_off[id] == 0u && off != 0u)
+    uint32_t* const asm_off = eng->ident_asm_off;
+    if (__builtin_expect(eng->asm_dirty_count <= 1024u && off != 0u && asm_off[id] == 0u, 0))
     {
-        if (eng->asm_dirty_count < 1024u)
+        const uint32_t cnt = eng->asm_dirty_count;
+        if (cnt < 1024u)
         {
-            eng->asm_dirty_ids[eng->asm_dirty_count++] = id;
+            eng->asm_dirty_ids[cnt] = id;
+            eng->asm_dirty_count = cnt + 1u;
         }
         else
         {
             eng->asm_dirty_count = 1025u;
         }
     }
-    eng->ident_asm_off[id] = off;
+    asm_off[id] = off;
 }
 
 typedef struct WfLazyStruct WfLazyStruct;

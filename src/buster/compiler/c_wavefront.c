@@ -1247,8 +1247,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     BUSTER_WF_FIRST(t->top_end_mask, 4096u),
                     BUSTER_WF_FIRST(t->amp_mask, 4096u),
                     BUSTER_WF_FIRST(t->comma_mask, 4096u),
-                    BUSTER_WF_FIRST(t->comma_p0_mask, 4096u),
-                    BUSTER_WF_FIRST(t->comma_p1_mask, 4096u),
                     BUSTER_WF_FIRST(t->rparen_mask, 4096u),
                     BUSTER_WF_FIRST(t->rparen_p0_mask, 4096u),
                     BUSTER_WF_FIRST(t->brace_depth, 4096u),
@@ -1310,6 +1308,15 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->sym_count = 1u;
             eng->pp_macro_gen = 1u;
             eng->cond_active_cidx = 255u;
+            if (!is_batch)
+            {
+                // Non-batch single-TU compiles skip dirty-ID tracking; any later wf_engine_reset_warm sees the overflow sentinel, falls back to memset, and resets to 0.
+                eng->sym_dirty_count = 2049u;
+                eng->tag_dirty_count = 1025u;
+                eng->bind_dirty_count = 4097u;
+                eng->ty_extra_dirty_count = 4097u;
+                eng->asm_dirty_count = 1025u;
+            }
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
             if (is_small || is_medium)
             {
