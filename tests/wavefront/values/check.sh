@@ -25,10 +25,10 @@
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
 # ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
-# stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
-# after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
+# stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
+# after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -39,81 +39,81 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
+brace_depth
+call_abi
+callee_save
+cl_elide
+compact_encode
+cond
+counter_args
+counter_if
+dense
+elide
+esc_range
+fold64
+fold_reloc
+hide_chain
+holes
+if_depth
 lit_prefix
 literals
-cond
-holes
+local_init
 narrow_cast
-stream_depth
-tiles
-dense
+nested_regs
+paren_depth
+pointee_addr
 pp_tmpl
+pragma_pack_body
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+str_char
+str_subscript
+stray
+stream_depth
+t1l_pp
+tiles
 two_phase
+ucn
 unity
 wide
 zero_fill
-counter_if
-counter_args
-splice_skip
-splice_skip_crlf
-str_subscript
-splice_token
-splice_token_crlf
-t1l_pp
-hide_chain
-elide
-static_linkage
-fold_reloc
-callee_save
-local_init
-fold64
-pointee_addr
-paren_depth
-if_depth
-ucn
-brace_depth
-pragma_pack_body
-nested_regs
-compact_encode
-cl_elide
-esc_range
-scalar_excess
-str_char
-stray
-call_abi
 "
 tiled="
-lit_prefix
-narrow_cast
-stream_depth
-tiles
+brace_depth
+call_abi
+callee_save
+cl_elide
+compact_encode
+counter_args
+counter_if
 dense
+elide
+fold64
+fold_reloc
+hide_chain
+lit_prefix
+local_init
+narrow_cast
+nested_regs
+paren_depth
+pointee_addr
 pp_tmpl
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+stream_depth
+t1l_pp
+tiles
 two_phase
 unity
 zero_fill
-counter_if
-counter_args
-splice_skip
-splice_skip_crlf
-splice_token
-splice_token_crlf
-t1l_pp
-hide_chain
-elide
-static_linkage
-fold_reloc
-callee_save
-local_init
-fold64
-pointee_addr
-paren_depth
-brace_depth
-nested_regs
-compact_encode
-cl_elide
-scalar_excess
-call_abi
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
