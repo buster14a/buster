@@ -555,6 +555,9 @@ compiled them all.
     values against clang, checks `objdump -d` on `compact_encode-wf.o` (zero `(bad)` decodes, compact `xor`/
     `disp0`/`disp8`/`imm8`/`0x0(%r13)`/`(%rsp)` SIB encodings, zero `%[abcd]h` misencodings), and verifies tile
     invariance from 16 to 80; `san` compiles `compact_encode.c` under ASan+UBSan.
+  - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
+    `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
+    so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
