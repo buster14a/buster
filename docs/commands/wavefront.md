@@ -397,6 +397,15 @@ compiled them all.
     `a00a9e09`, Lua's `lvm.c` retired 37 K fewer instructions (21.897 M to 21.860 M), Lua's batch 35 K fewer and
     `sqlite3.c` 0.9 K more; the gate corpora's objects are unchanged. Parenthesized chains stay below 256 nested
     parentheses, and `#if` chains use none.
+  - `brace_depth.c` ([#5418](https://github.com/buster14a/buster/issues/5418)): compound statements nested 253
+    deep inside function bodies, with and without a local a level, and unbraced `if`/`while`/`for` bodies at 252.
+    `WfTile.brace_depth` is a byte, and the control stack keeps 255 as the target depth of an unbraced body, so a
+    `{` at depth 255 read as that body (the program hung) and 256 wrapped to 0 (crashes, wrong code). The
+    structure scans fold their `{` bytes into an unsigned maximum (one masked `vpmaxub` a 64-token word) and test it
+    once a tile; a `{` holding 255 fails the compile with "braces nested 255 or more levels deep" and empties the
+    tile so nothing lowers it. `check.sh` requires that diagnostic at 254 to 257, 300, 511, 512 and 1000 nested
+    statements, where clang compiles and runs the unit. The executed cost is one instruction a full word plus 1, 5
+    and 8 a scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

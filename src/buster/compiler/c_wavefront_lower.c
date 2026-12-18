@@ -362,6 +362,28 @@ static inline __attribute__((always_inline)) void wf_paren_depth_check(WfEngine*
     }
 }
 
+// Brace depth limit (#5418): `brace_depth` holds each token's depth in a byte, and the control stack keeps 255 as the
+// target depth of a brace-less `if`/`while` body (`target_bdepth`), so a `{` at depth 255 would read as that sentinel
+// and depth 256 would wrap to 0. A `{` counts itself and the depth rises only at `{`, so nesting reaches 255 exactly
+// when some `{` holds the byte 255 (254 compound statements inside a function body). wf_structure_tile and its tail
+// fold their `{` bytes into a running unsigned maximum (one masked vpmaxub per word, no branch) and test it once at
+// the end, as the paren check does. The lowerer would misread the tile's wrapped depths (a hang or a crash), so the
+// failure also empties the tile: the stage that called the scan lowers nothing and stops at its next failure test.
+BUSTER_WF_COLD
+static void wf_brace_depth_fail_cold(WfEngine* eng)
+{
+    wf_fail_cold(eng, "braces nested 255 or more levels deep");
+    eng->tile->count = 0u;
+}
+
+static inline __attribute__((always_inline)) void wf_brace_depth_check(WfEngine* eng, __m512i lb_max)
+{
+    if (__builtin_expect(_mm512_cmpeq_epi8_mask(lb_max, _mm512_set1_epi8(-1)) != 0u, 0))
+    {
+        wf_brace_depth_fail_cold(eng);
+    }
+}
+
 BUSTER_WF_COLD
 static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, uint8_t cb, uint8_t cp, uint64_t prev_val)
 {
@@ -416,6 +438,7 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     _mm512_store_si512((void*)(bdepth + i), fb);
     _mm512_store_si512((void*)(pdepth + i), fp);
     wf_paren_depth_check(eng, _mm512_mask_min_epu8(_mm512_set1_epi8(-1), (__mmask64)((uint64_t)mp_l & vmask), _mm512_set1_epi8(-1), fp));
+    wf_brace_depth_check(eng, _mm512_maskz_mov_epi8((__mmask64)((uint64_t)mb_l & vmask), fb));
 
     const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
     const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -471,6 +494,7 @@ static void wf_structure_tile(WfEngine* eng)
     uint64_t prev_val = 0u;
     uint64_t amp_any = 0u;
     __m512i lp_min = _mm512_set1_epi8(-1);
+    __m512i lb_max = _mm512_setzero_si512();
 
     const uint32_t full_end = count & ~63u;
     uint32_t i = 0u;
@@ -521,6 +545,7 @@ static void wf_structure_tile(WfEngine* eng)
         _mm512_store_si512((void*)(bdepth + i), fb);
         _mm512_store_si512((void*)(pdepth + i), fp);
         lp_min = _mm512_mask_min_epu8(lp_min, mp_l, lp_min, fp);
+        lb_max = _mm512_mask_max_epu8(lb_max, mb_l, lb_max, fb);
 
         const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
         const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -540,6 +565,7 @@ static void wf_structure_tile(WfEngine* eng)
     eng->carry_brace = cb;
     eng->carry_paren = cp;
     wf_paren_depth_check(eng, lp_min);
+    wf_brace_depth_check(eng, lb_max);
     if (i < count)
     {
         amp_any |= wf_structure_tail_cold(eng, i, count, cb, cp, prev_val);
