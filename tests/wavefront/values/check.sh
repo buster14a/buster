@@ -20,6 +20,8 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
+# after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -33,6 +35,7 @@ units="
 literals
 cond
 holes
+stream_depth
 tiles
 dense
 pp_tmpl
@@ -69,6 +72,7 @@ scalar_excess
 str_char
 "
 tiled="
+stream_depth
 tiles
 dense
 pp_tmpl
