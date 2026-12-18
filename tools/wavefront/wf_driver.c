@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Lean standalone Wavefront Engine driver, Milestone 0/1 benchmark harness & Clang oracle test suite.
 #define _GNU_SOURCE
-#include "buster/compiler/c_wavefront.c"
+#include <buster/compiler/c_wavefront.c>
 #include "wf_cli.c"
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>

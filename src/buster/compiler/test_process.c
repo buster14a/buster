@@ -7,7 +7,7 @@
 // (test_write_file). They were the object writer's tests' until #5396 deleted the object writer; the linker's tests share
 // them. main.c includes this file after test_paths.h.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>

@@ -61,7 +61,7 @@
 // Its files go in a new directory under $TMPDIR (or /tmp), removed unless a check fails. The exit status is 1 if a
 // check fails.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>

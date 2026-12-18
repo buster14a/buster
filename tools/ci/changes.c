@@ -785,7 +785,7 @@ static void changes_step_gates(Text body, TextList* gates)
 
 // --- A unit's include closure ---
 
-// The repository's files that the translation unit at `unit` (under the root) includes, by `#include "buster/..."`
+// The repository's files that the translation unit at `unit` (under the root) includes, by `#include <buster/...>`
 // under src/, transitively, itself among them; paths as the root's, as the merge's list names them.
 static TextList changes_includes(const char* root, Text unit)
 {
@@ -804,7 +804,7 @@ static TextList changes_includes(const char* root, Text unit)
             Text line;
             while (text_next_line(source, &offset, &line))
             {
-                // ^[[:space:]]*#[[:space:]]*include[[:space:]]*"(buster/[^"]*)"
+                // ^[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](buster/[^>"\n]*)[>"]
                 size_t i = 0;
                 while (i < line.length && strchr(" \t\v\f\r", line.data[i]) != NULL)
                 {
@@ -827,17 +827,22 @@ static TextList changes_includes(const char* root, Text unit)
                     i += 1;
                 }
                 rest = (Text){ .data = line.data + i, .length = line.length - i };
-                if (include && text_starts_with(rest, "\"buster/"))
+                if (include && rest.length > 1 && (rest.data[0] == '"' || rest.data[0] == '<'))
                 {
-                    const char* name = rest.data + 1;
-                    const char* close = memchr(name, '"', rest.length - 1);
-                    if (close != NULL)
+                    const char terminator = rest.data[0] == '"' ? '"' : '>';
+                    const Text path_text = { .data = rest.data + 1, .length = rest.length - 1 };
+                    if (text_starts_with(path_text, "buster/"))
                     {
-                        Text included = {
-                            .data = name,
-                            .length = (size_t)(close - name),
-                        };
-                        list_append(&queue, text_concat(text_c("src/"), included));
+                        const char* name = path_text.data;
+                        const char* close = memchr(name, terminator, path_text.length);
+                        if (close != NULL)
+                        {
+                            Text included = {
+                                .data = name,
+                                .length = (size_t)(close - name),
+                            };
+                            list_append(&queue, text_concat(text_c("src/"), included));
+                        }
                     }
                 }
             }

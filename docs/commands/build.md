@@ -497,7 +497,7 @@ entry-point linkage and standalone access. Register the private file and its
 private descendants in the ownership assertions, check the complete edit plan,
 and update `tools/ci/changes.c` so runtime consumers keep their benchmark
 selection. Its standalone benchmark traversal follows literal
-`#include "buster/..."` paths; use that spelling for new implementation
+`#include <buster/...>` paths; use that spelling for new implementation
 includes, including nested implementation files. Compile the ordinary
 consumers and any configured fuzz DRIVER after changing the guards.
 

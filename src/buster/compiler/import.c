@@ -81,14 +81,14 @@
 //     import_library.
 //   - Linker scripts: import_script.
 
-#include "buster/base.h"
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #include <elf.h>
 
-#include "buster/compiler/inflate.h"
+#include <buster/compiler/inflate.h>
 
 // SFrame's section type (binutils 2.40 and later), which older <elf.h> don't have.
 #define BUSTER_IMPORT_SHT_GNU_SFRAME 0x6ffffff4

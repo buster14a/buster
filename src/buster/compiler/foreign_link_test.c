@@ -8,7 +8,7 @@
 // Every exact/vector resolution and lane count builds a fresh Link; their executable bytes must agree. GNU ld and
 // lld link and run the same inputs with --cross-check. Conversion failures are checked before any output is written.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 typedef struct ForeignLinkTestSource ForeignLinkTestSource;
 struct ForeignLinkTestSource
 {

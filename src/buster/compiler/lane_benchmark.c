@@ -52,7 +52,7 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 
-#include "buster/compiler/lane.c"
+#include <buster/compiler/lane.c>
 
 #define BUSTER_LANE_BENCHMARK_DEFAULT_LANES 8
 #define BUSTER_LANE_BENCHMARK_MAX_LANES 64

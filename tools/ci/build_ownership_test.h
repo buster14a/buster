@@ -88,6 +88,12 @@ static void check_ownership_include_fixtures(void)
         "// #include \"production.c\"\nconst char* p = \"#include production.c\";\n# /* before */ include/* after */\"nested/./input.h\"\n");
     valid = ownership_mark_includes(&graph, &graph.files[1], "#include \\\n \"../data/bytes.blob\"\n") && valid;
     valid = ownership_mark_includes(&graph, &graph.files[0], "#include \"../../../fixtures/raw.bin\"\n") && valid;
+    graph.files[1].fixture = false;
+    const bool angle = ownership_mark_includes(&graph, &graph.files[0], "#include <buster/compiler/nested/./input.h>\n");
+    if (!angle || !graph.files[1].fixture || ownership_mark_includes(&graph, &graph.files[0], "#include <buster/compiler/nested/input.h\n"))
+    {
+        fail("literal fixture closure missed an angle path or accepted an unterminated angle include");
+    }
     if (!valid || !graph.files[1].fixture || !graph.files[2].fixture || graph.files[3].fixture || !graph.files[4].fixture)
     {
         fail("literal fixture closure missed an arbitrary nested/outside path or accepted a commented include");

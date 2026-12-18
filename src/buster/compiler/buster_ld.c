@@ -24,7 +24,7 @@
 #include <sys/stat.h>
 
 #include "host_isa.h"
-#include "buster/compiler/string8.h"
+#include <buster/compiler/string8.h>
 
 #define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)
 #define BUSTER_S8_INIT(literal) { literal, BUSTER_COMPILE_TIME_STRING_LENGTH(literal) }
@@ -37,34 +37,34 @@
 #endif
 
 
-#include "buster/compiler/lane.c"
-#include "buster/compiler/link.c"
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
-#include "buster/compiler/executable.c"
-#include "buster/compiler/inflate.c"
-#include "buster/compiler/zstd_decompress.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/executable.c>
+#include <buster/compiler/inflate.c>
+#include <buster/compiler/zstd_decompress.c>
 #define BUSTER_LD_DAEMON 1
 // The resolution's shared arena, 64 GiB as the link's own (foreign_driver.c) rather than link-foreign's 1 TiB: the
 // daemon keeps each cached link's arenas, and their reservations, not their pages, bound how many it keeps (#5397: on
 // the 9700X 1 TiB a link left room for about 85 entries in the address space the daemon allows itself).
 #define BUSTER_FOREIGN_ARENA_BYTES (1ull << 36)
-#include "buster/compiler/foreign.c"
-#include "buster/compiler/foreign_unwind.c"
-#include "buster/compiler/foreign_gc.c"
-#include "buster/compiler/foreign_link.c"
-#include "buster/compiler/foreign_gc_link.c"
-#include "buster/compiler/foreign_unwind_dedup.c"
+#include <buster/compiler/foreign.c>
+#include <buster/compiler/foreign_unwind.c>
+#include <buster/compiler/foreign_gc.c>
+#include <buster/compiler/foreign_link.c>
+#include <buster/compiler/foreign_gc_link.c>
+#include <buster/compiler/foreign_unwind_dedup.c>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/foreign_unwind_dedup_link.c"
+#include <buster/compiler/foreign_unwind_dedup_link.c>
 #pragma clang diagnostic pop
-#include "buster/compiler/foreign_strings.c"
-#include "buster/compiler/foreign_strings_link.c"
-#include "buster/compiler/foreign_relink.c"
-#include "buster/compiler/foreign_driver.c"
-#include "buster/compiler/main_response.c"
-#include "buster/compiler/buster_ld_daemon.c"
+#include <buster/compiler/foreign_strings.c>
+#include <buster/compiler/foreign_strings_link.c>
+#include <buster/compiler/foreign_relink.c>
+#include <buster/compiler/foreign_driver.c>
+#include <buster/compiler/main_response.c>
+#include <buster/compiler/buster_ld_daemon.c>
 
 #if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
 void __wrap___register_frame_info(const void* begin, void* object);

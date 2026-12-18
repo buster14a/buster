@@ -7,7 +7,7 @@
 //   Single-TU compiles record zero-copy slices into eng->src (BUSTER_WF_IDENT_SRC_BIT) instead of copying to str_pool.
 #pragma once
 
-#include "buster/compiler/c_wavefront_base.h"
+#include <buster/compiler/c_wavefront_base.h>
 
 static const char* const wf_keywords[BUSTER_WF_KW_COUNT] = {
     "void",

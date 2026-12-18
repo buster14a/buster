@@ -21,7 +21,7 @@
 // Fenced TSC ticks cover the same pipeline plus its wall-clock reads; they are elapsed reference ticks, not core cycles.
 // Pin externally to CPU 2 and acquire the approved host's shared lock separately for each invocation.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #define BUSTER_FOREIGN_STRINGS_BENCHMARK_LITERAL_BYTES 32
 #define BUSTER_FOREIGN_STRINGS_BENCHMARK_UNIT_LITERALS 256
 #define BUSTER_FOREIGN_STRINGS_BENCHMARK_MAX_LITERALS (1u << 20)
