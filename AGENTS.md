@@ -22,19 +22,21 @@ while preserving correctness and generated-program quality.
 
 **Single-core `0C` throughput comes first** (strictly single-threaded, cold
 fresh process, full C17 conformance, standalone `.o` output, runtime-quality
-gate intact). In every throughput review, plan or roadmap, start from Zen 5
-silicon arithmetic (`cyc/B`, `cyc/tok`, `IPC`, `bmiss/tok`, L1/L2/L3 bandwidth
-against 8-wide dispatch and 4×512-bit SIMD peak — today, planned and
-irreducible hardware floor, with measured rows marked) before triaging
-incremental backlog tickets or pitching multicore or relaxed-constraint
-multipliers. Never treat current pass boundaries as fixed or extrapolate
-narrow-tweak `NO-GO` gates into "little single-core headroom left": while
-`IPC << 4` or any stage burns `>> 0.25 cyc/B`, ask which whole passes, memory
-round-trips or pointer indirections can be deleted (fused streaming stages,
-SIMD raw-input matching, direct-payload tables, fast-path bypasses) and propose
-falsifiable `0C` censuses for them up front. Put multicore scaling and
-relaxed-constraint wins strictly second, and claim a single-core ceiling only
-when derived from explicit bottom-up silicon arithmetic.
+gate intact). In every throughput review, plan or roadmap, start from explicit
+bottom-up Zen 5 silicon arithmetic (`insns/tok`, `bmiss/tok` at `25.6–35`
+cycles per mispredict, `IPC`, `L1I <= 32 KiB`, Op-Cache, `L2DC` and cold
+`kernel` — measured today, planned and irreducible hardware floor, with
+measured rows marked and single-stage ownership) before triaging incremental
+backlog tickets or pitching multicore or relaxed-constraint multipliers. Never
+invent a top-down GB/s headline and back-fit gates that do not sum to it, and
+always check existing `buster-performance` records and single-stage ceilings
+before filing issues or spending 9700X lock time. Challenge pass boundaries
+with falsifiable `0C` censuses rather than treating them as fixed, while
+distinguishing true overhead from sequential L1/L2 vectorization buffers
+(`WfTile`, `T1S` SoA, `WfMop` + 16-wide `wf_encode_flush`, branchless `PP`
+literal copy) that beat scalar pass deletion on Zen 5. Put multicore scaling
+and relaxed-constraint wins strictly second, and claim a single-core ceiling
+only when derived from explicit bottom-up `(insns/tok, bmiss/tok)` arithmetic.
 
 `main` holds the linker (`link-foreign` and `buster-ld`: the link
 representation, the import, the foreign linker and the executable writer), whose
