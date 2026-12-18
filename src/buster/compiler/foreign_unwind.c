@@ -800,7 +800,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
     return result;
 }
 
-static __attribute__((unused)) ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, Arena* arena, ForeignUnwind* output)
+static BUSTER_MAYBE_UNUSED ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, Arena* arena, ForeignUnwind* output)
 {
     return foreign_unwind_prune_mode(input, false, arena, output);
 }

@@ -1628,7 +1628,7 @@ static bool linker_script_parse_top(LinkerScriptParser* parser)
 
 // Parses `content` (a linker script's bytes, kept in `arena`) into a tree there: null with `*error_offset` at
 // the first offense on failure.
-static __attribute__((unused)) LinkerScript* linker_script_parse(String8 content, Arena* arena, uint64_t* error_offset)
+static BUSTER_MAYBE_UNUSED LinkerScript* linker_script_parse(String8 content, Arena* arena, uint64_t* error_offset)
 {
     LinkerScript* result = arena_push(arena, sizeof(LinkerScript), 8);
     if (result != NULL)
@@ -1658,7 +1658,7 @@ static __attribute__((unused)) LinkerScript* linker_script_parse(String8 content
 static bool linker_script_glob(String8 pattern, String8 text);
 
 // Whether any input description pattern in `script` matches the section `name` (a /DISCARD/'s included).
-static __attribute__((unused)) bool linker_script_matches_name(const LinkerScript* script, String8 name)
+static BUSTER_MAYBE_UNUSED bool linker_script_matches_name(const LinkerScript* script, String8 name)
 {
     bool result = false;
     for (uint32_t i = 0; !result && i < script->item_count; i += 1)
@@ -1693,7 +1693,7 @@ static __attribute__((unused)) bool linker_script_matches_name(const LinkerScrip
 }
 
 // Whether any plain assignment in `script` defines `name`.
-static __attribute__((unused)) bool linker_script_defines(const LinkerScript* script, String8 name)
+static BUSTER_MAYBE_UNUSED bool linker_script_defines(const LinkerScript* script, String8 name)
 {
     bool result = false;
     for (uint32_t i = 0; !result && i < script->defined_count; i += 1)
@@ -1705,7 +1705,7 @@ static __attribute__((unused)) bool linker_script_defines(const LinkerScript* sc
 }
 
 // Whether any PROVIDE in `script` offers `name`.
-static __attribute__((unused)) bool linker_script_provides(const LinkerScript* script, String8 name)
+static BUSTER_MAYBE_UNUSED bool linker_script_provides(const LinkerScript* script, String8 name)
 {
     bool result = false;
     for (uint32_t i = 0; !result && i < script->provided_count; i += 1)
@@ -1761,7 +1761,7 @@ static bool linker_script_class_match(const char* pattern, uint64_t length, uint
 }
 
 // Whether the whole of `text` matches the section pattern `pattern` (`*`, `?` and `[...]` globs, as GNU ld's).
-static __attribute__((unused)) bool linker_script_glob(String8 pattern, String8 text)
+static BUSTER_MAYBE_UNUSED bool linker_script_glob(String8 pattern, String8 text)
 {
     bool result = false;
     uint64_t p = 0;

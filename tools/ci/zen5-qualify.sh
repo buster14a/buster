@@ -230,7 +230,7 @@ capture()
     current=${BUSTER_COMPILER:?}
     builds=${BUSTER_BENCHMARK_BUILDS:?}
     bundle=$(realpath "$bundle")
-    cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/zen5-capabilities.c" -o "$work/capabilities"
+    cc -std=c17 -O2 -Wall -Wextra -Werror -I"$root/src" -march=x86-64 -mtune=generic "$root/tools/ci/zen5-capabilities.c" -o "$work/capabilities"
     "$work/capabilities" > "$output/capabilities.tsv"
     cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/measurement-bundle.c" -o "$work/measurement-bundle"
     "$work/measurement-bundle" verify "$bundle" "$bundle/identity.tsv"

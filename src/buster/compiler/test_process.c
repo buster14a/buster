@@ -170,7 +170,7 @@ static String8 test_read_file(Arena* arena, const char* path)
 }
 
 // Writes `size` bytes to the file at `path`, created or truncated: whether every byte was written and the file closed.
-static __attribute__((unused)) bool test_write_file(const char* path, const void* bytes, uint64_t size)
+static BUSTER_MAYBE_UNUSED bool test_write_file(const char* path, const void* bytes, uint64_t size)
 {
     const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     uint64_t written = 0;
@@ -189,7 +189,7 @@ static __attribute__((unused)) bool test_write_file(const char* path, const void
 // What runs a shared library of test-link's (LinkProgramOptions.shared): a program that clang builds into `path`, which
 // loads the library its first argument names (dlopen) and calls its buster_library_main with main's arguments,
 // returning its status (99 if it can't). Whether clang built it.
-static __attribute__((unused)) bool test_harness(const char* directory, char* path, uint64_t capacity, bool keep)
+static BUSTER_MAYBE_UNUSED bool test_harness(const char* directory, char* path, uint64_t capacity, bool keep)
 {
     static const char source[] = "#include <dlfcn.h>\n"
                                  "#include <stdio.h>\n"

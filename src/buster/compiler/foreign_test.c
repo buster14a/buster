@@ -1320,7 +1320,7 @@ static void foreign_test_pie_end(ForeignTestLine* line, ForeignTestSystem* syste
 // Copies each unit's object of a generated program (clang's, link_program.c) into `directory` as <name>_u<unit>.o.
 static bool foreign_test_write_program(const LinkProgram* program, uint32_t unit_count, const char* directory, const char* name, ForeignTestPath* paths, Arena* arena)
 {
-    (void)arena;
+    BUSTER_UNUSED(arena);
     bool result = true;
     for (uint32_t unit = 0; result && unit < unit_count; unit += 1)
     {
@@ -1600,7 +1600,7 @@ static void foreign_test_compile(const char* directory, bool* c, bool* cplusplus
         *c = *c && (is_cplusplus || compiled);
         *cplusplus = *cplusplus && (!is_cplusplus || compiled);
     }
-    (void)arena;
+    BUSTER_UNUSED(arena);
 }
 
 // A path in the test's directory.
@@ -2442,7 +2442,7 @@ static const char* volatile foreign_test_watched;
 
 static void foreign_test_report_hang(int signal_number)
 {
-    (void)signal_number;
+    BUSTER_UNUSED(signal_number);
     char message[256];
     const int length = snprintf(message, sizeof(message), "test-foreign: %s didn't finish in %d s\n", foreign_test_watched, BUSTER_FOREIGN_TEST_TIMEOUT_SECONDS);
     if (length > 0 && write(STDOUT_FILENO, message, (size_t)length) < 0)
@@ -3829,7 +3829,7 @@ static int run_foreign_tests(int argc, char** argv)
             char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
             snprintf(output, sizeof(output), "%s.rm", directory);
             test_run(remove, "/dev/null", "/dev/null");
-            (void)output;
+            BUSTER_UNUSED(output);
         }
         else
         {

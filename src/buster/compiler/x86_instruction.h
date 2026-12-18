@@ -11,6 +11,7 @@
 // the form table with x86_form_description.
 #pragma once
 
+#include <buster/base.h>
 #include <stdint.h>
 
 // A general register's number: RAX = 0 ... R15 = 15.
@@ -241,7 +242,7 @@ static const X86FormDescription x86_form_descriptions[X86_FORM_COUNT] = { BUSTER
 #undef BUSTER_X86_FORM_DESCRIPTION
 
 // The form table's row of a form, with or without FS's override (and with or without the fixup flag).
-static inline __attribute__((unused)) const X86FormDescription* x86_form_description(uint32_t form)
+static inline BUSTER_MAYBE_UNUSED const X86FormDescription* x86_form_description(uint32_t form)
 {
     uint32_t row = form & BUSTER_X86_FORM_NUMBER;
     row -= row >= BUSTER_X86_FORM_FS ? BUSTER_X86_FORM_FS : 0;

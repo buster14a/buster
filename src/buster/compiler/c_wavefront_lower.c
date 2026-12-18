@@ -5575,7 +5575,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
                     if (rsz == 3u && wf_ty_size_log2(rty) < 3u)
                     {
                         const WfVal cv = wf_emit_cast_cold(eng, wf_val_pack(r_safe, 0u, rty, 0), wf_ty_scalar(3u, (rty & BUSTER_WF_TY_UNSIGNED) != 0u), r_safe);
-                        (void)cv;
+                        BUSTER_UNUSED(cv);
                     }
                 }
                 if ((lty & BUSTER_WF_TY_PTR_MASK) != 0u && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN))
@@ -15718,7 +15718,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         dty = wf_make_array_type_cold(eng, dty, fp_dims[di]);
                     }
                 }
-                (void)fp_unsized;
+                BUSTER_UNUSED(fp_unsized);
             }
             else if (p < stmt_semi && kinds[p] == WF_TOK_IDENT)
             {
@@ -17662,7 +17662,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
 static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
 {
-    (void)trace_on;
+    BUSTER_UNUSED(trace_on);
     const uint8_t* const restrict kinds = tile->kind;
     const uint8_t* const restrict bdepths = tile->brace_depth;
     const uint32_t* const restrict datas = tile->data;
@@ -18419,7 +18419,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         }
     }
 #else
-    (void)mops_before;
+    BUSTER_UNUSED(mops_before);
 #endif
 
     wf_bind_pop_to(eng, 0u);

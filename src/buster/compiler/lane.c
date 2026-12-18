@@ -65,6 +65,7 @@
 // same shortage, which the affinity mask doesn't show: a lane whose wait ran out the mwaitx budget while the machine had
 // more runnable threads than the process's CPUs sleeps at once for its next waits as well (BUSTER_LANE_STARVED_WAITS).
 
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -192,12 +193,12 @@ struct Arena
 // Pushes make their prefix writable; the kernel allocates physical pages on first touch: the first
 // BUSTER_ARENA_SMALL_BYTES in base pages, and the rest in huge pages. Returns an arena without capacity, in which every
 // push fails, if the address space can't be reserved.
-static __attribute__((unused)) Arena arena_reserve(uint64_t capacity);
+static BUSTER_MAYBE_UNUSED Arena arena_reserve(uint64_t capacity);
 // arena_reserve with the first `small` bytes in base pages (a multiple of BUSTER_ARENA_PAGE_BYTES, at least
 // BUSTER_ARENA_SMALL_BYTES), for a table that usually stays below what a huge page is worth: the kernel clears a huge
 // page whole when it is first touched, which costs as much as about 750 KB of base pages on the 9700X. The thread's
 // arena_small_floor, if larger, takes the place of `small`.
-static __attribute__((unused)) Arena arena_reserve_small(uint64_t capacity, uint64_t small);
+static BUSTER_MAYBE_UNUSED Arena arena_reserve_small(uint64_t capacity, uint64_t small);
 // One of the tables arena_reserve_tables lays out: its `bytes`, of which the first `small` (with the minimum and the floor
 // of arena_reserve_small's) are base pages and the rest huge pages, as in an arena of its own from arena_reserve_small.
 // The reservation sets `base`, or leaves it null if it fails.
@@ -217,7 +218,7 @@ struct ArenaTable
 // tables. Its commit is charged only where commit charge is bounded (#1521: strict overcommit or a finite RLIMIT_DATA),
 // as the kernel ignores the mapping's MAP_NORESERVE there. Returns an arena without capacity, and the bases null, if the
 // address space can't be reserved or the commit is refused (which sets arena_commit_refused).
-static __attribute__((unused)) Arena arena_reserve_tables(ArenaTable* tables, uint32_t count);
+static BUSTER_MAYBE_UNUSED Arena arena_reserve_tables(ArenaTable* tables, uint32_t count);
 
 // The base pages every arena the thread reserves starts with, at least (0 for BUSTER_ARENA_SMALL_BYTES alone; a
 // multiple of BUSTER_ARENA_PAGE_BYTES). A thread whose arenas each hold a small and sparse part of its work, as a lane
@@ -292,7 +293,7 @@ _Thread_local ArenaPool* arena_pool;
 static _Thread_local ArenaPool* arena_pool;
 #endif
 // Unmaps the arenas `pool` holds, and leaves it empty.
-static __attribute__((unused)) void arena_pool_release(ArenaPool* pool);
+static BUSTER_MAYBE_UNUSED void arena_pool_release(ArenaPool* pool);
 // The process's pages (#1109), set once at its start, before any arena is reserved: on a virtual machine (CPUID's
 // hypervisor bit), transparent huge pages off for the whole process (PR_SET_THP_DISABLE, which MADV_HUGEPAGE doesn't
 // override, and which the processes it starts inherit), so that the arenas take base pages. `setting`,
@@ -303,7 +304,7 @@ static __attribute__((unused)) void arena_pool_release(ArenaPool* pool);
 // It also reads the kernel's release, which says whether a reservation can be mapped base pages
 // (arena_stack_base_pages), and for a command that `compiles` a source (or links other compilers' objects), whether
 // its arenas take huge pages unadvised (arena_pages_unadvised).
-static __attribute__((unused)) void arena_page_policy(const char* setting, bool compiles);
+static BUSTER_MAYBE_UNUSED void arena_page_policy(const char* setting, bool compiles);
 // Whether arena_page_policy found the host busy (#672): then every arena the process reserves is advised base pages
 // (MADV_NOHUGEPAGE over its mapping) and never huge ones, which --time-stages reports as `busy`. Set once, before the
 // process starts any thread; main.c's units share it. BUSTER_TEST_HOST_BUSY ("1" or "0") decides it instead, for tests.
@@ -394,19 +395,19 @@ static bool arena_pages_unadvised;
 // addresses the kernel maps a process's memory at unasked (BUSTER_ARENA_MAX_CAPACITY), so that reading or writing what a
 // push returns faults: only code that pushes and writes nothing in what it pushes may run on it. Its addresses are in no
 // object, so compare or subtract them only as integers.
-static __attribute__((unused)) Arena arena_measure(void);
+static BUSTER_MAYBE_UNUSED Arena arena_measure(void);
 // Unmaps the arena, or puts it in the thread's pool (arena_pool), and leaves it without capacity.
-static __attribute__((unused)) void arena_release(Arena* arena);
+static BUSTER_MAYBE_UNUSED void arena_release(Arena* arena);
 // `size` bytes at the first address from base + length that is a multiple of `alignment`, a power of two. Returns 0 and
 // leaves the arena as it was if they don't fit or the alignment isn't a power of two. The bytes aren't cleared: they
 // are zero only where no push since the arena's reservation took them (past its peak): a fresh mapping's pages are
 // zero, and so are a pooled arena's, whose pages the pool discards.
-static __attribute__((unused)) void* arena_push(Arena* arena, uint64_t size, uint64_t alignment);
+static BUSTER_MAYBE_UNUSED void* arena_push(Arena* arena, uint64_t size, uint64_t alignment);
 // `count` elements of `element_bytes` each; 0, as from arena_push, if count * element_bytes overflows.
-static __attribute__((unused)) void* arena_push_array(Arena* arena, uint64_t count, uint64_t element_bytes, uint64_t alignment);
+static BUSTER_MAYBE_UNUSED void* arena_push_array(Arena* arena, uint64_t count, uint64_t element_bytes, uint64_t alignment);
 #define BUSTER_ARENA_PUSH_ARRAY(arena, Type, count) ((Type*)arena_push_array((arena), (count), sizeof(Type), _Alignof(Type)))
 // Frees what was pushed since the arena's length was `length`. Its pages stay committed for the next pushes.
-static __attribute__((unused)) void arena_pop_to(Arena* arena, uint64_t length);
+static BUSTER_MAYBE_UNUSED void arena_pop_to(Arena* arena, uint64_t length);
 // The most bytes arena_clear clears in place: past them, the whole pages of a longer stretch go back to the kernel.
 #define BUSTER_ARENA_CLEAR_BYTES (1ull << 20)
 // Makes `size` writable bytes of an arena's own mapping zero again, as a push expects of bytes no push took: cleared in
@@ -414,29 +415,29 @@ static __attribute__((unused)) void arena_pop_to(Arena* arena, uint64_t length);
 // them zero where they are next touched. For memory its owner keeps from one use to the next and knows the written
 // extent of (#3070: a units lane's preprocessor): clearing what one use wrote costs its bytes, where the pool's discard
 // of an arena costs a walk of its mapping and a fault for every page the next use touches (arena_release).
-static __attribute__((unused)) void arena_clear(uint8_t* bytes, uint64_t size);
+static BUSTER_MAYBE_UNUSED void arena_clear(uint8_t* bytes, uint64_t size);
 // Sets the arena's length to `length`, at most its peak, and leaves every byte past it zero (arena_clear of those up to
 // the peak, which becomes `length`), so that the arena's next pushes find what a fresh arena's do. Only for the arena's
 // owner, and only where no copy of the arena pushed past its peak, which a push through a copy doesn't move.
-static __attribute__((unused)) void arena_rewind(Arena* arena, uint64_t length);
+static BUSTER_MAYBE_UNUSED void arena_rewind(Arena* arena, uint64_t length);
 // Whether every byte past the arena's length is still as the kernel mapped it, zero: the arena owns its mapping (not
 // borrowed storage, whose owner may have written it), and no push through it has reached past its length since its pages
 // were mapped, or discarded by the pool. A push through a copy of the arena doesn't move its peak, so only a caller that
 // knows no copy pushed past its length may take the answer for its next pushes' bytes (#628: the C driver's arena).
-static __attribute__((unused)) bool arena_untouched(const Arena* arena);
+static BUSTER_MAYBE_UNUSED bool arena_untouched(const Arena* arena);
 // Gives the kernel back the pages that pushes touched past the arena's length, from the first huge page boundary past it,
 // which the kernel maps again, zero, wherever a later push touches them: for an arena whose next users touch far fewer
 // of its pages than its last ones (#628: the C driver's scratch, which the reader and check_program take to 77 MB of
 // sqlite3.c's and the backend after them to 24 MB). Borrowed storage, and an arena whose writable extent is unknown, keep
 // their pages. The peak stays where it was: past the length, the pages up to the boundary still hold what was written.
-static __attribute__((unused)) void arena_discard(Arena* arena);
+static BUSTER_MAYBE_UNUSED void arena_discard(Arena* arena);
 // arena_discard in whole huge pages (#777): from the first huge page boundary past the length to the last one at or
 // below the peak, for an arena whose next user pushes as far again, a lane of the C driver's units with another unit to
 // compile. The huge page a discard frees part of is split by the kernel into base pages, which later pushes fault in
 // one at a time: by one lane, synth's units took 130 thousand faults more for them on the 9700X. That huge page is
 // kept, at most 2 MB: freeing it whole made each unit take a fresh one, cleared by the kernel, and synth's link by 8
 // lanes took 4.3% longer than with arena_discard, where keeping it took 2.2% less.
-static __attribute__((unused)) void arena_discard_huge(Arena* arena);
+static BUSTER_MAYBE_UNUSED void arena_discard_huge(Arena* arena);
 // Warm arenas (#2850): arenas whose pages outlive the process. The kernel clears every page a process touches for the
 // first time, which is the first cost of a large unit's compile (sqlite3.c's writes 250 MB so); a file of a tmpfs
 // keeps its pages when the process that wrote them has gone, and the next process maps them as they are. On the 9700X,
@@ -521,27 +522,27 @@ static ArenaWarm arena_warm;
 // BUSTER_ARENA_WARM_FILL among `flags`. Returns whether this call began the process's warm arenas, which a call with
 // neither a directory nor the fill doesn't, nor one while an earlier call's stand: the caller it returns true to ends
 // them with arena_warm_end.
-static __attribute__((unused)) bool arena_warm_begin(const char* directory, uint32_t flags);
+static BUSTER_MAYBE_UNUSED bool arena_warm_begin(const char* directory, uint32_t flags);
 // Ends what arena_warm_begin began, once the warm arenas reserved since are released (while one isn't, it does nothing):
 // the claimed file is closed, which frees it for another process, and the next arena_warm_begin begins anew.
-static __attribute__((unused)) void arena_warm_end(void);
+static BUSTER_MAYBE_UNUSED void arena_warm_end(void);
 // arena_reserve whose memory is `slot`'s part of the process's claimed file, below BUSTER_ARENA_WARM_SLOTS; or an
 // ordinary arena where no file is claimed and no fill asked for, the slot holds an arena already, or the capacity is one
 // the address space cuts short or the base pages hold whole.
-static __attribute__((unused)) Arena arena_reserve_warm(uint64_t capacity, uint32_t slot);
+static BUSTER_MAYBE_UNUSED Arena arena_reserve_warm(uint64_t capacity, uint32_t slot);
 // Gives up the lock on the claimed file, whose pages the process's warm arenas no longer write: for a process to call
 // once its work is done, where its address space outlives it (lane_exit_helper_start), so that the next process finds
 // the file free.
-static __attribute__((unused)) void arena_warm_unlock(void);
+static BUSTER_MAYBE_UNUSED void arena_warm_unlock(void);
 // Keeps the executable's .bss in base pages (#652), for a compile's commands to call first: it is 220 MB of statics, the
 // tests' and benchmarks' arrays among them, of which a compile writes 11 pages whatever its size (an empty file's -c as
 // sqlite3.c's: the C driver's state, the parser's tables), in three 2 MB stretches. With transparent huge pages `always`,
 // as on the 9700X, the first write in two of them took a huge page each: 4 MB cleared for 44 KB of statics.
-static __attribute__((unused)) void arena_static_base_pages(void);
+static BUSTER_MAYBE_UNUSED void arena_static_base_pages(void);
 // Reads the process's RLIMIT_AS once, for every later reservation and pool of the process (ArenaLimits, #652): for a
 // compile's commands to call first, before they start any thread. A setrlimit after it, or another process's prlimit,
 // changes no reservation's share.
-static __attribute__((unused)) void arena_limits_fix(void);
+static BUSTER_MAYBE_UNUSED void arena_limits_fix(void);
 
 // The bytes arena_reserve maps for `capacity`: whole pages, and past BUSTER_ARENA_SMALL_BYTES room to align the huge
 // pages, or else an inaccessible page on each side of them.
@@ -746,7 +747,7 @@ static void arena_pool_limits(ArenaPool* pool)
     }
 }
 
-static __attribute__((unused)) void arena_limits_fix(void)
+static BUSTER_MAYBE_UNUSED void arena_limits_fix(void)
 {
     arena_limits = (ArenaLimits){
         .fixed = true,
@@ -775,7 +776,7 @@ static uint64_t arena_reservation_limit(void)
 
 // " under an address-space limit (...) of N MiB" where RLIMIT_AS is finite, for a reservation's failure to name the limit
 // that refused it (#1118), or else an empty string.
-static __attribute__((unused)) void arena_limit_text(char* text, uint64_t size)
+static BUSTER_MAYBE_UNUSED void arena_limit_text(char* text, uint64_t size)
 {
     struct rlimit space;
     text[0] = 0;
@@ -785,7 +786,7 @@ static __attribute__((unused)) void arena_limit_text(char* text, uint64_t size)
     }
 }
 
-static __attribute__((unused)) void arena_report_failure(FILE* stream, const char* operation, uint64_t requested)
+static BUSTER_MAYBE_UNUSED void arena_report_failure(FILE* stream, const char* operation, uint64_t requested)
 {
     const ArenaFailure failure = arena_failure;
     char limit[96] = "";
@@ -1527,7 +1528,7 @@ static Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
 // contexts, more than the fixed include-depth limit. If even that shape cannot be admitted, initialization fails. Once
 // a commit of the thread's has been refused (arena_commit_refused), the shape is the compact one, as with compact
 // reservations: these tables are committed whole.
-static __attribute__((unused)) uint32_t arena_capacity_shift(uint64_t largest)
+static BUSTER_MAYBE_UNUSED uint32_t arena_capacity_shift(uint64_t largest)
 {
     const uint64_t reservation = arena_reservation_limit();
     const uint64_t limit = arena_commit_refused && reservation > BUSTER_ARENA_COMPACT_BYTES ? BUSTER_ARENA_COMPACT_BYTES : reservation;
@@ -2508,7 +2509,7 @@ LaneProcess lane_process = { .fail_at = UINT32_MAX };
 // The threads the process's lanes started (LaneProcess.threads_created), written at its exit to the file
 // BUSTER_TEST_THREADS names, for the tests that count a command's threads (#652): a library preloaded into a dynamic
 // executable counts its calls of pthread_create too, which a static one doesn't load.
-static __attribute__((destructor, unused)) void lane_threads_report(void)
+static __attribute__((destructor)) BUSTER_MAYBE_UNUSED void lane_threads_report(void)
 {
     const char* path = getenv("BUSTER_TEST_THREADS");
     FILE* file = path != 0 ? fopen(path, "w") : 0;
@@ -2532,8 +2533,8 @@ struct Scratch
 
 // Scratch memory from one of the thread's scratch arenas that isn't `conflict` (the arena the caller pushes its results
 // into, or 0), until scratch_end frees it. If the arena can't be reserved, its pushes fail.
-static __attribute__((unused)) Scratch scratch_begin(const Arena* conflict);
-static __attribute__((unused)) void scratch_end(Scratch scratch);
+static BUSTER_MAYBE_UNUSED Scratch scratch_begin(const Arena* conflict);
+static BUSTER_MAYBE_UNUSED void scratch_end(Scratch scratch);
 
 static Scratch scratch_begin(const Arena* conflict)
 {
@@ -2716,28 +2717,28 @@ struct LaneSession
 };
 
 // The calling thread's lane: its index, and the group's size.
-static __attribute__((unused)) uint32_t lane_index(void);
-static __attribute__((unused)) uint32_t lane_count(void);
+static BUSTER_MAYBE_UNUSED uint32_t lane_index(void);
+static BUSTER_MAYBE_UNUSED uint32_t lane_count(void);
 // Waits for every lane of the group. With one lane, returns at once.
-static __attribute__((unused)) void lane_sync(void);
+static BUSTER_MAYBE_UNUSED void lane_sync(void);
 // Every lane gets source_lane's value. Like lane_sync, it waits for every lane.
-static __attribute__((unused)) uint64_t lane_broadcast(uint64_t value, uint32_t source_lane);
+static BUSTER_MAYBE_UNUSED uint64_t lane_broadcast(uint64_t value, uint32_t source_lane);
 // The lane that runs narrow task `task_index` of several spread over the lanes, each of which then broadcasts its
 // task's result from that lane.
-static __attribute__((unused)) uint32_t lane_from_task_index(uint64_t task_index);
+static BUSTER_MAYBE_UNUSED uint32_t lane_from_task_index(uint64_t task_index);
 // This lane's part of [0, count): contiguous, in lane order, the first count % lane_count() parts one longer.
-static __attribute__((unused)) Range64 lane_range(uint64_t count);
+static BUSTER_MAYBE_UNUSED Range64 lane_range(uint64_t count);
 // The same, split by cost: cost_prefix holds the inclusive prefix sums of the items' costs (so it never decreases), and
 // each item goes to the lane whose share of the total cost holds the item's midpoint. Each part's cost is then within
 // the largest item's of an equal share. Without any cost, it is lane_range's split.
-static __attribute__((unused)) Range64 lane_range_by_cost(const uint64_t* cost_prefix, uint64_t count);
+static BUSTER_MAYBE_UNUSED Range64 lane_range_by_cost(const uint64_t* cost_prefix, uint64_t count);
 // Part `part` of [0, count) cut into `parts`: what lane_range would give lane `part` of a group of `parts` lanes.
-static __attribute__((unused)) Range64 range_part(uint64_t count, uint64_t part, uint64_t parts);
+static BUSTER_MAYBE_UNUSED Range64 range_part(uint64_t count, uint64_t part, uint64_t parts);
 // The same by cost: what lane_range_by_cost would give that lane.
-static __attribute__((unused)) Range64 range_part_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t part, uint64_t parts);
+static BUSTER_MAYBE_UNUSED Range64 range_part_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t part, uint64_t parts);
 // How many parts lane_parts_by_cost cuts `count` items into: BUSTER_LANE_PARTS_PER_LANE per lane, but no more than the
 // items, and one part (none without items) with one lane.
-static __attribute__((unused)) uint64_t lane_part_count(uint64_t count);
+static BUSTER_MAYBE_UNUSED uint64_t lane_part_count(uint64_t count);
 // Cuts [0, count) by cost into lane_part_count(count) parts, as range_part_by_cost cuts, and returns how many. The
 // parts are contiguous and in canonical order: part i is [boundaries[i], boundaries[i + 1]), and boundaries gets
 // parts + 1 values. order gets the parts in the order to take them: the costliest first (the first of them on a tie),
@@ -2752,35 +2753,35 @@ static __attribute__((unused)) uint64_t lane_part_count(uint64_t count);
 //         const uint32_t part = order[taken];
 //         ... the items from boundaries[part] to boundaries[part + 1] ...
 //     }
-static __attribute__((unused)) uint64_t lane_parts_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t* boundaries, uint32_t* order);
+static BUSTER_MAYBE_UNUSED uint64_t lane_parts_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t* boundaries, uint32_t* order);
 // lane_parts_by_cost's parts and order for a group of `lanes` lanes (BUSTER_LANE_MAX_COUNT for more, as no group has
 // more), made by the calling thread alone, and how many: for a phase cut before its lanes start, whose lanes then take
 // the parts with no sync before their first take (the first lane may read the costliest part while the others
 // wake). The lanes read boundaries and order as lane_run's dispatch publishes them.
-static __attribute__((unused)) uint64_t parts_by_cost(const uint64_t* cost_prefix, uint64_t count, uint32_t lanes, uint64_t* boundaries, uint32_t* order);
+static BUSTER_MAYBE_UNUSED uint64_t parts_by_cost(const uint64_t* cost_prefix, uint64_t count, uint32_t lanes, uint64_t* boundaries, uint32_t* order);
 // The same for `parts` parts (no more than `count`, and at most BUSTER_LANE_MAX_PARTS), whatever the lanes: for a caller
 // whose parts are fewer per lane than lane_parts_by_cost's (a team that grows as it goes).
-static __attribute__((unused)) uint64_t parts_cut_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t parts, uint64_t* boundaries, uint32_t* order);
+static BUSTER_MAYBE_UNUSED uint64_t parts_cut_by_cost(const uint64_t* cost_prefix, uint64_t count, uint64_t parts, uint64_t* boundaries, uint32_t* order);
 // The next number this lane takes from its group's counter: 0, 1, 2, ... across the group's lanes, and `parts` or more
 // once they are all taken. Every lane of the group takes until it gets `parts` or more, and then no more until the
 // lanes have synced: the last take of the loop resets the counter for the next one.
-static __attribute__((unused)) uint64_t lane_take(uint64_t parts);
+static BUSTER_MAYBE_UNUSED uint64_t lane_take(uint64_t parts);
 // Makes the calling thread a group of one (lane 0 of 1, which syncs with no one), to run a phase alone while the rest of
 // its group does something else, and returns its lane for lane_restore.
-static __attribute__((unused)) Lane lane_alone(void);
-static __attribute__((unused)) void lane_restore(Lane lane);
+static BUSTER_MAYBE_UNUSED Lane lane_alone(void);
+static BUSTER_MAYBE_UNUSED void lane_restore(Lane lane);
 // lane_sync and lane_broadcast for lanes that wait out a long stretch, such as lane 0's serial work (#905): a lane that
 // waits sleeps on the futex at once, as a team's workers wait between operations, rather than spinning and waiting in
 // mwaitx first. With one lane, they return at once.
-static __attribute__((unused)) void lane_park(void);
-static __attribute__((unused)) uint64_t lane_park_broadcast(uint64_t value, uint32_t source_lane);
+static BUSTER_MAYBE_UNUSED void lane_park(void);
+static BUSTER_MAYBE_UNUSED uint64_t lane_park_broadcast(uint64_t value, uint32_t source_lane);
 // Narrows the group to its first `lanes` lanes for a region (#905): each of them becomes a lane of a group of that many,
 // the session's group for the narrowing's depth, and gets true; the others get false and nothing changes for them.
 // lane_widen ends the region: the narrowed lanes meet at their group's sync, and every lane gets its lane back. Every
 // lane of the group calls both. Only a session's groups narrow to more than one lane, nesting to
 // BUSTER_LANE_NARROW_DEPTH.
-static __attribute__((unused)) bool lane_narrow(uint32_t lanes);
-static __attribute__((unused)) void lane_widen(void);
+static BUSTER_MAYBE_UNUSED bool lane_narrow(uint32_t lanes);
+static BUSTER_MAYBE_UNUSED void lane_widen(void);
 
 static uint32_t lane_index(void)
 {
@@ -2941,7 +2942,7 @@ static void lane_publish(uint32_t* word, uint32_t value)
 // advance at once, whose advances lane_publish's exchanges could set back (#777's board). A lane waiting on the old
 // value sees the change, and one asleep on it is woken; one that already waits on the new value, if this clears its bit
 // 0, finds the word changed under its futex and sets the bit again before it sleeps.
-static __attribute__((unused)) void lane_advance(uint32_t* word)
+static BUSTER_MAYBE_UNUSED void lane_advance(uint32_t* word)
 {
     const uint32_t previous = __atomic_fetch_add(word, 2, __ATOMIC_RELEASE);
     if ((previous & 1u) != 0)
@@ -3365,7 +3366,7 @@ static bool lane_group_shares_cpus(uint32_t lanes, bool pinned)
 // Under a session (#905) it creates no thread: a lane alone (lane 0 between its flow's rounds, a session of one) runs
 // the operation on its own, and a lane of a group of several is refused, as a nested run is; a command's wide parts are
 // rounds of its flow (LaneFlow). cpus must be null or start with the session's first.
-static __attribute__((unused)) bool lane_run(uint32_t count, void (*entry)(void* argument), void* argument, const uint32_t* cpus);
+static BUSTER_MAYBE_UNUSED bool lane_run(uint32_t count, void (*entry)(void* argument), void* argument, const uint32_t* cpus);
 
 // lane_session_run's flags. PARK_AT_END: the lanes stay parked when the flow ends, for the process's exit to end them (a
 // terminal command's, whose process exits next), but in sanitizer builds, which join them always; the session must then
@@ -3397,34 +3398,34 @@ static __attribute__((unused)) bool lane_run(uint32_t count, void (*entry)(void*
 // lane, never a retry. Returns how many lanes ran it (0 if a session of the calling thread's is live: sessions don't
 // nest). With REQUIRE_START, a failed start returns 0 without running the flow, rather than falling back to one lane. The
 // lanes are joined when the flow ends, but with BUSTER_LANE_SESSION_PARK_AT_END (`flags`).
-static __attribute__((unused)) uint32_t lane_session_run(LaneSession* session, uint32_t capacity, const uint32_t* cpus, void (*entry)(void* argument),
+static BUSTER_MAYBE_UNUSED uint32_t lane_session_run(LaneSession* session, uint32_t capacity, const uint32_t* cpus, void (*entry)(void* argument),
                                                          void* argument, uint32_t flags);
 // On lane 0 of an on-demand session (BUSTER_LANE_SESSION_ON_DEMAND) that it hasn't settled or asked for lanes yet, starts
 // its lanes as a lazy session's start does: lane 0 creates lane 1, which counts the cores, creates the lanes after it and
 // opens the gate while lane 0 goes on, which learns how their start went as it settles (lane_session_settle). Its first
 // call alone does this; elsewhere, and after, it does nothing.
-static __attribute__((unused)) void lane_session_start(void);
+static BUSTER_MAYBE_UNUSED void lane_session_start(void);
 // The lanes the calling thread's session runs on: for lane 0 of a lazy session, once lane 1 has said how their start
 // went, which it waits for the first time; lane 0's lane in the session's group then counts them, and on a failed start
 // becomes a lane alone, the session's count 1. 1 outside a session, and for an on-demand session that lane 0 settles
 // before it starts its lanes, which then stays on lane 0 alone.
-static __attribute__((unused)) uint32_t lane_session_settle(void);
+static BUSTER_MAYBE_UNUSED uint32_t lane_session_settle(void);
 // The lanes the calling thread's session asks for: its capacity, at most one per core with BUSTER_LANE_SESSION_PER_CORE.
 // Lane 0 of a lazy session waits only for lane 1 to have counted the cores, not for their lanes' start
 // (lane_session_settle), which may still leave it on one. 1 outside a session, and for an on-demand session that lane 0
 // asks before it starts its lanes, which then stays on lane 0 alone.
-static __attribute__((unused)) uint32_t lane_session_asked(void);
+static BUSTER_MAYBE_UNUSED uint32_t lane_session_asked(void);
 // The cores of the CPUs in `mask`, `words` 64-bit words of a sched_getaffinity mask, at least 1: each CPU's core is the
 // set of its siblings that `topology`'s cpuN/topology/core_cpus_list gives ("0,8", "0-1" or "5", sysfs' format), read
 // for one CPU of each core, the others skipped. A CPU whose list can't be read, doesn't parse or leaves it out counts as
 // a core of its own.
-static __attribute__((unused)) uint32_t lane_cores(const char* topology, const uint64_t* mask, uint32_t words);
+static BUSTER_MAYBE_UNUSED uint32_t lane_cores(const char* topology, const uint64_t* mask, uint32_t words);
 // The cores of the CPUs this process may run on, at least 1: lane_cores of sched_getaffinity's mask, in sysfs (or in a
 // test's LaneProcess.topology).
-static __attribute__((unused)) uint32_t lane_core_count(void);
+static BUSTER_MAYBE_UNUSED uint32_t lane_core_count(void);
 // The session the calling thread is a lane of, or 0. A child forked from a lane of a session forgets it here, and runs as
 // one lane: its other lanes don't exist in the child.
-static __attribute__((unused)) LaneSession* lane_session_current(void);
+static BUSTER_MAYBE_UNUSED LaneSession* lane_session_current(void);
 // A terminal command's exit (#1444), called last before the process exits, by a process that created no thread
 // (LaneProcess.threads_created): the C library's streams flushed and every descriptor closed, it starts a helper, a
 // process that shares the address space and holds nothing else, which ends as soon as the caller has, so that the
@@ -3434,11 +3435,11 @@ static __attribute__((unused)) LaneSession* lane_session_current(void);
 // no huge page maps the executable's code (#2873, lane_exit_probe), the helper, before it ends, looks at how the process
 // mapped the executable's own pages and asks the kernel for huge pages of the ranges it used, unless huge pages are off
 // for the process or BUSTER_EXECUTABLE_HUGE_PAGES is 0.
-static __attribute__((unused)) void lane_exit_helper_start(void);
+static BUSTER_MAYBE_UNUSED void lane_exit_helper_start(void);
 // Whether this process's PID namespace reaps orphans, by its PID 1, which takes them where no subreaper does first:
 // whether it blocks, ignores or catches SIGCHLD (/proc/1/stat), as an init that waits does (systemd's signalfd, tini's
 // sigwait, a shell's handler), or the kernel does for it (ignored).
-static __attribute__((unused)) bool lane_exit_reaped(void);
+static BUSTER_MAYBE_UNUSED bool lane_exit_reaped(void);
 
 // A command's flow of rounds (#905), which every lane of a session's group runs: lane 0 runs the command alone from
 // lane_flow_begin, and each of its wide parts is a round, which lane 0 announces with its kind (the command's own,
@@ -3458,17 +3459,17 @@ struct LaneFlow
     // The operation of the round lane 0 announced last.
     void* argument;
 };
-static __attribute__((unused)) void lane_flow_begin(LaneFlow* flow);
+static BUSTER_MAYBE_UNUSED void lane_flow_begin(LaneFlow* flow);
 // The lanes the flow's rounds may take: its group's, or one; a lazy session's lane 0 learns here how its lanes started.
-static __attribute__((unused)) uint32_t lane_flow_lanes(const LaneFlow* flow);
+static BUSTER_MAYBE_UNUSED uint32_t lane_flow_lanes(const LaneFlow* flow);
 // Lane 0: a round of `kind` on `lanes` of the flow's lanes (at most its own), `argument` its operation's, which lane 0,
 // always among its lanes, runs before lane_flow_round_end.
-static __attribute__((unused)) void lane_flow_round_begin(LaneFlow* flow, uint32_t kind, void* argument, uint32_t lanes);
-static __attribute__((unused)) void lane_flow_round_end(LaneFlow* flow);
+static BUSTER_MAYBE_UNUSED void lane_flow_round_begin(LaneFlow* flow, uint32_t kind, void* argument, uint32_t lanes);
+static BUSTER_MAYBE_UNUSED void lane_flow_round_end(LaneFlow* flow);
 // The flow's other lanes: the next round's kind, 0 at the flow's end, and with one, its operation in `*argument` for a
 // lane among its lanes or null for the others; either then calls lane_widen.
-static __attribute__((unused)) uint32_t lane_flow_next(LaneFlow* flow, void** argument);
-static __attribute__((unused)) void lane_flow_end(LaneFlow* flow);
+static BUSTER_MAYBE_UNUSED uint32_t lane_flow_next(LaneFlow* flow, void** argument);
+static BUSTER_MAYBE_UNUSED void lane_flow_end(LaneFlow* flow);
 
 typedef struct LaneTeamWorker LaneTeamWorker;
 struct LaneTeamWorker
@@ -3505,16 +3506,16 @@ struct LaneTeam
 // selects the team on its calling thread only after all workers are ready. Failure joins any partial group and leaves
 // the handle closed. It neither changes the caller's lane nor leaves it pinned. Another team, or an operation in
 // progress even under lane_alone, refuses a start. Keep the handle alive until stop and use it only on its owner.
-static __attribute__((unused)) bool lane_team_start(LaneTeam* team, uint32_t capacity, const uint32_t* cpus);
+static BUSTER_MAYBE_UNUSED bool lane_team_start(LaneTeam* team, uint32_t capacity, const uint32_t* cpus);
 // Joins the fixed workers and closes the handle. A closed, non-current or running team's stop is a no-op. In a forked
 // child, forgets the inherited handle without joining vanished workers. Stopping twice is safe; a closed handle may
 // be started again. The caller's own scratch arenas keep their existing lifetime.
-static __attribute__((unused)) void lane_team_stop(LaneTeam* team);
+static BUSTER_MAYBE_UNUSED void lane_team_stop(LaneTeam* team);
 // Has the team's workers keep their scratch arenas from one operation to the next, emptied, rather than release them
 // after each: a command whose operations follow one another (link-foreign's, #501) then finds the pages its last one
 // touched, rather than reserving, faulting in and unmapping them again. The workers release them when the team stops.
 // Call it on the owner, between operations; a closed, non-current or running team's is a no-op.
-static __attribute__((unused)) void lane_team_keep_scratch(LaneTeam* team);
+static BUSTER_MAYBE_UNUSED void lane_team_keep_scratch(LaneTeam* team);
 
 typedef struct LaneStart LaneStart;
 struct LaneStart
@@ -4375,7 +4376,7 @@ static _Alignas(64) uint8_t lane_exit_stack[4096];
 static BUSTER_START_DATA pid_t lane_exit_caller;
 
 // A raw system call of up to four arguments, the helper's only way into the kernel.
-static __attribute__((unused)) long lane_exit_syscall(long number, long first, long second, long third, long fourth)
+static BUSTER_MAYBE_UNUSED long lane_exit_syscall(long number, long first, long second, long third, long fourth)
 {
     long result = number;
     register long fourth_register __asm__("r10") = fourth;
@@ -4522,7 +4523,7 @@ static BUSTER_START_DATA LaneExitExecutable lane_exit_executable;
 // The segments of the program headers `headers`, loaded `bias` bytes from their addresses, that the kernel can map by
 // huge pages: each that is loaded read-only (code, read-only data) as far from its place in the file as a multiple of
 // 2 MB, by its whole 2 MB ranges, where it has any. Returns how many, at most BUSTER_LANE_EXIT_SEGMENTS.
-static __attribute__((unused)) uint32_t lane_exit_segments(const Elf64_Phdr* headers, uint64_t count, uint64_t bias, LaneExitSegment* segments)
+static BUSTER_MAYBE_UNUSED uint32_t lane_exit_segments(const Elf64_Phdr* headers, uint64_t count, uint64_t bias, LaneExitSegment* segments)
 {
     uint32_t result = 0;
     for (uint64_t i = 0; i < count && result < BUSTER_LANE_EXIT_SEGMENTS; i += 1)
@@ -4546,7 +4547,7 @@ static __attribute__((unused)) uint32_t lane_exit_segments(const Elf64_Phdr* hea
 }
 
 // This process's own executable's segments (lane_exit_segments), from the program headers the kernel gave it.
-static __attribute__((unused)) uint32_t lane_exit_executable_segments(LaneExitSegment* segments)
+static BUSTER_MAYBE_UNUSED uint32_t lane_exit_executable_segments(LaneExitSegment* segments)
 {
     const Elf64_Phdr* headers = (const Elf64_Phdr*)(uintptr_t)getauxval(AT_PHDR);
     const uint64_t count = headers != 0 && getauxval(AT_PHENT) == sizeof(Elf64_Phdr) ? getauxval(AT_PHNUM) : 0;
@@ -4563,18 +4564,18 @@ static __attribute__((unused)) uint32_t lane_exit_executable_segments(LaneExitSe
 // the page isn't mapped the read faults, and retires only once the kernel has returned from the fault, so the second
 // reading, which follows it, is taken after the fault. Where it is mapped, the second reading may be taken while the
 // read still waits for its byte: the ticks are the readings' own.
-static __attribute__((unused)) uint64_t lane_exit_touch(const char* page)
+static BUSTER_MAYBE_UNUSED uint64_t lane_exit_touch(const char* page)
 {
     const uint64_t before = __rdtsc();
     const char byte = *(const volatile char*)page;
     const uint64_t after = __rdtsc();
-    (void)byte;
+    BUSTER_UNUSED(byte);
     return after - before;
 }
 
 // Whether the kernel has `page` mapped in this process: move_pages as a query, which maps nothing and answers the
 // page's node, or an error where no page is mapped there.
-static __attribute__((unused)) bool lane_exit_mapped(const char* page)
+static BUSTER_MAYBE_UNUSED bool lane_exit_mapped(const char* page)
 {
     const void* pages[1] = { page };
     int node = -1;
@@ -4583,7 +4584,7 @@ static __attribute__((unused)) bool lane_exit_mapped(const char* page)
 
 // Whether process `process` is one that looks whatever its probe says, one in 2^BUSTER_LANE_EXIT_SAMPLE_BITS: by a hash
 // of its ID, since a build's compiles may have every other ID, or every fourth.
-static __attribute__((unused)) bool lane_exit_sampled(uint64_t process)
+static BUSTER_MAYBE_UNUSED bool lane_exit_sampled(uint64_t process)
 {
     return (process * UINT64_C(0x9e3779b97f4a7c15)) >> (64 - BUSTER_LANE_EXIT_SAMPLE_BITS) == 0;
 }
@@ -4592,7 +4593,7 @@ static __attribute__((unused)) bool lane_exit_sampled(uint64_t process)
 // may not ask (arena_executable_huge_pages, BUSTER_EXECUTABLE_HUGE_PAGES=0), and for one whose probe's page a huge page
 // maps, unless it is one that looks all the same (lane_exit_sampled). Where the link has the probe and its page isn't
 // mapped, the helper asks for the placed code whole.
-static __attribute__((unused)) void lane_exit_probe(LaneExitExecutable* executable, pid_t process)
+static BUSTER_MAYBE_UNUSED void lane_exit_probe(LaneExitExecutable* executable, pid_t process)
 {
     const char* setting = getenv("BUSTER_EXECUTABLE_HUGE_PAGES");
     const bool allowed = arena_executable_huge_pages && !(setting != 0 && strcmp(setting, "0") == 0);
@@ -4609,7 +4610,7 @@ static __attribute__((unused)) void lane_exit_probe(LaneExitExecutable* executab
 // Adds to `pages`, a count for each 2 MB range of `segment` (BUSTER_LANE_EXIT_RANGES of them at most), the pages of
 // `regions`, a scan's answer, that are mapped by 4 KB pages, and sets in *huge the bit of each range a region mapped by
 // a huge page starts in or covers.
-static __attribute__((unused)) void lane_exit_count(const LaneExitRegion* regions, uint64_t count, LaneExitSegment segment, uint16_t* pages, uint64_t* huge)
+static BUSTER_MAYBE_UNUSED void lane_exit_count(const LaneExitRegion* regions, uint64_t count, LaneExitSegment segment, uint16_t* pages, uint64_t* huge)
 {
     for (uint64_t r = 0; r < count; r += 1)
     {
@@ -4636,7 +4637,7 @@ static __attribute__((unused)) void lane_exit_count(const LaneExitRegion* region
 
 // The ranges to ask huge pages for by what the process mapped of them, a bit each: those of the first `ranges` with
 // BUSTER_LANE_EXIT_HOT_PAGES or more of `pages`, the pages mapped by 4 KB pages (lane_exit_count).
-static __attribute__((unused)) uint64_t lane_exit_asked(const uint16_t* pages, uint64_t ranges)
+static BUSTER_MAYBE_UNUSED uint64_t lane_exit_asked(const uint16_t* pages, uint64_t ranges)
 {
     uint64_t result = 0;
     for (uint64_t i = 0; i < ranges; i += 1)
@@ -4649,7 +4650,7 @@ static __attribute__((unused)) uint64_t lane_exit_asked(const uint16_t* pages, u
 // The code the start order places past its probe's range: the whole 2 MB ranges of `segment` after the one `probe` is
 // in that hold any of the code, which ends at `placed_end`. Empty (0 to 0) where the probe isn't in the segment or the
 // code ends in the probe's range.
-static __attribute__((unused)) LaneExitSegment lane_exit_placed(LaneExitSegment segment, uint64_t probe, uint64_t placed_end)
+static BUSTER_MAYBE_UNUSED LaneExitSegment lane_exit_placed(LaneExitSegment segment, uint64_t probe, uint64_t placed_end)
 {
     const bool inside = probe >= segment.begin && probe < segment.end;
     const uint64_t begin = (probe & ~(uint64_t)(BUSTER_ARENA_HUGE_PAGE_BYTES - 1)) + BUSTER_ARENA_HUGE_PAGE_BYTES;
@@ -4665,7 +4666,7 @@ static __attribute__((unused)) LaneExitSegment lane_exit_placed(LaneExitSegment 
 // The helper's first asking where the probe's page wasn't mapped: the placed code past the probe's range
 // (lane_exit_placed), in one call, before anything is read of what the process mapped. 0, also where there is none to
 // ask for, or the kernel's refusal, a negative error.
-static __attribute__((unused)) long lane_exit_collapse_placed(const LaneExitExecutable* executable)
+static BUSTER_MAYBE_UNUSED long lane_exit_collapse_placed(const LaneExitExecutable* executable)
 {
     long result = 0;
     for (uint32_t s = 0; s < executable->count; s += 1)
@@ -4683,7 +4684,7 @@ static __attribute__((unused)) long lane_exit_collapse_placed(const LaneExitExec
 // each run of the ranges to ask for (lane_exit_asked) collapsed in one call, but the range `probe` is in, where it is in
 // the segment: that one is asked for last, alone and whatever was mapped of it, so that its huge page says the others
 // were made. 0, or the first refusal, of a scan or of a collapse, a negative error, which ends the segment's asking.
-static __attribute__((unused)) long lane_exit_collapse_segment(long file, LaneExitSegment segment, uint64_t probe)
+static BUSTER_MAYBE_UNUSED long lane_exit_collapse_segment(long file, LaneExitSegment segment, uint64_t probe)
 {
     // On the stack, under half of the helper's page: statics of their own would be two more pages of .bss to fault in.
     // Zeroed, so that a sanitizer, which doesn't see the kernel fill them, takes what is read of them for written.
@@ -4743,7 +4744,7 @@ static __attribute__((unused)) long lane_exit_collapse_segment(long file, LaneEx
 
 // The refusals' file of user `user` (BUSTER_LANE_EXIT_REFUSALS and the user's number), written to `path`, which holds
 // BUSTER_LANE_EXIT_REFUSALS_BYTES.
-static __attribute__((unused)) void lane_exit_refusal_path(char* path, uint32_t user)
+static BUSTER_MAYBE_UNUSED void lane_exit_refusal_path(char* path, uint32_t user)
 {
     static const char prefix[] = BUSTER_LANE_EXIT_REFUSALS;
     _Static_assert(sizeof(prefix) + 10 <= BUSTER_LANE_EXIT_REFUSALS_BYTES, "the refusals' file's name fits with any user's number");
@@ -4769,7 +4770,7 @@ static __attribute__((unused)) void lane_exit_refusal_path(char* path, uint32_t 
 // Whether the kernel refused a look for want of memory less than BUSTER_LANE_EXIT_REFUSAL_SECONDS before `now`
 // (CLOCK_REALTIME's seconds): by when `path`, the refusals' file, last changed. A change after `now` (a clock set back)
 // counts as none.
-static __attribute__((unused)) bool lane_exit_refusal_recent(const char* path, int64_t now)
+static BUSTER_MAYBE_UNUSED bool lane_exit_refusal_recent(const char* path, int64_t now)
 {
     // Zeroed, so that a sanitizer, which doesn't see the kernel fill it, takes what is read of it for written.
     struct stat status = { 0 };
@@ -4780,7 +4781,7 @@ static __attribute__((unused)) bool lane_exit_refusal_recent(const char* path, i
 
 // Notes a refusal for want of memory: `path`, the refusals' file, made where there is none (the user's alone, and
 // never through a link), and its times set to the kernel's now.
-static __attribute__((unused)) void lane_exit_refusal_note(const char* path)
+static BUSTER_MAYBE_UNUSED void lane_exit_refusal_note(const char* path)
 {
     const long file = lane_exit_syscall(SYS_open, (long)path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600, 0);
     if (file >= 0)
@@ -4797,7 +4798,7 @@ static __attribute__((unused)) void lane_exit_refusal_note(const char* path)
 // in the file's order (lane_exit_collapse_segment), which has the code's last and the probe's range last of it. A
 // refusal ends it, but one outright (EINVAL) of a segment the probe isn't in, which is passed over; one for want of
 // memory (ENOMEM) is noted (lane_exit_refusal_note).
-static __attribute__((unused)) void lane_exit_look_at(const LaneExitExecutable* executable, const char* refusals, int64_t now)
+static BUSTER_MAYBE_UNUSED void lane_exit_look_at(const LaneExitExecutable* executable, const char* refusals, int64_t now)
 {
     static const char path[] = "/proc/self/pagemap";
     const bool held = lane_exit_refusal_recent(refusals, now);
@@ -4825,7 +4826,7 @@ static __attribute__((unused)) void lane_exit_look_at(const LaneExitExecutable* 
 
 // The helper's look at the executable (lane_exit_executable, lane_exit_look_at), with this user's refusals' file. Out of
 // line: a helper that doesn't look runs none of it, on the stack it had before.
-static __attribute__((noinline, unused)) void lane_exit_look(void)
+static __attribute__((noinline)) BUSTER_MAYBE_UNUSED void lane_exit_look(void)
 {
     char refusals[BUSTER_LANE_EXIT_REFUSALS_BYTES];
     lane_exit_refusal_path(refusals, (uint32_t)lane_exit_syscall(SYS_getuid, 0, 0, 0, 0));
@@ -4839,7 +4840,7 @@ static __attribute__((noinline, unused)) void lane_exit_look(void)
 // executable to look at (lane_exit_probe), it outlives the caller by that look (lane_exit_look): the caller's end is
 // then a signal it waits for, blocked as the others are, so that no compile waits for the look and it sees all the
 // compile mapped.
-static __attribute__((noreturn, unused)) void lane_exit_helper_main(void)
+static __attribute__((noreturn)) BUSTER_MAYBE_UNUSED void lane_exit_helper_main(void)
 {
     const uint64_t blocked = UINT64_MAX;
     const uint64_t gone = UINT64_C(1) << (BUSTER_LANE_EXIT_GONE - 1);
@@ -4869,7 +4870,7 @@ static __attribute__((noreturn, unused)) void lane_exit_helper_main(void)
 
 // clone3 of `arguments`: in the caller, the helper's process ID or a negative error; the helper starts in `entry`, on the
 // arguments' stack, which it never returns from.
-static __attribute__((unused)) long lane_exit_clone(const LaneExitCloneArguments* arguments, void (*entry)(void))
+static BUSTER_MAYBE_UNUSED long lane_exit_clone(const LaneExitCloneArguments* arguments, void (*entry)(void))
 {
     long result = BUSTER_LANE_EXIT_SYS_CLONE3;
     __asm__ volatile("syscall\n\t"

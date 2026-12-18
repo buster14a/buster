@@ -49,6 +49,7 @@
 // The linker's home (link.c's, the import's and the executable writer's entry points).
 #define BUSTER_LINKER_ENTRY BUSTER_HOME_DYNAMIC
 
+#include <buster/base.h>
 #include <stdint.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -190,7 +191,7 @@ int main_foreign_link_command(int count, char** arguments);
 #if !BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 // The foreign fixtures supply this shared helper's callers. Keep its semantic reference in the other units without
 // parsing the fixtures or emitting code; the executable unit still checks the real callers with unused warnings on.
-static __attribute__((unused)) void main_foreign_test_interfaces(void)
+static BUSTER_MAYBE_UNUSED void main_foreign_test_interfaces(void)
 {
     (void)&foreign_unwind_dedup_section_offset;
 }
@@ -411,13 +412,13 @@ void* __wrap___deregister_frame_info(const void* begin);
 
 void __wrap___register_frame_info(const void* begin, void* object)
 {
-    (void)begin;
-    (void)object;
+    BUSTER_UNUSED(begin);
+    BUSTER_UNUSED(object);
 }
 
 void* __wrap___deregister_frame_info(const void* begin)
 {
-    (void)begin;
+    BUSTER_UNUSED(begin);
     return 0;
 }
 #endif

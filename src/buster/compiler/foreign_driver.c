@@ -356,7 +356,7 @@ static bool foreign_driver_dynamic_list(ForeignDriver* driver, const char* path,
                         }
                         // The token's bytes are [start, at-1); begin is adjusted below.
                         const uint64_t saved = begin;
-                        (void)saved;
+                        BUSTER_UNUSED(saved);
                     }
                     else
                     {

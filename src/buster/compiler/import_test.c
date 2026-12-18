@@ -336,7 +336,7 @@ static uint64_t import_test_program(ImportTestTally* tally, LinkProgramOptions o
 
 static bool import_test_round_trips(uint64_t seed, Arena* arena)
 {
-    (void)arena;
+    BUSTER_UNUSED(arena);
     ImportTestTally tally = {
         .check = "round trips",
     };
@@ -4320,8 +4320,8 @@ static void import_test_report_fault(int signal_number)
     ssize_t written = write(STDOUT_FILENO, prefix, BUSTER_COMPILE_TIME_STRING_LENGTH(prefix));
     written += write(STDOUT_FILENO, import_test_fault_input, import_test_fault_length);
     written += write(STDOUT_FILENO, suffix, BUSTER_COMPILE_TIME_STRING_LENGTH(suffix));
-    (void)written;
-    (void)signal_number;
+    BUSTER_UNUSED(written);
+    BUSTER_UNUSED(signal_number);
     _exit(1);
 }
 
