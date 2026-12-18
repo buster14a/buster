@@ -8050,6 +8050,39 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
     }
 }
 
+// A byte of a used macro's replacement list that begins no token (#5450): '@', '`', a '\' that splices nothing or a
+// non-ASCII byte fails the compile, as the lexer's wf_lex_stray_cold does in active code. Other bytes (control
+// characters, a '\' followed by blanks to the end of the line) are skipped as before.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_body_stray_cold(WfEngine* eng, const uint8_t* bp, uint32_t p, uint32_t body_bytes)
+{
+    const uint8_t c = bp[p];
+    uint32_t q = p + 1u;
+    while (c == '\\' && q < body_bytes && (bp[q] == ' ' || bp[q] == '\t'))
+    {
+        q += 1u;
+    }
+    const bool blank_splice = c == '\\' && (q >= body_bytes || bp[q] == '\n' || bp[q] == '\r');
+    const bool stray = c == '@' || c == '`' || c >= 0x80u || (c == '\\' && !blank_splice);
+    if (stray)
+    {
+        const char* reason = "non-ASCII character outside a literal or comment is not supported";
+        if (c == '@')
+        {
+            reason = "stray '@' in program";
+        }
+        else if (c == '`')
+        {
+            reason = "stray '`' in program";
+        }
+        else if (c == '\\')
+        {
+            reason = "stray '\\' in program";
+        }
+        wf_fail_cold(eng, reason);
+    }
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
 {
@@ -8670,6 +8703,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     td[tw] = cur_off;
                     tw += 1u;
                 }
+                else
+                {
+                    wf_pp_body_stray_cold(eng, bp, p, body_bytes);
+                }
                 p += 1u;
                 continue;
             }
@@ -8752,6 +8789,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 tfl[tw] = fl;
                 td[tw] = cur_off;
                 tw += 1u;
+            }
+            else
+            {
+                wf_pp_body_stray_cold(eng, bp, p, body_bytes);
             }
             p += step;
         }
