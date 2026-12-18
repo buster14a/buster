@@ -319,6 +319,16 @@ compiled them all.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
+  - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
+    a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
+    lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part
+    stops, two or three braces are still open. The driver scanned the rest of the tile from depth 0, so its brace
+    depths wrapped below zero when the initializer closed, and once #5418's check landed, the next `{` failed the
+    compile as 255 levels deep (zydis's `FILTERS_OPCODE` in RAD's `raddbg_main.c`). Nothing read those depths while
+    the stream was active, so no object changed. The continuation now hands back as many consumed tokens as `{` and `(` are open at its
+    stop, read from the tile's own depths, rewritten as those tokens; the next tile starts with them, and its scan
+    starts at the true depth. The two functions are cold; no other function's instructions change, and the gate
+    corpora's objects are unchanged. Verified against clang at every tile target from 16 to 80 and under ASan+UBSan.
   - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
     round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
     lines hung the driver at 17 of those targets before #5312's fix (below).
