@@ -490,8 +490,7 @@ compiled them all.
     compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
     its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
     and unused macro bodies holding them, which compile. Verified against clang and at every tile target from 16 to
-    80. Left to [#5451](https://github.com/buster14a/buster/issues/5451): a negative constant in a macro body stays a
-    negative `INT` (wrong in 8-byte array elements, and in `#if` for a body of more tokens).
+    80.
   - `char_residual.c` ([#5451](https://github.com/buster14a/buster/issues/5451)): `u'a'` and `U'a'` in expressions,
     `sizeof`, `_Generic`, case labels, static initializers, enumerators and `#if`. The lexer's 3-byte path
     (`wf_lex_tile_core`) takes one byte between quotes only when the quote follows no word character, so a prefixed
@@ -501,7 +500,12 @@ compiled them all.
     constant. `check.sh` writes `char_raw.c`, whose constants hold such bytes, and compares its values with clang's;
     it also compiles `u8'a'` and `u`, `U` and `L` constants holding one such byte, which must fail. Verified against
     clang and at every tile target from 16 to 80. `wf_lex_tile_core` retires fewer instructions than before (the
-    3-byte path no longer looks for a prefix), and the objects of SQLite and Lua are unchanged.
+    3-byte path no longer looks for a prefix), and the objects of SQLite and Lua are unchanged. A negative constant in
+    a macro body (`#define N '\377'`) stays an `INT` token whose value is a negative int, so the readers that widen an
+    `INT` to 64 bits sign-extend it: the 8-byte flat array path (`wf_init_flat_int_array_avx512`, packed and not),
+    `wf_ifx_from_pp`, `wf_pp_eval_if_stacks` and the `- INT` and `(INT)` bodies' `HAS_INT` value. The fixture holds
+    such bodies of one token and more in `long`, `unsigned long` and `long long` arrays, packed runs among them, and
+    in `#if`.
   - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's

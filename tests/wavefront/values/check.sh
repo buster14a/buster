@@ -49,8 +49,8 @@
 # (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
 # list compiles under clang and must compile, since a constant clang refuses in an unused macro body is never decoded.
 # char_residual.c (#5451), checked at every tile target too, holds u'a' and U'a' where the lexer's 3-byte path read
-# them; prefixed constants holding one byte that is not UTF-8 must fail, and char_raw.c, written here, holds plain ones,
-# whose values must be clang's.
+# them, and negative constants of macro bodies in long arrays and #if; prefixed constants holding one byte that is not
+# UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)

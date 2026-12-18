@@ -5,11 +5,19 @@
 // char32_t (unsigned int). Each sits in expressions, sizeof, _Generic, case labels, static initializers, enumerators
 // and #if, after a token and at the start of a line, where clang's values are the oracle; char_residual_main.c prints
 // them. Static initializers and case labels fold unsigned int arithmetic as signed whatever its operands (97u - 98
-// is -1), so they hold no U'' arithmetic. check.sh also compiles u8'a' and prefixed constants holding a byte that is
+// is -1), so they hold no U'' arithmetic. A negative constant in a macro body (CR_NEG) is read sign-extended in long
+// array elements, packed or not, and in #if, with bodies of one token and more. check.sh also compiles u8'a' and prefixed constants holding a byte that is
 // not UTF-8, which clang refuses and which must fail, and a generated unit whose plain constants hold such a byte,
 // which is a negative char.
 #define CR_U16 u'a'
 #define CR_U32 U'z'
+// A negative plain constant in a macro body is a negative INT token there; a long array element and #if read it
+// sign-extended.
+#define CR_NEG '\377'
+#define CR_NEG_PAREN ('\377')
+#define CR_NEG_MINUS -'\377'
+#define CR_NEG_SUM (1 + '\200')
+#define CR_NEG_TAIL '\377' + 0
 
 int cr_types(int i)
 {
@@ -94,6 +102,23 @@ enum
 };
 const int cr_init_enums[] = { CR_E_U, CR_E_N };
 
+const long cr_neg_long[] = { CR_NEG, 1, CR_NEG_PAREN, CR_NEG_MINUS, CR_NEG_SUM, CR_NEG_TAIL, 2 };
+const long cr_neg_run[] = {
+    CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG, CR_NEG,
+    CR_NEG, CR_NEG, CR_NEG, 3, CR_NEG, 4,
+};
+const unsigned long cr_neg_ulong[] = { CR_NEG, 5 };
+const long long cr_neg_llong[] = { 6, CR_NEG, 7 };
+const int cr_neg_int[] = { CR_NEG, 8 };
+const short cr_neg_short[] = { CR_NEG, 9 };
+const long cr_neg_scalar = CR_NEG;
+
+long cr_neg_local(int i)
+{
+    const long l[] = { CR_NEG, 10, CR_NEG };
+    return l[i];
+}
+
 // #if reads the same constants through the preprocessor: each condition is true under clang and sets a bit.
 unsigned cr_pp(void)
 {
@@ -106,6 +131,24 @@ unsigned cr_pp(void)
 #endif
 #if CR_U32 - 123 > 0
     r |= 1u << 2;
+#endif
+#if CR_NEG < 0 && CR_NEG == -1
+    r |= 1u << 3;
+#endif
+#if CR_NEG_PAREN < 0
+    r |= 1u << 4;
+#endif
+#if CR_NEG_MINUS == 1
+    r |= 1u << 5;
+#endif
+#if CR_NEG_SUM == -127
+    r |= 1u << 6;
+#endif
+#if CR_NEG_TAIL < 0 && (CR_NEG_TAIL) * 2 == -2
+    r |= 1u << 7;
+#endif
+#if CR_NEG_PAREN + CR_NEG_MINUS == 0
+    r |= 1u << 8;
 #endif
     return r;
 }
