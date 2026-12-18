@@ -2,11 +2,13 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Brace elision into struct elements (#5375): values that leave out a struct element's braces, in globals, locals
 // and static locals, from separate tokens and from the lexer's packed runs of byte values, and GNU empty structs that
-// take their braces, alone and as members. Globals and static locals are also unsized; a local unsized array counts
-// its elements without brace elision (#5376), so the locals here are sized. ev_designators gives the size and bytes of
+// take their braces, alone and as members, in sized and unsized arrays. ev_designators gives the size and bytes of
 // globals and sized locals with designators after elided values: a designator names a member of the innermost
-// brace-enclosed object, and the values after a chained designator go on inside the member it chose. elide_refuse.c
-// holds the forms clang refuses: a struct with no named member, given values without its braces.
+// brace-enclosed object, and the values after a chained designator go on inside the member it chose. ev_unsized_locals
+// gives them for local unsized arrays of aggregates, whose element count follows brace elision (#5376): partial final
+// elements, packed byte runs, nested braces among elided ones, designators that move the index back and forward,
+// multidimensional arrays, strings for character array members, values of the element's struct type and unions.
+// elide_refuse.c holds the forms clang refuses: a struct with no named member, given values without its braces.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -21,6 +23,25 @@ typedef struct EvPair
     uint8_t width;
     int16_t value;
 } EvPair;
+
+typedef struct EvHolder2
+{
+    int32_t x;
+    EvEmpty e;
+    EvPair pairs[2];
+} EvHolder2;
+
+typedef struct EvName
+{
+    char s[3];
+    char t;
+} EvName;
+
+typedef union EvUnion
+{
+    uint16_t a;
+    uint8_t b[2];
+} EvUnion;
 
 typedef struct EvHolder
 {
@@ -96,12 +117,12 @@ uint64_t ev_globals(void)
 
 uint64_t ev_locals(int32_t s)
 {
-    EvPair sized[3] = { s, 2, 3, 4, 5, 6, 7, 8, (int16_t)(s * 3) };
+    EvPair sized[] = { s, 2, 3, 4, 5, 6, 7, 8, (int16_t)(s * 3) };
     EvPair partial[4] = { 1, 2, (int16_t)-s, 4, 5 };
-    EvPair short_tail[3] = { 1, 2, 3, 4, 5, 6, 7 };
-    EvPair bytes[27] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
-                       31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
-                       58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80 };
+    EvPair short_tail[] = { 1, 2, 3, 4, 5, 6, 7 };
+    EvPair bytes[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+                     31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
+                     58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80 };
     static const EvPair kept[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
                                    27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41 };
     static EvPair kept_sized[2] = { 9, 8, 7 };
@@ -159,5 +180,67 @@ uint32_t ev_designators(int32_t s, uint64_t* out)
     ev_put(out, &n, member, sizeof(member));
     ev_put(out, &n, forward, sizeof(forward));
     ev_put(out, &n, rows, sizeof(rows));
+    return n;
+}
+
+// Writes each case's size and hash of its bytes to `out` and returns how many values it wrote.
+uint32_t ev_unsized_locals(int32_t s, uint64_t* out)
+{
+    uint32_t n = 0u;
+    const EvPair q = { 0x11, 0x22, 0x3344 };
+    EvPair tail[] = { 1, 2, 3, 4, 5, 6, 7 };
+    EvPair run[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                     32, 33, 34, 35, 36, 37, 38, 39, 40 };
+    EvPair hex[] = { 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0xff, 0x01, 0x02, 0x03, 0x04 };
+    EvPair scalar_brace[] = { s, 2, { 3 }, 6, 7, 8 };
+    EvPair mixed[] = { { 1, 2, 3 }, 4, 5, 6, { 7 }, 8 };
+    EvPair back[] = { [4] = 1, 2, 3, 4, [1] = 9 };
+    EvPair member[] = { 1, 2, 3, [0].value = 9, 5, 6, 7 };
+    EvPair chain[] = { [2].width = (uint8_t)s, 2, 3, 4 };
+    EvPair chain_end[] = { [2].width = 5, 2 };
+    EvPair braced_des[] = { [1] = { 5, 6, 7 }, 8, 9 };
+    EvPair first[] = { 1, 2, 3, 4, [0] = 9 };
+    EvPair range[] = { [1 ... 3].kind = 7 };
+    EvPair run_des[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, [1].value = (int16_t)s, 30, 31, 32 };
+    EvPair forward[] = { 1, [3] = 2, 3, [1].width = 4, 5, 6 };
+    EvPair copies[] = { q, 1, 2, 3, q, 4 };
+    int32_t rows[][3] = { 1, 2, s, 4 };
+    int32_t cube[][2][2] = { 1, 2, 3, 4, 5 };
+    int32_t rows_des[][3] = { 1, { 2 }, 4, [3][1] = 5, 6, 7 };
+    EvName names[] = { "ab", 1, "cd", 2, "e" };
+    EvName names_mixed[] = { { "xy", 3 }, 'a', 'b', 'c', 'd', "f" };
+    EvHolder2 holders[] = { s, {}, 1, 2, 3, 4, 5, 6, 7, {}, 8 };
+    EvHolder2 holders_mixed[] = { 1, {}, { 2, 3, 4 }, 5, {}, 6, 7, 8, 9, 10, 11, { 12 } };
+    EvHolder holders_braced[] = { { {}, 1, 2 }, {}, { {}, 3, { 4, 5 }, {} } };
+    EvUnion unions[] = { 1, 2, 3 };
+    EvUnion unions_des[] = { { .b = { 1, 2 } }, 3, [3].b = { 4, 5 } };
+    EvPair two_a[] = { 1, 2, 3, 4, 5, 6, 7, }, two_b[] = { 8, 9 };
+    ev_put(out, &n, tail, sizeof(tail));
+    ev_put(out, &n, run, sizeof(run));
+    ev_put(out, &n, hex, sizeof(hex));
+    ev_put(out, &n, scalar_brace, sizeof(scalar_brace));
+    ev_put(out, &n, mixed, sizeof(mixed));
+    ev_put(out, &n, back, sizeof(back));
+    ev_put(out, &n, member, sizeof(member));
+    ev_put(out, &n, chain, sizeof(chain));
+    ev_put(out, &n, chain_end, sizeof(chain_end));
+    ev_put(out, &n, braced_des, sizeof(braced_des));
+    ev_put(out, &n, first, sizeof(first));
+    ev_put(out, &n, range, sizeof(range));
+    ev_put(out, &n, run_des, sizeof(run_des));
+    ev_put(out, &n, forward, sizeof(forward));
+    ev_put(out, &n, copies, sizeof(copies));
+    ev_put(out, &n, rows, sizeof(rows));
+    ev_put(out, &n, cube, sizeof(cube));
+    ev_put(out, &n, rows_des, sizeof(rows_des));
+    ev_put(out, &n, names, sizeof(names));
+    ev_put(out, &n, names_mixed, sizeof(names_mixed));
+    ev_put(out, &n, holders, sizeof(holders));
+    ev_put(out, &n, holders_mixed, sizeof(holders_mixed));
+    ev_put(out, &n, holders_braced, sizeof(holders_braced));
+    ev_put(out, &n, unions, sizeof(unions));
+    ev_put(out, &n, unions_des, sizeof(unions_des));
+    ev_put(out, &n, two_a, sizeof(two_a));
+    ev_put(out, &n, two_b, sizeof(two_b));
     return n;
 }

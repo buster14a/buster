@@ -7,6 +7,7 @@
 uint64_t ev_globals(void);
 uint64_t ev_locals(int32_t s);
 uint32_t ev_designators(int32_t s, uint64_t* out);
+uint32_t ev_unsized_locals(int32_t s, uint64_t* out);
 
 int main(void)
 {
@@ -23,6 +24,11 @@ int main(void)
         for (uint32_t i = 0u; i + 1u < nd; i += 2u)
         {
             printf("designators %d case %u: %llu bytes, hash %llx\n", (int)seeds[si], i / 2u, (unsigned long long)out[i], (unsigned long long)out[i + 1u]);
+        }
+        const uint32_t n = ev_unsized_locals(seeds[si], out);
+        for (uint32_t i = 0u; i + 1u < n; i += 2u)
+        {
+            printf("unsized %d case %u: %llu bytes, hash %llx\n", (int)seeds[si], i / 2u, (unsigned long long)out[i], (unsigned long long)out[i + 1u]);
         }
     }
     return 0;
