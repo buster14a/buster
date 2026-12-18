@@ -12,9 +12,14 @@ draws and qualification rules are in [CI](ci.md#the-vector-row).
 
 | Run | Vector host | Other coverage |
 | --- | --- | --- |
-| Code-changing pull request | `vector`, plain | No sanitizer rows or libFuzzer campaigns |
-| Merge-queue candidate and full daily/dispatched runs | `vector`, plain, ASan/UBSan, TSan and MSan | `native` plain; assembler and ELF libFuzzer campaigns and a crash/replay proof |
-| Plain-scope nightly runs | No guaranteed vector row | `native` plain |
+| Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows or libFuzzer campaigns; the performance readers and the CI glue fixtures where it changes their inputs |
+| Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The performance readers' job; the CI glue fixtures on candidates; assembler and ELF libFuzzer campaigns and a crash/replay proof |
+| Plain-scope nightly runs | `vector`, plain, with the constrained arenas | None |
+
+Each vector configuration runs as one item since #5464 (4 before), and the
+`native` plain row, which ran beside the vector row outside pull requests and
+was the plain scope's only row, is gone: it repeated the vector plain
+configuration's inventory on the same qualifying CPUs.
 
 The `x86-64` rows, which built the scalar host's compiler, are gone (#2924, the
 owner's decision on 2026-11-17), and so is the scalar host: `host_isa.h` refuses a
@@ -26,13 +31,14 @@ request with no relevant code changes. A failed, cancelled, skipped or
 incomplete row is not a passing execution. Each `vector` compiler is built for x86-64-v4 plus the
 additional features in [`host_isa.h`](../src/buster/compiler/host_isa.h), which
 must take them. A candidate's CPU and OS must pass the
-feature probe before it receives an item; no vector emulation is used. The
-four vector shards of a configuration share one verified compiler product.
-The `native` row draws qualifying CPUs too (#2924) and each of its items builds
-its own compiler there, so it is vector evidence of `-march=native` builds on
-whichever qualifying CPU models the draw found.
+feature probe before it receives an item; no vector emulation is used. A
+configuration's one item builds its own compiler (until #5464 its four shards
+shared one verified compiler product). The `native` row, until #5464, drew
+qualifying CPUs too (#2924) and each of its items built its own compiler there,
+vector evidence of `-march=native` builds on whichever qualifying CPU models
+the draw found.
 
-Each drawn item, native or vector, records its target and predicate, then runs
+Each drawn item records its target and predicate, then runs
 the vector kernel check (`tools/ci/vector-kernels.sh`): `test-link`'s
 checks of the link representation, whose programs' objects the vector import reads,
 which must pass on that CPU (`test-x86-encoder` until #5383 deleted it). This is

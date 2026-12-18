@@ -2611,14 +2611,15 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
-                            // literals of aggregates (#5421) and scalar_excess.c's braced scalars with excess
-                            // values (#5422).
+                            // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
+                            // values (#5422) and char_const.c's character constants (#5419).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
                                 "brace_depth",
                                 "call_abi",
                                 "callee_save",
+                                "char_const",
                                 "cl_elide",
                                 "compact_encode",
                                 "cond",
