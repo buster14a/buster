@@ -1210,8 +1210,11 @@ struct WfDepExtra
 {
     uint32_t path_off;
     uint32_t path_len;
-    uint32_t sys;
+    uint8_t sys;    // a system header for -MMD
+    uint8_t local;  // what of sys it holds itself (its directory), and the hdr_cache entry it was listed from (-1
+    int16_t parent; // for none), whose sys it inherits: a recording makes sys relative to its includer (#5368)
 };
+_Static_assert(sizeof(WfDepExtra) == 12u, "a depfile entry stays 12 bytes");
 
 typedef struct WfMacroSaved WfMacroSaved;
 struct WfMacroSaved
@@ -2008,6 +2011,13 @@ struct WfEngine
     uint32_t dep_seen_epoch;
     uint32_t dep_seen_off[BUSTER_WF_DEP_SEEN_SLOTS];
     uint32_t dep_seen_gen[BUSTER_WF_DEP_SEEN_SLOTS];
+    uint32_t dep_seen_idx[BUSTER_WF_DEP_SEEN_SLOTS]; // the path's entry in dep_extra
+    // Under dep_track, for each hdr_cache entry: what of its dep_sys it holds itself (its directory, or the replayed
+    // variant's flag) and the entry of the header that included it (-1 for the main file), whose dep_sys it inherits.
+    // A recording makes each flag it keeps relative to its own includer from them (wf_hdr_rec_rel_sys), so a header
+    // included from a system header is recorded too (#5368).
+    bool dep_local[BUSTER_WF_MAX_HDR_CACHE];
+    int16_t dep_parent[BUSTER_WF_MAX_HDR_CACHE];
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
@@ -2651,7 +2661,7 @@ struct WfHdrGuardEff
     uint64_t ino;
     uint32_t vfs_idx;
     uint8_t pragma_once;
-    uint8_t sys; // hdr_cache's dep_sys when recorded, under a recording whose includer is no system header (#5368)
+    uint8_t sys; // hdr_cache's dep_sys relative to the recording's includer (wf_hdr_rec_rel_sys, #5368)
     uint8_t pad[2];
 };
 
@@ -2791,6 +2801,7 @@ struct WfHdrRecorder
     WfHdrIncPoint ips[BUSTER_WF_HR_REC_MAX_IPS];
     uint32_t dep_extra_base; // dep_extra_count when the recording started (#5368)
     uint32_t dep_enter_base; // dep_enter_counter when the recording started (#5368)
+    int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file
 };
 
 typedef struct WfHdrStatOk WfHdrStatOk;

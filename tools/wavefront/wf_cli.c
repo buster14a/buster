@@ -841,7 +841,8 @@ static inline uint32_t wf_cli_dep_hash(const char* p, uint32_t len)
 }
 
 // Marks the entries the depfile lists: each path once, at its first entry (the main file can recur among the entered
-// files, and an unentered file among any), and no system header under -MMD. Returns how many it marked.
+// files, and an unentered file among any), and under -MMD only a path one of its entries holds no system header, as
+// clang lists a file one user inclusion enters. Returns how many it marked.
 BUSTER_WF_COLD static uint32_t wf_cli_dep_mark_listed(const WfCli* cli, const WfEngine* eng, const char* in_file, uint32_t in_len, uint32_t entry_count)
 {
     WfCliDepSet* const set = &wf_cli_dep_set;
@@ -861,6 +862,7 @@ BUSTER_WF_COLD static uint32_t wf_cli_dep_mark_listed(const WfCli* cli, const Wf
         uint32_t slot = wf_cli_dep_hash(fp, flen) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
         bool repeat = false;
         bool placed = false;
+        uint32_t first = fi;
         while (!repeat && !placed)
         {
             if (set->slot_gen[slot] != set->gen)
@@ -875,12 +877,14 @@ BUSTER_WF_COLD static uint32_t wf_cli_dep_mark_listed(const WfCli* cli, const Wf
                 bool psys = false;
                 const char* const pp = wf_cli_dep_entry(eng, in_file, in_len, set->slot_entry[slot] - 1u, &plen, &psys);
                 repeat = plen == flen && memcmp(pp, fp, flen) == 0;
+                first = repeat ? set->slot_entry[slot] - 1u : fi;
                 slot = (slot + 1u) & (BUSTER_WF_CLI_DEP_SLOTS - 1u);
             }
         }
-        if (!repeat && !(cli->dep_user_only && sys))
+        const uint64_t bit = UINT64_C(1) << (first & 63u);
+        if (!(cli->dep_user_only && sys) && (set->listed[first >> 6] & bit) == 0u)
         {
-            set->listed[fi >> 6] |= UINT64_C(1) << (fi & 63u);
+            set->listed[first >> 6] |= bit;
             marked += 1u;
         }
     }
