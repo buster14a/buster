@@ -460,6 +460,14 @@ compiled them all.
     `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
     the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
     a frame (`wf_init_global_step_cold`, `wf_init_global_raw_bytes_cold` and `wf_init_local_mem_cold`'s two sites). The `san` gate compiles `elide.c` under ASan+UBSan.
+  - `cl_elide.c` ([#5421](https://github.com/buster14a/buster/issues/5421)): unsized array compound literals of
+    aggregates under brace elision, in functions and at file scope: `sizeof` of the literal and the bytes of the
+    literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared
+    in the type name. Their element count follows the element type as a declared unsized array's does:
+    `wf_expr_compound_lit_cold` (a literal's storage in a function), `wf_eval_global_scalar_cold` (at file scope) and
+    `wf_unsized_lit_bytes_cold` (`sizeof`, from `wf_infer_expr_type_cold`) call `wf_count_init_elems_cold` for an array
+    or struct element type; scalar elements keep their top-level count. Verified at every tile target from 16 to 80
+    and under ASan+UBSan in `san`.
   - `static_linkage.c` ([#5394](https://github.com/buster14a/buster/issues/5394)): ISO C17 §6.2.2 ¶4–5 internal-linkage
     inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
     non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced
