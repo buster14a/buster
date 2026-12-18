@@ -54,7 +54,7 @@ static bool build_work_test_resource(FILE* manifest, const char* directory, cons
     valid = valid && perf_sha256(perf_literal(text), digest);
     if (valid)
     {
-        fprintf(manifest, "%s{\"id\":\"%s\",\"format\":\"build-scenarios-v2\",\"path\":\"%s\",\"sha256\":\"%s\",\"bytes\":\"%zu\"}", *comma ? "," : "", name, name, digest, strlen(text));
+        fprintf(manifest, "%s{\"id\":\"%s\",\"format\":\"build-scenarios-v3\",\"path\":\"%s\",\"sha256\":\"%s\",\"bytes\":\"%zu\"}", *comma ? "," : "", name, name, digest, strlen(text));
         *comma = true;
     }
     return valid;
@@ -67,11 +67,11 @@ static bool build_work_test_side(FILE* manifest, const char* directory, size_t i
     char name[128];
     char text[4096];
     bool valid = true;
-    const bool source_edit = fixture.scenario == 0 || (fixture.scenario >= 2 && fixture.scenario <= 5);
+    // A source edit, and build-option's debug information, recompile; no-op, generated-input and link-input don't.
+    const bool source_edit = fixture.scenario == 0 || (fixture.scenario >= 2 && fixture.scenario <= 5) || fixture.scenario == 7;
     const unsigned compiles = source_edit ? (unsigned)index + 1 : 0;
-    const unsigned links = fixture.scenario == 1 || fixture.scenario == 7 ? 0 : 1;
+    const unsigned links = fixture.scenario == 1 ? 0 : 1;
     const unsigned post = fixture.scenario == 1 ? 0 : 1;
-    const unsigned bakes = fixture.scenario == 7 ? 0 : post;
     snprintf(name, sizeof(name), "%s-source-tsv", side);
     snprintf(text, sizeof(text), "%040x\t%040x\n", (unsigned)index + 1 + (mutate && fixture.mutation == BUILD_WORK_TEST_SOURCE),
              (unsigned)index + 3 + (mutate && fixture.mutation == BUILD_WORK_TEST_TREE));
@@ -101,7 +101,7 @@ static bool build_work_test_side(FILE* manifest, const char* directory, size_t i
         {
             fputs("link_output\tRelease/compiler.link\n", work);
         }
-        fprintf(work, "edges\t%u\ncompiler_invocations\t%u\ncompiles\t%u\ncompile_and_links\t0\nlinks\t%u\npost_links\t%u\nbakes\t%u\ndirty_reasons\t0\n", compiles + links + post, compiles + links, compiles, links, post, bakes);
+        fprintf(work, "edges\t%u\ncompiler_invocations\t%u\ncompiles\t%u\ncompile_and_links\t0\nlinks\t%u\npost_links\t%u\ndirty_reasons\t0\n", compiles + links + post, compiles + links, compiles, links, post);
         if (mutate && fixture.mutation == BUILD_WORK_TEST_DUPLICATE_COUNT)
         {
             fprintf(work, "compiles\t%u\n", compiles);
@@ -127,7 +127,7 @@ static bool build_work_test_side(FILE* manifest, const char* directory, size_t i
     for (size_t i = fixture.scenario == 0 ? 1 : 0; valid && i < 3; ++i)
     {
         snprintf(name, sizeof(name), "%s-%s", side, noops[i]);
-        snprintf(text, sizeof(text), "edges\t%u\ncompiler_invocations\t0\ncompiles\t0\ncompile_and_links\t0\nlinks\t0\npost_links\t0\nbakes\t0\ndirty_reasons\t0\n", mutate && i == 1 && fixture.mutation == BUILD_WORK_TEST_NOOP ? 1u : 0u);
+        snprintf(text, sizeof(text), "edges\t%u\ncompiler_invocations\t0\ncompiles\t0\ncompile_and_links\t0\nlinks\t0\npost_links\t0\ndirty_reasons\t0\n", mutate && i == 1 && fixture.mutation == BUILD_WORK_TEST_NOOP ? 1u : 0u);
         valid = build_work_test_resource(manifest, directory, name, text, comma);
     }
     const unsigned baseline = (unsigned)index + 1;
@@ -170,12 +170,12 @@ static bool build_work_test_fixture(const char* directory, const char* manifest_
     const char* cache = fixture.warm_cache ? "warm-ccache" : "disabled";
     if (valid)
     {
-        fprintf(manifest, "{\"format\":\"buster-benchmark\",\"version\":1,\"id\":\"build-fixture\",\"kind\":\"synthetic_example\",\"status\":\"%s\",\"recorded_at\":\"2026-11-30T00:00:00Z\",\"producer\":{\"name\":\"build-scenarios\",\"version\":\"2\"},\"limitations\":[],\"resources\":[", fixture.status);
+        fprintf(manifest, "{\"format\":\"buster-benchmark\",\"version\":1,\"id\":\"build-fixture\",\"kind\":\"synthetic_example\",\"status\":\"%s\",\"recorded_at\":\"2026-11-30T00:00:00Z\",\"producer\":{\"name\":\"build-scenarios\",\"version\":\"3\"},\"limitations\":[],\"resources\":[", fixture.status);
     }
     if (valid && strcmp(fixture.status, "planned") != 0)
     {
         char text[1024];
-        snprintf(text, sizeof(text), "2\tnightly\t%s\n", build_work_scenarios[fixture.scenario]);
+        snprintf(text, sizeof(text), "3\tnightly\t%s\n", build_work_scenarios[fixture.scenario]);
         valid = build_work_test_resource(manifest, directory, "scenario-tsv", text, &comma);
         snprintf(text, sizeof(text), "cpus\t2,3\njobs\t2\nbudget_s\t480\norder\tbase-first\ncache\t%s\nconfiguration\tRelease\narchitecture\tznver5\nlinker\tlld\n", cache);
         valid = valid && build_work_test_resource(manifest, directory, "block-tsv", text, &comma) &&
@@ -196,7 +196,7 @@ static bool build_work_test_fixture(const char* directory, const char* manifest_
     if (manifest != NULL)
     {
         fprintf(manifest, "],\"extensions\":{\"build_work\":{\"version\":%u,\"scenario\":\"%s\",\"profile\":\"nightly\",\"base\":\"%040x\",\"candidate\":\"%040x\",\"base_tree\":\"%040x\",\"candidate_tree\":\"%040x\",\"cpus\":\"%s\",\"jobs\":2,\"budget_s\":480,\"order\":\"base-first\",\"cache\":\"%s\",\"configuration\":\"Release\",\"architecture\":\"znver5\",\"linker\":\"lld\"}}}\n",
-                fixture.mutation == BUILD_WORK_TEST_VERSION ? 1u : 2u, build_work_scenarios[fixture.scenario], 1, 2, 3, 4,
+                fixture.mutation == BUILD_WORK_TEST_VERSION ? 2u : 3u, build_work_scenarios[fixture.scenario], 1, 2, 3, 4,
                 fixture.mutation == BUILD_WORK_TEST_CPUS ? "2,2" : "2,3", fixture.mutation == BUILD_WORK_TEST_CACHE ? "warm-ccache" : cache);
         valid = fclose(manifest) == 0 && valid;
     }

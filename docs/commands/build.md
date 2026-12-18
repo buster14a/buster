@@ -1490,24 +1490,27 @@ overhead; no-op timing thresholds would be sensitive to runner load.
 ### Versioned build scenarios
 
 `tools/ci/build-scenarios.sh stage NEW_DIRECTORY` stages the exact reviewed
-[version 2 harness](https://github.com/buster14a/buster-performance/tree/ae8d331e8a2cbc3e6cd8f512b736d981d08d358b/docs/measurements/build-scenarios-2040).
+[version 3 harness](https://github.com/buster14a/buster-performance/tree/d4d0573ac678ee0a3f56cd1867aa5d2cc0d4499c/docs/measurements/build-scenarios-2040).
 The hosted policy job qualifies its Ninja observer and all nine scenarios
 against a small real CMake/Ninja graph, including stale-output rejection and
 failure restoration. These functional checks run on standard hosted runners.
 The harness's
 `profile author` command lists the trusted author-request cases. The
-`profile nightly` command includes those cases plus the shared header
-and checker roots (the checker's until #5156), the generated input, the bake option (until #5396 deleted the
-bake: the version 2 harness still expects it) and the link-only input. Prepare each paired block from exact source commits before
+`profile nightly` command includes those cases plus the shared header, a
+file two of `main.c`'s units include, the generated input, the debug
+information option and the link-only input. Version 3 (#5400) measures trees
+from after #5396, which deleted the post-link bake that version 2 counted, and
+edits files that still exist where version 2's leaf and checker cases edited
+files that #5156 deleted. Prepare each paired block from exact source commits before
 requesting the Benchpress lock. The harness guide gives the commands,
 core allocation, cache modes and evidence fields.
 
-The version 2 preparation seal covers the source inventories, modes and link
+The preparation seal covers the source inventories, modes and link
 targets as well as file contents, source/tree identities and the observer.
 `bash "$harness/run.sh" verify PREPARED_DIRECTORY` rejects altered input or
 an existing build tree before a block starts. Generated-input qualification
-reorders existing functions and requires a changed executable, zero compiles,
-one relink and one bake. The observer distinguishes the dry run's potentially
+reorders existing functions and requires a changed executable, zero compiles
+and one relink. The observer distinguishes the dry run's potentially
 partial regenerated plan from executed work and records visible compiler
 invocations, including tools compiled and linked in a single command.
 
