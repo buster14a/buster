@@ -429,9 +429,15 @@ compiled them all.
     `0xffffffff`, `(_Bool)256` is 1. `wf_eval_const_expr_cold` computes in 64 bits and used to skip a cast;
     `wf_const_cast_push_cold` now pushes the conversion as binary operators with constant left operands at unary
     precedence, `mask & v` for an unsigned type, `0 != v` for `_Bool`, and `mask & v`, `sign ^ v`, `-sign + v` for a
-    signed one, so the evaluator's operator loop is unchanged. Objects of `sqlite3.c`, `shell.c` and Lua's 34
-    units are byte-identical; the evaluator's executed instructions change by +1,802 on `sqlite3.c`, -249 on
-    `shell.c` and +573 on Lua's units (1,918 of the 2,126 in the helper, for 29 narrowing casts).
+    signed one, so the evaluator's operator loop is unchanged. A floating object converts through such casts too:
+    `double d = (unsigned char)300` holds 44 and `float f = (signed char)200` holds -56. `wf_eval_global_scalar_cold`
+    drops the casts in front of a value, so the floating path moved into `wf_eval_global_float_cold`, which sends an
+    initializer with a cast to an integer type to `wf_float_init_cast_cold`: its terms combine left to right as
+    before, each converted through its casts innermost first (a floating operand truncates toward zero). Objects of
+    `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical. Executed instructions change by +1,802 on
+    `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
+    helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
+    on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
   - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
     `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
     literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
