@@ -316,6 +316,17 @@ compiled them all.
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
     nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+  - `def_burst.c` ([#5271](https://github.com/buster14a/buster/issues/5271)): consecutive `#define` bursts exercising
+    inline 2-way AVX-512 T1M (`9..24 B`) zero-copy/`str_pool` interning + 4-way AVX2 T1S (`1..8 B`) hits in
+    `wf_define_intern_fast`, unified SIMD `WfMacro` registration in `wf_register_define`/`wf_register_define_empty`
+    (with out-of-line `BUSTER_WF_PRESERVE_COLD_OZ` cold hooks preserving `#5233` Part C's `batch_ident_persist`
+    invariant), and 16-wide zero-call burst T1M+T1S prefetching in `wf_prefetch_define_burst_leaf` (triggered in
+    `wf_handle_directive` on single-TU and header-recording runs). Covers duplicate-in-burst last-write-wins
+    transitions (`INT->INT`, `INT->EMPTY`, `EMPTY->INT`, `__LINE__->INT`, `INT->__LINE__`, `FULL->FULL`,
+    `FUNC->FUNC`), mixed `T1S`/`T1M`/`T1L`/`>56 B` tiers, `//` and spliced-`//` comment gaps, name splices,
+    multi-line `/* ... */` comments, keyword `#define`/`#undef`, and repeated `#include "def_burst_hdr.h"` header
+    bursts. Verified against clang on LF and CRLF, at every tile target from 16 to 80, and under ASan+UBSan in
+    `san`.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
