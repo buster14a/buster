@@ -18,7 +18,7 @@ static void am_print(const char* name, const uint64_t* out, uint32_t n)
 
 int main(void)
 {
-    uint64_t out[128];
+    uint64_t out[256];
     am_print("globals", out, am_globals(out));
     am_print("static locals", out, am_static_locals(out));
     am_print("locals 5", out, am_locals(5, out));

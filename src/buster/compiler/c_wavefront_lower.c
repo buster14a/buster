@@ -12136,7 +12136,15 @@ static uint32_t wf_init_field_after_cold(WfEngine* eng, uint32_t fi)
 static uint32_t wf_init_anon_member_sid_cold(WfEngine* eng, uint32_t parent_sid, uint32_t taken)
 {
     uint32_t asid = 0u;
-    for (uint32_t c = parent_sid + 1u; c <= eng->struct_count && asid == 0u; c += 1u)
+    // The member's last field ends its struct's list, and the parent's run from `taken` repeats it.
+    const WfStructField prev = eng->struct_fields[taken - 1u];
+    uint32_t rf = prev.next_field == 0u ? taken : 0u;
+    while (rf != 0u && (eng->struct_fields[rf].field_id != prev.field_id || eng->struct_fields[rf].field_type != prev.field_type))
+    {
+        rf = eng->struct_fields[rf].next_field;
+    }
+    const uint32_t first_c = rf != 0u ? parent_sid + 1u : eng->struct_count + 1u;
+    for (uint32_t c = first_c; c <= eng->struct_count && asid == 0u; c += 1u)
     {
         const WfStructInfo* const ci = &eng->structs[c];
         if (ci->first_field != 0u && ci->last_field + 1u == taken)
@@ -12162,16 +12170,21 @@ static uint32_t wf_init_anon_member_sid_cold(WfEngine* eng, uint32_t parent_sid,
 // so the walk's positional target is the member's first field. When the struct frame `fr`'s field just taken for
 // `*target_off` and `target_ty` starts such a member, this returns the member's type, moves `*target_off` to the
 // member and `fr` past its fields; otherwise it returns 0 and the braces hold a scalar (#5474).
-static uint32_t wf_init_anon_member_cold(WfEngine* eng, WfInitFrame* fr, int32_t* target_off, uint32_t target_ty)
+static inline __attribute__((always_inline)) uint32_t wf_init_anon_member_cold(
+    WfEngine* eng, WfInitFrame* fr, int32_t* target_off, uint32_t target_ty)
 {
     uint32_t result = 0u;
     const uint32_t sid = (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     if (fr->is_struct && sid != 0u && sid <= eng->struct_count)
     {
-        // The field taken is the first at this offset and type from which the walk stepped to `fr->cur_fi`.
+        // The field taken is the first at this offset and type from which the walk stepped to `fr->cur_fi`; without
+        // overlapping fields that is the one linking to `fr->cur_fi`, most often the field just before it.
         const uint32_t rel = (uint32_t)(*target_off - fr->base_off);
-        uint32_t taken = 0u;
-        for (uint32_t fi = eng->structs[sid].first_field; fi != 0u && taken == 0u; fi = eng->struct_fields[fi].next_field)
+        const uint32_t guess = fr->cur_fi != 0u ? fr->cur_fi - 1u : eng->structs[sid].last_field;
+        const bool guessed = !eng->structs[sid].has_overlap && eng->struct_fields[guess].next_field == fr->cur_fi &&
+                             eng->struct_fields[guess].byte_off == rel && eng->struct_fields[guess].field_type == target_ty;
+        uint32_t taken = guessed ? guess : 0u;
+        for (uint32_t fi = guessed ? 0u : eng->structs[sid].first_field; fi != 0u && taken == 0u; fi = eng->struct_fields[fi].next_field)
         {
             if (eng->struct_fields[fi].byte_off == rel && eng->struct_fields[fi].field_type == target_ty &&
                 wf_init_field_after_cold(eng, fi) == fr->cur_fi)
@@ -13457,6 +13470,13 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         {
                             if (kinds[p] == WF_TOK_LBRACE)
                             {
+                                // Unless the braces open an anonymous member whose first field is this aggregate (#5480).
+                                if (BUSTER_UNLIKELY(fr->is_struct) && wf_init_anon_frame_local_cold(eng, st, sp, p + 1u, target_off, target_ty))
+                                {
+                                    sp += 1u;
+                                    p += 1u;
+                                    continue;
+                                }
                                 st[sp++] = wf_make_init_frame_cold(eng, target_off, target_ty, true);
                                 p += 1u;
                                 continue;
@@ -16482,7 +16502,14 @@ static uint32_t wf_init_global_step_cold(
                 }
                 continue;
             }
+            // Unless the braces open an anonymous member whose first field is this aggregate (#5480).
             const bool braced = (kinds[p] == WF_TOK_LBRACE);
+            if (BUSTER_UNLIKELY(braced && fr->is_struct) &&
+                wf_init_anon_frame_global_cold(eng, st, &sp, p + 1u, target_off, target_ty, data_off, &written))
+            {
+                p += 1u;
+                continue;
+            }
             const uint32_t tsz = wf_push_init_frame_inline(eng, &st[sp], (int32_t)target_off, target_ty, braced);
             sp = braced || wf_elided_frame_ok_cold(eng, &st[sp]) ? sp + 1u : 0u;
             if (braced)
