@@ -10,6 +10,7 @@
 # cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
+# anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
@@ -40,6 +41,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
+anon_member
 brace_depth
 call_abi
 callee_save
