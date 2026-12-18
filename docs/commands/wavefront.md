@@ -844,3 +844,27 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's.
   `check.sh` writes the deep units (`gen/deepN_*.c`, `gen/good_deep.c`) at run time.
+
+## The _Pragma operator (#5303)
+
+`_Pragma ( string-literal )` (C17 6.10.9) is taken wherever it stands, written or produced by a macro, as clang takes it.
+
+- **Recognition.** `_Pragma` is a dynamic built-in macro (kind 7) in the baked tables, so it costs only the macro
+  lookup every identifier already gets. `wf_pp_seed_pragma_op_cold` installs it; `buster-wf --dump-baked-predefs` adds
+  it to tables that lack it. Its expansion is one `WF_TOK_PRAGMA_OP` token, and it sets `pp_pragma_pending`, so a
+  header that uses it isn't recorded for replay, as with any dynamic macro. `defined(_Pragma)` is 1, as in clang.
+- **Taking it out.** A PP step whose expansion set `pp_pragma_pending` ends in `wf_pp_pragma_ops_cold`; the valid path
+  pays one byte test per step, in `wf_pp_expand_tile` and `wf_pp_expand_raw_to_tile`. That function removes each
+  `WF_TOK_PRAGMA_OP ( string-literal )` from the tile's expanded part wherever it sits, so mid-expression and
+  call-argument uses read as if it weren't there. It destringizes the operand (`wf_pp_pragma_operand_cold`: prefix and
+  quotes dropped, `\"` and `\\` unescaped) and reads it as a `#pragma` line:
+  - A pack leaves a `WF_TOK_PRAGMA_PACK` in its place, coded by `wf_pp_pragma_pack_code_cold`, which is the same code
+    `#pragma pack` uses, so lowering applies it in token order. A pack whose `_Pragma` follows anything but `;`, `{`,
+    `}` or another pack sits inside a declaration or expression; it fails with a diagnostic.
+  - `once`, `push_macro` and `pop_macro` would act after the step's text was expanded; they fail with a diagnostic.
+  - Every other pragma is ignored, as `#pragma` ignores it.
+  - A `_Pragma` whose operand hasn't been lexed yet stays for a later step. One without `( string-literal )` fails.
+- **Fixtures.** `tests/wavefront/values/pragma_op.c`: pack push/pop through `_Pragma`, `DO_PRAGMA(x) _Pragma(#x)`,
+  `L`/`u8` operands and nested pushes, diagnostic macros at file scope, in bodies, after `if`/`else`/`for`, in an
+  expression and in a call argument, `STR(_Pragma("x"))` and `#ifdef _Pragma`. All match clang at every tile target
+  from 16 to 80, and the refused operands fail with a diagnostic.

@@ -20,6 +20,9 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
+# a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
+# fail with a diagnostic.
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -67,6 +70,7 @@ cl_elide
 esc_range
 scalar_excess
 str_char
+pragma_op
 "
 tiled="
 tiles
@@ -96,6 +100,7 @@ nested_regs
 compact_encode
 cl_elide
 scalar_excess
+pragma_op
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
@@ -439,6 +444,25 @@ const char x[] = "\x100000000";
 const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+# _Pragma operands the engine refuses (#5303): each fails with a diagnostic naming _Pragma and writes no object.
+while IFS= read -r body; do
+    printf '%b\n' "$body" > "$out/pragma_refuse.c"
+    rm -f "$out/pragma_refuse.o"
+    if "$cc" -c -w "$out/pragma_refuse.c" -o "$out/pragma_refuse.o" > "$out/refuse.txt" 2>&1; then
+        echo "_Pragma refusal compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q '_Pragma' "$out/refuse.txt" || [ -e "$out/pragma_refuse.o" ]; then
+        echo "_Pragma refusal failed without its diagnostic or left an object: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+_Pragma("once") int x;
+_Pragma("push_macro(\"X\")") int x;
+_Pragma("pop_macro(\"X\")") int x;
+_Pragma(1) int x;
+int x = 1 _Pragma("pack(1)") + 2;
+int x; _Pragma
+UNITS
 refuse_bad=0
 refuse_cases=9
 case_n=1

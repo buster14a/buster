@@ -3075,6 +3075,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->pp_pragma_pending = false;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->pp_if_depth = 0u;

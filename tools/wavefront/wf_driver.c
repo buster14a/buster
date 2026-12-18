@@ -1185,6 +1185,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
             eng.pp_base_seeded = true;
         }
         wf_pp_materialize_all_lazy_cold(&eng);
+        wf_pp_seed_pragma_op_cold(&eng);
         for (uint32_t m = 1u; m <= eng.macro_count; m += 1u)
         {
             if (eng.macros[m].mac_kind == WF_MAC_LAZY)
@@ -1439,7 +1440,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     {
                         fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", a1[i]);
                     }
-                    fprintf(fp, "\n};\n\n#endif\n");
+                    fprintf(fp, "\n};\n");
                     fclose(fp);
                     printf("dumped baked predefs: idents=%u macros=%u t1=%u l2=%u bloom=%u str=%uB pp_tok=%u i64=%u f64=%u\n",
                            eng.ident_count, eng.macro_count, eng.t1_used, eng.l2_dirty_count, bl_cnt,
