@@ -1739,12 +1739,18 @@ static bool wf_skip_else_deep_cold(WfEngine* eng, uint32_t nest, uint32_t op)
     return result;
 }
 
-// The unit's main file ends inside a conditional (#5294); an included file's end is checked when it is popped.
+// The unit's main file ends inside a conditional (#5294); an included file's end is checked when it is popped. A
+// _Pragma still waiting for its operand fails here too (#5303).
 static inline __attribute__((always_inline)) void wf_cond_check_eof(WfEngine* eng)
 {
     if (__builtin_expect(eng->pp_if_depth != 0u, 0))
     {
         wf_fail_cold(eng, "unterminated conditional directive");
+    }
+    if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
+    {
+        // A _Pragma whose operand never came (#5303).
+        wf_fail_cold(eng, "_Pragma takes a parenthesized string literal");
     }
 }
 
@@ -1916,13 +1922,13 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             // has its name after the ':'.
             if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
             {
-                if (c0 == ':' && src[hpos] == '%')
+                if (c0 != ' ' && c0 != '\t' && c0 != '\\')
                 {
+                    if (!(c0 == ':' && src[hpos] == '%'))
+                    {
+                        continue;
+                    }
                     q += 1u;
-                }
-                else if (c0 != ' ' && c0 != '\t' && c0 != '\\')
-                {
-                    continue;
                 }
                 while (q < len && (src[q] == ' ' || src[q] == '\t'))
                 {

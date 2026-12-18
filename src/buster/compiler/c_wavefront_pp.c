@@ -5721,6 +5721,11 @@ static const uint8_t wf_pp_single_tok[256] __attribute__((aligned(64))) = {
     ['#'] = WF_TOK_PP_STR,
 };
 
+// The second bytes that send a punctuator to the multi-character path: '=' (an assignment or comparison), '>' ('->'
+// and the digraphs ':>' '%>'), '.' ('...'), and ':' and '%' (the digraphs '<:' '<%' '%:', #5303); all below 64.
+#define BUSTER_WF_PP_SLOW_SECOND \
+    ((UINT64_C(1) << '=') | (UINT64_C(1) << '>') | (UINT64_C(1) << '.') | (UINT64_C(1) << ':') | (UINT64_C(1) << '%'))
+
 // The digraph c c1 stands for (#5303), or 0.
 static inline uint8_t wf_pp_digraph_kind(uint8_t c, uint8_t c1)
 {
@@ -5733,7 +5738,7 @@ static inline uint8_t wf_pp_digraph_kind(uint8_t c, uint8_t c1)
     {
         k = c1 == '>' ? WF_TOK_RBRACKET : 0u;
     }
-    else
+    else if (c == '%')
     {
         k = c1 == '>' ? WF_TOK_RBRACE : (c1 == ':' ? WF_TOK_PP_STR : 0u);
     }
@@ -5994,20 +5999,8 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
 
         // Punctuators: O(1) LUT fast path (~85% of punctuators) + multi-char fallback:
         const uint8_t c1 = (p + 1u < len) ? buf[p + 1u] : 0u;
-        // Digraphs (#5303): '<:' '<%' ':>' '%>' '%:' '%:%:' are '[' '{' ']' '}' '#' '##'. Their len, 2 (4), keeps
-        // their spelling for # (wf_pp_spell_tok_cold).
-        const uint8_t dk = ((c == '<' || c == ':' || c == '%') && (c1 == ':' || c1 == '%' || c1 == '>'))
-                               ? wf_pp_digraph_kind(c, c1)
-                               : 0u;
-        if (BUSTER_UNLIKELY(dk != 0u))
-        {
-            const bool paste = dk == WF_TOK_PP_STR && p + 3u < len && buf[p + 2u] == '%' && buf[p + 3u] == ':';
-            const uint32_t step = paste ? 4u : 2u;
-            out[n++] = (WfPpTok){ .kind = paste ? WF_TOK_PP_PASTE : dk, .len = (uint8_t)step, .flags = fl, .hs_len = 0u, .data = cur_off, .src_off = cur_off, .hs_off = 0u };
-            p += step;
-            continue;
-        }
-        if (BUSTER_LIKELY(c1 != '=' && c1 != c && !(c == '-' && c1 == '>') && !(c == '.' && c1 == '.')))
+        // A second byte in BUSTER_WF_PP_SLOW_SECOND, or a doubled byte, takes the multi-character path.
+        if (BUSTER_LIKELY(!(c1 < 64u && ((BUSTER_WF_PP_SLOW_SECOND >> c1) & 1u) != 0u) && c1 != c))
         {
             const uint8_t k = wf_pp_single_tok[c];
             if (k != 0u)
@@ -6021,6 +6014,17 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
         const uint8_t c2 = (p + 2u < len) ? buf[p + 2u] : 0u;
         uint8_t k = wf_pp_single_tok[c];
         uint32_t step = 1u;
+        // Digraphs (#5303): '<:' '<%' ':>' '%>' '%:' '%:%:' are '[' '{' ']' '}' '#' '##'. Their len, 2 (4), keeps
+        // their spelling for # (wf_pp_spell_tok_cold).
+        const uint8_t dk = wf_pp_digraph_kind(c, c1);
+        if (BUSTER_UNLIKELY(dk != 0u))
+        {
+            const bool paste = dk == WF_TOK_PP_STR && c2 == '%' && p + 3u < len && buf[p + 3u] == ':';
+            const uint32_t dstep = paste ? 4u : 2u;
+            out[n++] = (WfPpTok){ .kind = paste ? WF_TOK_PP_PASTE : dk, .len = (uint8_t)dstep, .flags = fl, .hs_len = 0u, .data = cur_off, .src_off = cur_off, .hs_off = 0u };
+            p += dstep;
+            continue;
+        }
         if (c == '.' && c1 == '.' && c2 == '.')
         {
             for (uint32_t di = 0u; di < 3u && n < out_cap; di += 1u)
@@ -8674,11 +8678,9 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             }
 
             const uint8_t c1 = (p + 1u < body_bytes) ? bp[p + 1u] : 0u;
-            // A digraph (#5303) takes the multi-character path below.
-            const uint8_t dk = ((c == '<' || c == ':' || c == '%') && (c1 == ':' || c1 == '%' || c1 == '>'))
-                                   ? wf_pp_digraph_kind(c, c1)
-                                   : 0u;
-            if (BUSTER_LIKELY(dk == 0u && c1 != '=' && c1 != c && !(c == '-' && c1 == '>') && !(c == '.' && c1 == '.')))
+            // A second byte in BUSTER_WF_PP_SLOW_SECOND (a digraph's among them, #5303), or a doubled byte, takes the
+            // multi-character path below.
+            if (BUSTER_LIKELY(!(c1 < 64u && ((BUSTER_WF_PP_SLOW_SECOND >> c1) & 1u) != 0u) && c1 != c))
             {
                 const uint8_t k = wf_pp_single_tok[c];
                 if (k != 0u)
@@ -8722,6 +8724,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 
             uint8_t k = wf_pp_single_tok[c];
             uint32_t step = 1u;
+            const uint8_t dk = wf_pp_digraph_kind(c, c1);
             if (dk != 0u)
             {
                 const bool paste = dk == WF_TOK_PP_STR && c2 == '%' && p + 3u < body_bytes && bp[p + 3u] == ':';
@@ -10209,16 +10212,16 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     uint8_t c0 = src[q];
                                     if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
                                     {
-                                        if (c0 == ':' && src[hpos] == '%')
-                                        {
-                                            // A '%:' directive (#5303): the header is read in full, not taken for a
-                                            // guarded one.
-                                            result = 0u;
-                                            done = true;
-                                            break;
-                                        }
                                         if (c0 != ' ' && c0 != '\t')
                                         {
+                                            if (c0 == ':' && src[hpos] == '%')
+                                            {
+                                                // A '%:' directive (#5303): the header is read in full, not taken for a
+                                                // guarded one.
+                                                result = 0u;
+                                                done = true;
+                                                break;
+                                            }
                                             continue;
                                         }
                                         while (q < end && (src[q] == ' ' || src[q] == '\t'))
@@ -12862,9 +12865,10 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
 // The end of a PP step after a _Pragma expanded (#5303; pp_pragma_pending, tested once a step): each
 // `WF_TOK_PRAGMA_OP ( string-literal )` in the tile's expanded part is taken out wherever it sits, so the text around it
 // reads as if it weren't there, and a pack leaves its WF_TOK_PRAGMA_PACK in its place, in token order. One whose operand
-// hasn't been lexed yet stays until a later step. Returns r less the tokens taken out before it.
-BUSTER_WF_COLD
-static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r, bool is_eof)
+// hasn't been lexed yet stays until a later step, and one still waiting at the unit's end fails there
+// (wf_cond_check_eof). Returns r less the tokens taken out before it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
 {
     WfTile* const tile = eng->tile;
     const uint32_t count = tile->count;
@@ -12901,7 +12905,7 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r, bool is_eof)
                     i += 1u;
                 }
             }
-            else if (i + 1u + have < limit || (is_eof && limit == count))
+            else if (i + 1u + have < limit)
             {
                 wf_fail_cold(eng, "_Pragma takes a parenthesized string literal");
             }
@@ -21109,7 +21113,7 @@ dispatch_macro:
     }
     if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
     {
-        out_n = wf_pp_pragma_ops_cold(eng, out_n, is_eof);
+        out_n = wf_pp_pragma_ops_cold(eng, out_n);
     }
     return out_n;
 }
@@ -21232,7 +21236,7 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
     }
     if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
     {
-        res = wf_pp_pragma_ops_cold(eng, res, is_eof);
+        res = wf_pp_pragma_ops_cold(eng, res);
     }
     return res;
 }

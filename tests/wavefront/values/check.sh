@@ -12,6 +12,11 @@
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
+# twice), in stringizing and pasting; also at every tile target.
+# pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
+# a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
+# fail with a diagnostic.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
 # must fail with its diagnostic while clang compiles the unit (#5373).
 # brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
@@ -20,11 +25,6 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
-# digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
-# twice), in stringizing and pasting; also at every tile target.
-# pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
-# a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
-# fail with a diagnostic.
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -40,6 +40,7 @@ cond
 holes
 tiles
 dense
+digraph
 pp_tmpl
 two_phase
 unity
@@ -61,6 +62,7 @@ callee_save
 local_init
 fold64
 pointee_addr
+pragma_op
 paren_depth
 if_depth
 ucn
@@ -72,12 +74,11 @@ cl_elide
 esc_range
 scalar_excess
 str_char
-pragma_op
-digraph
 "
 tiled="
 tiles
 dense
+digraph
 pp_tmpl
 two_phase
 unity
@@ -97,14 +98,13 @@ callee_save
 local_init
 fold64
 pointee_addr
+pragma_op
 paren_depth
 brace_depth
 nested_regs
 compact_encode
 cl_elide
 scalar_excess
-pragma_op
-digraph
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
