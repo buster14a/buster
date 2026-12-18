@@ -136,3 +136,194 @@ done
 echo "batch macro isolation fixtures: $mbad of 8 comparisons differ from alone"
 [ "$mbad" -eq 0 ]
 
+# Baked header-segment replay & validation bitmask regression (#5272 Phase 1 + #5273 Ideas 1 & 2):
+# exercises contiguous full-run (>32 macros) & multi-run vector copy, bitmask-AND overlap fallback,
+# has_pdep ident_mac_ver bumping, k0/k1/k2 & multi-word must_not_be_macro pass/fail on both seg 0
+# (wf_hdr_try_match_cold) and seg >= 1 (wf_hdr_seg_ok_cold), trivially-valid 0xfffe segments, and -MD.
+mkdir -p "$out/hdr/batch" "$out/hdr/batch_nopre" "$out/hdr/batch_rev" "$out/hdr/alone"
+{
+    echo "#ifndef H_CONTIG_GUARD"
+    echo "#define H_CONTIG_GUARD"
+    i=0
+    while [ "$i" -lt 40 ]; do
+        echo "#define HC_$i $((i + 10))"
+        i=$((i + 1))
+    done
+    echo "#endif"
+} > "$out/hdr/h_contig.h"
+cat > "$out/hdr/h_sub.h" <<'EOF'
+#ifdef WANT_SUB
+#define SUB_FLAG 1
+#endif
+EOF
+cat > "$out/hdr/h_triv.h" <<'EOF'
+/* empty child header for trivially-valid trailing segment */
+EOF
+{
+    cat <<'EOF'
+#ifndef FORBID_A
+#ifdef NEED_B
+#if MODE_V == 2
+static int h_s0_val(int a, int b)
+{
+    return a + b + g_s0_x;
+}
+#else
+static int h_s0_val(int a, int b)
+{
+    return a - b + g_s0_x;
+}
+#endif
+#endif
+#endif
+#include "h_sub.h"
+#ifndef SUB_FLAG
+#ifdef NEED_C
+#if VER_C == 7
+#define HM_PRE_A 1
+#define HM_PRE_B 2
+EOF
+    i=0
+    while [ "$i" -lt 12 ]; do
+        echo "#define HM_RUN1_$i $((i + 100))"
+        i=$((i + 1))
+    done
+    echo "#define HM_PRE_C 3"
+    i=0
+    while [ "$i" -lt 10 ]; do
+        echo "#define HM_RUN2_$i $((i + 200))"
+        i=$((i + 1))
+    done
+    echo "struct h_big_syms {"
+    i=0
+    while [ "$i" -lt 72 ]; do
+        echo "    int sym_s1_$i;"
+        i=$((i + 1))
+    done
+    echo "};"
+    echo "static int h_s1_val(struct h_big_syms *p) { return p->sym_s1_0 + p->sym_s1_68 + g_s1_68; }"
+    echo "#else"
+    echo "static int h_s1_val(void *p) { (void)p; return -1; }"
+    echo "#endif"
+    echo "#endif"
+    echo "#else"
+    echo "static int h_s1_val(void *p) { (void)p; return -2; }"
+    echo "#endif"
+    echo '#include "h_triv.h"'
+} > "$out/hdr/h_comp.h"
+
+cat > "$out/hdr/u1.c" <<'EOF'
+int HM_PRE_A, HM_PRE_B, HM_PRE_C;
+int g_s0_x = 1;
+int g_s1_68 = 2;
+#define NEED_B 1
+#define MODE_V 2
+#define NEED_C 1
+#define VER_C 7
+#include "h_contig.h"
+#include "h_comp.h"
+int u1_fn(void) { struct h_big_syms s = {0}; s.sym_s1_0 = HC_0 + HC_39 + HM_RUN1_5 + HM_RUN2_4; return h_s0_val(1, 2) + h_s1_val(&s); }
+EOF
+cat > "$out/hdr/u2.c" <<'EOF'
+int g_s0_x = 1;
+int g_s1_68 = 2;
+#define NEED_B 1
+#define MODE_V 2
+#define NEED_C 1
+#define VER_C 7
+#include "h_contig.h"
+#include "h_comp.h"
+int u2_fn(void) { struct h_big_syms s = {0}; s.sym_s1_68 = HC_17 + HC_35 + HM_RUN1_11 + HM_RUN2_9; return h_s0_val(3, 4) + h_s1_val(&s); }
+EOF
+cat > "$out/hdr/u3.c" <<'EOF'
+int g_s0_x = 1;
+int g_s1_68 = 2;
+#define NEED_B 1
+#define MODE_V 2
+#define NEED_C 1
+#define VER_C 7
+#define HC_17 999
+#define HM_RUN1_3 888
+#include "h_contig.h"
+#include "h_comp.h"
+int u3_fn(void) { struct h_big_syms s = {0}; s.sym_s1_0 = HC_17 + HC_39 + HM_RUN1_3 + HM_RUN2_0; return h_s0_val(5, 6) + h_s1_val(&s); }
+EOF
+cat > "$out/hdr/u4.c" <<'EOF'
+int g_s0_x = 1;
+int g_s1_68 = 2;
+#define FORBID_A 1
+#define NEED_B 1
+#define MODE_V 2
+#define NEED_C 1
+#define VER_C 7
+#include "h_comp.h"
+int u4_fn(void) { struct h_big_syms s = {0}; s.sym_s1_0 = HM_RUN1_0; return h_s1_val(&s); }
+EOF
+cat > "$out/hdr/u5.c" <<'EOF'
+int g_s0_x = 1;
+int g_s1_68 = 2;
+#define NEED_B 1
+#define MODE_V 3
+#define NEED_C 1
+#define VER_C 7
+#include "h_comp.h"
+int u5_fn(void) { struct h_big_syms s = {0}; s.sym_s1_0 = HM_RUN2_1; return h_s0_val(10, 3) + h_s1_val(&s); }
+EOF
+cat > "$out/hdr/u6.c" <<'EOF'
+int g_s1_68 = 2;
+#define NEED_B 1
+#define MODE_V 2
+#define NEED_C 1
+#define VER_C 7
+#define g_s0_x 99
+#include "h_comp.h"
+int u6_fn(void) { struct h_big_syms s = {0}; s.sym_s1_0 = 4; return h_s0_val(7, 8) + h_s1_val(&s); }
+EOF
+cat > "$out/hdr/u7.c" <<'EOF'
+int g_s0_x = 1;
+#define NEED_B 1
+#define MODE_V 2
+#define NEED_C 1
+#define VER_C 7
+#define WANT_SUB 1
+#include "h_comp.h"
+int u7_fn(void) { return h_s0_val(2, 9) + h_s1_val((void *)0); }
+EOF
+cat > "$out/hdr/u8.c" <<'EOF'
+int g_s0_x = 1;
+#define NEED_B 1
+#define MODE_V 2
+#define NEED_C 1
+#define VER_C 7
+#define g_s1_68 77
+#include "h_comp.h"
+int u8_fn(void) { struct h_big_syms s = {0}; s.sym_s1_68 = 12; return h_s0_val(1, 1) + h_s1_val(&s); }
+EOF
+cat > "$out/hdr/u9.c" <<'EOF'
+#define USE_HC(x) ((x) + HC_5)
+int u9_before(void) { int HC_5 = 3; return USE_HC(10); }
+#include "h_contig.h"
+int u9_after(void) { return USE_HC(10) + HC_38; }
+EOF
+
+hunits="u1.c u2.c u3.c u4.c u5.c u6.c u7.c u8.c u9.c"
+hunits_rev="u9.c u8.c u7.c u6.c u5.c u4.c u3.c u2.c u1.c"
+hflags="-I$out/hdr -MD"
+(cd "$out/hdr/batch" && "$cc" -c -w $hflags $(for u in $hunits; do printf '%s/hdr/%s ' "$out" "$u"; done))
+(cd "$out/hdr/batch_nopre" && "$cc" --no-preamble-pool -c -w $hflags $(for u in $hunits; do printf '%s/hdr/%s ' "$out" "$u"; done))
+(cd "$out/hdr/batch_rev" && "$cc" -c -w $hflags $(for u in $hunits_rev; do printf '%s/hdr/%s ' "$out" "$u"; done))
+hbad=0
+for u in $hunits; do
+    (cd "$out/hdr/alone" && "$cc" -c -w $hflags "$out/hdr/$u")
+    b=${u%.c}.o
+    d=${u%.c}.d
+    if ! cmp -s "$out/hdr/batch/$b" "$out/hdr/alone/$b"; then echo "hdr5272/5273 batch .o differs: $u"; hbad=$((hbad + 1)); fi
+    if ! cmp -s "$out/hdr/batch_nopre/$b" "$out/hdr/alone/$b"; then echo "hdr5272/5273 batch_nopre .o differs: $u"; hbad=$((hbad + 1)); fi
+    if ! cmp -s "$out/hdr/batch_rev/$b" "$out/hdr/alone/$b"; then echo "hdr5272/5273 batch_rev .o differs: $u"; hbad=$((hbad + 1)); fi
+    if ! cmp -s "$out/hdr/batch/$d" "$out/hdr/alone/$d"; then echo "hdr5272/5273 batch .d differs: $u"; hbad=$((hbad + 1)); fi
+    if ! cmp -s "$out/hdr/batch_rev/$d" "$out/hdr/alone/$d"; then echo "hdr5272/5273 batch_rev .d differs: $u"; hbad=$((hbad + 1)); fi
+done
+echo "hdr5272/5273 bitmask replay/validation fixtures: $hbad of 45 comparisons differ from alone"
+[ "$hbad" -eq 0 ]
+
+
