@@ -397,6 +397,20 @@ compiled them all.
     `a00a9e09`, Lua's `lvm.c` retired 37 K fewer instructions (21.897 M to 21.860 M), Lua's batch 35 K fewer and
     `sqlite3.c` 0.9 K more; the gate corpora's objects are unchanged. Parenthesized chains stay below 256 nested
     parentheses, and `#if` chains use none.
+  - `macro_nest.c` ([#5378](https://github.com/buster14a/buster/issues/5378)): function-like invocations nested in
+    each other's arguments, 17 to 400 deep, through another macro, with two parameters and `__VA_ARGS__`, with
+    self-referential function-like and object-like macros inside the nest, with `__COUNTER__` in the argument and in
+    each level's body, and in `#if` lines 16 to 200 deep (true and false), which the same expander expands and which
+    gave a wrong condition from 17 levels, silently. The Prosser expander needs a frame per argument being prescanned. Before, a 17th was copied
+    unexpanded and its calls painted by the rescan. Now `wf_pp_expand_stream_cold` keeps its arguments and
+    `__COUNTER__` in the engine (`pp_stream_args`) and runs the loop on 16 frames of its own stack
+    (`wf_pp_expand_stream_local`, base's code but for one store on the path that needs a 17th: frame 0's count becomes
+    `UINT32_MAX`); that result runs the expansion again from its start on 4,096 frames mapped on first use
+    (`wf_pp_expand_stream_deep_cold`), with `__COUNTER__` given back. Every pending level keeps its argument in the
+    expander's scratch, about 2 d² tokens at depth d, so `F(x) x + 1` nested between 400 and 450 deep fills it: in
+    the deep instance a full scratch or token stack fails with `macro expansion capacity exceeded` instead of compiling
+    what is left, and `check.sh` checks that for a 600-deep nest that clang compiles. Verified at every tile target
+    from 16 to 80.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's

@@ -7,6 +7,9 @@
 # functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
 # every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
 # clang refuses it (#5375). if_depth.c nests #if conditions past the general evaluator's old limits (#5374, #5364).
+# macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
+# nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
+# instead of compiling an argument cut short.
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
@@ -19,8 +22,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn macro_nest"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth macro_nest"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -309,6 +312,14 @@ for depth in 256 257 300 511 512 513 1000; do
         deep_bad=$((deep_bad + 1))
     fi
 done
+awk 'BEGIN { printf "#define F(x) x + 1\nint f(void) { return "; for (i = 0; i < 600; i++) printf "F("; printf "0"; for (i = 0; i < 600; i++) printf ")"; printf "; }\n" }' > "$out/macro_deep.c"
+if ! "$clang" -w -c "$out/macro_deep.c" -o "$out/macro_deep.o"; then echo "macro_deep: clang refuses the 600-deep nest"; refuse_bad=$((refuse_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/macro_deep.c" -o "$out/macro_deep.o" 2> "$out/macro_deep.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "macro expansion capacity exceeded" "$out/macro_deep.txt"; then
+    echo "macro_deep: the 600-deep nest was not refused with the capacity diagnostic (exit $status)"
+    refuse_bad=$((refuse_bad + 1))
+fi
 targets=0
 builds=0
 t=16
