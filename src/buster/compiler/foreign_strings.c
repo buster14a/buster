@@ -82,9 +82,9 @@ struct ForeignStrings
     uint32_t* lengths;
 };
 
-static __attribute__((unused)) ForeignStringsError foreign_strings_build(const ForeignStringInput* inputs, uint32_t input_count,
+static BUSTER_MAYBE_UNUSED ForeignStringsError foreign_strings_build(const ForeignStringInput* inputs, uint32_t input_count,
                                                                         Arena* arena, ForeignStrings* output);
-static __attribute__((unused)) bool foreign_strings_offset(const ForeignStrings* strings, uint32_t input, uint64_t offset, uint32_t* mapped);
+static BUSTER_MAYBE_UNUSED bool foreign_strings_offset(const ForeignStrings* strings, uint32_t input, uint64_t offset, uint32_t* mapped);
 
 // Zero-byte positions in this bounded block. The mask excludes inactive lanes even though a masked load zeros them.
 static uint64_t foreign_strings_zeros(const uint8_t* bytes, uint32_t count, uint8_t unit_log2)

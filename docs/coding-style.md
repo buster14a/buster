@@ -59,8 +59,8 @@ inherit its portability layers, build system, or performance-acceptance machiner
   angle brackets (`<buster/...>`), not quoted `"buster/..."` paths. It owns
   freestanding C basics and project-wide definitions
   modules need everywhere: currently `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`,
-  and the branch-prediction macros below. New or edited code includes it
-  instead of repeating those standard includes; a module that already reaches
+  the unused markers and branch-prediction macros below. New or edited code
+  includes it instead of repeating those standard includes; a module that already reaches
   it through its owning header needs no second include, and migration of
   existing includes is opportunistic.
 - Keep `base.h` minimal. Add a definition only when it is project-wide, has no
@@ -81,6 +81,9 @@ inherit its portability layers, build system, or performance-acceptance machiner
   in project code. Add or change a hint only with measured evidence from the
   9700X, such as generated assembly or runtime counts, and do not add a hint
   where it does not change a branch.
+- Use `BUSTER_MAYBE_UNUSED` for a declaration that some build configurations
+  do not use, and `BUSTER_UNUSED(value)` to evaluate and discard a value
+  explicitly, such as an unused parameter. Do not use either to hide dead code.
 
 ## Explicit control flow
 

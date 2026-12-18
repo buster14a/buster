@@ -963,7 +963,7 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
     return result;
 }
 
-static __attribute__((unused)) ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
 {
     return foreign_debug_check_vector_range(section, 0, UINT64_MAX, checked);
 }

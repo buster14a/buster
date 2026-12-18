@@ -1267,6 +1267,15 @@ BUSTER_WF_PRESERVE_COLD static void wf_emit_bitfield_load_cold(WfEngine* eng, Wf
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_pos, uint32_t limit, uint32_t top_elems);
+
+// An unsized array of this element type is counted by wf_count_init_elems_cold: brace elision gives an array or
+// struct element as many values as it has scalar members (#5376, #5421).
+static inline bool wf_ty_is_elided_aggregate(uint32_t elem_ty)
+{
+    return (elem_ty & BUSTER_WF_TY_ARRAY) != 0u || ((elem_ty & BUSTER_WF_TY_STRUCT) != 0u && (elem_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
+}
 
 // Whether pc, the byte before a string literal's opening quote, is L, u or U, which may end a wide prefix: one table
 // test on the paths every literal takes, before the exact test (wf_str_lit_char_width). A literal token in an
@@ -5624,7 +5633,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
                     if (rsz == 3u && wf_ty_size_log2(rty) < 3u)
                     {
                         const WfVal cv = wf_emit_cast_cold(eng, wf_val_pack(r_safe, 0u, rty, 0), wf_ty_scalar(3u, (rty & BUSTER_WF_TY_UNSIGNED) != 0u), r_safe);
-                        (void)cv;
+                        BUSTER_UNUSED(cv);
                     }
                 }
                 if ((lty & BUSTER_WF_TY_PTR_MASK) != 0u && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN))
@@ -8129,6 +8138,7 @@ static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cne
     if ((cty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(cty) != 0u &&
         eng->arr_info[wf_ty_arr_id(cty)].elem_count == 0u)
     {
+        const uint32_t ety = eng->arr_info[wf_ty_arr_id(cty)].elem_type;
         uint32_t cnt = 1u;
         uint32_t q = cnext + 1u;
         uint32_t bd = 1u;
@@ -8148,7 +8158,15 @@ static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cne
             }
             q += 1u;
         }
-        cty = wf_make_array_type_cold(eng, eng->arr_info[wf_ty_arr_id(cty)].elem_type, cnt);
+        if (wf_ty_is_elided_aggregate(ety))
+        {
+            cnt = wf_count_init_elems_cold(eng, ety, cnext, end);
+        }
+        else
+        {
+            cnt = wf_count_scalar_lit_elems_cold(eng, cnext, end, cnt);
+        }
+        cty = wf_make_array_type_cold(eng, ety, cnt);
     }
     const uint32_t sz = wf_type_byte_size(eng, cty);
     const uint32_t alloc_sz = (sz + 15u) & ~15u;
@@ -10292,6 +10310,36 @@ static uint32_t wf_count_brace_elems_cold(WfEngine* eng, uint32_t lbrace_pos, ui
     return max_cnt > 0u ? max_cnt : 1u;
 }
 
+// Element count of an unsized array compound literal of scalars whose initializer starts at `lbrace_pos` and holds
+// `top_elems` values at its top level (#5421). Without a `[` at the top level that is the count; a designator
+// (`[3] = 1`, `[1 ... 4] = 2`) can move the index back and forward, so then the initializer is counted as a declared
+// array's (wf_count_brace_elems_cold). A `[` inside a value (`a[1]`) takes the same path and gets the same count.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_pos, uint32_t limit, uint32_t top_elems)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t q = lbrace_pos + 1u;
+    uint32_t bd = 1u;
+    bool designated = false;
+    while (q < limit && bd > 0u && !designated)
+    {
+        if (kinds[q] == WF_TOK_LBRACE)
+        {
+            bd += 1u;
+        }
+        else if (kinds[q] == WF_TOK_RBRACE)
+        {
+            bd -= 1u;
+        }
+        else if (kinds[q] == WF_TOK_LBRACKET && bd == 1u)
+        {
+            designated = true;
+        }
+        q += 1u;
+    }
+    return designated ? wf_count_brace_elems_cold(eng, lbrace_pos, limit) : top_elems;
+}
+
 // The body of a string literal piece, sp[0, slen), as code units of width bytes, 2 (UTF-16, a code point above U+FFFF
 // as a surrogate pair) or 4 (UTF-32), little-endian, without the terminating NUL (#5345). A source character (UTF-8)
 // and a \u or \U escape give their code point; a \x or octal escape gives one code unit, its value truncated to the
@@ -10630,6 +10678,21 @@ static bool wf_match_compound_lit_cold(WfEngine* eng, uint32_t p, uint32_t limit
         result = false;
     }
     return result;
+}
+
+// Bytes of the unsized array compound literal `(T[]){...}` whose `(` is at `lparen` and whose initializer holds
+// `top_elems` values at its top level (#5421). The element count is the one the literal's storage gets: an aggregate
+// element type is counted from the initializer, as a declared unsized array is (#5376), and a scalar one by
+// wf_count_scalar_lit_elems_cold. The type name is parsed again here, so that wf_infer_expr_type_cold keeps nothing more
+// live for this rare case.
+BUSTER_WF_COLD_OZ
+static uint32_t wf_unsized_lit_bytes_cold(WfEngine* eng, uint32_t lparen, uint32_t limit, uint32_t top_elems)
+{
+    uint32_t cty = 0u;
+    const uint32_t lbrace = wf_parse_type_name_cold(eng, lparen + 1u, limit, &cty);
+    const uint32_t elem_ty = eng->arr_info[wf_ty_arr_id(cty)].elem_type;
+    const uint32_t cnt = wf_ty_is_elided_aggregate(elem_ty) ? wf_count_init_elems_cold(eng, elem_ty, lbrace, limit) : wf_count_scalar_lit_elems_cold(eng, lbrace, limit, top_elems);
+    return wf_type_byte_size(eng, elem_ty) * cnt;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -11195,8 +11258,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     const uint32_t aid = wf_ty_arr_id(cty);
                     if (aid != 0u && aid <= eng->arr_count && eng->arr_info[aid].elem_count == 0u && top_elems > 0u)
                     {
-                        const uint32_t esz = wf_type_byte_size(eng, eng->arr_info[aid].elem_type);
-                        str_bytes = esz * top_elems;
+                        str_bytes = wf_unsized_lit_bytes_cold(eng, cur_s, cur_e, top_elems);
                     }
                 }
                 post_start = q;
@@ -12353,8 +12415,7 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit)
 {
-    const bool agg = (elem_ty & BUSTER_WF_TY_ARRAY) != 0u || ((elem_ty & BUSTER_WF_TY_STRUCT) != 0u && (elem_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-    return agg ? wf_count_init_elems_cold(eng, elem_ty, lbrace_pos, limit) : wf_count_brace_elems_cold(eng, lbrace_pos, limit);
+    return wf_ty_is_elided_aggregate(elem_ty) ? wf_count_init_elems_cold(eng, elem_ty, lbrace_pos, limit) : wf_count_brace_elems_cold(eng, lbrace_pos, limit);
 }
 
 // Unified iterative C17 local initializer (nested braces, brace elision, chained designators, strings, bitfields, FP, _Bool, struct copy).
@@ -13188,7 +13249,7 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
                 if ((cty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(cty) != 0u &&
                     eng->arr_info[wf_ty_arr_id(cty)].elem_count == 0u)
                 {
-                    const uint32_t cnt = wf_count_brace_elems_cold(eng, cn, limit);
+                    const uint32_t cnt = wf_count_unsized_elems_cold(eng, eng->arr_info[wf_ty_arr_id(cty)].elem_type, cn, limit);
                     cty = wf_make_array_type_cold(eng, eng->arr_info[wf_ty_arr_id(cty)].elem_type, cnt);
                 }
                 const uint32_t asz = wf_type_byte_size(eng, cty);
@@ -13264,7 +13325,7 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
                         if ((cty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(cty) != 0u &&
                             eng->arr_info[wf_ty_arr_id(cty)].elem_count == 0u)
                         {
-                            const uint32_t cnt = wf_count_brace_elems_cold(eng, cn, limit);
+                            const uint32_t cnt = wf_count_unsized_elems_cold(eng, eng->arr_info[wf_ty_arr_id(cty)].elem_type, cn, limit);
                             cty = wf_make_array_type_cold(eng, eng->arr_info[wf_ty_arr_id(cty)].elem_type, cnt);
                         }
                         const uint32_t asz = wf_type_byte_size(eng, cty);
@@ -15769,7 +15830,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         dty = wf_make_array_type_cold(eng, dty, fp_dims[di]);
                     }
                 }
-                (void)fp_unsized;
+                BUSTER_UNUSED(fp_unsized);
             }
             else if (p < stmt_semi && kinds[p] == WF_TOK_IDENT)
             {
@@ -17713,7 +17774,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
 static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
 {
-    (void)trace_on;
+    BUSTER_UNUSED(trace_on);
     const uint8_t* const restrict kinds = tile->kind;
     const uint8_t* const restrict bdepths = tile->brace_depth;
     const uint32_t* const restrict datas = tile->data;
@@ -18470,7 +18531,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         }
     }
 #else
-    (void)mops_before;
+    BUSTER_UNUSED(mops_before);
 #endif
 
     wf_bind_pop_to(eng, 0u);

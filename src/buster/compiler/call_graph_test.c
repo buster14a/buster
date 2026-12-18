@@ -914,6 +914,19 @@ static const CallGraphAllowed call_graph_test_grown_allowed[] = {
     },
 };
 
+// Anchored entries: the first matches the cycle a, b, c, which holds both its names and one more; the second doesn't
+// match f's cycle, which lacks e.
+static const CallGraphAllowed call_graph_test_anchored_allowed[] = {
+    {
+        .functions = BUSTER_S8_INIT("b a"),
+        .anchored = true,
+    },
+    {
+        .functions = BUSTER_S8_INIT("f e"),
+        .anchored = true,
+    },
+};
+
 static const CallGraphInput call_graph_test_same_names[] = {
     {
         .name = BUSTER_S8_INIT("one.ll"),
@@ -1457,6 +1470,18 @@ static const CallGraphTestCase call_graph_test_cases[] = {
         .success = false,
     },
     {
+        .name = "anchored entries",
+        .inputs = call_graph_test_grown,
+        .input_count = BUSTER_ARRAY_LENGTH(call_graph_test_grown),
+        .allowed = call_graph_test_anchored_allowed,
+        .allowed_count = BUSTER_ARRAY_LENGTH(call_graph_test_anchored_allowed),
+        .expected = BUSTER_S8_INIT("allowed cycle: grown.ll:a -> grown.ll:b -> grown.ll:c -> grown.ll:a\n"
+                                   "cycle: grown.ll:f -> grown.ll:f\n"
+                                   "allowlist entry without a cycle: f e\n"
+                                   "call graph: 1 translation unit, 4 functions, 4 calls between them, 1 cycle, 1 allowed, 0 split variables\n"),
+        .success = false,
+    },
+    {
         .name = "names that repeat",
         .inputs = call_graph_test_same_names,
         .input_count = BUSTER_ARRAY_LENGTH(call_graph_test_same_names),
@@ -1603,7 +1628,7 @@ static bool call_graph_test_run(Arena* arena, const CallGraphTestCase* test)
 
 static int run_call_graph_tests(int argc, char** argv)
 {
-    (void)argv;
+    BUSTER_UNUSED(argv);
     int result = 1;
     Arena arena = arena_reserve(BUSTER_CALL_GRAPH_ARENA_CAPACITY);
     if (argc != 0)

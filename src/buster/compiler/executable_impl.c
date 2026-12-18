@@ -3752,7 +3752,7 @@ static bool executable_any_failed(const ExecutableShared* shared, ExecutablePhas
 }
 
 // Whether a symbol's name is `text`: what the tests look symbols up by.
-static __attribute__((unused)) bool executable_named(const Link* link, SymbolId symbol, const char* text)
+static BUSTER_MAYBE_UNUSED bool executable_named(const Link* link, SymbolId symbol, const char* text)
 {
     const NameId name = link->symbols.name[symbol];
     const uint64_t length = strlen(text);
@@ -5096,7 +5096,7 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
 // Whether an executable's symbol is an IFUNC with a resolver, the code at it: of the type and defined in an atom.
 // A weak IFUNC defined nowhere has none, and is address 0, as any weak symbol defined nowhere is (cc -static's links
 // leave its GOT slot 0). The bitsets' definition (executable_mark_all); benchmark-executable's relaxation uses it.
-static __attribute__((unused)) bool executable_is_ifunc(const Link* link, SymbolId symbol)
+static BUSTER_MAYBE_UNUSED bool executable_is_ifunc(const Link* link, SymbolId symbol)
 {
     return (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_IFUNC && link->symbols.atom[symbol] != 0;
 }
@@ -7303,7 +7303,7 @@ static inline __attribute__((always_inline)) void executable_resolve_mixed(Link*
         memcpy(got + 8 * (uint64_t)slot_of[symbol], &value, sizeof(value));
         written_references = _mm512_alignr_epi32(written_references, written_references, 1);
     }
-    (void)outside;
+    BUSTER_UNUSED(outside);
     if (rare != 0)
     {
         executable_resolve_rare(link, shared, layout, block, (uint64_t)rare | (uint64_t)(slotted & rare) << 32 | (uint64_t)(tls & 0xffff) << 48, error);
@@ -9754,7 +9754,7 @@ static void executable_debug_apply_cursor(const ExecutableDebugPatch* patch, con
     }
 }
 
-static __attribute__((unused)) void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
+static BUSTER_MAYBE_UNUSED void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
                                                            uint8_t* bytes, uint64_t lo, uint64_t hi, ExecutableLaneError* error)
 {
     executable_debug_apply_cursor(patch, part, section, file_offset, bytes, lo, hi, 0, error);

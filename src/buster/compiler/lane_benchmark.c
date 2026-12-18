@@ -464,7 +464,7 @@ static void lane_benchmark_balance(void* argument)
 
 static void lane_benchmark_empty(void* argument)
 {
-    (void)argument;
+    BUSTER_UNUSED(argument);
 }
 
 // The arenas' first touches, on the first CPU.

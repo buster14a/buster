@@ -1340,13 +1340,13 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     return ok;
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 {
     return wf_engine_init_ex(eng, slab_bytes, 0u);
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_engine_destroy(WfEngine* eng)
 {
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
@@ -2390,7 +2390,7 @@ static bool wf_read_source_fd_into_slab(WfEngine* eng, const char* path, int fd,
     return result;
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const uint8_t* buf, uint64_t sz)
 {
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
@@ -2832,7 +2832,7 @@ static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t 
 }
 
 // Run Stages 1-3 (Front-end: Lex + Intern + PP + Structure) only — useful for measuring real sqlite3.c front-end ceiling!
-__attribute__((unused))
+BUSTER_MAYBE_UNUSED
 static bool wf_run_frontend_only(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);
@@ -4618,7 +4618,7 @@ static uint32_t wf_pre_block_scan_ex(const WfEngine* eng, const WfPrePool* pool,
     return end;
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static uint32_t wf_pre_block_scan(const uint8_t* s, uint64_t n, uint8_t* canon, uint32_t* canon_len, bool* has_quoted, WfPreBounds* bounds)
 {
     return wf_pre_block_scan_ex(NULL, NULL, s, n, canon, canon_len, has_quoted, bounds, NULL, NULL);
@@ -6444,7 +6444,7 @@ static bool wf_rec_grow_cold(void** ptr, uint32_t* cap, uint32_t need, size_t el
     return result;
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_rec_destroy_cold(WfRecorder* rec)
 {
     if (rec != NULL)
@@ -6766,7 +6766,7 @@ static bool wf_rec_write_all_cold(int fd, const void* buf, size_t nbytes)
     return result;
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static bool wf_rec_write_file_cold(const WfRecorder* rec, const char* path)
 {
     bool result;

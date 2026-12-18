@@ -2233,7 +2233,7 @@ static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
     return wf_intern_one(eng, bytes, len, NULL);
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_seed_keywords(WfEngine* eng)
 {
     for (uint32_t i = 0u; i < BUSTER_WF_KW_COUNT; i += 1u)
