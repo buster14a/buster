@@ -587,6 +587,20 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `call_abi.c` ([#5274](https://github.com/buster14a/buster/issues/5274)): warm direct-call lowering
+    (`wf_eval_call_reg_warm` / `wf_expr_call_slow_cold` in `.text.wf_warm_be`, leaving `.text.wf_hot_be`
+    untouched) and shared SysV AMD64 `<= 16 B` eightbyte struct classification (`wf_sysv_classify_struct_cold`,
+    reused across warm calls, `wf_emit_call_full_cold`, callee prologue, and callee returns). Cross-checks both
+    directions (Wavefront caller to clang callee and clang caller to Wavefront callee, plus nested Wavefront
+    calls) for `String8` (`{uint8_t*, uint64_t}`), `{u32, u32}`, `{u8, u64}`, `{f32}`, `{f32, f32}`,
+    `{f32, f32, f32}`, `{f64, f64}`, `{i64, f64}`, `{f64, i64}`, `{f32, i32}`, `{f32, i32, f32, f32}`,
+    `{i64, f32}`, `{f32, f32, i32}`, packed unaligned (`MEMORY`) vs packed naturally-aligned (`INTEGER`),
+    bitfields, `aligned(16)` single-eightbyte structs, padding-only first eightbytes, empty `struct {}` with
+    side effects, nested calls producing `<= 16 B` structs as arguments, live outer registers, implicit
+    conversions and array decay, exact `6`-GP / `8`-XMM / simultaneous `6`-GP+`8`-XMM saturation, and
+    cold-fallback boundaries (`> 6` GP, `> 8` XMM, SysV non-splitting overflow, `> 16 B` hidden `sret`,
+    `_Bool`, variadic, and indirect calls). Verified against clang, at every tile target from 16 to 80, and
+    under ASan+UBSan in `san`.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc

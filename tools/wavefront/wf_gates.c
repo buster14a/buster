@@ -2624,6 +2624,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "compact_encode",
                                 "cl_elide",
                                 "scalar_excess",
+                                "call_abi",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
