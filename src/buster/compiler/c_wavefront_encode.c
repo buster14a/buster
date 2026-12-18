@@ -322,113 +322,123 @@ static bool wf_elf_map_begin_cold(
     if (out_path != NULL && out_path[0] != '\0' && strcmp(out_path, "-") != 0 &&
         eng->elf_map == NULL && eng->elf_out_cap >= BUSTER_WF_MMAP_ELF_MIN_BYTES)
     {
-        struct stat pst;
-        const bool existed = (stat(out_path, &pst) == 0);
-        const bool existing_reg_large = existed && S_ISREG(pst.st_mode) && pst.st_size >= (off_t)BUSTER_WF_MMAP_ELF_MIN_BYTES;
-        const bool try_open = existing_reg_large || (allow_fresh && (!existed || S_ISREG(pst.st_mode)));
-        if (try_open)
+        int fd = -1;
+        bool created_fresh = false;
+        if (allow_fresh)
         {
-            const int oflags = existing_reg_large ? O_RDWR : (O_RDWR | O_CREAT);
-            const int fd = open(out_path, oflags, 0644);
-            if (fd >= 0)
+            const long raw = wf_sys_openat_raw(AT_FDCWD, out_path, O_RDWR | O_CREAT | O_EXCL | O_NONBLOCK, 0644);
+            if (raw >= 0)
             {
-                struct stat st;
-                struct statfs sfs;
-                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                    fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BUSTER_WF_TMPFS_MAGIC)
+                fd = (int)raw;
+                created_fresh = true;
+            }
+            else if (raw == -EEXIST)
+            {
+                fd = open(out_path, O_RDWR | O_NONBLOCK);
+            }
+        }
+        else
+        {
+            fd = open(out_path, O_RDWR | O_NONBLOCK);
+        }
+        if (fd >= 0)
+        {
+            struct stat st;
+            struct statfs sfs;
+            const bool reg_ok = created_fresh || (fstat(fd, &st) == 0 && S_ISREG(st.st_mode));
+            if (reg_ok && fstatfs(fd, &sfs) == 0 && (uint64_t)sfs.f_type == BUSTER_WF_TMPFS_MAGIC)
+            {
+                const uint32_t map_cap = eng->elf_out_cap;
+                uint32_t init_cap = initial_reserve < BUSTER_WF_MMAP_ELF_MIN_BYTES ? BUSTER_WF_MMAP_ELF_MIN_BYTES : initial_reserve;
+                init_cap = (init_cap + 4095u) & ~4095u;
+                if (init_cap > map_cap)
                 {
-                    const uint32_t map_cap = eng->elf_out_cap;
-                    uint32_t init_cap = initial_reserve < BUSTER_WF_MMAP_ELF_MIN_BYTES ? BUSTER_WF_MMAP_ELF_MIN_BYTES : initial_reserve;
-                    init_cap = (init_cap + 4095u) & ~4095u;
-                    if (init_cap > map_cap)
+                    init_cap = map_cap;
+                }
+                const bool reuse_existing = !created_fresh && st.st_size >= (off_t)BUSTER_WF_MMAP_ELF_MIN_BYTES;
+                uint32_t file_sz = 0u;
+                bool oversized = false;
+                bool sized_ok = true;
+                if (reuse_existing)
+                {
+                    if ((uint64_t)st.st_size > (uint64_t)init_cap)
                     {
-                        init_cap = map_cap;
+                        file_sz = init_cap;
+                        oversized = true;
                     }
-                    const bool reuse_existing = st.st_size >= (off_t)BUSTER_WF_MMAP_ELF_MIN_BYTES;
-                    uint32_t file_sz = 0u;
-                    bool oversized = false;
-                    bool sized_ok = true;
-                    if (reuse_existing)
+                    else
                     {
-                        if ((uint64_t)st.st_size > (uint64_t)init_cap)
-                        {
-                            file_sz = init_cap;
-                            oversized = true;
-                        }
-                        else
-                        {
-                            file_sz = (uint32_t)st.st_size;
-                        }
+                        file_sz = (uint32_t)st.st_size;
                     }
-                    else if (allow_fresh)
+                }
+                else if (allow_fresh)
+                {
+                    if (ftruncate(fd, (off_t)init_cap) == 0)
                     {
-                        if (ftruncate(fd, (off_t)init_cap) == 0)
-                        {
-                            file_sz = init_cap;
-                        }
-                        else
-                        {
-                            sized_ok = false;
-                        }
+                        file_sz = init_cap;
                     }
                     else
                     {
                         sized_ok = false;
                     }
-                    if (sized_ok)
+                }
+                else
+                {
+                    sized_ok = false;
+                }
+                if (sized_ok)
+                {
+                    uint32_t map_end = (file_sz + 4095u) & ~4095u;
+                    if (map_end > map_cap)
                     {
-                        uint32_t map_end = (file_sz + 4095u) & ~4095u;
-                        if (map_end > map_cap)
+                        map_end = map_cap;
+                    }
+                    void* const base = mmap(NULL, (size_t)map_cap, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+                    if (base != MAP_FAILED)
+                    {
+                        const int mflags = MAP_SHARED | MAP_FIXED | (reuse_existing ? MAP_POPULATE : 0);
+                        void* const m = mmap(base, (size_t)map_end, PROT_READ | PROT_WRITE, mflags, fd, 0);
+                        if (m != MAP_FAILED)
                         {
-                            map_end = map_cap;
+                            const uint32_t max_text = (24u << 20) + 64u;
+                            eng->elf_map = (uint8_t*)base;
+                            eng->elf_map_fd = fd;
+                            eng->elf_map_path = out_path;
+                            eng->elf_map_cap = map_cap;
+                            eng->elf_map_mapped_end = map_end;
+                            eng->elf_map_file_size = file_sz;
+                            eng->elf_map_pop_end = reuse_existing ? map_end : 0u;
+                            eng->elf_map_built = false;
+                            eng->elf_map_keep_alive = keep_alive;
+                            eng->elf_map_oversized = oversized;
+                            eng->elf_out = eng->elf_map;
+                            eng->text = eng->elf_map + 64u;
+                            if (!reuse_existing)
+                            {
+                                const uint32_t init_pop = file_sz < BUSTER_WF_MMAP_POP_CHUNK ? file_sz : BUSTER_WF_MMAP_POP_CHUNK;
+                                (void)wf_elf_map_ensure_cold(eng, init_pop, BUSTER_WF_MMAP_POP_CHUNK);
+                            }
+                            uint32_t lim = eng->elf_map_pop_end < file_sz ? eng->elf_map_pop_end : file_sz;
+                            if (lim > max_text)
+                            {
+                                lim = max_text;
+                            }
+                            eng->text_cap = lim - 64u;
+                            ok = true;
                         }
-                        void* const base = mmap(NULL, (size_t)map_cap, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-                        if (base != MAP_FAILED)
+                        else
                         {
-                            const int mflags = MAP_SHARED | MAP_FIXED | (reuse_existing ? MAP_POPULATE : 0);
-                            void* const m = mmap(base, (size_t)map_end, PROT_READ | PROT_WRITE, mflags, fd, 0);
-                            if (m != MAP_FAILED)
-                            {
-                                const uint32_t max_text = (24u << 20) + 64u;
-                                eng->elf_map = (uint8_t*)base;
-                                eng->elf_map_fd = fd;
-                                eng->elf_map_path = out_path;
-                                eng->elf_map_cap = map_cap;
-                                eng->elf_map_mapped_end = map_end;
-                                eng->elf_map_file_size = file_sz;
-                                eng->elf_map_pop_end = reuse_existing ? map_end : 0u;
-                                eng->elf_map_built = false;
-                                eng->elf_map_keep_alive = keep_alive;
-                                eng->elf_map_oversized = oversized;
-                                eng->elf_out = eng->elf_map;
-                                eng->text = eng->elf_map + 64u;
-                                if (!reuse_existing)
-                                {
-                                    const uint32_t init_pop = file_sz < BUSTER_WF_MMAP_POP_CHUNK ? file_sz : BUSTER_WF_MMAP_POP_CHUNK;
-                                    (void)wf_elf_map_ensure_cold(eng, init_pop, BUSTER_WF_MMAP_POP_CHUNK);
-                                }
-                                uint32_t lim = eng->elf_map_pop_end < file_sz ? eng->elf_map_pop_end : file_sz;
-                                if (lim > max_text)
-                                {
-                                    lim = max_text;
-                                }
-                                eng->text_cap = lim - 64u;
-                                ok = true;
-                            }
-                            else
-                            {
-                                (void)munmap(base, (size_t)map_cap);
-                            }
+                            (void)munmap(base, (size_t)map_cap);
                         }
                     }
                 }
-                if (!ok)
+            }
+            if (!ok)
+            {
+                (void)close(fd);
+                if (created_fresh)
                 {
-                    (void)close(fd);
-                    if (!existed)
-                    {
-                        (void)unlink(out_path);
-                    }
+                    (void)unlink(out_path);
                 }
             }
         }
