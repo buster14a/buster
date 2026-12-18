@@ -213,6 +213,12 @@ snapshot_revision()
     { printf 'passed\n'; cat -- "$work/ownership-$side.log"; } > "$destination/records/$side-ownership"
     cp -- "$binary" "$destination/$side/build/compiler"
     chmod 0755 "$destination/$side/build/compiler"
+    # buster-ld, which build.sh builds beside the compiler since #5465 and the inventory's daemon test runs; a base
+    # revision before it has none.
+    if [ -f "$(dirname -- "$binary")/buster-ld" ]; then
+        cp -- "$(dirname -- "$binary")/buster-ld" "$destination/$side/build/buster-ld"
+        chmod 0755 "$destination/$side/build/buster-ld"
+    fi
     cp -- "$tree/build.sh.configuration" "$destination/records/$side-configuration"
     (cd "$source" && ./build.sh print-compile-flags --config Release) | tr '\0' '\n' > "$destination/records/$side-flags"
     grep -Fxq -- "--sysroot=$BUSTER_SYSROOT" "$destination/records/$side-flags" || die "$side did not honor the explicit sysroot"
@@ -538,6 +544,10 @@ activate_verified()
         target="$revision/build/$path"
         cp -- "$bundle/$side/build/$path" "$target"
         chmod 0755 "$target"
+        if [ -f "$bundle/$side/build/buster-ld" ]; then
+            cp -- "$bundle/$side/build/buster-ld" "$revision/build/buster-ld"
+            chmod 0755 "$revision/build/buster-ld"
+        fi
         # The binary's first run, on CPU 2: it must start on the qualified CPU.
         run timeout --kill-after=5s 30s "$work/build-budget" single env BUSTER_EXIT_HELPER=0 taskset -c 2 "$target" --help
     done
@@ -548,6 +558,7 @@ activate_verified()
     {
         find "$builds" -name .git -prune -o -type f -print0
         printf '%s\0' "$head_root/build/compiler"
+        if [ -f "$head_root/build/buster-ld" ]; then printf '%s\0' "$head_root/build/buster-ld"; fi
     } | LC_ALL=C sort -z | xargs -0 -r sha256sum -- > "$work/runtime.sha256"
     mv -T -- "$work/runtime.sha256" "$builds/runtime.sha256"
     local runtime_digest

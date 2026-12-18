@@ -6148,7 +6148,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         }
                         else
                         {
-                            const char* s = "";
+                            const char* s;
                             switch (k)
                             {
                                 case WF_TOK_LPAREN: s = "("; break;

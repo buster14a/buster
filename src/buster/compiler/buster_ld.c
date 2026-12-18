@@ -225,9 +225,9 @@ int main(int argc, char** argv)
                     }
                     stripped[scount] = 0;
                     result = run_foreign_link(scount - 1, stripped + 1);
+                    free(stripped);
                     if (BUSTER_SANITIZER_RESOURCES)
                     {
-                        free(stripped);
                         main_response_release(&main_response_arguments);
                     }
                 }

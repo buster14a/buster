@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 # tools/ci/hosted-product.sh's producer and shard sides on a fake checkout, toolchain and build: a product that
-# installs, every way one must be refused (digest, files, entries, identity, libraries, native, no compiler), a vector
-# configuration's product (#2033), which installs only where the runner's probe qualifies, and only as the same target,
-# the inventory's ownership heading on a shard, and the producer's exclusive runtime-fixture dependency check. No
-# network; tiny scripts stand in for the executables.
+# installs, every way one must be refused (digest, files, entries, identity, libraries, native, no compiler or
+# buster-ld), a vector configuration's product (#2033), which installs only where the runner's probe qualifies, and
+# only as the same target, the inventory's ownership heading on a shard, and the producer's exclusive runtime-fixture
+# dependency check. No network; tiny scripts stand in for the executables.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -90,6 +90,10 @@ esac
 COMPILER
         chmod +x "$tree/Release/compiler"
         ln -f "$tree/Release/compiler" build/compiler
+        # The fixture's buster-ld, which build.sh publishes beside the compiler (#5465).
+        printf '#!/usr/bin/env bash\n# The fixture buster-ld.\nexit 0\n' > "$tree/Release/buster-ld"
+        chmod +x "$tree/Release/buster-ld"
+        ln -f "$tree/Release/buster-ld" build/buster-ld
         printf '[]\n' > build/compile_commands.json ;;
     *) echo "fixture build.sh: $*" >&2; exit 2 ;;
 esac
@@ -194,11 +198,11 @@ pass
 consume 0 'a verified product' "$work/products/plain" "$(cat "$work/products/plain.digest")"
 grep -qx "BUSTER_COMPILER=$checkout/build/compiler" "$GITHUB_ENV" || fail 'BUSTER_COMPILER is not build/compiler'
 [ "$(sed 's/=.*//' "$GITHUB_ENV" | LC_ALL=C sort | tr '\n' ' ')" = 'BUSTER_COMPILER BUSTER_PRODUCT ' ] || fail "the install exported more than the compiler and the product: $(cat "$GITHUB_ENV")"
-[ "$(tar --zstd -tf "$work/products/plain/product.tar.zst" | grep '^product/bin/.' | tr '\n' ' ')" = 'product/bin/compiler ' ] || fail 'the product holds other executables than the compiler'
+[ "$(tar --zstd -tf "$work/products/plain/product.tar.zst" | grep '^product/bin/.' | tr '\n' ' ')" = 'product/bin/buster-ld product/bin/compiler ' ] || fail 'the product holds other executables than the compiler and buster-ld'
 product=$(sed -n 's/^BUSTER_PRODUCT=//p' "$GITHUB_ENV")
 [ "$(head -n 1 "$product/provenance/ownership")" = passed ] || fail 'the ownership record'
-[ -x "$checkout/build/compiler" ] && [ -f "$checkout/build/compile_commands.json" ] || fail 'not installed in build/'
-[ "$(find "$checkout/build" -maxdepth 1 -type f -executable | wc -l)" -eq 1 ] || fail 'build/ holds other executables'
+[ -x "$checkout/build/compiler" ] && [ -x "$checkout/build/buster-ld" ] && [ -f "$checkout/build/compile_commands.json" ] || fail 'not installed in build/'
+[ "$(find "$checkout/build" -maxdepth 1 -type f -executable | wc -l)" -eq 2 ] || fail 'build/ holds other executables'
 pass
 # The inventory's real ownership heading on that shard: it skips on the product's record, and fails without one.
 heading=$(awk '/^== / { selected = $0 == "== Check unity fixture ownership without rebuilding" } selected' "$root/tools/ci/correctness.tests" | sed 1d)
@@ -264,6 +268,8 @@ consume 1 'no list of files' "$work/bad/unlisted-all" "$(repack unlisted-all 'rm
 # A product without its compiler, its identity and list made to match: refused for the missing executable.
 consume 1 'a product without a compiler' "$work/bad/compilerless" "$(repack compilerless "rm product/bin/compiler && : > product/identity/libraries && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
 grep -q 'lacks its compiler' "$work/log" || { cat "$work/log"; fail 'a product without a compiler was refused for another reason'; }
+consume 1 'a product without buster-ld' "$work/bad/linkerless" "$(repack linkerless "rm product/bin/buster-ld && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
+grep -q 'lacks its buster-ld' "$work/log" || { cat "$work/log"; fail 'a product without buster-ld was refused for another reason'; }
 consume 1 'another identity, listed' "$work/bad/identity" "$(repack identity "sed -i 's/^run\t42/run\t41/' product/identity/summary && (cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)")"
 
 # A shard whose own configuration differs from the producer's: another run, revision, row or toolchain.

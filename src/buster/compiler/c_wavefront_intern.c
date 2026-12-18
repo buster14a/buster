@@ -2492,7 +2492,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
     const uint32_t l = lens[idx];
     WfT1Set8* sets = eng->t1s_sets;
     uint32_t mask = eng->t1s_mask;
-    uint32_t rsh = 32u - eng->t1s_shift;
+    uint32_t rsh;
     const __m256i vclr80 = _mm256_set1_epi64x((long long)~UINT64_C(0x80));
     const __m256i vzero = _mm256_setzero_si256();
     const __m256i vkb = _mm256_set1_epi64x((long long)k);

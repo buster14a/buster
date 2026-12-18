@@ -11533,7 +11533,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         }
 
         // Primary expression at cur_s.
-        uint32_t post_start = cur_e;
+        uint32_t post_start;
         if (kinds[cur_s] == WF_TOK_LPAREN)
         {
             // Check compound literal `(T){...}` first.
@@ -13024,7 +13024,6 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 {
                                     if (cfr->count != 0u && cfr->idx >= cfr->count)
                                     {
-                                        bi = rb.length;
                                         break;
                                     }
                                     toff = cfr->base_off + (int32_t)(cfr->idx * cfr->stride);
@@ -13035,7 +13034,6 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 {
                                     if (cfr->cur_fi == 0u)
                                     {
-                                        bi = rb.length;
                                         break;
                                     }
                                     const WfStructField f = eng->struct_fields[cfr->cur_fi];

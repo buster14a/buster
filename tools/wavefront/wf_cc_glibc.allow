@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+#
+# The glibc functions buster-wf-cc's object (tools/wavefront/wf_cc.c) may leave undefined: it compiles before glibc has
+# initialised (wf_cc_start.c), so it may ask glibc only for these, which c_wavefront_sys.h gates. A symbol `nm -u`
+# reports beyond them fails wf_gates' build gate and the Clang Static Analyzer job's (.github/workflows/9700x.yml,
+# #5465), which both read this list: one name per line; lines starting with # are comments.
+_start
+exit
+stderr
+snprintf
+fprintf
+fwrite
+strtod
+strtoul
+time
+localtime_r
+clock_gettime
+malloc
+realloc
+free
+pthread_create
+pthread_join

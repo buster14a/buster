@@ -22,9 +22,10 @@
 # and links nothing. It builds Develop (Release's optimization in parts, for the edit loop; the owner's default
 # since #2559) unless --config says Release or Debug; Release is the configuration every timing and benchmark measures,
 # and the default of the command that exists to measure (shifts). It runs at most one compile per core of the CPUs it may run on, and when it builds the executable,
-# build/cmake/VARIANT/CONFIG/compiler, it publishes that file as build/compiler (a hard link, the same file) and its
-# configuration's compile commands as build/compile_commands.json, once the build has succeeded. Builds of one tree,
-# and publications, wait for each other.
+# build/cmake/VARIANT/CONFIG/compiler, it publishes that file as build/compiler (a hard link, the same file), the
+# linker's executable built with it, CONFIG/buster-ld, as build/buster-ld (#5465), and its configuration's compile
+# commands as build/compile_commands.json, once the build has succeeded. Builds of one tree, and publications, wait
+# for each other.
 #
 # print-compile-flags, print-sanitizer-flags, print-host-flags and print-sources print expanded arguments and source
 # paths as NUL-delimited argv, without building (cmake/BusterPrint.cmake); consumers read arrays rather than reevaluating
@@ -310,6 +311,7 @@ case "${BUSTER_CLANG_TIMING:-off}" in
 esac
 tree="$root/build/cmake/$variant"
 binary="$tree/$config/compiler"
+linker="$tree/$config/buster-ld"
 
 if [ "$command" = print-output ]; then
     printf '%s\n' "$binary"
@@ -336,8 +338,8 @@ exec {trees}> "$root/build/.trees.lock"
 if [ "$command" = clean ] && [ "$clean_all" = 1 ]; then
     # Every tree and the published files: nothing else can be publishing, since a publication needs a tree's lock.
     hold "$trees" -x "the other builds and cleans to end"
-    rm -rf -- "$root/build/cmake" "$root/build/compiler" "$root/build/compile_commands.json"
-    echo "build.sh: removed every tree under build/cmake and the published build/compiler" >&2
+    rm -rf -- "$root/build/cmake" "$root/build/compiler" "$root/build/buster-ld" "$root/build/compile_commands.json"
+    echo "build.sh: removed every tree under build/cmake and the published build/compiler and build/buster-ld" >&2
     exit 0
 fi
 hold "$trees" -s "a clean --all to end"
@@ -355,6 +357,9 @@ if [ "$command" = clean ]; then
             if [ "$config_given" = 0 ] || [ "$config" = "$configuration" ]; then
                 if [ "$root/build/compiler" -ef "$tree/$configuration/compiler" ]; then
                     rm -f -- "$root/build/compiler" "$root/build/compile_commands.json"
+                fi
+                if [ "$root/build/buster-ld" -ef "$tree/$configuration/buster-ld" ]; then
+                    rm -f -- "$root/build/buster-ld"
                 fi
             fi
         done
@@ -512,29 +517,45 @@ build()
 }
 
 # Publishes the configuration's executable as build/compiler, a hard link to it (or a copy where the file system has
-# none), renamed into place, and its compile commands as build/compile_commands.json, each only when it changed.
+# none), renamed into place, its buster-ld as build/buster-ld the same way, and its compile commands as
+# build/compile_commands.json, each only when it changed. A tree without buster-ld (a fuzzing tree's default build
+# leaves it out) removes the published one, so that build/buster-ld is never another build's beside build/compiler.
 # Publications wait for each other.
 publish()
 {
     exec {publication}> "$root/build/.publish.lock"
     flock "$publication"
     # Both files are made first, so that a failure leaves the published ones as they were.
-    local commands="$root/build/.compile_commands.json.$$" next="$root/build/.compiler.$$" changed=0
+    local commands="$root/build/.compile_commands.json.$$" next="$root/build/.compiler.$$" next_linker="$root/build/.buster-ld.$$" changed=0
     # Ninja updates this configuration's database when its inputs change. Copy, never hard-link: the next build
     # may rewrite its cached database before a later compile fails, which must leave the published files intact.
     if ! cmp -s -- "$tree/$config/compile_commands.json" "$root/build/compile_commands.json"; then
         cp -f -- "$tree/$config/compile_commands.json" "$commands" || { rm -f -- "$commands"; return 1; }
         changed=1
     fi
+    if [ -f "$linker" ] && [ ! "$root/build/buster-ld" -ef "$linker" ]; then
+        ln -f -- "$linker" "$next_linker" 2> /dev/null || cp -f -- "$linker" "$next_linker" ||
+            { rm -f -- "$commands" "$next_linker"; return 1; }
+    fi
     if [ ! "$root/build/compiler" -ef "$binary" ]; then
-        ln -f -- "$binary" "$next" 2> /dev/null || cp -f -- "$binary" "$next" || { rm -f -- "$commands" "$next"; return 1; }
+        ln -f -- "$binary" "$next" 2> /dev/null || cp -f -- "$binary" "$next" ||
+            { rm -f -- "$commands" "$next" "$next_linker"; return 1; }
         mv -f -T -- "$next" "$root/build/compiler"
+    fi
+    if [ -f "$next_linker" ]; then
+        mv -f -T -- "$next_linker" "$root/build/buster-ld"
+    elif [ ! -f "$linker" ]; then
+        rm -f -- "$root/build/buster-ld"
     fi
     if [ "$changed" = 1 ]; then
         mv -f -T -- "$commands" "$root/build/compile_commands.json"
     fi
     flock -u "$publication"
-    echo "build.sh: $config: ${binary#"$root/"}, published as build/compiler" >&2
+    if [ -f "$linker" ]; then
+        echo "build.sh: $config: ${binary#"$root/"} and buster-ld, published as build/compiler and build/buster-ld" >&2
+    else
+        echo "build.sh: $config: ${binary#"$root/"}, published as build/compiler" >&2
+    fi
 }
 
 case "$command" in
@@ -546,7 +567,7 @@ case "$command" in
         else
             build "${targets[@]}"
             for target in "${targets[@]}"; do
-                if [ "$target" = compiler ] || [ "$target" = all ]; then
+                if [ "$target" = compiler ] || [ "$target" = all ] || [ "$target" = buster-ld ]; then
                     publish
                     phase publish
                     break
