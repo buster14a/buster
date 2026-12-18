@@ -199,7 +199,7 @@ static bool foreign_copy_test_compile(const char* directory, ForeignTestTally* t
             object,
             0,
         };
-        bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && object_test_run(compile, output, errors) == 0;
+        bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && test_run(compile, output, errors) == 0;
         if (made && fixture->library != 0)
         {
             ForeignTestPath library;
@@ -223,7 +223,7 @@ static bool foreign_copy_test_compile(const char* directory, ForeignTestTally* t
                 version_option,
                 0,
             };
-            made = foreign_test_write(script, fixture->version, strlen(fixture->version)) && object_test_run(link, output, errors) == 0;
+            made = foreign_test_write(script, fixture->version, strlen(fixture->version)) && test_run(link, output, errors) == 0;
         }
         foreign_test_expect(tally, made, "compile original copy-relocation fixture", fixture->file);
         result = result && made;
@@ -398,7 +398,7 @@ static bool foreign_copy_test_run(const char* directory, char* executable, Forei
         executable,
         0,
     };
-    const bool ran = object_test_run(arguments, output, errors) == 42;
+    const bool ran = test_run(arguments, output, errors) == 42;
     const String8 printed = foreign_test_read(arena, output);
     const String8 written = foreign_test_read(arena, errors);
     const char* expected = test == FOREIGN_COPY_TEST_LIBC ? "out 1\n" : "";
@@ -426,7 +426,7 @@ static void foreign_copy_test_oracle(ForeignTestTally* tally, const char* direct
         arguments[2] = executable;
         memcpy(arguments + 3, line->theirs, (uint64_t)line->their_count * sizeof(char*));
         arguments[line->their_count + 3] = 0;
-        ready = object_test_run(arguments, output, errors) == 0;
+        ready = test_run(arguments, output, errors) == 0;
     }
     foreign_test_expect(tally, ready && foreign_copy_test_run(directory, executable, test, arena), "lld links and runs the copy fixture", 0);
     const String8 theirs = ready ? foreign_test_read(arena, executable) : (String8){ 0 };

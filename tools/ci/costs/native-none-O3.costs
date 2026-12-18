@@ -36,7 +36,6 @@
 #: peak 325 Test the direct path's executables [2 CPUs]
 #: peak 43 Test the lanes [3 CPUs]
 #: peak 27 Test the link representation [8 CPUs]
-#: peak 174 Test the object writer
 #: peak 110 Test the runner
 #: peak 26 Test zlib decompression of debug sections against gzip's streams
 #: peak 85 Test the import path
@@ -50,7 +49,6 @@
 17.1 Test the direct path's executables [2 CPUs]
 6.9 Test the lanes [3 CPUs]
 0.6 Test the link representation [8 CPUs]
-19.9 Test the object writer
 20.8 Test the runner
 12.5 Test zlib decompression of debug sections against gzip's streams
 7.6 Test zstd decompression of debug sections against the reference encoder's frames

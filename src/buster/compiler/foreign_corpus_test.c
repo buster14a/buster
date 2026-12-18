@@ -2198,7 +2198,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
     if (corpus != 0 && corpus->directory[0] != 0 && !keep && passed)
     {
         char* remove[] = { (char*)"rm", (char*)"-rf", corpus->directory, 0 };
-        object_test_run(remove, "/dev/null", "/dev/null");
+        test_run(remove, "/dev/null", "/dev/null");
     }
     else if (corpus != 0 && corpus->directory[0] != 0)
     {

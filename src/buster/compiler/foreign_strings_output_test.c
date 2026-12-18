@@ -142,7 +142,7 @@ static bool foreign_strings_output_compile(ForeignTestTally* tally, const char* 
             0,
         };
         const bool written = size > 0 && (uint64_t)size < sizeof(assembly) && foreign_test_write(input, assembly, (uint64_t)size);
-        const bool compiled = written && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = written && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "assemble original string consumer", name);
         result = compiled && result;
     }
@@ -354,12 +354,12 @@ static void foreign_strings_output_oracles(ForeignTestTally* tally, const char* 
             inputs[1],
             0,
         };
-        const int link_status = object_test_run(arguments, output, errors);
+        const int link_status = test_run(arguments, output, errors);
         char* run[] = {
             executable,
             0,
         };
-        const int run_status = link_status == 0 ? object_test_run(run, output, errors) : -1;
+        const int run_status = link_status == 0 ? test_run(run, output, errors) : -1;
         char detail[192];
         snprintf(detail, sizeof(detail), "%s / %s: link status %d, run status %d", linkers[linker], foreign_strings_output_fixtures[fixture].name, link_status, run_status);
         foreign_test_expect(tally, link_status == 0 && run_status == 42, "external linker executes the same original string references", detail);
@@ -489,7 +489,7 @@ static void foreign_strings_output_program(ForeignTestTally* tally, const char* 
                         destination,
                         0,
                     };
-                    foreign_test_expect(tally, emitted && object_test_run(run, output, errors) == 42, "execute relocated strings, aliases, alignment, sizes and GOT", detail);
+                    foreign_test_expect(tally, emitted && test_run(run, output, errors) == 42, "execute relocated strings, aliases, alignment, sizes and GOT", detail);
                     if (!first)
                     {
                         const String8 bytes = emitted ? foreign_test_read(arena, destination) : (String8){ 0 };

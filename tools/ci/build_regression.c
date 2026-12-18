@@ -371,7 +371,6 @@ static void check_standalone_preprocessing(void)
         { "src/buster/compiler/import_test.c", "run_import_tests(" },
         { "src/buster/compiler/link_test.c", "run_link_tests(" },
         { "src/buster/compiler/link_order_test.c", "link_test_permute_names(" },
-        { "src/buster/compiler/object_writer_test.c", "run_object_writer_tests(" },
         { "src/buster/compiler/executable_test.c", "run_executable_tests(" },
         { "src/buster/compiler/foreign_test.c", "run_foreign_tests(" },
     };
@@ -1128,9 +1127,8 @@ static const char ownership_main_units[] =
 
 static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0xcf62d920155f5a40) },
-    { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0x8e9bcf373a8c4428) },
     { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x397944e2f02e9bbd) },
-    { "src/buster/compiler/object_writer_test.c", "main_unit_link.c main_unit_executable.c", "object metadata types and readers for these two test families, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0xed4740ad1906e47b) },
+    { "src/buster/compiler/test_process.c", "main_unit_link.c main_unit_executable.c", "the shared program runner with how a run ended (TestRun, #5055), the file reader and writer, and the shared-library harness", UINT64_C(0xa6eff948e589d95b) },
     { "src/buster/compiler/test_paths.h", ownership_main_units, "temporary-directory normalization, profiling paths and bounded runtime-fixture path joins", UINT64_C(0x001aee8990a0d3cf) },
     { "src/buster/compiler/test_deal.h", ownership_main_units, "deterministic work assignment, by weight and by simulated shard schedule with shard 1's once-only time and the runner's memory by commands' peaks (#2031), in the shard's run order, the widest commands first (#2658), used by parallel.c's runner and tools/ci/costs.c", UINT64_C(0x9d84714d2e3e9911) },
 };
@@ -1659,7 +1657,6 @@ static void check_incremental(void)
     } files[] = {
         { "src/buster/compiler/floors_benchmark.c", 0 },
         { "src/buster/compiler/link.c", 0 },
-        { "src/buster/compiler/object_writer.c", 0 },
         { "src/buster/compiler/host_isa.h", 0 },
         { "src/buster/compiler/string8.h", shared_main_units },
         { "src/buster/compiler/profile_test.c", "main.c " },
@@ -1678,7 +1675,7 @@ static void check_incremental(void)
         { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c " },
         { "src/buster/compiler/link_test.c", "main_unit_executable.c main_unit_link.c " },
         { "src/buster/compiler/executable_test.c", "main_unit_executable.c " },
-        { "src/buster/compiler/object_writer_test.c", "main_unit_executable.c main_unit_link.c " },
+        { "src/buster/compiler/test_process.c", "main_unit_executable.c main_unit_link.c " },
     };
     for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
     {

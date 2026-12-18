@@ -5,7 +5,7 @@
 //
 // The lane base layer: groups of threads that all run the same code, and the arenas they allocate from.
 //
-// Every phase of the object writer and the linker is one function that every lane of a group runs (Ryan Fleury's
+// Every phase of the linker is one function that every lane of a group runs (Ryan Fleury's
 // "multi-core by default"; docs/object-writer-and-linker.md, "Lanes"): the lanes cut each loop into parts by cost with
 // lane_parts_by_cost and take the parts with lane_take, costliest first, or split it once with lane_range or
 // lane_range_by_cost; they meet at lane_sync, and each writes only what it owns. With one lane, which is how the

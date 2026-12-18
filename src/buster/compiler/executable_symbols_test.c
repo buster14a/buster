@@ -213,7 +213,7 @@ static bool executable_symbols_test_dynamic(const ExecutableTestDirectory* direc
     char path[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     char harness[BUSTER_EXECUTABLE_TEST_PATH_BYTES] = { 0 };
     snprintf(path, sizeof(path), "%s/symbols-dynamic", directory->path);
-    valid = valid && original != 0 && object_test_harness(directory->path, harness, sizeof(harness), directory->keep);
+    valid = valid && original != 0 && test_harness(directory->path, harness, sizeof(harness), directory->keep);
     executable_test_expect(tally, valid, "construct PIE/shared import and TLS fixture", 0);
     const ExecutableLibrary needed = { .name = BUSTER_S8("libc.so.6"), .required = true };
     const ExecutableSymbols selected = { .ids = ids, .count = BUSTER_ARRAY_LENGTH(ids) };
@@ -359,7 +359,7 @@ static bool executable_test_symbols(const ExecutableTestDirectory* directory)
             const uint32_t lanes = executable_test_lane_counts[l];
             write.succeeded = false;
             valid = executable_test_reset(link, path) && lane_run(lanes, executable_test_lane_main, &write, 0) && write.succeeded;
-            const String8 file = valid ? object_test_read_file(&saved, path) : (String8){ 0 };
+            const String8 file = valid ? test_read_file(&saved, path) : (String8){ 0 };
             const ExecutableTestImage image = executable_test_image(file);
             executable_test_expect(&tally, valid && executable_symbols_test_table(file, &image, &write.result), "ELF names, sizes, types and final definitions", lanes);
             const bool same = file.pointer != 0 && (reference.pointer == 0 || (file.length == reference.length && memcmp(file.pointer, reference.pointer, file.length) == 0));
@@ -388,7 +388,7 @@ static bool executable_test_symbols(const ExecutableTestDirectory* directory)
             write.options.symbols = &invalid[i];
             write.succeeded = false;
             const bool ran = lane_run(3, executable_test_lane_main, &write, 0);
-            const String8 file = object_test_read_file(&saved, path);
+            const String8 file = test_read_file(&saved, path);
             executable_test_expect(&tally, ran && !write.succeeded && write.result.error == EXECUTABLE_ERROR_UNSUPPORTED && file.length == reference.length &&
                                    file.pointer != 0 && memcmp(file.pointer, reference.pointer, file.length) == 0, "invalid descriptor preserves destination", i);
         }
@@ -406,7 +406,7 @@ static bool executable_test_symbols(const ExecutableTestDirectory* directory)
             write.succeeded = false;
             const bool checked = link_check(link) == LINK_ERROR_NONE;
             const bool ran = checked && lane_run(lanes, executable_test_lane_main, &write, 0);
-            const String8 file = object_test_read_file(&saved, path);
+            const String8 file = test_read_file(&saved, path);
             executable_test_expect(&tally, ran && !write.succeeded && write.result.error == EXECUTABLE_ERROR_UNSUPPORTED && file.length == reference.length &&
                                    file.pointer != 0 && memcmp(file.pointer, reference.pointer, file.length) == 0,
                                    "linker boundary TLS refusal preserves destination", lanes);
@@ -429,7 +429,7 @@ static bool executable_test_symbols(const ExecutableTestDirectory* directory)
         write.succeeded = false;
         const bool checked = link_check(link) == LINK_ERROR_NONE;
         const bool ran = checked && lane_run(3, executable_test_lane_main, &write, 0);
-        const String8 file = object_test_read_file(&saved, path);
+        const String8 file = test_read_file(&saved, path);
         executable_test_expect(&tally, ran && !write.succeeded && write.result.error == EXECUTABLE_ERROR_UNSUPPORTED && file.length == reference.length &&
                                file.pointer != 0 && memcmp(file.pointer, reference.pointer, file.length) == 0, "empty TLS section refusal preserves destination", i);
         link->atoms.size[atom] = old_length;

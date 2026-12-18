@@ -404,7 +404,7 @@ only `main.c`, `import_test.c` only
 `main_unit_executable.c`, followed by the link and post-link checks. Shared
 helper spans stay at their original positions; editing a root that several
 units include, one of the 12 exact shared exceptions in
-`tools/ci/build_regression.c` (`object_writer_test.c`, `executable_test.c` and
+`tools/ci/build_regression.c` (`test_process.c`, `executable_test.c` and
 `link_test.c` among them), rebuilds exactly those units.
 
 Roots with internal guards also preserve standalone preprocessing: without

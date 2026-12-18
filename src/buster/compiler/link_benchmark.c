@@ -81,17 +81,11 @@ struct String8
 };
 
 #include "buster/compiler/lane.c"
-// The encoder's batch widths and the variants it measures, which only its own benchmark and tests call.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/x86_64_encoder.c"
-#pragma clang diagnostic pop
 #include "buster/compiler/link.c"
-#include "buster/compiler/link_program.c"
-// The objects, and the import's relocation types, are the object writer's; the snapshot's hash is executable.c's.
-#include "buster/compiler/object_writer.c"
+// The snapshot's hash is executable.c's.
 #include "buster/compiler/import.c"
 #include "buster/compiler/runtime.c"
+#include "buster/compiler/link_program.c"
 #include "buster/compiler/executable.c"
 
 #define BUSTER_LINK_BENCHMARK_PATH_BYTES 4096
@@ -400,105 +394,6 @@ static LinkProgramOptions link_benchmark_options(LinkBenchmarkProgram program, u
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The objects
-
-typedef struct LinkBenchmarkObjects LinkBenchmarkObjects;
-struct LinkBenchmarkObjects
-{
-    const Link* link;
-    uint32_t units;
-    // Each unit's path and STT_FILE name, and each object's error.
-    const char* const* paths;
-    const String8* source_names;
-    ObjectError* errors;
-    // object_prepare's units, from `arena`, which each run pops back.
-    Arena* arena;
-    ObjectUnits prepared;
-    // The runs after the warm-up, or 0 for the appendix's.
-    uint64_t runs;
-    // What lane 0 measured: the runs' times and how many, and the objects' bytes after the warm-up.
-    uint64_t times[BUSTER_LINK_BENCHMARK_MAX_RUNS];
-    uint32_t run_count;
-    uint64_t bytes;
-    bool succeeded;
-};
-
-// The objects' bytes, from their files' sizes.
-static uint64_t link_benchmark_object_bytes(const LinkBenchmarkObjects* objects)
-{
-    uint64_t result = 0;
-    for (uint32_t unit = 0; unit < objects->units; unit += 1)
-    {
-        struct stat status;
-        result += stat(objects->paths[unit], &status) == 0 ? (uint64_t)status.st_size : 0;
-    }
-    return result;
-}
-
-// The lanes' entry point: the runs of object_prepare on lane 0 and object_write_units on every lane, over the files of
-// the run before. The warm-up's objects decide how many runs follow it.
-static void link_benchmark_objects_main(void* argument)
-{
-    LinkBenchmarkObjects* objects = argument;
-    const bool first = lane_index() == 0;
-    const uint64_t length = first ? objects->arena->length : 0;
-    uint32_t runs = 0;
-    bool succeeded = true;
-    for (uint32_t run = 0; succeeded && run <= runs; run += 1)
-    {
-        uint64_t start = 0;
-        bool prepared = false;
-        if (first)
-        {
-            arena_pop_to(objects->arena, length);
-            start = executable_now();
-            prepared = object_prepare(&objects->prepared, objects->link, objects->units, objects->arena);
-        }
-        prepared = lane_broadcast(prepared ? 1 : 0, 0) != 0;
-        const ObjectOptions options = { 0 };
-        succeeded = prepared && object_write_units(objects->link, &objects->prepared, options, objects->paths, objects->source_names, objects->errors);
-        const uint64_t end = first ? executable_now() : 0;
-        if (first && run > 0)
-        {
-            objects->times[run - 1] = end - start;
-        }
-        if (first && run == 0)
-        {
-            objects->bytes = link_benchmark_object_bytes(objects);
-        }
-        if (run == 0)
-        {
-            runs = (uint32_t)lane_broadcast(first ? link_benchmark_run_count(objects->runs, objects->bytes, false) : 0, 0);
-        }
-    }
-    if (first)
-    {
-        objects->run_count = runs;
-        objects->succeeded = succeeded;
-    }
-}
-
-// The objects' symbols and relocations, each object built once more on the calling thread.
-static bool link_benchmark_object_counts(LinkBenchmarkObjects* objects, uint64_t* symbols, uint64_t* relocations)
-{
-    const uint64_t length = objects->arena->length;
-    ObjectSymbols mapped;
-    bool result = object_map_symbols(&mapped, objects->link, objects->arena);
-    for (uint32_t unit = 0; result && unit < objects->units; unit += 1)
-    {
-        const uint64_t before = objects->arena->length;
-        const ObjectOptions options = { 0 };
-        const Object object = object_build(objects->link, &objects->prepared, &mapped, unit, options, objects->source_names[unit], objects->arena);
-        result = object.error == OBJECT_ERROR_NONE;
-        *symbols += object.symbol_count;
-        *relocations += object.relocation_count;
-        arena_pop_to(objects->arena, before);
-    }
-    arena_pop_to(objects->arena, length);
-    return result;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // The linkers
 
 // The arguments of the objects' link by `linker` into `output`, the appendix's command for a dynamic PIE, or for a
@@ -770,14 +665,11 @@ static bool link_benchmark_linkers_on(const LinkBenchmarkSettings* settings, Run
     const uint64_t path_room = (uint64_t)units * BUSTER_LINK_BENCHMARK_PATH_BYTES;
     char* path_bytes = calloc(path_room + 2 * BUSTER_LINK_BENCHMARK_PATH_BYTES, 1);
     char** paths = calloc(units, sizeof(char*));
-    String8* source_names = calloc(units, sizeof(String8));
-    ObjectError* errors = calloc(units, sizeof(ObjectError));
     char** arguments = calloc((uint64_t)units + BUSTER_LINK_BENCHMARK_ARGUMENTS + BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS, sizeof(char*));
-    LinkBenchmarkObjects* objects = calloc(1, sizeof(LinkBenchmarkObjects));
     LinkBenchmarkLinked* linked = calloc(1, sizeof(LinkBenchmarkLinked));
     char objects_directory[BUSTER_LINK_BENCHMARK_PATH_BYTES];
     snprintf(objects_directory, sizeof(objects_directory), "%s/objects", directory);
-    bool result = arena.base != 0 && path_bytes != 0 && paths != 0 && source_names != 0 && errors != 0 && arguments != 0 && objects != 0 && linked != 0;
+    bool result = arena.base != 0 && path_bytes != 0 && paths != 0 && arguments != 0 && linked != 0;
     result = result && (mkdir(objects_directory, 0777) == 0 || errno == EEXIST);
     result = result && link_program_generate(&program, options);
     if (!result)
@@ -794,41 +686,24 @@ static bool link_benchmark_linkers_on(const LinkBenchmarkSettings* settings, Run
         memcpy(expected, program.output, BUSTER_LINK_PROGRAM_OUTPUT_BYTES);
     }
     char* names = path_bytes != 0 ? path_bytes + path_room : 0;
+    // The objects: clang's, copied where the linkers read them.
+    uint64_t object_bytes = 0;
     for (uint32_t unit = 0; result && unit < units; unit += 1)
     {
         paths[unit] = path_bytes + (uint64_t)unit * BUSTER_LINK_BENCHMARK_PATH_BYTES;
         snprintf(paths[unit], BUSTER_LINK_BENCHMARK_PATH_BYTES, "%s/unit_%u.o", objects_directory, unit);
-        // The STT_FILE names point into the paths: "unit_N", which the source file would be named after.
-        char* name = strrchr(paths[unit], '/') + 1;
-        source_names[unit] = (String8){
-            .pointer = name,
-            .length = strlen(name) - 2,
-        };
+        struct stat status;
+        result = link_program_copy_object(&program, unit, paths[unit]) && stat(paths[unit], &status) == 0;
+        object_bytes += result ? (uint64_t)status.st_size : 0;
     }
     if (result)
     {
-        *objects = (LinkBenchmarkObjects){
-            .link = &program.link,
-            .units = units,
-            .paths = (const char* const*)paths,
-            .source_names = source_names,
-            .errors = errors,
-            .arena = &arena,
-            .runs = settings->runs,
-        };
-        result = lane_run(settings->lanes, link_benchmark_objects_main, objects, settings->cpus) && objects->succeeded;
-        uint64_t symbols = 0;
-        uint64_t relocations = 0;
-        result = result && link_benchmark_object_counts(objects, &symbols, &relocations);
-        if (result)
-        {
-            printf("  %-24s %12.1f us: %u files of %llu bytes, %llu symbols, %llu relocations\n", "objects", link_benchmark_median(objects->times, objects->run_count), units,
-                   (unsigned long long)objects->bytes, (unsigned long long)symbols, (unsigned long long)relocations);
-        }
-        else
-        {
-            printf("  the objects: unit 0's error %d\n", (int)errors[0]);
-        }
+        printf("  %-24s %u files of %llu bytes, %u atoms, %u symbols, %u fixups\n", "objects", units, (unsigned long long)object_bytes, program.link.atoms.count - 1,
+               program.link.symbols.count - 1, program.link.fixups.count - 1);
+    }
+    else
+    {
+        printf("  the objects: can't copy them to %s\n", objects_directory);
     }
     const bool wild_wrong = result && runtime_kind_is_static(kind) && link_benchmark_wild_tls(&program.link);
     // The linkers get the memory the program had.
@@ -904,10 +779,7 @@ static bool link_benchmark_linkers_on(const LinkBenchmarkSettings* settings, Run
         rmdir(objects_directory);
     }
     free(linked);
-    free(objects);
     free(arguments);
-    free(errors);
-    free(source_names);
     free(paths);
     free(path_bytes);
     arena_release(&arena);

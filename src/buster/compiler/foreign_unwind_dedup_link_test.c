@@ -458,7 +458,7 @@ static bool foreign_unwind_dedup_link_test_compile(ForeignTestTally* tally, cons
             0,
         };
         const char* text = cpp ? foreign_unwind_runtime_sources[i] : foreign_unwind_dedup_link_sources[i].text;
-        ready = foreign_test_write(source, text, strlen(text)) && object_test_run(arguments, output, errors) == 0;
+        ready = foreign_test_write(source, text, strlen(text)) && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, ready, "compile original CIE composition fixture", name);
         char basename[80];
         snprintf(basename, sizeof(basename), "%s.o", name);

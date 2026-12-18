@@ -157,7 +157,7 @@
 // places the prioritized array atoms and copies the ABI note with the C runtime, opens the output for every lane, and
 // writes the build ID and closes it. The output is byte-identical for every lane count.
 //
-// main.c includes this file after lane.c, x86_64_encoder.c and link.c, and its String8. executable_write takes
+// main.c includes this file after lane.c and link.c, and its String8. executable_write takes
 // BUSTER_LINKER_ENTRY rather than static: main.c's units emit it in DYNAMIC alone. This file keeps the shared API,
 // hash, unwind reader and debug helpers; executable_impl.c keeps the writer's private implementation. DYNAMIC and
 // the EXECUTABLE test owner include those bodies, as do standalone consumers and main.c's complete driver.

@@ -340,7 +340,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "foreign-strings",
         .sources = "foreign[a-z0-9_]*|dynamic[a-z0-9_]*|executable[a-z0-9_]*|import[a-z0-9_]*|"
-                   "link[a-z0-9_]*|object_writer[a-z0-9_]*|runtime|lane|x86_64_encoder[a-z0-9_]*|"
+                   "link[a-z0-9_]*|runtime|lane|test_process|"
                    "inflate|zstd_decompress",
     },
     {
@@ -1630,8 +1630,8 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_false = "baselines foreign",
     },
     {
-        .name = "the encoder, and the units that include it",
-        .files = "src/buster/compiler/x86_64_encoder.c",
+        .name = "the test programs, and the units that include them",
+        .files = "src/buster/compiler/link_program.c",
         .outputs_true = "code",
         .outputs_false = "baselines foreign",
         .measured = "foreign-strings",

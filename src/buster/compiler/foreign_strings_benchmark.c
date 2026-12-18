@@ -2,8 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
 //
-// Whole foreign-input pipeline with and without string merging. Include after foreign_link_test.c. The object
-// writer produces frozen original ET_REL inputs before timing. Every sample resolves those files afresh, converts
+// Whole foreign-input pipeline with and without string merging. Include after foreign_link_test.c. The inputs, a link
+// made here, are frozen as ET_REL objects (link_program_write_link: GNU as source that clang assembles) before timing. Every sample resolves those files afresh, converts
 // them, optionally merges their literals, writes a fresh executable, and releases the per-link mappings and arenas.
 // Execution, complete byte comparison, and removal of the previous output are outside timing. Exact/vector outputs
 // must agree within each merge state; merged and unmerged layouts may
@@ -15,9 +15,8 @@
 // literal is the end of the one before it, and no lengths literal ends another, so that shape pays the prefilter and
 // saves nothing. Repeats are the suffix literals, every pair a second time in the second half (in another unit from
 // 512 literals): duplicates in a multi-length group. Tie is the unique literals with the last one "qr", which every
-// other ends: one tie of every literal past the sort's first key bytes. Order entries are nomerge-exact, merge-exact,
-// nomerge-vector and merge-vector;
-// any nonempty subset without repetitions is valid. One warm-up precedes the measured samples of each variant.
+// other ends: one tie of every literal past the sort's first key bytes. Order entries are nomerge-vector and
+// merge-vector; any nonempty subset without repetitions is valid. One warm-up precedes the measured samples of each variant.
 // --after-scalar (0..300 ms) conditions every sample with scalar integer work, outside the timed whole pipeline.
 // Fenced TSC ticks cover the same pipeline plus its wall-clock reads; they are elapsed reference ticks, not core cycles.
 // Pin externally to CPU 2 and acquire the approved host's shared lock separately for each invocation.
@@ -291,7 +290,7 @@ static bool foreign_strings_benchmark_generate(const char* directory, uint32_t c
     char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, units);
     char prefix[64];
     snprintf(prefix, sizeof(prefix), "strings_%s_%u", foreign_strings_benchmark_shapes[shape], count);
-    valid = valid && paths != 0 && arguments != 0 && foreign_test_write_program(&link, units, directory, prefix, paths, arena);
+    valid = valid && paths != 0 && arguments != 0 && link_program_write_link(&link, units, directory, prefix, paths, arena);
     uint64_t input_bytes = 0;
     for (uint32_t unit = 0; valid && unit < units; unit += 1)
     {
@@ -517,8 +516,9 @@ static __attribute__((unused)) int run_foreign_strings_benchmark(int argc, char*
 {
     uint32_t counts[16] = { 64, 4096, 131072 };
     uint32_t count = 3;
-    uint32_t order[4] = { 0, 1, 2, 3 };
-    uint32_t variants = 4;
+    // Every variant, in the table's order (the default once named four, past the table's two, and read outside it).
+    uint32_t order[BUSTER_ARRAY_LENGTH(foreign_strings_benchmark_variants)] = { 0, 1 };
+    uint32_t variants = BUSTER_ARRAY_LENGTH(foreign_strings_benchmark_variants);
     uint32_t runs = 11;
     uint32_t after_scalar = 0;
     // A bit per shape, by its ForeignStringsBenchmarkShape number.
@@ -622,7 +622,7 @@ static __attribute__((unused)) int run_foreign_strings_benchmark(int argc, char*
                 directory,
                 0,
             };
-            object_test_run(remove, "/dev/null", "/dev/null");
+            test_run(remove, "/dev/null", "/dev/null");
         }
         else
         {

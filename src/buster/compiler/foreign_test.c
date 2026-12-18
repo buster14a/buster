@@ -7,11 +7,11 @@
 //   build/compiler test-foreign [--seed N] [--functions N] [--directory PATH] [--cross-check] [--keep]
 //
 // main.c includes this file after foreign.c, and after link_test.c (link_test_program_options and its sets' names),
-// object_writer_test.c (object_test_run, object_test_read_file, object_test_source_name) and runtime.c (the system's C
+// test_process.c (test_run, test_read_file, test_write_file), link_program.c and runtime.c (the system's C
 // runtime, runtime_linker_name). Every resolution runs by both paths and with groups of 1, 2, 3 and 8 lanes, which
 // must describe it alike, byte for byte (foreign_test_describe: the loaded objects, every name's resolution and
 // winner, every symbol's name id and every group's fate):
-//   - Programs: test-link's sets, each unit's object written by the object writer, resolved four ways: every unit an
+//   - Programs: test-link's sets, each unit's object clang's (link_program.c), resolved four ways: every unit an
 //     object; the units after the first in an archive after it; split between an archive and a thin archive; and an
 //     archive before the first unit, which only lld's back references load. Every name must be defined, but the
 //     linker's (runtime_linker_name), the weak references to nothing, and for the sets that call libc, libc's, which
@@ -367,7 +367,7 @@ static uint32_t foreign_test_name(const Foreign* foreign, const char* text)
 // ---------------------------------------------------------------------------------------------------------------------
 // Files
 //
-// The test writes its inputs into a directory of its own: the generated programs' objects (the object writer's), the C
+// The test writes its inputs into a directory of its own: the generated programs' objects (clang's), the C
 // programs' (clang's), and archives of them, which it writes itself (foreign_test_write_archive): GNU's format, the symbol
 // index of every member's global definitions (commons, weak and absolute ones among them) in member order, as GNU ar
 // writes it, long names in "//", and for a thin archive, the members' headers alone with their paths as names.
@@ -376,12 +376,12 @@ static uint32_t foreign_test_name(const Foreign* foreign, const char* text)
 #endif
 static String8 foreign_test_read(Arena* arena, const char* path)
 {
-    return object_test_read_file(arena, path);
+    return test_read_file(arena, path);
 }
 
 static bool foreign_test_write(const char* path, const void* bytes, uint64_t size)
 {
-    return object_write_file(path, bytes, size) == OBJECT_ERROR_NONE;
+    return test_write_file(path, bytes, size);
 }
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The global symbols an object defines, as GNU ar indexes them: their names' offsets in `names` (a copy, NUL after each).
@@ -589,7 +589,7 @@ static void foreign_test_link(ForeignTestLinked* linked, const char* linker, cha
     unlink(why_path);
     unlink(output);
     *linked = (ForeignTestLinked){ 0 };
-    linked->status = object_test_run(argv, stdout_path, stderr_path);
+    linked->status = test_run(argv, stdout_path, stderr_path);
     linked->output = foreign_test_read(arena, stdout_path);
     linked->errors = foreign_test_read(arena, stderr_path);
     linked->map = foreign_test_read(arena, map_path);
@@ -1215,7 +1215,7 @@ static void foreign_test_against(ForeignTestTally* tally, const char* what, cons
 // ---------------------------------------------------------------------------------------------------------------------
 // Generated programs
 //
-// test-link's sets of options, each program written as objects (one per unit, by the object writer) and resolved four
+// test-link's sets of options, each program as objects (one per unit, which clang assembles) and resolved four
 // ways: every unit an object on the command line; the units after the first in an archive after it; split between an
 // archive and a thin archive; and an archive before the objects, which needs lld's back references. Each resolution's
 // every name must be defined (but libc's, for the sets that call it, which bind to libc.so.6), every unit's object
@@ -1317,24 +1317,16 @@ static void foreign_test_pie_end(ForeignTestLine* line, ForeignTestSystem* syste
 }
 
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-// Writes each unit's object of a generated program into `directory` as <name>_u<unit>.o.
-static bool foreign_test_write_program(const Link* link, uint32_t unit_count, const char* directory, const char* name, ForeignTestPath* paths, Arena* arena)
+// Copies each unit's object of a generated program (clang's, link_program.c) into `directory` as <name>_u<unit>.o.
+static bool foreign_test_write_program(const LinkProgram* program, uint32_t unit_count, const char* directory, const char* name, ForeignTestPath* paths, Arena* arena)
 {
-    const uint64_t length = arena->length;
-    ObjectUnits units;
-    ObjectSymbols symbols;
-    bool result = object_prepare(&units, link, unit_count, arena) && object_map_symbols(&symbols, link, arena);
+    (void)arena;
+    bool result = true;
     for (uint32_t unit = 0; result && unit < unit_count; unit += 1)
     {
         snprintf(paths[unit], BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s_u%u.o", directory, name, unit);
-        const uint64_t before = arena->length;
-        char source[32];
-        const ObjectOptions options = { 0 };
-        const Object object = object_build(link, &units, &symbols, unit, options, object_test_source_name(source, sizeof(source), unit), arena);
-        result = object.error == OBJECT_ERROR_NONE && object_write_file(paths[unit], object.bytes, object.size) == OBJECT_ERROR_NONE;
-        arena_pop_to(arena, before);
+        result = link_program_copy_object(program, unit, paths[unit]);
     }
-    arena_pop_to(arena, length);
     return result;
 }
 
@@ -1395,7 +1387,7 @@ static bool foreign_test_programs(uint64_t seed, uint32_t functions, bool cross_
         const uint32_t units = options[i].units < BUSTER_FOREIGN_TEST_MAX_UNITS ? options[i].units : BUSTER_FOREIGN_TEST_MAX_UNITS;
         char name[32];
         snprintf(name, sizeof(name), "p%u", i);
-        const bool written = generated && foreign_test_write_program(&program.link, units, directory, name, paths, arena);
+        const bool written = generated && foreign_test_write_program(&program, units, directory, name, paths, arena);
         foreign_test_expect(&tally, written, link_test_program_names[i], "the program's objects written");
         const bool libc = options[i].libc;
         for (uint32_t layout = 0; written && (!libc || system->found) && layout < FOREIGN_TEST_LAYOUTS; layout += 1)
@@ -1604,7 +1596,7 @@ static void foreign_test_compile(const char* directory, bool* c, bool* cplusplus
             0,
         };
         const bool written = foreign_test_write(path, source->text, strlen(source->text));
-        const bool compiled = written && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = written && test_run(arguments, output, errors) == 0;
         *c = *c && (is_cplusplus || compiled);
         *cplusplus = *cplusplus && (!is_cplusplus || compiled);
     }
@@ -2170,7 +2162,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         library_object,
         0,
     };
-    made = made && object_test_run(library_arguments, output, errors) == 0;
+    made = made && test_run(library_arguments, output, errors) == 0;
     // A library that refers to a name an archive after it defines.
     char dependency_library[BUSTER_FOREIGN_TEST_PATH_BYTES];
     char dependency_object[BUSTER_FOREIGN_TEST_PATH_BYTES];
@@ -2184,7 +2176,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         dependency_object,
         0,
     };
-    made = made && object_test_run(dependency_arguments, output, errors) == 0;
+    made = made && test_run(dependency_arguments, output, errors) == 0;
     // libA's strong and libWeak's weak ver_foo references acquire VER_1 from the bootstrap library. The provider
     // on the final line has only the nondefault ver_foo@VER_1; an intervening archive's bare name cannot satisfy it.
     char version_script[BUSTER_FOREIGN_TEST_PATH_BYTES];
@@ -2221,7 +2213,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
             library_object,
             0,
         };
-        made = object_test_run(clash_arguments, output, errors) == 0;
+        made = test_run(clash_arguments, output, errors) == 0;
     }
     for (uint32_t v = 0; made && v < BUSTER_ARRAY_LENGTH(version_libraries); v += 1)
     {
@@ -2239,7 +2231,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
             v < 2 ? version_option : version_base,
             0,
         };
-        made = object_test_run(version_arguments, output, errors) == 0;
+        made = test_run(version_arguments, output, errors) == 0;
     }
     // A thin archive of another archive's member, as GNU ar writes one when given the archive (a member named "/N:M"),
     // the other archive GNU ar's too, so that its member's name is in its header (the test reads it there).
@@ -2263,7 +2255,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
         nested_inner,
         0,
     };
-    made = made && object_test_run(inner_arguments, output, errors) == 0 && object_test_run(nested_arguments, output, errors) == 0;
+    made = made && test_run(inner_arguments, output, errors) == 0 && test_run(nested_arguments, output, errors) == 0;
     foreign_test_expect(&tally, !c || made, "the archives and the libraries", 0);
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
     for (uint32_t k = 0; made && line != 0 && k < BUSTER_ARRAY_LENGTH(foreign_test_cases); k += 1)
@@ -3714,7 +3706,7 @@ static bool foreign_test_versioned_driver(bool cross_check, const char* director
             arguments[count++] = files[2];
             arguments[count++] = files[3];
             arguments[count] = 0;
-            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const bool linked = test_run(arguments, output, errors) == 0;
             foreign_test_expect(&tally, linked, "reference linker accepts versioned archive fixture", linkers[linker]);
             if (linked)
             {
@@ -3836,7 +3828,7 @@ static int run_foreign_tests(int argc, char** argv)
             };
             char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
             snprintf(output, sizeof(output), "%s.rm", directory);
-            object_test_run(remove, "/dev/null", "/dev/null");
+            test_run(remove, "/dev/null", "/dev/null");
             (void)output;
         }
         else

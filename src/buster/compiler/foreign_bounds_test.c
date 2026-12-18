@@ -137,7 +137,7 @@ static bool foreign_bounds_test_compile(const char* directory, ForeignTestTally*
             object,
             0,
         };
-        const bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && object_test_run(compile, output, errors) == 0;
+        const bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && test_run(compile, output, errors) == 0;
         foreign_test_expect(tally, made, "compile original __start_ and __stop_ fixture", fixture->file);
         result = result && made;
     }
@@ -312,7 +312,7 @@ static void foreign_bounds_test_case(ForeignTestTally* tally, const char* direct
             arguments[2] = executable;
             memcpy(arguments + 3, line->theirs, (uint64_t)line->their_count * sizeof(char*));
             arguments[line->their_count + 3] = 0;
-            linked = object_test_run(arguments, output, errors) == 0;
+            linked = test_run(arguments, output, errors) == 0;
         }
         char detail[64];
         snprintf(detail, sizeof(detail), "case %u", (unsigned)test);

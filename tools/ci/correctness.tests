@@ -42,11 +42,6 @@ fi
 "$BUSTER_COMPILER" test-lanes
 == Test the link representation [8 CPUs]
 "$BUSTER_COMPILER" test-link
-== Test the object writer
-# --cross-check also lists every object with readelf and llvm-readobj, compares it with GNU as's object of the
-# same unit, and links the test programs with GNU ld, lld, mold and wild (through clang for those that call libc)
-# and runs them.
-"$BUSTER_COMPILER" test-object-writer --cross-check
 == Test the runner
 "$BUSTER_COMPILER" test-parallel
 == Test zlib decompression of debug sections against gzip's streams

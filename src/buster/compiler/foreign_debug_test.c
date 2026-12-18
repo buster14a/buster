@@ -334,7 +334,7 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
         arguments[count + 1] = source;
         arguments[count + 2] = (char*)"-o";
         arguments[count + 3] = object;
-        ready = object_test_run(arguments, "/dev/null", errors) == 0;
+        ready = test_run(arguments, "/dev/null", errors) == 0;
         foreign_test_expect(tally, ready, "compile a -g fixture", object);
         char name[256];
         snprintf(name, sizeof(name), "%s-%s.o", variant->name, foreign_debug_test_sources[s].name);
@@ -380,7 +380,7 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
             }
             arguments[count] = 0;
         }
-        const bool linked = arguments != 0 && object_test_run(arguments, "/dev/null", errors) == 0;
+        const bool linked = arguments != 0 && test_run(arguments, "/dev/null", errors) == 0;
         foreign_test_expect(tally, linked, "link-foreign links the -g objects", errors);
         files[way] = linked ? foreign_test_read(arena, output) : (String8){ 0 };
         if (linked)
@@ -388,7 +388,7 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
             ForeignTestPath run_output;
             snprintf(run_output, sizeof(run_output), "%s.run", output);
             char* run[] = { output, 0 };
-            const bool ran = object_test_run(run, run_output, "/dev/null") == 0;
+            const bool ran = test_run(run, run_output, "/dev/null") == 0;
             const String8 printed = foreign_test_read(arena, run_output);
             const char* expected = foreign_debug_test_expected[variant->cxx ? 1 : 0];
             foreign_test_expect(tally, ran && printed.pointer != 0 && strcmp(printed.pointer, expected) == 0, "the program runs and prints what it computes", output);
@@ -432,7 +432,7 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
             }
             arguments[count] = 0;
         }
-        const bool linked = arguments != 0 && object_test_run(arguments, "/dev/null", errors) == 0;
+        const bool linked = arguments != 0 && test_run(arguments, "/dev/null", errors) == 0;
         foreign_test_expect(tally, linked, "ld.lld links the same objects", errors);
         const char* outputs[2] = { ours, theirs };
         ForeignDebugTestStatistics* statistics = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDebugTestStatistics, 2);
@@ -447,11 +447,11 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
             ForeignTestPath report;
             snprintf(report, sizeof(report), "%s.verify", outputs[side]);
             char* verify[] = { (char*)"llvm-dwarfdump", (char*)"--verify", (char*)outputs[side], 0 };
-            object_test_run(verify, report, "/dev/null");
+            test_run(verify, report, "/dev/null");
             verdicts[side] = foreign_debug_test_verdict(foreign_test_read(arena, report), verdict_lines[side], sizeof(verdict_lines[side]));
             snprintf(report, sizeof(report), "%s.statistics", outputs[side]);
             char* summarize[] = { (char*)"llvm-dwarfdump", (char*)"--statistics", (char*)outputs[side], 0 };
-            const bool summarized = object_test_run(summarize, report, "/dev/null") == 0;
+            const bool summarized = test_run(summarize, report, "/dev/null") == 0;
             foreign_test_expect(tally, summarized, "llvm-dwarfdump --statistics", report);
             foreign_debug_test_statistics(foreign_test_read(arena, report), &statistics[side]);
             snprintf(report, sizeof(report), "%s.gdb", outputs[side]);
@@ -459,7 +459,7 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
             snprintf(stop, sizeof(stop), "break %s", foreign_debug_test_stop(variant));
             char* gdb[] = { (char*)"gdb", (char*)"-nx", (char*)"-batch", (char*)"-ex", (char*)"set debuginfod enabled off", (char*)"-ex", stop, (char*)"-ex", (char*)"run",
                             (char*)"-ex", (char*)"bt", (char*)"-ex", (char*)"info args", (char*)"-ex", (char*)"info locals", (char*)outputs[side], 0 };
-            const bool debugged = object_test_run(gdb, report, "/dev/null") == 0;
+            const bool debugged = test_run(gdb, report, "/dev/null") == 0;
             foreign_test_expect(tally, debugged, "gdb runs the program to a breakpoint", report);
             foreign_debug_test_normalize(foreign_test_read(arena, report), transcripts[side], 1u << 16);
             bool any = false;
@@ -530,7 +530,7 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
             }
             arguments[count] = 0;
         }
-        const int status = arguments != 0 ? object_test_run(arguments, "/dev/null", errors) : 0;
+        const int status = arguments != 0 ? test_run(arguments, "/dev/null", errors) : 0;
         const String8 bytes = foreign_test_read(arena, output);
         ImportElf elf;
         bool checked = status == 0 && bytes.pointer != 0 && import_elf(&elf, bytes, ET_DYN, NULL).error == IMPORT_ERROR_NONE;
@@ -621,7 +621,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
         arguments[count++] = foreign_test_path(directory, names[i], arena);
     }
     arguments[count] = 0;
-    const int status = object_test_run(arguments, "/dev/null", errors);
+    const int status = test_run(arguments, "/dev/null", errors);
     const String8 bytes = foreign_test_read(arena, merged);
     ImportElf elf;
     const bool parsed = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
@@ -718,14 +718,14 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
             }
             final_arguments[final_count] = 0;
         }
-        const int final_status = final_arguments != 0 ? object_test_run(final_arguments, "/dev/null", final_errors) : 0;
+        const int final_status = final_arguments != 0 ? test_run(final_arguments, "/dev/null", final_errors) : 0;
         foreign_test_expect(tally, final_status == 0, "the relinked object links finally", final_errors);
     }
     {
         char* refused[] = { "/proc/self/exe", "link-foreign", "-r", "--gc-sections", "-o", merged, 0, 0 };
         refused[6] = foreign_test_path(directory, names[0], arena);
         refused[7] = 0;
-        const int refused_status = object_test_run(refused, "/dev/null", errors);
+        const int refused_status = test_run(refused, "/dev/null", errors);
         foreign_test_expect(tally, refused_status != 0, "-r with --gc-sections refused", errors);
     }
     {
@@ -743,7 +743,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
         if (written)
         {
             char* binary_arguments[] = { "/proc/self/exe", "link-foreign", "-r", "-b", "binary", "-o", merged_binary, blob, 0 };
-            const int binary_status = object_test_run(binary_arguments, "/dev/null", errors);
+            const int binary_status = test_run(binary_arguments, "/dev/null", errors);
             const String8 binary_bytes = foreign_test_read(arena, merged_binary);
             ImportElf binary_elf;
             const bool binary_parsed = binary_bytes.pointer != 0 && import_elf(&binary_elf, binary_bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
@@ -772,7 +772,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
             foreign_test_expect(tally, binary_status == 0 && binary_parsed && have_size && have_start,
                                 "-r -b binary relinks with its _binary_ symbols", errors);
             char* abs_arguments[] = { "/proc/self/exe", "link-foreign", "-r", "--defsym=absval=4660", "-u", "absval", "-o", merged_abs, foreign_test_path(directory, names[0], arena), 0 };
-            const int abs_status = object_test_run(abs_arguments, "/dev/null", errors);
+            const int abs_status = test_run(abs_arguments, "/dev/null", errors);
             const String8 abs_bytes = foreign_test_read(arena, merged_abs);
             ImportElf abs_elf;
             const bool abs_parsed = abs_bytes.pointer != 0 && import_elf(&abs_elf, abs_bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
@@ -900,7 +900,7 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
     snprintf(errors, sizeof(errors), "%s.err", again);
     {
         char* arguments[] = { "/proc/self/exe", "link-foreign", "-r", "--build-id=sha1", "-o", again, merged, 0 };
-        const int status = object_test_run(arguments, "/dev/null", errors);
+        const int status = test_run(arguments, "/dev/null", errors);
         const ForeignDebugTestRelinkShape first = foreign_debug_test_relink_shape(arena, merged);
         const ForeignDebugTestRelinkShape second = foreign_debug_test_relink_shape(arena, again);
         foreign_test_expect(tally, status == 0 && first.parsed && second.parsed && first.file_symbols == 2 && second.file_symbols == 2 && first.symbols + 1 == second.symbols,
@@ -931,7 +931,7 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
         ForeignTestPath chained;
         snprintf(chained, sizeof(chained), "%s/relinked-chained.o", directory);
         char* chain[] = { "/proc/self/exe", "link-foreign", "-r", "--build-id=0x0123456789", "-o", chained, again, 0 };
-        const int chain_status = object_test_run(chain, "/dev/null", errors);
+        const int chain_status = test_run(chain, "/dev/null", errors);
         const ForeignDebugTestRelinkShape third = foreign_debug_test_relink_shape(arena, chained);
         static const uint8_t given[5] = { 0x01, 0x23, 0x45, 0x67, 0x89 };
         foreign_test_expect(tally, chain_status == 0 && third.build_ids == 2 && third.descriptor_bytes == 5 && memcmp(third.descriptor, given, 5) == 0,
@@ -951,9 +951,9 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
     snprintf(scripted, sizeof(scripted), "%s/relink_helper-r.o", directory);
     bool ready = foreign_test_write(source_path, source, sizeof(source) - 1) && foreign_test_write(script_path, script, sizeof(script) - 1);
     char* compile[] = { "gcc", "-O2", "-c", source_path, "-o", object, 0 };
-    ready = ready && object_test_run(compile, "/dev/null", errors) == 0;
+    ready = ready && test_run(compile, "/dev/null", errors) == 0;
     char* relink[] = { "/proc/self/exe", "link-foreign", "-r", "-T", script_path, "-o", scripted, object, 0 };
-    ready = ready && object_test_run(relink, "/dev/null", errors) == 0;
+    ready = ready && test_run(relink, "/dev/null", errors) == 0;
     const ForeignDebugTestRelinkShape shape = foreign_debug_test_relink_shape(arena, scripted);
     foreign_test_expect(tally, ready && shape.parsed && shape.text_relocations == 3 && !shape.merge_outside,
                         "-r keeps .text's three relocations, the merged-strings one to its symbol", errors);
@@ -995,9 +995,9 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
         {
             arguments[count] = 0;
         }
-        const bool linked = arguments != 0 && object_test_run(arguments, "/dev/null", errors) == 0;
+        const bool linked = arguments != 0 && test_run(arguments, "/dev/null", errors) == 0;
         char* run[] = { program, 0 };
-        const bool ran = linked && object_test_run(run, printed_path, "/dev/null") == 0;
+        const bool ran = linked && test_run(run, printed_path, "/dev/null") == 0;
         const String8 printed = ran ? foreign_test_read(arena, printed_path) : (String8){ 0 };
         foreign_test_expect(tally, ran && printed.pointer != 0 && strcmp(printed.pointer, "helper 16\n") == 0,
                             way == 0 ? "the scripted -r output links (link-foreign) and runs" : "the scripted -r output links (GNU ld) and runs", errors);
@@ -1017,7 +1017,7 @@ static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* dir
     snprintf(zstd, sizeof(zstd), "%s/dbg_sum-zstd.o", directory);
     snprintf(damaged, sizeof(damaged), "%s/dbg_sum-damaged.o", directory);
     char* compress[] = { (char*)"objcopy", (char*)"--compress-debug-sections=zstd", object, zstd, 0 };
-    const bool zstd_made = object_test_run(compress, "/dev/null", "/dev/null") == 0;
+    const bool zstd_made = test_run(compress, "/dev/null", "/dev/null") == 0;
     // The damaged copy: .debug_info's stream with its middle byte's bits flipped.
     const String8 bytes = foreign_test_read(arena, object);
     ImportElf elf;
@@ -1075,7 +1075,7 @@ static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* dir
                 }
                 arguments[count] = 0;
             }
-            const int status = arguments != 0 ? object_test_run(arguments, "/dev/null", errors) : 0;
+            const int status = arguments != 0 ? test_run(arguments, "/dev/null", errors) : 0;
             const String8 diagnostic = foreign_test_read(arena, errors);
             const char* file = strrchr(inputs[c], '/');
             const bool named = diagnostic.pointer != 0 && strstr(diagnostic.pointer, messages[c]) != 0 && file != 0 && strstr(diagnostic.pointer, file + 1) != 0 &&
@@ -1299,10 +1299,10 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
     for (uint32_t s = 0; ready && s < 2; s += 1)
     {
         char* assemble[] = { (char*)"as", sources[s], (char*)"-o", assembled[s], 0 };
-        ready = foreign_test_write(sources[s], texts[s], lengths[s]) && object_test_run(assemble, "/dev/null", errors) == 0;
+        ready = foreign_test_write(sources[s], texts[s], lengths[s]) && test_run(assemble, "/dev/null", errors) == 0;
     }
     char* compile[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-O2", plain_source, (char*)"-o", plain, 0 };
-    ready = ready && object_test_run(compile, "/dev/null", errors) == 0;
+    ready = ready && test_run(compile, "/dev/null", errors) == 0;
     foreign_test_expect(tally, ready, "assemble the excluded and empty debug sections' fixtures", errors);
     const bool emptied = ready && foreign_debug_test_empty_relocations(assembled[0], objects[1], ".rela.debug_aranges", arena) &&
                          foreign_debug_test_empty_relocations(assembled[1], objects[2], ".rela.debug_pubtypes", arena);
@@ -1353,7 +1353,7 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
                 count += 1;
             }
             arguments[count] = 0;
-            const bool linked = object_test_run(arguments, "/dev/null", link_errors) == 0;
+            const bool linked = test_run(arguments, "/dev/null", link_errors) == 0;
             foreign_test_expect(tally, linked, "link-foreign links excluded and empty debug sections", link_errors);
             files[way] = linked ? foreign_test_read(arena, output) : (String8){ 0 };
             if (linked)
@@ -1361,7 +1361,7 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
                 ForeignTestPath run_output;
                 snprintf(run_output, sizeof(run_output), "%s.run", output);
                 char* run[] = { output, 0 };
-                const bool ran = object_test_run(run, run_output, "/dev/null") == 0;
+                const bool ran = test_run(run, run_output, "/dev/null") == 0;
                 const String8 printed = foreign_test_read(arena, run_output);
                 const char* expected = fixture < 2 ? foreign_debug_test_expected[0] : "";
                 foreign_test_expect(tally, ran && printed.pointer != 0 && strcmp(printed.pointer, expected) == 0, "the program runs and prints what it computes", output);
@@ -1396,7 +1396,7 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
                 count += 1;
             }
             arguments[count] = 0;
-            const bool linked = object_test_run(arguments, "/dev/null", lld_errors) == 0;
+            const bool linked = test_run(arguments, "/dev/null", lld_errors) == 0;
             foreign_test_expect(tally, linked, "ld.lld links excluded and empty debug sections", lld_errors);
             foreign_test_expect(tally, linked && foreign_debug_test_sections_hold(foreign_test_read(arena, theirs), fixture),
                                 "lld's output holds what ours does: no excluded byte, its tombstones, the empty section's place and field", theirs);
@@ -1474,7 +1474,7 @@ static void foreign_debug_test_names(ForeignTestTally* tally, const char* direct
     snprintf(errors, sizeof(errors), "%s.err", object);
     char* assemble[] = { (char*)"as", source, (char*)"-o", object, 0 };
     const bool assembled = foreign_test_write(source, foreign_debug_test_names_source, sizeof(foreign_debug_test_names_source) - 1) &&
-                           object_test_run(assemble, "/dev/null", errors) == 0;
+                           test_run(assemble, "/dev/null", errors) == 0;
     foreign_test_expect(tally, assembled, "assemble the name index's fixture", errors);
     ForeignTestLine* line = assembled ? BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1) : 0;
     char** arguments = line != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16) : 0;
@@ -1516,8 +1516,8 @@ static void foreign_debug_test_names(ForeignTestTally* tally, const char* direct
             }
             arguments[count] = 0;
             char* run[] = { output, 0 };
-            const bool linked = object_test_run(arguments, "/dev/null", link_errors) == 0;
-            foreign_test_expect(tally, linked && object_test_run(run, "/dev/null", "/dev/null") == 0, "link-foreign links the name index's fixture, which runs", link_errors);
+            const bool linked = test_run(arguments, "/dev/null", link_errors) == 0;
+            foreign_test_expect(tally, linked && test_run(run, "/dev/null", "/dev/null") == 0, "link-foreign links the name index's fixture, which runs", link_errors);
             files[way] = linked ? foreign_test_read(arena, output) : (String8){ 0 };
             foreign_test_expect(tally, foreign_debug_test_names_hold(files[way], gc != 0),
                                 gc != 0 ? ".debug_names' fields to code section GC dropped are all ones, lld's tombstone" : ".debug_names' fields hold their functions' addresses", output);
@@ -1551,7 +1551,7 @@ static void foreign_debug_test_names(ForeignTestTally* tally, const char* direct
                 count += 1;
             }
             arguments[count] = 0;
-            const bool linked = object_test_run(arguments, "/dev/null", lld_errors) == 0;
+            const bool linked = test_run(arguments, "/dev/null", lld_errors) == 0;
             foreign_test_expect(tally, linked && foreign_debug_test_names_hold(foreign_test_read(arena, theirs), gc != 0), "lld's output of the name index's fixture holds the same", theirs);
         }
     }
@@ -1601,7 +1601,7 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
         snprintf(errors, sizeof(errors), "%s.err", object);
         char* assemble[] = { (char*)"as", source, (char*)"-o", object, 0 };
         const bool assembled = foreign_test_write(source, foreign_debug_test_offset_sources[fixture], strlen(foreign_debug_test_offset_sources[fixture])) &&
-                               object_test_run(assemble, "/dev/null", errors) == 0;
+                               test_run(assemble, "/dev/null", errors) == 0;
         foreign_test_expect(tally, assembled, "assemble a thread-local offsets' fixture", errors);
         ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
         char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
@@ -1639,7 +1639,7 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
                 count += 1;
             }
             arguments[count] = 0;
-            const int status = object_test_run(arguments, "/dev/null", link_errors);
+            const int status = test_run(arguments, "/dev/null", link_errors);
             if (fixture == 0)
             {
                 foreign_test_expect(tally, status == 0, "link-foreign links thread-local offsets in range", link_errors);
@@ -1651,7 +1651,7 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
                     memcpy(values, fields + 4, sizeof(values));
                 }
                 char* run[] = { output, 0 };
-                foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
+                foreign_test_expect(tally, status == 0 && test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
                 foreign_test_expect(tally, fields != 0 && values[0] == 0xffffffffu && values[1] == 0x80000000u && values[2] == 0xffffffffu && values[3] == 0xffffffffu,
                                     "each thread-local offset and value in range as a signed or unsigned 32-bit field holds it", output);
             }
@@ -1688,7 +1688,7 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
                 count += 1;
             }
             arguments[count] = 0;
-            const int status = object_test_run(arguments, "/dev/null", lld_errors);
+            const int status = test_run(arguments, "/dev/null", lld_errors);
             if (fixture == 0)
             {
                 const String8 file = status == 0 ? foreign_test_read(arena, theirs) : (String8){ 0 };
@@ -1861,7 +1861,7 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
         snprintf(errors, sizeof(errors), "%s.err", objects[fixture]);
         char* assemble[] = { (char*)"as", fixture == 3 ? (char*)"--compress-debug-sections=zlib" : (char*)"--compress-debug-sections=none", source, (char*)"-o", objects[fixture], 0 };
         const bool made = foreign_test_write(source, foreign_debug_test_strings_sources[fixture], strlen(foreign_debug_test_strings_sources[fixture])) &&
-                          object_test_run(assemble, "/dev/null", errors) == 0;
+                          test_run(assemble, "/dev/null", errors) == 0;
         foreign_test_expect(tally, made, "assemble a merged strings' fixture", errors);
         assembled = assembled && made;
     }
@@ -1933,13 +1933,13 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
                 count += 1;
             }
             arguments[count] = 0;
-            const int status = object_test_run(arguments, "/dev/null", link_errors);
+            const int status = test_run(arguments, "/dev/null", link_errors);
             if (link == 0)
             {
                 foreign_test_expect(tally, status == 0, "link-foreign links the merged strings' fixtures", link_errors);
                 files[way] = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
                 char* run[] = { output, 0 };
-                foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
+                foreign_test_expect(tally, status == 0 && test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
                 const bool merged = way != 2;
                 foreign_test_expect(tally, files[way].pointer != 0 && foreign_debug_test_strings_hold(files[way], merged ? 12 + 551 : 31 + 31 + 12 + 524, merged ? 23 : 11 + 23, merged, true),
                                     merged ? "each reference reads its string, each distinct string is once, and the sections have the distinct strings' bytes" :
@@ -2031,7 +2031,7 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
                 count += 1;
             }
             arguments[count] = 0;
-            const int status = object_test_run(arguments, "/dev/null", lld_errors);
+            const int status = test_run(arguments, "/dev/null", lld_errors);
             if (link == 0)
             {
                 const String8 file = status == 0 ? foreign_test_read(arena, theirs) : (String8){ 0 };
@@ -2164,7 +2164,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
         const char* text = twice ? twice_text : fixture->text;
         char* assemble[] = { (char*)"as", fixture != 0 && fixture->compress ? (char*)"--compress-debug-sections=zlib" : (char*)"--compress-debug-sections=none", source,
                              (char*)"-o", object, 0 };
-        bool assembled = foreign_test_write(source, text, strlen(text)) && object_test_run(assemble, "/dev/null", errors) == 0;
+        bool assembled = foreign_test_write(source, text, strlen(text)) && test_run(assemble, "/dev/null", errors) == 0;
         if (assembled && twice)
         {
             // .rela.debug_aranges' sh_info turned to .debug_info's index.
@@ -2228,7 +2228,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
                 count += 1;
             }
             arguments[count] = 0;
-            const int status = object_test_run(arguments, "/dev/null", link_errors);
+            const int status = test_run(arguments, "/dev/null", link_errors);
             messages[way] = foreign_test_read(arena, link_errors);
             if (refused)
             {
@@ -2242,7 +2242,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
                 foreign_test_expect(tally, status == 0, "link-foreign links debug fields out of order and aligned debug sections", link_errors);
                 files[way] = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
                 char* run[] = { output, 0 };
-                foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
+                foreign_test_expect(tally, status == 0 && test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
                 foreign_test_expect(tally, foreign_debug_test_fields_hold(files[way], name), "fields out of order as they are, and a debug section at its alignment", output);
             }
         }
@@ -2274,7 +2274,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
                 count += 1;
             }
             arguments[count] = 0;
-            const bool linked = object_test_run(arguments, "/dev/null", lld_errors) == 0;
+            const bool linked = test_run(arguments, "/dev/null", lld_errors) == 0;
             foreign_test_expect(tally, linked && foreign_debug_test_fields_hold(foreign_test_read(arena, theirs), name), "lld's output holds the same fields and alignment", theirs);
         }
     }
@@ -2389,7 +2389,7 @@ static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* direc
     snprintf(errors, sizeof(errors), "%s.err", object);
     char* assemble[] = { (char*)"as", (char*)"--compress-debug-sections=none", source, (char*)"-o", object, 0 };
     const bool assembled = foreign_test_write(source, foreign_debug_test_chunks_source, sizeof(foreign_debug_test_chunks_source) - 1) &&
-                           object_test_run(assemble, "/dev/null", errors) == 0;
+                           test_run(assemble, "/dev/null", errors) == 0;
     foreign_test_expect(tally, assembled, "assemble the chunks' fixture", errors);
     ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
     char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
@@ -2424,7 +2424,7 @@ static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* direc
             if (reader == 0)
             {
                 char* read_arguments[] = { (char*)"cat", output, 0 };
-                _exit(object_test_run(read_arguments, copy, "/dev/null") == 0 ? 0 : 1);
+                _exit(test_run(read_arguments, copy, "/dev/null") == 0 ? 0 : 1);
             }
             ready = ready && reader > 0;
         }
@@ -2445,7 +2445,7 @@ static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* direc
             count += 1;
         }
         arguments[count] = 0;
-        const int status = ready ? object_test_run(arguments, "/dev/null", link_errors) : -1;
+        const int status = ready ? test_run(arguments, "/dev/null", link_errors) : -1;
         int read_status = 0;
         const bool read = reader <= 0 || (waitpid(reader, &read_status, 0) == reader && WIFEXITED(read_status) && WEXITSTATUS(read_status) == 0);
         foreign_test_expect(tally, status == 0 && read, ordered ? "link-foreign writes the chunks' fixture into a FIFO" : "link-foreign links the chunks' fixture", link_errors);
@@ -2454,7 +2454,7 @@ static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* direc
         {
             uint64_t cut = 0;
             char* run[] = { output, 0 };
-            foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
+            foreign_test_expect(tally, status == 0 && test_run(run, "/dev/null", "/dev/null") == 0, "the program runs", output);
             const bool held = files[0].pointer != 0 && foreign_debug_test_chunks_hold(files[0], &cut);
             foreign_test_expect(tally, held, "every field of the chunks' fixture holds its value, and the bytes between are as assembled", output);
             foreign_test_expect(tally, held && cut >= 2, "chunk boundaries cut fields of the chunks' fixture", output);
@@ -2490,7 +2490,7 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
     snprintf(errors, sizeof(errors), "%s.err", object);
     static const char text[] = "    .section .debug_abbrev,\"\",@progbits\n    .quad 0x1234567812345678\n    .zero 1024\n";
     char* assemble[] = { (char*)"as", (char*)"--compress-debug-sections=zlib", source, (char*)"-o", object, 0 };
-    const bool assembled = foreign_test_write(source, text, sizeof(text) - 1) && object_test_run(assemble, "/dev/null", errors) == 0;
+    const bool assembled = foreign_test_write(source, text, sizeof(text) - 1) && test_run(assemble, "/dev/null", errors) == 0;
     const String8 bytes = assembled ? foreign_test_read(arena, object) : (String8){ 0 };
     ImportElf elf = { 0 };
     bool found = bytes.pointer != 0 && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE;
@@ -2565,13 +2565,13 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
                 count += 1;
             }
             arguments[count] = 0;
-            const int status = object_test_run(arguments, "/dev/null", link_errors);
+            const int status = test_run(arguments, "/dev/null", link_errors);
             const String8 message = foreign_test_read(arena, link_errors);
             const char* file = strrchr(copy_path, '/');
             if (variant == 0)
             {
                 char* run[] = { output, 0 };
-                foreign_test_expect(tally, status == 0 && object_test_run(run, "/dev/null", "/dev/null") == 0, "a compressed section of no bytes and an empty stream links", link_errors);
+                foreign_test_expect(tally, status == 0 && test_run(run, "/dev/null", "/dev/null") == 0, "a compressed section of no bytes and an empty stream links", link_errors);
             }
             else
             {
@@ -2911,7 +2911,7 @@ static void foreign_debug_test_kernels_object(ForeignTestTally* tally, const cha
     char include[BUSTER_FOREIGN_TEST_PATH_BYTES + 2];
     snprintf(include, sizeof(include), "-I%s", directory);
     char* arguments[] = { (char*)compiler, (char*)"-c", (char*)"-g", (char*)"-O2", (char*)"-gz=none", include, source, (char*)"-o", object, 0 };
-    const bool compiled = object_test_run(arguments, "/dev/null", "/dev/null") == 0;
+    const bool compiled = test_run(arguments, "/dev/null", "/dev/null") == 0;
     foreign_test_expect(tally, compiled, "compile the kernels' fixture", object);
     const String8 bytes = compiled ? foreign_test_read(arena, object) : (String8){ 0 };
     ImportElf elf = { 0 };

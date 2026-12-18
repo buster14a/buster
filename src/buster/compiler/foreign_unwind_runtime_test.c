@@ -115,7 +115,7 @@ static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, boo
             0,
         };
         const char* text = foreign_unwind_runtime_sources[i];
-        ready = foreign_test_write(source, text, strlen(text)) && object_test_run(arguments, output, errors) == 0;
+        ready = foreign_test_write(source, text, strlen(text)) && test_run(arguments, output, errors) == 0;
         foreign_test_expect(&tally, ready, "compile original C++ exception fixture", source);
         char name[64];
         snprintf(name, sizeof(name), "fw_runtime_%u.o", i);

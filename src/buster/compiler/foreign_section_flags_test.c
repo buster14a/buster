@@ -156,7 +156,7 @@ static bool foreign_section_flags_test_compile(ForeignTestTally* tally, const ch
         const bool available = test_fixture_path(source, sizeof(source), "tests/foreign/section-flags", relative) && access(source, R_OK) == 0;
         snprintf(object, sizeof(object), "%s/%s.o", directory, fixture);
         char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
-        const bool compiled = available && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = available && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "assemble section flags fixture", fixture);
         result = compiled && result;
     }
@@ -192,7 +192,7 @@ static void foreign_section_flags_test_oracles(ForeignTestTally* tally, const ch
         {
             arguments[6 + j] = inputs[j];
         }
-        const int status = object_test_run(arguments, output, errors);
+        const int status = test_run(arguments, output, errors);
         const bool fails = (fixture->oracle_failures >> i & 1) != 0;
         const String8 diagnostic = fails ? foreign_test_read(arena, errors) : (String8){ 0 };
         const char* expected = i == 0 ? "undefined reference" : "discarded section";
@@ -203,7 +203,7 @@ static void foreign_section_flags_test_oracles(ForeignTestTally* tally, const ch
         if (!fails && status == 0)
         {
             char* run[] = { executable, 0 };
-            foreign_test_expect(tally, object_test_run(run, output, errors) == 42, "external retained code executes", detail);
+            foreign_test_expect(tally, test_run(run, output, errors) == 42, "external retained code executes", detail);
         }
         arena_pop_to(arena, saved);
     }
@@ -286,7 +286,7 @@ static void foreign_section_flags_test_case(ForeignTestTally* tally, const char*
                         ExecutableResult written = { 0 };
                         const bool emitted = executable_test_write(&converted.link, entry, foreign_string(executable), foreign_test_lanes[l], &written, 0, 0);
                         char* run[] = { executable, 0 };
-                        foreign_test_expect(tally, emitted && object_test_run(run, output, errors) == 42, "execute retained code and replacement definitions", detail);
+                        foreign_test_expect(tally, emitted && test_run(run, output, errors) == 42, "execute retained code and replacement definitions", detail);
                     }
                 }
                 arena_release(&names);
