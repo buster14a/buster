@@ -253,7 +253,7 @@ static ForeignUnwindResult foreign_unwind_dedup_records(ForeignUnwindDedupAtom* 
     return result;
 }
 
-static __attribute__((unused)) ForeignUnwindResult foreign_unwind_dedup_plan(const Link* link, const ForeignUnwind* const* frames,
+static BUSTER_MAYBE_UNUSED ForeignUnwindResult foreign_unwind_dedup_plan(const Link* link, const ForeignUnwind* const* frames,
                                                                            const uint8_t* pinned, const uint8_t* section_symbols,
                                                                            Arena* arena, ForeignUnwindDedup* output)
 {

@@ -121,7 +121,7 @@ static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const 
 
 // How many bytes foreign_link_unwind_copy pushes for a frame: its record and its plan's three arrays, each from an
 // 8-byte boundary (omitting bytes and relocations when borrowed directly from input).
-static __attribute__((unused)) uint64_t foreign_link_unwind_bytes(const ForeignLinkUnwind* frame)
+static BUSTER_MAYBE_UNUSED uint64_t foreign_link_unwind_bytes(const ForeignLinkUnwind* frame)
 {
     const uint64_t records = (uint64_t)frame->plan.record_count * sizeof(ForeignUnwindRecord);
     const uint64_t relocations = frame->plan.borrowed ? 0 : (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela);
@@ -131,7 +131,7 @@ static __attribute__((unused)) uint64_t foreign_link_unwind_bytes(const ForeignL
 
 // A copy of a frame in `arena`, which has room for it (foreign_link_unwind_bytes): what a lane pruned into its scratch,
 // kept for the link.
-static __attribute__((unused)) ForeignLinkUnwind* foreign_link_unwind_copy(const ForeignLinkUnwind* frame, Arena* arena)
+static BUSTER_MAYBE_UNUSED ForeignLinkUnwind* foreign_link_unwind_copy(const ForeignLinkUnwind* frame, Arena* arena)
 {
     ForeignLinkUnwind* copy = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind, 1);
     *copy = *frame;

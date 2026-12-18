@@ -1603,7 +1603,7 @@ static bool call_graph_test_run(Arena* arena, const CallGraphTestCase* test)
 
 static int run_call_graph_tests(int argc, char** argv)
 {
-    (void)argv;
+    BUSTER_UNUSED(argv);
     int result = 1;
     Arena arena = arena_reserve(BUSTER_CALL_GRAPH_ARENA_CAPACITY);
     if (argc != 0)

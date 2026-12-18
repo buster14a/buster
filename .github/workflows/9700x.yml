@@ -143,7 +143,7 @@ jobs:
           # These five single-file tools read the same checkout independently. Start the three largest
           # compiles beside the selector and qualification, then require each before running its fixtures.
           awk -F ': ' '/^model name[[:space:]]*:/ { print "Selector CPU: " $2; exit }' /proc/cpuinfo
-          flags=(-std=c17 -O2 -Wall -Wextra -Werror)
+          flags=(-std=c17 -O2 -Wall -Wextra -Werror -Isrc)
           compiles=()
           for tool in nightly costs rerun; do
               clang "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &

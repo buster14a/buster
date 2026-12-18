@@ -61,7 +61,7 @@ struct ForeignGcLinkState
     LinkCapacity capacity;
 };
 
-static __attribute__((unused)) ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
                                                                 const ForeignGcRoots* roots, Arena* arena, Arena* name_arena);
 
 static ForeignLinkResult foreign_gc_link_failure(ForeignLinkError error, uint32_t object, uint32_t section)

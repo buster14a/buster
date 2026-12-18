@@ -527,7 +527,7 @@ activate_verified()
     cp -- "$bundle/identity.tsv" "$bundle/records/preparation.tsv" "$bundle.verification.tsv" "$builds/evidence/"
     cp -- "$bundle/records/head-ownership" "$builds/provenance/ownership"
     if [ "$base" != none ]; then cp -- "$bundle/records/base-ownership" "$builds/evidence/base-ownership"; fi
-    cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/zen5-capabilities.c" -o "$work/capabilities"
+    cc -std=c17 -O2 -Wall -Wextra -Werror -I"$root/src" -march=x86-64 -mtune=generic "$root/tools/ci/zen5-capabilities.c" -o "$work/capabilities"
     "$work/capabilities" > "$builds/evidence/capabilities.tsv"
     cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/build-budget.c" -o "$work/build-budget"
     for side in "${sides[@]}"; do

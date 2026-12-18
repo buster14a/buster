@@ -304,7 +304,7 @@ static void relink_place_all(RelinkState* state)
             if (header.sh_type == SHT_GROUP)
             {
                 const uint32_t ordinal = group_at++;
-                (void)ordinal;
+                BUSTER_UNUSED(ordinal);
                 // A kept group is its own output section (several groups share the name): the signature's
                 // symbol index and the members' header indices, filled at assembly (relink_group_bytes).
                 if (input->discarded != 0 && input->discarded[section] != 0)
@@ -1196,7 +1196,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
 // merged order, each followed by its .rela, then .symtab, .strtab, .shstrtab), with a .note.gnu.build-id when
 // `build_id` asks for one. False-ish failures come back as ForeignLinkResult (unsupported for a refused shape,
 // memory for an allocation or write failure).
-static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const ForeignLink* converted, const Foreign* foreign, String8 output, const ForeignRelinkBuildId* build_id,
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignLink* converted, const Foreign* foreign, String8 output, const ForeignRelinkBuildId* build_id,
                                                                       Arena* arena)
 {
     ForeignLinkResult result = { 0 };
@@ -1488,7 +1488,7 @@ static __attribute__((unused)) ForeignLinkResult foreign_relink_write(const Fore
                 const uint64_t sizes[3] = { table_sizes[0], table_sizes[1], shstrtab_size };
                 const uint32_t types[3] = { SHT_SYMTAB, SHT_STRTAB, SHT_STRTAB };
                 const char* const table_names[3] = { ".symtab", ".strtab", ".shstrtab" };
-                (void)table_names;
+                BUSTER_UNUSED(table_names);
                 for (uint32_t table = 0; !state.failed && table < 3; table += 1)
                 {
                     const uint64_t aligned = relink_align_up(cursor, table_alignment[table]);

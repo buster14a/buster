@@ -1957,7 +1957,7 @@ static void parallel_test_cores(ParallelTest* test)
 
 static int run_parallel_tests(int argc, char** argv)
 {
-    (void)argv;
+    BUSTER_UNUSED(argv);
     int result = 1;
     if (argc != 0)
     {

@@ -23,6 +23,7 @@
 #error "compile zen5-capabilities with the generic -march=x86-64 -mtune=generic target"
 #endif
 
+#include <buster/base.h>
 #include <asm/hwcap2.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -574,7 +575,7 @@ int main(void)
 #else
 int main(int argc, char** argv)
 {
-    (void)argv;
+    BUSTER_UNUSED(argv);
     int status = 2;
     if (argc != 1)
     {

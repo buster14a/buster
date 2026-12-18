@@ -80,8 +80,8 @@ struct ForeignGcEdges
     uint32_t count;
 };
 
-static __attribute__((unused)) ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, Arena* arena, ForeignGc* output);
-static __attribute__((unused)) ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges,
+static BUSTER_MAYBE_UNUSED ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, Arena* arena, ForeignGc* output);
+static BUSTER_MAYBE_UNUSED ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges,
                                                                   Arena* arena, ForeignGc* output);
 
 static uint64_t foreign_gc_words(uint32_t count)

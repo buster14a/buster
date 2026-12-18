@@ -179,20 +179,20 @@ struct LinkProgram
 };
 
 // Small sizes, for the tests.
-static __attribute__((unused)) LinkProgramOptions link_program_default_options(void);
+static BUSTER_MAYBE_UNUSED LinkProgramOptions link_program_default_options(void);
 // Generates the program the options describe: its files in a new directory, and its link in `program`, whose arenas it
 // reserves. Returns false, with program->problem (and program->link.error if the representation refused a record), if
 // the options are out of range, a file can't be written, clang fails or memory runs out; release the program either
 // way.
-static __attribute__((unused)) bool link_program_generate(LinkProgram* program, LinkProgramOptions options);
+static BUSTER_MAYBE_UNUSED bool link_program_generate(LinkProgram* program, LinkProgramOptions options);
 // The path of unit `unit`'s file with `extension` ("s", "o"), in `buffer`: false if it doesn't fit.
-static __attribute__((unused)) bool link_program_object_path(const LinkProgram* program, uint32_t unit, const char* extension, char* buffer, uint64_t capacity);
+static BUSTER_MAYBE_UNUSED bool link_program_object_path(const LinkProgram* program, uint32_t unit, const char* extension, char* buffer, uint64_t capacity);
 // Copies unit `unit`'s object to `destination`: whether every byte was written.
-static __attribute__((unused)) bool link_program_copy_object(const LinkProgram* program, uint32_t unit, const char* destination);
+static BUSTER_MAYBE_UNUSED bool link_program_copy_object(const LinkProgram* program, uint32_t unit, const char* destination);
 // Unit `unit`'s object's bytes, read into `arena`, or empty if it can't be read.
-static __attribute__((unused)) String8 link_program_read_unit(const LinkProgram* program, uint32_t unit, Arena* arena);
+static BUSTER_MAYBE_UNUSED String8 link_program_read_unit(const LinkProgram* program, uint32_t unit, Arena* arena);
 // Releases the program's memory and, unless LinkProgramOptions.keep, removes its directory.
-static __attribute__((unused)) void link_program_release(LinkProgram* program);
+static BUSTER_MAYBE_UNUSED void link_program_release(LinkProgram* program);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The plan: every random choice, which the code and the model both follow.
@@ -2558,7 +2558,7 @@ static bool link_program_print_unit(const char* path, const Link* link, uint32_t
 
 // Writes the link's units as objects, unit u's as `objects[u]` (directory/prefix_u<u>.o), from its assembly
 // (directory/prefix_u<u>.s, which clang assembles, its messages in .log). Whether every unit's object was written.
-static __attribute__((unused)) bool link_program_write_link(const Link* link, uint32_t units, const char* directory, const char* prefix, char (*objects)[BUSTER_LINK_PROGRAM_PATH_BYTES],
+static BUSTER_MAYBE_UNUSED bool link_program_write_link(const Link* link, uint32_t units, const char* directory, const char* prefix, char (*objects)[BUSTER_LINK_PROGRAM_PATH_BYTES],
                                                           Arena* arena)
 {
     const uint64_t length = arena->length;

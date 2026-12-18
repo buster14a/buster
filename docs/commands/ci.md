@@ -470,7 +470,7 @@ would write. In particular it fails a table that lacks an inventory heading or
 names one the inventory doesn't have:
 
 ```sh
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o build/costs
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc tools/ci/costs.c -o build/costs
 build/costs --self-test --root .
 ```
 

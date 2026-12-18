@@ -456,7 +456,7 @@ static inline __attribute__((always_inline)) bool wf_ty_fnptr_ret_is_fnptr(uint3
 static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, uint32_t pointee_size)
 {
     uint32_t result;
-    (void)pointee_size;
+    BUSTER_UNUSED(pointee_size);
     if (wf_ty_is_fnptr(base))
     {
         // Encode extra pointer indirection to a fnptr in bits [0:1] (3=direct fnptr, 2=fnptr*, 1=fnptr**, 0=fnptr***)
@@ -3752,7 +3752,7 @@ static inline bool wf_trace_active(const WfEngine* eng)
 #if BUSTER_WF_ENABLE_TRACE
     return BUSTER_UNLIKELY(eng->trace_on != 0u);
 #else
-    (void)eng;
+    BUSTER_UNUSED(eng);
     return false;
 #endif
 }
@@ -3770,8 +3770,8 @@ static inline uint32_t wf_perf_push(WfEngine* eng, uint32_t new_stage)
         }
     }
 #else
-    (void)eng;
-    (void)new_stage;
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(new_stage);
 #endif
     return result;
 }
@@ -3787,8 +3787,8 @@ static inline void wf_perf_pop(WfEngine* eng, uint32_t prev_stage)
         }
     }
 #else
-    (void)eng;
-    (void)prev_stage;
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(prev_stage);
 #endif
 }
 
@@ -3801,9 +3801,9 @@ static inline void wf_census_mac_stop(WfEngine* eng, uint32_t plan_kind, uint32_
         eng->census->mac_toks_out += toks_out;
     }
 #else
-    (void)eng;
-    (void)plan_kind;
-    (void)toks_out;
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(plan_kind);
+    BUSTER_UNUSED(toks_out);
 #endif
 }
 
@@ -3815,8 +3815,8 @@ static inline void wf_census_dir(WfEngine* eng, uint32_t dir_kind)
         eng->census->dir_lines[dir_kind] += 1u;
     }
 #else
-    (void)eng;
-    (void)dir_kind;
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(dir_kind);
 #endif
 }
 
@@ -3830,14 +3830,14 @@ static inline void wf_trace_ev(
         wf_rec_event_cold(eng, ev_kind, op_tok, res_ty, lhs_val, rhs_val, flags, tok_pos, aux);
     }
 #else
-    (void)eng;
-    (void)ev_kind;
-    (void)op_tok;
-    (void)res_ty;
-    (void)lhs_val;
-    (void)rhs_val;
-    (void)flags;
-    (void)tok_pos;
-    (void)aux;
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(ev_kind);
+    BUSTER_UNUSED(op_tok);
+    BUSTER_UNUSED(res_ty);
+    BUSTER_UNUSED(lhs_val);
+    BUSTER_UNUSED(rhs_val);
+    BUSTER_UNUSED(flags);
+    BUSTER_UNUSED(tok_pos);
+    BUSTER_UNUSED(aux);
 #endif
 }

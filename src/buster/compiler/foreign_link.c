@@ -178,8 +178,8 @@ static bool foreign_link_bounded(const ForeignLinkBounds* plan, uint32_t name);
 static bool foreign_link_deferred(const ForeignLinkBounds* plan, uint32_t name);
 
 static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena);
-static __attribute__((unused)) ForeignLinkResult foreign_link_build(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena);
-static __attribute__((unused)) ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena);
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
 // What the caller asks of a conversion: for a static link, the entry's name and the caller's word that the output's own
 // startup applies its IRELATIVE relocations (link-foreign's --startup-applies-irelative), which the conversion asks
 // only when glibc's startup doesn't (foreign_link_startup_applies); whether the output leaves the inputs' DWARF out
@@ -259,9 +259,9 @@ struct ForeignLinkOptions
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
 // ExecutableDynamic (empty for none).
-static __attribute__((unused)) ForeignLinkResult foreign_link_build_kind(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind,
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build_kind(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind,
                                                                          String8 interpreter, ForeignLinkOptions options);
-static __attribute__((unused)) ForeignLinkResult foreign_link_build_for_gc(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter,
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build_for_gc(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter,
                                                                            ForeignLinkOptions options);
 
 static bool foreign_link_add_capacity(LinkCapacity* total, LinkCapacity added)
@@ -741,7 +741,7 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
 // lane 0 placed. False where foreign_link_sections and foreign_link_locals would take the exact path or refuse the
 // object (an executable stack's request among them): the exact path pushes names from the link's one arena, which
 // lanes can't share, so the calling thread then takes every object in order, as it does without lanes.
-static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
+static BUSTER_MAYBE_UNUSED bool foreign_link_object_vector(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
                                                                bool skip_local_hashes)
 {
     ImportObject* object = &output->objects[id];
@@ -1646,7 +1646,7 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     return result;
 }
 
-static __attribute__((unused)) ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id,
+static BUSTER_MAYBE_UNUSED ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id,
                                                                              const ImportFixupCheck* check, bool* out_all_checked, Arena* arena)
 {
     return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, check, out_all_checked, arena);
@@ -3044,7 +3044,7 @@ static ForeignLinkResult foreign_link_orders(const Foreign* foreign, const Impor
 
 // The writer's column (Link.order_links) for the link as it will be written, after section GC and the passes that
 // rebuild it: by atom, its linked atom; left null for a link without such a section.
-static __attribute__((unused)) ForeignLinkResult foreign_link_publish_orders(ForeignLink* output, const Foreign* foreign, Arena* arena)
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_publish_orders(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
     ForeignLinkOrders orders;
     const uint64_t saved = arena->length;
@@ -3314,7 +3314,7 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
 // Whether a name survives a version script's globals/locals (a --version-script file's lists, or a script
 // VERSION command's nodes: exact patterns first across nodes, then locals, and any node's locals hide the
 // rest). Unscripted, everything is kept.
-__attribute__((unused)) static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
+BUSTER_MAYBE_UNUSED static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
 {
     bool result = true;
     const bool scripted = output->version_global_count != 0 || output->version_local_count != 0 || output->version_node_count != 0;

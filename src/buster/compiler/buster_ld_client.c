@@ -3,6 +3,7 @@
 //
 // Ultra-thin AF_UNIX client for buster-ld daemon, falling back to execve of sibling buster-ld when no daemon is live.
 
+#include <buster/base.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -154,7 +155,7 @@ static uint8_t* bld_alloc_wire(size_t size, uint8_t* stack_buf)
 
 static void bld_free_wire(uint8_t* ptr, size_t size, const uint8_t* stack_buf)
 {
-    (void)size;
+    BUSTER_UNUSED(size);
     if (ptr != stack_buf)
     {
         free(ptr);
