@@ -1430,6 +1430,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->hdr_pool->map_raw, eng->hdr_pool->map_sz);
         eng->hdr_pool = NULL;
     }
+    if (eng->pp_exp_frames != NULL)
+    {
+        (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
+        eng->pp_exp_frames = NULL;
+    }
     if (eng->fn_sig_ext_types != NULL)
     {
         (void)munmap(eng->fn_sig_ext_types, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t));
@@ -3716,6 +3721,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_bc_used = fe->pp_bc_used;
     eng->pp_macro_gen = fe->pp_macro_gen;
     eng->pp_counter = fe->pp_counter;
+    eng->pp_exp_frames = fe->pp_exp_frames; // mapped by the front end's deep expansion (#5378), unmapped by eng
     eng->pp_has_line_macros = fe->pp_has_line_macros;
     eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
     eng->pp_baked_lazy = fe->pp_baked_lazy;

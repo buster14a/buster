@@ -11,6 +11,9 @@
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
+# macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
+# nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
+# instead of compiling an argument cut short.
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
@@ -74,6 +77,7 @@ if_depth
 lit_prefix
 literals
 local_init
+macro_nest
 nested_regs
 paren_depth
 pointee_addr
@@ -119,6 +123,7 @@ fold_reloc
 hide_chain
 lit_prefix
 local_init
+macro_nest
 nested_regs
 paren_depth
 pointee_addr
@@ -623,6 +628,14 @@ for depth in 256 257 300 511 512 513 1000; do
         deep_bad=$((deep_bad + 1))
     fi
 done
+awk 'BEGIN { printf "#define F(x) x + 1\nint f(void) { return "; for (i = 0; i < 600; i++) printf "F("; printf "0"; for (i = 0; i < 600; i++) printf ")"; printf "; }\n" }' > "$out/macro_deep.c"
+if ! "$clang" -w -c "$out/macro_deep.c" -o "$out/macro_deep.o"; then echo "macro_deep: clang refuses the 600-deep nest"; refuse_bad=$((refuse_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/macro_deep.c" -o "$out/macro_deep.o" 2> "$out/macro_deep.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "macro expansion capacity exceeded" "$out/macro_deep.txt"; then
+    echo "macro_deep: the 600-deep nest was not refused with the capacity diagnostic (exit $status)"
+    refuse_bad=$((refuse_bad + 1))
+fi
 brace_bad=0
 for depth in 254 255 256 257 300 511 512 1000; do
     for locals in 0 1; do
