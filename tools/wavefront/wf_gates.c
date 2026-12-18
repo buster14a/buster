@@ -2596,6 +2596,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
+                                "char_const",
                                 "literals",
                                 "cond",
                                 "holes",
@@ -2624,7 +2625,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "compact_encode",
                                 "cl_elide",
                                 "scalar_excess",
-                                "char_const",
+                                "call_abi",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];

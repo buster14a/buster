@@ -12,6 +12,8 @@
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
+# the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
 # must fail with its diagnostic while clang compiles the unit (#5373).
 # brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
@@ -23,6 +25,8 @@
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
 # ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
+# stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
+# after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -36,9 +40,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
+char_const
+char_const_crlf
+lit_prefix
 literals
 cond
 holes
+stream_depth
 tiles
 dense
 pp_tmpl
@@ -74,10 +82,13 @@ esc_range
 scalar_excess
 str_char
 stray
-char_const
-char_const_crlf
+call_abi
 "
 tiled="
+char_const
+char_const_crlf
+lit_prefix
+stream_depth
 tiles
 dense
 pp_tmpl
@@ -105,8 +116,7 @@ nested_regs
 compact_encode
 cl_elide
 scalar_excess
-char_const
-char_const_crlf
+call_abi
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
