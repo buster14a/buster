@@ -112,6 +112,36 @@ rm "$tree/lib/libclang-cpp.so"
 if bash tools/ci/tree-manifest.sh check "$tree" 2> /dev/null; then fail 'a removed file was accepted'; fi
 printf 'library\n' > "$tree/lib/libclang-cpp.so"
 bash tools/ci/tree-manifest.sh check "$tree" || fail 'the restored tree matches again'
+# A part that fails and exits before the check collects the parts still fails it (#5460): the changed file is in the
+# first part, whose sha256sum fails at once and leaves a marker; the others pass after a second, and the shell (through
+# BASH_ENV) waits for the marker and lets the first part be reaped before it starts the second.
+wide="$work/wide"
+mkdir -p "$wide" "$work/order"
+for index in $(seq 10 25); do printf 'file %s\n' "$index" > "$wide/f$index"; done
+bash tools/ci/tree-manifest.sh write "$wide"
+real_sha256sum=$(command -v sha256sum)
+cat > "$work/order/sha256sum" <<EOF
+#!/usr/bin/env bash
+if "$real_sha256sum" "\$@"; then sleep 1; exit 0; fi
+touch "$work/order/failed"
+exit 1
+EOF
+chmod +x "$work/order/sha256sum"
+cat > "$work/order/environment" <<EOF
+[()
+{
+    if builtin [ "\$1" = -s ] && builtin [ "\${2##*/}" = part.ab ]; then
+        for _ in \$(seq 500); do builtin [ -e "$work/order/failed" ] && break; sleep 0.01; done
+        sleep 0.2
+    fi
+    builtin [ "\$@"
+}
+EOF
+printf 'FILE 10\n' > "$wide/f10"
+if PATH="$work/order:$PATH" BASH_ENV="$work/order/environment" bash tools/ci/tree-manifest.sh check "$wide" 2> /dev/null; then
+    fail 'a file changed in place was accepted when its part finished first'
+fi
+test -e "$work/order/failed" || fail 'the changed file is checked by the first part'
 
 cd "$root"
 printf 'caches: downloads, buster-performance mirrors and tree manifests through hits, misses, corruption and changes checked\n'

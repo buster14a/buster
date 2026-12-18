@@ -4192,6 +4192,76 @@ static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
     return next;
 }
 
+// Whether the tile's token at the end of its tokens sits inside the argument list of a macro invocation: an
+// unclosed '(' that follows a defined macro's name. Only a stray byte asks (wf_lex_stray_cold), so it scans back.
+BUSTER_WF_COLD
+static bool wf_lex_in_macro_args_cold(WfEngine* eng)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const src = eng->src;
+    bool found = false;
+    uint32_t depth = 0u;
+    uint32_t i = tile->count;
+    while (i > 0u && !found)
+    {
+        i -= 1u;
+        const uint8_t k = tile->kind[i];
+        if (k == WF_TOK_RPAREN)
+        {
+            depth += 1u;
+        }
+        else if (k == WF_TOK_LPAREN && depth > 0u)
+        {
+            depth -= 1u;
+        }
+        else if (k == WF_TOK_LPAREN && i > 0u && tile->kind[i - 1u] == WF_TOK_IDENT)
+        {
+            const uint32_t name = tile->data[i - 1u];
+            uint32_t name_len = 0u;
+            while (wf_ident_char_lut[src[name + name_len]] != 0u || src[name + name_len] == '$')
+            {
+                name_len += 1u;
+            }
+            found = wf_is_macro_defined(eng, src + name, name_len);
+        }
+    }
+    return found;
+}
+
+// A byte that begins no C token in active code (#5450): '@', '`', a '\' that splices nothing, or a non-ASCII byte.
+// A '\' followed by blanks and a newline is a splice to clang, and a stray byte in a macro invocation's arguments
+// may be discarded or spelled by '#'; both are skipped as before. Anything else fails the compile. The caller skips the
+// byte either way.
+BUSTER_WF_PRESERVE_COLD
+static void wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
+{
+    const uint8_t* const src = eng->src;
+    const uint8_t c0 = src[pos];
+    uint64_t q = pos + 1u;
+    while (c0 == '\\' && (src[q] == ' ' || src[q] == '\t'))
+    {
+        q += 1u;
+    }
+    const bool blank_splice = c0 == '\\' && (src[q] == '\n' || (src[q] == '\r' && src[q + 1u] == '\n'));
+    if (!blank_splice && !wf_lex_in_macro_args_cold(eng))
+    {
+        const char* reason = "non-ASCII character outside a literal or comment is not supported";
+        if (c0 == '@')
+        {
+            reason = "stray '@' in program";
+        }
+        else if (c0 == '`')
+        {
+            reason = "stray '`' in program";
+        }
+        else if (c0 == '\\')
+        {
+            reason = "stray '\\' in program";
+        }
+        wf_fail_cold(eng, reason);
+    }
+}
+
 // Single preserve_most full-O3 warm handler for #, multi-chunk ", escaped ', \, // (outside hot .text!).
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
@@ -4241,6 +4311,10 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
     else if (c0 == '\\' && (src[pos + 1u] == '\n' || (src[pos + 1u] == '\r' && src[pos + 2u] == '\n')))
     {
         next = wf_splice_join_tokens_cold(eng, pos, pos + (src[pos + 1u] == '\r' ? 3u : 2u));
+    }
+    else
+    {
+        wf_lex_stray_cold(eng, pos);
     }
     return next;
 }
