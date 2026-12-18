@@ -138,9 +138,8 @@ enum
 };
 const int cc_init_enums[] = { CC_E_NEG, CC_E_WIDE, CC_E_U16 };
 
-// Types: u'' is char16_t (unsigned short), U'' char32_t (unsigned int), L'' and plain ones int. A prefixed constant
-// of one character without an escape keeps the lexer's hot path, which leaves its type int (#5451), so
-// these are spelled with an escape.
+// Types: u'' is char16_t (unsigned short), U'' char32_t (unsigned int), L'' and plain ones int. char_residual.c
+// has the prefixed constants of one character without an escape (#5451).
 int cc_types(int i)
 {
     int r = 0;

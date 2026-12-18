@@ -490,10 +490,18 @@ compiled them all.
     compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
     its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
     and unused macro bodies holding them, which compile. Verified against clang and at every tile target from 16 to
-    80. Left to [#5451](https://github.com/buster14a/buster/issues/5451): a prefixed constant of one character
-    without an escape keeps the lexer's hot path and type `int`, a negative constant in a macro body stays a negative
-    `INT` (wrong in 8-byte array elements, and in `#if` for a body of more tokens), and a lone byte above 0x7f that is
-    not UTF-8 keeps its unsigned value.
+    80. Left to [#5451](https://github.com/buster14a/buster/issues/5451): a negative constant in a macro body stays a
+    negative `INT` (wrong in 8-byte array elements, and in `#if` for a body of more tokens).
+  - `char_residual.c` ([#5451](https://github.com/buster14a/buster/issues/5451)): `u'a'` and `U'a'` in expressions,
+    `sizeof`, `_Generic`, case labels, static initializers, enumerators and `#if`. The lexer's 3-byte path
+    (`wf_lex_tile_core`) takes one byte between quotes only when the quote follows no word character, so a prefixed
+    constant (and `u8'a'`, refused before C23) goes to the rare path, which decodes it with its prefix; and only a
+    byte below 0x80 other than a backslash, so a lone byte above 0x7f, which is not UTF-8, is read by `wf_scan_char`
+    as a signed char (a raw 0xE9 byte between quotes is -23, an `int` `WF_TOK_INT64`) and is refused in a prefixed
+    constant. `check.sh` writes `char_raw.c`, whose constants hold such bytes, and compares its values with clang's;
+    it also compiles `u8'a'` and `u`, `U` and `L` constants holding one such byte, which must fail. Verified against
+    clang and at every tile target from 16 to 80. `wf_lex_tile_core` retires fewer instructions than before (the
+    3-byte path no longer looks for a prefix), and the objects of SQLite and Lua are unchanged.
   - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
