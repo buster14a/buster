@@ -569,9 +569,12 @@ static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks
             if (nd != NULL)
             {
                 uint8_t* const nk = (uint8_t*)nd + (size_t)ncap * 4u;
+                if (eng->inl_data_used > 0u)
+                {
+                    memcpy(nd, eng->inl_data, (size_t)eng->inl_data_used * sizeof(uint32_t));
+                }
                 if (eng->inl_tok_used > 0u)
                 {
-                    memcpy(nd, eng->inl_data, (size_t)eng->inl_tok_used * sizeof(uint32_t));
                     memcpy(nk, eng->inl_kind, eng->inl_tok_used);
                 }
                 eng->inl_data = nd;
@@ -1956,6 +1959,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inl_def_count = 0u;
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
+    eng->inl_data_used = 0u;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
@@ -5004,7 +5008,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_PARAM_IDS, 0u, eng->inl_param_ids, eng->inl_param_used * 4u);
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_PARAM_TYPES, 0u, eng->inl_param_types, eng->inl_param_used * 4u);
             ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_KIND, 0u, eng->inl_kind, eng->inl_tok_used);
-            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_DATA, 0u, eng->inl_data, eng->inl_tok_used * 4u);
+            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_INL_DATA, 0u, eng->inl_data, eng->inl_data_used * 4u);
         }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_HDR_CACHE, 0u, eng->hdr_cache, eng->hdr_cache_count * (uint32_t)sizeof(WfHdrCacheEntry));
         if (eng->dep_track)
@@ -5050,6 +5054,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_def_count);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_param_used);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_tok_used);
+        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_data_used);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, hdr_cache_count);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, memb_dirty_count);
         ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, sym_dirty_count);
