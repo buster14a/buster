@@ -399,7 +399,6 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
 
     const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
     const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
-    const uint64_t m_p1 = (uint64_t)_mm512_cmpeq_epi8_mask(fp, v_one);
     const uint64_t m_rb0 = (uint64_t)mb_r & m_b0 & vmask;
     tile->semi_mask[w] = (uint64_t)m_semi & vmask;
     tile->rbrace_b0_mask[w] = m_rb0;
@@ -407,8 +406,6 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & (((m_id | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63)) & vmask;
     tile->amp_mask[w] = amp_w;
     tile->comma_mask[w] = (uint64_t)m_comma & vmask;
-    tile->comma_p0_mask[w] = (uint64_t)m_comma & m_p0 & vmask;
-    tile->comma_p1_mask[w] = (uint64_t)m_comma & m_p1 & vmask;
     tile->rparen_mask[w] = (uint64_t)mp_r & vmask;
     tile->rparen_p0_mask[w] = (uint64_t)mp_r & m_p0 & vmask;
     eng->carry_brace = bdepth[count - 1u];
@@ -505,7 +502,6 @@ static void wf_structure_tile(WfEngine* eng)
 
         const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
         const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
-        const uint64_t m_p1 = (uint64_t)_mm512_cmpeq_epi8_mask(fp, v_one);
         const uint64_t m_rb0 = (uint64_t)mb_r & m_b0;
         tile->semi_mask[w] = (uint64_t)m_semi;
         tile->rbrace_b0_mask[w] = m_rb0;
@@ -515,8 +511,6 @@ static void wf_structure_tile(WfEngine* eng)
         tile->amp_mask[w] = amp_w;
         amp_any |= amp_w;
         tile->comma_mask[w] = (uint64_t)m_comma;
-        tile->comma_p0_mask[w] = (uint64_t)m_comma & m_p0;
-        tile->comma_p1_mask[w] = (uint64_t)m_comma & m_p1;
         tile->rparen_mask[w] = (uint64_t)mp_r;
         tile->rparen_p0_mask[w] = (uint64_t)mp_r & m_p0;
         prev_val = m_val >> 63;
@@ -533,8 +527,6 @@ static void wf_structure_tile(WfEngine* eng)
     tile->top_end_mask[w_end] = ~UINT64_C(0);
     tile->amp_mask[w_end] = ~UINT64_C(0);
     tile->comma_mask[w_end] = ~UINT64_C(0);
-    tile->comma_p0_mask[w_end] = ~UINT64_C(0);
-    tile->comma_p1_mask[w_end] = ~UINT64_C(0);
     tile->rparen_mask[w_end] = ~UINT64_C(0);
     tile->rparen_p0_mask[w_end] = ~UINT64_C(0);
     tile->has_amp = (amp_any != 0u);
@@ -1857,8 +1849,6 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
                 _mm512_store_si512((void*)(lt->paren_depth + i0), v_zero);
                 _mm512_store_si512((void*)(lt->brace_depth + i0), v_zero);
                 lt->rbrace_b0_mask[w] = 0u;
-                lt->comma_p0_mask[w] = (uint64_t)m_comma;
-                lt->comma_p1_mask[w] = 0u;
                 lt->rparen_p0_mask[w] = 0u;
             }
             else
@@ -1897,10 +1887,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
                 _mm512_store_si512((void*)(lt->brace_depth + i0), fb);
                 _mm512_store_si512((void*)(lt->paren_depth + i0), fp);
                 const uint64_t mp0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
-                const uint64_t mp1 = (uint64_t)_mm512_cmpeq_epi8_mask(fp, v_one);
                 lt->rbrace_b0_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
-                lt->comma_p0_mask[w] = (uint64_t)m_comma & mp0;
-                lt->comma_p1_mask[w] = (uint64_t)m_comma & mp1;
                 lt->rparen_p0_mask[w] = (uint64_t)mp_r & mp0;
             }
         }
@@ -1908,8 +1895,6 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
         lt->rparen_p0_mask[w1] = ~UINT64_C(0);
         lt->semi_mask[w1] = ~UINT64_C(0);
         lt->comma_mask[w1] = ~UINT64_C(0);
-        lt->comma_p0_mask[w1] = ~UINT64_C(0);
-        lt->comma_p1_mask[w1] = ~UINT64_C(0);
         lt->rbrace_b0_mask[w1] = ~UINT64_C(0);
         result = base;
     }
