@@ -25,8 +25,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body nested_regs esc_range"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth nested_regs"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body nested_regs compact_encode esc_range"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth nested_regs compact_encode"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -285,6 +285,36 @@ if command -v objdump > /dev/null 2>&1; then
             bad=$((bad + 1))
         fi
     done
+    objdump -d "$out/compact_encode-wf.o" > "$out/compact_encode.asm"
+    if grep -q '(bad)' "$out/compact_encode.asm"; then
+        echo "compact_encode: objdump reported (bad) instruction"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_mov_imm_forms>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_mov.asm"
+    if ! grep -Eq '[[:space:]]xor[[:space:]]+%[a-z0-9]+,%[a-z0-9]+' "$out/ce_mov.asm"; then
+        echo "compact_encode: ce_mov_imm_forms did not emit xor zeroing"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_cmp_zero_ccs>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_cmp.asm"
+    if ! grep -Eq '[[:space:]]83[[:space:]]f[8-9a-f][[:space:]]00' "$out/ce_cmp.asm"; then
+        echo "compact_encode: ce_cmp_zero_ccs did not emit imm8 0x83 cmp \$0x0"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_r13_r12_bases>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_r13.asm"
+    if ! grep -Eq '0x0\(%r13\)' "$out/ce_r13.asm" || ! grep -Eq '[[:space:]]24[[:space:]].*\(%rsp\)' "$out/ce_r13.asm"; then
+        echo "compact_encode: ce_r13_r12_bases missing 0x0(%r13) or (%rsp) SIB 0x24 encoding"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_imm8_alu>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_imm8.asm"
+    if ! grep -Eq '[[:space:]]83[[:space:]]' "$out/ce_imm8.asm" || ! grep -Eq '[[:space:]]6b[[:space:]]' "$out/ce_imm8.asm"; then
+        echo "compact_encode: ce_imm8_alu missing imm8 0x83 or imul 0x6b encoding"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_byte_regs_rex40>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_byte.asm"
+    if grep -Eq '%[abcd]h([,[:space:]]|$)' "$out/ce_byte.asm"; then
+        echo "compact_encode: ce_byte_regs_rex40 dropped required REX 0x40 on byte register"
+        bad=$((bad + 1))
+    fi
 fi
 # An #if line holding more tokens than the macro expander (524,288) must fail and say so, not evaluate a truncated
 # condition (#5364). clang has no answer to compare with: it overflows its stack on this line.
