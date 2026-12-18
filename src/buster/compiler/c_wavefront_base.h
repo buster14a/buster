@@ -2037,6 +2037,11 @@ struct WfEngine
     // included from a system header is recorded too (#5368).
     bool dep_local[BUSTER_WF_MAX_HDR_CACHE];
     int16_t dep_parent[BUSTER_WF_MAX_HDR_CACHE];
+    // wf_warp_inactive_if's seen-#else bits (#5294): bit n for the group n levels into the skip, and pp_skip_deep for
+    // groups nested 64 or more levels, mapped on first use. Kept here so the skip's block loop keeps its registers.
+    // Last, so no other member moves.
+    uint64_t pp_skip_else;
+    uint64_t* pp_skip_deep;
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)

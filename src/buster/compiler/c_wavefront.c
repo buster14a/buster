@@ -2858,6 +2858,7 @@ static bool wf_run_frontend_only(WfEngine* eng, bool timed)
         }
         if (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u)
         {
+            wf_cond_check_eof(eng);
             break;
         }
 
@@ -3148,6 +3149,7 @@ static void* wf_pipe_fe_thread(void* arg)
             const bool at_eof = (fe->lex_pos >= (uint64_t)fe->cur_src_end && fe->inc_depth == 0u);
             if (at_eof)
             {
+                wf_cond_check_eof(fe);
                 break;
             }
             if (!fe->pp_deferred_macro && fill >= cur_target)
@@ -3778,6 +3780,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             const bool at_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
             if (at_eof)
             {
+                wf_cond_check_eof(eng);
                 break;
             }
             if (!eng->pp_deferred_macro && fill >= cur_target)
