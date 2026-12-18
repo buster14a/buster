@@ -5262,8 +5262,9 @@ static uint64_t wf_lex_resume_elif_cold(WfEngine* eng, uint64_t pos)
 // IDENT is the tile's last token, and the next tile would lex the literal without it (wf_strip_lit_prefix folds a
 // prefix only within one call). Takes the prefix back so that the next tile lexes it with its literal; if it is the
 // call's only token, the tile stops, as at a directive, so that the next one starts with room. Returns the count.
-// wf_lex_tile_end_cold calls it only when a quote comes next.
-BUSTER_WF_PRESERVE_FE_COLD
+// wf_lex_tile_end_cold calls it only when a quote comes next. Its section is laid out after the hot sections, so that
+// it moves none of them.
+BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_lex_tile_end_prefix_cold(WfEngine* eng, uint32_t count)
 {
     WfTile* const tile = eng->tile;
