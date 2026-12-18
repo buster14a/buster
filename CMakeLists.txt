@@ -510,6 +510,11 @@ foreach(index IN LISTS order)
     endif()
     buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
 endforeach()
+# The wavefront engine's two drivers, each a unity build of the engine with its own main (docs/commands/wavefront.md),
+# checked one at a time against the engine's own allowlist (#5365).
+foreach(driver wf_cc wf_driver)
+    buster_capture(tools/wavefront/${driver}.c "${call_graph}/wavefront/${driver}.ll")
+endforeach()
 add_custom_target(call-graph-ir DEPENDS ${captures})
 add_custom_target(check-call-graph
     COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${compiler}" "-DIR=${call_graph}"
