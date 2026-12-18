@@ -1778,6 +1778,7 @@ struct WfEngine
     uint8_t* inl_kind;
     uint32_t* inl_data;
     uint32_t inl_tok_used;
+    uint32_t inl_data_used;
     uint32_t inl_tok_cap;
     uint32_t vec_type_cache[128];
     uint32_t vec_type_count;
@@ -3053,6 +3054,7 @@ struct WfDeferredInline
     uint32_t nparams;
     uint32_t param_off;
     uint32_t tok_off;
+    uint32_t data_off;
     uint32_t tok_count;
     bool is_variadic;
     bool emitted;

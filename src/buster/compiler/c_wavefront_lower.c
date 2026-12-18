@@ -18045,38 +18045,54 @@ static inline void wf_keep_fn_note(WfEngine* eng, uint32_t name_id)
     eng->keep_fn_count += eng->keep_fn_count <= 32u ? 1u : 0u;
 }
 
-// A unity unit keeps megabytes of bodies and lowers each where it lies: there a kept body starts 64-aligned and
-// ends in the tile's zero pad. Other units keep a few small bodies, which batches copy with each preamble record:
-// those stay packed, and wf_emit_referenced_inlines_cold copies each into the tile.
-static inline bool wf_inl_store_fits(const WfEngine* eng, uint32_t tok_count)
+// A unity unit keeps megabytes of bodies and lowers each where it lies: `inl_kind` starts 64-byte aligned with a
+// 4-byte zero sentinel (keeping BUSTER_WF_TILE_PAD pool-end headroom for wf_structure_tail_cold's 64-byte load), and
+// `inl_data` packs independently on a 16-dword (64-byte) boundary with a 4-slot zero tail guard. Other units keep a
+// few small bodies, which batches copy with each preamble record: those stay packed, and
+// wf_emit_referenced_inlines_cold copies each into the tile.
+static inline uint64_t wf_inl_need_toks(const WfEngine* eng, uint32_t tok_count)
 {
-    bool fits;
+    uint64_t need;
     if (__builtin_expect(eng->lazy_static_fns, 0))
     {
-        fits = (uint64_t)((eng->inl_tok_used + 63u) & ~63u) + tok_count + BUSTER_WF_TILE_PAD <= eng->inl_tok_cap;
+        const uint64_t need_kind = (uint64_t)((eng->inl_tok_used + 63u) & ~63u) + tok_count + BUSTER_WF_TILE_PAD;
+        const uint64_t need_data = (uint64_t)((eng->inl_data_used + 15u) & ~15u) + tok_count + BUSTER_WF_TILE_PAD;
+        need = need_kind > need_data ? need_kind : need_data;
     }
     else
     {
-        fits = eng->inl_tok_used + tok_count <= eng->inl_tok_cap;
+        const uint32_t used = eng->inl_tok_used > eng->inl_data_used ? eng->inl_tok_used : eng->inl_data_used;
+        need = (uint64_t)used + tok_count;
     }
-    return fits;
+    return need;
 }
 
-static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count)
+static inline bool wf_inl_store_fits(const WfEngine* eng, uint32_t tok_count)
+{
+    return wf_inl_need_toks(eng, tok_count) <= eng->inl_tok_cap;
+}
+
+static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
 {
     uint32_t toff = eng->inl_tok_used;
+    uint32_t doff = eng->inl_data_used;
     if (__builtin_expect(eng->lazy_static_fns, 0))
     {
         toff = (toff + 63u) & ~63u;
-        memset(eng->inl_kind + toff + tok_count, 0, BUSTER_WF_TILE_PAD);
-        eng->inl_tok_used = toff + tok_count + BUSTER_WF_TILE_PAD;
+        memset(eng->inl_kind + toff + tok_count, 0, 4u);
+        eng->inl_tok_used = toff + tok_count + 4u;
+        doff = (doff + 15u) & ~15u;
+        memset(eng->inl_data + doff + tok_count, 0, 16u);
+        eng->inl_data_used = doff + tok_count + 4u;
     }
     else
     {
         eng->inl_tok_used = toff + tok_count;
+        eng->inl_data_used = doff + tok_count;
     }
     memcpy(eng->inl_kind + toff, tile->kind + body_start, tok_count);
-    memcpy(eng->inl_data + toff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
+    memcpy(eng->inl_data + doff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
+    *out_doff = doff;
     return toff;
 }
 
@@ -18084,7 +18100,7 @@ static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint
 static inline void wf_inl_prefetch_body(const WfEngine* eng, const WfDeferredInline* d)
 {
     const uint8_t* const k = eng->inl_kind + d->tok_off;
-    const uint8_t* const dd = (const uint8_t*)(eng->inl_data + d->tok_off);
+    const uint8_t* const dd = (const uint8_t*)(eng->inl_data + d->data_off);
     const uint32_t klines = (d->tok_count + 63u) >> 6;
     const uint32_t dlines = (d->tok_count + 15u) >> 4;
     for (uint32_t i = 0u; i < klines && i < 4u; i += 1u)
@@ -18167,12 +18183,11 @@ static bool wf_defer_static_inline_cold(
         }
         if (!done)
         {
-            const uint32_t need_toks = eng->lazy_static_fns
-                                           ? (((eng->inl_tok_used + 63u) & ~63u) + tok_count + BUSTER_WF_TILE_PAD)
-                                           : (eng->inl_tok_used + tok_count);
             if (__builtin_expect(eng->inl_def_count >= eng->inl_def_cap || !wf_inl_store_fits(eng, tok_count), 0))
             {
-                (void)wf_grow_inl_cold(eng, eng->inl_def_count + 1u, need_toks);
+                const uint64_t need_toks = wf_inl_need_toks(eng, tok_count);
+                const uint32_t grow_toks = need_toks <= 4194304u ? (uint32_t)need_toks : 4194305u;
+                (void)wf_grow_inl_cold(eng, eng->inl_def_count + 1u, grow_toks);
             }
             if (eng->inl_def_count >= eng->inl_def_cap ||
                 eng->inl_param_used + nparams > eng->inl_param_cap ||
@@ -18189,7 +18204,8 @@ static bool wf_defer_static_inline_cold(
                     eng->inl_param_types[poff + a] = ptys[a];
                 }
                 eng->inl_param_used += nparams;
-                const uint32_t toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count);
+                uint32_t doff = 0u;
+                const uint32_t toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff);
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
                 defs[eng->inl_def_count++] = (WfDeferredInline){
                     .name_id = name_id,
@@ -18198,6 +18214,7 @@ static bool wf_defer_static_inline_cold(
                     .nparams = nparams,
                     .param_off = poff,
                     .tok_off = toff,
+                    .data_off = doff,
                     .tok_count = tok_count,
                     .is_variadic = is_variadic,
                     .emitted = false,
@@ -18304,13 +18321,12 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 (already_final || eng->lazy_proto_count + 1u < eng->lazy_proto_cap))
             {
                 const uint32_t tok_count = (body_end - body_start) + 1u;
-                const uint32_t need_toks = eng->lazy_static_fns
-                                               ? (((eng->inl_tok_used + 63u) & ~63u) + tok_count + BUSTER_WF_TILE_PAD)
-                                               : (eng->inl_tok_used + tok_count);
                 if (__builtin_expect(eng->inl_defs != NULL &&
                                      (eng->inl_def_count >= eng->inl_def_cap || !wf_inl_store_fits(eng, tok_count)), 0))
                 {
-                    (void)wf_grow_inl_cold(eng, eng->inl_def_count + 1u, need_toks);
+                    const uint64_t need_toks = wf_inl_need_toks(eng, tok_count);
+                    const uint32_t grow_toks = need_toks <= 4194304u ? (uint32_t)need_toks : 4194305u;
+                    (void)wf_grow_inl_cold(eng, eng->inl_def_count + 1u, grow_toks);
                 }
                 if (__builtin_expect(eng->inl_defs != NULL &&
                                      eng->inl_def_count < eng->inl_def_cap &&
@@ -18320,7 +18336,8 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     eng->lazy_tok_used = off + plen;
                     memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
-                    const uint32_t toff = wf_inl_store_body(eng, tile, body_start, tok_count);
+                    uint32_t doff = 0u;
+                    const uint32_t toff = wf_inl_store_body(eng, tile, body_start, tok_count, &doff);
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
                     defs[eng->inl_def_count++] = (WfDeferredInline){
                         .name_id = name_id,
@@ -18329,6 +18346,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .nparams = plen,
                         .param_off = off,
                         .tok_off = toff,
+                        .data_off = doff,
                         .tok_count = tok_count,
                         .is_variadic = false,
                         .emitted = false,
@@ -19682,7 +19700,8 @@ static void wf_unit_resolve_unity_cold(WfEngine* eng)
     if (eng->lazy_static_fns && eng->inl_data != NULL)
     {
         // The kept bodies of a unity unit fill megabytes: back the store's whole huge pages with huge pages, and
-        // start at the first of them, past the 4 KiB pages before it.
+        // start payload storage at the first of them, past any 4 KiB head pages. `inl_kind` begins past `inl_data`
+        // (already inside [lo, hi)), so `inl_tok_used` stays independent and un-bumped.
         const uintptr_t lo = ((uintptr_t)eng->inl_data + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
         const uintptr_t hi = ((uintptr_t)eng->inl_data + (uintptr_t)eng->inl_tok_cap * 5u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
         if (hi > lo)
@@ -19693,9 +19712,9 @@ static void wf_unit_resolve_unity_cold(WfEngine* eng)
                 eng->inl_store_huge = true;
             }
             const uint32_t first_tok = (uint32_t)((lo - (uintptr_t)eng->inl_data + 3u) >> 2);
-            if (eng->inl_tok_used < first_tok)
+            if (eng->inl_data_used < first_tok)
             {
-                eng->inl_tok_used = first_tok;
+                eng->inl_data_used = first_tok;
             }
         }
     }
@@ -20558,7 +20577,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 if (!far_store)
                 {
                     memcpy(own_kind + bpos, eng->inl_kind + d->tok_off, d->tok_count);
-                    memcpy(own_data + bpos, eng->inl_data + d->tok_off, (size_t)d->tok_count * sizeof(uint32_t));
+                    memcpy(own_data + bpos, eng->inl_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
                 }
                 if (!far_store || d->params_lazy)
                 {
@@ -20602,9 +20621,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
                 if (far_store)
                 {
-                    // wf_inl_store_body left the body 64-aligned and zero-padded: it is lowered where it lies.
+                    // wf_inl_store_body left `kind` 64B-aligned with a 4B zero sentinel (and BUSTER_WF_TILE_PAD
+                    // pool-end headroom) and `data` 16-dword-aligned with a 4-slot zero guard: lower in place.
                     tile->kind = eng->inl_kind + d->tok_off;
-                    tile->data = eng->inl_data + d->tok_off;
+                    tile->data = eng->inl_data + d->data_off;
                     tile->count = d->tok_count;
                     bpos = 0u;
                     eng->carry_brace = 0u;
