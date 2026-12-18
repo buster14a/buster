@@ -963,8 +963,11 @@ static bool foreign_defined_before(const Foreign* foreign, const ForeignLibrary*
 #define BUSTER_FOREIGN_TAG_VISIBILITY_SHIFT 4
 #define BUSTER_FOREIGN_TAG_LIBRARY 0x40
 #define BUSTER_FOREIGN_MAX_OBJECTS (1u << (32 - BUSTER_FOREIGN_TAG_OBJECT_SHIFT))
-// The shared arena, from which lane 0 pushes the columns every lane fills; and each lane's own.
+// The shared arena, from which lane 0 pushes the columns every lane fills; and each lane's own. buster-ld reserves
+// less for the shared one (buster_ld.c), as its daemon keeps a resolution's arenas for each link it caches.
+#ifndef BUSTER_FOREIGN_ARENA_BYTES
 #define BUSTER_FOREIGN_ARENA_BYTES (1ull << 40)
+#endif
 #define BUSTER_FOREIGN_LANE_ARENA_BYTES (1ull << 36)
 #define BUSTER_FOREIGN_PATH_BYTES 4096
 

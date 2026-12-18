@@ -45,6 +45,10 @@
 #include "buster/compiler/inflate.c"
 #include "buster/compiler/zstd_decompress.c"
 #define BUSTER_LD_DAEMON 1
+// The resolution's shared arena, 64 GiB as the link's own (foreign_driver.c) rather than link-foreign's 1 TiB: the
+// daemon keeps each cached link's arenas, and their reservations, not their pages, bound how many it keeps (#5397: on
+// the 9700X 1 TiB a link left room for about 85 entries in the address space the daemon allows itself).
+#define BUSTER_FOREIGN_ARENA_BYTES (1ull << 36)
 #include "buster/compiler/foreign.c"
 #include "buster/compiler/foreign_unwind.c"
 #include "buster/compiler/foreign_gc.c"
