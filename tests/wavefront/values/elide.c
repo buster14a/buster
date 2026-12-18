@@ -3,8 +3,10 @@
 // Brace elision into struct elements (#5375): values that leave out a struct element's braces, in globals, locals
 // and static locals, from separate tokens and from the lexer's packed runs of byte values, and GNU empty structs that
 // take their braces, alone and as members. Globals and static locals are also unsized; a local unsized array counts
-// its elements without brace elision (#5376), so the locals here are sized. elide_refuse.c holds the forms clang
-// refuses: a struct with no named member, given values without its braces.
+// its elements without brace elision (#5376), so the locals here are sized. ev_designators gives the size and bytes of
+// globals and sized locals with designators after elided values: a designator names a member of the innermost
+// brace-enclosed object, and the values after a chained designator go on inside the member it chose. elide_refuse.c
+// holds the forms clang refuses: a struct with no named member, given values without its braces.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -118,4 +120,44 @@ uint64_t ev_locals(int32_t s)
     h = ev_holder_hash(h, holders, sizeof(holders) / sizeof(holders[0]));
     kept_sized[1].value = (int16_t)(kept_sized[1].value + 1);
     return h;
+}
+
+EvPair ev_des_back[6] = { [4] = 1, 2, 3, 4, [1] = 9 };
+EvPair ev_des_chain[4] = { [2].width = 5, 2, 3, 4 };
+EvPair ev_des_first[2] = { 1, 2, 3, 4, [0] = 9 };
+EvPair ev_des_member[7] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, [1].value = 5, 30, 31, 32 };
+int32_t ev_des_rows[5][3] = { 1, { 2 }, 4, [3][1] = 5, 6, 7 };
+
+static void ev_put(uint64_t* out, uint32_t* n, const void* p, size_t size)
+{
+    out[*n] = size;
+    out[*n + 1u] = ev_bytes_hash(UINT64_C(14695981039346656037), p, size);
+    *n += 2u;
+}
+
+// Designators after elided values, in globals and sized locals: each case's size and hash of its bytes go to `out`,
+// and the function returns how many values it wrote.
+uint32_t ev_designators(int32_t s, uint64_t* out)
+{
+    uint32_t n = 0u;
+    EvPair back[6] = { [4] = 1, 2, 3, 4, [1] = (int16_t)s };
+    EvPair chain[4] = { [2].width = (uint8_t)s, 2, 3, 4 };
+    EvPair chain_end[3] = { [2].width = 5, 2 };
+    EvPair first[2] = { 1, 2, 3, 4, [0] = 9 };
+    EvPair member[7] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, [1].value = (int16_t)s, 30, 31, 32 };
+    EvPair forward[4] = { 1, [3] = 2, 3, [1].width = 4, 5, 6 };
+    int32_t rows[5][3] = { 1, { 2 }, s, [3][1] = 5, 6, 7 };
+    ev_put(out, &n, ev_des_back, sizeof(ev_des_back));
+    ev_put(out, &n, ev_des_chain, sizeof(ev_des_chain));
+    ev_put(out, &n, ev_des_first, sizeof(ev_des_first));
+    ev_put(out, &n, ev_des_member, sizeof(ev_des_member));
+    ev_put(out, &n, ev_des_rows, sizeof(ev_des_rows));
+    ev_put(out, &n, back, sizeof(back));
+    ev_put(out, &n, chain, sizeof(chain));
+    ev_put(out, &n, chain_end, sizeof(chain_end));
+    ev_put(out, &n, first, sizeof(first));
+    ev_put(out, &n, member, sizeof(member));
+    ev_put(out, &n, forward, sizeof(forward));
+    ev_put(out, &n, rows, sizeof(rows));
+    return n;
 }

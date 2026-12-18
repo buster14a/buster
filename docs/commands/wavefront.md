@@ -416,6 +416,10 @@ compiled them all.
     braces, in globals, locals and static locals, from separate tokens and from the lexer's packed byte runs, and GNU
     empty structs given their braces, alone and as members; verified at every tile target from 16 to 80. Locals are
     sized: a local unsized array counts one element per value ([#5376](https://github.com/buster14a/buster/issues/5376)).
+    `ev_designators` prints the size and bytes of globals and sized locals with designators after elided values: a
+    designator ends the frames brace elision opened inside the innermost brace (C17 6.7.9p17), and the values after a
+    chained designator (`[2].width = 1, 2`) go on inside the member it chose, in `wf_init_local_mem_cold` and
+    `wf_init_global_step_cold`.
     `elide_refuse.c` holds nine forms that give a struct with no named member values without its braces (global, local,
     static local, nested, an unnamed bit-field, a designator, an undeclared member type as in compiling the unity
     fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
