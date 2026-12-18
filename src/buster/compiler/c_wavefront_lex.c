@@ -4788,39 +4788,32 @@ static uint32_t wf_lex_hex_bytes(const uint8_t** cursor, const uint8_t* end, uin
     uint32_t total = 0u;
     uint64_t carry = 0u;
 
-    // Fast packed 5-byte-stride ("0xHH,") AVX-512 decoder: 160 input bytes -> 32 output bytes per iter
-    // (zero vpcompressb, zero kmovq, zero overlapping stores; handles 64-entry and 16-entry lines directly!).
+    // Fast packed 5-byte-stride ("0xHH,") AVX-512 decoder: 320B full-line (64B out) + 160B + 80B loops
+    // using 3-uop vpermi2b LUT nibble decode + validation and single-check newline folding (#5279).
     if (p + 10u <= end && p[5] == '0' && (p[6] | 32u) == 'x' && p[9] == ',')
     {
         static const uint8_t tmpl40[64] __attribute__((aligned(64))) = {
-            '0','x',0,0,',', '0','x',0,0,',', '0','x',0,0,',', '0','x',0,0,',',
-            '0','x',0,0,',', '0','x',0,0,',', '0','x',0,0,',', '0','x',0,0,',',
+            '0', 'x', 0, 0, ',', '0', 'x', 0, 0, ',', '0', 'x', 0, 0, ',', '0', 'x', 0, 0, ',',
+            '0', 'x', 0, 0, ',', '0', 'x', 0, 0, ',', '0', 'x', 0, 0, ',', '0', 'x', 0, 0, ',',
         };
         static const uint8_t x20_40[64] __attribute__((aligned(64))) = {
-            0,0x20,0,0,0, 0,0x20,0,0,0, 0,0x20,0,0,0, 0,0x20,0,0,0,
-            0,0x20,0,0,0, 0,0x20,0,0,0, 0,0x20,0,0,0, 0,0x20,0,0,0,
+            0, 0x20, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0x20, 0, 0, 0,
+            0, 0x20, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0x20, 0, 0, 0,
         };
         static const uint8_t dig_idx[64] __attribute__((aligned(64))) = {
-            2,3, 7,8, 12,13, 17,18, 22,23, 27,28, 32,33, 37,38,
-            66,67, 71,72, 76,77, 81,82, 86,87, 91,92, 96,97, 101,102,
+            2, 3, 7, 8, 12, 13, 17, 18, 22, 23, 27, 28, 32, 33, 37, 38,
+            66, 67, 71, 72, 76, 77, 81, 82, 86, 87, 91, 92, 96, 97, 101, 102,
         };
         const __m512i v_tmpl = _mm512_load_si512((const void*)tmpl40);
         const __m512i v_x20 = _mm512_load_si512((const void*)x20_40);
         const __m512i v_didx = _mm512_load_si512((const void*)dig_idx);
-        const __m512i v_0 = _mm512_set1_epi8('0');
-        const __m512i v_10c = _mm512_set1_epi8(10);
-        const __m512i v_20c = _mm512_set1_epi8(0x20);
-        const __m512i v_ac = _mm512_set1_epi8('a');
-        const __m512i v_6c = _mm512_set1_epi8(6);
-        const __m512i v_0f = _mm512_set1_epi8(0x0f);
-        const __m512i v_9 = _mm512_set1_epi8(9);
         const __m512i v_w64 = _mm512_set1_epi16(0x0110);
         const __mmask64 k_sep = (__mmask64)(
             (UINT64_C(0x13) << 0)  | (UINT64_C(0x13) << 5)  | (UINT64_C(0x13) << 10) | (UINT64_C(0x13) << 15) |
             (UINT64_C(0x13) << 20) | (UINT64_C(0x13) << 25) | (UINT64_C(0x13) << 30) | (UINT64_C(0x13) << 35));
 
         // Finish the initial partial line (wf_lex_tile_core may have lexed prefix entries on line 1)
-        // so the 160B/80B packed loops align cleanly to line starts (e.g. 64-entry / 320B lines)!
+        // so the 320B/160B/80B packed loops align cleanly to line starts (e.g. 64-entry / 320B lines).
         bool line_aligned = false;
         while ((size_t)(end - p) >= 104u && total + 16u <= out_limit)
         {
@@ -4829,17 +4822,14 @@ static uint32_t wf_lex_hex_bytes(const uint8_t** cursor, const uint8_t* end, uin
             const __mmask64 bad_sep = _kor_mask64(
                 _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a0, v_x20), v_tmpl),
                 _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a1, v_x20), v_tmpl));
-            const __m256i dig = _mm512_castsi512_si256(_mm512_permutex2var_epi8(a0, v_didx, a1));
-            const __mmask32 d_num = _mm256_cmplt_epu8_mask(_mm256_sub_epi8(dig, _mm512_castsi512_si256(v_0)), _mm512_castsi512_si256(v_10c));
-            const __mmask32 d_alp = _mm256_cmplt_epu8_mask(_mm256_sub_epi8(_mm256_or_si256(dig, _mm512_castsi512_si256(v_20c)), _mm512_castsi512_si256(v_ac)), _mm512_castsi512_si256(v_6c));
-            const __mmask64 bad_dig = (__mmask64)(uint32_t)~(uint32_t)(d_num | d_alp);
+            const __m512i dig = _mm512_permutex2var_epi8(a0, v_didx, a1);
+            const __m512i nib = _mm512_permutex2var_epi8(hex_low, dig, hex_high);
+            const __mmask64 bad_dig = (__mmask64)(uint32_t)_mm512_movepi8_mask(_mm512_or_si512(nib, dig));
             if (BUSTER_UNLIKELY(!_kortestz_mask64_u8(bad_sep, bad_dig)))
             {
                 break;
             }
-            const __m256i lo_nib = _mm256_and_si256(dig, _mm512_castsi512_si256(v_0f));
-            const __m256i nib = _mm256_mask_add_epi8(lo_nib, d_alp, lo_nib, _mm512_castsi512_si256(v_9));
-            _mm_storeu_si128((__m128i*)(out_ptr + total), _mm256_cvtepi16_epi8(_mm256_maddubs_epi16(nib, weights)));
+            _mm_storeu_si128((__m128i*)(out_ptr + total), _mm256_cvtepi16_epi8(_mm256_maddubs_epi16(_mm512_castsi512_si256(nib), weights)));
             total += 16u;
             p += 80u;
             if (p < end && (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t'))
@@ -4872,9 +4862,64 @@ static uint32_t wf_lex_hex_bytes(const uint8_t** cursor, const uint8_t* end, uin
             }
         }
 
+        while ((size_t)(end - p) >= 344u && total + 64u <= out_limit)
+        {
+            const __m512i a0 = _mm512_loadu_si512(p);
+            const __m512i a1 = _mm512_loadu_si512(p + 40u);
+            const __m512i a2 = _mm512_loadu_si512(p + 80u);
+            const __m512i a3 = _mm512_loadu_si512(p + 120u);
+            const __mmask64 bs0 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a0, v_x20), v_tmpl);
+            const __mmask64 bs1 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a1, v_x20), v_tmpl);
+            const __mmask64 bs2 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a2, v_x20), v_tmpl);
+            const __mmask64 bs3 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a3, v_x20), v_tmpl);
+            const __m512i d01 = _mm512_permutex2var_epi8(a0, v_didx, a1);
+            const __m512i d23 = _mm512_permutex2var_epi8(a2, v_didx, a3);
+            const __m512i dig0 = _mm512_inserti64x4(d01, _mm512_castsi512_si256(d23), 1);
+            const __m512i nib0 = _mm512_permutex2var_epi8(hex_low, dig0, hex_high);
+            const __mmask64 bd0 = _mm512_movepi8_mask(_mm512_or_si512(nib0, dig0));
+
+            const __m512i b0 = _mm512_loadu_si512(p + 160u);
+            const __m512i b1 = _mm512_loadu_si512(p + 200u);
+            const __m512i b2 = _mm512_loadu_si512(p + 240u);
+            const __m512i b3 = _mm512_loadu_si512(p + 280u);
+            const __mmask64 bs4 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(b0, v_x20), v_tmpl);
+            const __mmask64 bs5 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(b1, v_x20), v_tmpl);
+            const __mmask64 bs6 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(b2, v_x20), v_tmpl);
+            const __mmask64 bs7 = _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(b3, v_x20), v_tmpl);
+            const __m512i d45 = _mm512_permutex2var_epi8(b0, v_didx, b1);
+            const __m512i d67 = _mm512_permutex2var_epi8(b2, v_didx, b3);
+            const __m512i dig1 = _mm512_inserti64x4(d45, _mm512_castsi512_si256(d67), 1);
+            const __m512i nib1 = _mm512_permutex2var_epi8(hex_low, dig1, hex_high);
+            const __mmask64 bd1 = _mm512_movepi8_mask(_mm512_or_si512(nib1, dig1));
+
+            const __mmask64 bad_sep = _kor_mask64(
+                _kor_mask64(_kor_mask64(bs0, bs1), _kor_mask64(bs2, bs3)),
+                _kor_mask64(_kor_mask64(bs4, bs5), _kor_mask64(bs6, bs7)));
+            const __mmask64 bad_dig = _kor_mask64(bd0, bd1);
+            if (BUSTER_UNLIKELY(!_kortestz_mask64_u8(bad_sep, bad_dig)))
+            {
+                break;
+            }
+            const __m256i pk0 = _mm512_cvtepi16_epi8(_mm512_maddubs_epi16(nib0, v_w64));
+            const __m256i pk1 = _mm512_cvtepi16_epi8(_mm512_maddubs_epi16(nib1, v_w64));
+            _mm256_storeu_si256((__m256i*)(out_ptr + total), pk0);
+            _mm256_storeu_si256((__m256i*)(out_ptr + total + 32u), pk1);
+            total += 64u;
+            p += 320u;
+            if (BUSTER_LIKELY(*p == '\n'))
+            {
+                p += 1;
+            }
+            else if (*p != '0')
+            {
+                while (p < end && (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t'))
+                {
+                    p += 1;
+                }
+            }
+        }
         while ((size_t)(end - p) >= 184u && total + 32u <= out_limit)
         {
-            _mm_prefetch((const char*)(p + 1024u), _MM_HINT_T0);
             const __m512i a0 = _mm512_loadu_si512(p);
             const __m512i a1 = _mm512_loadu_si512(p + 40u);
             const __m512i a2 = _mm512_loadu_si512(p + 80u);
@@ -4887,15 +4932,12 @@ static uint32_t wf_lex_hex_bytes(const uint8_t** cursor, const uint8_t* end, uin
             const __m512i d01 = _mm512_permutex2var_epi8(a0, v_didx, a1);
             const __m512i d23 = _mm512_permutex2var_epi8(a2, v_didx, a3);
             const __m512i dig = _mm512_inserti64x4(d01, _mm512_castsi512_si256(d23), 1);
-            const __mmask64 d_num = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(dig, v_0), v_10c);
-            const __mmask64 d_alp = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(dig, v_20c), v_ac), v_6c);
-            const __mmask64 bad_dig = _knot_mask64(_kor_mask64(d_num, d_alp));
+            const __m512i nib = _mm512_permutex2var_epi8(hex_low, dig, hex_high);
+            const __mmask64 bad_dig = _mm512_movepi8_mask(_mm512_or_si512(nib, dig));
             if (BUSTER_UNLIKELY(!_kortestz_mask64_u8(bad_sep, bad_dig)))
             {
                 break;
             }
-            const __m512i lo_nib = _mm512_and_si512(dig, v_0f);
-            const __m512i nib = _mm512_mask_add_epi8(lo_nib, d_alp, lo_nib, v_9);
             const __m256i packed32 = _mm512_cvtepi16_epi8(_mm512_maddubs_epi16(nib, v_w64));
             _mm256_storeu_si256((__m256i*)(out_ptr + total), packed32);
             total += 32u;
@@ -4912,21 +4954,123 @@ static uint32_t wf_lex_hex_bytes(const uint8_t** cursor, const uint8_t* end, uin
             const __mmask64 bad_sep = _kor_mask64(
                 _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a0, v_x20), v_tmpl),
                 _mm512_mask_cmpneq_epi8_mask(k_sep, _mm512_or_si512(a1, v_x20), v_tmpl));
-            const __m256i dig = _mm512_castsi512_si256(_mm512_permutex2var_epi8(a0, v_didx, a1));
-            const __mmask32 d_num = _mm256_cmplt_epu8_mask(_mm256_sub_epi8(dig, _mm512_castsi512_si256(v_0)), _mm512_castsi512_si256(v_10c));
-            const __mmask32 d_alp = _mm256_cmplt_epu8_mask(_mm256_sub_epi8(_mm256_or_si256(dig, _mm512_castsi512_si256(v_20c)), _mm512_castsi512_si256(v_ac)), _mm512_castsi512_si256(v_6c));
-            const __mmask64 bad_dig = (__mmask64)(uint32_t)~(uint32_t)(d_num | d_alp);
+            const __m512i dig = _mm512_permutex2var_epi8(a0, v_didx, a1);
+            const __m512i nib = _mm512_permutex2var_epi8(hex_low, dig, hex_high);
+            const __mmask64 bad_dig = (__mmask64)(uint32_t)_mm512_movepi8_mask(_mm512_or_si512(nib, dig));
             if (BUSTER_UNLIKELY(!_kortestz_mask64_u8(bad_sep, bad_dig)))
             {
                 break;
             }
-            const __m256i lo_nib = _mm256_and_si256(dig, _mm512_castsi512_si256(v_0f));
-            const __m256i nib = _mm256_mask_add_epi8(lo_nib, d_alp, lo_nib, _mm512_castsi512_si256(v_9));
-            const __m128i packed16 = _mm256_cvtepi16_epi8(_mm256_maddubs_epi16(nib, weights));
+            const __m128i packed16 = _mm256_cvtepi16_epi8(_mm256_maddubs_epi16(_mm512_castsi512_si256(nib), weights));
             _mm_storeu_si128((__m128i*)(out_ptr + total), packed16);
             total += 16u;
             p += 80u;
             while (p < end && (*p == '\n' || *p == '\r' || *p == ' ' || *p == '\t'))
+            {
+                p += 1;
+            }
+        }
+    }
+    else if (p + 11u <= end && p[5] == ' ' && p[6] == '0' && (p[7] | 32u) == 'x' && p[10] == ',')
+    {
+        // Fast packed 6-byte-stride ("0xHH, ") AVX-512 decoder: 95B (+ trailing space/newline) -> 16B out (#5279).
+        static const uint8_t tmpl48[64] __attribute__((aligned(64))) = {
+            '0', 'x', 0, 0, ',', ' ', '0', 'x', 0, 0, ',', ' ', '0', 'x', 0, 0, ',', ' ', '0', 'x', 0, 0, ',', ' ',
+            '0', 'x', 0, 0, ',', ' ', '0', 'x', 0, 0, ',', ' ', '0', 'x', 0, 0, ',', ' ', '0', 'x', 0, 0, ',', ' ',
+        };
+        static const uint8_t x20_48[64] __attribute__((aligned(64))) = {
+            0, 0x20, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0,
+            0, 0x20, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0x20, 0, 0, 0, 0,
+        };
+        static const uint8_t dig_idx6[64] __attribute__((aligned(64))) = {
+            2, 3, 8, 9, 14, 15, 20, 21, 26, 27, 32, 33, 38, 39, 44, 45,
+            66, 67, 72, 73, 78, 79, 84, 85, 90, 91, 96, 97, 102, 103, 108, 109,
+        };
+        const __m512i v_tmpl6 = _mm512_load_si512((const void*)tmpl48);
+        const __m512i v_x206 = _mm512_load_si512((const void*)x20_48);
+        const __m512i v_didx6 = _mm512_load_si512((const void*)dig_idx6);
+        const __mmask64 k_sep6_full = (__mmask64)(
+            (UINT64_C(0x33) << 0)  | (UINT64_C(0x33) << 6)  | (UINT64_C(0x33) << 12) | (UINT64_C(0x33) << 18) |
+            (UINT64_C(0x33) << 24) | (UINT64_C(0x33) << 30) | (UINT64_C(0x33) << 36) | (UINT64_C(0x33) << 42));
+        const __mmask64 k_sep6_end = (__mmask64)(
+            (UINT64_C(0x33) << 0)  | (UINT64_C(0x33) << 6)  | (UINT64_C(0x33) << 12) | (UINT64_C(0x33) << 18) |
+            (UINT64_C(0x33) << 24) | (UINT64_C(0x33) << 30) | (UINT64_C(0x33) << 36) | (UINT64_C(0x13) << 42));
+
+        bool line_aligned6 = false;
+        while ((size_t)(end - p) >= 112u && total + 16u <= out_limit)
+        {
+            const __m512i a0 = _mm512_loadu_si512(p);
+            const __m512i a1 = _mm512_loadu_si512(p + 48u);
+            const __mmask64 bad_sep = _kor_mask64(
+                _mm512_mask_cmpneq_epi8_mask(k_sep6_full, _mm512_or_si512(a0, v_x206), v_tmpl6),
+                _mm512_mask_cmpneq_epi8_mask(k_sep6_end, _mm512_or_si512(a1, v_x206), v_tmpl6));
+            const __m512i dig = _mm512_permutex2var_epi8(a0, v_didx6, a1);
+            const __m512i nib = _mm512_permutex2var_epi8(hex_low, dig, hex_high);
+            const __mmask64 bad_dig = (__mmask64)(uint32_t)_mm512_movepi8_mask(_mm512_or_si512(nib, dig));
+            if (BUSTER_UNLIKELY(!_kortestz_mask64_u8(bad_sep, bad_dig)))
+            {
+                break;
+            }
+            const __m128i packed16 = _mm256_cvtepi16_epi8(_mm256_maddubs_epi16(_mm512_castsi512_si256(nib), weights));
+            _mm_storeu_si128((__m128i*)(out_ptr + total), packed16);
+            total += 16u;
+            p += 95u;
+            if (p < end && *p == ' ' && p + 1u < end && p[1] == '0')
+            {
+                p += 1;
+            }
+            else if (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t'))
+            {
+                while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t'))
+                {
+                    p += 1;
+                }
+                line_aligned6 = true;
+                break;
+            }
+        }
+        while (!line_aligned6 && (size_t)(end - p) >= 5u && total < out_limit && p[0] == '0' && (p[1] | 32u) == 'x' && p[4] == ',')
+        {
+            const uint32_t h0 = wf_hex_lut[p[2]];
+            const uint32_t h1 = wf_hex_lut[p[3]];
+            if (h0 == 0u || h1 == 0u)
+            {
+                break;
+            }
+            out_ptr[total++] = (uint8_t)(((h0 - 1u) << 4) | (h1 - 1u));
+            p += 5u;
+            if (p < end && *p == ' ' && p + 1u < end && p[1] == '0')
+            {
+                p += 1;
+            }
+            else if (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t'))
+            {
+                while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t'))
+                {
+                    p += 1;
+                }
+                break;
+            }
+        }
+        while ((size_t)(end - p) >= 112u && total + 16u <= out_limit)
+        {
+            const __m512i a0 = _mm512_loadu_si512(p);
+            const __m512i a1 = _mm512_loadu_si512(p + 48u);
+            const __mmask64 bad_sep = _kor_mask64(
+                _mm512_mask_cmpneq_epi8_mask(k_sep6_full, _mm512_or_si512(a0, v_x206), v_tmpl6),
+                _mm512_mask_cmpneq_epi8_mask(k_sep6_end, _mm512_or_si512(a1, v_x206), v_tmpl6));
+            const __m512i dig = _mm512_permutex2var_epi8(a0, v_didx6, a1);
+            const __m512i nib = _mm512_permutex2var_epi8(hex_low, dig, hex_high);
+            const __mmask64 bad_dig = (__mmask64)(uint32_t)_mm512_movepi8_mask(_mm512_or_si512(nib, dig));
+            if (BUSTER_UNLIKELY(!_kortestz_mask64_u8(bad_sep, bad_dig)))
+            {
+                break;
+            }
+            const __m128i packed16 = _mm256_cvtepi16_epi8(_mm256_maddubs_epi16(_mm512_castsi512_si256(nib), weights));
+            _mm_storeu_si128((__m128i*)(out_ptr + total), packed16);
+            total += 16u;
+            p += 95u;
+            while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t'))
             {
                 p += 1;
             }
