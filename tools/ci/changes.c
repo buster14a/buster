@@ -34,7 +34,7 @@
 // comments alone (changes_comment_only: build.yml's regressions take 35 minutes, for a comment); every other
 // event's is `,`, since those workflows run on their own triggers. `changes_decide` is the
 // decision; `changes_self_test` checks it on fixtures and checks the tables against the workflow and the sources at
-// --root (the repository by default), and checks the workflow's policies: the oracle cache's (changes_oracle_policy),
+// --root (the repository by default), and checks the workflow's policies: the hosted gate's (changes_hosted_policy),
 // main's trigger and the hosted scope the evidence job decides (changes_main_policy), the hosted rows' workflow
 // (.github/workflows/hosted-correctness.yml, which the test job calls for each row: changes_row_policy) and its shards,
 // their list, their N and the counts the test job gives each row alike (changes_shard_policy), the vector row's probe
@@ -2599,21 +2599,19 @@ static void changes_test_split(ChangesTest* test)
     changes_expect(test, none.count == 0, "an empty workflow has no steps", (Text){ 0 });
 }
 
-// Reuse on the persistent host is safe only behind independent correctness on both hosted variants of this revision.
+// The 9700X job runs only behind independent correctness on both hosted variants of this revision.
 // Pull requests run the hosted plain builds alone; pushes to main and the periodic/manual runs add the sanitizer rows
 // and the fuzz campaigns. The `evidence` job (tools/ci/nightly.c) must succeed and admit the 9700X job; a nightly
 // dispatch may skip its hosted rows only where that job found its commit's own earlier run had passed them (`reused`);
 // and skip fuzzing only in the plain scope, as a pull request does. A pull request's 9700X job skips the native
-// correctness step (#1272); every other run's runs it before the measurements. Nightly backlog runs reuse the oracle cache, as
-// pull requests do; the snapshot's comprehensive run checks it, as the daily run did. The hosted rows are the row
-// workflow's jobs (`row`), which the test job calls for each row: its draws (every row's, #2924) check the oracle cache, and they check out
+// correctness step (#1272); every other run's runs it before the measurements. The hosted rows are the row
+// workflow's jobs (`row`), which the test job calls for each row: its draws (every row's, #2924) check out
 // the triggering revision, in every checkout of this repository there
 // (a `ref` that doesn't follow a `repository`), such as the shards' sparse checkout of the vector draw's script and runtime (#2309).
-// Keep the periodic/manual full recheck explicit; changes to this policy must update its counterexamples below too.
-static bool changes_oracle_policy(Text workflow, Text row)
+// Changes to this policy must update its counterexamples below too.
+static bool changes_hosted_policy(Text workflow, Text row)
 {
     uint32_t job = 0;
-    bool hosted_check = false;
     bool hosted_variants = false;
     bool hosted_vector = false;
     bool hosted_calls = false;
@@ -2622,7 +2620,6 @@ static bool changes_oracle_policy(Text workflow, Text row)
     bool after_repository = false;
     bool native_needs = false;
     bool native_success = false;
-    bool native_modes = false;
     bool native_revision = false;
     // The native correctness step skips pull requests alone (#1272): its `if` comes right after its id.
     bool native_step = false;
@@ -2648,7 +2645,6 @@ static bool changes_oracle_policy(Text workflow, Text row)
         hosted_calls |= job == 1 && text_equal_c(line, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES);
         native_needs |= job == 2 && text_equal_c(line, "    needs: [changes, evidence, test, fuzz, prepare-zen5]");
         native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.evidence.outputs.bundle == 'host' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
-        native_modes |= job == 2 && text_equal_c(line, "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}");
         native_revision |= job == 2 && text_equal_c(line, "          ref: ${{ github.sha }}");
         const bool comment = line.length > 8 && memcmp(line.data, "        #", 9) == 0;
         native_step |= job == 2 && after_native_id && text_equal_c(line, "        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')");
@@ -2666,12 +2662,11 @@ static bool changes_oracle_policy(Text workflow, Text row)
         {
             job = 0;
         }
-        hosted_check |= job == 2 && text_equal_c(line, "      BUSTER_ORACLE_CACHE: check");
         shard_revision |= job == 2 && text_equal_c(line, "          ref: ${{ github.sha }}");
         other_revision |= job != 0 && !after_repository && text_starts_with(line, "          ref: ") && !text_equal_c(line, "          ref: ${{ github.sha }}");
         after_repository = text_starts_with(line, "          repository: ");
     }
-    return hosted_check && hosted_variants && hosted_vector && hosted_calls && shard_revision && !other_revision && native_needs && native_success && native_modes && native_revision && native_step;
+    return hosted_variants && hosted_vector && hosted_calls && shard_revision && !other_revision && native_needs && native_success && native_revision && native_step;
 }
 
 // The text with its first `before` from `from` on replaced by `after`, and whether there was one: a mutant for the
@@ -2693,9 +2688,9 @@ static Text changes_mutant(Text text, const char* from, const char* before, cons
     return changed;
 }
 
-static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text row)
+static void changes_test_hosted_policy(ChangesTest* test, Text workflow, Text row)
 {
-    changes_expect(test, changes_oracle_policy(workflow, row), "oracle policy: independent hosted checks, gated native reuse and periodic checks", (Text){ 0 });
+    changes_expect(test, changes_hosted_policy(workflow, row), "hosted policy: independent hosted checks gate the native job", (Text){ 0 });
     const char* source = text_terminated(workflow);
     changes_expect(test, strstr(source, "    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]") != NULL, "draft transitions trigger a fresh current-revision run", (Text){ 0 });
     changes_expect(test, strstr(source, "tools/ci/qualification.c") != NULL && strstr(source, "PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}") != NULL, "aggregate qualification uses the tested draft-aware policy", (Text){ 0 });
@@ -2704,14 +2699,13 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
         const char* before;
         const char* after;
     } row_mutants[] = {
-        { "      BUSTER_ORACLE_CACHE: check", "      BUSTER_ORACLE_CACHE: use" },
         { "\n  draw-1:\n", "\n  tests:\n" },
     };
     for (uint32_t i = 0; i < sizeof(row_mutants) / sizeof(row_mutants[0]); i += 1)
     {
         bool found = false;
         Text changed = changes_mutant(row, NULL, row_mutants[i].before, row_mutants[i].after, &found);
-        changes_expect(test, found && !changes_oracle_policy(workflow, changed), "oracle policy rejects a weakened hosted row", text_c(row_mutants[i].before));
+        changes_expect(test, found && !changes_hosted_policy(workflow, changed), "hosted policy rejects a weakened hosted row", text_c(row_mutants[i].before));
     }
     static const struct
     {
@@ -2741,12 +2735,6 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
         { "github.event.pull_request.draft == false", "github.event.pull_request.draft != true" },
         // Pull requests and plain-scope dispatches skip the fuzz campaigns; nothing else may.
         { "(github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'", "needs.fuzz.result == 'skipped'" },
-        { "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}",
-          "      BUSTER_ORACLE_CACHE: ${{ github.event_name == 'schedule' && 'check' || 'use' }}" },
-        { "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}",
-          "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog') && 'check' || 'use' }}" },
-        { "(github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check'", "github.event_name == 'workflow_dispatch') && 'check'" },
-        { "&& 'check' || 'use'", "&& 'use' || 'use'" },
         // A new campaign runs native correctness; only sealed preparation may reuse it.
         { "        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')", "        if: github.event_name == 'push'" },
         { "        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')", "        if: false" },
@@ -2763,7 +2751,7 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
             changed = text_concat(text_concat((Text){ .data = workflow.data, .length = prefix }, text_c(mutants[i].after)),
                                   (Text){ .data = workflow.data + suffix, .length = workflow.length - suffix });
         }
-        changes_expect(test, found != NULL && !changes_oracle_policy(changed, row), "oracle policy rejects weakened check/reuse boundary", text_c(mutants[i].before));
+        changes_expect(test, found != NULL && !changes_hosted_policy(changed, row), "hosted policy rejects a weakened gate", text_c(mutants[i].before));
     }
     // Each job's first checkout, until the next job: the row's shards, and the 9700X job; and the shards' own
     // checkout after the one-file checkout of the vector draw's script.
@@ -2780,13 +2768,13 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
     {
         bool found = false;
         Text changed = changes_mutant(jobs[i].row ? row : workflow, jobs[i].job, "          ref: ${{ github.sha }}", "          ref: main", &found);
-        const bool valid = jobs[i].row ? changes_oracle_policy(workflow, changed) : changes_oracle_policy(changed, row);
-        changes_expect(test, found && !valid, "oracle policy rejects a different tested revision", text_c(jobs[i].job));
+        const bool valid = jobs[i].row ? changes_hosted_policy(workflow, changed) : changes_hosted_policy(changed, row);
+        changes_expect(test, found && !valid, "hosted policy rejects a different tested revision", text_c(jobs[i].job));
     }
 }
 
 // A job's complete source, without its following job. These policy checks use the repository's YAML spelling,
-// as the oracle/merge-queue checks do; they never evaluate arbitrary workflow expressions.
+// as the hosted/merge-queue checks do; they never evaluate arbitrary workflow expressions.
 static Text changes_campaign_job(Text workflow, const char* name)
 {
     Text result = { 0 };
@@ -3000,7 +2988,7 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
 // merge-group profile with its auxiliary workflows' calls, and the required aggregate waits for them and reads its
 // coverage step, which checks the candidate's jobs one by one. The workflow must consume a full scope without reducing
 // the matrix or suppressing fuzzing.
-// This pins the repository's YAML spelling, as the oracle policy does; it is not a general YAML evaluator.
+// This pins the repository's YAML spelling, as the hosted policy does; it is not a general YAML evaluator.
 static bool changes_main_policy(Text workflow)
 {
     static const struct
@@ -4073,7 +4061,7 @@ static int changes_self_test(const char* root)
         changes_test_workflow(&test, workflow, root);
         changes_test_mutation(&test, workflow, root);
         changes_test_sources(&test, root);
-        changes_test_oracle_policy(&test, workflow, row);
+        changes_test_hosted_policy(&test, workflow, row);
         changes_test_campaign_policy(&test, workflow, root);
         changes_test_main_policy(&test, workflow);
         changes_test_row_policy(&test, row);

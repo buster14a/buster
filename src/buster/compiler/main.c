@@ -82,12 +82,6 @@
 // The tests' normalized temporary directory, for the test files and benchmarks that build their trees from it.
 #include "buster/compiler/test_paths.h"
 
-// The external tools the cross-checks spawn, probed once per command (#1129), and their tests, for the test-tool command.
-// Every test file after this point sees its types and functions.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include "buster/compiler/test_tool.c"
-#endif
-
 // The x86-64 encoder, which encodes the link tests' and benchmarks' generated programs (link_program.c). Its own tests
 // and benchmark went in #5383.
 #include "buster/compiler/x86_64_encoder.c"
@@ -99,13 +93,6 @@
 #include "buster/compiler/lane_test.c"
 #endif
 int run_lane_benchmark(int argc, char** argv);
-
-// The clang and gcc runs the tests compare with, kept between runs (#542), and its tests, for the test-oracle-cache
-// command.
-#include "buster/compiler/oracle_cache.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include "buster/compiler/oracle_cache_test.c"
-#endif
 
 // The link representation (atoms, symbols, fixups and names, which the object writer and the linker share), the test
 // programs generated in it, and their tests, for the test-link command.
@@ -216,18 +203,6 @@ int main_foreign_link_command(int count, char** arguments);
 static __attribute__((unused)) void main_foreign_test_interfaces(void)
 {
     (void)&foreign_unwind_dedup_section_offset;
-}
-#endif
-
-#if !BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-static __attribute__((unused)) void main_driver_test_interfaces(void)
-{
-    (void)&oracle_cache_report;
-    (void)&oracle_test_run;
-    (void)&oracle_cache_disable;
-    (void)&oracle_epoch_begin;
-    (void)&oracle_epoch_end;
-    (void)&oracle_epoch_file;
 }
 #endif
 
@@ -362,14 +337,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-parallel") == 0)
     {
         result = run_parallel_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-tool") == 0)
-    {
-        result = test_tool_command(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-oracle-cache") == 0)
-    {
-        result = run_oracle_cache_tests(argc - 2, argv + 2);
     }
 #endif
     else

@@ -403,12 +403,12 @@ there at a time, so everything takes one lock:
   the steps it gates on `performance`. Run it
   locally with `clang -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
   tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
-  benchmark's step, the tables, the rows or the shards. Its oracle policy pins the 9700X
+  benchmark's step, the tables, the rows or the shards. Its hosted policy pins the 9700X
   preparation job's `needs` (`[changes, evidence, test, fuzz, prepare-zen5]`),
   its `if:` (the `evidence` job's success and admission, hosted rows skipped only by evidenced reuse on a
-  dispatch, fuzzing only in the plain scope), the native correctness step's
-  skip on pull requests and verified resumed preparations, and the oracle
-  cache's modes, with counterexamples for each.
+  dispatch, fuzzing only in the plain scope) and the native correctness step's
+  skip on pull requests and verified resumed preparations, with
+  counterexamples for each.
 - `~/buster-fast-bench/README-9700x.md` on the host describes the setup and how
   to undo it.
 

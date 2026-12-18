@@ -47,13 +47,8 @@ fi
 # same unit, and links the test programs with GNU ld, lld, mold and wild (through clang for those that call libc)
 # and runs them.
 "$BUSTER_COMPILER" test-object-writer --cross-check
-== Test the oracle cache
-"$BUSTER_COMPILER" test-oracle-cache
 == Test the runner
 "$BUSTER_COMPILER" test-parallel
-== Test the external tools' diagnostics
-# Fake, missing, quiet and hanging stand-ins for the tools the cross-checks probe; no external tool is needed.
-"$BUSTER_COMPILER" test-tool
 == Test the backend's baked tables
 "$BUSTER_COMPILER" test-baked-tables
 == Test zlib decompression of debug sections against gzip's streams

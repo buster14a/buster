@@ -144,7 +144,7 @@ ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu > "$output/processes-before.tx
 test -r /var/lib/buster-9700x/owner
 cat /var/lib/buster-9700x/owner > "$output/lock-owner.txt"
 
-export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_ORACLE_CACHE=check
+export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0
 # The supervisor can reap Buster's orphaned exit helper and treat its intentional SIGKILL as a block failure.
 # As in native bundle qualification, keep teardown in each measured process so it cannot overlap the next sample.
 export BUSTER_EXIT_HELPER=0

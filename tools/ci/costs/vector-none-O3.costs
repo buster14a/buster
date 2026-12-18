@@ -37,9 +37,7 @@
 #: peak 42 Test the lanes [3 CPUs]
 #: peak 26 Test the link representation [8 CPUs]
 #: peak 172 Test the object writer
-#: peak 54 Test the oracle cache
 #: peak 111 Test the runner
-#: peak 22 Test the external tools' diagnostics
 #: peak 33 Test the backend's baked tables
 #: peak 24 Test zlib decompression of debug sections against gzip's streams
 #: peak 83 Test the import path
@@ -54,12 +52,10 @@
 6.9 Test the lanes [3 CPUs]
 0.6 Test the link representation [8 CPUs]
 37.3 Test the object writer
-23.7 Test the oracle cache
 21.5 Test the runner
-3.1 Test the external tools' diagnostics
 0.9 Test the backend's baked tables
 8.8 Test zlib decompression of debug sections against gzip's streams
-3.1 Test zstd decompression of debug sections against the reference encoder's frames
+2.3 Test zstd decompression of debug sections against the reference encoder's frames
 1.2 Test the import path
 0.6 Test compiler-owned resource failure boundaries
 0.8 Test the profiling tools

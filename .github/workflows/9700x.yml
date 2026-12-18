@@ -675,10 +675,6 @@ jobs:
       # Nothing here reads the executable's debug information (docs/commands/build.md); the inventory's own build.sh
       # calls share the build's tree.
       BUSTER_DEBUG_INFO: '0'
-      # Hosted correctness independently checks both variants of this exact revision before this job can start.
-      # The persistent native cache reuses ordinary runs and nightly backlog runs; daily/manual runs and the nightly
-      # snapshot's execute and check every oracle again.
-      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}
       MEASURE: ${{ needs.changes.outputs.measure || 'all' }}
     steps:
       - name: Verify benchmark host
@@ -961,11 +957,6 @@ jobs:
           printf 'Native correctness inventory: %s\n' "$suite"
           taskset -c 0-7 "$BUSTER_COMPILER" parallel --github --jobs 8 --timeout 600 < "$suite"
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"
-          oracle="${XDG_CACHE_HOME:-$HOME/.cache}/buster/oracle"
-          if [ "$BUSTER_ORACLE_CACHE" = check ] && [ -d "$oracle" ]; then
-              find "$oracle" -type f -mtime +2 -delete
-              find "$oracle" -mindepth 1 -type d -empty -delete
-          fi
 
       - name: Seal prepared executables and the complete case inventory
         id: campaign_save
@@ -1009,7 +1000,6 @@ jobs:
       BUSTER_CAMPAIGN_SECONDS: ${{ matrix.seconds }}
       BUSTER_HOST_ARCH: znver5
       BUSTER_DEBUG_INFO: '0'
-      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}
       MEASURE: ${{ needs.changes.outputs.measure || 'all' }}
     steps:
       - name: Verify benchmark host
