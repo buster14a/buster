@@ -48,12 +48,26 @@ recipe()
 }
 recipe_reader()
 {
-    local controller=$1 path
+    local controller=$1 path key=''
     for path in tools/ci/bench-run.c tools/ci/changes.c src/buster/compiler/profile_order.h; do
         mkdir -p "$work/reader/$(dirname "$path")"
         git -C "$root" show "$controller:$path" > "$work/reader/$path"
     done
-    cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$work/reader/tools/ci/bench-run.c" -lm -o "$work/bench-run"
+    # BENCH_READER_CACHE (the fixtures', #5464; unset in the workflows): a directory of readers built before, by the
+    # SHA-256 of the exact sources they were built from, so that the same controller's reader compiles once.
+    if [ -n "${BENCH_READER_CACHE:-}" ]; then
+        key=$(cat "$work/reader/tools/ci/bench-run.c" "$work/reader/tools/ci/changes.c" "$work/reader/src/buster/compiler/profile_order.h" | sha256sum | cut -d' ' -f1)
+    fi
+    if [ -n "$key" ] && [ -x "$BENCH_READER_CACHE/$key" ]; then
+        cp "$BENCH_READER_CACHE/$key" "$work/bench-run"
+    else
+        cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$work/reader/tools/ci/bench-run.c" -lm -o "$work/bench-run"
+        if [ -n "$key" ]; then
+            mkdir -p "$BENCH_READER_CACHE"
+            cp "$work/bench-run" "$BENCH_READER_CACHE/$key.$$"
+            mv -f "$BENCH_READER_CACHE/$key.$$" "$BENCH_READER_CACHE/$key"
+        fi
+    fi
 }
 fetch_commit()
 {
