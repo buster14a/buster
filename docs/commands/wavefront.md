@@ -334,6 +334,22 @@ compiled them all.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
+  - `narrow_cast.c` ([#5449](https://github.com/buster14a/buster/issues/5449)): casts to integer types narrower
+    than 64 bits in constant expressions, in `long`, `long long`, `unsigned long`, `short` and `int` arrays
+    (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand
+    first (C17 6.3.1.3): `long b[] = {(int)0xffffffff}` holds -1, `unsigned long u = (unsigned)-1` holds
+    `0xffffffff`, `(_Bool)256` is 1. `wf_eval_const_expr_cold` computes in 64 bits and used to skip a cast;
+    `wf_const_cast_push_cold` now pushes the conversion as binary operators with constant left operands at unary
+    precedence, `mask & v` for an unsigned type, `0 != v` for `_Bool`, and `mask & v`, `sign ^ v`, `-sign + v` for a
+    signed one, so the evaluator's operator loop is unchanged. A floating object converts through such casts too:
+    `double d = (unsigned char)300` holds 44 and `float f = (signed char)200` holds -56. `wf_eval_global_scalar_cold`
+    drops the casts in front of a value, so the floating path moved into `wf_eval_global_float_cold`, which sends an
+    initializer with a cast to an integer type to `wf_float_init_cast_cold`: its terms combine left to right as
+    before, each converted through its casts innermost first (a floating operand truncates toward zero). Objects of
+    `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical. Executed instructions change by +1,802 on
+    `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
+    helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
+    on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part

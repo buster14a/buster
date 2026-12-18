@@ -2616,6 +2616,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "literals",
                                 "local_init",
                                 "macro_nest",
+                                "narrow_cast",
                                 "nested_regs",
                                 "paren_depth",
                                 "pointee_addr",

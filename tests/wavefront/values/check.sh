@@ -37,6 +37,8 @@
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
 # ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
+# narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
+# convert their operand to the cast type before the object's, integer or floating (#5449).
 # stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
 # after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
@@ -78,6 +80,7 @@ lit_prefix
 literals
 local_init
 macro_nest
+narrow_cast
 nested_regs
 paren_depth
 pointee_addr
@@ -124,6 +127,7 @@ hide_chain
 lit_prefix
 local_init
 macro_nest
+narrow_cast
 nested_regs
 paren_depth
 pointee_addr
