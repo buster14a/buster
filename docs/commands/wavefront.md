@@ -422,6 +422,16 @@ compiled them all.
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
     string literal inside the index.
+  - `narrow_cast.c` ([#5449](https://github.com/buster14a/buster/issues/5449)): casts to integer types narrower
+    than 64 bits in constant expressions, in `long`, `long long`, `unsigned long`, `short` and `int` arrays
+    (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand
+    first (C17 6.3.1.3): `long b[] = {(int)0xffffffff}` holds -1, `unsigned long u = (unsigned)-1` holds
+    `0xffffffff`, `(_Bool)256` is 1. `wf_eval_const_expr_cold` computes in 64 bits and used to skip a cast;
+    `wf_const_cast_push_cold` now pushes the conversion as binary operators with constant left operands at unary
+    precedence, `mask & v` for an unsigned type, `0 != v` for `_Bool`, and `mask & v`, `sign ^ v`, `-sign + v` for a
+    signed one, so the evaluator's operator loop is unchanged. Objects of `sqlite3.c`, `shell.c` and Lua's 34
+    units are byte-identical; the evaluator's executed instructions change by +1,802 on `sqlite3.c`, -249 on
+    `shell.c` and +573 on Lua's units (1,918 of the 2,126 in the helper, for 29 narrowing casts).
   - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
     `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
     literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or

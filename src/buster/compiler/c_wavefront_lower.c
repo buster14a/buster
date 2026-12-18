@@ -1459,6 +1459,44 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
     return result;
 }
 
+// A cast to an integer type narrower than 64 bits converts its operand as C17 6.3.1.3 says (#5449): an unsigned type
+// keeps the operand's low bits, a signed type keeps them as two's complement and sign-extends, and _Bool tests the
+// operand against 0. wf_eval_const_expr_cold carries the conversion as binary operators with constant left operands,
+// pushed at unary precedence so that they apply to the cast's operand alone: `mask & v` (unsigned), `0 != v` (_Bool),
+// or `mask & v`, then `sign ^ v`, then `-sign + v` (signed). Returns how many entries it pushed onto each stack, or 0
+// after failing the compile when they have no room.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_const_cast_push_cold(
+    WfEngine* eng, uint32_t cty, uint32_t depth, uint32_t vsp, uint32_t osp, int64_t vstack[32], uint32_t ostack[32])
+{
+    const uint32_t bits = UINT32_C(8) << (cty & BUSTER_WF_TY_SIZE_MASK);
+    const uint64_t mask = (UINT64_C(1) << bits) - 1u;
+    const uint64_t sign = UINT64_C(1) << (bits - 1u);
+    const bool is_bool = wf_ty_is_bool(cty);
+    const bool is_signed = (cty & BUSTER_WF_TY_UNSIGNED) == 0u;
+    const uint32_t prec = (depth << 20) | (UINT32_C(13) << 16);
+    const uint32_t count = is_signed ? 3u : 1u;
+    uint32_t pushed = 0u;
+    if (vsp + count <= 32u && osp + count <= 32u)
+    {
+        if (is_signed)
+        {
+            vstack[vsp] = (int64_t)(UINT64_C(0) - sign);
+            vstack[vsp + 1u] = (int64_t)sign;
+            ostack[osp] = prec | ((uint32_t)WF_TOK_PLUS << 9);
+            ostack[osp + 1u] = prec | ((uint32_t)WF_TOK_BITXOR << 9);
+        }
+        vstack[vsp + count - 1u] = is_bool ? 0 : (int64_t)mask;
+        ostack[osp + count - 1u] = prec | ((uint32_t)(is_bool ? WF_TOK_NE : WF_TOK_AMP) << 9);
+        pushed = count;
+    }
+    else
+    {
+        wf_fail_cold(eng, "constant expression nested too deeply to convert a cast");
+    }
+    return pushed;
+}
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
 BUSTER_WF_COLD
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
@@ -1564,6 +1602,13 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                     wf_parse_type_flat(eng, &tp, limit, &cty) && tp < limit && kinds[tp] == WF_TOK_RPAREN)
                 {
                     p = tp + 1u;
+                    if (BUSTER_UNLIKELY((cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID |
+                                                BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD | 3u)) < 3u))
+                    {
+                        const uint32_t pushed = wf_const_cast_push_cold(eng, cty, depth, vsp, osp, vstack, ostack);
+                        vsp += pushed;
+                        osp += pushed;
+                    }
                     continue;
                 }
                 depth += 1u;
