@@ -277,7 +277,15 @@ compiled them all.
   ```sh
   ./build/wf_gates
   ```
-  Optional filters: `--only build|self|tile|ctest|sqlite|lua|musl|rad|san`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`, `--clang`, `--tmp`, `--keep-tmp`.
+  Optional filters: `--only build|self|tile|ctest|sqlite|lua|musl|rad|san`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`, `--clang`, `--linker`, `--tmp`, `--keep-tmp`.
+  **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
+  `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
+  `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). Its
+  command line is clang's own: `clang -### -no-pie` prints the GNU ld command once per link shape, and later links
+  of that shape (c-testsuite's 220, Lua's orders) substitute their inputs and output, so clang's driver runs once
+  for them. The clang -O0 reference executables (SQLite, Lua, musl's run set, RAD) and Lua's first link order still
+  link with `clang -no-pie`, so the oracle doesn't depend on `buster-ld` and an external linker keeps taking the
+  engine's objects. With `--only GATE` after a `build`, the gate reuses the tree's `buster-ld` from `--tmp`.
 - **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
   ```sh
   ./build/buster-wf --test
