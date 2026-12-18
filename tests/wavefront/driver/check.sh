@@ -9,14 +9,16 @@
 #     restore the preamble pool, with __has_include hits, guard-skipped headers and system-included headers; -MT and -MQ with ' ', '$' and '#' give clang's bytes; -MP; a failed compile leaves
 #     no depfile;
 #  5. where ninja is installed, editing a transitive header rebuilds exactly the objects that include it;
-#  6. objects are the same with and without a depfile.
+#  6. objects are the same with and without a depfile;
+#  7. on tmpfs, rewriting a large object in place with one of the same size advances its mtime (#5399).
 set -eu
 wf="$1"; cc="$2"; clang="${3:-clang}"
 # The script works in a temporary directory: name the drivers from anywhere.
 wf="$(cd "$(dirname "$wf")" && pwd)/$(basename "$wf")"
 cc="$(cd "$(dirname "$cc")" && pwd)/$(basename "$cc")"
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+big=
+trap 'rm -rf "$out" ${big:+"$big"}' EXIT
 cd "$out"
 bad=0
 fail() { echo "FAIL: $*"; bad=$((bad + 1)); }
@@ -278,6 +280,37 @@ done
 (cd plain && "$cc" -c -I../inc -isystem ../sys $(for u in $units; do printf '../%s ' "$u"; done))
 (cd dep && "$cc" -c -MD -I../inc -isystem ../sys $(for u in $units; do printf '../%s ' "$u"; done))
 for u in $units; do cmp -s "plain/${u%.c}.o" "dep/${u%.c}.o" || fail "$u: the batch object changes with -MD"; done
+
+# 7. A unit of 64 KiB or more rewrites an existing object on tmpfs through a shared mapping; with the size unchanged,
+# only the mtime tells make, ninja and buster-ld --daemon that the object is new.
+shm=/dev/shm
+if [ "$(stat -f -c %T "$shm" 2> /dev/null)" = tmpfs ]; then
+    big="$shm/wf_driver_mtime_$$"
+    mkdir "$big"
+    size=
+    for drv in "$cc" "$wf"; do
+        for k in 7 8; do
+            awk -v k="$k" 'BEGIN { printf "int seed = %d;\n", k; for (i = 0; i < 6000; i += 1) printf "int f%d(int x) { return x * %d + seed; }\n", i, i + 1 }' > big.c
+            if [ "$k" = 8 ]; then touch -d 2000-01-01 "$big/big.o"; fi
+            "$drv" -c big.c -o "$big/big.o" || fail "$(basename "$drv") failed on the large unit"
+            size="$size$(stat -c %s "$big/big.o") "
+        done
+        set -- $size
+        if [ "$1" != "$2" ] || [ "$1" -lt 65536 ]; then
+            fail "$(basename "$drv"): the large objects are $1 and $2 bytes, not one size of 64 KiB or more"
+        elif [ "$(stat -c %Y "$big/big.o")" -lt 1000000000 ]; then
+            fail "$(basename "$drv") rewrote a same-size object on tmpfs without advancing its mtime"
+        fi
+        printf 'extern int seed;\nint main(void) { return seed; }\n' > seed.c
+        "$clang" seed.c "$big/big.o" -o seed && rc=0 && ./seed || rc=$?
+        [ "$rc" = 8 ] || fail "$(basename "$drv"): the rewritten object holds seed $rc, not 8"
+        size=
+        rm -f "$big/big.o"
+    done
+    rm -rf "$big"
+else
+    echo "$shm is not tmpfs: the mtime test is skipped"
+fi
 
 echo "driver fixtures: $bad failures"
 [ "$bad" -eq 0 ]
