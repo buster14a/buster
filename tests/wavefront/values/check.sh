@@ -25,6 +25,7 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# str_prefix.c stringizes string literals, which keep their encoding prefix and spacing (#5448).
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
 # ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
@@ -79,6 +80,7 @@ splice_token
 splice_token_crlf
 static_linkage
 str_char
+str_prefix
 str_subscript
 stray
 stream_depth

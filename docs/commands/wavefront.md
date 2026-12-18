@@ -603,6 +603,9 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
+    `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
+    so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
   - `call_abi.c` ([#5274](https://github.com/buster14a/buster/issues/5274)): warm direct-call lowering
     (`wf_eval_call_reg_warm` / `wf_expr_call_slow_cold` in `.text.wf_warm_be`, leaving `.text.wf_hot_be`
     untouched) and shared SysV AMD64 `<= 16 B` eightbyte struct classification (`wf_sysv_classify_struct_cold`,
