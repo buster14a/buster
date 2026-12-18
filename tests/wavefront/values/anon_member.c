@@ -2,11 +2,12 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Brace-enclosed initializers of anonymous struct and union members (#5474): `{6, 5}` at an anonymous struct's
 // position initializes the whole member (C17 6.7.2.1p13, 6.7.9p17), not its first field as a braced scalar with
-// excess values. Each function gives the members' values of such objects: globals, static locals and locals, with
-// the member first, in the middle and nested in structs and unions, plain, designated, among elided braces and in
-// brace-elided parents, with bit-fields and excess values inside, in arrays, plus c-testsuite 00216.c's union. A
-// union whose first member is a scalar, or a struct whose first fields another struct's repeat, keeps a braced
-// scalar, whose excess values clang discards (#5422).
+// excess values, nor, when that field is an array or a struct, that field (#5480). Each function gives the members'
+// values of such objects: globals, static locals and locals, with the member first, in the middle and nested in
+// structs and unions, plain, designated, among elided braces and in brace-elided parents, with bit-fields, excess
+// values, arrays, 2-D arrays and structs inside, in arrays, plus c-testsuite 00216.c's union. A union whose first
+// member is a scalar, or a struct whose first fields another struct's repeat, keeps a braced scalar, whose excess
+// values clang discards (#5422).
 
 #include <stdint.h>
 
@@ -107,10 +108,87 @@ struct AmLook
     int32_t c;
 };
 
+// Anonymous members whose first field is an aggregate (#5480).
+struct AmArr
+{
+    struct
+    {
+        int32_t v[2];
+        int32_t w;
+    };
+    int32_t z;
+};
+
+struct AmMidArr
+{
+    int32_t x;
+    struct
+    {
+        int32_t v[2];
+        int32_t w;
+    };
+    int32_t z;
+};
+
+struct AmPair
+{
+    int32_t p;
+    int32_t q;
+};
+
+struct AmStFirst
+{
+    struct
+    {
+        struct AmPair pr;
+        int32_t w;
+    };
+    int32_t z;
+};
+
+struct AmGrid
+{
+    struct
+    {
+        int32_t m[2][2];
+        int32_t w;
+    };
+    int32_t z;
+};
+
+union AmUArr
+{
+    struct
+    {
+        u8 bytes[2];
+        u8 tag;
+    };
+    uint32_t all;
+};
+
+struct AmNestArr
+{
+    union
+    {
+        struct
+        {
+            int32_t v[2];
+        };
+        int64_t q;
+    };
+    int32_t d;
+};
+
 #define AM_V(x) (out[n] = (uint64_t)(x), n += 1u)
 #define AM_UV(o) (AM_V((o).a), AM_V((o).b))
 #define AM_MID(o) (AM_V((o).x), AM_V((o).a), AM_V((o).b), AM_V((o).c))
 #define AM_NEST(o) (AM_V((o).a), AM_V((o).b), AM_V((o).d))
+#define AM_ARR(o) (AM_V((o).v[0]), AM_V((o).v[1]), AM_V((o).w), AM_V((o).z))
+#define AM_MIDARR(o) (AM_V((o).x), AM_ARR(o))
+#define AM_STF(o) (AM_V((o).pr.p), AM_V((o).pr.q), AM_V((o).w), AM_V((o).z))
+#define AM_GRID(o) (AM_V((o).m[0][0]), AM_V((o).m[0][1]), AM_V((o).m[1][0]), AM_V((o).m[1][1]), AM_V((o).w), AM_V((o).z))
+#define AM_UARR(o) (AM_V((o).bytes[0]), AM_V((o).bytes[1]), AM_V((o).tag))
+#define AM_NARR(o) (AM_V((o).v[0]), AM_V((o).v[1]), AM_V((o).d))
 
 union AmUV am_guv = { { 6, 5 } };
 union AmUV am_guv2 = { { .b = 7, .a = 8 } };
@@ -137,6 +215,18 @@ struct AmNest am_gnest_w = { { .w = 0x70008 }, 9 };
 struct AmNest am_gnest_des = { { { .b = 4 } }, 5 };
 struct AmNest am_gnest_elided = { 1, 2, 3 };
 struct AmBits am_gbits = { { 1, 2 }, 3 };
+struct AmArr am_garr = { { { 1, 2 }, 3 }, 4 };
+struct AmArr am_garr_elided = { { 1, 2, 3 }, 4 };
+struct AmArr am_garr_short = { { { 1 }, 2 }, 4 };
+struct AmArr am_garr_des = { { .w = 3, .v = { 1, 2 } }, 4 };
+struct AmArr am_garr_outer_des = { .w = 3, .v = { 1, 2 }, 4 };
+struct AmMidArr am_garrs_elided[2] = { 1, { { 2, 3 }, 4 }, 5, 6, { { 7, 8 }, 9 }, 10 };
+struct AmStFirst am_gstf = { { { 1, 2 }, 3 }, 4 };
+struct AmStFirst am_gstf_elided = { { 1, 2, 3 }, 4 };
+struct AmGrid am_ggrid = { { { { 1, 2 }, { 3, 4 } }, 5 }, 6 };
+struct AmGrid am_ggrid_elided = { { 1, 2, 3, 4, 5 }, 6 };
+union AmUArr am_guarr = { { { 1, 2 }, 3 } };
+struct AmNestArr am_gnarr = { { { { 1, 2 } } }, 3 };
 struct AmLook am_glook = { { 1, 2 }, 3 };
 
 uint32_t am_globals(uint64_t* out)
@@ -182,6 +272,19 @@ uint32_t am_globals(uint64_t* out)
     AM_V(am_glook.a);
     AM_V(am_glook.b);
     AM_V(am_glook.c);
+    AM_ARR(am_garr);
+    AM_ARR(am_garr_elided);
+    AM_ARR(am_garr_short);
+    AM_ARR(am_garr_des);
+    AM_ARR(am_garr_outer_des);
+    AM_MIDARR(am_garrs_elided[0]);
+    AM_MIDARR(am_garrs_elided[1]);
+    AM_STF(am_gstf);
+    AM_STF(am_gstf_elided);
+    AM_GRID(am_ggrid);
+    AM_GRID(am_ggrid_elided);
+    AM_UARR(am_guarr);
+    AM_NARR(am_gnarr);
     return n;
 }
 
@@ -194,6 +297,8 @@ uint32_t am_static_locals(uint64_t* out)
     static struct AmNest lnest = { { { 1, 2 } }, 3 };
     static struct AmBits lbits = { { 1, 2 }, 3 };
     static struct AmLook llook = { { 1, 2 }, 3 };
+    static struct AmArr larr = { { { 1, 2 }, 3 }, 4 };
+    static struct AmGrid lgrid_elided = { { 1, 2, 3, 4, 5 }, 6 };
     uint32_t n = 0u;
     AM_UV(luv);
     AM_UV(luv2);
@@ -206,6 +311,8 @@ uint32_t am_static_locals(uint64_t* out)
     AM_V(llook.a);
     AM_V(llook.b);
     AM_V(llook.c);
+    AM_ARR(larr);
+    AM_GRID(lgrid_elided);
     return n;
 }
 
@@ -234,6 +341,17 @@ uint32_t am_locals(int32_t s, uint64_t* out)
     struct AmNest lnest_des = { { { .b = (int16_t)(s + 4) } }, 5 };
     struct AmBits lbits = { { s & 7, 2 }, s + 3 };
     struct AmLook llook = { { s, 2 }, 3 };
+    struct AmArr larr = { { { s, 2 }, 3 }, s + 4 };
+    struct AmArr larr_elided = { { s, 2, 3 }, 4 };
+    struct AmArr larr_short = { { { s }, 2 }, 4 };
+    struct AmArr larr_des = { { .w = s + 3, .v = { 1, 2 } }, 4 };
+    struct AmMidArr larrs_elided[2] = { s, { { 2, 3 }, 4 }, 5, 6, { { 7, s + 8 }, 9 }, 10 };
+    struct AmStFirst lstf = { { { s, 2 }, 3 }, 4 };
+    struct AmStFirst lstf_elided = { { s, 2, 3 }, 4 };
+    struct AmGrid lgrid = { { { { s, 2 }, { 3, 4 } }, 5 }, s + 6 };
+    struct AmGrid lgrid_elided = { { s, 2, 3, 4, 5 }, 6 };
+    union AmUArr luarr = { { { (u8)s, 2 }, 3 } };
+    struct AmNestArr lnarr = { { { { s, 2 } } }, 3 };
     uint32_t n = 0u;
     AM_UV(luv);
     AM_UV(luv2);
@@ -269,5 +387,17 @@ uint32_t am_locals(int32_t s, uint64_t* out)
     AM_V(llook.a);
     AM_V(llook.b);
     AM_V(llook.c);
+    AM_ARR(larr);
+    AM_ARR(larr_elided);
+    AM_ARR(larr_short);
+    AM_ARR(larr_des);
+    AM_MIDARR(larrs_elided[0]);
+    AM_MIDARR(larrs_elided[1]);
+    AM_STF(lstf);
+    AM_STF(lstf_elided);
+    AM_GRID(lgrid);
+    AM_GRID(lgrid_elided);
+    AM_UARR(luarr);
+    AM_NARR(lnarr);
     return n;
 }
