@@ -2596,10 +2596,34 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
-                                "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase",
-                                "unity", "wide", "zero_fill", "splice_skip", "str_subscript", "splice_token", "t1l_pp",
-                                "hide_chain", "elide", "static_linkage", "fold_reloc", "callee_save", "local_init", "fold64", "pointee_addr",
-                                "paren_depth", "brace_depth", "nested_regs", "compact_encode", "cl_elide", "scalar_excess",
+                                "literals",
+                                "cond",
+                                "holes",
+                                "tiles",
+                                "dense",
+                                "pp_tmpl",
+                                "two_phase",
+                                "unity",
+                                "wide",
+                                "zero_fill",
+                                "splice_skip",
+                                "str_subscript",
+                                "splice_token",
+                                "t1l_pp",
+                                "hide_chain",
+                                "elide",
+                                "static_linkage",
+                                "fold_reloc",
+                                "callee_save",
+                                "local_init",
+                                "fold64",
+                                "pointee_addr",
+                                "paren_depth",
+                                "brace_depth",
+                                "nested_regs",
+                                "compact_encode",
+                                "cl_elide",
+                                "scalar_excess",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
@@ -2631,7 +2655,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 27u\n");
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
                             result = true;
                         }
                     }
