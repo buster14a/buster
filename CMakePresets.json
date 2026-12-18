@@ -22,7 +22,6 @@
         "BUSTER_SANITIZER_OPTIMIZATION": "3",
         "BUSTER_FUZZ_AVAILABLE": "0",
         "BUSTER_FUZZ_ENTRY": "",
-        "BUSTER_BAKE": "1",
         "BUSTER_LEXER_VARIANTS": "",
         "BUSTER_SHIFT_SOURCE": "",
         "BUSTER_SHIFTS": ""

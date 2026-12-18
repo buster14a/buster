@@ -164,12 +164,6 @@ int run_link_benchmark(int argc, char** argv);
 int run_floors_benchmark(int argc, char** argv);
 int run_floors_input_tests(void);
 
-// bake-tables (#590): the encoder's table written into this executable's own file, built, by build.sh, from the
-// driver's unit, which defines it (baked.h).
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include "buster/compiler/baked.c"
-#endif
-
 // The call graph check (the style's rule against recursion, on the compiler's own LLVM IR) and its tests, for the
 // check-call-graph and test-call-graph commands.
 #include "buster/compiler/call_graph.c"
@@ -218,16 +212,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         *found = false;
     }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "bake-tables") == 0)
-    {
-        result = run_bake_command(argc - 1, argv + 1);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-baked-tables") == 0)
-    {
-        result = run_baked_tables_test(argc - 1, argv + 1);
-    }
-#endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-lanes") == 0)
     {
@@ -354,30 +338,13 @@ extern int LLVMFuzzerRunDriver(int* argc, char*** argv, int (*callback)(const ui
 extern int __lsan_do_recoverable_leak_check(void) __attribute__((weak));
 #endif
 
-// The baked tables' pages made writable (#2886): the bake makes the segment that holds them read-only (baked.c's
-// bake_seal). A test, a benchmark or a tool may build them again, or put their state back to unbuilt, so every command
-// but a link's starts so: one mprotect, which a file the bake didn't seal (or a link without the section) has nothing
-// to change for.
-extern char __start_buster_baked[] __attribute__((weak));
-extern char __stop_buster_baked[] __attribute__((weak));
-
-static void main_baked_writable(void)
-{
-    const uintptr_t first = (uintptr_t)__start_buster_baked & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
-    const uintptr_t last = ((uintptr_t)__stop_buster_baked + BUSTER_ARENA_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
-    if (first != 0 && last > first)
-    {
-        mprotect((void*)first, last - first, PROT_READ | PROT_WRITE);
-    }
-}
-
 // What a command line that names no command gets.
 // The usage: on standard output and status 0 when `--help` asks for it (the hosted product's install runs it to see that
 // the executable starts on its runner), else on standard error and status 1.
 static int main_usage(bool asked)
 {
     fputs("usage: compiler COMMAND [ARGUMENT]...\n"
-          "  link-foreign, bake-tables, parallel, check-call-graph,\n"
+          "  link-foreign, parallel, check-call-graph,\n"
           "  test-* and benchmark-* (docs/commands/README.md lists them)\n",
           asked ? stdout : stderr);
     return asked ? 0 : 1;
@@ -392,10 +359,6 @@ static int main_driver(int argc, char** argv)
     if (links)
     {
         arena_static_base_pages();
-    }
-    else
-    {
-        main_baked_writable();
     }
     // Base pages on a virtual machine, or as BUSTER_HUGE_PAGES says (#1109), before any arena is reserved; and a link's
     // of other compilers' objects unadvised (#4273), whose advised arenas' faults compacted the 9700X's memory for 18% of

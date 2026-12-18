@@ -921,7 +921,7 @@ unknown when no build runs. The capture artifact stays in the preparation
 job's temporary directory, and `zen5-bundle-report` consumes that job's digest.
 
 The product keeps both source revisions, placements, runtime resources and
-their content identities. Target baking is deferred to a qualified CPU and
+their content identities. The binaries first run on a qualified CPU, which is
 reported separately. Cross-host equivalence and actual lock savings remain a
 reviewed rollout gate. See [the complete bundle contract](../ci-builds.md#immutable-hosted-zen-5-bundles-2035)
 for the artifact layout, verification, capabilities and qualification fixtures.

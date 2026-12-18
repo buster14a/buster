@@ -4,7 +4,7 @@ name: Build
 # edited, failed, interrupted and switched builds, the settings, the presets, the print commands, shifts, the Develop
 # configuration's parts and determinism (tools/ci/build_regression.c, docs/commands/build.md);
 # and build.sh's now() under locales whose decimal point isn't a period (#409). The regressions build the compiler for
-# their runner's CPU and run it (the post-link bake), so they draw an AVX-512 runner (drawn.yml, #2924).
+# their runner's CPU and run it, so they draw an AVX-512 runner (drawn.yml, #2924).
 on:
   pull_request:
     paths:

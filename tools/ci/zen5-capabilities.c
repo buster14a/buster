@@ -533,7 +533,7 @@ static void zen5_test(void)
     snapshot = zen5_snapshot();
     zen5_expect(!zen5_check(&snapshot, NULL), "PREFETCHI cannot come from an unadvertised subleaf");
 
-    // A vector-target-compatible host can still lack the Zen 5 additions. This must not admit target baking.
+    // A vector-target-compatible host can still lack the Zen 5 additions. This must not admit running the target binaries.
     zen5_reset();
     zen5_fixture.values[BUSTER_ZEN5_LEAF_7_0][BUSTER_ZEN5_EDX] = 0;
     zen5_fixture.values[BUSTER_ZEN5_LEAF_7_1][BUSTER_ZEN5_EAX] = 0;

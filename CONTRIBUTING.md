@@ -46,8 +46,8 @@ as a comment on #4961.
 Kept code remains reportable: the x86-64 encoder and the ELF object writer
 (which make the linker's test programs); `link.c` and the
 `foreign*.c` linker (`link-foreign` and `buster-ld`); the executable writer;
-import and the runtime; lanes and parallelism; the profile tools; the call
-graph check; and the baked tables. This section does not
+import and the runtime; lanes and parallelism; the profile tools; and the call
+graph check. This section does not
 retroactively close existing issues; a maintainer may close one whose only
 subject is deleted code, pointing at #5156.
 

@@ -71,7 +71,6 @@ set(BUSTER_SANITIZER "" CACHE STRING "none, address, undefined, thread or memory
 set(BUSTER_SANITIZER_OPTIMIZATION 3 CACHE STRING "A sanitizer build's Release optimization level: 1, 2 or 3")
 set(BUSTER_FUZZ_AVAILABLE 0 CACHE STRING "1 builds in libFuzzer and the --fuzz driver")
 set(BUSTER_FUZZ_ENTRY "" CACHE FILEPATH "The fuzzing entry's C file (src/buster/compiler/fuzz.c when empty)")
-set(BUSTER_BAKE 1 CACHE STRING "0 leaves the backend's tables to be built when the executable runs")
 set(BUSTER_OMIT_BENCHMARKS 0 CACHE STRING "1 leaves the benchmark units a sanitizer tree leaves out of every configuration's executable (a -nobench tree)")
 set(BUSTER_PARALLEL_CODEGEN auto CACHE STRING "auto, 1 or 0: the two longest Release units' native code, and Develop's units, in parallel parts")
 set(BUSTER_CI_OBJECT_LAUNCHER "" CACHE FILEPATH "Verified first-parent object launcher for hosted sanitizer products")
@@ -340,16 +339,16 @@ function(buster_link target)
     endif()
 endfunction()
 
-# The post-link step (cmake/BusterPostLink.cmake) of `target`'s linked file into `output`: the backend's tables baked
-# in, and the stack canary's absence checked in OBJECTS, the objects it links of the compiler's own code. ARGUMENTS go
+# The post-link step (cmake/BusterPostLink.cmake) of `target`'s linked file into `output`: a copy, with the stack
+# canary's absence checked in OBJECTS, the objects it links of the compiler's own code. ARGUMENTS go
 # to the step, which also depends on DEPENDS.
 function(buster_post_link target output)
     cmake_parse_arguments(PARSE_ARGV 2 post "" "" "ARGUMENTS;DEPENDS;OBJECTS")
     add_custom_command(OUTPUT "${output}"
-        COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_FILE:${target}>" "-DOUTPUT=${output}" "-DBAKE=${buster_bake}"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_FILE:${target}>" "-DOUTPUT=${output}"
             "-DNM=${BUSTER_NM}" "-DOBJECTS=${post_OBJECTS}" ${post_ARGUMENTS} -P "${CMAKE_SOURCE_DIR}/cmake/BusterPostLink.cmake"
         DEPENDS ${target} "${CMAKE_SOURCE_DIR}/cmake/BusterPostLink.cmake" ${post_DEPENDS}
-        COMMENT "Baking and checking ${target}'s executable"
+        COMMENT "Checking ${target}'s executable"
         VERBATIM)
 endfunction()
 
@@ -537,12 +536,10 @@ set(settings_environment
     "BUSTER_SANITIZER_OPTIMIZATION=${BUSTER_SANITIZER_OPTIMIZATION}"
     "BUSTER_FUZZ_AVAILABLE=${BUSTER_FUZZ_AVAILABLE}"
     "BUSTER_FUZZ_ENTRY=${BUSTER_FUZZ_ENTRY}"
-    "BUSTER_BAKE=${BUSTER_BAKE}"
     "BUSTER_OMIT_BENCHMARKS=${BUSTER_OMIT_BENCHMARKS}"
     "BUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN}")
-add_test(NAME baked-tables COMMAND "${compiler}" test-baked-tables)
 add_test(NAME parallel-runner COMMAND "${compiler}" test-parallel)
-set_tests_properties(baked-tables parallel-runner PROPERTIES LABELS build)
+set_tests_properties(parallel-runner PROPERTIES LABELS build)
 add_test(NAME correctness COMMAND "${compiler}" parallel --timeout 600 "${CMAKE_SOURCE_DIR}/tools/ci/correctness.tests"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 set_tests_properties(correctness PROPERTIES LABELS correctness RUN_SERIAL TRUE TIMEOUT 21600

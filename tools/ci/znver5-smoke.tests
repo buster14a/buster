@@ -2,7 +2,5 @@
 # The 9700X runs the measured compiler, using the same commands and CPU grants as correctness.tests.
 == Test the link representation [8 CPUs]
 "$BUSTER_COMPILER" test-link
-== Test the backend's baked tables
-"$BUSTER_COMPILER" test-baked-tables
 == Test the direct path's executables [2 CPUs]
 "$BUSTER_COMPILER" test-executable

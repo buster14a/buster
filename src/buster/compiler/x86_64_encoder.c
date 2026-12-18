@@ -79,7 +79,6 @@
 #include <stdbool.h>
 #include <string.h>
 #include "host_isa.h"
-#include "baked.h"
 
 // OS-dependent includes
 #include <sys/mman.h>
@@ -5122,7 +5121,7 @@ static uint8_t x86_legacy_map(const X86FormDescription* form)
 #define BUSTER_X86_LEGACY_ADDRESS_32 0x40
 // The encoder's state that its initialization writes (these properties, and the templates below): main.c's units share
 // it, as they share lane.c's thread context, the driver's unit's, since a command's code runs in more than one of them
-// (main.c), and the bake builds it in the unit that holds baked.c. A unit of its own, a benchmark's, has its own.
+// (main.c). A unit of its own, a benchmark's, has its own.
 // But under AddressSanitizer, a unit of its own in the executable (BUSTER_EXECUTABLE_UNIT) takes main.c's too: every unit
 // builds the same tables, and LeakSanitizer reads every writable byte at each process's exit, where 15 units' 33 private
 // template tables were 117 MB, about 25 ms of every ASan process without transparent huge pages (#2068). Other builds,
@@ -5312,16 +5311,14 @@ _Static_assert(sizeof(X86TemplateEntry) == 64, "a template entry is a cache line
 // marked form's are a copy at BUSTER_X86_FORM_FIXUP and up, so that the vectorized encoder looks the form up as the
 // record has it: taking the flag off each form cost the loop 2.4% on Zen 5.
 #define BUSTER_X86_TEMPLATE_PADDING 1
-// x86_encode's table, which every compile reads, is baked (baked.h, #590): build.sh has the linked executable write it
-// into its own file, built, with x86_encoder_initialized true, so that a compile's process reads the pages it touches
-// from the page cache instead of building 1.6 MB of templates and their marked copies and clearing 3.2 MB of pages.
-// A table is written whole when it is built, so x86_templates_prepare commits the pages it writes first, in one call
-// per range: where nothing is baked (a PIE, a unit of its own's copy, the other modes' tables) and in the bake itself.
+// x86_encode's table, built on first use (x86_encoder_initialize; #5396 deleted the bake that wrote it into the
+// executable's file). A table is written whole when it is built, so x86_templates_prepare commits the pages it writes
+// first, in one call per range.
 // A table's entries: the padding on either side, the forms' templates and their marked copies.
 #define BUSTER_X86_TEMPLATE_TABLE (BUSTER_X86_TEMPLATE_PADDING + BUSTER_X86_FORM_FIXUP + BUSTER_X86_FORM_TEMPLATES + BUSTER_X86_TEMPLATE_PADDING)
-BUSTER_X86_SHARED BUSTER_BAKED X86TemplateEntry x86_template_storage[BUSTER_X86_TEMPLATE_TABLE] __attribute__((aligned(64)));
+BUSTER_X86_SHARED X86TemplateEntry x86_template_storage[BUSTER_X86_TEMPLATE_TABLE] __attribute__((aligned(64)));
 static X86TemplateEntry* const x86_templates = x86_template_storage + BUSTER_X86_TEMPLATE_PADDING;
-BUSTER_X86_SHARED BUSTER_BAKED bool x86_encoder_initialized;
+BUSTER_X86_SHARED bool x86_encoder_initialized;
 // The same for 32-bit addresses (x86_encode_address32): the templates of the forms with a memory operand have a 67.
 BUSTER_X86_SHARED X86TemplateEntry x86_template_storage_address32[BUSTER_X86_TEMPLATE_TABLE] __attribute__((aligned(64)));
 static X86TemplateEntry* const x86_templates_address32 = x86_template_storage_address32 + BUSTER_X86_TEMPLATE_PADDING;
@@ -5849,7 +5846,7 @@ static bool build_mode_templates(X86EncoderMode encoder, X86TemplateEntry* templ
     return result;
 }
 
-// Builds x86_encode's table, unless it is built already (baked, or an earlier call's).
+// Builds x86_encode's table, unless an earlier call built it.
 static bool x86_encoder_initialize(void)
 {
     if (!x86_encoder_initialized)

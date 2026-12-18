@@ -11,7 +11,7 @@ reference_directory=''
 capture_output=''
 child=''
 command_status=0
-cases=(baked link invalid run)
+cases=(link invalid run)
 producer_fields=(configuration flags target link-inputs generated-inputs.sha256 cmake-cache sources source)
 reference_fields=(configuration flags target sources source)
 
@@ -43,7 +43,7 @@ finish()
     wait || true
     cleanup || status=1
     if [ "$status" -ne 0 ] && [ -n "$capture_output" ]; then
-        printf 'format\tbuster-zen5-qualification-v2\nstatus\tpartial\n' > "$capture_output/state.tsv"
+        printf 'format\tbuster-zen5-qualification-v3\nstatus\tpartial\n' > "$capture_output/state.tsv"
         rm -f -- "$capture_output/files.sha256"
     fi
     exit "$status"
@@ -90,7 +90,7 @@ files()
     for side in "${sides[@]}"; do
         for name in "${producer_fields[@]}"; do printf 'producer-records/%s-%s\n' "$side" "$name"; done
         for name in "${reference_fields[@]}"; do printf 'reference-%s-%s\n' "$side" "$name"; done
-        for suffix in stdout stderr supervisor.log; do printf 'bake-%s.%s\n' "$side" "$suffix"; done
+        for suffix in stdout stderr supervisor.log; do printf 'start-%s.%s\n' "$side" "$suffix"; done
         for product in reference prepared; do
             printf '%s/%s/program\n' "$side" "$product"
             for name in "${cases[@]}"; do
@@ -173,21 +173,20 @@ validate_records()
         printf '%s\n%s\n' "$(field "$output/identity.tsv" "$side")" "$(field "$output/identity.tsv" "${side}_tree")" > "$work/source"
         cmp -s -- "$work/source" "$output/reference-$side-source" || fail 'reference source differs from bundle identity'
         cmp -s -- "$work/source" "$output/producer-records/$side-source" || fail 'producer source differs from bundle identity'
-        test -s "$output/bake-$side.supervisor.log" || fail 'empty baking supervision record'
+        test -s "$output/start-$side.supervisor.log" || fail 'empty first-run supervision record'
         for product in reference prepared; do
             test -s "$output/$side/$product/program" || fail 'empty linked executable'
             for name in "${cases[@]}"; do test -s "$output/$side/$product/$name.supervisor.log" || fail 'empty command supervision record'; done
         done
     done
-    awk -F '\t' 'NR == 1 { valid = NF == 2 && $1 == "residual_baking_seconds" && $2 ~ /^[0-9]+$/ }
-        NR == 2 { valid = valid && NF == 2 && $1 == "native_qualification_seconds" && $2 ~ /^[0-9]+$/ }
-        NR == 3 { valid = valid && NF == 2 && $1 == "reference_preparation_seconds" && ($2 == "unknown" || $2 ~ /^[0-9]+$/) }
-        NR == 4 { valid = valid && $0 == "lock_occupation_seconds\tunknown" }
-        END { exit !valid || NR != 4 }' "$output/native-costs.tsv" || fail 'invalid native cost record'
+    awk -F '\t' 'NR == 1 { valid = NF == 2 && $1 == "native_qualification_seconds" && $2 ~ /^[0-9]+$/ }
+        NR == 2 { valid = valid && NF == 2 && $1 == "reference_preparation_seconds" && ($2 == "unknown" || $2 ~ /^[0-9]+$/) }
+        NR == 3 { valid = valid && $0 == "lock_occupation_seconds\tunknown" }
+        END { exit !valid || NR != 3 }' "$output/native-costs.tsv" || fail 'invalid native cost record'
 }
 
 # Every target command runs under the existing subreaper. Its log stays separate from compared diagnostics.
-# Returning only after wait also prevents baking, command failure or cancellation from leaving descendants alive.
+# Returning only after wait also prevents a command failure or cancellation from leaving descendants alive.
 supervise()
 {
     local prefix=$1 seconds=$2
@@ -219,13 +218,13 @@ capture_command()
 
 capture()
 {
-    local bundle=$1 output=$2 started=$SECONDS bake_started baking_seconds
+    local bundle=$1 output=$2 started=$SECONDS
     local current builds side product compiler reference source binary before name target tree
     test ! -e "$output" && test ! -L "$output" || fail 'capture destination already exists'
     mkdir -p -- "$output"
     output=$(realpath "$output")
     capture_output=$output
-    printf 'format\tbuster-zen5-qualification-v2\nstatus\tpartial\n' > "$output/state.tsv"
+    printf 'format\tbuster-zen5-qualification-v3\nstatus\tpartial\n' > "$output/state.tsv"
     # Record even early failed admission attempts. There is deliberately no runtime bypass for this gate.
     work=$(mktemp -d "${RUNNER_TEMP:?}/zen5-qualification.XXXXXXXX")
     current=${BUSTER_COMPILER:?}
@@ -250,18 +249,15 @@ capture()
     clang -c "$root/tests/ci/zen5-bundle/invalid.s" -o "$work/invalid.o"
     printf 'side\tproduct\tcase\tstatus\n' > "$output/results.tsv"
     printf 'side\tproduct\tinput_sha256\texecutable_sha256\n' > "$output/binaries.tsv"
-    bake_started=$SECONDS
     for side in "${sides[@]}"; do
         # All full resource copies stay below RUNNER_TEMP.
         cp -R -- "$bundle/$side" "$work/$side"
         binary="$work/$side/build/compiler"
         hash "$binary" > "$work/input-$side.sha256"
-        supervise "$output/bake-$side" 30 "$binary" bake-tables "$binary.baked"
-        [ "$command_status" -eq 0 ] || fail "baking $side failed"
-        chmod 0755 "$binary.baked"
-        mv -- "$binary.baked" "$binary"
+        # The binary's first run, which must start on the qualified CPU.
+        supervise "$output/start-$side" 30 "$binary" --help
+        [ "$command_status" -eq 0 ] || fail "the first run of $side failed"
     done
-    baking_seconds=$((SECONDS-bake_started))
     for side in "${sides[@]}"; do
         source=$root
         if [ "$side" = base ]; then source="$builds/base"; fi
@@ -288,7 +284,6 @@ capture()
             printf '%s\t%s\t%s\t%s\n' "$side" "$product" "$before" "$(hash "$compiler")" >> "$output/binaries.tsv"
             local directory="$output/$side/$product"
             mkdir -p "$directory"
-            capture_command baked "$compiler" test-baked-tables
             # Identical paths avoid inventing a diagnostic normalization rule; retain each executable afterward.
             rm -f -- "$work/program" "$work/invalid"
             capture_command link "$compiler" link-foreign -static -e _start -o "$work/program" "$work/program.o"
@@ -297,13 +292,13 @@ capture()
             capture_command run "$work/program"
         done
     done
-    printf 'residual_baking_seconds\t%s\nnative_qualification_seconds\t%s\nreference_preparation_seconds\t%s\nlock_occupation_seconds\tunknown\n' \
-        "$baking_seconds" "$((SECONDS-started))" "${BUSTER_REFERENCE_PREPARATION_SECONDS:-unknown}" > "$output/native-costs.tsv"
+    printf 'native_qualification_seconds\t%s\nreference_preparation_seconds\t%s\nlock_occupation_seconds\tunknown\n' \
+        "$((SECONDS-started))" "${BUSTER_REFERENCE_PREPARATION_SECONDS:-unknown}" > "$output/native-costs.tsv"
     inventory "$output" no
     validate_records "$output"
     # Every supervised wait completed. Clean derived executables and source copies before publishing success.
     cleanup
-    printf 'format\tbuster-zen5-qualification-v2\nstatus\tcomplete\n' > "$output/state.tsv"
+    printf 'format\tbuster-zen5-qualification-v3\nstatus\tcomplete\n' > "$output/state.tsv"
     manifest "$output" > "$output/files.sha256"
     printf 'capture_digest=%s\n' "$(hash "$output/files.sha256")" >> "${GITHUB_OUTPUT:?}"
 }
@@ -322,7 +317,7 @@ report()
     inventory "$output" yes
     manifest "$output" > "$work/manifest"
     cmp -s -- "$work/manifest" "$output/files.sha256" || fail 'capture contents do not match the independent seal'
-    printf 'format\tbuster-zen5-qualification-v2\nstatus\tcomplete\n' > "$work/state"
+    printf 'format\tbuster-zen5-qualification-v3\nstatus\tcomplete\n' > "$work/state"
     cmp -s -- "$work/state" "$output/state.tsv" || fail 'incomplete qualification capture'
     validate_records "$output"
     review="$output.report"

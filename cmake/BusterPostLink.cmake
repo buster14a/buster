@@ -1,16 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 #
-# The step after each link: cmake -DINPUT=LINKED -DOUTPUT=EXECUTABLE -DBAKE=0|1 -DNM=PATH
+# The step after each link: cmake -DINPUT=LINKED -DOUTPUT=EXECUTABLE -DNM=PATH
 # [-DPADDING=1 [-DUNSHIFTED=EXECUTABLE [-DMOVED=1 -DSHIFT=BYTES]]]
 # -P BusterPostLink.cmake
 #
-# Writes OUTPUT from the linked INPUT, which it leaves as it is, so that an unchanged build links nothing. With BAKE,
-# INPUT writes itself with the backend's tables built (bake-tables, src/buster/compiler/baked.c, #590), so that a
-# compile starts with them rather than building them: about 2 ms of a small file's compile on a Xeon VM whose kernel
-# only madvises huge pages. TSan and MSan PIEs verify their tables in a second process at a different load address.
-# Status 77 keeps a cold executable, including fuzzing builds and hosts with a fixed PIE address. A verification
-# failure stops the build before publication.
+# Writes OUTPUT, a copy of the linked INPUT, which it leaves as it is, so that an unchanged build links nothing. (The
+# step baked the encoder's tables into the copy, #590, until #5396 deleted the encoder.)
 #
 # The executable must not reference the stack canary's runtime (#916): -fno-stack-protector pins the policy, and this
 # checks that the toolchain's configured default didn't add it back, in the compiler's objects (-DOBJECTS=LIST), or
@@ -27,7 +23,7 @@
 
 cmake_minimum_required(VERSION 3.25)
 
-foreach(name INPUT OUTPUT BAKE NM)
+foreach(name INPUT OUTPUT NM)
     if(NOT DEFINED ${name})
         message(FATAL_ERROR "BusterPostLink.cmake: ${name} is required")
     endif()
@@ -41,47 +37,10 @@ function(post_link_fail message)
     message(FATAL_ERROR "${message}")
 endfunction()
 
-set(baked FALSE)
-if(BAKE)
-    execute_process(COMMAND "${INPUT}" bake-tables "${partial}" --stage-pie RESULT_VARIABLE status
-        OUTPUT_VARIABLE bake_output OUTPUT_STRIP_TRAILING_WHITESPACE)
-    if(status STREQUAL "78")
-        if(NOT bake_output MATCHES "^0x[0-9a-f]+$")
-            post_link_fail("the PIE baker did not report its table address")
-        endif()
-        # Sanitizers can relaunch with a fixed mapping. Independent starts from the build driver avoid inheriting
-        # that choice from the baker. Only an equal mapping is retryable. Every accepted image rebuilds its tables.
-        # Eight starts still left 8 of 18 hosted TSan products cold. A later independent mapping can verify
-        # the same image for every shard, while a host with a fixed mapping must eventually use its cold link.
-        set(max_starts 32)
-        foreach(attempt RANGE 1 ${max_starts})
-            execute_process(COMMAND "${partial}" test-baked-tables --verify-pie "${bake_output}" RESULT_VARIABLE status)
-            if(status STREQUAL "0")
-                message(STATUS "verified PIE tables on independent start ${attempt}")
-            endif()
-            if(NOT status STREQUAL "77")
-                break()
-            endif()
-        endforeach()
-        if(status STREQUAL "77")
-            message(STATUS "PIE verifier used the baker's mapping on all ${max_starts} starts; using cold tables")
-        endif()
-    elseif(NOT bake_output STREQUAL "")
-        message("${bake_output}")
-    endif()
-    if(status STREQUAL "0")
-        set(baked TRUE)
-    elseif(NOT status STREQUAL "77")
-        post_link_fail("${INPUT} couldn't bake its tables")
-    endif()
-endif()
-if(NOT baked)
-    file(REMOVE "${partial}")
-    # The copy keeps the linked file's permissions.
-    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy "${INPUT}" "${partial}" RESULT_VARIABLE status)
-    if(NOT status EQUAL 0)
-        post_link_fail("couldn't copy ${INPUT}")
-    endif()
+# The copy keeps the linked file's permissions.
+execute_process(COMMAND "${CMAKE_COMMAND}" -E copy "${INPUT}" "${partial}" RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+    post_link_fail("couldn't copy ${INPUT}")
 endif()
 
 # Only shifted links and the no-objects fallback need the executable's full symbol table. Ordinary links check

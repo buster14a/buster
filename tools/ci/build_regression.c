@@ -30,15 +30,15 @@
 //   - a clean --all during a build waits for it, and then removes every tree and the published files;
 //   - a fresh ./build.sh --config Release builds and publishes the Release executable and its configuration's compile
 //     commands, splits the executable unit alone after the optimizer, and leaves no temporary file behind;
-//   - an unchanged build configures, compiles, links, bakes and publishes nothing;
+//   - an unchanged build configures, compiles, links and publishes nothing;
 //   - an edited unit, an included .c and a header rebuild their dependents alone (Ninja's plan against its depfiles),
-//     and an edited unit is compiled, linked, baked and published alone;
+//     and an edited unit is compiled, linked and published alone;
 //   - Debug and Release share the tree, and switching back builds nothing and publishes that configuration's file;
 //   - the Develop configuration builds its units in parts beside them without changing Release's executable, leaves the
 //     benchmark units out with stand-ins that name Release, rebuilds an appended function's one part, links the
 //     shared libraries Release's executable links, is what ./build.sh builds without --config, and after a series of edits
 //     is the same file a clean build makes;
-//   - BUSTER_BAKE reruns the post-link step alone, both ways, and BUSTER_LINKER the link, as does a BUSTER_LINKER
+//   - BUSTER_LINKER reruns the link, as does a BUSTER_LINKER
 //     symlink that names another linker afterwards (#4212);
 //   - a failed post-link step, a failed compile, an interrupt of the build's process group and a termination of
 //     build.sh alone publish nothing and leave nothing running, a clean of the tree during its build waits for the
@@ -1196,7 +1196,6 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
 {
     const OwnershipBoundary files[] = {
         { "src/buster/compiler/executable_impl.c", "main_unit_dynamic.c main_unit_executable.c", false },
-        { "src/buster/compiler/baked.c", "main.c", false },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c", false },
     };
     ownership_report(units, ownership_boundaries(units, graph, files, sizeof(files) / sizeof(files[0])));
@@ -1618,7 +1617,7 @@ static void check_incremental(void)
     {
         fail("an unchanged build configured the tree or published again");
     }
-    pass("an unchanged build compiles, links, bakes and publishes nothing");
+    pass("an unchanged build compiles, links and publishes nothing");
 
     check_ownership(tree, "Release");
 
@@ -1666,7 +1665,6 @@ static void check_incremental(void)
         { "src/buster/compiler/profile_test.c", "main.c " },
         { "src/buster/compiler/parallel_test.c", "main.c " },
         { "src/buster/compiler/call_graph_test.c", "main.c " },
-        { "src/buster/compiler/baked.c", "main.c " },
         { "src/buster/compiler/import_test.c", "main_unit_link.c " },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c " },
         { "src/buster/compiler/foreign_test.c", "main_unit_executable.c " },
@@ -1734,7 +1732,7 @@ static void check_incremental(void)
     {
         fail("an edited unit ran %s", names);
     }
-    pass("an edited unit is compiled, linked, baked and published alone");
+    pass("an edited unit is compiled, linked and published alone");
 }
 
 static void check_configurations(void)
@@ -1767,18 +1765,6 @@ static void check_configurations(void)
     BUSTER_BUILD("build", "--config", "Release");
     pass("Debug and Release share the tree and switch without building");
 
-    static const char* const bakes[][2] = { { "BUSTER_BAKE=0", 0 }, { "BUSTER_BAKE=1", 0 } };
-    for (uint32_t i = 0; i < 2; i += 1)
-    {
-        snapshot(&before);
-        BUSTER_BUILD_ENV(bakes[i], "build", "--config", "Release");
-        ran_since(&before, names, sizeof(names));
-        if (strcmp(compiler_outputs(names), "compiler ") != 0)
-        {
-            fail("%s ran %s", bakes[i][0], names);
-        }
-    }
-    pass("BUSTER_BAKE reruns the post-link step alone, both ways");
     // GNU ld, which auto never takes by its path (a static build's is lld, then mold, then clang's default): another
     // linker than auto's, whichever of them this runner has.
     char* bfd[] = { "sh", "-c", "command -v ld.bfd", 0 };
@@ -2056,8 +2042,8 @@ static void check_develop(void)
     {
         fail("Develop's benchmark-lanes didn't fail naming the Release configuration: %s", read_file(benchmark_log).data);
     }
-    char* baked[] = { develop, "test-baked-tables", 0 };
-    Text log = capture(baked);
+    char* started[] = { develop, "--help", 0 };
+    Text log = capture(started);
     free(log.data);
     pass("Develop builds in parts beside Release, which it leaves as it was, and its benchmark commands name Release");
 
@@ -2617,8 +2603,8 @@ static void check_experiments(void)
     }
     char shifted[PATH_MAX + 16];
     snprintf(shifted, sizeof(shifted), "%s/compiler-64", directory);
-    char* baked[] = { shifted, "test-baked-tables", 0 };
-    if (same_bytes(shifted, "build/compiler") || run("/dev/null", 0, baked) != 0)
+    char* started[] = { shifted, "--help", 0 };
+    if (same_bytes(shifted, "build/compiler") || run("/dev/null", 0, started) != 0)
     {
         fail("compiler-64 is build/compiler, or doesn't run");
     }
@@ -2634,7 +2620,7 @@ static void on_signal(int number)
 }
 
 // Exercise the production buster_link function in a tiny project: it builds actual linked outputs without recompiling
-// the compiler. The post-link copies stand in for baking and check that relinking propagates to downstream outputs.
+// the compiler. The post-link copies check that relinking propagates to downstream outputs.
 static void check_compile_commands(void)
 {
     char directory[PATH_MAX];
@@ -2794,78 +2780,6 @@ static void driver_function(FILE* file, const Text* script, const char* name)
     {
         fail("can't extract build.sh's %s", name);
     }
-}
-
-// Model the independent instrumented starts at the real post-link entry point. Identical mappings (77) alone
-// may retry or fall back. A damaged candidate or an incomplete handoff must leave no output.
-static void check_post_link_pie(void)
-{
-    char directory[PATH_MAX];
-    snprintf(directory, sizeof(directory), "%s/post-link-pie", work);
-    if (mkdir(directory, 0755) != 0 || chdir(directory) != 0)
-    {
-        fail("can't make the PIE post-link fixture");
-    }
-    const char* linked =
-        "#!/bin/sh\nset -eu\n"
-        "case $1 in\n"
-        "bake-tables)\n"
-        "    test \"$3\" = --stage-pie\n"
-        "    cp \"$0\" \"$2\"\n"
-        "    echo '# staged' >> \"$2\"\n"
-        "    echo \"$ADDRESS\"\n"
-        "    exit \"$BAKER\" ;;\n"
-        "test-baked-tables)\n"
-        "    test \"$2 $3\" = '--verify-pie 0x1234'\n"
-        "    printf x >> starts\n"
-        "    count=$(wc -c < starts)\n"
-        "    test \"$count\" -gt \"$EQUAL\" || exit 77\n"
-        "    exit \"$VERIFIER\" ;;\n"
-        "*) exit 1 ;;\nesac\n";
-    write_file("linked", linked, 0755);
-    char staged[1024];
-    snprintf(staged, sizeof(staged), "%s# staged\n", linked);
-    write_file("staged", staged, 0755);
-    char input[PATH_MAX + 32], output[PATH_MAX + 32], script[PATH_MAX];
-    snprintf(input, sizeof(input), "-DINPUT=%s/linked", directory);
-    snprintf(output, sizeof(output), "-DOUTPUT=%s/product", directory);
-    snprintf(script, sizeof(script), "%s/cmake/BusterPostLink.cmake", root);
-    char* command[] = { "cmake", input, output, "-DBAKE=1", "-DNM=true", "-P", script, 0 };
-    static const struct
-    {
-        const char* environment[5];
-        size_t starts;
-        const char* product;
-    } cases[] = {
-        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=2", "VERIFIER=0", 0 }, 3, "staged" },
-        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=8", "VERIFIER=0", 0 }, 9, "staged" },
-        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=31", "VERIFIER=0", 0 }, 32, "staged" },
-        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=32", "VERIFIER=0", 0 }, 32, "linked" },
-        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=15", "VERIFIER=1", 0 }, 16, 0 },
-        { { "BAKER=78", "ADDRESS=0x1234", "EQUAL=1", "VERIFIER=1", 0 }, 2, 0 },
-        { { "BAKER=78", "ADDRESS=bad", "EQUAL=0", "VERIFIER=0", 0 }, 0, 0 },
-        { { "BAKER=77", "ADDRESS=", "EQUAL=0", "VERIFIER=0", 0 }, 0, "linked" },
-        { { "BAKER=0", "ADDRESS=", "EQUAL=0", "VERIFIER=0", 0 }, 0, "staged" },
-    };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
-    {
-        write_file("starts", "", 0644);
-        write_file("product", "old executable\n", 0755);
-        const int status = run("post-link.log", cases[i].environment, command);
-        const bool published = access("product", F_OK) == 0;
-        if ((status == 0) != (cases[i].product != 0) || published != (status == 0) || access("product.partial", F_OK) == 0 ||
-            (size_t)status_of("starts").st_size != cases[i].starts ||
-            (published && (access("product", X_OK) != 0 || !same_bytes(cases[i].product, "product"))))
-        {
-            fputs(read_file("post-link.log").data, stderr);
-            fail("PIE post-link fixture %zu returned %d or published the wrong output", i, status);
-        }
-    }
-    if (chdir(root) != 0)
-    {
-        fail("can't return to %s", root);
-    }
-    pass("PIE post-link verification retries equal mappings and refuses invalid images before publication");
 }
 
 // Real publication in disposable trees, with only cp/ln wrapped to count work and inject partial staging failures.
@@ -3912,8 +3826,8 @@ static void check_parallel_codegen_compiler(void)
     char tree[PATH_MAX];
     snprintf(tree, sizeof(tree), "%.*s", directory, path);
     check_parallel_codegen_start_order(path, tree);
-    char* baked[] = { path, "test-baked-tables", 0 };
-    output = capture(baked);
+    char* started[] = { path, "--help", 0 };
+    output = capture(started);
     free(output.data);
     const struct stat compiler = status_of(path);
     BUSTER_BUILD_ENV(settings, "build", "--config", "Release");
@@ -3921,7 +3835,7 @@ static void check_parallel_codegen_compiler(void)
     {
         fail("an unchanged build of the compiler in parts regenerated or failed to publish its executable");
     }
-    pass("the full compiler in parts links its units, puts the start's functions first, passes baking/canary checks and reuses its unchanged executable");
+    pass("the full compiler in parts links its units, puts the start's functions first, passes its canary check and reuses its unchanged executable");
 }
 
 // The fixtures that build no compiler: the guarded roots' preprocessing, the target rows' bounds, build.sh's helpers and
@@ -3930,7 +3844,6 @@ static void check_fixtures(void)
 {
     check_standalone_preprocessing();
     check_driver();
-    check_post_link_pie();
     check_toolchain();
     check_codegen_system_libraries();
     check_parallel_codegen();
@@ -4077,7 +3990,6 @@ int main(int argc, char** argv)
     if (driver_only)
     {
         check_driver();
-        check_post_link_pie();
         check_toolchain();
     }
     if (codegen_only)

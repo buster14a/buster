@@ -49,9 +49,9 @@ identity()
     toolchain_digest=$("$reader" tree-digest "$bundle/toolchain")
     sysroot_digest=$("$reader" tree-digest "$bundle/sysroot")
     {
-        printf 'format\tbuster-zen5-bundle-v2\nrepository\t1421805693\nrun\t42\nattempt\t1\n'
+        printf 'format\tbuster-zen5-bundle-v3\nrepository\t1421805693\nrun\t42\nattempt\t1\n'
         printf 'head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\n' "$head" "$head" "$comparison" "$tree"
-        printf 'target\tznver5\nconfig\tRelease\nbake\tdeferred\n'
+        printf 'target\tznver5\nconfig\tRelease\n'
         printf 'toolchain\t%s\nsysroot\t%s\nharness\t%s\nrecipe\t%s\n' "$toolchain_digest" "$sysroot_digest" "$harness" "$digest"
     } > "$work/expected.tsv"
 }
@@ -136,7 +136,7 @@ for spec in 'run 43' 'attempt 2' "head $base" "head_tree $base" "harness $base" 
     awk -F '\t' -v OFS='\t' -v key="$key" -v value="$value" '{ if ($1 == key) $2 = value; print }' "$work/plain.tsv" > "$work/expected.tsv"
     reject "changed expected $key" "$reader" verify "$bundle" "$work/expected.tsv"
 done
-for spec in 'format other' 'format buster-zen5-bundle-v1' 'repository 1' 'target native' 'config Debug' 'bake baked' 'run 0' 'attempt 01' 'base invalid' 'head INVALID'; do
+for spec in 'format other' 'format buster-zen5-bundle-v2' 'repository 1' 'target native' 'config Debug' 'run 0' 'attempt 01' 'base invalid' 'head INVALID'; do
     read -r key value <<< "$spec"
     awk -F '\t' -v OFS='\t' -v key="$key" -v value="$value" '{ if ($1 == key) $2 = value; print }' "$work/plain.tsv" > "$work/expected.tsv"
     reject "invalid identity $key=$value" "$reader" verify-identity "$work/expected.tsv"

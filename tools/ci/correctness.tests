@@ -49,8 +49,6 @@ fi
 "$BUSTER_COMPILER" test-object-writer --cross-check
 == Test the runner
 "$BUSTER_COMPILER" test-parallel
-== Test the backend's baked tables
-"$BUSTER_COMPILER" test-baked-tables
 == Test zlib decompression of debug sections against gzip's streams
 "$BUSTER_COMPILER" test-inflate
 == Test zstd decompression of debug sections against the reference encoder's frames

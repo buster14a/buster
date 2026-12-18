@@ -322,42 +322,12 @@ other positions (a `67`, REX2's payload, the decorations' override).
 the same per-entry pass that writes its halves the other way around, rather
 than by one 1.6 MB copy afterwards.
 
-`x86_encode`'s table is baked (#590): build.sh has the linked executable
-write itself with the table built (`bake-tables`, `baked.c`), in a section of
-its own (`buster_baked`, `baked.h`) with `x86_encoder_initialized` true, so a
-compile's process starts with it and reads the pages it touches from the page
-cache, shared with every other process, rather than building 25,062 templates
-and their marked copies and clearing 3.2 MB of pages.
-- **What's baked.** The section holds everything the backend's initializers
-  write: this table, the x86 semantics' tables and the x86 disassembler's
-  tables (`baked.c`; before #5156 deleted the C compile path, it also held the
-  checker unit's copies of Tier 0's, the Zen 5 cost model's and the unwind
-  templates). It is writable
-  data with file bytes, at the same fixed addresses, so the encoder's
-  loop still reads `x86_templates` as a constant address.
-- **Checked.** The bake zeroes the section, runs the initializers, and
-  refuses (failing the build) if they wrote any byte of the image's writable
-  memory outside the section, but the GOT, which the loader fills as functions
-  are first called. Its first run found Tier 0's window and vector tables and
-  the Zen 5 cost model's tables that a list made by hand had missed.
-  `test-baked-tables` makes the same check in any executable, and in a baked
-  one that a fresh build gives the file's bytes and build ID; a missing section
-  fails it. `test-x86-encoder` compares every entry of the table it starts with
-  against `build_mode_template`'s.
-- **Cold initialization.** A fuzzing PIE, a link without the post-link step
-  and `BUSTER_BAKE=0` build the tables on first use. A TSan or MSan PIE
-  can start with the tables after a second instrumented process reproduces
-  the full section at a different load address. Benchmark units and the
-  other modes' tables (32-bit addresses, APX, 32- and 16-bit modes), which no
-  compile reads.
-- **Before a build,** `x86_templates_prepare` commits the ranges it writes
-  (`MADV_POPULATE_WRITE`), one call per range, both ends rounded out to pages,
-  rather than a fault per page.
-- **Why not huge pages.** #1027 gave the table huge pages where it filled
-  750 KB of one, with 2 MB margins in `.bss`. A baked table needs neither: a
-  compile faults in only the pages its forms touch, through the page cache's
-  fault-around. On a Xeon VM with `madvise`, `hello.c`'s `backend-setup` fell
-  from 2.63 ms to 0.014 ms ([compile-time.md](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/compile-time.md), "Baked tables").
+`x86_encoder_initialize` builds `x86_encode`'s table on first use. It was baked
+into the executable's file (#590) until #5396 deleted the bake: since #5383 no
+product command encodes, and the generated test programs build it once.
+Before a build, `x86_templates_prepare` commits the ranges it writes
+(`MADV_POPULATE_WRITE`), one call per range, both ends rounded out to pages,
+rather than a fault per page.
 
 ### VEX and EVEX
 
