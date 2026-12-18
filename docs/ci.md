@@ -2,10 +2,10 @@
 
 Every change reaches `main` through the merge queue (#1430). The queue's
 candidate for it runs the complete hosted contract on its exact commit before
-it merges: the `native` plain row, across its drawn items, the vector pool (plain
-and three sanitizer configurations, which replaced the `native` sanitizer rows,
-#2032, and the `x86-64` rows, which went with the scalar host, #2924), the
-three fuzz campaigns, and each auxiliary workflow its change touches (see "The
+it merges: the vector pool (plain and three sanitizer configurations, which
+replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
+with the scalar host, #2924; its plain configuration replaced the `native` plain
+row, #5464), the performance readers' one job, the three fuzz campaigns, and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -38,10 +38,11 @@ measurements run in the 02:00-08:00 window as its first-parent state's (see
 with an all-skipped suite: only pre-merge PRs can use the no-code exemption.
 
 The workflow in `.github/workflows/9700x.yml` runs correctness tests on
-GitHub-hosted `ubuntu-26.04` runners. Its matrix builds the triggering revision
-with `BUSTER_HOST_ARCH=native`; on a pull request, the row is the vector row,
-`BUSTER_HOST_ARCH=vector` (see "The vector row", #2033), which the runs that run
-the sanitizer rows have too, beside `native`, with its sanitizer configurations.
+GitHub-hosted `ubuntu-26.04` runners. Its matrix is the vector row alone,
+`BUSTER_HOST_ARCH=vector` (see "The vector row", #2033): its plain configuration
+on a pull request and in a plain-scope run, all four configurations otherwise.
+The `native` plain row ran beside it until #5464, which dropped it as a
+duplicate of the vector plain configuration (see "The native row").
 The `x86-64` rows, the scalar host's, are gone (#2924, the owner's decision on
 2026-11-17). All use the current
 official stable LLVM 23.1.4 release, including its LLVM object/DWARF tools and
@@ -76,8 +77,14 @@ runs the row's inventory as its configuration's items, a qualifying runner each
 the row's own costs on a hosted runner, the costliest first, each to the shard
 that would end the earliest with it, the same deal on every shard's runner, so
 that a row's shards run every command once ([parallel guide](commands/parallel.md)). Each
-configuration runs as 4 items (#2031; [Shard costs](commands/ci.md#shard-costs)
-has the tables and the plans). Unsharded, a plain row's test step took 14.6
+configuration ran as 4 items (#2031; [Shard costs](commands/ci.md#shard-costs)
+has the tables and the plans) and runs as 1 since #5464: after #5396 the
+inventory is 15 linker commands, and on PR run 50361712826 and queue run
+50361559557 an item's setup (27-48 s), builder build (6-25 s), product publish
+and wait (up to 39 s) outweighed its share of the suite, so one runner per
+configuration finishes about as soon and draws a quarter of the runners. With one
+item the builder publishes no product for other items to wait for
+(`BUSTER_VECTOR_SHARDS` 1 skips the cross-VM publish). Unsharded, a plain row's test step took 14.6
 minutes of its 18-minute job on one 4-CPU runner, and the MSan rows took up to
 98 minutes. The `native` plain row's items each build the compiler themselves,
 since a native build must run on the CPU model it was built for, which hosted
@@ -86,11 +93,12 @@ owner's go-ahead on 2026-11-14): their 13 shards each built an instrumented
 compiler, 5 to 11 minutes, and on 160 merge-queue candidates the `native`
 shards took 316 of a merged candidate's 912 runner-minutes, its MSan or TSan
 row finishing last in 18 of 43 (#2703). The vector row's sanitizer
-configurations test the vector path under each detector. A row's once-only
-steps (the baseline fallback checks, the constrained arenas on the `native` row
-and the performance readers) run in its item 1, which the deal
-gives that much less of the inventory (its table's `#: first-shard`), and each
-item's sanitizer reports are an artifact of its own.
+configurations test the vector path under each detector. The constrained
+arenas, once-only, run on the vector plain configuration's item 1 (the `native`
+row's until #5464); the performance readers, which need no AVX-512 runner, run
+once in their own job (`performance`, `First-party performance readers`), on a
+pull request that changes their inputs and on every candidate. Each item's
+sanitizer reports are an artifact of its own.
 
 Standard `ubuntu-26.04` runners do not promise a particular CPU model or this
 feature set. The vector row draws runners until one whose CPU qualifies runs
@@ -260,9 +268,11 @@ The hosted selector job runs that test before any hardware admission, and the
 selector's own policy mutants pin the draft guard and ready/draft triggers.
 The evidence result it reads is the `evidence` job's where the CI glue's
 fixtures (the `glue` job, `CI glue fixtures`) did what the event requires:
-passed on a pull request and a merge-queue candidate, which alone run them,
-and skipped elsewhere (`qualification_evidence`, which the self-test checks
-for every event and both results).
+passed on a merge-queue candidate, and on a pull request whose selector chose
+them (`glue`), skipped elsewhere (`qualification_evidence`, which the self-test
+checks for every event, selection and result). The performance readers' job
+(`performance`) is read the same way: passed where `performance` selected it,
+skipped where the selector left it out.
 
 A pull request's run stops at its first failure. Its two test rows' shards fail
 fast, and its tests wait for the policy job (`Measurement storage policy`: the
@@ -283,6 +293,19 @@ temporary directories, which the required aggregate waits for. In the evidence j
 about 4 minutes (merge-queue run 43481767714: 236 s of its 246 s, the rows
 starting at 298 s), when neither a pull request nor a candidate uses the
 9700X; a candidate's pull request has passed the same fixtures.
+A pull request runs the glue job only when it changes the glue's inputs
+(#5464; `BUSTER_CHANGES_GLUE_PATHS` in `tools/ci/changes.c`: the workflows,
+`tools/ci/`, `tests/ci/`, the build files and the few compiler sources the
+fixtures build); every candidate runs it, so main never skips it. On PR run
+50361712826 it was the critical path, 137 s against 58-87 s for the vector items.
+Its fixtures' CPU time, about 400 s on that run, bounds the job on a 4-CPU
+runner near 100 s however they are parallelized, so #5464's 70 s target is out
+of reach without dropping fixtures. #5464 cut what was repeated instead:
+`bench-request.sh`'s cases compiled the controller's recipe reader (`bench-run.c`
+with `changes.c`) once each, 17 of its report cases alone 63 s of its 109 s on a
+4-CPU VM; the fixtures now build it once per controller (`BENCH_READER_CACHE`,
+keyed by the sources' SHA-256; unset in the workflows), and the sanitized `bench.c`
+builds beside the plain one, 109 s to 62 s alone.
 The glue job has a 20-minute limit for the full offline fixture inventory,
 including its deliberate timeout tests and cleanup. Every selected fixture
 must finish successfully; cancellation or timeout makes qualification fail.
@@ -446,26 +469,26 @@ has failed some runs and not others (#2033's review). The owner's decision D3
 emulation**: the workflow starts hosted jobs until enough of them draw a CPU
 that runs the vector path.
 
-**Scope.** The row's configurations are its sanitizers, each with 4 items,
-its shards, which one pool of draws holds:
+**Scope.** The row's configurations are its sanitizers, each with 1 item
+since #5464 (4 before), which one pool of draws holds:
 
-- A pull request: the plain configuration alone (`none`, 4 items), its one
-  row, in place of `native`.
+- A pull request, and the `plain` scope (nightly backlog runs and admitted
+  snapshot runs): the plain configuration alone (`none`, item `n1`).
 - The runs that run the sanitizer rows (merge-queue candidates, full
-  dispatches, the nightly snapshot's deferred run; before the queue, pushes
-  before the nightly mode): the plain and the three sanitizer configurations
-  (`none address thread memory`, 16 items), beside the `native` plain row,
-  which alone of the `native` rows stays (#2032).
-- Elsewhere (nightly backlog runs and admitted snapshot runs, the `plain`
-  scope; before the queue, pushes in the nightly mode): no vector row. Their
-  `native` row stays, and `tools/ci/nightly.c` credits it by its own verdict
-  (see "The native row"), which the vector row's verdict doesn't stand for.
+  dispatches, the nightly snapshot's deferred run): the plain and the three
+  sanitizer configurations (`none address thread memory`, 4 items).
 
-Outside pull requests the test job's matrix adds the row with `include`: one
-call of the row workflow, whose `sanitizer` lists the configurations
-(`BUSTER_VECTOR_CONFIGURATIONS`); on a pull request it is the matrix's own row.
+Until #5464 the `native` plain row ran beside it outside pull requests, and
+was the plain scope's only row; the vector plain configuration's verdict now
+stands for it in `tools/ci/nightly.c`'s plain verdict and the merge queue's
+coverage (see "The native row").
 
-**The native row** (#2924). Once the host requires AVX-512, a `-march=native`
+The test job's matrix is that one row: one call of the row workflow, whose
+`sanitizer` lists the configurations (`BUSTER_VECTOR_CONFIGURATIONS`).
+
+**The native row** (#2924; out of the matrix since #5464, which kept the row
+workflow's `native` capability, its costs table and the readers of its
+historical verdicts). Once the host requires AVX-512, a `-march=native`
 build can't run on a hosted CPU without it, so the native plain row draws its
 runners as the vector row does (the owner's choice on 2026-11-17): the same
 probe, items `n1` to `n4` (the `none` configuration), 3 candidates per item in
@@ -477,8 +500,12 @@ by the row (`native-OOPT-ATTEMPT-...`, the vector row's `vector-OOPT-...`), so
 the two rows' draws in one run never meet. Until #5156 its items alone also ran
 the C compile path's oracle commands with `--differential` (#2071). Its verdict job, `Tests on Ubuntu
 26.04 (native, none, O3) / Vector row verdict (Clang 23, none, O3)`, is the
-native row's credit: `tools/ci/nightly.c`'s plain verdict and the merge queue's
-coverage read it, as they read an older run's native shards.
+native row's credit: `tools/ci/nightly.c`'s plain verdict still reads it in
+older runs, as it reads their native shards, and reads the vector row's
+verdicts in newer ones: the plain-scope row's `(vector, none, O3)` verdict, or,
+in a full run, the pool's verdict, whose success covers the plain configuration
+(its failure may be a sanitizer's, so it proves nothing of plain). The merge
+queue's coverage no longer requires a native verdict.
 
 **Drawn AVX-512 jobs** (#2924). Every other hosted job that builds the compiler
 for its runner's CPU, or runs code built for it, draws its runner the same way,
@@ -521,8 +548,11 @@ path compiled for x86-64-v4 with generic tuning, not `znver5`'s code
 generation: the 9700X still runs native correctness of the measured `znver5`
 build in the nightly window.
 
-**Items.** An item is a configuration's initial and its shard: `m2` is
-memory's shard 2 of its 4. `BUSTER_VECTOR_ITEMS` lists all 16 the costliest
+**Items.** An item is a configuration's initial and its shard: `m2` was
+memory's shard 2 of its 4. Since #5464 each configuration has one item,
+`BUSTER_VECTOR_ITEMS: 'm1 t1 a1 n1'`, and a first draw of 3 candidates per item
+(3 for a pull request's `none`, 12 for the pool); the rest of this paragraph is
+the 4-item design's record. `BUSTER_VECTOR_ITEMS` listed all 16 the costliest
 first, which is the order the collectors assign them in, across the
 configurations: memory's, address's, thread's, then the plain one's, each
 configuration's item 1 first. `costs plan` over each configuration's table
@@ -696,7 +726,9 @@ conservative 1,000-request hourly budget in #2309, that leaves 520 for other
 workflows; a token with a larger live limit has more room. This is the vector
 row's bound, not a promise about unrelated workflows' consumption.
 The daily/full pool's twelve product consumers raise its first-attempt bound
-to 34. The native row (#2924), which runs outside pull requests, has no product
+to 34. Since #5464 every configuration's one item is its own builder, so no
+item consumes another's product and the bounds above are the 4-item design's
+upper limits. The native row (#2924), which ran outside pull requests, had no product
 consumers: its four collectors and two quota samples make at most 10, under its
 16-request bound (the formula's, which counts three product consumers). A drawn
 AVX-512 job (`drawn.yml`) has none either: at most 10 for one item, the fuzz
@@ -1069,9 +1101,11 @@ A candidate's run is the only per-merge correctness run (the owner's decision
 on 2026-11-10). It works like this:
 
 - **Scope.** The full hosted contract runs on the candidate's exact commit:
-  - the `native` plain row (#2032), drawn, by its verdict (the `x86-64` rows
-    are gone, #2924);
-  - the vector pool's 16 items;
+  - the vector pool's 4 items, one per configuration (16 until #5464, beside
+    the `native` plain row, which #5464 dropped; the `x86-64` rows are gone,
+    #2924);
+  - the performance readers' one job (#5464; before, each row's item 1);
+  - the CI glue fixtures;
   - the three fuzz campaigns.
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
@@ -1151,10 +1185,11 @@ on 2026-11-10). It works like this:
     or a row is skipped. It validates every API page and reconciles the
     complete declared job count before emitting facts. An omitted failed
     auxiliary job cannot turn a truncated listing into successful coverage.
-  - It requires the native plain row's verdict, exactly one, successful. A
-    sharded row (a `native` sanitizer row, an `x86-64` row, a native row's
-    shard) counts for nothing either way (#2032, #2924). It also requires the
-    vector pool's verdict and the fuzz campaigns' verdict (`libFuzzer (ASan +
+  - It requires the performance readers' job (`First-party performance
+    readers`, #5464), exactly one, successful. A native verdict (the `native`
+    plain row's until #5464) or a sharded row (a `native` sanitizer row, an
+    `x86-64` row, a native row's shard) counts for nothing either way (#2032,
+    #2924, #5464). It also requires the vector pool's verdict and the fuzz campaigns' verdict (`libFuzzer (ASan +
     UBSan + leaks) / Vector row verdict (fuzz)`, which requires its one item's
     pass, every campaign's) to have completed successfully, each exactly once.
   - Each auxiliary workflow the selector named must have run at least one job,

@@ -768,6 +768,8 @@ static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t nam
 static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+#define BUSTER_WF_DEF_BATCH_MAX 16u
+BUSTER_WF_WARM_FE static uint32_t wf_prefetch_define_burst_leaf(const WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
@@ -3440,10 +3442,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     }
     const uint8_t* const src = eng->src;
     bool running = true;
+    uint32_t def_streak = 0u;
+    uint32_t def_pf_rem = 0u;
     while (running)
     {
         bool handled = false;
         bool stop_lex = false;
+        uint32_t next_def_streak = 0u;
+        uint32_t next_def_pf_rem = 0u;
         const uint64_t len = (uint64_t)eng->cur_src_end;
         uint64_t hp = pos + 1u;
         if (BUSTER_UNLIKELY(hp < len && (src[hp] == ' ' || src[hp] == '\t')))
@@ -3524,6 +3530,23 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         }
                         else
                         {
+                            next_def_streak = def_streak + 1u;
+                            if (BUSTER_UNLIKELY(def_streak >= 3u && def_pf_rem == 0u))
+                            {
+                                if (!eng->batch_ident_persist || eng->hdr_rec_active)
+                                {
+                                    def_pf_rem = wf_prefetch_define_burst_leaf(eng, pos, hp);
+                                    if (def_pf_rem <= 1u)
+                                    {
+                                        next_def_streak = 0u;
+                                    }
+                                }
+                                else
+                                {
+                                    def_pf_rem = BUSTER_WF_DEF_BATCH_MAX;
+                                }
+                            }
+                            next_def_pf_rem = def_pf_rem > 0u ? (def_pf_rem - 1u) : 0u;
                             uint64_t q = hp + 7u;
                             if (BUSTER_UNLIKELY(q < len && (src[q] == ' ' || src[q] == '\t')))
                             {
@@ -3905,6 +3928,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         {
             running = src[pos] == '#';
         }
+        def_streak = next_def_streak;
+        def_pf_rem = next_def_pf_rem;
     }
     return pos;
 }
@@ -3970,50 +3995,294 @@ static inline uint32_t wf_pp_num_len_from_src(const uint8_t* src, uint32_t off, 
     return p - off;
 }
 
-static inline uint64_t wf_scan_char(const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
+// A character constant as clang decodes it (#5419): the offset past its closing quote, its value's 32 bits and its
+// type, 0 for int (a plain or L constant) or the type of char16_t (u) or char32_t (U).
+typedef struct
+{
+    uint64_t end;
+    uint32_t value;
+    uint32_t ty;
+} WfCharConst;
+
+// The encoding prefix ending just before the quote at src[pos]: 'L', 'u', 'U', '8' for u8, or 0. The lexer drops the
+// prefix token, so it is read back from the source, where it ends an identifier only when nothing joins it on the left.
+static uint8_t wf_char_src_prefix(const uint8_t* src, uint64_t pos)
+{
+    uint8_t result = 0u;
+    const uint8_t c1 = pos >= 1u ? src[pos - 1u] : 0u;
+    if ((c1 == 'L' || c1 == 'u' || c1 == 'U') && (pos < 2u || wf_ident_char_lut[src[pos - 2u]] == 0u))
+    {
+        result = c1;
+    }
+    else if (c1 == '8' && pos >= 2u && src[pos - 2u] == 'u' && (pos < 3u || wf_ident_char_lut[src[pos - 3u]] == 0u))
+    {
+        result = '8';
+    }
+    return result;
+}
+
+// The well-formed UTF-8 sequence at src[p, len) as a code point, its length in *n_out, or 0 in *n_out when the bytes
+// there are not one (a stray continuation byte, an overlong form, a surrogate, past U+10FFFF or cut short).
+static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len, uint32_t* n_out)
+{
+    const uint32_t b0 = src[p];
+    const uint32_t n = b0 >= 0xf0u ? 4u : (b0 >= 0xe0u ? 3u : (b0 >= 0xc2u ? 2u : 0u));
+    uint32_t cp = n == 4u ? (b0 & 0x07u) : (n == 3u ? (b0 & 0x0fu) : (b0 & 0x1fu));
+    bool ok = n != 0u && b0 < 0xf5u && p + n <= len;
+    for (uint32_t i = 1u; ok && i < n; i += 1u)
+    {
+        const uint32_t b = src[p + i];
+        ok = (b & 0xc0u) == 0x80u;
+        cp = (cp << 6) | (b & 0x3fu);
+    }
+    ok = ok && !(n == 3u && cp < 0x800u) && !(n == 4u && (cp < 0x10000u || cp > 0x10ffffu)) && !(cp >= 0xd800u && cp <= 0xdfffu);
+    *n_out = ok ? n : 0u;
+    return ok ? cp : 0u;
+}
+
+// Decodes the character constant whose opening quote is at src[pos] as clang does (#5419), with the prefix before it in
+// the source. A \x or octal escape is one code unit of the prefix's width (8, 16 or 32 bits); \u, \U and a UTF-8
+// source character are their code point; an unknown escape is its character. A plain constant of one character is
+// that char (signed) as an int, of more its bytes, the last four of them, in an int. Where clang refuses the constant
+// (an escape or a character too large for its type, a bad universal character name, an empty constant, several
+// characters in a prefixed one, u8 before C23), the unit fails with clang's reason. A constant cut short by a newline
+// or the end keeps the old reading, its first character up to the next quote, as the preprocessor tolerates it in
+// text it never evaluates.
+BUSTER_WF_PRESERVE_COLD
+static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len)
+{
+    const uint8_t prefix = wf_char_src_prefix(src, pos);
+    const bool narrow = prefix == 0u || prefix == '8';
+    const uint64_t max_unit = narrow ? 0xffu : (prefix == 'u' ? 0xffffu : 0xffffffffu);
+    const uint32_t max_cp = narrow ? 0x7fu : (prefix == 'u' ? 0xffffu : 0x10ffffu);
+    const char* err = NULL;
+    uint32_t units = 0u;
+    uint32_t first = 0u;
+    uint32_t acc = 0u;
+    uint64_t first_end = pos + 1u;
+    // A splice (#5312) may cut the constant anywhere, an escape's digits included; each read skips them.
+    uint64_t p = wf_spl_skip(src, pos + 1u, len);
+    while (p < len && src[p] != '\'' && src[p] != '\n')
+    {
+        const uint32_t c = src[p];
+        uint32_t unit = c;
+        p += 1u;
+        if (c == '\\' && (p = wf_spl_skip(src, p, len)) < len)
+        {
+            const uint8_t e = src[p];
+            p += 1u;
+            if (e == 'x')
+            {
+                uint64_t v = 0u;
+                uint32_t digits = 0u;
+                while ((p = wf_spl_skip(src, p, len)) < len && wf_hex_lut[src[p]] != 0u)
+                {
+                    v = v > max_unit ? v : (v << 4) | (uint64_t)(wf_hex_lut[src[p]] - 1u);
+                    p += 1u;
+                    digits += 1u;
+                }
+                err = digits == 0u ? "\\x used with no following hex digits" : (v > max_unit ? "hex escape sequence out of range" : err);
+                unit = (uint32_t)v;
+            }
+            else if (e >= '0' && e <= '7')
+            {
+                uint32_t v = (uint32_t)(e - '0');
+                for (uint32_t k = 0u; k < 2u && (p = wf_spl_skip(src, p, len)) < len && src[p] >= '0' && src[p] <= '7'; k += 1u)
+                {
+                    v = (v << 3) | (uint32_t)(src[p++] - '0');
+                }
+                err = v > max_unit ? "octal escape sequence out of range" : err;
+                unit = v;
+            }
+            else if (e == 'u' || e == 'U')
+            {
+                const uint32_t need = e == 'u' ? 4u : 8u;
+                uint32_t cp = 0u;
+                uint32_t got = 0u;
+                while (got < need && (p = wf_spl_skip(src, p, len)) < len && wf_hex_lut[src[p]] != 0u)
+                {
+                    cp = (cp << 4) | (uint32_t)(wf_hex_lut[src[p]] - 1u);
+                    p += 1u;
+                    got += 1u;
+                }
+                if (got < need)
+                {
+                    err = "incomplete universal character name";
+                }
+                else if (cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu))
+                {
+                    err = "invalid universal character";
+                }
+                else if (cp < 0xa0u && cp != 0x24u && cp != 0x40u && cp != 0x60u)
+                {
+                    err = "a character below U+00A0 other than $, @ and ` cannot be specified by a universal character name";
+                }
+                else if (cp > max_cp)
+                {
+                    err = "character too large for enclosing character literal type";
+                }
+                unit = cp;
+            }
+            else
+            {
+                static const uint8_t simple[128] = {
+                    ['n'] = '\n', ['t'] = '\t', ['r'] = '\r', ['a'] = '\a', ['b'] = '\b',
+                    ['f'] = '\f', ['v'] = '\v', ['e'] = 27u,  ['E'] = 27u,
+                };
+                unit = e < 128u && simple[e] != 0u ? simple[e] : e;
+            }
+        }
+        else if (c >= 0x80u)
+        {
+            uint32_t n = 0u;
+            const uint32_t cp = wf_char_utf8_decode(src, p - 1u, len, &n);
+            if (n == 0u)
+            {
+                // Not UTF-8: a plain constant takes the byte, as clang does with a warning.
+                err = narrow ? err : "illegal character encoding in character literal";
+            }
+            else
+            {
+                err = cp > max_cp ? "character too large for enclosing character literal type" : err;
+                unit = cp;
+                p += n - 1u;
+            }
+        }
+        first = units == 0u ? unit : first;
+        first_end = units == 0u ? p : first_end;
+        acc = (acc << 8) | (unit & 0xffu);
+        units += 1u;
+        p = wf_spl_skip(src, p, len);
+    }
+    WfCharConst result = { .end = p + 1u, .value = 0u, .ty = 0u };
+    if (p >= len || src[p] != '\'')
+    {
+        // Cut short: the reading wf_scan_char always gave such text, the first character up to the next quote.
+        uint64_t q = first_end;
+        while (q < len && src[q] != '\'')
+        {
+            q += 1u;
+        }
+        result.end = q < len ? q + 1u : len;
+        result.value = first & 0xffu;
+    }
+    else
+    {
+        if (prefix == '8')
+        {
+            err = "a u8 character constant needs C23";
+        }
+        else if (units == 0u)
+        {
+            err = "empty character constant";
+        }
+        else if (units > 1u && (prefix == 'u' || prefix == 'U'))
+        {
+            err = "Unicode character literals may not contain multiple characters";
+        }
+        else if (units > 1u && prefix == 'L')
+        {
+            err = "wide character literals may not contain multiple characters";
+        }
+        if (err != NULL)
+        {
+            wf_fail_cold(eng, err);
+        }
+        else if (narrow)
+        {
+            result.value = units == 1u ? (uint32_t)(int32_t)(int8_t)first : acc;
+        }
+        else
+        {
+            result.value = first;
+            result.ty = prefix == 'u' ? wf_ty_scalar(1u, true) : (prefix == 'U' ? wf_ty_scalar(2u, true) : 0u);
+        }
+    }
+    return result;
+}
+
+// The token for a decoded character constant: kind plain (WF_TOK_CHAR or WF_TOK_INT) with the value, or WF_TOK_INT64
+// naming the value's pool entry and type for a u or U constant, whose type is unsigned and not int, and for a negative
+// int, since an INT token's value is below 2^31 ('\377' and L'\xffffffff' are -1, #5419).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_char_const_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind)
+{
+    uint32_t data = cc.value;
+    *out_kind = plain;
+    if (cc.ty != 0u || (int32_t)cc.value < 0)
+    {
+        if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+        {
+            data = eng->i64_count++;
+            eng->i64_pool[data] = cc.ty != 0u ? (uint64_t)cc.value : (uint64_t)(int64_t)(int32_t)cc.value;
+            eng->i64_type[data] = cc.ty != 0u ? cc.ty : wf_ty_scalar(2u, false);
+            eng->i64_is_ll[data] = 0u;
+            *out_kind = WF_TOK_INT64;
+        }
+        else
+        {
+            wf_fail_cold(eng, "64-bit integer literal pool exhausted");
+        }
+    }
+    return data;
+}
+
+// wf_scan_char's reading of the constants it does not read itself: stores the value to *out_val and returns the offset
+// past the closing quote.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_scan_char_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
+{
+    const WfCharConst cc = wf_char_const_cold(eng, src, pos, len);
+    *out_val = cc.value;
+    return cc.end;
+}
+
+// The prefixed character constant whose quote is at src[pos], for a caller that stores an INT token: stores its value
+// to *out_val, or, for an INT64 (wf_char_const_tok_cold), its pool entry with bit 31 set, and returns the offset past
+// its closing quote.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_char_tok_tagged_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
+{
+    const WfCharConst cc = wf_char_const_cold(eng, src, pos, len);
+    uint8_t kind = WF_TOK_INT;
+    const uint32_t data = wf_char_const_tok_cold(eng, cc, WF_TOK_INT, &kind);
+    *out_val = kind == WF_TOK_INT64 ? data | 0x80000000u : data;
+    return cc.end;
+}
+
+// The value of simple escape \e plus one, or 0: n t r a b f v, GNU's e and E, and the escapes of \ ' " ?.
+static const uint8_t wf_char_esc_lut[256] = {
+    ['n'] = '\n' + 1u, ['t'] = '\t' + 1u, ['r'] = '\r' + 1u, ['a'] = '\a' + 1u, ['b'] = '\b' + 1u, ['f'] = '\f' + 1u,
+    ['v'] = '\v' + 1u, ['e'] = 28u,       ['E'] = 28u,       ['\\'] = '\\' + 1u, ['\''] = '\'' + 1u, ['"'] = '"' + 1u,
+    ['?'] = '?' + 1u,
+};
+
+// The character constant whose opening quote is at src[pos]: returns the offset past its closing quote and stores its
+// value. One character, a simple escape and a \x escape of one or two digits or an octal one, below 0x80, are read
+// here; the rest go to wf_char_const_cold (#5419): a prefixed constant, which may change their reading, takes this
+// path only when its value is the same.
+static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
 {
     uint64_t p = pos + 1u;
     uint32_t val = 0u;
+    uint64_t result;
     if (p < len && src[p] == '\\' && p + 1u < len)
     {
         const uint8_t e = src[p + 1u];
+        const uint32_t simple = wf_char_esc_lut[e];
         p += 2u;
-        if (e == 'n')
+        if (simple != 0u)
         {
-            val = '\n';
+            val = simple - 1u;
         }
-        else if (e == 't')
-        {
-            val = '\t';
-        }
-        else if (e == 'r')
-        {
-            val = '\r';
-        }
-        else if (e == 'a')
-        {
-            val = '\a';
-        }
-        else if (e == 'b')
-        {
-            val = '\b';
-        }
-        else if (e == 'f')
-        {
-            val = '\f';
-        }
-        else if (e == 'v')
-        {
-            val = '\v';
-        }
-        else if (e == 'x' || e == 'X')
+        else if (e == 'x')
         {
             while (p < len && wf_hex_lut[src[p]] != 0u)
             {
                 val = (val << 4) | (uint32_t)(wf_hex_lut[src[p]] - 1u);
                 p += 1u;
             }
-            val &= 0xffu;
+            p = val < 0x80u && p - (pos + 4u) < 2u ? p : len;
         }
         else if (e >= '0' && e <= '7')
         {
@@ -4022,11 +4291,11 @@ static inline uint64_t wf_scan_char(const uint8_t* src, uint64_t pos, uint64_t l
             {
                 val = (val << 3) | (uint32_t)(src[p++] - '0');
             }
-            val &= 0xffu;
+            p = val < 0x80u ? p : len;
         }
         else
         {
-            val = e;
+            p = len;
         }
     }
     else if (p < len)
@@ -4034,12 +4303,16 @@ static inline uint64_t wf_scan_char(const uint8_t* src, uint64_t pos, uint64_t l
         val = src[p];
         p += 1u;
     }
-    while (p < len && src[p] != '\'')
+    if (BUSTER_LIKELY(p < len && src[p] == '\''))
     {
-        p += 1u;
+        *out_val = val;
+        result = p + 1u;
     }
-    *out_val = val;
-    return p < len ? p + 1u : len;
+    else
+    {
+        result = wf_scan_char_cold(eng, src, pos, len, out_val);
+    }
+    return result;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_strip_lit_prefix(
@@ -4062,6 +4335,47 @@ static inline __attribute__((always_inline)) uint32_t wf_strip_lit_prefix(
     if (!done)
     {
         result = count;
+    }
+    return result;
+}
+
+// A character constant at lit_pos after an identifier, which may be its prefix (L, u, U, u8): emits it after the tile's
+// first count tokens, in place of the prefix, and returns the new count. A prefix makes the constant decoded again
+// with it (#5419), which gives u and U their types; otherwise the token is val's, as wf_lex_char_tok emits it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_lex_char_after_ident_cold(WfEngine* eng, uint32_t count, uint32_t lit_pos, uint32_t tok_len, uint32_t val)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, count, lit_pos);
+    uint8_t kind = WF_TOK_CHAR;
+    uint32_t data = val;
+    if (idx != count)
+    {
+        const WfCharConst cc = wf_char_const_cold(eng, eng->src, lit_pos, (uint64_t)eng->cur_src_end);
+        data = wf_char_const_tok_cold(eng, cc, WF_TOK_CHAR, &kind);
+    }
+    tile->kind[idx] = kind;
+    tile->tok_len[idx] = (uint8_t)tok_len;
+    tile->data[idx] = data;
+    return idx + 1u;
+}
+
+// Emits the character constant at lit_pos, tok_len bytes long and of value val, after the tile's first count tokens;
+// returns the new count. One after an identifier, which may be its prefix, goes to wf_lex_char_after_ident_cold.
+static inline __attribute__((always_inline)) uint32_t wf_lex_char_tok(
+    WfEngine* eng, uint8_t* kinds, uint8_t* lens, uint32_t* datas, uint32_t count, uint32_t lit_pos, uint32_t tok_len, uint32_t val)
+{
+    uint32_t result;
+    if (BUSTER_UNLIKELY(count > 0u && kinds[count - 1u] == WF_TOK_IDENT))
+    {
+        result = wf_lex_char_after_ident_cold(eng, count, lit_pos, tok_len, val);
+    }
+    else
+    {
+        kinds[count] = WF_TOK_CHAR;
+        lens[count] = (uint8_t)tok_len;
+        datas[count] = val;
+        result = count + 1u;
     }
     return result;
 }
@@ -4113,6 +4427,22 @@ static bool wf_splice_char_cold(WfEngine* eng, uint64_t pos, uint64_t end)
     return memchr(eng->src + pos, '\n', end - pos) != NULL && wf_splice_rewrite_cold(eng, pos, false);
 }
 
+// The character constant just emitted as the tile's last token, of a negative value ('\377', #5419): a plain one
+// becomes an int WF_TOK_INT64, since an INT token's value is below 2^31.
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_lex_char_neg_cold(WfEngine* eng)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t last = tile->count - 1u;
+    if (tile->kind[last] == WF_TOK_CHAR && (int32_t)tile->data[last] < 0)
+    {
+        const WfCharConst cc = { .end = 0u, .value = tile->data[last], .ty = 0u };
+        uint8_t kind = WF_TOK_CHAR;
+        tile->data[last] = wf_char_const_tok_cold(eng, cc, WF_TOK_CHAR, &kind);
+        tile->kind[last] = kind;
+    }
+}
+
 // A character constant at pos that wf_lex_tile_core leaves to wf_consume_special_rare (an escape, or more than one
 // character): emits it and returns where lexing goes on. An escape is 4 bytes long ('\n'); a longer constant may hold
 // a splice (#5312), which the rewrite moves past the closing quote before the constant is lexed again. Out of line,
@@ -4123,15 +4453,15 @@ static uint64_t wf_lex_char_warm(WfEngine* eng, uint64_t pos)
     const uint8_t* const src = eng->src;
     WfTile* const tile = eng->tile;
     uint32_t cval = 0u;
-    const uint64_t end = wf_scan_char(src, pos, (uint64_t)eng->cur_src_end, &cval);
+    const uint64_t end = wf_scan_char(eng, src, pos, (uint64_t)eng->cur_src_end, &cval);
     uint64_t next = pos;
     if (BUSTER_LIKELY(end - pos == 4u) || !wf_splice_char_cold(eng, pos, end))
     {
-        const uint32_t idx = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
-        tile->kind[idx] = WF_TOK_CHAR;
-        tile->tok_len[idx] = (uint8_t)(end - pos);
-        tile->data[idx] = cval;
-        tile->count = idx + 1u;
+        tile->count = wf_lex_char_tok(eng, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos, (uint32_t)(end - pos), cval);
+        if (BUSTER_UNLIKELY((int32_t)cval < 0))
+        {
+            wf_lex_char_neg_cold(eng);
+        }
         next = end;
     }
     return next;

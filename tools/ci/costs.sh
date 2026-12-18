@@ -43,7 +43,7 @@ for run in "$@"; do
     while IFS= read -r job; do
         [[ "$job" =~ ^[1-9][0-9]*$ ]]
         if [ ! -s "$logs/$run-$job.log" ]; then
-            fetch "repos/$repository/actions/jobs/$job/logs" > "$logs/$run-$job.log.part"
+            fetch --allow-escape-sequences "repos/$repository/actions/jobs/$job/logs" > "$logs/$run-$job.log.part"
             mv "$logs/$run-$job.log.part" "$logs/$run-$job.log"
         fi
         fetched+=("$logs/$run-$job.log")

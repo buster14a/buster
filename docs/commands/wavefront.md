@@ -316,6 +316,17 @@ compiled them all.
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
     nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+  - `def_burst.c` ([#5271](https://github.com/buster14a/buster/issues/5271)): consecutive `#define` bursts exercising
+    inline 2-way AVX-512 T1M (`9..24 B`) zero-copy/`str_pool` interning + 4-way AVX2 T1S (`1..8 B`) hits in
+    `wf_define_intern_fast`, unified SIMD `WfMacro` registration in `wf_register_define`/`wf_register_define_empty`
+    (with out-of-line `BUSTER_WF_PRESERVE_COLD_OZ` cold hooks preserving `#5233` Part C's `batch_ident_persist`
+    invariant), and 16-wide zero-call burst T1M+T1S prefetching in `wf_prefetch_define_burst_leaf` (triggered in
+    `wf_handle_directive` on single-TU and header-recording runs). Covers duplicate-in-burst last-write-wins
+    transitions (`INT->INT`, `INT->EMPTY`, `EMPTY->INT`, `__LINE__->INT`, `INT->__LINE__`, `FULL->FULL`,
+    `FUNC->FUNC`), mixed `T1S`/`T1M`/`T1L`/`>56 B` tiers, `//` and spliced-`//` comment gaps, name splices,
+    multi-line `/* ... */` comments, keyword `#define`/`#undef`, and repeated `#include "def_burst_hdr.h"` header
+    bursts. Verified against clang on LF and CRLF, at every tile target from 16 to 80, and under ASan+UBSan in
+    `san`.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
@@ -446,6 +457,23 @@ compiled them all.
     the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
     diagnostic, as clang refuses them; `check.sh` compiles one-line units for both. Character constants are
     decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
+  - `char_const.c` ([#5419](https://github.com/buster14a/buster/issues/5419)): character constants in
+    expressions, case labels, static initializers, enumerators, macro bodies and `#if`, LF and CRLF. A `\x` or octal
+    escape is one code unit of the prefix's width, `\u`, `\U` and a UTF-8 source character their code point, a plain
+    constant of one character a signed `char` and of more its last four bytes; `u'…'` is an `unsigned short`
+    (`WF_TOK_INT64`), `U'…'` an `unsigned int` and `L'…'` an `int`. `wf_scan_char` reads one character, a simple
+    escape and a short `\x` or octal escape below 0x80 inline; the rest go to `wf_char_const_cold`, which reads the
+    prefix back from the source, and a prefixed constant is decoded again where its prefix token is dropped
+    (`wf_lex_char_after_ident_cold`, and the preprocessor's prefixed branches). A constant whose prefix ends a tile
+    goes to the next tile with it (`wf_lex_tile_end_prefix_cold`, #5452). An `INT` token's value stays below 2^31 (`#if` and 8-byte array
+    elements read it zero-extended), so a negative one, `'\377'`, is an `int` `WF_TOK_INT64`. `check.sh` also
+    compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
+    its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
+    and unused macro bodies holding them, which compile. Verified against clang and at every tile target from 16 to
+    80. Left to [#5451](https://github.com/buster14a/buster/issues/5451): a prefixed constant of one character
+    without an escape keeps the lexer's hot path and type `int`, a negative constant in a macro body stays a negative
+    `INT` (wrong in 8-byte array elements, and in `#if` for a body of more tokens), and a lone byte above 0x7f that is
+    not UTF-8 keeps its unsigned value.
   - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's

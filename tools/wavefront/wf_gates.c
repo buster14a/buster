@@ -2592,17 +2592,20 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
                             // macro_nest.c's macro arguments nested past the expander's stack frames (#5378),
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
-                            // literals of aggregates (#5421) and scalar_excess.c's braced scalars with excess
-                            // values (#5422).
+                            // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
+                            // values (#5422), char_const.c's character constants (#5419) and def_burst.c's #define
+                            // burst prefetching and interning (#5271).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
                                 "brace_depth",
                                 "call_abi",
                                 "callee_save",
+                                "char_const",
                                 "cl_elide",
                                 "compact_encode",
                                 "cond",
+                                "def_burst",
                                 "dense",
                                 "elide",
                                 "fold64",

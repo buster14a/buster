@@ -5875,9 +5875,15 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                         p = q;
                         continue;
                     }
+                    // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419).
                     uint32_t cval = 0u;
-                    const uint64_t endq = wf_scan_char(buf, qpos, len, &cval);
+                    const uint64_t endq = wf_char_tok_tagged_cold(eng, buf, qpos, len, &cval);
                     out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = (uint8_t)(endq - qpos), .flags = fl, .hs_len = 0u, .data = cval, .src_off = cur_off, .hs_off = 0u };
+                    if (BUSTER_UNLIKELY((int32_t)cval < 0))
+                    {
+                        out[n - 1u].kind = WF_TOK_INT64;
+                        out[n - 1u].data = cval & 0x7fffffffu;
+                    }
                     p = (uint32_t)endq;
                     continue;
                 }
@@ -5967,8 +5973,15 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 continue;
             }
             uint32_t cval = 0u;
-            const uint64_t endq = wf_scan_char(buf, p, len, &cval);
+            const uint64_t endq = wf_scan_char(eng, buf, p, len, &cval);
             out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = (uint8_t)(endq - p), .flags = fl, .hs_len = 0u, .data = cval, .src_off = cur_off, .hs_off = 0u };
+            if (BUSTER_UNLIKELY((int32_t)cval < 0))
+            {
+                // '\377' is -1, and an INT token's value is below 2^31 (#5419).
+                const WfCharConst cc = { .end = endq, .value = cval, .ty = 0u };
+                out[n - 1u].data = wf_char_const_tok_cold(eng, cc, WF_TOK_INT, &out[n - 1u].kind);
+            }
+
             p = (uint32_t)endq;
             continue;
         }
@@ -8493,12 +8506,15 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                             p = q;
                             continue;
                         }
-                        uint32_t cval = 0u;
-                        const uint64_t endq = wf_scan_char(bp, qpos, body_bytes, &cval);
-                        tk[tw] = WF_TOK_INT;
+                        // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419).
+                        const WfCharConst cc = wf_char_const_cold(eng, bp, (uint64_t)qpos, (uint64_t)body_bytes);
+                        uint8_t ck = WF_TOK_INT;
+                        const uint32_t cd = wf_char_const_tok_cold(eng, cc, WF_TOK_INT, &ck);
+                        const uint64_t endq = cc.end;
+                        tk[tw] = ck;
                         tl[tw] = (uint8_t)(endq - qpos);
                         tfl[tw] = fl;
-                        td[tw] = cval;
+                        td[tw] = cd;
                         tw += 1u;
                         p = (uint32_t)endq;
                         continue;
@@ -8741,11 +8757,12 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     continue;
                 }
                 uint32_t cval = 0u;
-                const uint64_t endq = wf_scan_char(bp, p, body_bytes, &cval);
+                const uint64_t endq = wf_scan_char(eng, bp, p, body_bytes, &cval);
                 tk[tw] = WF_TOK_INT;
                 tl[tw] = (uint8_t)(endq - p);
                 tfl[tw] = fl;
                 td[tw] = cval;
+
                 tw += 1u;
                 p = (uint32_t)endq;
                 continue;
@@ -8964,31 +8981,13 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
         const uint8_t* const np = src + name_start;
         const uint32_t prev_id_cnt = eng->ident_count;
         uint32_t hash = 0u;
-        uint32_t id = 0u;
         WfT1Entry* t1e = NULL;
-        if (BUSTER_LIKELY(name_len <= 8u))
-        {
-            const uint64_t k8 = wf_load_key8_src(np, name_len);
-            hash = wf_t1s_hash8(k8);
-            id = (uint32_t)wf_t1s_intern_8_cold(eng, name_len, k8, hash);
-        }
-        else if (BUSTER_LIKELY(name_len <= 24u))
-        {
-            const __m256i vk = wf_load_key24_src(np, name_len);
-            const uint64_t h64 = wf_t1_hash24_ymm(vk);
-            hash = wf_h64_to_l2(h64);
-            t1e = wf_t1_intern_24_entry_cold(eng, name_len, vk, h64);
-            id = t1e != NULL ? t1e->data : 0u;
-        }
-        else
-        {
-            hash = wf_hash_long(np, name_len);
-            id = (uint32_t)wf_intern_l2(eng, np, name_len, hash, 0u);
-        }
+        bool t1_tagged = false;
+        const uint32_t id = wf_define_intern_fast(eng, np, name_len, false, &hash, &t1e, &t1_tagged);
+        BUSTER_UNUSED(t1_tagged);
         if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
         {
             const bool is_new_ident = (id > prev_id_cnt);
-
             const uint64_t raw_len = line_end > after_name ? (line_end - after_name) : 0u;
             WfMacro m;
             memset(&m, 0, sizeof(m));
@@ -15165,9 +15164,10 @@ static void wf_soa_copy_warm(
 // the punctuator before it (#5448): `#` keeps its exact spelling, prefix and escapes included, with a `\` before each
 // `\` and `"` (C17 6.10.3.2), where the token alone holds only the value. Returns 0 when that source text isn't a
 // character constant of the token's value (a number, or a constant that came from elsewhere), and the caller spells
-// the value as before. Runs only while stringizing an integer token.
+// the value as before. Runs only while stringizing an integer token (WF_TOK_INT, or WF_TOK_INT64 for a u, U or negative
+// constant, #5419).
 BUSTER_WF_COLD
-static uint32_t wf_pp_spell_char_src_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti,
+static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti,
                                           uint8_t* dst, uint32_t cap)
 {
     uint32_t result = 0u;
@@ -15211,8 +15211,11 @@ static uint32_t wf_pp_spell_char_src_cold(const WfEngine* eng, const uint8_t* ki
         if (q < hi && src[q] == '\'')
         {
             uint32_t cval = 0u;
-            const uint64_t end = wf_scan_char(src, q, hi, &cval);
-            if (cval == datas[ti] && end > q + 2u && src[end - 1u] == '\'')
+            const uint64_t end = wf_scan_char(eng, src, q, hi, &cval);
+            // A u or U constant, or a negative one, is a WF_TOK_INT64 whose pool entry holds the value (#5419).
+            const bool pooled = kinds[ti] == WF_TOK_INT64;
+            const uint32_t want = pooled ? (datas[ti] < eng->i64_count ? (uint32_t)eng->i64_pool[datas[ti]] : ~cval) : datas[ti];
+            if (cval == want && end > q + 2u && src[end - 1u] == '\'')
             {
                 uint32_t w = 0u;
                 for (uint64_t j = p; j < end && w + 2u <= cap; j += 1u)
@@ -15270,7 +15273,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             }
             else
             {
-                if (BUSTER_UNLIKELY(k == WF_TOK_INT))
+                if (BUSTER_UNLIKELY(k == WF_TOK_INT || k == WF_TOK_INT64))
                 {
                     sl = wf_pp_spell_char_src_cold(eng, kinds, datas, ti, sp, (uint32_t)sizeof(sp) - 1u);
                 }

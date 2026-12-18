@@ -557,12 +557,11 @@ full_jobs()
 {
     local odd=${1:-} conclusion=${2:-success} arch sanitizer shards shard name
     printf '{"jobs":['
-    # The native plain row, drawn since #2924: a candidate and its verdict, the contract's.
-    printf '{"name":"Tests on Ubuntu 26.04 (native, none, O3) / Vector draw 1, candidate 2 (Clang 23, none, O3)","status":"completed","conclusion":"success"},'
+    # The performance readers' one job (#5464), the contract's; the hosted native plain row is gone with it.
     case "$odd" in
-        native) ;;
-        native-failed) printf '{"name":"Tests on Ubuntu 26.04 (native, none, O3) / Vector row verdict (Clang 23, none, O3)","status":"completed","conclusion":"failure"},' ;;
-        *) printf '{"name":"Tests on Ubuntu 26.04 (native, none, O3) / Vector row verdict (Clang 23, none, O3)","status":"completed","conclusion":"success"},' ;;
+        performance) ;;
+        performance-failed) printf '{"name":"First-party performance readers","status":"completed","conclusion":"failure"},' ;;
+        *) printf '{"name":"First-party performance readers","status":"completed","conclusion":"success"},' ;;
     esac
     printf '{"name":"Tests on Ubuntu 26.04 (vector, none address thread memory, O3) / Tests on Ubuntu 26.04 (Clang 23, ${{ inputs.host_arch }}, ${{ inputs.sanitizer }}, O${{ inputs.optimization }}, shard ${{ matrix.shard }} of ${{ inputs.shards }})","status":"completed","conclusion":"skipped"},'
     printf '{"name":"Tests on Ubuntu 26.04 (vector, none address thread memory, O3) / Vector draw 1, candidate 3 (Clang 23, none address thread memory, O3)","status":"completed","conclusion":"success"},'
@@ -599,7 +598,8 @@ coverage_case()
 full_jobs | jobs_response 9100 > "$fixtures/jobs-9100.json"
 coverage_case 9100 0
 expect_line "$work/coverage.log" $'coverage\tcomplete' 'a full candidate'"'"'s coverage is complete'
-expect_line "$work/coverage.log" $'native\tnone\tok' 'the native plain row, by its verdict'
+expect_line "$work/coverage.log" $'performance\tFirst-party performance readers\tok' 'the performance readers, by their job'
+! grep -q $'^native\t' "$work/coverage.log" || fail 'no native plain row is the contract'"'"'s since #5464'
 ! grep -q $'^row\t' "$work/coverage.log" || fail 'no sharded row is the contract'"'"'s since #2924'
 ! grep -q $'^row\tnative memory' "$work/coverage.log" || fail 'a retired native sanitizer row is no row of the contract'
 expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\tok\t4' 'a called auxiliary workflow, every job of it, its draws'"'"' too'
@@ -611,7 +611,7 @@ coverage_case 9100 0
 expect_match "$GITHUB_STEP_SUMMARY" 'Merge-queue coverage' 'and the summary says so'
 test "$(grep -c 'actions/runs/9100/jobs' "$fixtures/calls.log")" -eq 1 || fail 'a complete set is read once'
 # Each way a candidate's coverage falls short fails it, after asking again.
-for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'build-failed:'; do
+for odd in 'performance:' 'performance-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'build-failed:'; do
     full_jobs "${odd%%:*}" "${odd#*:}" | jobs_response 9101 > "$fixtures/jobs-9101.json"
     coverage_case 9101 1
     expect_line "$work/coverage.log" $'coverage\tincomplete' "a candidate with $odd is incomplete"
@@ -628,10 +628,15 @@ coverage_case 9101 1 ,
 expect_line "$work/coverage.log" $'auxiliary\tbuild\tnot called\tran although it doesn\'t apply\t4' 'an auxiliary workflow the selector did not name'
 coverage_case 9101 1 ''
 expect_line "$work/coverage.log" $'auxiliary\t\tnot the selector\'s list' 'no selector list'
-# A shard beyond the row's count, or a row whose shards disagree.
-full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (native, none, O3) \/ Vector row verdict (Clang 24, none, O3)","status":"completed","conclusion":"success"},&/' | jobs_response 9101 > "$fixtures/jobs-9101.json"
+# Two readers' jobs are no coverage (one run can't name a job twice: its facts are invalid); a native plain verdict
+# (the hosted native row's, before #5464) counts for nothing.
+full_jobs | sed 's/{"name":"Native tests/{"name":"First-party performance readers","status":"completed","conclusion":"success"},&/' | jobs_response 9101 > "$fixtures/jobs-9101.json"
 coverage_case 9101 1
-expect_line "$work/coverage.log" $'native\tnone\tmore than one verdict' 'two native verdicts are no coverage'
+expect_match "$work/coverage.log" 'nightly: invalid fact on line' 'two readers'"'"' jobs are no coverage'
+expect_match "$work/coverage.log" '::error title=Merge-queue coverage' 'and says so'
+full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (native, none, O3) \/ Vector row verdict (Clang 23, none, O3)","status":"completed","conclusion":"failure"},&/' | jobs_response 9106 > "$fixtures/jobs-9106.json"
+coverage_case 9106 0
+expect_line "$work/coverage.log" $'coverage\tcomplete' 'a native plain verdict counts for nothing'
 # A run without the x86-64 rows (#2924) and an x86-64 shard that fails beside it: no row of the contract, no gap.
 full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (x86-64, none, O3) \/ Tests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)","status":"completed","conclusion":"failure"},&/' | jobs_response 9103 > "$fixtures/jobs-9103.json"
 coverage_case 9103 0
