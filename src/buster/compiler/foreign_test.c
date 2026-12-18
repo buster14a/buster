@@ -35,7 +35,7 @@
 // The inputs go in a new directory under --directory ($TMPDIR, or /tmp), removed at the end unless --keep. The exit
 // status is 1 if the arguments are invalid or a check fails.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -3579,29 +3579,29 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
     return foreign_test_report(&tally);
 }
 
-#include "buster/compiler/foreign_link_test.c"
-#include "buster/compiler/foreign_dynamic_test.c"
-#include "buster/compiler/foreign_order_test.c"
-#include "buster/compiler/foreign_versions_test.c"
-#include "buster/compiler/foreign_copy_test.c"
-#include "buster/compiler/foreign_bounds_test.c"
-#include "buster/compiler/foreign_stack_test.c"
-#include "buster/compiler/foreign_section_flags_test.c"
-#include "buster/compiler/foreign_unwind_test.c"
-#include "buster/compiler/foreign_unwind_dedup_test.c"
-#include "buster/compiler/foreign_unwind_runtime_test.c"
-#include "buster/compiler/foreign_gc_test.c"
-#include "buster/compiler/foreign_gc_link_test.c"
-#include "buster/compiler/foreign_unwind_dedup_link_test.c"
-#include "buster/compiler/foreign_strings_test.c"
-#include "buster/compiler/foreign_strings_output_test.c"
-#include "buster/compiler/foreign_strings_benchmark.c"
-#include "buster/compiler/foreign_driver_test.c"
-#include "buster/compiler/foreign_link_order_test.c"
-#include "buster/compiler/foreign_driver_dedup_test.c"
-#include "buster/compiler/foreign_driver_pipeline_test.c"
-#include "buster/compiler/foreign_debug_test.c"
-#include "buster/compiler/foreign_corpus_test.c"
+#include <buster/compiler/foreign_link_test.c>
+#include <buster/compiler/foreign_dynamic_test.c>
+#include <buster/compiler/foreign_order_test.c>
+#include <buster/compiler/foreign_versions_test.c>
+#include <buster/compiler/foreign_copy_test.c>
+#include <buster/compiler/foreign_bounds_test.c>
+#include <buster/compiler/foreign_stack_test.c>
+#include <buster/compiler/foreign_section_flags_test.c>
+#include <buster/compiler/foreign_unwind_test.c>
+#include <buster/compiler/foreign_unwind_dedup_test.c>
+#include <buster/compiler/foreign_unwind_runtime_test.c>
+#include <buster/compiler/foreign_gc_test.c>
+#include <buster/compiler/foreign_gc_link_test.c>
+#include <buster/compiler/foreign_unwind_dedup_link_test.c>
+#include <buster/compiler/foreign_strings_test.c>
+#include <buster/compiler/foreign_strings_output_test.c>
+#include <buster/compiler/foreign_strings_benchmark.c>
+#include <buster/compiler/foreign_driver_test.c>
+#include <buster/compiler/foreign_link_order_test.c>
+#include <buster/compiler/foreign_driver_dedup_test.c>
+#include <buster/compiler/foreign_driver_pipeline_test.c>
+#include <buster/compiler/foreign_debug_test.c>
+#include <buster/compiler/foreign_corpus_test.c>
 
 // The raw driver must preserve the extraction decision through conversion and executable output (#2911). Reuse
 // the compiled cases' versioned libraries: an unselected member stays out, while an ordinary reference or explicit

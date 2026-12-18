@@ -5,7 +5,7 @@
 // Full 64-bit Signed/Unsigned #if/#elif Evaluator, and Built-in Linux x86-64 C17 Predefines).
 #pragma once
 
-#include "buster/compiler/c_wavefront_base.h"
+#include <buster/compiler/c_wavefront_base.h>
 
 // ---------------------------------------------------------------------------
 // 1. Contiguous Virtual Source Arena & AVX-512 Incremental Line Counter

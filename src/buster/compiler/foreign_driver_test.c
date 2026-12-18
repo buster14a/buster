@@ -1240,7 +1240,7 @@ static void foreign_driver_test_structure(ForeignTestTally* tally, String8 bytes
     foreign_test_expect(tally, interpreters == (interpreter.length != 0 ? 1u : 0u), "driver emits expected interpreter count", name);
 }
 
-#include "buster/compiler/foreign_driver_symbols_test.c"
+#include <buster/compiler/foreign_driver_symbols_test.c>
 
 // A position-dependent dynamic executable's (-no-pie) image: every PT_LOAD at BUSTER_EXECUTABLE_BASE or above, at its
 // file offset's place from it, a PT_DYNAMIC, and no DF_1_PIE, DT_RELR or RELATIVE relocation, as GNU ld writes one.

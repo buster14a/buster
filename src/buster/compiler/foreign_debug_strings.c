@@ -37,7 +37,7 @@
 // reads from memory for a reference, where this one is 36 MB and two.
 //
 // foreign_debug.c includes this file.
-#include "buster/base.h"
+#include <buster/base.h>
 
 // A section whose strings are merged: its bytes (the input's, or what the streams pass decompressed), its map's
 // index, and what the passes keep of it.

@@ -122,7 +122,7 @@
 // lane_test_alone, lane_test_scratch, lane_test_exchange, lane_test_parts, lane_test_shared and lane_test_main, which
 // runs them), their verification (lane_test_check_parts and the others), and run_lane_tests.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>

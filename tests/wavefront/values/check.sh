@@ -11,6 +11,9 @@
 # X_main.c.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
 # must fail with its diagnostic while clang compiles the unit (#5373).
+# brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
+# and beyond, with and without a local per level, where the tile's byte brace depth reaches the control stack's 255
+# sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
@@ -21,8 +24,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn pragma_pack_body"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -311,6 +314,24 @@ for depth in 256 257 300 511 512 513 1000; do
         deep_bad=$((deep_bad + 1))
     fi
 done
+brace_bad=0
+for depth in 254 255 256 257 300 511 512 1000; do
+    for locals in 0 1; do
+        awk -v d="$depth" -v l="$locals" 'BEGIN {
+            printf "int main(void) { int r = 0;\n"
+            for (i = 1; i <= d; i++) { if (l) printf "{ int v = %d; ", i; else printf "{ " }
+            if (!l) printf "r = 1; "
+            for (i = 1; i <= d; i++) { if (l) printf "r += v; } "; else printf "} " }
+            printf "\nreturn r == %d ? 0 : 1; }\n", l ? d * (d + 1) / 2 : 1 }' > "$out/braces.c"
+        if ! "$clang" -w "$out/braces.c" -o "$out/braces" 2> /dev/null || ! "$out/braces"; then echo "brace depth $depth/$locals: clang refuses it"; brace_bad=$((brace_bad + 1)); fi
+        status=0
+        timeout 60 "$cc" -c -w "$out/braces.c" -o "$out/braces.o" 2> "$out/braces.txt" || status=$?
+        if [ "$status" -eq 0 ] || ! grep -q "braces nested 255 or more levels deep" "$out/braces.txt"; then
+            echo "brace depth $depth/$locals: not refused with the diagnostic (exit $status)"
+            brace_bad=$((brace_bad + 1))
+        fi
+    done
+done
 targets=0
 builds=0
 t=16
@@ -322,5 +343,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$targets" -eq 0 ]

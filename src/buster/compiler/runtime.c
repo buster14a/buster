@@ -60,7 +60,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include "buster/compiler/runtime_paths.h"
+#include <buster/compiler/runtime_paths.h>
 
 // CPU architecture dependent includes
 #include "host_isa.h"

@@ -3,7 +3,7 @@
 // Wavefront Stage 5: 16-Wide Branch-Free AVX-512 x86-64 Encoder + Vectorized ELF64 Writer.
 #pragma once
 
-#include "buster/compiler/c_wavefront_base.h"
+#include <buster/compiler/c_wavefront_base.h>
 
 // Section indices in emitted ELF64 ET_REL:
 //   0: NULL, 1: .text, 2: .rodata, 3: .data, 4: .bss, 5: .rela.text, 6: .symtab, 7: .strtab, 8: .shstrtab, 9: .comment, 10: .note.GNU-stack

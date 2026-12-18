@@ -19,7 +19,7 @@
 // The adapter must separately translate references TO .eh_frame, including section-symbol-plus-addend expressions,
 // and symbol extents spanning removed records. An STT_SECTION symbol at zero names the compact section, even when
 // its first original record was removed. No terminator is synthesized; an all-discarded section stays empty.
-#include "buster/base.h"
+#include <buster/base.h>
 
 typedef enum ForeignUnwindError
 {

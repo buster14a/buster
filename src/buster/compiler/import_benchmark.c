@@ -54,11 +54,11 @@ struct String8
 #define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
 #endif
 
-#include "buster/compiler/lane.c"
-#include "buster/compiler/link.c"
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
-#include "buster/compiler/link_program.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/link_program.c>
 
 #define BUSTER_IMPORT_BENCHMARK_DEFAULT_UNITS 64
 #define BUSTER_IMPORT_BENCHMARK_DEFAULT_FUNCTIONS 200

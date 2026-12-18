@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Private executable writer bodies. executable.c includes these for DYNAMIC, EXECUTABLE, fuzz DRIVER and standalone users.
-#include "buster/base.h"
+#include <buster/base.h>
 
 static uint64_t executable_align(uint64_t value, uint64_t alignment)
 {
