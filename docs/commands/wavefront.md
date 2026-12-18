@@ -466,8 +466,10 @@ compiled them all.
     in the type name. Their element count follows the element type as a declared unsized array's does:
     `wf_expr_compound_lit_cold` (a literal's storage in a function), `wf_eval_global_scalar_cold` (at file scope) and
     `wf_unsized_lit_bytes_cold` (`sizeof`, from `wf_infer_expr_type_cold`) call `wf_count_init_elems_cold` for an array
-    or struct element type; scalar elements keep their top-level count. Verified at every tile target from 16 to 80
-    and under ASan+UBSan in `san`.
+    or struct element type. Scalar elements keep their top-level count unless the initializer has a `[` at its top
+    level; then `wf_count_scalar_lit_elems_cold` counts it as a declared array's (`wf_count_brace_elems_cold`), so
+    designators that move the index back and forward size the literal as clang does. Verified at every tile target
+    from 16 to 80 and under ASan+UBSan in `san`.
   - `static_linkage.c` ([#5394](https://github.com/buster14a/buster/issues/5394)): ISO C17 §6.2.2 ¶4–5 internal-linkage
     inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
     non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced

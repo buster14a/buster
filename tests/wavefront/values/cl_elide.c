@@ -5,8 +5,9 @@
 // gets. cl_locals gives, for literals in a function, `sizeof` and the hash of the literal's bytes; cl_globals gives
 // `sizeof` at file scope and the hash of the bytes of literals that initialize file-scope pointers. The cases cover
 // partial final elements, nested braces among elided values, designators that move the index back and forward, 2-D
-// and 3-D scalar arrays, a struct type declared in the type name, and scalar element types, which keep their own
-// count.
+// and 3-D scalar arrays and a struct type declared in the type name. Scalar element types keep their top-level count
+// unless the initializer has a `[` at its top level: designators that move the index back and forward, mixed with plain
+// values and ranges, are counted as a declared array's, and so is a subscript in a value.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -69,6 +70,7 @@ typedef int32_t ClRows2[][2];
 typedef int32_t ClRows3[][3];
 typedef int32_t ClCube[][2][2];
 typedef int32_t ClInts[];
+typedef char ClChars[];
 
 ClPair* cl_g_tail = (ClPair[]){ 1, 2, 3, 4, 5, 6, 7 };
 const size_t cl_g_tail_size = sizeof((ClPair[]){ 1, 2, 3, 4, 5, 6, 7 });
@@ -90,6 +92,13 @@ void* cl_g_anon = (struct { int32_t a; int32_t b; }[]){ 1, 2, 3 };
 const size_t cl_g_anon_size = sizeof((struct { int32_t a; int32_t b; }[]){ 1, 2, 3 });
 int32_t* cl_g_ints = (int32_t[]){ 1, 2, 3, };
 const size_t cl_g_ints_size = sizeof((int32_t[]){ 1, 2, 3, });
+const int32_t cl_tab[4] = { 10, 20, 30, 40 };
+int32_t* cl_g_des = (int32_t[]){ [3] = 1, 2 };
+const size_t cl_g_des_size = sizeof((int32_t[]){ [3] = 1, 2 });
+int32_t* cl_g_des_back = (int32_t[]){ 1, [5] = 2, 3, [1] = 4, 5 };
+const size_t cl_g_des_back_size = sizeof((int32_t[]){ 1, [5] = 2, 3, [1] = 4, 5 });
+char* cl_g_des_chars = (char[]){ [2] = 'a', 'b', [0] = 'c' };
+const size_t cl_g_des_chars_size = sizeof((char[]){ [2] = 'a', 'b', [0] = 'c' });
 
 // Writes each file-scope case's size and hash of its bytes to `out` and returns how many values it wrote.
 uint32_t cl_globals(uint64_t* out)
@@ -105,6 +114,9 @@ uint32_t cl_globals(uint64_t* out)
     cl_put(out, &n, cl_g_holders, cl_g_holders_size);
     cl_put(out, &n, cl_g_anon, cl_g_anon_size);
     cl_put(out, &n, cl_g_ints, cl_g_ints_size);
+    cl_put(out, &n, cl_g_des, cl_g_des_size);
+    cl_put(out, &n, cl_g_des_back, cl_g_des_back_size);
+    cl_put(out, &n, cl_g_des_chars, cl_g_des_chars_size);
     return n;
 }
 
@@ -128,6 +140,14 @@ uint32_t cl_locals(int32_t s, uint64_t* out)
     CL_CASE(ClRows3, 1, { 2 }, 4, [3][1] = 5, 6, 7);
     CL_CASE(ClCube, 1, 2, 3, 4, 5);
     CL_CASE(ClInts, 1, 2, s, );
+    CL_CASE(ClInts, [3] = 1, 2);
+    CL_CASE(ClInts, 1, 2, 3, [1] = s);
+    CL_CASE(ClInts, [5] = s, [2] = 1, 2);
+    CL_CASE(ClInts, 1, [4] = 2, 3, [1] = 4, 5, );
+    CL_CASE(ClInts, [1 ... 3] = s, 9);
+    CL_CASE(ClInts, cl_tab[1], cl_tab[s & 3], 7);
+    CL_CASE(ClInts, { 1 }, [2] = { s }, 3);
+    CL_CASE(ClChars, [2] = 'a', 'b', [0] = (char)s);
     cl_put(out, &n, (struct { int32_t a; int32_t b; }[]){ 1, 2, s }, sizeof((struct { int32_t a; int32_t b; }[]){ 1, 2, s }));
     return n;
 }
