@@ -11675,6 +11675,11 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             eng->cond_active_cidx = 255u;
             eng->cond_active_inc_depth = 0u;
         }
+        if (__builtin_expect(eng->pp_if_depth != eng->inc_stack[eng->inc_depth].if_depth_base, 0))
+        {
+            // The file ends inside a conditional it opened (#5294); failing first keeps its recording from committing.
+            wf_fail_cold(eng, "unterminated conditional directive");
+        }
         if (eng->hdr_pool != NULL && eng->hdr_pool->rec_depth > 0u &&
             eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth - 1u].inc_depth == eng->inc_depth)
         {

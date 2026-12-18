@@ -927,6 +927,26 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     }
     if (ok)
     {
+        // Conditional-inclusion structure per physical file (#5294): malformed units fail as under clang.
+        char script[PATH_MAX];
+        char clog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/cond/check.sh", cfg->repo);
+        snprintf(clog, sizeof(clog), "%s/self-cond.log", cfg->tmp_dir);
+        char* cargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int crc = wf_run_proc(cargv, cfg->tmp_dir, NULL, clog, clog, NULL, 0u, 120u);
+        ok = crc == 0;
+        if (ok)
+        {
+            printf("  [self] conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/cond/check.sh exited %d:\n", crc);
+            wf_print_file_tail(clog, 4096u);
+        }
+    }
+    if (ok)
+    {
         ok = wf_gate_self_include(cfg);
         if (ok)
         {

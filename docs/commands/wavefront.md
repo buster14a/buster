@@ -715,3 +715,38 @@ includes (`#include MACRO` expanding to neither form) are outside this.
   `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale object;
   and the controls, the generated header present (`-Igen`), `#include_next` reaching `next_b`, `__has_include`,
   skipped groups and resolved includes.
+
+## Conditionals balance per physical file (#5294)
+
+C17 6.10.1's grammar holds in each file on its own, so the engine stops with exit 1, clang's message and no object
+when an active `#endif`, `#else` or `#elif` has no open level of its own file (`#endif without #if`), when an `#else`
+or `#elif` follows its level's `#else` (`#else after #else`, `#elif after #else`), and when a file ends inside a
+conditional it opened (`unterminated conditional directive`). Before, such units compiled silently.
+
+- Each include frame's `if_depth_base` is its entry depth. In `wf_handle_directive` a close at or below it is caught
+  inside the branch that already tests `pp_if_depth <= ib + 1` for the guard note, and a close with no level at all
+  in the `pp_if_depth > 0` test the pop already makes, so the valid path keeps its instructions
+  (`wf_cond_pop_endif_fast`); `wf_handle_directive_slow_cold` uses `wf_cond_close`. `wf_pp_pop_include_cold` refuses a
+  file that leaves above its entry depth, before `wf_hdr_rec_finish_cold`, so a malformed header's recording never
+  commits. The main file's end is checked where the frontend loops reach it (`wf_cond_check_eof`).
+- `pp_if_stack` holds 2 for an arm entered by `#else` (taken in `wf_warp_inactive_if`), 1 otherwise. An active `#else`
+  or `#elif` pops its level and calls the skip with its third byte as `mode` (`'s'` or `'i'`; 1 is the skip of a false
+  `#if` or `#elif`); the skip reads the byte the pop left behind, so an `#else` or `#elif` after an arm entered by
+  `#else` fails there, at any depth.
+- `wf_warp_inactive_if` keeps a seen-`#else` bit per nesting level in `pp_skip_else` (levels 0 to 63) and
+  `pp_skip_deep` (deeper levels, mapped on first use, `wf_skip_else_deep_cold`; 2^23 levels is an explicit limit), and
+  checks every `#else` and `#elif` it passes, nested groups included, as clang does; a skip that reaches the file's end
+  is unterminated. The bits live in the engine, not in a register, so the skip's 64-byte block loop compiles to the
+  same instructions; the new calls are `preserve_most`.
+- A guarded, `#pragma once`, replayed or conditional-dispatch header is skipped or replayed only after a full first
+  entry, which runs these checks; a header whose guard is predefined is read by the skip, which checks it too.
+
+- **Fixtures**: `tests/wavefront/cond/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: 26 malformed
+  units (each kind above, active, skipped and nested; the repeated `#else` 63, 64, 69 and 99 levels into a skip, at
+  and past the 64-bit word; per header: only `#endif`, `#else` or `#elif`, a header left open with an active or a
+  skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also over
+  `--hdr-cache` in two processes, and `#else` after `#else` in a guarded header, also with its guard predefined) must
+  fail under clang and under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
+  `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
+  and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's.
+  `check.sh` writes the deep units (`gen/deepN_*.c`, `gen/good_deep.c`) at run time.
