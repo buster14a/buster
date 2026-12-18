@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// #802: kernel-visible reservation/commit contracts, then the commands' admission under them (#5164: `assemble` and
-// `link-foreign`, since #5156 deleted the C driver that this checked before). Run on a baseline, unsanitized host;
-// resource limits belong to isolated children, never to a sanitizer runtime or to the calling CI shell.
+// #802: kernel-visible reservation/commit contracts, then `link-foreign`'s admission under them (#5164, since #5156
+// deleted the C driver that this checked before; clang assembles its inputs since #5383 deleted `assemble`). Run on a
+// baseline, unsanitized host; resource limits belong to isolated children, never to a sanitizer runtime or to the
+// calling CI shell.
 #define _GNU_SOURCE
 #include <stdlib.h>
 #include <stddef.h>
@@ -606,11 +607,11 @@ static bool memory_write_assembly(const char* path, uint32_t count)
     return valid;
 }
 
-// #1521's large unit, for the toolkit: 300,000 functions (900,004 instructions, an 18 MB source, whose assembly
-// pushes about 2.4 GB of arena), assembled and linked where commit charge is bounded: under a 4 GiB RLIMIT_DATA,
-// and with --strict under strict overcommit's headroom, where both must succeed and the program run. Without --strict,
-// each also runs where the address space refuses the names' arena (memory_refuse's layout refusal) and under a 2 GiB
-// RLIMIT_DATA: each succeeds, or fails saying which reservation or commit was refused (memory_admitted).
+// #1521's large unit, for the linker: 300,000 functions (900,004 instructions, an 18 MB source), which clang assembles
+// without limits, linked where commit charge is bounded: under a 4 GiB RLIMIT_DATA, and with --strict under strict
+// overcommit's headroom, where the link must succeed and the program run. Without --strict, the link also runs where the
+// address space refuses the names' arena (memory_refuse's layout refusal) and under a 2 GiB RLIMIT_DATA: it succeeds,
+// or fails saying which reservation or commit was refused (memory_admitted).
 static bool memory_large_unit(char* compiler, const char* directory, bool strict)
 {
     char source[PATH_MAX];
@@ -620,33 +621,29 @@ static bool memory_large_unit(char* compiler, const char* directory, bool strict
     snprintf(source, sizeof(source), "%s/large.s", directory);
     snprintf(object, sizeof(object), "%s/large.o", directory);
     snprintf(executable, sizeof(executable), "%s/large", directory);
-    char* assemble[] = { compiler, "assemble", "-o", object, source, 0 };
+    char* assemble[] = { "clang", "-c", "-o", object, source, 0 };
     char* link[] = { compiler, "link-foreign", "-static", "-e", "_start", "-o", executable, object, 0 };
     char* run[] = { executable, 0 };
     const rlim_t data = strict ? RLIM_INFINITY : UINT64_C(4) << 30;
     bool valid = memory_write_assembly(source, 300000);
-    snprintf(log, sizeof(log), "%s/large-assemble-%s.log", directory, strict ? "strict" : "data");
-    valid = valid && memory_command(assemble, log, RLIM_INFINITY, data, 0);
+    snprintf(log, sizeof(log), "%s/large-assemble.log", directory);
+    valid = valid && memory_command(assemble, log, RLIM_INFINITY, RLIM_INFINITY, 0);
     snprintf(log, sizeof(log), "%s/large-link-%s.log", directory, strict ? "strict" : "data");
     valid = valid && memory_command(link, log, RLIM_INFINITY, data, 0);
     snprintf(log, sizeof(log), "%s/large-run.log", directory);
     valid = valid && memory_command(run, log, RLIM_INFINITY, RLIM_INFINITY, 0);
     if (valid && !strict)
     {
-        snprintf(log, sizeof(log), "%s/large-assemble-layout.log", directory);
-        valid = memory_admitted(assemble, log, RLIM_INFINITY, RLIM_INFINITY, 3) && valid;
         snprintf(log, sizeof(log), "%s/large-link-layout.log", directory);
         valid = memory_admitted(link, log, RLIM_INFINITY, RLIM_INFINITY, 3) && valid;
-        snprintf(log, sizeof(log), "%s/large-assemble-short.log", directory);
-        valid = memory_admitted(assemble, log, RLIM_INFINITY, UINT64_C(2) << 30, 0) && valid;
         snprintf(log, sizeof(log), "%s/large-link-short.log", directory);
         valid = memory_admitted(link, log, RLIM_INFINITY, UINT64_C(2) << 30, 0) && valid;
     }
     return valid;
 }
 
-// The commands a link's work runs, in order, `assemble` of a small source and `link-foreign` of its object: each plainly
-// (under a 2 GiB RLIMIT_AS but with --strict), then, but with --strict, under each refusal (memory_refuse): refused
+// `link-foreign` of a small source's object, which clang assembles: plainly (under a 2 GiB RLIMIT_AS but with
+// --strict), then, but with --strict, under each refusal (memory_refuse): refused
 // reservations (1) and commits (2) must fail with the arena's report and no usage text, the layout refusal (3) and
 // the discard filter (4) must succeed. The program the last link wrote runs. Then the large unit.
 static bool memory_commands(char* compiler, const char* directory, bool strict)
@@ -658,11 +655,13 @@ static bool memory_commands(char* compiler, const char* directory, bool strict)
     snprintf(source, sizeof(source), "%s/input.s", directory);
     snprintf(object, sizeof(object), "%s/input.o", directory);
     snprintf(executable, sizeof(executable), "%s/input", directory);
-    char* assemble[] = { compiler, "assemble", "-o", object, source, 0 };
+    char* assemble[] = { "clang", "-c", "-o", object, source, 0 };
     char* link[] = { compiler, "link-foreign", "-static", "-e", "_start", "-o", executable, object, 0 };
-    char* const* commands[] = { assemble, link };
-    const char* const names[] = { "assemble", "link" };
+    char* const* commands[] = { link };
+    const char* const names[] = { "link" };
     bool valid = memory_write_assembly(source, 1);
+    snprintf(log, sizeof(log), "%s/assemble.log", directory);
+    valid = valid && memory_command(assemble, log, RLIM_INFINITY, RLIM_INFINITY, 0);
     const bool ready = valid;
     for (uint32_t i = 0; ready && i < sizeof(commands) / sizeof(commands[0]); i += 1)
     {

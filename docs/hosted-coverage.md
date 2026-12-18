@@ -52,7 +52,7 @@ claim about every kernel or input:
 
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
-| Encoder, assembler and branch sizing (`x86_64_encoder.c`, `assembler*.c`, `branch_sizing.c`) | `test-x86-encoder`, `test-assembler --cross-check`, `test-branch-sizing --cross-check` | Frozen digests, reference encoders, protected boundaries, and GNU assembler cross-checks where specified; see [encoder](commands/x86-encoder.md), [assembler](commands/assembler.md), and [branch sizing](commands/branch-sizing.md). |
+| Encoder (`x86_64_encoder.c`) | `test-x86-encoder` | Frozen digests, reference encoders and protected boundaries; see [encoder](commands/x86-encoder.md). |
 | Object writer, linkers and executable writer (`object_writer.c`, `link.c`, `foreign*.c`, `executable*.c`) | `test-object-writer --cross-check`, `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
 
 There is no scalar host build to fall back to: a host without the predicate

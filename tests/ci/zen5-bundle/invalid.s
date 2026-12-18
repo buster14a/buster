@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-# The qualification's refused input (tools/ci/zen5-qualify.sh): an unknown mnemonic, which `assemble` must reject
-# with status 1 and the same diagnostic from the reference and the prepared compiler.
+# The qualification's refused input (tools/ci/zen5-qualify.sh): a call to a function nothing defines, which
+# link-foreign must refuse with status 1 and the same diagnostic from the reference and the prepared compiler.
 .intel_syntax noprefix
 .text
-    not_an_instruction rax, rbx
+.globl _start
+.type _start, @function
+_start:
+    call qualification_missing_function
+.size _start, .-_start
+.section .note.GNU-stack,"",@progbits

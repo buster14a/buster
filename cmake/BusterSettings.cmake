@@ -88,12 +88,9 @@ set(BUSTER_SOURCES
     src/buster/compiler/object_writer_benchmark.c
     src/buster/compiler/executable_benchmark.c
     src/buster/compiler/import_benchmark.c
-    src/buster/compiler/branch_sizing_benchmark.c
     src/buster/compiler/link_benchmark.c
     src/buster/compiler/foreign_benchmark.c
-    src/buster/compiler/floors_benchmark.c
-    src/buster/compiler/x86_64_disassembler_benchmark.c
-    src/buster/compiler/x86_semantics_benchmark.c)
+    src/buster/compiler/floors_benchmark.c)
 
 # The order a clean build starts the compiles in, each source's file name once, the longest first by their times on
 # the 9700X (#270): one compile per core at a time (build.sh's --jobs), so a long one that started late would make the
@@ -103,8 +100,7 @@ set(BUSTER_SOURCES
 set(BUSTER_COMPILE_ORDER
     main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c main_unit_x86.c
     link_benchmark.c executable_benchmark.c main_unit_assembler.c foreign_benchmark.c x86_64_encoder_benchmark.c
-    import_benchmark.c branch_sizing_benchmark.c object_writer_benchmark.c x86_64_disassembler_benchmark.c
-    x86_semantics_benchmark.c lane_benchmark.c floors_benchmark.c)
+    import_benchmark.c object_writer_benchmark.c lane_benchmark.c floors_benchmark.c)
 
 # The sources' indices in BUSTER_SOURCES, in BUSTER_COMPILE_ORDER's order, into `output`. Fails, naming it, for two
 # sources of one file name, which the order couldn't tell apart, for a file that the order names twice or that isn't a
@@ -519,8 +515,7 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 # Develop builds floors_benchmark.c, which also holds test-floors-input's tests.
 set(BUSTER_DEVELOP_ON_DEMAND
     x86_64_encoder_benchmark.c lane_benchmark.c object_writer_benchmark.c executable_benchmark.c import_benchmark.c
-    branch_sizing_benchmark.c link_benchmark.c foreign_benchmark.c x86_64_disassembler_benchmark.c
-    x86_semantics_benchmark.c)
+    link_benchmark.c foreign_benchmark.c)
 
 # The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
 # tree too (#4617): Develop's on-demand units. The correctness inventory runs none of their commands, and on the hosted

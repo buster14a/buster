@@ -14,7 +14,7 @@ that charge. See the kernel's [overcommit accounting](https://docs.kernel.org/mm
 A reservation and a successful push are therefore distinct operations that can
 both fail. The driver reports the failed operation and requested byte count.
 The early C-driver checks from #852 were deleted with the C driver in #5156 and
-replaced by `assemble` and `link-foreign` admission checks in #5164 (below).
+replaced by `link-foreign` admission checks in #5164 (below).
 
 ## Tables committed whole (#1521)
 
@@ -490,10 +490,11 @@ where pooled arenas mustn't keep their commits.
 Given a compiler and a directory (`memory-resources COMPILER DIRECTORY
 [--strict]`), it then runs the commands' admission (#5164). Until #5156
 deleted the C driver, that check ran the driver's commands; it now runs
-`assemble` of a small source and `link-foreign` of its object:
+`link-foreign` of a small source's object, which clang assembles (`assemble`
+did until #5383 deleted it):
 
-- Each runs plainly, under a 2 GiB `RLIMIT_AS`.
-- Without `--strict`, each also runs under four child-only seccomp refusals:
+- It runs plainly, under a 2 GiB `RLIMIT_AS`.
+- Without `--strict`, it also runs under four child-only seccomp refusals:
   - refused reservations and refused commits, where it must exit 1 with the
     arena's `fatal error: can't reserve|commit memory for … (N bytes
     requested)`, which `arena_report_failure` prints when a command fails
@@ -503,11 +504,11 @@ deleted the C driver, that check ran the driver's commands; it now runs
   - the vector-discard filter, where it must succeed.
 - The program the link wrote then runs.
 
-A large unit follows (#1521's, for the toolkit): 300,000 functions (900,004
-instructions, an 18 MB source, whose assembly pushes about 2.4 GB of arena),
-assembled and linked under a 4 GiB `RLIMIT_DATA`, or with `--strict` under
-strict overcommit's headroom, and run. Without `--strict` it also goes under
-the layout refusal and a 2 GiB `RLIMIT_DATA`, where each command either
+A large unit follows (#1521's, for the linker): 300,000 functions (900,004
+instructions, an 18 MB source), which clang assembles without limits,
+linked under a 4 GiB `RLIMIT_DATA`, or with `--strict` under
+strict overcommit's headroom, and run. Without `--strict` the link also goes
+under the layout refusal and a 2 GiB `RLIMIT_DATA`, where it either
 succeeds or fails with that fatal line. A limit below about 128 MiB stops the
 executable at `exec`, whose 111 MB of `.bss` the kernel can't map; no command
 can report that. The hosted native plain row's shard 1 runs both modes and

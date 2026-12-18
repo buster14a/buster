@@ -122,8 +122,8 @@ static void bench_test_commands(BenchTest* test)
     {
         bench_expect(test, full.fixed[i], "full selects every fixed gate");
     }
-    ChangesResult grouped = bench_named_selection(text_c("branch_sizing"));
-    bench_expect(test, grouped.fixed[CHANGES_BRANCH_SIZING] && grouped.benchmarks[changes_benchmark_index(text_c("branch-sizing"))], "group spelling preserves its plain benchmark");
+    ChangesResult grouped = bench_named_selection(text_c("foreign"));
+    bench_expect(test, grouped.fixed[CHANGES_FOREIGN] && grouped.benchmarks[changes_benchmark_index(text_c("foreign"))], "a gate's name selects its plain benchmark of the same name");
 }
 
 static void bench_test_trust(BenchTest* test, const BenchFacts* facts)

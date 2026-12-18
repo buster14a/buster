@@ -375,13 +375,11 @@ checks that `backtrace` walks them. A dynamic link takes libm only as needed.
 
 The post-link step has each executable write itself with the encoder's, the
 x86 semantics' and the disassembler's tables built (`bake-tables`, `baked.c`,
-#590): the state that `x86_encoder_initialize`, `x86_semantics_initialize` and
-`x86_disassembler_initialize` (the disassembler's decoder and formatter tables,
-#3451) write is in a section of its own (`buster_baked`: `BUSTER_BAKED` for
-state main.c's units share, `BUSTER_BAKED_UNIT` for a module's statics, baked
-in the assembler's unit, whose encoder and semantics copies `assemble` uses;
-the disassembler's are built in the driver's unit, their home), so a command
-starts with them built; the file's build ID is recomputed over the baked
+#590): the state that `x86_encoder_initialize` writes (the x86 semantics' and
+the disassembler's tables were baked with it until #5383 deleted both) is in a
+section of its own (`buster_baked`: `BUSTER_BAKED` for state main.c's units
+share), so a command
+starts with it built; the file's build ID is recomputed over the baked
 bytes. Where lld's start order script placed the section in a segment of its
 own (["The executable in huge pages"](#the-executable-in-huge-pages)), the
 bake also makes that segment read-only (`bake_seal`, #2886): `link-foreign`
@@ -424,8 +422,7 @@ described below. Independent test files are included only by the unit that
 runs them, with the same guard around their command branches. This avoids
 parsing those tests in the other units during a clean build, and Ninja's
 depfiles keep their edits local: for example, `oracle_cache_test.c` rebuilds
-only `main.c`, `x86_target_test.c` only `main_unit_x86.c`, `assembler_test.c`
-only `main_unit_assembler.c`, `import_test.c` only
+only `main.c`, `import_test.c` only
 `main_unit_link.c`, and `foreign_test.c` and `inflate_test.c` only
 `main_unit_executable.c`, followed by the link and post-link checks. Shared
 helper spans stay at their original positions; editing a root that several
@@ -1111,8 +1108,9 @@ trees, they compile whole with Develop's flags.
 Build workflow) builds Develop beside Release, checks that Release's executable
 doesn't change and that switching builds nothing, that a benchmark command names
 Release (Develop's `benchmark-lanes` fails naming the Release configuration),
-and that both executables `assemble` the same objects from clang's `-O2` and
-`-O0 -g` assembly of `tools/ci/build_regression.c`. Its edits are to the
+and that both executables link the same shared library (`link-foreign
+-shared`) from clang's `-O2` and `-O0 -g` objects of
+`tools/ci/build_regression.c`. Its edits are to the
 executable unit's `foreign_driver.c` and `foreign_driver_test.c`, checked
 against `main_unit_executable`'s parts: an appended function optimizes one
 part, and a timestamp-only header change optimizes none. Prepending a function
@@ -1126,8 +1124,8 @@ runner's 35 minutes.
 
 The list, `cmake/BusterStartOrder.txt`, is now the toolkit's. `start-order`
 wrote it on the 9700X for #5164, from a Release build there with the 9700X
-job's toolchain and from `start-trace`s of `assemble` of a three-line `.s`
-file and then `link-foreign` of a clang-built hello program's object (487
+job's toolchain and from `start-trace`s of `assemble` (deleted in #5383) of a
+three-line `.s` file and then `link-foreign` of a clang-built hello program's object (487
 addresses: 195 local functions of `main.c`'s units and 150 by name). Its
 header says how to refresh it. The list #5156 traced in a cloud container
 named C library variants that the 9700X build's static glibc doesn't select
@@ -1160,8 +1158,9 @@ build's parallel split, put the list's functions of that section first in it.
 - **The list:** `cmake/BusterStartOrder.txt`, `UNIT NAME` for a local
   function of one of `main.c`'s units and `- NAME` for any other: a global
   one, whose name is the link's alone, or the C library's. The functions go by
-  the first command that ran each, `assemble`'s first, then what `link-foreign`
-  adds, each command's in address order. The C compile path's list put an
+  the first command that ran each, each command's in address order (the
+  list still has the order of #5164's trace, which ran `assemble` before
+  `link-foreign`; #5383 dropped the deleted functions' lines). The C compile path's list put an
   empty file's `-fsyntax-only` first, then `-E -P`, small `-c` compiles,
   musl's units and `sqlite3.c`'s `-c`.
 - **Each unit's copy apart:** every unit compiles a copy of the static helpers
@@ -1266,12 +1265,11 @@ the tree as the benchmark builds are, on the 9700X under its lock: trace each
 command with `start-trace`, which runs it with a breakpoint at the entry of
 every function of its executable, each removed as it is reached, and appends
 the addresses of the functions it ran to a file, a trace a command (with
-`BUSTER_EXIT_HELPER=0`, as the list's header records). The commands are
-`assemble` of a small `.s` file and `link-foreign` of a clang-built program's
-object with clang's own lld command line, each into a file of its own:
+`BUSTER_EXIT_HELPER=0`, as the list's header records). The command is
+`link-foreign` of a clang-built program's
+object with clang's own lld command line:
 
 ```sh
-./build/compiler start-trace assemble.txt ./build/compiler assemble -o /dev/shm/f.o f.s
 ./build/compiler start-trace link.txt ./build/compiler link-foreign LINKER_ARGUMENTS...
 ```
 

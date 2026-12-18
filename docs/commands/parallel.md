@@ -30,12 +30,9 @@ takes the whole group so a wrapper's subprocesses die with it. A skipped section
 not a correctness failure, so the rest of the command still runs and its real
 failures still fail; a tool
 that is present and compatible and gives wrong output still fails. The callers
-probe before their sections: GCC 15 or
-later (16.2.1 is the qualified 9700X version) in `test-x86-target`, and
-binutils 2.46 or later's `as` in `test-x86-target` and `as`/`objdump` in
-`test-x86-disassembler --objdump` and `--file` (2.47 is the qualified 9700X
-version), plus `objcopy` for `--objdump`'s reassembly, whose whole oracle is then unavailable and whose exit status is 77
-(the runner's skip code).
+probed before their sections: GCC and binutils in `test-x86-target` and
+`test-x86-disassembler`, both deleted in #5383, which leaves the probes without
+a caller but their own tests (#5383 decides their fate).
 `./build/compiler test-tool` checks the helper's parsing, comparison, missing
 tool, unreadable version, failing `--version`, hanging tool and skip text without the real tools;
 extra arguments are a usage error.

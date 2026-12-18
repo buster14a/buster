@@ -53,15 +53,6 @@ disassembles a function with Zen 4/5 instruction costs, locally or on
 benchpress.
 [Commands and worked example](docs/commands/profiling.md#measuring-a-hand-edit).
 
-The [assembly frontend](docs/assembler.md) assembles its documented Intel/AT&T
-subset into ELF objects, using AVX-512 throughout. Try
-`./build/compiler assemble -o /tmp/sum.o examples/assembler/sum.s`;
-the assembly notes include a runnable caller and validation commands.
-
-The [x86-64 disassembler](docs/x86-64-disassembler.md) decodes its documented
-catalogue subset from raw bytes, using AVX-512 throughout. Run
-`./build/compiler disassemble input.text` for an Intel-syntax listing.
-
 ## License and contributions
 
 Except where component-specific terms apply, original material is licensed

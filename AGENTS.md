@@ -20,9 +20,12 @@ representative end-to-end measurements, hardware counters and generated assembly
 to identify the limiting resource and validate progress toward that ceiling,
 while preserving correctness and generated-program quality.
 
-`main` holds the backend toolkit: the x86-64 encoder, semantics, target
-tables and disassembler, the assembler, the object writer, the linkers and the
-executable writer. The C compiler is the wavefront engine
+`main` holds the linker (`link-foreign` and `buster-ld`: the link
+representation, the import, the foreign linker and the executable writer) with
+the x86-64 encoder and the object writer that make its tests' programs
+([#5383](https://github.com/buster14a/buster/issues/5383) deleted the
+assembler, disassembler, x86 semantics, target tables and branch sizing, which
+no product used). The C compiler is the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
 built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
 the earlier C compile path was deleted in
@@ -329,10 +332,6 @@ From the repository root, on the approved Linux Ryzen 7 9700X host:
 ./build/compiler test-x86-encoder
 ./build/compiler test-baked-tables
 ./build/compiler benchmark-x86-encoder
-./build/compiler test-branch-sizing --cross-check
-./build/compiler benchmark-branch-sizing
-./build/compiler test-x86-semantics --cross-check
-./build/compiler benchmark-x86-semantics
 ./build/compiler test-lanes
 ./build/compiler benchmark-lanes
 ./build/compiler test-link
@@ -357,8 +356,6 @@ Source entry points below are relative to `src/buster/compiler/`, except
 `tools/` paths; each guide has the details. [Detailed section
 index](docs/commands/README.md#detailed-sections).
 
-- `assemble, test-assembler, benchmark-assembler` — `assembler.c` — [guide](docs/commands/assembler.md).
-- `test-branch-sizing, benchmark-branch-sizing` — `branch_sizing.c` — [guide](docs/commands/branch-sizing.md).
 - `./build.sh, bake-tables, test-baked-tables, build-work` — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
@@ -386,7 +383,4 @@ index](docs/commands/README.md#detailed-sections).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
 - `dev.sh, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf, buster-wf-cc, wf_gates, wf_bench` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
-- `disassemble, test-x86-disassembler, benchmark-x86-disassembler` — `x86_64_disassembler.c` — [guide](docs/commands/x86-disassembler.md).
 - `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).
-- `test-x86-semantics, benchmark-x86-semantics` — `x86_semantics.c` — [guide](docs/commands/x86-semantics.md).
-- `test-x86-target` — `x86_target.c` — [guide](docs/commands/x86-target.md).

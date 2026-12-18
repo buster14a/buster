@@ -17,7 +17,7 @@
 // `changes_output_names`' order, and prints what it found. The outputs:
 //
 // - code: whether the merge changes anything but documentation (docs/**, *.md), docs/performance aside;
-// - baselines, foreign, branch_sizing, performance: whether the steps gated on it (`needs.changes.outputs.NAME !=
+// - baselines, foreign, performance: whether the steps gated on it (`needs.changes.outputs.NAME !=
 //   'false'`) run, from the sources they measure or a change to such a step;
 // - measure: the plain benchmarks to run, `,NAME,NAME,` by `changes_benchmarks`' names, or `all`;
 // - auxiliary: a merge-queue candidate's auxiliary workflows, `,NAME,NAME,` by `changes_auxiliary`' names, or `,`.
@@ -293,7 +293,6 @@ typedef enum ChangesFixed
 {
     CHANGES_BASELINES,
     CHANGES_FOREIGN,
-    CHANGES_BRANCH_SIZING,
     CHANGES_PERFORMANCE,
     CHANGES_FIXED_COUNT,
 } ChangesFixed;
@@ -301,7 +300,6 @@ typedef enum ChangesFixed
 static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
     [CHANGES_BASELINES] = "baselines",
     [CHANGES_FOREIGN] = "foreign",
-    [CHANGES_BRANCH_SIZING] = "branch_sizing",
     [CHANGES_PERFORMANCE] = "performance",
 };
 
@@ -331,14 +329,6 @@ struct ChangesBenchmark
 // remain since #5156). The lists still name files their benchmarks don't reach (most of them tests); those only cost a
 // run.
 static const ChangesBenchmark changes_benchmarks[] = {
-    {
-        .name = "assembler",
-        .sources = "assembler[a-z0-9_]*|branch_sizing|lane|link|object_writer|x86_64_encoder|x86_match|x86_semantics|x86_target[a-z0-9_]*",
-    },
-    {
-        .name = "branch-sizing",
-        .unit = "branch_sizing_benchmark.c",
-    },
     {
         .name = "executable",
         .unit = "executable_benchmark.c",
@@ -370,27 +360,12 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .unit = "object_writer_benchmark.c",
     },
     {
-        .name = "x86-disassembler",
-        .unit = "x86_64_disassembler_benchmark.c",
-    },
-    {
         .name = "x86-encoder",
         .unit = "x86_64_encoder_benchmark.c",
-    },
-    {
-        .name = "x86-semantics",
-        .unit = "x86_semantics_benchmark.c",
     },
 };
 
 #define BUSTER_CHANGES_BENCHMARK_COUNT (sizeof(changes_benchmarks) / sizeof(changes_benchmarks[0]))
-
-// The steps whose change runs branch sizing's qualification besides their gate: its benchmark's step is gated on
-// MEASURE and on the output both.
-static const char* const changes_branch_sizing_steps[] = {
-    "Check-out-pinned-branch-sizing-measurement-harnesses",
-    "Benchmark-branch-sizing",
-};
 
 // A path's ERE, matched against a whole line as grep -Ex matches it.
 static regex_t changes_regex(const char* prefix, const char* body, const char* suffix)
@@ -972,7 +947,6 @@ static ChangesResult changes_decide(const ChangesInput* input)
         regfree(&documentation);
         result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/compiler/", "(link|floors)_benchmark\\.c|floors_input\\.c|runtime_paths\\.h", "", files);
         result.fixed[CHANGES_FOREIGN] = changes_files_match("src/buster/compiler/", "foreign_benchmark", "\\.c", files);
-        result.fixed[CHANGES_BRANCH_SIZING] = changes_files_match("src/buster/compiler/", "x86_64_encoder|branch_sizing(_benchmark|_generate)?", "\\.c", files);
         // The qualification's inputs: the readers and tools, the schema, and the pages the publisher reads at the
         // pull request's commit (tools/performance/publish.c); and its steps and harnesses' pin, which are the hosted
         // row workflow's, whose steps the selector doesn't read: any change to that file runs them.
@@ -991,10 +965,6 @@ static ChangesResult changes_decide(const ChangesInput* input)
             {
                 list_append(&result.changed_steps, step->name);
                 changes_step_commands(step->body, &commands);
-                for (uint32_t j = 0; j < sizeof(changes_branch_sizing_steps) / sizeof(changes_branch_sizing_steps[0]); j += 1)
-                {
-                    result.fixed[CHANGES_BRANCH_SIZING] = result.fixed[CHANGES_BRANCH_SIZING] || text_equal_c(step->name, changes_branch_sizing_steps[j]);
-                }
                 TextList gates = { 0 };
                 changes_step_gates(step->body, &gates);
                 for (uint32_t j = 0; j < gates.count; j += 1)
@@ -1126,7 +1096,6 @@ static void changes_print(FILE* output, const ChangesResult* result)
     fprintf(output, "Changes code: %s\n", changes_bool(result->code));
     fprintf(output, "Changes the baselines' harnesses: %s\n", changes_bool(result->fixed[CHANGES_BASELINES]));
     fprintf(output, "Changes the foreign inputs' benchmark: %s\n", changes_bool(result->fixed[CHANGES_FOREIGN]));
-    fprintf(output, "Changes the branch-sizing implementation or its qualification's steps: %s\n", changes_bool(result->fixed[CHANGES_BRANCH_SIZING]));
     fprintf(output, "Changes the performance readers, their harnesses' pin or their qualification's steps: %s\n", changes_bool(result->fixed[CHANGES_PERFORMANCE]));
     fprintf(output, "Runs the plain benchmarks: %s\n", changes_measure(result));
     fprintf(output, "Calls the auxiliary workflows: %s\n", changes_auxiliary_list(result));
@@ -1630,13 +1599,13 @@ static const ChangesFixture changes_fixtures[] = {
     {
         .name = "documentation alone",
         .files = "docs/ci.md AGENTS.md docs/notes.txt",
-        .outputs_false = "code performance baselines foreign branch_sizing",
+        .outputs_false = "code performance baselines foreign",
         .unmeasured = "link x86-encoder",
     },
     {
         // #2053: runtime fixtures and their catalogs are under tests/, never Markdown, which counts as documentation.
         .name = "runtime fixtures and catalogs under tests/ are code",
-        .files = "tests/foreign/catalog.tsv tests/foreign/0001.c tests/assembler/0001.s",
+        .files = "tests/foreign/catalog.tsv tests/foreign/0001.c tests/arena/0001.c",
         .outputs_true = "code",
     },
     {
@@ -1666,35 +1635,21 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "the hosted row workflow holds the readers' qualification steps and their harnesses' pin",
         .files = BUSTER_CHANGES_ROW_WORKFLOW,
         .outputs_true = "code performance",
-        .outputs_false = "baselines foreign branch_sizing",
-    },
-    {
-        .name = "the encoder: branch sizing's qualification, and the units that include it",
-        .files = "src/buster/compiler/x86_64_encoder.c",
-        .outputs_true = "code branch_sizing",
         .outputs_false = "baselines foreign",
-        .measured = "x86-encoder branch-sizing assembler foreign-strings",
     },
     {
-        .name = "branch sizing's implementation and its harnesses",
-        .files = "src/buster/compiler/branch_sizing.c src/buster/compiler/branch_sizing_generate.c",
-        .outputs_true = "branch_sizing",
-        .measured = "branch-sizing assembler",
-        .unmeasured = "foreign-strings",
-    },
-    {
-        .name = "a unit's closure through its includes",
-        .files = "src/buster/compiler/x86_64_disassembler.c",
-        .outputs_false = "branch_sizing",
-        .measured = "x86-disassembler",
-        .unmeasured = "foreign-strings",
+        .name = "the encoder, and the units that include it",
+        .files = "src/buster/compiler/x86_64_encoder.c",
+        .outputs_true = "code",
+        .outputs_false = "baselines foreign",
+        .measured = "x86-encoder foreign-strings",
     },
     {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
         .files = "src/buster/compiler/executable_impl.c",
         .outputs_true = "code",
         .measured = "executable foreign-strings",
-        .unmeasured = "x86-disassembler",
+        .unmeasured = "lanes",
     },
     {
         .name = "the linkers' harnesses",
@@ -1721,28 +1676,16 @@ static const ChangesFixture changes_fixtures[] = {
         .measured = "foreign",
     },
     {
-        .name = "the assembler's words",
-        .files = "src/buster/compiler/assembler_words.c",
-        .measured = "assembler",
-        .unmeasured = "foreign-strings",
-    },
-    {
-        .name = "the x86 semantics, which the assembler's matcher admits forms by",
-        .files = "src/buster/compiler/x86_semantics.c",
-        .measured = "x86-semantics assembler",
-        .unmeasured = "foreign-strings",
-    },
-    {
         .name = "zlib, which foreign debug sections are read through",
         .files = "src/buster/compiler/inflate.c",
         .measured = "foreign-strings",
-        .unmeasured = "assembler",
+        .unmeasured = "lanes",
     },
     {
         .name = "zstd, which foreign debug sections are read through",
         .files = "src/buster/compiler/zstd_decompress.c",
         .measured = "foreign-strings",
-        .unmeasured = "assembler",
+        .unmeasured = "lanes",
     },
 };
 
@@ -1849,20 +1792,20 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     };
     result = changes_decide(&targeted_documentation);
     changes_expect(test, result.code && !result.all && !changes_any_gate(&result) && changes_measured_count(&result) == 0, "a targeted push of documentation tests and measures nothing", (Text){ 0 });
-    ChangesInput targeted_assembler = {
+    ChangesInput targeted_strings = {
         .push = true,
         .targeted = true,
-        .files = changes_words("src/buster/compiler/assembler_words.c"),
+        .files = changes_words("src/buster/compiler/foreign_strings.c"),
         .base_workflow = workflow,
         .head_workflow = workflow,
         .root = root,
     };
-    ChangesInput pull_assembler = targeted_assembler;
-    pull_assembler.push = false;
-    pull_assembler.targeted = false;
-    result = changes_decide(&targeted_assembler);
-    ChangesResult pull = changes_decide(&pull_assembler);
-    changes_expect(test, result.code && changes_measures(&result, "assembler") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
+    ChangesInput pull_strings = targeted_strings;
+    pull_strings.push = false;
+    pull_strings.targeted = false;
+    result = changes_decide(&targeted_strings);
+    ChangesResult pull = changes_decide(&pull_strings);
+    changes_expect(test, result.code && changes_measures(&result, "foreign-strings") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
     changes_expect(test, strcmp(changes_measure(&result), changes_measure(&pull)) == 0 && memcmp(result.fixed, pull.fixed, sizeof(result.fixed)) == 0, "a targeted push selects what its pull request would", (Text){ 0 });
 
     // Both measurement modes must test every main revision, including empty and documentation-only changes (#1271).
@@ -1870,7 +1813,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
         "",
         "README.md AGENTS.md",
         "docs/ci.md docs/notes.txt",
-        "src/buster/compiler/assembler_words.c",
+        "src/buster/compiler/foreign_strings.c",
         "src/buster/compiler/link_test.c",
         "build.sh CMakeLists.txt cmake/BusterSettings.cmake",
         ".github/workflows/9700x.yml",
@@ -1896,7 +1839,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     // A merge-queue candidate (#1430) runs the full integration contract whatever it changes, documentation alone and
     // nothing at all included: code, every plain benchmark and the performance readers' qualification (its hosted rows'
     // shard 1), and no gate of the 9700X job's steps, which a candidate never runs.
-    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/assembler_words.c", "tools/ci/qualification.c" };
+    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/foreign_strings.c", "tools/ci/qualification.c" };
     for (uint32_t i = 0; i < sizeof(candidate_files) / sizeof(candidate_files[0]); i += 1)
     {
         ChangesInput candidate = {
@@ -2325,7 +2268,7 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
             changes_expect(test, changes_measures(&result, text_terminated(names.items[j])), "the edited step's benchmark runs", step->name);
         }
     }
-    changes_expect(test, gated >= 4, "the workflow has its gated steps", (Text){ 0 });
+    changes_expect(test, gated >= 3, "the workflow has its gated steps", (Text){ 0 });
 }
 
 // The workflow with each line that runs the command replaced by the template's lines, at its indentation, each `%`
@@ -2406,31 +2349,31 @@ static void changes_test_mutation(ChangesTest* test, Text workflow, const char* 
     for (uint32_t i = 0; i < sizeof(templates) / sizeof(templates[0]); i += 1)
     {
         uint32_t count = 0;
-        Text mutant = changes_replace_command(workflow, "./build/compiler benchmark-x86-semantics", templates[i], &count);
-        changes_expect(test, count == 1 && strstr(text_terminated(mutant), "./build/compiler benchmark-x86-semantics\n") != NULL, "the mutation replaces benchmark-x86-semantics' command", text_c(templates[i]));
+        Text mutant = changes_replace_command(workflow, "./build/compiler benchmark-import", templates[i], &count);
+        changes_expect(test, count == 1 && strstr(text_terminated(mutant), "./build/compiler benchmark-import\n") != NULL, "the mutation replaces benchmark-import' command", text_c(templates[i]));
         ChangesTest mutated = {
             .quiet = true,
         };
         changes_test_workflow(&mutated, mutant, root);
         changes_expect(test, mutated.failures != 0, "the workflow's checks refuse a benchmark's command that runs nothing", text_c(templates[i]));
         ChangesSteps steps = changes_split_steps(mutant);
-        const ChangesStep* step = changes_find_step(&steps, text_c("Benchmark-the-x86-semantics"));
+        const ChangesStep* step = changes_find_step(&steps, text_c("Benchmark-the-import-path"));
         TextList commands = { 0 };
         if (step != NULL)
         {
             changes_step_commands(step->body, &commands);
         }
-        changes_expect(test, step != NULL && !list_contains(&commands, text_c("x86-semantics")), "the mutated step runs no benchmark-x86-semantics", text_c(templates[i]));
+        changes_expect(test, step != NULL && !list_contains(&commands, text_c("import")), "the mutated step runs no benchmark-import", text_c(templates[i]));
     }
     // And the step's script replaced: the command in an `env:` value, or folded into an `echo`'s arguments.
     const char* scripts[] = {
-        "        env:\n          NOTE: |\n            ./build/compiler benchmark-x86-semantics\n        run: echo \"benchmark disabled\"\n",
-        "        run: >-\n          echo benchmark-disabled\n          ./build/compiler benchmark-x86-semantics\n",
+        "        env:\n          NOTE: |\n            ./build/compiler benchmark-import\n        run: echo \"benchmark disabled\"\n",
+        "        run: >-\n          echo benchmark-disabled\n          ./build/compiler benchmark-import\n",
     };
     for (uint32_t i = 0; i < sizeof(scripts) / sizeof(scripts[0]); i += 1)
     {
-        Text mutant = changes_replace_run(workflow, "      - name: Benchmark the x86 semantics\n", "./build/compiler benchmark-x86-semantics", scripts[i]);
-        changes_expect(test, mutant.length != 0, "the mutation replaces benchmark-x86-semantics' step's script", text_c(scripts[i]));
+        Text mutant = changes_replace_run(workflow, "      - name: Benchmark the import path\n", "./build/compiler benchmark-import", scripts[i]);
+        changes_expect(test, mutant.length != 0, "the mutation replaces benchmark-import' step's script", text_c(scripts[i]));
         ChangesTest mutated = {
             .quiet = true,
         };
@@ -3004,7 +2947,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 16 && assigned == cases && groups.count == 3;
+    valid = valid && cases == 11 && assigned == cases && groups.count == 3;
     return valid;
 }
 
@@ -3026,8 +2969,8 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "          BOUND=$((JOB_MINUTES + 5))\n", "          BOUND=1\n" },
         { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n", "    if: always()\n" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "matrix.block == 'machine'" },
-        { "          BUSTER_CAMPAIGN_CASE: c007\n", "          BUSTER_CAMPAIGN_CASE: c008\n" },
-        { "        id: c012\n", "        id: c012\n        continue-on-error: true\n" },
+        { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
+        { "        id: c013\n", "        id: c013\n        continue-on-error: true\n" },
         { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: |\n          cpu=\"$(awk", "        shell: bash\n        run: |\n          cpu=\"$(awk" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
@@ -3930,7 +3873,7 @@ static const char* changes_step_holding(const char* after, const char* name, con
 // between the draw's record and the item's evidence, run only for a candidate that took an item; and its ledgers and
 // verdict are the job's row's. The fuzz row's item runs the three campaigns in one tree for the explicit vector target,
 // in order, between the sanitizers' fatal policy with its detectors' proofs and the audit of every report: the
-// assembler (fuzz.c), the ELF import's override (entry_override.c) and the crash-replay proof (entry_probe.c), each built
+// ELF import (fuzz.c), the ELF import's override (entry_override.c) and the crash-replay proof (entry_probe.c), each built
 // on its own entry and checked to run an ordinary command, a later one's build compiling main.c alone; the two fuzzing
 // campaigns with seed 133, the bounded inputs (100,000 on a schedule or dispatch) and the seeds; the proof with its
 // planted abort, its one crash
@@ -3960,18 +3903,18 @@ static bool changes_drawn_policy(Text drawn, Text script)
     // The fuzz campaigns, in their order: each step holds what it must.
     static const char* const policy[] = { "\n          bash tools/ci/sanitizers.sh configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
                                           "\n          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
-    static const char* const assembler_build[] = {
+    static const char* const import_build[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n",
-        "\n          BUSTER_FUZZ_CAMPAIGN: assembler\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: elf-import\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
         "\n        run: &fuzz-build |\n",
-        "\n          \"$compiler\" assemble -o \"$campaign/sum.o\" examples/assembler/sum.s\n",
-        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != assembler ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
+        "\n          \"$compiler\" --help > \"$campaign/help.txt\"\n",
+        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != elf-import ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
         NULL,
     };
-    static const char* const assembler_run[] = {
-        "\n          BUSTER_FUZZ_CAMPAIGN: assembler\n",
+    static const char* const import_run[] = {
+        "\n          BUSTER_FUZZ_CAMPAIGN: elf-import\n",
         "\n        run: &fuzz-run |\n",
-        "\n          cp examples/assembler/sum.s \"$campaign/corpus/sum.s\"\n",
+        "\n          clang -shared -fPIC \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/shared.elf\"\n",
         "\n          clang -c -march=x86-64 \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/object.elf\"\n",
         "\n          if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then runs=100000; fi\n",
         "\n          \"$BUSTER_COMPILER\" --fuzz -seed=133 -runs=\"$runs\" -max_len=4096 -timeout=10 -rss_limit_mb=4096 \\\n"
@@ -3980,7 +3923,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         NULL,
     };
     static const char* const override_build[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
         "\n          BUSTER_FUZZ_CAMPAIGN: elf-override\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n",
         "\n        run: *fuzz-build\n",
         NULL,
@@ -3992,7 +3935,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         NULL,
     };
     static const char* const proof_build[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
         "\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n",
         "\n        run: *fuzz-build\n",
         NULL,
@@ -4010,15 +3953,15 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const audit[] = { "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}\n",
                                          "\n        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", NULL };
-    static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            ${{ runner.temp }}/fuzz-assembler\n",
+    static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            ${{ runner.temp }}/fuzz-elf-import\n",
                                            "\n            ${{ runner.temp }}/fuzz-elf-override\n", "\n            ${{ runner.temp }}/fuzz-crash-replay-proof\n",
                                            "\n            !${{ runner.temp }}/fuzz-*/compiler\n", "\n            ${{ runner.temp }}/sanitizer-reports\n",
                                            "\n            ${{ runner.temp }}/sanitizer-probes\n", NULL };
     static const char* const executables[] = { "\n        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            build/compiler\n",
                                                "\n            build/compile_commands.json\n", "\n            ${{ runner.temp }}/fuzz-*/compiler\n", NULL };
     const char* campaign = changes_step_holding(text, "Set fatal sanitizer policy and verify detectors", policy, NULL);
-    campaign = changes_step_holding(campaign, "Build the assembler campaign's entry and check ordinary dispatch", assembler_build, NULL);
-    campaign = changes_step_holding(campaign, "Fuzz the assembler with retained seeds and deterministic mutation seed", assembler_run, NULL);
+    campaign = changes_step_holding(campaign, "Build the ELF import campaign's entry and check ordinary dispatch", import_build, NULL);
+    campaign = changes_step_holding(campaign, "Fuzz the ELF import with retained seeds and deterministic mutation seed", import_run, NULL);
     campaign = changes_step_holding(campaign, "Build the ELF import's override's entry and check ordinary dispatch", override_build, NULL);
     campaign = changes_step_holding(campaign, "Fuzz the ELF import's override with retained seeds and deterministic mutation seed", override_run, NULL);
     campaign = changes_step_holding(campaign, "Build the crash-replay proof's planted entry and check ordinary dispatch", proof_build, NULL);
@@ -4063,21 +4006,21 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "\"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n", "\"$RUNNER_TEMP/build-regression\"\n", "every regressions item running every check" },
         { 0, "--shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"", "--shard \"$BUSTER_SHARD/3\"", "a regressions shard count of the step's own" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address", "settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address", "the fuzz campaigns on the native target" },
-        { 0, "          BUSTER_FUZZ_CAMPAIGN: assembler\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: assembler\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the assembler campaign on another entry" },
+        { 0, "          BUSTER_FUZZ_CAMPAIGN: elf-import\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: elf-import\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the ELF import campaign on another entry" },
         { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "the ELF override's campaign on another entry" },
         { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n", "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the crash-replay proof on another entry" },
-        { 0, "      - name: Fuzz the assembler with retained seeds and deterministic mutation seed\n", "      - name: Fuzz nothing\n", "a missing assembler campaign" },
+        { 0, "      - name: Fuzz the ELF import with retained seeds and deterministic mutation seed\n", "      - name: Fuzz nothing\n", "a missing ELF import campaign" },
         { 0, "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: *fuzz-run\n", "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: true\n", "a missing ELF override's campaign" },
         { 0, "      - name: Prove entry override, crash preservation and exact-input replay\n", "      - name: Prove nothing\n", "a missing crash-replay proof" },
         { 0, "test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "a crash proof without its exact replay" },
         { 0, "--fuzz -seed=133 -runs=\"$runs\"", "--fuzz -runs=\"$runs\"", "a campaign without its mutation seed" },
         { 0, "then runs=100000; fi", "then runs=10000; fi", "the scheduled campaigns' inputs bounded as a candidate's" },
-        { 0, "          cp examples/assembler/sum.s \"$campaign/corpus/sum.s\"\n", "", "a campaign without its assembly seed" },
-        { 0, "          \"$compiler\" assemble -o \"$campaign/sum.o\" examples/assembler/sum.s\n", "", "a fuzz build that runs no ordinary command" },
+        { 0, "          clang -shared -fPIC \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/shared.elf\"\n", "", "a campaign without its shared library seed" },
+        { 0, "          \"$compiler\" --help > \"$campaign/help.txt\"\n", "", "a fuzz build that runs no ordinary command" },
         { 0, "! grep -Eq '^build\\.sh: Release: 1 units compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* units compiled, '", "a later campaign that may build the whole tree again" },
-        { 0, "steps.fuzz-build-assembler.outcome == 'success' && (success()", "steps.fuzz-build-assembler.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
+        { 0, "steps.fuzz-build-elf-import.outcome == 'success' && (success()", "steps.fuzz-build-elf-import.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
         { 0, "(success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "(success() || github.event_name != 'schedule') }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "a merge-queue candidate's campaign after an earlier one's failure" },
-        { 0, "steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "steps.fuzz-build-assembler.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
+        { 0, "steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "steps.fuzz-build-elf-import.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
         { 0, "          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the campaigns without their detectors' proofs" },
         { 0, "        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "        run: true\n", "the campaigns without their reports' audit" },
         { 0, "            ${{ runner.temp }}/sanitizer-probes\n            LICENSE\n", "            ${{ runner.temp }}/sanitizer-probes\n            build/compiler\n            LICENSE\n", "the executable uploaded by every run" },

@@ -278,7 +278,7 @@ static const uint32_t object_test_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
 
 #define BUSTER_OBJECT_TEST_INT3 0xcc
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The bytes a relocation type patches, or 0 for a type the object writer doesn't write.
 static uint64_t object_test_relocation_width(uint32_t type)
 {
@@ -333,7 +333,7 @@ static uint64_t object_test_relocation_width(uint32_t type)
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A NUL-terminated string at `offset` in a string table of `size` bytes, or 0 if it runs past the end.
 static const char* object_view_string(const char* table, uint64_t size, uint64_t offset)
 {
@@ -345,13 +345,13 @@ static const char* object_view_string(const char* table, uint64_t size, uint64_t
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static const char* object_view_section_name(const ObjectView* view, uint64_t index)
 {
     return object_view_string(view->section_names, view->section_names_size, view->sections[index].sh_name);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A symbol's section index, read from .symtab_shndx for SHN_XINDEX.
 static uint64_t object_view_symbol_section(const ObjectView* view, uint64_t symbol)
 {
@@ -359,7 +359,7 @@ static uint64_t object_view_symbol_section(const ObjectView* view, uint64_t symb
     return index == SHN_XINDEX && view->extended_indices != 0 ? view->extended_indices[symbol] : index;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The name tools show for a symbol: a section symbol's is its section's.
 static const char* object_view_symbol_name(const ObjectView* view, uint64_t symbol)
 {
@@ -376,7 +376,7 @@ static const char* object_view_symbol_name(const ObjectView* view, uint64_t symb
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Parses an ET_REL file and checks what every object the writer writes keeps (the orientation comment). Returns false
 // with a description in `error` at the first problem. With `foreign`, for GNU as's objects, a section's contents may
 // start anywhere: GNU as 2.42 starts them at a multiple of their alignment, as the writer does, but 2.47 doesn't always
@@ -1067,7 +1067,7 @@ static bool object_test_compare(ObjectTestTally* tally, const ObjectView* view, 
 #endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Running programs
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // How a program run by object_test_run_status ended, so that a check can say which way it failed: the spawn's error
 // (its file actions' or posix_spawnp's, after its retries; 0 once the program started), and, for a started program,
 // waitpid's error (0 once it was reaped), whether it ran out of time (and was killed), and its wait status.
@@ -1172,7 +1172,7 @@ static int object_test_run_environment(char* const* arguments, const char* outpu
     return object_test_run_status(arguments, output_path, error_path, environment, &run);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static int object_test_run(char* const* arguments, const char* output_path, const char* error_path)
 {
     return object_test_run_environment(arguments, output_path, error_path, environ);
@@ -3125,7 +3125,7 @@ static bool object_test_cross_check_program(ObjectTestTally* tally, const Link* 
 // refers to the section's symbol. So sections and named symbols are matched by name, unnamed ones (.LC and .L) by
 // section and value, and a relocation's target by where it points, but exactly where the form matters: the GOT, TLS and
 // size types, and into SHF_MERGE sections.
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Group identity is the signature, not the section name: GCC -g3 emits many .debug_macro and .rela.debug_macro
 // sections, and every SHT_GROUP has the name .group. The reader above has already validated all indices and words.
 static const char* object_test_section_group(const ObjectView* view, uint64_t index)
@@ -3159,7 +3159,7 @@ struct ObjectTestTarget
     bool section_symbol;
     bool merge;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Whether a view's symbol is an unnamed one: a local whose name starts with .L (.LC<n> in the writer's objects,
 // .Lsym_<id> in GNU as's).
 static bool object_test_unnamed(const ObjectView* view, uint64_t symbol)
@@ -3169,7 +3169,7 @@ static bool object_test_unnamed(const ObjectView* view, uint64_t symbol)
     return ELF64_ST_BIND(entry->st_info) == STB_LOCAL && ELF64_ST_TYPE(entry->st_info) != STT_SECTION && name != 0 && strncmp(name, ".L", 2) == 0;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static ObjectTestTarget object_test_target(const ObjectView* view, const Elf64_Rela* relocation)
 {
     const uint64_t symbol = ELF64_R_SYM(relocation->r_info);
@@ -3190,13 +3190,13 @@ static ObjectTestTarget object_test_target(const ObjectView* view, const Elf64_R
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool object_test_same_string(const char* a, const char* b)
 {
     return (a == 0) == (b == 0) && (a == 0 || strcmp(a, b) == 0);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Whether two relocations of `type` point at the same target (see above).
 static bool object_test_same_target(uint32_t type, ObjectTestTarget a, ObjectTestTarget b)
 {
@@ -3218,7 +3218,7 @@ static bool object_test_same_target(uint32_t type, ObjectTestTarget a, ObjectTes
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Whether a view's section is one the comparison matches: not a table of symbols, strings or relocations, nor .comment.
 static bool object_test_compared_section(const ObjectView* view, uint64_t index)
 {
@@ -3226,22 +3226,7 @@ static bool object_test_compared_section(const ObjectView* view, uint64_t index)
     return type != SHT_SYMTAB && type != SHT_STRTAB && type != SHT_RELA && type != SHT_SYMTAB_SHNDX && strcmp(object_view_section_name(view, index), ".comment") != 0;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER
-// The index of the compared section named `name`, or with `relocations` of the relocation section for it; 0 if none.
-static uint64_t object_test_section_named(const ObjectView* view, const char* name, bool relocations)
-{
-    uint64_t result = 0;
-    for (uint64_t i = 1; result == 0 && i < view->section_count; i += 1)
-    {
-        const Elf64_Shdr* section = &view->sections[i];
-        const bool rela = section->sh_type == SHT_RELA;
-        const bool candidate = relocations ? rela && section->sh_info < view->section_count : object_test_compared_section(view, i);
-        result = candidate && strcmp(object_view_section_name(view, relocations ? section->sh_info : i), name) == 0 ? i : 0;
-    }
-    return result;
-}
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static bool object_test_same_section_identity(const ObjectView* a, uint64_t i, const ObjectView* b, uint64_t j)
 {
     const Elf64_Shdr* a_section = &a->sections[i];
@@ -3268,7 +3253,7 @@ static bool object_test_same_section_identity(const ObjectView* a, uint64_t i, c
     return same;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A named symbol defined in the section (the data section for relocations): the first when `name` is null, otherwise
 // that exact name. Such a definition identifies equal descriptors even when two writers order their sections apart.
 static const char* object_test_section_anchor(const ObjectView* view, uint64_t index, const char* name)
@@ -3289,7 +3274,7 @@ static const char* object_test_section_anchor(const ObjectView* view, uint64_t i
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static uint64_t object_test_matching_section(const ObjectView* view, const ObjectView* source, uint64_t index)
 {
     // Repeated names with explicit unique IDs can have identical ELF attributes, as linked-order sections can even
@@ -3313,7 +3298,7 @@ static uint64_t object_test_matching_section(const ObjectView* view, const Objec
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The group words contain section indices, so compare membership by identity rather than by on-disk numbering or
 // order. Uniqueness and the link/info/header constraints are independently checked by object_view_open.
 static bool object_test_same_group(const ObjectView* a, uint64_t i, const ObjectView* b, uint64_t j)
@@ -3335,7 +3320,7 @@ static bool object_test_same_group(const ObjectView* a, uint64_t i, const Object
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The index of the symbol (not a section's or a file's) named `name`, or for name 0 of an unnamed one in `section` (by
 // name) at `value`; 0 if none.
 static uint64_t object_test_group_symbol(const ObjectView* view, const char* name, const char* section, const char* group, uint64_t value)
@@ -3361,20 +3346,20 @@ static uint64_t object_test_group_symbol(const ObjectView* view, const char* nam
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static uint64_t object_test_symbol(const ObjectView* view, const char* name, const char* section, uint64_t value)
 {
     return object_test_group_symbol(view, name, section, 0, value);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Where a symbol is: SHN_UNDEF, SHN_COMMON or SHN_ABS, which are no section, or 1 for any section.
 static uint32_t object_test_symbol_place(const Elf64_Sym* symbol)
 {
     return symbol->st_shndx == SHN_UNDEF || symbol->st_shndx == SHN_COMMON || symbol->st_shndx == SHN_ABS ? symbol->st_shndx : 1;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Compares the writer's object of a unit, without function sections, with GNU as's; false, with the first difference
 // in `error`, if they differ.
 static bool object_test_same_as(const ObjectView* ours, const ObjectView* theirs, char* error, uint64_t error_size)

@@ -2111,9 +2111,7 @@ static int run_foreign_corpus_tests(int argc, char** argv)
                              "src/buster/compiler/main_unit_link.c", "src/buster/compiler/main_unit_executable.c", "src/buster/compiler/main_unit_dynamic.c",
                              "src/buster/compiler/x86_64_encoder_benchmark.c", "src/buster/compiler/lane_benchmark.c",
                              "src/buster/compiler/object_writer_benchmark.c", "src/buster/compiler/executable_benchmark.c", "src/buster/compiler/import_benchmark.c",
-                             "src/buster/compiler/branch_sizing_benchmark.c", "src/buster/compiler/link_benchmark.c", "src/buster/compiler/foreign_benchmark.c",
-                             "src/buster/compiler/floors_benchmark.c", "src/buster/compiler/x86_64_disassembler_benchmark.c",
-                             "src/buster/compiler/x86_semantics_benchmark.c" },
+                             "src/buster/compiler/link_benchmark.c", "src/buster/compiler/foreign_benchmark.c", "src/buster/compiler/floors_benchmark.c" },
                 .libraries = { "-lm", "-ldl" },
                 .runs = {
                     { .arguments = { "test-floors-input" } },

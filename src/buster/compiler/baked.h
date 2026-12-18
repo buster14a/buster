@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // BUSTER_BAKED puts a variable in the executable's buster_baked section (#590): the state the initializers write
-// (x86_encoder_initialize's table for x86_encode, x86_semantics_initialize's and x86_disassembler_initialize's), which
+// (x86_encoder_initialize's table for x86_encode), which
 // build.sh has the linked executable write into its own file (bake-tables, baked.c), so that a command starts with it
 // built rather than building it. The section is data with file bytes: a process reads its pages from the page cache,
 // shared with every other process, as they are touched, and an executable that isn't baked (a PIE, or one linked

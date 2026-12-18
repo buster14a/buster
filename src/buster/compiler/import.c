@@ -32,8 +32,8 @@
 //     with its value and without an atom; each undefined one, a symbol of source NONE without an atom; and each section
 //     symbol, an unnamed local at its atom's start, which relocations against the section refer to. FILE symbols, and
 //     locals defined in dropped sections, become none. A global common one (SHN_COMMON, its value a power of two)
-//     becomes a BUSTER_LINK_SYMBOL_COMMON symbol of its own zero-filled atom, of its size and alignment, as the
-//     emission and the assembler make one (#1849). GNU_UNIQUE symbols, other commons, and absolute TLS symbols and
+//     becomes a BUSTER_LINK_SYMBOL_COMMON symbol of its own zero-filled atom, of its size and alignment, as a
+//     producer of the representation makes one (#1849). GNU_UNIQUE symbols, other commons, and absolute TLS symbols and
 //     IFUNCs, are unsupported.
 //   - Relocations: each entry of an atom's .rela section becomes one of its fixups, of the kind its type names (the
 //     inverse of the object writer's object_relocation_types), with its target and addend, in offset order: sorted
@@ -1495,7 +1495,7 @@ static __attribute__((unused)) ImportResult import_object_symbols(Link* link, co
             }
             else if (!failed && common_valid)
             {
-                // The common's own zero-filled atom, BUSTER_LINK_SYMBOL_COMMON's, as the emission and the assembler make
+                // The common's own zero-filled atom, BUSTER_LINK_SYMBOL_COMMON's, as a producer of the representation makes
                 // one: the object writer gives it back SHN_COMMON, and a link allocates it in .bss.
                 const AtomId own = link_add_atom(link, BUSTER_LINK_CLASS_BSS, (uint8_t)__builtin_ctzll(symbol.st_value), symbol.st_size, 0, unit);
                 const uint8_t common_flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_COMMON);
@@ -2928,8 +2928,8 @@ static __attribute__((noinline)) ImportSymbolBatch import_vector_symbol_refusals
 
 // The atoms of a batch's common symbols, the lanes `commons` of the symbols from `first`, whose records are `records`
 // from record `at`, one at a time: an object has a few (ncurses' debug archives and isl have one in a member, of the
-// 13,362 members of a system's archives). Each gets a zero-filled atom of its own, BUSTER_LINK_SYMBOL_COMMON's, as the
-// emission and the assembler make one: the object writer gives it back SHN_COMMON, and a link allocates it in .bss.
+// 13,362 members of a system's archives). Each gets a zero-filled atom of its own, BUSTER_LINK_SYMBOL_COMMON's, as a
+// producer of the representation makes one: the object writer gives it back SHN_COMMON, and a link allocates it in .bss.
 // Returns the lane of the first one whose atom the table doesn't take, or BUSTER_IMPORT_BATCH.
 static __attribute__((noinline)) uint32_t import_vector_symbol_commons(Link* link, const ImportSymbols* symbols, uint32_t first, uint32_t commons, uint32_t records, SymbolId at,
                                                                        uint32_t unit, uint8_t source)

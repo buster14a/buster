@@ -191,8 +191,8 @@ static ChangesResult bench_named_selection(Text name)
         result.benchmarks[benchmark] = true;
     }
     changes_set_gate(&result, name);
-    // Plain command names use hyphens; several matching group gates use
-    // underscores. Both spellings already occur in selector vocabulary.
+    // Plain command names use hyphens; a group gate of the same name would use underscores (branch sizing's did, until
+    // #5383). Either spelling selects both.
     char normalized[65];
     if (name.length < sizeof(normalized))
     {
