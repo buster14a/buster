@@ -11713,6 +11713,8 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
     uint64_t p = wf_pp_skip_ws(src, q, next);
     if (p >= next)
     {
+        // An operand that isn't a header name fails, as under clang (#5347); a skipped group never gets here.
+        wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
         result = next;
     }
     else
@@ -11731,6 +11733,13 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                 name[w++] = (char)src[p++];
             }
             name[w] = '\0';
+            if (__builtin_expect(p >= next || src[p] == '\n', 0))
+            {
+                // The line ends before the closing quote or '>' (#5347).
+                wf_fail_cold(eng, is_angled ? "expected '>'" : "expected \"FILENAME\" or <FILENAME>");
+                result = next;
+                done = true;
+            }
         }
         else
         {
@@ -11743,6 +11752,7 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
             const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 128u, false, NULL);
             if (ne == 0u)
             {
+                wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
                 result = next;
                 done = true;
             }
@@ -11762,14 +11772,25 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
                 {
                     is_angled = true;
                     uint32_t w = 0u;
-                    for (uint32_t i = 1u; i < ne && exp[i].kind != WF_TOK_GT && w + 16u < sizeof(name); i += 1u)
+                    uint32_t i = 1u;
+                    while (i < ne && exp[i].kind != WF_TOK_GT && w + 16u < sizeof(name))
                     {
                         w += wf_pp_spell_tok_cold(eng, &exp[i], (uint8_t*)(name + w), (uint32_t)sizeof(name) - 1u - w);
+                        i += 1u;
                     }
                     name[w] = '\0';
+                    if (__builtin_expect(i >= ne, 0))
+                    {
+                        // The expansion ends before its '>' (#5347).
+                        wf_fail_cold(eng, "expected '>'");
+                        result = next;
+                        done = true;
+                    }
                 }
                 else
                 {
+                    // The expansion starts with neither a string literal nor '<' (#5347).
+                    wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
                     result = next;
                     done = true;
                 }
@@ -11779,6 +11800,7 @@ static uint64_t wf_pp_handle_include_impl_cold(WfEngine* eng, uint64_t q, uint64
         {
             if (name[0] == '\0')
             {
+                wf_fail_cold(eng, "empty filename");
                 result = next;
             }
             else
