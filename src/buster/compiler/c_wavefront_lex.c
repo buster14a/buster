@@ -771,6 +771,8 @@ static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t nam
 static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+#define BUSTER_WF_DEF_BATCH_MAX 16u
+BUSTER_WF_WARM_FE static uint32_t wf_prefetch_define_burst_leaf(const WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
@@ -3454,10 +3456,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     }
     const uint8_t* const src = eng->src;
     bool running = true;
+    uint32_t def_streak = 0u;
+    uint32_t def_pf_rem = 0u;
     while (running)
     {
         bool handled = false;
         bool stop_lex = false;
+        uint32_t next_def_streak = 0u;
+        uint32_t next_def_pf_rem = 0u;
         const uint64_t len = (uint64_t)eng->cur_src_end;
         uint64_t hp = pos + 1u;
         if (BUSTER_UNLIKELY(hp < len && (src[hp] == ' ' || src[hp] == '\t')))
@@ -3538,6 +3544,23 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         }
                         else
                         {
+                            next_def_streak = def_streak + 1u;
+                            if (BUSTER_UNLIKELY(def_streak >= 3u && def_pf_rem == 0u))
+                            {
+                                if (!eng->batch_ident_persist || eng->hdr_rec_active)
+                                {
+                                    def_pf_rem = wf_prefetch_define_burst_leaf(eng, pos, hp);
+                                    if (def_pf_rem <= 1u)
+                                    {
+                                        next_def_streak = 0u;
+                                    }
+                                }
+                                else
+                                {
+                                    def_pf_rem = BUSTER_WF_DEF_BATCH_MAX;
+                                }
+                            }
+                            next_def_pf_rem = def_pf_rem > 0u ? (def_pf_rem - 1u) : 0u;
                             uint64_t q = hp + 7u;
                             if (BUSTER_UNLIKELY(q < len && (src[q] == ' ' || src[q] == '\t')))
                             {
@@ -3919,6 +3942,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         {
             running = src[pos] == '#';
         }
+        def_streak = next_def_streak;
+        def_pf_rem = next_def_pf_rem;
     }
     return pos;
 }

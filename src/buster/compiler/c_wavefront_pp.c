@@ -8949,31 +8949,13 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
         const uint8_t* const np = src + name_start;
         const uint32_t prev_id_cnt = eng->ident_count;
         uint32_t hash = 0u;
-        uint32_t id = 0u;
         WfT1Entry* t1e = NULL;
-        if (BUSTER_LIKELY(name_len <= 8u))
-        {
-            const uint64_t k8 = wf_load_key8_src(np, name_len);
-            hash = wf_t1s_hash8(k8);
-            id = (uint32_t)wf_t1s_intern_8_cold(eng, name_len, k8, hash);
-        }
-        else if (BUSTER_LIKELY(name_len <= 24u))
-        {
-            const __m256i vk = wf_load_key24_src(np, name_len);
-            const uint64_t h64 = wf_t1_hash24_ymm(vk);
-            hash = wf_h64_to_l2(h64);
-            t1e = wf_t1_intern_24_entry_cold(eng, name_len, vk, h64);
-            id = t1e != NULL ? t1e->data : 0u;
-        }
-        else
-        {
-            hash = wf_hash_long(np, name_len);
-            id = (uint32_t)wf_intern_l2(eng, np, name_len, hash, 0u);
-        }
+        bool t1_tagged = false;
+        const uint32_t id = wf_define_intern_fast(eng, np, name_len, false, &hash, &t1e, &t1_tagged);
+        BUSTER_UNUSED(t1_tagged);
         if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
         {
             const bool is_new_ident = (id > prev_id_cnt);
-
             const uint64_t raw_len = line_end > after_name ? (line_end - after_name) : 0u;
             WfMacro m;
             memset(&m, 0, sizeof(m));

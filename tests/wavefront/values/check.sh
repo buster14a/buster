@@ -17,6 +17,8 @@
 # pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
 # a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
 # fail with a diagnostic.
+# def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
+# last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
 # lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
 # the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
@@ -55,6 +57,8 @@ compact_encode
 cond
 counter_args
 counter_if
+def_burst
+def_burst_crlf
 dense
 digraph
 elide
@@ -101,6 +105,8 @@ cl_elide
 compact_encode
 counter_args
 counter_if
+def_burst
+def_burst_crlf
 dense
 digraph
 elide
