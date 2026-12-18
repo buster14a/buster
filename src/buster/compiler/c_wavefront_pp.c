@@ -122,26 +122,42 @@ static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
     return dir_idx != UINT32_MAX && dir_idx >= eng->inc_sys_start && dir_idx < eng->inc_dir_count;
 }
 
-// Whether a header entered now, found through directory dir_idx, is a system header for -MMD: found in a system
-// directory, or entered from one (the frame on top of the include stack), as clang's FileCharacteristic is.
-static inline bool wf_dep_entry_sys(const WfEngine* eng, uint32_t dir_idx)
+// The hdr_cache entry of the header at include frame d, -1 for the main file: a compositional replay's continuation
+// frame has none of its own and names its header in inc_cont (#5368).
+static inline int32_t wf_dep_frame_hdr(const WfEngine* eng, uint32_t d)
 {
-    const int32_t parent = eng->inc_stack[eng->inc_depth].hdr_idx;
-    return wf_dep_dir_is_sys(eng, dir_idx) || (parent >= 0 && eng->hdr_cache[parent].dep_sys);
+    return d > 0u && eng->inc_cont[d].var_plus1 != 0u ? eng->inc_cont[d].hdr_idx : eng->inc_stack[d].hdr_idx;
 }
 
-// Marks hdr_cache entry idx, just created for a header found through dir_idx and not yet pushed, as a system header
-// when wf_dep_entry_sys says so. Only under dep_track, out of the push paths' hot code (#5301).
+// Whether the header on top of the include stack, which includes or lists what comes now, is a system header.
+static inline bool wf_dep_top_sys(const WfEngine* eng)
+{
+    const int32_t parent = wf_dep_frame_hdr(eng, eng->inc_depth);
+    return parent >= 0 && eng->hdr_cache[parent].dep_sys;
+}
+
+// Marks hdr_cache entry idx, just created for a header not yet pushed, as a system header for -MMD when local holds
+// (found in a system directory, or so a replayed variant says) or the header on top includes it from one, as clang's
+// FileCharacteristic is. Only under dep_track, out of the push paths' hot code (#5301).
+BUSTER_WF_COLD
+static void wf_dep_mark_sys_local_cold(WfEngine* eng, uint32_t idx, bool local)
+{
+    eng->dep_local[idx] = local;
+    eng->dep_parent[idx] = (int16_t)wf_dep_frame_hdr(eng, eng->inc_depth);
+    eng->hdr_cache[idx].dep_sys = local || wf_dep_top_sys(eng);
+}
+
+// The same for a header found through dir_idx.
 BUSTER_WF_COLD
 static void wf_dep_mark_sys_cold(WfEngine* eng, uint32_t idx, uint32_t dir_idx)
 {
-    eng->hdr_cache[idx].dep_sys = wf_dep_entry_sys(eng, dir_idx);
+    wf_dep_mark_sys_local_cold(eng, idx, wf_dep_dir_is_sys(eng, dir_idx));
 }
 
 // Records a file the depfile lists although the unit never enters it (#5301): a header `__has_include` found, or one
 // skipped through the VFS because its guard was already defined. gcc and clang list both. Only under dep_track.
 BUSTER_WF_COLD
-static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool sys)
+static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool local, int32_t parent)
 {
     if (eng->dep_extra_count >= BUSTER_WF_MAX_DEP_EXTRA)
     {
@@ -159,7 +175,9 @@ static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool
             eng->dep_extra[eng->dep_extra_count] = (WfDepExtra){
                 .path_off = off,
                 .path_len = len,
-                .sys = sys ? 1u : 0u,
+                .sys = local || (parent >= 0 && eng->hdr_cache[parent].dep_sys) ? 1u : 0u,
+                .local = local ? 1u : 0u,
+                .parent = (int16_t)parent,
             };
             eng->dep_extra_count += 1u;
         }
@@ -171,14 +189,65 @@ static void wf_dep_note_cold(WfEngine* eng, const char* path, uint32_t len, bool
 BUSTER_WF_COLD
 static void wf_dep_note_probe_cold(WfEngine* eng, const char* path, uint32_t dir_idx)
 {
-    wf_dep_note_cold(eng, path, (uint32_t)strlen(path), wf_dep_dir_is_sys(eng, dir_idx));
+    wf_dep_note_cold(eng, path, (uint32_t)strlen(path), wf_dep_dir_is_sys(eng, dir_idx), -1);
 }
 
 // A header skipped through its VFS entry ve because its guard was already defined (#5301).
 BUSTER_WF_COLD
 static void wf_dep_note_skipped_cold(WfEngine* eng, const WfVfsEntry* ve)
 {
-    wf_dep_note_cold(eng, (const char*)(eng->src_arena + ve->path_off), ve->path_len, wf_dep_entry_sys(eng, ve->dir_idx));
+    wf_dep_note_cold(eng, (const char*)(eng->src_arena + ve->path_off), ve->path_len, wf_dep_dir_is_sys(eng, ve->dir_idx), wf_dep_frame_hdr(eng, eng->inc_depth));
+}
+
+// A conditional header (wf_cond_hdr_try_cold) applied or skipped whole: its path is at path_off, found through
+// dir_idx (#5368).
+BUSTER_WF_COLD
+static void wf_dep_note_cond_cold(WfEngine* eng, uint32_t path_off, uint32_t path_len, uint32_t dir_idx)
+{
+    wf_dep_note_cold(eng, (const char*)(eng->src_arena + path_off), path_len, wf_dep_dir_is_sys(eng, dir_idx), wf_dep_frame_hdr(eng, eng->inc_depth));
+}
+
+// A header included again and skipped through its hdr_cache entry ce (guard defined, or #pragma once), found through
+// dir_idx: clang lists a file one user inclusion reaches, so a system header's entry skipped from a user file is
+// listed as a user one. A recording notes every such skip, so that a replay elsewhere lists it as this would (#5368).
+BUSTER_WF_COLD
+static void wf_dep_note_reinclude_cold(WfEngine* eng, const WfHdrCacheEntry* ce, uint32_t dir_idx)
+{
+    const bool local = wf_dep_dir_is_sys(eng, dir_idx);
+    const int32_t parent = wf_dep_frame_hdr(eng, eng->inc_depth);
+    if (ce->path_len != 0u && (eng->hdr_rec_active || (ce->dep_sys && !local && !wf_dep_top_sys(eng))))
+    {
+        // Once per path and includer since the outermost recording started (dep_seen_*, keyed by the entry's path
+        // offset): glibc's headers are included again and again.
+        const uint32_t rec_base = eng->hdr_pool != NULL && eng->hdr_pool->rec_depth > 0u ? eng->hdr_pool->rec_stack[0].dep_extra_base : 0u;
+        uint32_t slot = (ce->path_off * UINT32_C(0x9e3779b1)) >> 19;
+        bool seen = false;
+        bool placed = false;
+        for (uint32_t probe = 0u; !seen && !placed && probe < BUSTER_WF_DEP_SEEN_SLOTS; probe += 1u)
+        {
+            if (eng->dep_seen_gen[slot] != eng->dep_seen_epoch)
+            {
+                eng->dep_seen_gen[slot] = eng->dep_seen_epoch;
+                eng->dep_seen_off[slot] = ce->path_off;
+                placed = true;
+            }
+            else if (eng->dep_seen_off[slot] == ce->path_off)
+            {
+                const uint32_t at = eng->dep_seen_idx[slot];
+                seen = at >= rec_base && at < eng->dep_extra_count && eng->dep_extra[at].local == (local ? 1u : 0u) && eng->dep_extra[at].parent == parent;
+                placed = !seen;
+            }
+            else
+            {
+                slot = (slot + 1u) & (BUSTER_WF_DEP_SEEN_SLOTS - 1u);
+            }
+        }
+        if (!seen)
+        {
+            eng->dep_seen_idx[slot] = eng->dep_extra_count;
+            wf_dep_note_cold(eng, (const char*)(eng->src_arena + ce->path_off), ce->path_len, local, parent);
+        }
+    }
 }
 
 BUSTER_WF_WARM_FE
@@ -1103,6 +1172,7 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
             memset(pool->tmpl_ht, 0, sizeof(pool->tmpl_ht));
         }
         pool->var_count = 0u;
+        pool->dep_file_used = 0u;
         pool->tok_used = 0u;
         pool->dep_used = 0u;
         pool->sym_used = 0u;
@@ -1359,6 +1429,115 @@ static void wf_hdr_rec_dep_id_cold(WfEngine* eng, uint32_t id, uint8_t kind, uin
     }
 }
 
+// One name for wf_dep_operand_may_probe_cold: whether it is __has_include or __has_include_next; a macro not met yet
+// joins work (at most 64, more counts as a probe). The preamble pool notes the name as tested and a recording depends
+// on it, a macro by its definition, so a restored preamble or a replay decides the same.
+BUSTER_WF_COLD
+static bool wf_dep_name_may_probe_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t* work, uint32_t* io_count)
+{
+    const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
+    const uint32_t id = wf_lookup_ident_ro_len_hash(eng, name, len, hash);
+    const bool defined = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+    const uint32_t mid = defined && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) ? eng->macro_of_ident[id] : 0u;
+    bool probe = id != 0u && (id == eng->has_include_id || id == eng->has_include_next_id);
+    if (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing))
+    {
+        wf_pre_note_tested_cold(eng, name, len, hash);
+    }
+    if (eng->hdr_rec_active)
+    {
+        wf_hdr_rec_dep_cold(eng, name, len, hash, mid != 0u ? 1u : (defined ? 2u : 0u), mid != 0u ? eng->macro_def_hash[mid] : 0u);
+    }
+    if (!probe && mid != 0u)
+    {
+        bool seen = false;
+        for (uint32_t k = 0u; k < *io_count && !seen; k += 1u)
+        {
+            seen = work[k] == id;
+        }
+        if (!seen && *io_count == 64u)
+        {
+            probe = true;
+        }
+        else if (!seen)
+        {
+            work[*io_count] = id;
+            *io_count += 1u;
+        }
+    }
+    return probe;
+}
+
+// Under dep_track, whether a short-circuited #if operand s[a, b) can reach __has_include, whose hits a depfile lists
+// even in a dead operand (#5301): it names __has_include or __has_include_next, or a macro whose replacement does,
+// directly or through the macros it names (glibc's __glibc_has_include, xxhash's XXH_HAS_INCLUDE). The flat
+// evaluator skips other operands unread and refuses these lines, so wf_pp_eval_if_cold evaluates their queries
+// (#5368). A name pasted together into __has_include is not seen.
+BUSTER_WF_COLD
+static bool wf_dep_operand_may_probe_cold(WfEngine* eng, const uint8_t* s, uint32_t a, uint32_t b)
+{
+    if (__builtin_expect(eng->pp_baked_lazy, 0))
+    {
+        wf_materialize_baked_pp_cold(eng);
+    }
+    uint32_t work[64];
+    uint32_t work_count = 0u;
+    bool probe = false;
+    uint32_t i = a;
+    while (i < b && !probe)
+    {
+        const uint8_t c = s[i];
+        const bool word = c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (word)
+        {
+            uint32_t j = i + 1u;
+            while (j < b && (s[j] == '_' || (s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9')))
+            {
+                j += 1u;
+            }
+            // A number (1e5, 0x1fu) names nothing.
+            if (c < '0' || c > '9')
+            {
+                probe = wf_dep_name_may_probe_cold(eng, s + i, j - i, work, &work_count);
+            }
+            i = j;
+        }
+        else
+        {
+            i += 1u;
+        }
+    }
+    for (uint32_t k = 0u; k < work_count && !probe; k += 1u)
+    {
+        const uint32_t mid = eng->macro_of_ident[work[k]];
+        const WfMacro* const m = &eng->macros[mid];
+        // A body that is a plain integer names nothing; another waiting unparsed is parsed as wf_pp_get_macro does.
+        const bool int_val = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
+                             (m->mac_kind != WF_MAC_SINGLE || m->single_kind == WF_TOK_INT);
+        if (!int_val && m->mac_kind == WF_MAC_LAZY)
+        {
+            wf_pp_materialize_macro_cold(eng, mid);
+        }
+        if (!int_val && (m->mac_kind == WF_MAC_OBJECT || m->mac_kind == WF_MAC_FUNC))
+        {
+            for (uint32_t t = 0u; t < m->tok_count && !probe; t += 1u)
+            {
+                if (eng->pp_tok_kind[m->tok_start + t] == WF_TOK_IDENT)
+                {
+                    const uint32_t tid = eng->pp_tok_data[m->tok_start + t];
+                    probe = wf_dep_name_may_probe_cold(eng, wf_ident_ptr(eng, tid), (uint32_t)eng->ident_str_len[tid], work, &work_count);
+                }
+            }
+        }
+        else if (!int_val && m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_IDENT)
+        {
+            const uint32_t tid = m->single_data;
+            probe = wf_dep_name_may_probe_cold(eng, wf_ident_ptr(eng, tid), (uint32_t)eng->ident_str_len[tid], work, &work_count);
+        }
+    }
+    return probe;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_use_macro_cold(WfEngine* eng, uint32_t mid)
 {
@@ -1457,14 +1636,217 @@ static inline uint32_t wf_hdr_ino_hash(uint64_t dev, uint64_t ino)
     return (uint32_t)h & (BUSTER_WF_HR_INO_HT - 1u);
 }
 
+// A system flag made relative to recording rec's includer (#5368): local, or the local flag of a header on the chain
+// of includers from parent up to rec's includer, not counting it. A variant keeps such flags and a replay adds its own
+// includer's, so a header included from a system header is recorded too. A chain that never meets that includer (a
+// header entered before the recording) gives the flag in full.
+static inline bool wf_hdr_rec_rel_sys(const WfEngine* eng, const WfHdrRecorder* rec, bool local, int32_t parent)
+{
+    bool sys = local;
+    int32_t p = parent;
+    for (uint32_t step = 0u; !sys && p >= 0 && p != rec->dep_includer && step < BUSTER_WF_MAX_INC_DEPTH; step += 1u)
+    {
+        sys = eng->dep_local[p];
+        p = eng->dep_parent[p];
+    }
+    if (!sys && p >= 0 && p != rec->dep_includer)
+    {
+        sys = eng->hdr_cache[p].dep_sys;
+    }
+    return sys;
+}
+
+// Whether a variant keeps hdr_cache entry hi for depfiles (#5368): a replay's guard effects recreate only the entries
+// the recording created ([hc_start, hc_end)) that have a VFS entry. So it keeps one created there without a VFS entry
+// (an #include_next'd header), and one created before the recording that the recording re-entered (glibc's unguarded
+// bits/wordsize.h, included again and again), the recorded header among them (bits/long-double.h). A compositional
+// variant keeps only its header's own entry: its replay performs each include point's #include again, which lists
+// the child itself.
+static inline bool wf_hdr_rec_keeps_dep_file(const WfEngine* eng, const WfHdrRecorder* rec, uint32_t hi, uint32_t hc_start)
+{
+    const WfHdrCacheEntry* const ce = &eng->hdr_cache[hi];
+    const bool created = hi >= hc_start;
+    // The recorded header itself counts as re-entered when its entry predates the recording: an unguarded header
+    // is recorded on a later inclusion (wf_pp_push_cached_hdr_cold), after its entry was made.
+    const bool root = ce->dev == rec->dev && ce->ino == rec->ino;
+    const bool reentered = !created && (root || eng->dep_enter_seq[hi] > rec->dep_enter_base);
+    return ce->path_len != 0u && (root || !rec->compose) && ((created && ce->vfs_idx < 0) || reentered);
+}
+
+// The end in dep_extra of a recording's segment seg: the whole recording for a flat one; for a compositional one,
+// where include point seg's child started (the last segment runs to the end). Segment seg starts where the child of
+// include point seg - 1 was done, so what the children listed stays out (#5368).
+static inline uint32_t wf_hdr_rec_dx_seg_end(const WfEngine* eng, const WfHdrRecorder* rec, uint32_t seg)
+{
+    return seg < rec->ip_count ? rec->ips[seg].dx_start : eng->dep_extra_count;
+}
+
+static inline uint32_t wf_hdr_rec_dx_seg_start(const WfHdrRecorder* rec, uint32_t seg)
+{
+    return seg == 0u ? rec->dep_extra_base : rec->ips[seg - 1u].dx_resume;
+}
+
+// The files a variant keeps for depfiles (#5368): the hdr_cache entries wf_hdr_rec_keeps_dep_file picks, and the
+// files each segment of the recording listed unentered (dep_extra).
+BUSTER_WF_COLD
+static uint32_t wf_hdr_rec_dep_file_count_cold(const WfEngine* eng, const WfHdrRecorder* rec, uint32_t hc_start, uint32_t hc_end)
+{
+    uint32_t n = 0u;
+    for (uint32_t hi = 0u; hi < hc_end; hi += 1u)
+    {
+        n += wf_hdr_rec_keeps_dep_file(eng, rec, hi, hc_start) ? 1u : 0u;
+    }
+    for (uint32_t seg = 0u; seg <= rec->ip_count; seg += 1u)
+    {
+        const uint32_t a = wf_hdr_rec_dx_seg_start(rec, seg);
+        const uint32_t b = wf_hdr_rec_dx_seg_end(eng, rec, seg);
+        n += b > a ? b - a : 0u;
+    }
+    return n;
+}
+
+// Appends one file to variant vidx's dep files, its path in the VFS arena so that later units can name it.
+BUSTER_WF_COLD
+static void wf_hdr_rec_put_dep_file_cold(WfEngine* eng, WfHdrReplayPool* pool, uint32_t vidx, WfDepExtra de)
+{
+    uint32_t off = de.path_off;
+    if (off < BUSTER_WF_VFS_ARENA_BASE)
+    {
+        off = wf_vfs_arena_copy_str_cold(eng, eng->src_arena + de.path_off, de.path_len);
+    }
+    if (off != 0u)
+    {
+        pool->dep_files[pool->dep_file_used] = (WfDepExtra){
+            .path_off = off,
+            .path_len = de.path_len,
+            .sys = de.sys,
+            .local = 0u,
+            .parent = -1,
+        };
+        pool->dep_file_used += 1u;
+        pool->var_dep_file_count[vidx] += 1u;
+    }
+}
+
+// Stores those files for variant vidx, segment by segment: the kept entries belong to segment 0, and each include
+// point records where its segment ends in them (df_end), so a replay lists the files of the segments it replays.
+BUSTER_WF_COLD
+static void wf_hdr_rec_dep_files_cold(WfEngine* eng, WfHdrReplayPool* pool, WfHdrRecorder* rec, uint32_t vidx, uint32_t hc_start, uint32_t hc_end)
+{
+    for (uint32_t hi = 0u; hi < hc_end; hi += 1u)
+    {
+        const WfHdrCacheEntry* const ce = &eng->hdr_cache[hi];
+        if (wf_hdr_rec_keeps_dep_file(eng, rec, hi, hc_start))
+        {
+            wf_hdr_rec_put_dep_file_cold(eng, pool, vidx, (WfDepExtra){
+                .path_off = ce->path_off,
+                .path_len = ce->path_len,
+                .sys = wf_hdr_rec_rel_sys(eng, rec, eng->dep_local[hi], eng->dep_parent[hi]) ? 1u : 0u,
+                .local = 0u,
+                .parent = -1,
+            });
+        }
+    }
+    for (uint32_t seg = 0u; seg <= rec->ip_count; seg += 1u)
+    {
+        const uint32_t b = wf_hdr_rec_dx_seg_end(eng, rec, seg);
+        for (uint32_t di = wf_hdr_rec_dx_seg_start(rec, seg); di < b; di += 1u)
+        {
+            const WfDepExtra de = eng->dep_extra[di];
+            wf_hdr_rec_put_dep_file_cold(eng, pool, vidx, (WfDepExtra){
+                .path_off = de.path_off,
+                .path_len = de.path_len,
+                .sys = wf_hdr_rec_rel_sys(eng, rec, de.local != 0u, de.parent) ? 1u : 0u,
+                .local = 0u,
+                .parent = -1,
+            });
+        }
+        if (seg < rec->ip_count)
+        {
+            rec->ips[seg].df_end = pool->var_dep_file_count[vidx];
+        }
+    }
+}
+
+// A replay of segment seg of variant vidx under dep_track: the segment's kept files join the unit's dep_extra, system
+// when recorded so or when the replay's includer is a system header (#5368).
+BUSTER_WF_COLD
+static void wf_dep_note_variant_cold(WfEngine* eng, const WfHdrReplayPool* pool, uint32_t vidx, uint32_t seg)
+{
+    const int32_t top = wf_dep_frame_hdr(eng, eng->inc_depth);
+    const bool includer_sys = wf_dep_top_sys(eng);
+    // A recording open around this replay keeps what it lists from its own start on, so an entry listed before the
+    // outermost one started does not count as listed (#5368).
+    const uint32_t rec_base = eng->hdr_pool->rec_depth > 0u ? eng->hdr_pool->rec_stack[0].dep_extra_base : UINT32_MAX;
+    const WfHdrVariant* const v = &pool->vars[vidx];
+    const WfHdrIncPoint* const ips = pool->ips + v->ip_start;
+    const uint32_t start = pool->var_dep_file_start[vidx];
+    const uint32_t count = seg < v->ip_count ? ips[seg].df_end : pool->var_dep_file_count[vidx];
+    for (uint32_t i = seg == 0u ? 0u : ips[seg - 1u].df_end; i < count && !eng->failed; i += 1u)
+    {
+        const WfDepExtra de = pool->dep_files[start + i];
+        // Each path once a unit: a header replayed many times lists its files once.
+        // A repeat listed under a user includer is no system header (clang lists a file one user inclusion enters).
+        const bool sys = de.sys != 0u || includer_sys;
+        uint32_t slot = (de.path_off * UINT32_C(0x9e3779b1)) >> 19;
+        bool seen = false;
+        bool placed = false;
+        for (uint32_t probe = 0u; !seen && !placed && probe < BUSTER_WF_DEP_SEEN_SLOTS; probe += 1u)
+        {
+            if (eng->dep_seen_gen[slot] != eng->dep_seen_epoch)
+            {
+                eng->dep_seen_gen[slot] = eng->dep_seen_epoch;
+                eng->dep_seen_off[slot] = de.path_off;
+                eng->dep_seen_idx[slot] = eng->dep_extra_count;
+                placed = true;
+            }
+            else if (eng->dep_seen_off[slot] == de.path_off)
+            {
+                seen = rec_base == UINT32_MAX || eng->dep_seen_idx[slot] >= rec_base;
+                if (seen && !sys)
+                {
+                    eng->dep_extra[eng->dep_seen_idx[slot]].sys = 0u;
+                }
+                if (!seen)
+                {
+                    eng->dep_seen_idx[slot] = eng->dep_extra_count;
+                    placed = true;
+                }
+            }
+            else
+            {
+                slot = (slot + 1u) & (BUSTER_WF_DEP_SEEN_SLOTS - 1u);
+            }
+        }
+        if (seen)
+        {
+            // Listed already.
+        }
+        else if (eng->dep_extra_count >= BUSTER_WF_MAX_DEP_EXTRA)
+        {
+            wf_fail_cold(eng, "depfile dependency list capacity exceeded");
+        }
+        else
+        {
+            eng->dep_extra[eng->dep_extra_count] = (WfDepExtra){
+                .path_off = de.path_off,
+                .path_len = de.path_len,
+                .sys = sys ? 1u : 0u,
+                .local = de.sys,
+                .parent = (int16_t)top,
+            };
+            eng->dep_extra_count += 1u;
+        }
+    }
+}
+
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, uint32_t hdr_cache_base)
 {
-    // A unit that writes a depfile records nothing (#5301): with neither recordings nor the disk cache, hdr_pool stays
-    // NULL, so no variant or conditional header is replayed, and hdr_cache keeps every file the unit enters. The test
-    // is here, in cold code, rather than in wf_hdr_replay_on: there it moved the batch's hot code and cost the musl
-    // batch 0.7% in cycles on the 9700X at 0.08% more instructions.
-    bool done = eng->dep_track;
+    // Under dep_track a recording keeps system flags relative to the header that includes the recorded one
+    // (wf_hdr_rec_rel_sys, #5368). The header's frame is on top here, its includer's below.
+    const int32_t includer = eng->inc_depth >= 1u ? wf_dep_frame_hdr(eng, eng->inc_depth - 1u) : -1;
+    bool done = false;
     if (!eng->batch_mode && eng->hdr_cache_enabled)
     {
         const WfIncFrame* const cf = &eng->inc_stack[eng->inc_depth];
@@ -1525,6 +1907,9 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
                 rec->compose = eng->hdr_compose && !eng->hdr_cache_enabled;
                 rec->suspend_depth = 0u;
                 rec->ip_count = 0u;
+                rec->dep_extra_base = eng->dep_extra_count;
+                rec->dep_enter_base = eng->dep_enter_counter;
+                rec->dep_includer = includer;
                 eng->hdr_rec = rec;
                 eng->hdr_rec_active = true;
             }
@@ -1562,6 +1947,8 @@ static void wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, uint64_t nex
             ip->sym_end = rec->sym_count;
             ip->is_next = is_next ? 1u : 0u;
             ip->rel_if_depth = (uint8_t)rel;
+            ip->dx_start = eng->dep_extra_count;
+            ip->dx_resume = eng->dep_extra_count;
             if (rel > 0u)
             {
                 memcpy(ip->if_snap, eng->pp_if_stack + base, rel);
@@ -1594,6 +1981,10 @@ static inline void wf_hdr_rec_resume_check(WfEngine* eng)
             rec->suspend_depth = 0u;
             eng->hdr_rec = rec;
             eng->hdr_rec_active = !rec->aborted;
+            if (rec->ip_count > 0u)
+            {
+                rec->ips[rec->ip_count - 1u].dx_resume = eng->dep_extra_count;
+            }
         }
     }
 }
@@ -2870,10 +3261,23 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                 {
                     hdrs_ok = false;
                 }
+                // Under dep_track the variant also keeps the files a replay would not recreate (#5368): entries without a VFS
+                // entry, and what the recording listed unentered. Without room for them it is not committed.
+                const uint32_t n_df = eng->dep_track ? wf_hdr_rec_dep_file_count_cold(eng, rec, hc_start, hc_end) : 0u;
+                if (pool->dep_file_used + n_df > BUSTER_WF_HR_MAX_DEP_FILES)
+                {
+                    hdrs_ok = false;
+                }
                 if (hdrs_ok && pool->hdr_used + n_he <= BUSTER_WF_HR_MAX_HDR_EFFS)
                 {
                     const uint32_t vidx = pool->var_count++;
                     WfHdrVariant* const v = &pool->vars[vidx];
+                    pool->var_dep_file_start[vidx] = pool->dep_file_used;
+                    pool->var_dep_file_count[vidx] = 0u;
+                    if (n_df != 0u)
+                    {
+                        wf_hdr_rec_dep_files_cold(eng, pool, rec, vidx, hc_start, hc_end);
+                    }
                     v->dev = rec->dev;
                     v->ino = rec->ino;
                     v->used_kw_mask[0] = rec->used_kw_mask[0];
@@ -2926,6 +3330,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                                 .ino = ce->ino,
                                 .vfs_idx = (uint32_t)ce->vfs_idx,
                                 .pragma_once = ce->pragma_once ? 1u : 0u,
+                                .sys = eng->dep_track && wf_hdr_rec_rel_sys(eng, rec, eng->dep_local[hi], eng->dep_parent[hi]) ? 1u : 0u,
                             };
                         }
                     }
@@ -4071,7 +4476,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             wf_hdr_ino_put(eng, nidx, ve->dev, ve->ino);
             if (__builtin_expect(eng->dep_track, 0))
             {
-                wf_dep_mark_sys_cold(eng, nidx, ve->dir_idx);
+                wf_dep_mark_sys_local_cold(eng, nidx, he->sys != 0u || wf_dep_dir_is_sys(eng, ve->dir_idx));
             }
             if (ve->req_angled)
             {
@@ -4103,6 +4508,12 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             };
             wf_hdr_ino_put(eng, nidx, he->dev, he->ino);
         }
+    }
+
+    // 3a. A unit that writes a depfile lists the files the segment's recording listed beyond these entries (#5368).
+    if (__builtin_expect(eng->dep_track, 0))
+    {
+        wf_dep_note_variant_cold(eng, pool, (uint32_t)(v - pool->vars), seg);
     }
 
     // 3b. If replayed inside a parent header recording, merge this child's effects into the parent recorder!
@@ -10423,6 +10834,11 @@ static bool wf_cond_hdr_try_cold(
             }
         }
     }
+    if (__builtin_expect(result && eng->dep_track, 0))
+    {
+        // The header was applied or skipped whole without an hdr_cache entry: a depfile still lists it (#5368).
+        wf_dep_note_cond_cold(eng, path_off, path_len, dir_idx);
+    }
     return result;
 }
 
@@ -10432,6 +10848,11 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     uint64_t result;
     bool done = false;
     WfHdrCacheEntry* const ce = &eng->hdr_cache[hit];
+    if (__builtin_expect(eng->dep_track, 0))
+    {
+        eng->dep_enter_counter += 1u;
+        eng->dep_enter_seq[hit] = eng->dep_enter_counter;
+    }
     if (!ce->pragma_once && !ce->guard_checked)
     {
         if ((uint32_t)hit < eng->pre_hwm_hdr)
@@ -10479,6 +10900,10 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     }
     if (ce->pragma_once)
     {
+        if (__builtin_expect(eng->dep_track, 0))
+        {
+            wf_dep_note_reinclude_cold(eng, ce, dir_idx);
+        }
         if (__builtin_expect(eng->hdr_rec_active, 0))
         {
             wf_hdr_rec_abort_cold(eng);
@@ -10494,6 +10919,10 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 if (__builtin_expect(eng->hdr_rec_active, 0))
                 {
                     wf_hdr_rec_dep_id_cold(eng, ce->guard_id, 2u, 0u);
+                }
+                if (__builtin_expect(eng->dep_track, 0))
+                {
+                    wf_dep_note_reinclude_cold(eng, ce, dir_idx);
                 }
                 result = resume_pos;
                 done = true;

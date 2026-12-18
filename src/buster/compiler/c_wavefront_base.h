@@ -1057,7 +1057,8 @@ enum WfMacroKind
 #define BUSTER_WF_MAX_DYN_LINE 1024u
 #define BUSTER_WF_MAX_INC_DEPTH 64u
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
-#define BUSTER_WF_MAX_DEP_EXTRA 1024u
+#define BUSTER_WF_MAX_DEP_EXTRA 4096u
+#define BUSTER_WF_DEP_SEEN_SLOTS 8192u
 #define BUSTER_WF_HDR_HT_SIZE 2048u
 #define BUSTER_WF_MAX_VFS_HDRS 8192u
 #define BUSTER_WF_VFS_HT_SIZE 16384u
@@ -1209,8 +1210,11 @@ struct WfDepExtra
 {
     uint32_t path_off;
     uint32_t path_len;
-    uint32_t sys;
+    uint8_t sys;    // a system header for -MMD
+    uint8_t local;  // what of sys it holds itself (its directory), and the hdr_cache entry it was listed from (-1
+    int16_t parent; // for none), whose sys it inherits: a recording makes sys relative to its includer (#5368)
 };
+_Static_assert(sizeof(WfDepExtra) == 12u, "a depfile entry stays 12 bytes");
 
 typedef struct WfMacroSaved WfMacroSaved;
 struct WfMacroSaved
@@ -1840,8 +1844,8 @@ struct WfEngine
     bool hdr_rec_active;
     bool batch_mode;
     bool hdr_cache_enabled;
-    // A driver writes a depfile from hdr_cache, which then must hold every file the unit entered: header replay,
-    // whose variants keep only some nested headers' entries, stays off (#5301, wf_hdr_rec_start_cold).
+    // A driver writes a depfile from hdr_cache and dep_extra, which then must hold every file the unit lists: under
+    // dep_track variants keep the files their guard effects would not recreate, and replays add them (#5368).
     bool dep_track;
     bool hdr_compose;
     bool pp_has_line_macros;
@@ -1998,6 +2002,22 @@ struct WfEngine
     // The files a depfile lists beyond hdr_cache, kept only under dep_track (#5301, wf_dep_note_cold).
     uint32_t dep_extra_count;
     WfDepExtra dep_extra[BUSTER_WF_MAX_DEP_EXTRA];
+    // Under dep_track, when each hdr_cache entry was last re-entered (wf_pp_push_cached_hdr_cold): a recording keeps
+    // the headers it re-entered, which its guard effects do not recreate (#5368). The counter only grows.
+    uint32_t dep_enter_counter;
+    uint32_t dep_enter_seq[BUSTER_WF_MAX_HDR_CACHE];
+    // The path offsets a unit's replays already added to dep_extra (#5368): an open-addressed set whose slots count
+    // only under the current dep_seen_epoch, so a unit starts empty without clearing it.
+    uint32_t dep_seen_epoch;
+    uint32_t dep_seen_off[BUSTER_WF_DEP_SEEN_SLOTS];
+    uint32_t dep_seen_gen[BUSTER_WF_DEP_SEEN_SLOTS];
+    uint32_t dep_seen_idx[BUSTER_WF_DEP_SEEN_SLOTS]; // the path's entry in dep_extra
+    // Under dep_track, for each hdr_cache entry: what of its dep_sys it holds itself (its directory, or the replayed
+    // variant's flag) and the entry of the header that included it (-1 for the main file), whose dep_sys it inherits.
+    // A recording makes each flag it keeps relative to its own includer from them (wf_hdr_rec_rel_sys), so a header
+    // included from a system header is recorded too (#5368).
+    bool dep_local[BUSTER_WF_MAX_HDR_CACHE];
+    int16_t dep_parent[BUSTER_WF_MAX_HDR_CACHE];
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
@@ -2545,6 +2565,7 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_MAX_SYMS 262144u
 #define BUSTER_WF_HR_MAX_MAC_EFFS 524288u
 #define BUSTER_WF_HR_MAX_HDR_EFFS 32768u
+#define BUSTER_WF_HR_MAX_DEP_FILES 32768u
 #define BUSTER_WF_HR_MAX_I64 16384u
 #define BUSTER_WF_HR_MAX_F64 8192u
 #define BUSTER_WF_HR_STR_CAP (16u << 20)
@@ -2591,6 +2612,9 @@ struct WfHdrIncPoint
     uint8_t rel_if_depth;
     uint8_t if_snap[BUSTER_WF_HR_IP_IF_SNAP];
     uint16_t baked_seg; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
+    uint32_t dx_start;  // depfiles (#5368): the unit's dep_extra count when the child starts and when the recording
+    uint32_t dx_resume; // resumes, so the child's files stay out of the variant, and the variant's dep files up to
+    uint32_t df_end;    // this include point: its segment's end in them
 };
 
 typedef struct WfHdrDep WfHdrDep;
@@ -2637,7 +2661,8 @@ struct WfHdrGuardEff
     uint64_t ino;
     uint32_t vfs_idx;
     uint8_t pragma_once;
-    uint8_t pad[3];
+    uint8_t sys; // hdr_cache's dep_sys relative to the recording's includer (wf_hdr_rec_rel_sys, #5368)
+    uint8_t pad[2];
 };
 
 typedef struct WfHdrI64Lit WfHdrI64Lit;
@@ -2774,6 +2799,9 @@ struct WfHdrRecorder
     uint32_t suspend_depth; // non-zero while a child of the header runs: its frame's depth
     uint32_t ip_count;
     WfHdrIncPoint ips[BUSTER_WF_HR_REC_MAX_IPS];
+    uint32_t dep_extra_base; // dep_extra_count when the recording started (#5368)
+    uint32_t dep_enter_base; // dep_enter_counter when the recording started (#5368)
+    int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file
 };
 
 typedef struct WfHdrStatOk WfHdrStatOk;
@@ -2927,6 +2955,13 @@ struct WfHdrReplayPool
     WfBatchDep tmpl_deps[BUSTER_WF_HR_MAX_TMPL_DEPS];
     WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];
     WfHdrF64Lit tmpl_f64s[BUSTER_WF_HR_MAX_TMPL_F64S];
+    // A depfile's files a variant's recording listed without an hdr_cache entry that replay recreates (#5368): files
+    // without a VFS entry (an #include_next'd header), __has_include hits and guard-skipped headers. Their paths are
+    // in the VFS arena. Kept only under dep_track; a replay adds them to the unit's dep_extra.
+    uint32_t dep_file_used;
+    uint32_t var_dep_file_start[BUSTER_WF_HR_MAX_VARS];
+    uint32_t var_dep_file_count[BUSTER_WF_HR_MAX_VARS];
+    WfDepExtra dep_files[BUSTER_WF_HR_MAX_DEP_FILES];
 };
 _Static_assert(offsetof(WfHdrReplayPool, rec_stack) <= BUSTER_WF_HUGE_PAGE, "WfHdrReplayPool hot prefix must fit in 1 THP");
 

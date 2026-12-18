@@ -2031,6 +2031,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     wf_hdr_ht_clear(eng);
     eng->hdr_cache_count = 0u;
     eng->dep_extra_count = 0u;
+    eng->dep_seen_epoch += 1u;
     {
         const uint32_t vc = eng->vfs_count < 1024u ? eng->vfs_count : 1024u;
         const size_t vfs_bw = (size_t)((vc + 63u) >> 6) * sizeof(uint64_t);
@@ -5011,6 +5012,9 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
             // A restored unit's depfile lists what the preamble's __has_include found or skipped unread (#5301).
             ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, dep_extra), eng->dep_extra, eng->dep_extra_count * (uint32_t)sizeof(WfDepExtra));
             ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, dep_extra_count);
+            // And each restored header's own system flag and includer, which later recordings read (#5368).
+            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, dep_local), eng->dep_local, eng->hdr_cache_count * (uint32_t)sizeof(bool));
+            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, dep_parent), eng->dep_parent, eng->hdr_cache_count * (uint32_t)sizeof(int16_t));
         }
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_SYM_DIRTY, 0u, eng->sym_dirty_ids, eng->sym_dirty_count * 4u);
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_TAG_DIRTY, 0u, eng->tag_dirty_ids, eng->tag_dirty_count * 4u);

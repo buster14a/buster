@@ -190,30 +190,56 @@ if "$cc" -c -MD -MF x.d u1.c u2.c 2> /dev/null; then fail "-MF with two inputs w
 #  - a header __has_include finds, even in an #if operand that is already false, and through a macro;
 #  - a user-directory header entered from a system header, which -MMD leaves out as clang does;
 #  - a guarded header skipped through the batch's VFS because a header before it defined its guard (d1.c includes
-#    g.h twice, which records its guard in the VFS).
+#    g.h twice, which records its guard in the VFS);
+#  - a header replayed in a batch whose segment after an include point does not hold (#5368): d3.c records n.h with
+#    s.h guard-skipped under WANT_S, and d4.c, without WANT_S, lists neither s.h nor what n.h skipped there.
+#  - probes in a dead operand reached through a macro that names another (HI2), through an object-like name for
+#    __has_include (HI3), and through a header's macro call that d5.c defines as 0 and d6.c as __has_include, so a
+#    recording of r.h in d5.c must not stand for d6.c's (#5368);
+#  - a user header (u.h, with u2.h) recorded while a system header includes it (d7.c) and replayed from a user file
+#    (d8.c), both in one unit (d9.c), and recorded from a user file and replayed from a system header (d10.c): -MMD
+#    lists it exactly when clang does (#5368).
 mkdir -p dx/inc dx/sys
 printf '#define PROBE 1\n' > dx/inc/probe.h
 printf '#define PROBE2 1\n' > dx/inc/probe2.h
 printf '#define PROBE3 1\n' > dx/inc/probe3.h
+printf '#define PROBE4 1\n' > dx/inc/probe4.h
+printf '#define PROBE5 1\n' > dx/inc/probe5.h
+printf '#define PROBE6 1\n' > dx/inc/probe6.h
+printf '#ifndef R_H\n#define R_H\n#if defined(NOT_DEFINED) && MAYBE(<probe6.h>)\n#endif\nint r;\n#endif\n' > dx/inc/r.h
+printf '#define MAYBE(x) 0\n#include "r.h"\nint d5(void) { return 5; }\n' > dx/d5.c
+printf '#ifndef U2_H\n#define U2_H\nint u2;\n#endif\n' > dx/inc/u2.h
+printf '#ifndef U_H\n#define U_H\n#include "u2.h"\nint u;\n#endif\n' > dx/inc/u.h
+printf '#ifndef SYSA_H\n#define SYSA_H\n#include <u.h>\n#endif\n' > dx/sys/sysa.h
+printf '#include <sysa.h>\nint d7(void) { return 7; }\n' > dx/d7.c
+printf '#include "u.h"\nint d8(void) { return 8; }\n' > dx/d8.c
+printf '#include <sysa.h>\n#include "u.h"\nint d9(void) { return 9; }\n' > dx/d9.c
+printf '#include <sysa.h>\nint d10(void) { return 10; }\n' > dx/d10.c
+printf '#define MAYBE(x) __has_include(x)\n#include "r.h"\nint d6(void) { return 6; }\n' > dx/d6.c
 printf '#define FROM_SYS 1\n' > dx/inc/user_from_sys.h
 printf '#ifndef SYSX_H\n#define SYSX_H\n#include <user_from_sys.h>\n#endif\n' > dx/sys/sysx.h
 printf '#ifndef G_H\n#define G_H\nint g;\n#endif\n' > dx/inc/g.h
 printf '#define G_H 1\n' > dx/inc/def.h
-printf '#define HAS_INC(x) __has_include(x)\n#if defined(NOT_DEFINED) && __has_include("probe.h")\n#endif\n#if defined(NOT_DEFINED) && HAS_INC(<probe3.h>)\n#endif\n#if __has_include(<probe2.h>) && !__has_include("missing.h")\n#endif\n#include <sysx.h>\n#include "g.h"\n#include "g.h"\nint d1(void) { return FROM_SYS; }\n' > dx/d1.c
+printf '#define HAS_INC(x) __has_include(x)\n#if defined(NOT_DEFINED) && __has_include("probe.h")\n#endif\n#if defined(NOT_DEFINED) && HAS_INC(<probe3.h>)\n#endif\n#define HI2(x) HAS_INC(x)\n#define HI3 __has_include\n#if 1 || HI2(<probe4.h>)\n#endif\n#if 0 && HI3(<probe5.h>)\n#endif\n#if __has_include(<probe2.h>) && !__has_include("missing.h")\n#endif\n#include <sysx.h>\n#include "g.h"\n#include "g.h"\nint d1(void) { return FROM_SYS; }\n' > dx/d1.c
 printf '#include "def.h"\n#include "g.h"\nint d2(void) { return 2; }\n' > dx/d2.c
+printf '#ifndef F_H\n#define F_H\n#endif\n' > dx/inc/f.h
+printf '#ifndef S_H\n#define S_H\n#include "f.h"\nint s;\n#endif\n' > dx/inc/s.h
+printf '#ifndef N_H\n#define N_H\n#include "f.h"\nint n;\n#if defined(WANT_S)\n#include "s.h"\n#endif\n#endif\n' > dx/inc/n.h
+printf '#define WANT_S 1\n#include "s.h"\n#include "n.h"\nint d3(void) { return 3; }\n' > dx/d3.c
+printf '#include "n.h"\nint d4(void) { return 4; }\n' > dx/d4.c
 for mode in -MD -MMD; do
     for drv in "$cc" "$wf"; do
         name=$(basename "$drv")
         rm -rf dx/one dx/batch dx/clang && mkdir dx/one dx/batch dx/clang
-        for u in d1 d2; do
+        for u in d1 d2 d3 d4 d5 d6 d7 d8 d9 d10; do
             "$clang" -c "$mode" -Idx/inc -isystem dx/sys "dx/$u.c" -o "dx/clang/$u.o"
             "$drv" -c "$mode" -Idx/inc -isystem dx/sys "dx/$u.c" -o "dx/one/$u.o"
             files "dx/clang/$u.d" > want.txt
             files "dx/one/$u.d" > got.txt
             cmp -s want.txt got.txt || { fail "$name $mode dx/$u.c: files differ from clang's"; diff want.txt got.txt || true; }
         done
-        (cd dx/batch && "$drv" -c "$mode" -I../inc -isystem ../sys ../d1.c ../d2.c)
-        for u in d1 d2; do
+        (cd dx/batch && "$drv" -c "$mode" -I../inc -isystem ../sys ../d1.c ../d2.c ../d3.c ../d4.c ../d5.c ../d6.c ../d7.c ../d8.c ../d9.c ../d10.c)
+        for u in d1 d2 d3 d4 d5 d6 d7 d8 d9 d10; do
             files "dx/clang/$u.d" > want.txt
             (cd dx/batch && files "$u.d") > got.txt
             cmp -s want.txt got.txt || { fail "$name $mode dx/$u.c in a batch: files differ from clang's"; diff want.txt got.txt || true; }

@@ -45,9 +45,13 @@ to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` o
 quotes); its prerequisites are the main file and each entry of the unit's `hdr_cache`, `-include` files among them,
 then the files the unit lists without entering them (`dep_extra`, `wf_dep_note_cold`): each header `__has_include`
 found, even in an `#if` operand that is already false, and each header skipped through the batch's VFS because its
-guard was already defined, as gcc and clang list both. Each file is listed once. `-MMD` leaves out system headers:
-`hdr_cache`'s `dep_sys` marks a header found in a system directory or entered from a system header (clang's
-`FileCharacteristic`); a `__has_include` hit counts by its directory alone, as clang's `HasInclude` callback does.
+guard was already defined, as gcc and clang list both. The flat `#if` evaluator skips a dead operand unread unless
+`wf_dep_operand_may_probe_cold` finds it can reach `__has_include` (it names it, or a macro whose replacement does,
+directly or through other macros); those lines go to `wf_pp_eval_if_cold`. Each file is listed once. `-MMD` leaves
+out system headers: `hdr_cache`'s `dep_sys` marks a header found in a system directory or entered from a system
+header (clang's `FileCharacteristic`); a `__has_include` hit counts by its directory alone, as clang's `HasInclude`
+callback does; and a path is listed when any of its entries is a user one, as clang lists a file one user inclusion
+reaches (a system header re-included from a user file is noted, `wf_dep_note_reinclude_cold`).
 The preamble pool captures and restores `dep_extra` with the rest of the unit's state.
 Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
@@ -56,14 +60,19 @@ for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a tempor
 a failed compile removes the unit's depfile. In a batch each unit gets its own depfile; `-MF`, `-MT` and `-MQ` are
 refused with more than one input.
 
-A depfile needs `hdr_cache` to hold every file the unit entered. Units the preamble pool restores have the
-preamble's entries in their restored table, but header replay variants keep entries only for nested headers that
-have a VFS entry, and the disk cache (`--hdr-cache`) keeps only `#pragma once` files' `dev`/`ino`. So a requested
-depfile sets `dep_track`: the disk cache is off, and `wf_hdr_rec_start_cold` records nothing, so `hdr_pool` stays
-NULL and neither variants nor conditional headers are replayed. The test sits in that cold function; in
-`wf_hdr_replay_on` it moved the batch's hot code and cost the musl batch 0.7% in cycles. Objects are the
-same either way. The single-unit compile that build systems run never replays, so it pays only the depfile's write;
-a batch or `--hdr-cache` compile with `-MD` loses replay's speed-up.
+A depfile needs `hdr_cache` and `dep_extra` to hold every file the unit lists. A replayed variant's guard effects
+recreate only the entries its recording created that have a VFS entry, so under `dep_track` each variant also keeps
+(`pool->dep_files`, `wf_hdr_rec_keeps_dep_file`) the entries without a VFS entry (an `#include_next`'d header), the
+entries the recording re-entered that predate it (glibc's unguarded `bits/wordsize.h`, and an unguarded header
+recorded on a later inclusion), and the files it listed unentered; a replay adds them to the unit's `dep_extra`, each
+path once (`dep_seen_*`). A compositional variant keeps them per segment and a replay lists only the segments it
+replays. A conditional header applied or skipped whole is noted too. Each entry also keeps the part of `dep_sys` it
+holds itself and the entry that included it (`dep_local`, `dep_parent`), so a recording keeps flags relative to its
+own includer (`wf_hdr_rec_rel_sys`) and a replay adds its includer's (#5368); a compositional replay's continuation
+frame names its header in `inc_cont`. With replay on, `-MD` costs 1.12x on Lua's batch and 1.31x on musl's, most of
+musl's in the kernel writing 1,337 depfiles (9700X, #5368). The disk cache (`--hdr-cache`) stays off under `-MD`: its files record
+`dev`/`ino`/size/mtime only for the files the recording created, and the files a variant keeps would need records of
+their own. Objects are the same with and without a depfile.
 
 **Tests:** `tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
 rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
