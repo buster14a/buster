@@ -123,6 +123,12 @@ static inline int wf_sys_ftruncate(int fd, off_t length)
     return (int)wf_sys_result(wf_sys_call3(SYS_ftruncate, fd, (long)length, 0));
 }
 
+// futimens(fd, NULL): utimensat with no path sets the open file's access and modification times to now.
+static inline int wf_sys_futimens(int fd, const struct timespec* times)
+{
+    return (int)wf_sys_result(wf_sys_call6(SYS_utimensat, fd, 0, (long)times, 0, 0, 0));
+}
+
 static inline int wf_sys_access(const char* path, int mode)
 {
     return (int)wf_sys_result(wf_sys_call3(SYS_access, (long)path, mode, 0));
@@ -207,6 +213,7 @@ static inline void wf_libc_free(void* pointer)
 #define stat(path, out) wf_sys_stat(path, out)
 #define fstatfs(fd, out) wf_sys_fstatfs(fd, out)
 #define ftruncate(fd, length) wf_sys_ftruncate(fd, length)
+#define futimens(fd, times) wf_sys_futimens(fd, times)
 #define access(path, mode) wf_sys_access(path, mode)
 #define faccessat(dir_fd, path, mode, flags) wf_sys_faccessat(dir_fd, path, mode, flags)
 #define mmap(address, length, protection, flags, fd, offset) wf_sys_mmap(address, length, protection, flags, fd, offset)
