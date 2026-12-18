@@ -762,27 +762,44 @@ struct WfIncludeCase
     const char* src;
     const char* dir_a;
     const char* dir_b;
-    const char* missing;
+    const char* error;
     const char* symbol;
     const char* absent_symbol;
+    bool vs_clang; // clang must fail too, or compile and define the symbol
 };
 
 // An active #include or #include_next that finds no header exits nonzero, names the header and leaves no object at
 // -o; a stale object there is removed or left untouched. Includes that resolve, __has_include and skipped groups
-// compile as before (#5316, tests/wavefront/include).
+// compile as before (#5316, tests/wavefront/include). An operand that is not a header name fails as under clang, and
+// computed includes that name one still compile (#5347).
 static bool wf_gate_self_include(const WfGateCfg* cfg)
 {
     static const WfIncludeCase cases[] = {
-        { "missing_angled.c", NULL, NULL, "'missing.h'", NULL, NULL },
-        { "missing_quoted.c", NULL, NULL, "'missing.h'", NULL, NULL },
-        { "config.c", NULL, NULL, "'config.h'", NULL, NULL },
-        { "config.c", "gen", NULL, NULL, "fast_path", "slow_path" },
-        { "probe.c", NULL, NULL, "'nonexistent_xyz.h'", NULL, NULL },
-        { "next.c", "next_a", NULL, "'nx.h'", NULL, NULL },
-        { "next.c", "next_a", "next_b", NULL, "second_nx", NULL },
-        { "has_include.c", NULL, NULL, NULL, "no_header", "have_header" },
-        { "skipped.c", NULL, NULL, NULL, "skipped_ok", NULL },
-        { "found.c", NULL, NULL, NULL, "found_ok", NULL },
+        { "missing_angled.c", NULL, NULL, "'missing.h' file not found", NULL, NULL, false },
+        { "missing_quoted.c", NULL, NULL, "'missing.h' file not found", NULL, NULL, false },
+        { "config.c", NULL, NULL, "'config.h' file not found", NULL, NULL, false },
+        { "config.c", "gen", NULL, NULL, "fast_path", "slow_path", false },
+        { "probe.c", NULL, NULL, "'nonexistent_xyz.h' file not found", NULL, NULL, false },
+        { "next.c", "next_a", NULL, "'nx.h' file not found", NULL, NULL, false },
+        { "next.c", "next_a", "next_b", NULL, "second_nx", NULL, false },
+        { "has_include.c", NULL, NULL, NULL, "no_header", "have_header", false },
+        { "skipped.c", NULL, NULL, NULL, "skipped_ok", NULL, false },
+        { "found.c", NULL, NULL, NULL, "found_ok", NULL, false },
+        { "operand_none.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_next_none.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_quoted_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_angled_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_bare.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_quote_open.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_angle_open.c", ".", NULL, "expected '>'", NULL, NULL, true },
+        { "operand_macro_nothing.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_macro_undefined.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_macro_number.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_macro_quoted_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_macro_angled_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_macro_angle_open.c", ".", NULL, "expected '>'", NULL, NULL, true },
+        { "operand_skipped.c", NULL, NULL, NULL, "operand_skipped_ok", NULL, true },
+        { "computed.c", ".", NULL, NULL, "second_nx", NULL, true },
     };
     const uint32_t case_count = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
     char dir[PATH_MAX];
@@ -803,7 +820,7 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
         snprintf(src, sizeof(src), "%s/%s", dir, c->src);
         snprintf(inc_a, sizeof(inc_a), "-I%s/%s", dir, c->dir_a != NULL ? c->dir_a : "");
         snprintf(inc_b, sizeof(inc_b), "-I%s/%s", dir, c->dir_b != NULL ? c->dir_b : "");
-        char* argv[9];
+        char* argv[10];
         uint32_t k = 0u;
         argv[k++] = (char*)cfg->wf_cc_bin;
         argv[k++] = "-c";
@@ -825,7 +842,7 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
             ok = wf_write_text(obj, "stale");
         }
         const int rc = ok ? wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) : -1;
-        if (c->missing != NULL)
+        if (c->error != NULL)
         {
             char text[4096];
             size_t n = 0u;
@@ -836,8 +853,7 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
                 fclose(fp);
             }
             text[n] = '\0';
-            char want[256];
-            snprintf(want, sizeof(want), "%s file not found", c->missing);
+            const char* const want = c->error;
             const bool named = strstr(text, want) != NULL;
             char left[8] = { 0 };
             FILE* const op = fopen(obj, "rb");
@@ -865,6 +881,22 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
             {
                 fprintf(stderr, "[self] FAIL: %s %s: exit %d, %s %s, %s\n", c->src, c->dir_b != NULL ? c->dir_b : (c->dir_a != NULL ? c->dir_a : ""),
                         rc, c->symbol, has ? "defined" : "missing", clean ? "clean" : "the other branch is defined too");
+                wf_print_file_tail(log, 4096u);
+            }
+        }
+        if (ok && c->vs_clang && !stale)
+        {
+            // The same unit under clang: it fails where buster-wf-cc must, and defines the symbol where it compiles.
+            argv[0] = (char*)cfg->clang_bin;
+            argv[2] = "-std=c17";
+            argv[k++] = src;
+            argv[k] = NULL;
+            (void)unlink(obj);
+            const int crc = wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+            ok = c->error != NULL ? crc != 0 : (crc == 0 && wf_file_has_symbol_name(obj, c->symbol));
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s: clang exit %d, where buster-wf-cc %s\n", c->src, crc, c->error != NULL ? "fails" : "compiles");
                 wf_print_file_tail(log, 4096u);
             }
         }
@@ -930,7 +962,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         ok = wf_gate_self_include(cfg);
         if (ok)
         {
-            printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; found, __has_include and skipped unchanged) PASS\n");
+            printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; an operand that is not a header name fails as under clang; found, computed, __has_include and skipped unchanged) PASS\n");
         }
     }
     if (ok)
