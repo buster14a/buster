@@ -29,6 +29,25 @@ requirements. [Command index](README.md).
   [#5383](https://github.com/buster14a/buster/issues/5383): neither the
   linker nor the wavefront compiler used them.
 
+## The `buster-ld` daemon
+
+`buster-ld --daemon --socket PATH` keeps links it has made (their resolution,
+layout and inputs' state) and serves later requests for the same command line
+from them, patching the output in place where only input bytes changed; a
+client is `buster-ld` with `--socket PATH` or `BUSTER_LD_SOCKET` set, and
+`--stop` or `--ping` with the same socket. It keeps 16 links by default, least
+recently used first out; `--entries N` (1 to 4,096, with `--daemon` only) keeps
+`N`, as a test suite of many small executables wants one per executable (#5397:
+an entry of a small C program held about 0.7 MB). The inputs' mappings are a
+separate cache, which a link's eviction leaves.
+
+The patches read the link's atoms by the objects' section maps. The writer may
+reorder the atoms (link order, `__start_`/`__stop_` runs); it reorders the slot
+sizes with them and reports each atom's new id (`ExecutableOptions.atom_places`),
+which `link-foreign` applies to the section maps after a captured write (#5397:
+before that, `--incremental` gave `.text` atoms' slack to `.init_array` atoms,
+and the patches wrote other atoms' addresses).
+
 ## Response files
 
 `buster-ld`, the standalone linker executable (`buster_ld.c`, the CMake target

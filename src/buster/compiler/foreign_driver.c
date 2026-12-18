@@ -2879,6 +2879,22 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
     }
 }
 
+// The objects' section maps after a write that reordered the link's atoms (ExecutableOptions.atom_places): each
+// section's atom by its new id, as the link's columns, the slot sizes and the capture's addresses now are (#5397).
+static void foreign_driver_follow_places(const Foreign* foreign, ForeignLink* converted, const AtomId* places)
+{
+    const uint32_t atom_count = converted->link.atoms.count;
+    for (uint32_t unit = 1; unit < foreign->object_count; unit += 1)
+    {
+        ImportObject* object = &converted->objects[unit];
+        for (uint32_t section = 0; object->section_atoms != 0 && section < object->section_count; section += 1)
+        {
+            const AtomId atom = object->section_atoms[section];
+            object->section_atoms[section] = atom < atom_count ? places[atom] : atom;
+        }
+    }
+}
+
 static int foreign_driver_link(ForeignDriverRun* run)
 {
     const uint64_t begin = run->begin;
@@ -3358,6 +3374,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
             map_capture.arena = &arena;
             capture = &map_capture;
         }
+        // A captured link's atoms keep their ids past the write (the daemon's patches, the map read them by the
+        // objects' section maps): the write's reordering, which the maps then follow (#5397).
+        AtomId* atom_places = capture != 0 && converted.link.atoms.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(&arena, AtomId, converted.link.atoms.count) : 0;
         ForeignDriverWrite write = {
             .link = &converted.link,
             .arena = &arena,
@@ -3396,6 +3415,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 // rather than in pages that each write would copy.
                 .stage = true,
                 .slot_sizes = slot_sizes,
+                .atom_places = atom_places,
                 .capture = capture,
                 .names_nul_free = names_nul_free,
             },
@@ -3412,6 +3432,10 @@ static int foreign_driver_link(ForeignDriverRun* run)
         lane_flow_round_end(active_flow);
         succeeded = write.succeeded;
         written = write.result;
+        if (succeeded && atom_places != 0)
+        {
+            foreign_driver_follow_places(&foreign, &converted, atom_places);
+        }
         if (succeeded && capture != 0 && capture->captured && (driver.map_path != 0 || driver.print_map))
         {
             FILE* map_out = driver.print_map ? stdout : fopen(driver.map_path, "w");

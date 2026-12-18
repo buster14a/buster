@@ -16,7 +16,10 @@
 #define BUSTER_LD_MAX_ARGC 131072u
 #define BUSTER_LD_FILE_CACHE_BYTES (2ull << 30)
 #define BUSTER_LD_FILE_CACHE_MAX_ENTRIES 16384u
+// The links a daemon keeps by default, least recently used first out; --entries sets another count, up to the maximum
+// (#5397): a suite of many small executables wants one for each, a few large links' entries hold far more memory each.
 #define BUSTER_LD_LINK_LRU_CAPACITY 16u
+#define BUSTER_LD_LINK_LRU_MAX 4096u
 #define BUSTER_LD_MAX_PATCH_OBJECTS 16u
 #define BUSTER_LD_MAX_LANES 64u
 #define BUSTER_LD_POOL_SLOTS 16u
@@ -1231,7 +1234,8 @@ struct DaemonState
     LaneSession session;
     LaneFlow flow;
     DaemonFileCache file_cache;
-    DaemonLinkEntry entries[BUSTER_LD_LINK_LRU_CAPACITY];
+    DaemonLinkEntry* entries;
+    uint32_t entry_count;
     Arena aux_arena;
     DaemonLaneScratch lane_scratch[BUSTER_LD_MAX_LANES];
     uint8_t* shared_atom_buf;
@@ -1413,7 +1417,7 @@ static uint32_t daemon_pick_lru_slot(DaemonState* daemon)
 {
     uint32_t best = 0;
     uint64_t oldest = UINT64_MAX;
-    for (uint32_t i = 0; i < BUSTER_LD_LINK_LRU_CAPACITY; i += 1)
+    for (uint32_t i = 0; i < daemon->entry_count; i += 1)
     {
         if (!daemon->entries[i].valid)
         {
@@ -6444,7 +6448,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
     const uint64_t key_hash = prep_valid ? daemon_compute_request_key(cwd_str, key_argc, key_argv) : 0;
 
     DaemonLinkEntry* hit = 0;
-    for (uint32_t i = 0; prep_valid && i < BUSTER_LD_LINK_LRU_CAPACITY; i += 1)
+    for (uint32_t i = 0; prep_valid && i < daemon->entry_count; i += 1)
     {
         if (daemon_entry_matches_key(&daemon->entries[i], key_hash, cwd_str, key_argc, key_argv))
         {
@@ -6801,7 +6805,7 @@ static void daemon_session_entry(void* argument)
     }
 }
 
-static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lanes)
+static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lanes, uint32_t entry_count)
 {
     int result = 1;
     if (socket_path != 0 && socket_path[0] != 0)
@@ -6825,12 +6829,18 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                         .orig_stderr = dup(STDERR_FILENO),
                         .err_fd = (int)syscall(SYS_memfd_create, "buster-ld-err", 1u),
                         .requested_lanes = requested_lanes,
+                        .entries = calloc(entry_count != 0 ? entry_count : BUSTER_LD_LINK_LRU_CAPACITY, sizeof(DaemonLinkEntry)),
+                        .entry_count = entry_count != 0 ? entry_count : BUSTER_LD_LINK_LRU_CAPACITY,
                     };
                     if (getcwd(daemon.current_cwd, sizeof(daemon.current_cwd)) == 0)
                     {
                         daemon.current_cwd[0] = 0;
                     }
-                    if (daemon_file_cache_init(&daemon.file_cache))
+                    if (daemon.entries == 0)
+                    {
+                        fprintf(stderr, "buster-ld: out of memory\n");
+                    }
+                    else if (daemon_file_cache_init(&daemon.file_cache))
                     {
                         signal(SIGPIPE, SIG_IGN);
                         const uint32_t cpus = foreign_driver_cpus();
@@ -6839,7 +6849,7 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                         const uint32_t flags = requested_lanes == 0 ? BUSTER_LANE_SESSION_PER_CORE : 0u;
                         const uint32_t ran = lane_session_run(&daemon.session, capacity, 0, daemon_session_entry, &daemon, flags);
                         result = ran != 0 ? 0 : 1;
-                        for (uint32_t i = 0; i < BUSTER_LD_LINK_LRU_CAPACITY; i += 1)
+                        for (uint32_t i = 0; i < daemon.entry_count; i += 1)
                         {
                             daemon_entry_release(&daemon, &daemon.entries[i]);
                         }
@@ -6856,6 +6866,7 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                         daemon_file_cache_release_all(&daemon.file_cache);
                         arena_release(&daemon.aux_arena);
                     }
+                    free(daemon.entries);
                     if (daemon.orig_stderr >= 0)
                     {
                         dup2(daemon.orig_stderr, STDERR_FILENO);

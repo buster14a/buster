@@ -818,7 +818,13 @@ struct ExecutableOptions
     uint64_t boundary_capacity;
     // Incremental daemon: optional per-atom padded byte sizes (indexed by AtomId) overriding natural-alignment
     // padding on PROGBITS/NOBITS atoms, and optional capture destination for the emitted layout, hashes, and patch state.
-    const uint64_t* slot_sizes;
+    // The sizes are a column of the link's atoms: when the write reorders the atoms (executable_bound_sections), it
+    // reorders them too, in place, so that each stays its atom's (#5397).
+    uint64_t* slot_sizes;
+    // Or null: room for link->atoms.count ids, where the write puts each atom's new id by its id before the write (the
+    // identity unless executable_bound_sections reorders the atoms), for a caller that keeps atom ids of its own, as
+    // an importer's section map does (#5397).
+    AtomId* atom_places;
     struct ExecutableCapture* capture;
     // Caller guarantees every name in link->names has no interior NUL bytes within its declared length.
     bool names_nul_free;
