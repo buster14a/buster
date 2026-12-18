@@ -18,6 +18,9 @@
 # sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
+# stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
+# ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
+# stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -27,7 +30,7 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body nested_regs compact_encode cl_elide esc_range"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body nested_regs compact_encode cl_elide esc_range stray"
 tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth nested_regs compact_encode cl_elide"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
@@ -371,6 +374,45 @@ const char x[] = "\x100000000";
 const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+stray_bad=0
+nstray=0
+while IFS= read -r body; do
+    nstray=$((nstray + 1))
+    printf '%b\n' "$body" > "$out/stray.c"
+    if "$clang" -w -c "$out/stray.c" -o "$out/stray.o" 2> /dev/null; then
+        echo "stray row $nstray: clang accepts it: $body"
+        stray_bad=$((stray_bad + 1))
+    fi
+    status=0
+    "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || ! grep -q "stray '.' in program" "$out/stray.txt"; then
+        echo "stray row $nstray: not refused with the stray diagnostic (exit $status): $body"
+        stray_bad=$((stray_bad + 1))
+    fi
+done <<'UNITS'
+int g(void) { return 1 @ 2; }
+int g(void) { return 1 ` 2; }
+int g(void) { return 1 \\ 2; }
+int x @;
+int @x;
+struct s { int a; ` };
+int f(int a) { return (a @ 1); }
+#define M(x) (x @ 1)\nint f(int a) { return M(a); }
+#define M(x) (x ` 1)\nint f(int a) { return M(a); }
+#define AT @\nint g(void) { return 1 AT 2; }
+#define BS(x) x \\ 1\nint f(int a) { return BS(a); }
+#define A 1 @ 2\n#if A\n#endif
+#define E(x)\nint x = E(1) @;
+int x = 1;\n\\ int y;
+UNITS
+if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
+printf 'int caf\303\251 = 1;\n' > "$out/stray.c"
+status=0
+"$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
+    echo "stray: a non-ASCII identifier was not refused with the engine's diagnostic (exit $status)"
+    bad=$((bad + 1))
+fi
 refuse_bad=0
 refuse_cases=9
 case_n=1
