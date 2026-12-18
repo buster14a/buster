@@ -756,13 +756,22 @@ exit 1 and write no object (an existing object at `-o` is removed or left as it 
 skipped and the unit compiled without the header, so a missing generated `config.h` compiled the `#else` branch and
 every configure header probe passed. `__has_include`/`__has_include_next` still answer 0, and an `#include` in a
 skipped group is still not resolved. The name lives in the engine's `fail_text`; `wf_fail_adopt_cold` copies it at
-the pipe's sync points, since the frontend engine is unmapped before the driver prints it. Malformed computed
-includes (`#include MACRO` expanding to neither form) are outside this.
+the pipe's sync points, since the frontend engine is unmapped before the driver prints it.
+
+An active `#include` or `#include_next` whose operand is not a header name stops the compile the same way, with
+clang's message (#5347, `wf_pp_handle_include_impl_cold`): no operand, a bare `foo.h`, a computed include that
+expands to nothing (an undefined `CONFIG_HEADER` among them) or to a token that is neither a string literal nor `<`
+(`expected "FILENAME" or <FILENAME>`); a line or expansion that ends before its closing `"` or `>` (the same, or
+`expected '>'`); and `""` or `<>`, written or expanded (`empty filename`). Before, each skipped the directive and the
+unit compiled without the header. A computed include that names a header (a macro to `"x.h"` or `<x.h>`, an angled
+name built from macros or a function-like macro, a stringized one) is unchanged.
 
 - **Fixtures**: `tests/wavefront/include`, checked in C by `wf_gates`' `self` gate (`wf_gate_self_include`): missing
   `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale object;
   and the controls, the generated header present (`-Igen`), `#include_next` reaching `next_b`, `__has_include`,
-  skipped groups and resolved includes.
+  skipped groups and resolved includes. The `operand_*` units hold one operand each that is not a header name and
+  must fail with its message and no object, under clang too; `operand_skipped.c` keeps them in skipped groups and
+  `computed.c` the computed includes that name headers, which must compile under both.
 
 ## Conditionals balance per physical file (#5294)
 

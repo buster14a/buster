@@ -2006,6 +2006,7 @@ static void wf_parse_struct_body_cold(
         uint64_t bit_off;
         bool is_union;
         bool is_packed;
+        uint8_t pack;
     };
     WfStructFrame stk[16];
     uint32_t sp = 0u;
@@ -2016,6 +2017,7 @@ static void wf_parse_struct_body_cold(
         .max_align = attr_align > 1u ? attr_align : 1u,
         .is_union = top_is_union,
         .is_packed = top_packed,
+        .pack = eng->pragma_pack,
     };
 
     while (sp > 0u && p < limit)
@@ -2086,9 +2088,9 @@ static void wf_parse_struct_body_cold(
                 }
                 fr->max_align = post_align > 1u ? post_align : 1u;
             }
-            if (eng->pragma_pack != 0u && eng->pragma_pack < fr->max_align)
+            if (fr->pack != 0u && fr->pack < fr->max_align)
             {
-                fr->max_align = eng->pragma_pack;
+                fr->max_align = fr->pack;
             }
             if (post_align > fr->max_align)
             {
@@ -2139,9 +2141,9 @@ static void wf_parse_struct_body_cold(
             {
                 p += 1u;
                 uint32_t falign = eng->structs[finished_sid].align;
-                if (eng->pragma_pack != 0u && eng->pragma_pack < falign)
+                if (par->pack != 0u && par->pack < falign)
                 {
-                    falign = eng->pragma_pack;
+                    falign = par->pack;
                 }
                 if (falign > par->max_align)
                 {
@@ -2203,9 +2205,9 @@ static void wf_parse_struct_body_cold(
                             stored_ty = wf_make_array_type_cold(eng, stored_ty, dims[di]);
                         }
                         uint32_t falign = wf_type_align(eng, stored_ty);
-                        if (eng->pragma_pack != 0u && eng->pragma_pack < falign)
+                        if (par->pack != 0u && par->pack < falign)
                         {
-                            falign = eng->pragma_pack;
+                            falign = par->pack;
                         }
                         if (falign > par->max_align)
                         {
@@ -2298,7 +2300,7 @@ static void wf_parse_struct_body_cold(
                     wf_fail_cold(eng, "struct table capacity exceeded");
                 }
                 p = after_kw + 1u;
-                stk[sp++] = (WfStructFrame){ .sid = nsid, .bit_off = 0u, .max_align = 1u, .is_union = nested_union };
+                stk[sp++] = (WfStructFrame){ .sid = nsid, .bit_off = 0u, .max_align = 1u, .is_union = nested_union, .pack = eng->pragma_pack };
                 continue;
             }
         }
@@ -2426,9 +2428,9 @@ static void wf_parse_struct_body_cold(
                 const uint32_t usz = wf_type_byte_size_fast(eng, dty);
                 const uint32_t ubits = (usz > 0u ? usz : 4u) * 8u;
                 uint32_t falign = fr->is_packed ? 1u : wf_type_align(eng, dty);
-                if (eng->pragma_pack != 0u && eng->pragma_pack < falign)
+                if (fr->pack != 0u && fr->pack < falign)
                 {
-                    falign = eng->pragma_pack;
+                    falign = fr->pack;
                 }
                 if (bw == 0u)
                 {
@@ -2452,7 +2454,7 @@ static void wf_parse_struct_body_cold(
                             fr->bit_off = ubits;
                         }
                     }
-                    else if (fr->is_packed || eng->pragma_pack == 1u)
+                    else if (fr->is_packed || fr->pack == 1u)
                     {
                         foff = wf_checked_size(eng, fr->bit_off >> 3);
                         bpos = (uint32_t)(fr->bit_off & 7u);
@@ -2510,9 +2512,9 @@ static void wf_parse_struct_body_cold(
                     stored_ty = (stored_ty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
                 }
                 uint32_t falign = fr->is_packed ? 1u : wf_type_align(eng, stored_ty);
-                if (eng->pragma_pack != 0u && eng->pragma_pack < falign)
+                if (fr->pack != 0u && fr->pack < falign)
                 {
-                    falign = eng->pragma_pack;
+                    falign = fr->pack;
                 }
                 uint32_t attr_fa = 0u;
                 eng->decl_is_packed = false;
