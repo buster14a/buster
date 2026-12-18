@@ -332,7 +332,7 @@ test ! -e "$work/refused" || fail 'failed consumer installed a tree'
 pass
 
 mkdir "$work/runtime"
-printf 'verified and baked compiler\n' > "$work/runtime/compiler"
+printf 'verified compiler\n' > "$work/runtime/compiler"
 sha256sum "$work/runtime/compiler" > "$work/runtime/runtime.sha256"
 runtime_digest=$(sha256sum < "$work/runtime/runtime.sha256" | cut -c 1-64)
 accept 'sealed installed runtime' bash "$root/tools/ci/zen5-bundle.sh" verify-runtime "$work/runtime" "$runtime_digest"
