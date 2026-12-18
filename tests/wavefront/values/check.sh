@@ -20,7 +20,8 @@
 # as clang does (#5430).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
-# adjacent pieces with two encoding prefixes. Each must fail with a diagnostic instead of compiling.
+# adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
+# clang refuses (#5429). Each must fail with a diagnostic instead of compiling.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -61,6 +62,7 @@ pragma_pack_body
 nested_regs
 compact_encode
 cl_elide
+esc_range
 "
 tiled="
 tiles
@@ -418,6 +420,18 @@ unsigned long x = sizeof(u"\x10000");
 const void* x = u"a" U"b";
 const void* x = u8"a" L"b";
 int f(void) { return sizeof(L"a" u"b"); }
+const char x[] = "\x100";
+const char x[] = "a\x4142z";
+const char x[] = "\777";
+const char x[] = u8"\x100";
+const char x[] = u8"a\x4142z";
+const char x[] = u8"\777";
+const char* x = "a" "\x1ff";
+unsigned long x = sizeof("\400");
+const char x[] = "\u00e9\x100";
+const char x[] = "\u00e9\400";
+const char x[] = "\x100000000";
+const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
 refuse_bad=0
