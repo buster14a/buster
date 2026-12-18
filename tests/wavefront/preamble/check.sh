@@ -27,3 +27,112 @@ echo "preamble fixtures: $bad of $(echo $units | wc -w) units differ between the
 # Capture the one- and two-include blocks, then extend them. The last
 # file has a different quoted header and can reuse only the first line.
 "$wf" --bench-restore 3 --reps 1 --expect 5,2,0 -Iinc -- prefix.c prefix.c suffix.c suffix.c longest.c local/shadow.c
+
+# Warm multi-TU batch macro-marking isolation (#5233 Part C): CLI -D across T1S/T1M/T1L/>56B,
+# unit-local #define/#undef, keyword-as-macro (kw_mac), __LINE__ dyn-line macros, and header replay.
+mkdir -p "$out/mac/batch" "$out/mac/batch_nopre" "$out/mac/alone"
+cat > "$out/mac/mh.h" <<'EOF'
+#ifndef MH_GUARD_H
+#define MH_GUARD_H
+#define MH_S 5
+#define MH_MED_MACRO_16 7
+#define MH_LONG_MACRO_OVER_TWENTY_FOUR_BYTES 9
+#define MH_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST 13
+#define MH_TMP 99
+#undef MH_TMP
+#endif
+EOF
+cat > "$out/mac/m1.c" <<'EOF'
+#include "mh.h"
+#define U1S 3
+#define U1_MED_MACRO_16 4
+#define U1_LONG_MACRO_OVER_TWENTY_FOUR_BYTES 6
+#define U1_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST 8
+#define U1_LINE (__LINE__ + 1)
+#define signed unsigned
+int m1_fn(void)
+{
+    signed int u = 0xffffffffu;
+    int r = C1S + CLI_MED_MACRO_16 + CLI_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+          + CLI_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+          + MH_S + MH_MED_MACRO_16 + MH_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+          + MH_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+          + U1S + U1_MED_MACRO_16 + U1_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+          + U1_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+          + U1_LINE + (u > 0 ? 1 : 0);
+    return r;
+}
+EOF
+cat > "$out/mac/m2.c" <<'EOF'
+#undef C1S
+#undef CLI_MED_MACRO_16
+#undef CLI_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+#undef CLI_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+static inline int m2_helper(const int x)
+{
+    signed int s = -x;
+    return s;
+}
+int m2_fn(int C1S, int CLI_MED_MACRO_16, int CLI_LONG_MACRO_OVER_TWENTY_FOUR_BYTES,
+          int CLI_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST)
+{
+    int U1S = 1;
+    int U1_MED_MACRO_16 = 2;
+    int U1_LONG_MACRO_OVER_TWENTY_FOUR_BYTES = 3;
+    int U1_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST = 4;
+    int U1_LINE = 5;
+    int MH_S = 6;
+    int MH_MED_MACRO_16 = 7;
+    int MH_LONG_MACRO_OVER_TWENTY_FOUR_BYTES = 8;
+    int MH_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST = 9;
+    return m2_helper(C1S + CLI_MED_MACRO_16 + CLI_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+                     + CLI_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+                     + U1S + U1_MED_MACRO_16 + U1_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+                     + U1_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+                     + U1_LINE + MH_S + MH_MED_MACRO_16
+                     + MH_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+                     + MH_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST);
+}
+EOF
+cat > "$out/mac/m3.c" <<'EOF'
+#include "mh.h"
+#define const
+#define M3_LONG_MACRO_OVER_TWENTY_FOUR_BYTES 17
+int m3_a(const int x)
+{
+    int MH_TMP = 2;
+    return x + MH_S + MH_TMP + M3_LONG_MACRO_OVER_TWENTY_FOUR_BYTES;
+}
+#undef const
+#undef MH_S
+#undef M3_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+int m3_b(const int MH_S, int M3_LONG_MACRO_OVER_TWENTY_FOUR_BYTES)
+{
+    return MH_S + M3_LONG_MACRO_OVER_TWENTY_FOUR_BYTES + C1S;
+}
+EOF
+cat > "$out/mac/m4.c" <<'EOF'
+#include "mh.h"
+int m4_fn(void)
+{
+    int M3_LONG_MACRO_OVER_TWENTY_FOUR_BYTES = 10;
+    return C1S + CLI_MED_MACRO_16 + CLI_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+         + CLI_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+         + MH_S + MH_MED_MACRO_16 + MH_LONG_MACRO_OVER_TWENTY_FOUR_BYTES
+         + MH_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST
+         + M3_LONG_MACRO_OVER_TWENTY_FOUR_BYTES;
+}
+EOF
+mflags="-I$out/mac -DC1S=11 -DCLI_MED_MACRO_16=22 -DCLI_LONG_MACRO_OVER_TWENTY_FOUR_BYTES=33 -DCLI_XLONG_MACRO_NAME_EXCEEDING_FIFTY_SIX_BYTES_IN_LENGTH_TEST=44"
+(cd "$out/mac/batch" && "$cc" -c -w $mflags "$out/mac/m1.c" "$out/mac/m2.c" "$out/mac/m3.c" "$out/mac/m4.c")
+(cd "$out/mac/batch_nopre" && "$cc" --no-preamble-pool -c -w $mflags "$out/mac/m1.c" "$out/mac/m2.c" "$out/mac/m3.c" "$out/mac/m4.c")
+mbad=0
+for u in m1.c m2.c m3.c m4.c; do
+    (cd "$out/mac/alone" && "$cc" -c -w $mflags "$out/mac/$u")
+    b=${u%.c}.o
+    if ! cmp -s "$out/mac/batch/$b" "$out/mac/alone/$b"; then echo "batch macro isolation differs from alone: $u"; mbad=$((mbad + 1)); fi
+    if ! cmp -s "$out/mac/batch_nopre/$b" "$out/mac/alone/$b"; then echo "batch_nopre macro isolation differs from alone: $u"; mbad=$((mbad + 1)); fi
+done
+echo "batch macro isolation fixtures: $mbad of 8 comparisons differ from alone"
+[ "$mbad" -eq 0 ]
+

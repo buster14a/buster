@@ -2721,6 +2721,18 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     {
         eng->batch_ident_persist = true;
         eng->batch_ident_epoch += 1u;
+        if (eng->id_lazy_mode == 0u)
+        {
+            for (uint32_t m = 1u; m <= eng->macro_count; m += 1u)
+            {
+                const uint32_t mid_id = eng->macro_ident_id[m];
+                if (mid_id >= 1u && mid_id < BUSTER_WF_MAX_IDENTS)
+                {
+                    wf_caches_install_baked(eng, wf_ident_ptr(eng, mid_id), (uint32_t)eng->ident_str_len[mid_id],
+                                            mid_id, WF_TOK_MACRO_IDENT);
+                }
+            }
+        }
     }
     if (eng->id_lazy_mode != 0u && (eng->batch_mode || eng->is_unity || eng->src_len >= 16384u))
     {

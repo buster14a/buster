@@ -4375,7 +4375,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             }
             else if (t1e != NULL)
             {
-                t1e->kind = WF_TOK_MACRO_IDENT;
+                t1e->kind = wf_t1_store_kind(eng, id, WF_TOK_MACRO_IDENT);
                 t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
             }
             else if (id <= prev_id_cnt)
