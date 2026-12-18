@@ -31,6 +31,9 @@
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
 # clang refuses (#5429). Each must fail with a diagnostic instead of compiling.
+# char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
+# (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
+# list compiles under clang and must compile, since a constant clang refuses in an unused macro body is never decoded.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -40,6 +43,8 @@ units="
 brace_depth
 call_abi
 callee_save
+char_const
+char_const_crlf
 cl_elide
 compact_encode
 cond
@@ -83,6 +88,8 @@ tiled="
 brace_depth
 call_abi
 callee_save
+char_const
+char_const_crlf
 cl_elide
 compact_encode
 counter_args
@@ -453,6 +460,65 @@ const char x[] = "\x100000000";
 const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+cc_refused=0
+cc_nrefuse=0
+while IFS= read -r body; do
+    cc_nrefuse=$((cc_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/cc_refuse.c"
+    if "$clang" -w -c "$out/cc_refuse.c" -o "$out/cc_refuse.o" 2> /dev/null; then
+        echo "character constant refusal $cc_nrefuse: clang accepts it: $body"
+    elif "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > "$out/cc_refuse.txt" 2>&1; then
+        echo "character constant refusal $cc_nrefuse compiled, and must fail: $body"
+    elif ! grep -Eq 'escape sequence|character|hex digits' "$out/cc_refuse.txt"; then
+        echo "character constant refusal $cc_nrefuse failed without its diagnostic: $body"
+        cat "$out/cc_refuse.txt"
+    else
+        cc_refused=$((cc_refused + 1))
+    fi
+done <<'UNITS'
+int x = '\x100';
+int x = '\400';
+int x = 'é';
+int x = '\u00e9';
+int x = '\u0041';
+int x = '\x';
+int x = u'ab';
+int x = U'ab';
+int x = L'ab';
+int x = u'\U0001F600';
+int x = u'😀';
+int x = u'\x10000';
+int x = L'\x100000000';
+int x = U'\U00110000';
+int x = U'\ud800';
+int x = U'\u12';
+int x = u8'\x61';
+int x = u'\xffffa';
+int x = '\x41' + '\xff\xffa';
+void f(void) { switch (0) { case L'ab': break; } }
+long x[] = { 1, u'\x12345' };
+#if u'ab'@@#endif
+#if 1 + '\x100'@@#endif
+#define B u'ab'@@int x = B;
+#define B '\x1\@@00'@@int x = B;
+UNITS
+if [ "$cc_refused" -ne "$cc_nrefuse" ]; then bad=$((bad + 1)); fi
+printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
+if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
+while IFS= read -r body; do
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/cc_accept.c"
+    if ! "$clang" -w -c "$out/cc_accept.c" -o "$out/cc_accept.o" 2> /dev/null; then
+        echo "character constant acceptance: clang refuses it: $body"
+        bad=$((bad + 1))
+    elif ! "$cc" -c -w "$out/cc_accept.c" -o "$out/cc_accept.o" > "$out/cc_accept.txt" 2>&1; then
+        echo "character constant acceptance: refused, and must compile: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+#define B '\x100'@@int x;
+#define B u'ab'@@int y = 1;
+#if 0@@int x = u'ab';@@#endif@@int y;
+UNITS
 stray_bad=0
 nstray=0
 while IFS= read -r body; do
@@ -548,5 +614,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$targets" -eq 0 ]
