@@ -40,14 +40,9 @@
 #: peak 54 Test the oracle cache
 #: peak 111 Test the runner
 #: peak 22 Test the external tools' diagnostics
-#: peak 401 Test branch sizing
 #: peak 35 Test the x86-64 encoder
 #: peak 33 Test the backend's baked tables
 #: peak 24 Test zlib decompression of debug sections against gzip's streams
-#: peak 84 Test the x86-64 disassembler against GNU tools
-#: peak 172 Test the scalar and AVX-512 assembly frontends
-#: peak 31 Test generated-code ISA policy
-#: peak 20 Test the x86 semantics
 #: peak 83 Test the import path
 #: peak 90 Test compiler-owned resource failure boundaries
 #: peak 61 Test the profiling tools
@@ -63,15 +58,10 @@
 23.7 Test the oracle cache
 21.5 Test the runner
 3.1 Test the external tools' diagnostics
-7.6 Test branch sizing
 5.6 Test the x86-64 encoder
 0.9 Test the backend's baked tables
 8.8 Test zlib decompression of debug sections against gzip's streams
-5.0 Test zstd decompression of debug sections against the reference encoder's frames
-5.0 Test the x86-64 disassembler against GNU tools
-51.2 Test the scalar and AVX-512 assembly frontends
-2.6 Test generated-code ISA policy
-1.7 Test the x86 semantics
+3.1 Test zstd decompression of debug sections against the reference encoder's frames
 1.2 Test the import path
 0.6 Test compiler-owned resource failure boundaries
 0.8 Test the profiling tools

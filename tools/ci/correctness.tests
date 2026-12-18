@@ -54,10 +54,6 @@ fi
 == Test the external tools' diagnostics
 # Fake, missing, quiet and hanging stand-ins for the tools the cross-checks probe; no external tool is needed.
 "$BUSTER_COMPILER" test-tool
-== Test branch sizing
-# --cross-check also prints generated functions as GNU as source with a label at every target, and GNU as's
-# relaxation of them must give the bytes of the sized records.
-"$BUSTER_COMPILER" test-branch-sizing --cross-check
 == Test the x86-64 encoder
 "$BUSTER_COMPILER" test-x86-encoder
 == Test the backend's baked tables
@@ -66,23 +62,8 @@ fi
 "$BUSTER_COMPILER" test-inflate
 == Test zstd decompression of debug sections against the reference encoder's frames
 "$BUSTER_COMPILER" test-zstd
-== Test the x86-64 disassembler against GNU tools
-corpus="$(mktemp -d)"
-trap 'rm -rf "$corpus"' EXIT
-clang -O3 -march=znver5 -c examples/disassembler/corpus.c -o "$corpus/corpus.o"
-objcopy -O binary -j .text "$corpus/corpus.o" "$corpus/corpus.text"
-"$BUSTER_COMPILER" test-x86-disassembler --objdump --file "$corpus/corpus.text"
-== Test the scalar and AVX-512 assembly frontends
-"$BUSTER_COMPILER" test-assembler --cross-check
-== Test generated-code ISA policy
-"$BUSTER_COMPILER" test-x86-target
-== Test the x86 semantics
-# The effects table is checked by executing every covered form; --cross-check also assembles the chosen forms
-# with GNU as and compares the bytes.
-"$BUSTER_COMPILER" test-x86-semantics --cross-check
 == Test the import path
-# --cross-check also compares libc.so.6's exports and references, and the relocations of the crt objects and
-# libc_nonshared.a's members, with readelf's.
+# --cross-check also compares libc.so.6's, the loader's and libgcc_s.so.1's exports and references with readelf's.
 "$BUSTER_COMPILER" test-import --cross-check
 == Test compiler-owned resource failure boundaries
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)

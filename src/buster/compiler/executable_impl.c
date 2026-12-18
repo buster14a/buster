@@ -3956,7 +3956,7 @@ static uint32_t executable_bound_symbols(const Link* link, ExecutableSectionGrou
 // Whether an atom goes in a note section (executable_note_section): a read-only one with bytes whose input section is
 // a .note one, as file-scope asm's `.section .note.NAME,"a",@note` makes, which lld gives an SHT_NOTE output section of
 // that name and a PT_NOTE (#1848). The importer drops foreign objects' SHT_NOTE sections and a C definition can't be
-// placed in one, so only the assembler's atoms are notes; the name, not the input type, decides, as clang's does for a
+// placed in one, so only an assembler's atoms are notes (the one here went in #5383); the name, not the input type, decides, as clang's does for a
 // section it names.
 // Whether an atom is a non-alloc input section's (#5199): a read-only one of a PROGBITS section without SHF_ALLOC, which
 // a foreign link keeps because a symbol defines in it or tools read it by name (foreign_link_nonalloc_needed: LLVM's

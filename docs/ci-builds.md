@@ -134,8 +134,8 @@ It never requests Benchpress. The existing
 4. `zen5-qualify.sh capture` derives baked copies under the lock, recording
    pre/post-bake identities. It captures the current and base binaries' behavior
    against their host-built counterparts (`zen5-qualify.sh`'s cases): baked-table
-   sanity, `assemble` of a program and of an invalid input
-   (`tests/ci/zen5-bundle/`), the program's link and its run. It runs from the campaign's saved source tree and uses its verified
+   sanity, `link-foreign` of a program's object and of an object it must refuse
+   (`tests/ci/zen5-bundle/`, assembled by clang), and the program's run. It runs from the campaign's saved source tree and uses its verified
    host-built binaries, including when native preparation is resumed. Each
    qualification attempt gets a fresh capture in that job's artifact directory.
    The received bundle remains unchanged.

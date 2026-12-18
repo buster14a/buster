@@ -225,7 +225,6 @@ static size_t style_root_length(const char* bytes, size_t length)
         "docs/",
         "cmake/",
         "tests/",
-        "examples/",
         "web/",
         ".github/",
         ".githooks/",

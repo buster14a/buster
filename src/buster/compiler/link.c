@@ -231,7 +231,7 @@ typedef uint32_t FixupId;
 //   - GOTPC32_TLSDESC, TLSDESC_CALL: the gnu2 descriptor access: the descriptor pair's GOT slot as TLSGD's
 //     pair, R_X86_64_GOTPC32_TLSDESC; G + GOT + A - P. TLSDESC_CALL marks the access's call, R_X86_64_TLSDESC_CALL,
 //     with no field of its own (#4944).
-// Imported objects and the assembler have the last five (libgcc.a's decimal floating point and split-stack members,
+// Imported objects have the last five (libgcc.a's decimal floating point and split-stack members,
 // GCC 16's libgcc_eh.a's heap trampolines, and compilers' -S output); the code generator makes local-exec and
 // initial-exec accesses, and in position-independent code (-fPIC's, #2101) TLSGD, TLSLD and DTPOFF32 in its
 // thread-locals' accessors (check_program_emit_tls_atoms).
@@ -1755,7 +1755,7 @@ static bool link_kind_fits(uint8_t kind, const X86Instruction* instruction, cons
     else if (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD || kind == BUSTER_LINK_FIXUP_DTPOFF32 || kind == BUSTER_LINK_FIXUP_TPOFF64 ||
              kind == BUSTER_LINK_FIXUP_DTPOFF64)
     {
-        // Only imported objects and the assembler have them (see the kinds above).
+        // Only imported objects have them (see the kinds above).
         result = false;
     }
     return result;

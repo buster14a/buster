@@ -423,7 +423,7 @@ jobs:
 
       - name: Check constrained arenas
         # On the native plain row's shard 1: tests/arena/resources.c's reservation and commit contracts (#802) and the
-        # admission of `assemble` and `link-foreign` under them (#5164), first under refused reservations and commits in
+        # admission of `link-foreign` under them (#5164), first under refused reservations and commits in
         # limited children, then (--strict) under the strict overcommit policy, where pooled arenas mustn't keep their
         # commits. Valgrind (Callgrind) runs no AVX-512 code, so it ran the scalar host's compiler alone, and is gone
         # with it (#2924).

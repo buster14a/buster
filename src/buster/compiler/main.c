@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The executable's entry point, main, which includes the backend toolkit (the x86-64 encoder, semantics, target tables
-// and disassembler, the assembler, the object writer, the linkers and the executable writer) and all of its tests.
+// The executable's entry point, main, which includes the linker (the link representation, the import, the foreign
+// linker and the executable writer), the x86-64 encoder and the object writer that make its tests' programs, the tools
+// CI runs it through, and all of their tests. (#5383 deleted the assembler, the disassembler, the x86 semantics, the
+// target tables and branch sizing, which neither the linker nor the wavefront compiler used.)
 // build.sh compiles this file once per unit, in parallel, so that the build waits for the largest unit rather than for
 // all of this code in one clang process (#270): main.c alone is the driver's unit, and each main_unit_*.c names another
 // unit and includes this file. Shared interfaces and fixtures are read by their consumers; private implementation and
@@ -15,8 +17,7 @@
 // this tree (#5156); the wavefront engine (#4961) is the C compiler.
 //
 // The modules that several units' commands run compile in one unit alone, their home, which the others call (#270):
-// the disassembler's decoder in the driver's unit, the target tables' data in the x86 unit, and the linker's (the
-// objects' import, a PIE's inputs and the executable writer) in the dynamic PIEs' unit. A module's entry
+// the linker's (the objects' import, a PIE's inputs and the executable writer) in the dynamic PIEs' unit. A module's entry
 // points take its macro (BUSTER_LINKER_ENTRY and the others, below) where its other functions take static: in the home
 // it is nothing, so that they have external linkage there, and in the other units BUSTER_ELSEWHERE, which makes their
 // definitions inline ones that are never inlined, which clang doesn't emit: their calls go to the home's, and the static
@@ -41,11 +42,6 @@
 // definition is only ever compiled in its home.
 #define BUSTER_ELSEWHERE inline __attribute__((noinline))
 #pragma clang diagnostic ignored "-Wstatic-in-inline"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#define BUSTER_HOME_DRIVER
-#else
-#define BUSTER_HOME_DRIVER BUSTER_ELSEWHERE
-#endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC)
 #define BUSTER_HOME_DYNAMIC
 #else
@@ -53,14 +49,6 @@
 #endif
 // The linker's home (link.c's, the import's and the executable writer's entry points).
 #define BUSTER_LINKER_ENTRY BUSTER_HOME_DYNAMIC
-
-// The ISA requirement tables are immutable and need no initialization. Share their x86 unit's copy without sharing
-// encoder storage or adding calls/loads to the local table-building kernels. Standalone inclusions stay static.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-#define BUSTER_X86_TARGET_DATA __attribute__((visibility("hidden")))
-#else
-#define BUSTER_X86_TARGET_DATA_ELSEWHERE
-#endif
 
 #include <stdint.h>
 #include <inttypes.h>
@@ -98,21 +86,15 @@
 
 // The external tools the cross-checks spawn, probed once per command (#1129), and their tests, for the test-tool command.
 // Every test file after this point sees its types and functions.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_X86)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
 #include "buster/compiler/test_tool.c"
 #endif
 
 // The x86-64 encoder and its tests, for the test-x86-encoder command. Its benchmark is another translation unit.
 #include "buster/compiler/x86_64_encoder.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
 #include "buster/compiler/x86_64_encoder_test.c"
 #endif
-#include "buster/compiler/x86_64_disassembler.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-#include "buster/compiler/x86_64_disassembler_test.c"
-#endif
-#include "buster/compiler/x86_64_disassembler_cli.c"
-int run_x86_disassembler_benchmark(int argc, char** argv);
 int run_x86_encoder_benchmark(int argc, char** argv);
 
 // The lane base layer (groups of threads, and the arenas they allocate from) and its tests, for the test-lanes command.
@@ -129,7 +111,6 @@ int run_lane_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
 #include "buster/compiler/oracle_cache_test.c"
 #endif
-#include "buster/compiler/x86_target_forms.c"
 
 // The link representation (atoms, symbols, fixups and names, which the object writer and the linker share), the test
 // programs generated in it, and their tests, for the test-link command.
@@ -145,7 +126,7 @@ int run_lane_benchmark(int argc, char** argv);
 // The object writer (ET_REL objects from the link representation) and its tests, for the test-object-writer command.
 // Its benchmark is another translation unit.
 #include "buster/compiler/object_writer.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/object_writer_test.c"
 #endif
 int run_object_writer_benchmark(int argc, char** argv);
@@ -162,7 +143,7 @@ int run_import_benchmark(int argc, char** argv);
 // The executables (layout, patching, the build ID and the output file) and their tests, for the test-executable
 // command. Its benchmark is another translation unit.
 #include "buster/compiler/executable.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/executable_test.c"
 #endif
 int run_executable_benchmark(int argc, char** argv);
@@ -202,42 +183,11 @@ int run_link_benchmark(int argc, char** argv);
 int run_floors_benchmark(int argc, char** argv);
 int run_floors_input_tests(void);
 
-// Branch sizing (each branch's rel8 or rel32 form inside a function, before it's encoded), the functions its tests
-// generate, and its tests, for the test-branch-sizing command. Its benchmark is another translation unit.
-#include "buster/compiler/branch_sizing.c"
-#include "buster/compiler/branch_sizing_generate.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) || BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-#include "buster/compiler/branch_sizing_test.c"
-#endif
-int run_branch_sizing_benchmark(int argc, char** argv);
-
-// What the x86 forms a code generator emits mean (their effects, the immediate's contract, the operand-resolved effects
-// and the value-preserving form choice), before the assembler's matcher, which takes its values' immediates from it.
-// Its tests, for the test-x86-semantics command, follow the assembler's (they take the encoder's tests' printer and
-// branch sizing's tests' runner, and check x86_match.c against the shared rule). Its benchmark is another translation
-// unit.
-#include "buster/compiler/x86_semantics.c"
-
-#include "buster/compiler/x86_match.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-#include "buster/compiler/x86_target_test.c"
-#endif
-#include "buster/compiler/assembler.c"
-#include "buster/compiler/assembler_driver.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
-#include "buster/compiler/assembler_test.c"
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
-#include "buster/compiler/assembler_benchmark.c"
-#endif
-// bake-tables (#590): the encoder's, the x86 semantics' and the disassembler's tables written into this executable's
-// own file, built, by build.sh, from this unit, whose copies assemble uses (baked.h).
+// bake-tables (#590): the encoder's table written into this executable's own file, built, by build.sh, from this unit
+// (baked.h).
 #if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
 #include "buster/compiler/baked.c"
 #endif
-
-#include "buster/compiler/x86_semantics_test.c"
-int run_x86_semantics_benchmark(int argc, char** argv);
 
 // The call graph check (the style's rule against recursion, on the compiler's own LLVM IR) and its tests, for the
 // check-call-graph and test-call-graph commands.
@@ -289,21 +239,6 @@ static __attribute__((unused)) void main_driver_test_interfaces(void)
 }
 #endif
 
-static __attribute__((unused)) void main_x86_test_interfaces(void)
-{
-    (void)&branch_sizing_generate;
-    (void)&branch_sizing_chain;
-}
-
-#if !BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
-// The assembler's tests supply the record path's callers (its round trip and its own tests): the assembler's unit
-// checks them with unused warnings on.
-static __attribute__((unused)) void main_assembler_test_interfaces(void)
-{
-    (void)&asm_assemble_code;
-}
-#endif
-
 #if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
 // The x86 unit reads the object writer's tests for their ELF views; the link unit checks the file reader's callers.
 static __attribute__((unused)) void main_object_test_interfaces(void)
@@ -324,29 +259,7 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         *found = false;
     }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "assemble") == 0)
-    {
-        result = run_assembler_command(argc - 2, argv + 2);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-x86-semantics") == 0)
-    {
-        result = run_x86_semantics_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-x86-semantics") == 0)
-    {
-        result = run_x86_semantics_benchmark(argc - 1, argv + 1);
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "test-assembler") == 0)
-    {
-        result = run_assembler_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "benchmark-assembler") == 0)
-    {
-        result = run_assembler_benchmark(argc - 2, argv + 2);
-    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "bake-tables") == 0)
     {
         result = run_bake_command(argc - 1, argv + 1);
@@ -361,28 +274,10 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_x86_encoder_tests(argc - 2, argv + 2);
     }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_X86) && argc >= 2 && strcmp(argv[1], "test-x86-target") == 0)
-    {
-        result = run_x86_target_tests();
-    }
 #endif
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-x86-encoder") == 0)
     {
         result = run_x86_encoder_benchmark(argc - 1, argv + 1);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_X86) && argc >= 2 && strcmp(argv[1], "test-x86-disassembler") == 0)
-    {
-        result = run_x86_disassembler_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "disassemble") == 0)
-    {
-        result = run_x86_disassembler(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-x86-disassembler") == 0)
-    {
-        result = run_x86_disassembler_benchmark(argc - 1, argv + 1);
     }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-lanes") == 0)
@@ -466,16 +361,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         result = run_floors_input_tests();
     }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_X86) && argc >= 2 && strcmp(argv[1], "test-branch-sizing") == 0)
-    {
-        result = run_branch_sizing_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-branch-sizing") == 0)
-    {
-        result = run_branch_sizing_benchmark(argc - 1, argv + 1);
-    }
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "check-call-graph") == 0)
     {
         result = run_check_call_graph(argc - 2, argv + 2);
@@ -555,7 +440,7 @@ static void main_baked_writable(void)
 static int main_usage(bool asked)
 {
     fputs("usage: compiler COMMAND [ARGUMENT]...\n"
-          "  assemble, disassemble, link-foreign, bake-tables, parallel, check-call-graph,\n"
+          "  link-foreign, bake-tables, parallel, check-call-graph,\n"
           "  test-* and benchmark-* (docs/commands/README.md lists them)\n",
           asked ? stdout : stderr);
     return asked ? 0 : 1;

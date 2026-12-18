@@ -35,8 +35,8 @@
 //     and an edited unit is compiled, linked, baked and published alone;
 //   - Debug and Release share the tree, and switching back builds nothing and publishes that configuration's file;
 //   - the Develop configuration builds its units in parts beside them without changing Release's executable, leaves the
-//     benchmark units out with stand-ins that name Release, rebuilds an appended function's one part, assembles the
-//     objects Release's executable assembles, is what ./build.sh builds without --config, and after a series of edits
+//     benchmark units out with stand-ins that name Release, rebuilds an appended function's one part, links the
+//     shared libraries Release's executable links, is what ./build.sh builds without --config, and after a series of edits
 //     is the same file a clean build makes;
 //   - BUSTER_BAKE reruns the post-link step alone, both ways, and BUSTER_LINKER the link, as does a BUSTER_LINKER
 //     symlink that names another linker afterwards (#4212);
@@ -368,9 +368,7 @@ static void check_standalone_preprocessing(void)
         const char* entry;
     } files[] = {
         { "src/buster/compiler/lane_test.c", "run_lane_tests(" },
-        { "src/buster/compiler/branch_sizing_test.c", "run_branch_sizing_tests(" },
         { "src/buster/compiler/x86_64_encoder_test.c", "run_x86_encoder_tests(" },
-        { "src/buster/compiler/x86_semantics_test.c", "run_x86_semantics_tests(" },
         { "src/buster/compiler/import_test.c", "run_import_tests(" },
         { "src/buster/compiler/link_test.c", "run_link_tests(" },
         { "src/buster/compiler/link_order_test.c", "link_test_permute_names(" },
@@ -403,72 +401,6 @@ static void check_standalone_preprocessing(void)
     }
     pass("guarded roots retain their private entry points when preprocessed without a unity unit");
 }
-
-// Check copied source, never the working tree: increasing either reader bound would otherwise leave a valid but
-// incorrect array or extended-row loop. Require the owner's count assertion, not just an unrelated compile error.
-static void check_target_row_counts(void)
-{
-    Text forms = read_file("src/buster/compiler/x86_target_forms.c");
-    char source[PATH_MAX];
-    char copy[PATH_MAX];
-    char log[PATH_MAX];
-    snprintf(source, sizeof(source), "%s/target-counts.c", work);
-    snprintf(copy, sizeof(copy), "%s/target-forms.c", work);
-    snprintf(log, sizeof(log), "%s/target-counts.log", work);
-    write_file(source,
-               "#include <stdio.h>\n#include <assert.h>\n"
-               "#include \"buster/compiler/x86_64_encoder.c\"\n"
-               "#include \"target-forms.c\"\n", 0644);
-    char* changed = malloc(forms.length + 32);
-    if (changed == 0 || forms.length > INT_MAX)
-    {
-        fail("can't prepare target row-count fixtures");
-    }
-    static const struct
-    {
-        const char* declaration;
-        const char* diagnostic;
-    } cases[] = {
-        { 0, 0 },
-        { "BUSTER_X86_TARGET_CLASSIFIED_COUNT = ", "classified target row count must match its readers" },
-        { "BUSTER_X86_TARGET_COMPACT_COUNT = ", "compact target row count must match its readers" },
-    };
-    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
-    {
-        memcpy(changed, forms.data, forms.length + 1);
-        if (cases[i].declaration != 0)
-        {
-            const char* declaration = strstr(forms.data, cases[i].declaration);
-            if (declaration == 0)
-            {
-                fail("can't find target count declaration: %s", cases[i].declaration);
-            }
-            const char* value = declaration + strlen(cases[i].declaration);
-            char* end = 0;
-            const unsigned long count = strtoul(value, &end, 10);
-            if (end == value || count >= UINT16_MAX)
-            {
-                fail("invalid target row-count fixture: %s", cases[i].declaration);
-            }
-            snprintf(changed, forms.length + 32, "%.*s%lu%s", (int)(value - forms.data), forms.data, count + 1, end);
-        }
-        write_file(copy, changed, 0644);
-        char* argv[] = { "clang", "-fsyntax-only", "-target", "x86_64-pc-linux-gnu", "-march=znver5", "-Isrc", "-fwrapv", "-funsigned-char",
-                         "-fno-strict-aliasing", "-Wall", "-Werror", "-Wno-unused-function", "-Wno-psabi", source, 0 };
-        const int status = run(log, 0, argv);
-        Text diagnostics = read_file(log);
-        if ((status == 0) != (cases[i].diagnostic == 0) || (cases[i].diagnostic != 0 && strstr(diagnostics.data, cases[i].diagnostic) == 0))
-        {
-            fputs(diagnostics.data, stderr);
-            fail("target row-count fixture %u did not preserve its compile-time bound", i);
-        }
-        free(diagnostics.data);
-    }
-    free(changed);
-    free(forms.data);
-    pass("target row-count bounds compile unchanged and reject drift in either count");
-}
-
 static void snapshot(Snapshot* snapshot)
 {
     Text log = read_file(ninja_log);
@@ -1197,17 +1129,12 @@ static const char ownership_main_units[] =
     "main.c main_unit_x86.c main_unit_assembler.c main_unit_link.c main_unit_executable.c main_unit_dynamic.c";
 
 static const OwnershipException ownership_exceptions[] = {
-    { "src/buster/compiler/branch_sizing_test.c", "main.c main_unit_x86.c", "branch sizing's tests and the process runner the driver's x86 semantics tests take", UINT64_C(0x08ec91d539e1427a) },
-    { "src/buster/compiler/executable_test.c", "main_unit_assembler.c main_unit_executable.c", "native assembly, execution and ELF reading helpers for the assembler's and the linkers' tests", UINT64_C(0xe7b9146dda3b57b0) },
     { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0x2171324881aeda5c) },
     { "src/buster/compiler/link_order_test.c", "main_unit_link.c main_unit_executable.c", "link permutation helper used by link and writer fixtures", UINT64_C(0xf333f04efcd50426) },
     { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x0f55fe051f0cb9c7) },
-    { "src/buster/compiler/object_writer_test.c", "main_unit_x86.c main_unit_assembler.c main_unit_link.c main_unit_executable.c", "object metadata types and readers for these four test families, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0xa74c327c02610e79) },
-    { "src/buster/compiler/x86_64_encoder_test.c", "main.c main_unit_x86.c main_unit_assembler.c main_unit_link.c", "encoding/execute helpers for these four test families", UINT64_C(0xde02683ddf3616c7) },
-    { "src/buster/compiler/x86_semantics_test.c", ownership_main_units, "form names for DRIVER and forced-emission globals retained in all units", UINT64_C(0x571a92fa0102b4d3) },
+    { "src/buster/compiler/object_writer_test.c", "main_unit_x86.c main_unit_link.c main_unit_executable.c", "object metadata types and readers for these three test families, and the shared program runner with how a run ended (ObjectTestRun, #5055)", UINT64_C(0x60a4149e6fb9e0c1) },
+    { "src/buster/compiler/x86_64_encoder_test.c", "main_unit_x86.c main_unit_link.c", "the encoder's tests and the guarded mapping the import's tests take", UINT64_C(0x23712e7dab2e91e1) },
     { "src/buster/compiler/test_paths.h", ownership_main_units, "temporary-directory normalization, profiling paths and bounded runtime-fixture path joins", UINT64_C(0x1f29cb264f9b7ee3) },
-    { "src/buster/compiler/test_tool.c", "main.c main_unit_x86.c", "external tool probes for these two test families", UINT64_C(0x6ec5745a924a74ef) },
-    { "src/buster/compiler/test_tool.h", "main.c main_unit_x86.c", "tool probe interface for its two implementation consumers", UINT64_C(0x4d640bddff519959) },
     { "src/buster/compiler/test_deal.h", ownership_main_units, "deterministic work assignment, by weight and by simulated shard schedule with shard 1's once-only time and the runner's memory by commands' peaks (#2031), in the shard's run order, the widest commands first (#2658), used by parallel.c's runner and tools/ci/costs.c", UINT64_C(0xda01fd7363dfa3d1) },
 };
 
@@ -1272,7 +1199,6 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
 {
     const OwnershipBoundary files[] = {
         { "src/buster/compiler/test_tool_test.c", "main.c", true },
-        { "src/buster/compiler/x86_target_rows.c", "main_unit_x86.c", false },
         { "src/buster/compiler/executable_impl.c", "main_unit_dynamic.c main_unit_executable.c", false },
         { "src/buster/compiler/baked.c", "main_unit_assembler.c", false },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c", false },
@@ -1746,10 +1672,6 @@ static void check_incremental(void)
         { "src/buster/compiler/call_graph_test.c", "main.c " },
         { "src/buster/compiler/oracle_cache_test.c", "main.c " },
         { "src/buster/compiler/test_tool_test.c", "main.c " },
-        { "src/buster/compiler/x86_64_disassembler_test.c", "main_unit_x86.c " },
-        { "src/buster/compiler/x86_target_policy_test.c", "main_unit_x86.c " },
-        { "src/buster/compiler/x86_target_rows.c", "main_unit_x86.c " },
-        { "src/buster/compiler/assembler_test.c", "main_unit_assembler.c " },
         { "src/buster/compiler/baked.c", "main_unit_assembler.c " },
         { "src/buster/compiler/import_test.c", "main_unit_link.c " },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c " },
@@ -1762,11 +1684,10 @@ static void check_incremental(void)
         { "src/buster/compiler/foreign_link.c", shared_main_units },
         { "src/buster/compiler/foreign_unwind.c", shared_main_units },
         { "src/buster/compiler/lane_test.c", "main.c main_unit_executable.c " },
-        { "src/buster/compiler/branch_sizing_test.c", "main.c main_unit_x86.c " },
         { "src/buster/compiler/link_test.c", "main_unit_executable.c main_unit_link.c " },
-        { "src/buster/compiler/executable_test.c", "main_unit_assembler.c main_unit_executable.c " },
-        { "src/buster/compiler/object_writer_test.c", "main_unit_assembler.c main_unit_executable.c main_unit_link.c main_unit_x86.c " },
-        { "src/buster/compiler/x86_64_encoder_test.c", "main.c main_unit_assembler.c main_unit_link.c main_unit_x86.c " },
+        { "src/buster/compiler/executable_test.c", "main_unit_executable.c " },
+        { "src/buster/compiler/object_writer_test.c", "main_unit_executable.c main_unit_link.c main_unit_x86.c " },
+        { "src/buster/compiler/x86_64_encoder_test.c", "main_unit_link.c main_unit_x86.c " },
     };
     for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
     {
@@ -2165,32 +2086,32 @@ static void check_develop(void)
     }
     pass("Release and Develop share the tree and switch without building, and a build without --config is Develop's");
 
-    // The executables differ in code, not in what they write: the same object from the same assembly, clang's of this
-    // file, optimized and with its debug information and unoptimized code.
+    // The executables differ in code, not in what they write: the same shared library from the same object, clang's of
+    // this file, optimized and with its debug information and unoptimized code.
     static const char* const flavors[][2] = { { "-O2", 0 }, { "-O0", "-g" } };
     for (uint32_t i = 0; i < 2; i += 1)
     {
-        char assembly[PATH_MAX];
-        snprintf(assembly, sizeof(assembly), "%s/develop-assembly-%u.s", work, i);
-        char* generate[] = { "clang", "-std=c17", (char*)flavors[i][0], "-S", "-o", assembly, "tools/ci/build_regression.c", (char*)flavors[i][1], 0 };
+        char object[PATH_MAX];
+        snprintf(object, sizeof(object), "%s/develop-object-%u.o", work, i);
+        char* generate[] = { "clang", "-std=c17", (char*)flavors[i][0], "-fPIC", "-c", "-o", object, "tools/ci/build_regression.c", (char*)flavors[i][1], 0 };
         log = capture(generate);
         free(log.data);
-        char objects[2][PATH_MAX];
+        char libraries[2][PATH_MAX];
         const char* compilers[2] = { release, develop };
         for (uint32_t c = 0; c < 2; c += 1)
         {
-            snprintf(objects[c], sizeof(objects[c]), "%s/develop-object-%u-%u.o", work, i, c);
-            char* assemble[] = { (char*)compilers[c], "assemble", "-o", objects[c], assembly, 0 };
-            log = capture(assemble);
+            snprintf(libraries[c], sizeof(libraries[c]), "%s/develop-library-%u-%u.so", work, i, c);
+            char* link[] = { (char*)compilers[c], "link-foreign", "-shared", "-o", libraries[c], object, 0 };
+            log = capture(link);
             free(log.data);
         }
-        if (!same_bytes(objects[0], objects[1]))
+        if (!same_bytes(libraries[0], libraries[1]))
         {
-            fail("Release's and Develop's executables assembled different objects of clang's %s%s%s assembly of tools/ci/build_regression.c",
+            fail("Release's and Develop's executables linked different shared libraries of clang's %s%s%s object of tools/ci/build_regression.c",
                  flavors[i][0], flavors[i][1] != 0 ? " " : "", flavors[i][1] != 0 ? flavors[i][1] : "");
         }
     }
-    pass("Release's and Develop's executables assemble the same objects");
+    pass("Release's and Develop's executables link the same shared libraries");
 
     // The edits: a function appended to the executable unit's foreign_driver.c, then one before its first line, then one
     // appended to a test file of that unit, then a header's time alone. An appended function changes its part alone.
@@ -4015,7 +3936,6 @@ static void check_parallel_codegen_compiler(void)
 static void check_fixtures(void)
 {
     check_standalone_preprocessing();
-    check_target_row_counts();
     check_driver();
     check_post_link_pie();
     check_toolchain();
@@ -4159,7 +4079,6 @@ int main(int argc, char** argv)
     if (ownership_only)
     {
         check_standalone_preprocessing();
-        check_target_row_counts();
         check_existing_ownership(argc == 3 ? argv[2] : 0);
     }
     if (driver_only)

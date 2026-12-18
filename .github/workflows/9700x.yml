@@ -93,8 +93,7 @@ jobs:
   # the evidence's pin or the qualification's steps.
   # A step gated on one of these outputs also runs on the pull request that changes it.
   # And which plain benchmarks, with their checks against the scalar twins, a pull request runs (`measure`): those whose
-  # sources it changes, and those whose steps it changes (the branch-sizing qualification too: its steps or its
-  # sources). A benchmark built as a translation unit of its own (build.sh's *_benchmark.c) measures what that unit
+  # sources it changes, and those whose steps it changes. A benchmark built as a translation unit of its own (build.sh's *_benchmark.c) measures what that unit
   # includes, which this job reads from the #include lines; one in main.c's units measures the files that define the
   # functions it calls, as its entry names them. The plain runs took about 105 s of a pull request's 230, most of them
   # measuring code the pull request doesn't change; a change to build.sh runs every one.
@@ -119,7 +118,6 @@ jobs:
       code: ${{ steps.files.outputs.code }}
       baselines: ${{ steps.files.outputs.baselines }}
       foreign: ${{ steps.files.outputs.foreign }}
-      branch_sizing: ${{ steps.files.outputs.branch_sizing }}
       performance: ${{ steps.files.outputs.performance }}
       measure: ${{ steps.files.outputs.measure }}
       auxiliary: ${{ steps.files.outputs.auxiliary }}
@@ -1208,16 +1206,6 @@ jobs:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
         run: bash tools/ci/campaign.sh begin "$BUSTER_CAMPAIGN_BLOCK"
 
-      - name: Benchmark x86-64 disassembly
-        id: c007
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-disassembler,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c007
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-x86-disassembler
-
       - name: Benchmark the x86-64 encoder
         id: c008
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-encoder,')) }}
@@ -1227,203 +1215,6 @@ jobs:
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-x86-encoder
-
-      - name: Benchmark assembly phases
-        id: c009
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',assembler,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c009
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-assembler
-
-      - name: Check out pinned branch-sizing measurement harnesses
-        id: c010
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (github.event_name == 'pull_request' && needs.changes.outputs.branch_sizing != 'false') }}
-        # buster-performance's initial byte-identical measurement import (see its MIGRATION.md), from the private
-        # cache's mirror rather than GitHub on every run (tools/ci/fetch-performance.sh, #2629).
-        env:
-          BUSTER_CAMPAIGN_CASE: c010
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: bash tools/ci/fetch-performance.sh a00d16e47b6f1090b8a0424ab0dd8cb4e6016713 docs/measurements/x86-lengths-2026-10-23 build/performance-evidence
-
-      - name: Benchmark branch sizing
-        id: c011
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',branch-sizing,') || needs.changes.outputs.branch_sizing == 'true') }}
-        timeout-minutes: 3
-        env:
-          BUSTER_CAMPAIGN_CASE: c011
-          AB_ENABLED: ${{ github.event_name == 'pull_request' && needs.changes.outputs.branch_sizing != 'false' }}
-          AB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          set -euo pipefail
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-branch-sizing
-
-          if [[ "$AB_ENABLED" == true ]]; then
-              [[ "$AB_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-              ab_dir="$(mktemp -d "${RUNNER_TEMP}/branch-sizing-ab.XXXXXX")"
-              trap 'rm -rf "$ab_dir"' EXIT
-              fixture=build/performance-evidence/docs/measurements/x86-lengths-2026-10-23
-
-              # The normal job lock covers this bounded qualification. Use one allowed logical CPU per physical
-              # core for scaling, and record the mapping rather than inferring SMT placement from CPU numbers.
-              allowed="$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)"
-              lscpu -e=CPU,SOCKET,CORE,ONLINE
-              core_cpus="$(lscpu -p=CPU,CORE,SOCKET,ONLINE | awk -F, -v allowed="$allowed" '
-                  BEGIN {
-                      n = split(allowed, ranges, ",")
-                      for (r = 1; r <= n; r++) {
-                          m = split(ranges[r], ends, "-")
-                          last = m == 2 ? ends[2] : ends[1]
-                          for (c = ends[1]; c <= last; c++) permitted[c] = 1
-                      }
-                  }
-                  $0 !~ /^#/ && $4 == "Y" && permitted[$1] && !seen[$3 ":" $2]++ { print $1 }
-              ' | paste -sd, -)"
-              test "$(tr ',' '\n' <<< "$core_cpus" | wc -l)" -ge 8
-              case ",$core_cpus," in
-                  *,2,*) cpu=2 ;;
-              esac
-              printf 'Allowed CPUs=%s; distinct-core CPUs=%s; module CPU=%s\n' "$allowed" "$core_cpus" "$cpu"
-
-              # The shallow checkout may lack the base object. Fetch only the public base commit, without tokens;
-              # read its source files, but do not execute its build scripts or change the checkout.
-              if ! git cat-file -e "${AB_BASE_SHA}^{commit}" 2>/dev/null; then
-                  GIT_TERMINAL_PROMPT=0 timeout 30s git -c credential.helper= -c http.extraHeader= fetch \
-                      --no-tags --no-recurse-submodules --depth=1 https://github.com/buster14a/buster.git "$AB_BASE_SHA"
-              fi
-              printf 'Matched base=%s checkout=%s cpu=%s\n' "$AB_BASE_SHA" "$(git rev-parse HEAD)" "$cpu"
-              clang --version
-              for side in before after; do
-                  mkdir -p "$ab_dir/$side/src/buster/compiler"
-                  for file in lane.c x86_64_encoder.c branch_sizing.c; do
-                      dest="$ab_dir/$side/src/buster/compiler/$file"
-                      if [[ "$side" == before ]]; then
-                          git show "${AB_BASE_SHA}:src/buster/compiler/$file" > "$dest"
-                      else
-                          cp "src/buster/compiler/$file" "$dest"
-                      fi
-                  done
-                  # Both modules, including the scaling fixture's include, use the same harness and generator.
-                  cp src/buster/compiler/branch_sizing_benchmark.c src/buster/compiler/branch_sizing_generate.c \
-                      "$ab_dir/$side/src/buster/compiler/"
-                  # The shared harness includes the host-ISA adapter and the encoder's baked-table header. Keep each
-                  # revision's headers when present; a base predating one uses the current header on this host. With
-                  # the 9700X's flags a base's host_isa.h before #2924 never reaches its scalar headers.
-                  for header in host_isa.h baked.h; do
-                      dest="$ab_dir/$side/src/buster/compiler/$header"
-                      if [[ "$side" == before ]] && git cat-file -e "${AB_BASE_SHA}:src/buster/compiler/$header" 2>/dev/null; then
-                          git show "${AB_BASE_SHA}:src/buster/compiler/$header" > "$dest"
-                      else
-                          cp "src/buster/compiler/$header" "$dest"
-                      fi
-                  done
-              done
-              before="$ab_dir/before/src/buster/compiler"
-              # The harness is this revision's. A base from before #2924 removed branch sizing's scalar path still
-              # takes the path as a `vector` argument in four internal functions: the harness's calls there get the
-              # vector path's `true`. Each call is the text, its sed replacement and the result, exactly once.
-              if grep -Fq 'uint32_t* offsets, bool vector, uint32_t round_limit)' "$before/branch_sizing.c"; then
-                  harness="$before/branch_sizing_benchmark.c"
-                  adapt()
-                  {
-                      test "$(grep -Fo "$1" "$harness" | wc -l)" -eq 1
-                      sed -i "s|$1|$2|" "$harness"
-                      test "$(grep -Fo "$3" "$harness" | wc -l)" -eq 1
-                  }
-                  adapt 'branch_sizing_allocate(scratch.arena, count, branch_count)' 'branch_sizing_allocate(scratch.arena, count, branch_count, true)' \
-                      'branch_sizing_allocate(scratch.arena, count, branch_count, true)'
-                  adapt 'branch_sizing_lengths(records, count, offsets)' 'branch_sizing_lengths(records, count, offsets, true)' \
-                      'branch_sizing_lengths(records, count, offsets, true)'
-                  adapt 'branch_sizing_worklist(branch_count, &columns, current)' 'branch_sizing_worklist(branch_count, \&columns, current, true)' \
-                      'branch_sizing_worklist(branch_count, &columns, current, true)'
-                  adapt 'result.offsets, round_limit)' 'result.offsets, true, round_limit)' 'result.offsets, true, round_limit)'
-                  adapt 'pool->offsets, measurement.round_limit)' 'pool->offsets, true, measurement.round_limit)' 'pool->offsets, true, measurement.round_limit)'
-                  echo 'Baseline harness adaptation: the vector path argument of a base before #2924'
-              elif ! grep -Fq 'branch_sizing_lengths(const X86Instruction* records, uint64_t count, uint32_t* offsets)' "$before/branch_sizing.c"; then
-                  echo 'Unsupported baseline branch_sizing_lengths interface' >&2
-                  exit 1
-              fi
-
-              # Same compiler and production options. Compile all four binaries before serialized timing.
-              flags=(-O3 -g -march=native -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Werror -pthread)
-              printf 'Standalone flags: %s\n' "${flags[*]}"
-              sha256sum "$fixture/benchmark-main.c" "$fixture/scaling.c"
-              for side in before after; do
-                  tree="$ab_dir/$side/src"
-                  sha256sum "$tree"/buster/compiler/*.[ch]
-                  # Each side's host_isa.h takes the flags: the vector paths, before #2924 and since.
-                  clang "${flags[@]}" -I "$tree" -E -include "$tree/buster/compiler/host_isa.h" -x c /dev/null -o /dev/null
-                  timeout 60s clang "${flags[@]}" -I "$tree" "$tree/buster/compiler/branch_sizing_benchmark.c" \
-                      "$fixture/benchmark-main.c" -o "$ab_dir/$side-module"
-                  timeout 60s clang "${flags[@]}" -I "$tree" "$fixture/scaling.c" -o "$ab_dir/$side-scaling"
-              done
-              sha256sum "$ab_dir"/*-module "$ab_dir"/*-scaling
-
-              run_module()
-              {
-                  local side="$1" row="$2" measure="$3" pair="$4"
-                  local log="$ab_dir/module-$row-$measure-$pair-$side.log"
-                  printf '\nMatched module pair=%s side=%s row=%s measure=%s\n' "$pair" "$side" "$row" "$measure"
-                  timeout 20s taskset -c "$cpu" "$ab_dir/$side-module" \
-                      --seed 1 --only "$row" --measure "$measure" --samples 11 2>&1 | tee "$log"
-                  test "$(grep -c "^$row: " "$log")" -eq 1
-                  test "$(grep -c ' ns per record ' "$log")" -eq 1
-                  grep "^$row: " "$log" > "$log.identity"
-              }
-              run_scaling()
-              {
-                  local side="$1" workers="$2" pair="$3"
-                  local log="$ab_dir/scaling-$workers-$pair-$side.log"
-                  printf '\nMatched scaling pair=%s side=%s workers=%s passes=200\n' "$pair" "$side" "$workers"
-                  # The fixture pins workers within this distinct-physical-core mask, never a one-CPU taskset.
-                  timeout 30s taskset -c "$core_cpus" "$ab_dir/$side-scaling" "$workers" 200 tier0-mix 2>&1 | tee "$log"
-                  test "$(grep -c '^row=' "$log")" -eq 1
-                  grep '^row=' "$log" | tr ' ' '\n' |
-                      grep -E '^(row|workers|passes|seed|warmup|functions_per_worker|records_per_worker|encoded_bytes_per_worker|checksum|reference|coordinator_cpu|worker_cpus)=' \
-                      > "$log.identity"
-                  test "$(wc -l < "$log.identity")" -eq 12
-              }
-              for pair in 1 2 3; do
-                  order=(before after)
-                  if [[ "$pair" == 2 ]]; then
-                      order=(after before)
-                  fi
-                  for row in tier0-40 tier0-mix tier0-2000; do
-                      measures=(vector-lengths size_branches size_encode)
-                      if [[ "$row" == tier0-mix ]]; then
-                          measures+=(x86_encode)
-                      fi
-                      for measure in "${measures[@]}"; do
-                          for side in "${order[@]}"; do
-                              run_module "$side" "$row" "$measure" "$pair"
-                          done
-                          diff -u "$ab_dir/module-$row-$measure-$pair-before.log.identity" \
-                              "$ab_dir/module-$row-$measure-$pair-after.log.identity"
-                      done
-                  done
-                  for workers in 1 8; do
-                      for side in "${order[@]}"; do
-                          run_scaling "$side" "$workers" "$pair"
-                      done
-                      diff -u "$ab_dir/scaling-$workers-$pair-before.log.identity" "$ab_dir/scaling-$workers-$pair-after.log.identity"
-                  done
-              done
-              echo 'Matched branch-sizing qualification completed: 3 pairs per case'
-          fi
-
-      - name: Benchmark the x86 semantics
-        id: c012
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-semantics,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c012
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-x86-semantics
 
       - name: Benchmark the lanes
         id: c013

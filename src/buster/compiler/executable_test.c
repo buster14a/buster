@@ -150,7 +150,7 @@ static String8 executable_test_path(const ExecutableTestDirectory* directory, co
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable `arguments` name first with them (a null-terminated list), in `environment`: what it writes to
 // standard output, and how it ended. What it writes past BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES is read and dropped, so
 // that it ends as it would have, not by SIGPIPE.
@@ -190,7 +190,7 @@ static bool executable_test_run_arguments(char** arguments, char** environment, 
     return result;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable at `path` without arguments, in `environment`: what it writes to standard output, and how it
 // ended.
 static bool executable_test_run_with(const char* path, char** environment, uint8_t* output, uint64_t* output_length, int* status)
@@ -199,7 +199,7 @@ static bool executable_test_run_with(const char* path, char** environment, uint8
     return executable_test_run_arguments(arguments, environment, output, output_length, status);
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable at `path` without arguments, in an environment of its own: what it writes to standard output, and
 // how it ended.
 static bool executable_test_run(const char* path, uint8_t* output, uint64_t* output_length, int* status)
@@ -318,7 +318,7 @@ struct ExecutableTestWrite
     uint64_t room;
     bool succeeded;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static void executable_test_lane_main(void* argument)
 {
     ExecutableTestWrite* write = argument;
@@ -365,7 +365,7 @@ static bool executable_test_write_starved(Link* link, SymbolId entry, String8 pa
     return ran && write.succeeded;
 }
 #endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Writes the link to `path` with a group of `lanes` lanes: whether executable_write succeeded, and its result.
 static bool executable_test_write(Link* link, SymbolId entry, String8 path, uint32_t lanes, ExecutableResult* result, uint64_t* boundaries, uint64_t boundary_capacity)
 {

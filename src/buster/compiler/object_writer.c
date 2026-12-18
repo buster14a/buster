@@ -104,8 +104,8 @@ typedef enum ObjectError
 // SHF_LINK_ORDER names in `link` an atom of its unit and of an earlier class, whose section is its sh_link (#1447:
 // patchable_function_entry's entries, linked to their functions'), and descriptors of other links are other sections, as
 // clang's object has one per function; any other descriptor's `link` is 0. An explicit `identity` keeps otherwise
-// equal descriptors in separate sections, as the assembler needs for linked-order sections naming different labels
-// in the same input section.
+// equal descriptors in separate sections, as an assembler needs for linked-order sections naming different labels
+// in the same input section (the one here went in #5383).
 typedef struct ObjectAtomSection ObjectAtomSection;
 struct ObjectAtomSection
 {

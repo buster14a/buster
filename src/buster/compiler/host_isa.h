@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Host execution only. Generated-code ISA remains controlled by X86Target.
+// Host execution only: the instruction set this executable itself needs, not what a generated program may use.
 #ifndef BUSTER_HOST_ISA_H
 #define BUSTER_HOST_ISA_H
 

@@ -16,8 +16,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 
 | Commands / area | Source entry point | Guide |
 | --- | --- | --- |
-| `assemble, test-assembler, benchmark-assembler` | `assembler.c` | [assembler](assembler.md) |
-| `test-branch-sizing, benchmark-branch-sizing` | `branch_sizing.c` | [branch-sizing](branch-sizing.md) |
 | `./build.sh, bake-tables, test-baked-tables` | `baked.c` | [build](build.md) |
 | `check-call-graph, test-call-graph` | `call_graph.c` | [call-graph](call-graph.md) |
 | benchpress (the 9700X) over the tailnet | `.claude/hooks/join-tailnet.sh` | [benchpress](benchpress.md) |
@@ -51,10 +49,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-wf-cc, wf_gates, wf_bench` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
-| `disassemble, test-x86-disassembler, benchmark-x86-disassembler` | `x86_64_disassembler.c` | [x86-disassembler](x86-disassembler.md) |
 | `test-x86-encoder, benchmark-x86-encoder` | `x86_64_encoder.c` | [x86-encoder](x86-encoder.md) |
-| `test-x86-semantics, benchmark-x86-semantics` | `x86_semantics.c` | [x86-semantics](x86-semantics.md) |
-| `test-x86-target` | `x86_target.c` | [x86-target](x86-target.md) |
 
 ## Detailed sections
 
@@ -71,13 +66,8 @@ The original section titles are retained in their owning guides.
 - [The parallel runner](parallel.md#the-parallel-runner).
 - [Test tool probing](parallel.md#test-tool-probing).
 - [The oracle cache](oracle-cache.md#the-oracle-cache).
-- [x86-64 disassembler](x86-disassembler.md#x86-64-disassembler).
 - [x86-64 encoder tests](x86-encoder.md#x86-64-encoder-tests).
 - [x86-64 encoder benchmark](x86-encoder.md#x86-64-encoder-benchmark).
-- [Branch sizing tests](branch-sizing.md#branch-sizing-tests).
-- [Branch sizing benchmark](branch-sizing.md#branch-sizing-benchmark).
-- [x86 semantics tests](x86-semantics.md#x86-semantics-tests).
-- [x86 semantics benchmark](x86-semantics.md#x86-semantics-benchmark).
 - [Lane tests](lanes.md#lane-tests).
 - [Lane benchmark](lanes.md#lane-benchmark).
 - [Link representation tests](link.md#link-representation-tests).

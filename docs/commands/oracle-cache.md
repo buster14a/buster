@@ -184,8 +184,8 @@ time), as one run of `-E -P -x c -` on it shows once per tool in a process
 (`oracle_tool_epoch`), has its files' modification times in its entries, and
 a test gives the files it writes for such a tool the epoch's time
 (`oracle_epoch_file`). The tests that compare with compilers through the cache
-fix the epoch where it isn't set (`oracle_epoch_begin`: test-assembler and
-test-oracle-cache). A compiler run with
+fix the epoch where it isn't set (`oracle_epoch_begin`: test-oracle-cache, and
+test-assembler until #5383 deleted it). A compiler run with
 `-M` options or either `DEPENDENCIES_OUTPUT` or `SUNPRO_DEPENDENCIES` set
 (including an empty value) is not kept: these can write a dependency file that
 the caller has not declared for replay. The environment is still passed to
@@ -281,8 +281,8 @@ in #5156):
   Test-authored assembly inputs receive the epoch's mtime for tools whose
   `__TIMESTAMP__` ignores the epoch. Repeated fixtures have stable distinct
   source paths to avoid churning one key's 32 variants;
-- test-x86-target's `clang` and `gcc` runs that print each profile's feature
-  macros (`x86_target_test_macros`).
+- until #5383 deleted it, test-x86-target's `clang` and `gcc` runs that printed
+  each profile's feature macros.
 
 These adapters cache object/text bytes. Links and generated-program execution
 always run fresh, observing the current runtime. The cache does not store an

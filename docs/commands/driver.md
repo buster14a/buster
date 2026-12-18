@@ -8,7 +8,7 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/main.c` is the executable's entry point:
   `./build/compiler COMMAND [ARGUMENT]...` runs one of its commands:
-  `assemble`, `disassemble`, `link-foreign`, `bake-tables`, `parallel`,
+  `link-foreign`, `bake-tables`, `parallel`,
   `check-call-graph`, the profile tools ([profiling](profiling.md)) and the
   `test-*` and `benchmark-*` commands the [command index](README.md) lists.
   The driver's unit asks each of the other units (`main_unit_x86.c`,
@@ -24,9 +24,11 @@ requirements. [Command index](README.md).
   `check`, and no gcc-style link of sources and objects. The C compiler is the
   wavefront engine ([#4961](https://github.com/buster14a/buster/issues/4961)),
   whose drivers are `buster-wf-cc` and `buster-wf` ([wavefront](wavefront.md)).
-  `assemble` takes GNU-syntax `.s` files alone
-  ([assembler](assembler.md)); `link-foreign` links other compilers' objects
-  ([foreign-driver](foreign-driver.md)).
+  `link-foreign` links other compilers' objects
+  ([foreign-driver](foreign-driver.md)). The assembler (`assemble`) and the
+  disassembler (`disassemble`) were deleted in
+  [#5383](https://github.com/buster14a/buster/issues/5383): neither the
+  linker nor the wavefront compiler used them.
 
 ## Response files
 

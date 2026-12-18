@@ -11,7 +11,7 @@ reference_directory=''
 capture_output=''
 child=''
 command_status=0
-cases=(baked assemble invalid link run)
+cases=(baked link invalid run)
 producer_fields=(configuration flags target link-inputs generated-inputs.sha256 cmake-cache sources source)
 reference_fields=(configuration flags target sources source)
 
@@ -92,7 +92,7 @@ files()
         for name in "${reference_fields[@]}"; do printf 'reference-%s-%s\n' "$side" "$name"; done
         for suffix in stdout stderr supervisor.log; do printf 'bake-%s.%s\n' "$side" "$suffix"; done
         for product in reference prepared; do
-            printf '%s/%s/program.o\n' "$side" "$product"
+            printf '%s/%s/program\n' "$side" "$product"
             for name in "${cases[@]}"; do
                 for suffix in stdout stderr supervisor.log; do printf '%s/%s/%s.%s\n' "$side" "$product" "$name" "$suffix"; done
             done
@@ -175,7 +175,7 @@ validate_records()
         cmp -s -- "$work/source" "$output/producer-records/$side-source" || fail 'producer source differs from bundle identity'
         test -s "$output/bake-$side.supervisor.log" || fail 'empty baking supervision record'
         for product in reference prepared; do
-            test -s "$output/$side/$product/program.o" || fail 'empty emitted object'
+            test -s "$output/$side/$product/program" || fail 'empty linked executable'
             for name in "${cases[@]}"; do test -s "$output/$side/$product/$name.supervisor.log" || fail 'empty command supervision record'; done
         done
     done
@@ -245,6 +245,9 @@ capture()
     for side in "${sides[@]}"; do
         for name in "${producer_fields[@]}"; do cp -- "$bundle/records/$side-$name" "$output/producer-records/$side-$name"; done
     done
+    # The linker's inputs, which clang assembles once: every product links the same two objects.
+    clang -c "$root/tests/ci/zen5-bundle/program.s" -o "$work/program.o"
+    clang -c "$root/tests/ci/zen5-bundle/invalid.s" -o "$work/invalid.o"
     printf 'side\tproduct\tcase\tstatus\n' > "$output/results.tsv"
     printf 'side\tproduct\tinput_sha256\texecutable_sha256\n' > "$output/binaries.tsv"
     bake_started=$SECONDS
@@ -286,12 +289,11 @@ capture()
             local directory="$output/$side/$product"
             mkdir -p "$directory"
             capture_command baked "$compiler" test-baked-tables
-            # Identical output paths avoid inventing a diagnostic normalization rule; retain each object afterward.
-            rm -f -- "$work/program.o" "$work/program" "$work/invalid.o"
-            capture_command assemble "$compiler" assemble -march=x86-64 -o "$work/program.o" "$root/tests/ci/zen5-bundle/program.s"
-            cp -- "$work/program.o" "$directory/program.o"
-            capture_command invalid "$compiler" assemble -march=x86-64 -o "$work/invalid.o" "$root/tests/ci/zen5-bundle/invalid.s"
-            capture_command link clang -no-pie "$work/program.o" -o "$work/program"
+            # Identical paths avoid inventing a diagnostic normalization rule; retain each executable afterward.
+            rm -f -- "$work/program" "$work/invalid"
+            capture_command link "$compiler" link-foreign -static -e _start -o "$work/program" "$work/program.o"
+            cp -- "$work/program" "$directory/program"
+            capture_command invalid "$compiler" link-foreign -static -e _start -o "$work/invalid" "$work/invalid.o"
             capture_command run "$work/program"
         done
     done
@@ -335,8 +337,8 @@ report()
                 fi
             done
         done
-        if ! cmp -s -- "$output/$side/reference/program.o" "$output/$side/prepared/program.o"; then
-            printf 'difference\t%s/program.o\n' "$side"
+        if ! cmp -s -- "$output/$side/reference/program" "$output/$side/prepared/program"; then
+            printf 'difference\t%s/program\n' "$side"
             status=1
         fi
         # Recipe/probe changes remain explicit review evidence; none of them authorizes a production switch.

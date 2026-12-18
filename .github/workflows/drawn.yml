@@ -162,7 +162,7 @@ jobs:
 
       # --- The fuzz campaigns (9700x.yml): libFuzzer with ASan, UBSan and leaks ---
       # One item runs the three campaigns in one tree (#4616), each on its own entry (BUSTER_FUZZ_ENTRY), which is
-      # main.c's alone: the assembler's build makes the tree, and each later campaign's recompiles main.c and relinks.
+      # main.c's alone: the first campaign's build makes the tree, and each later campaign's recompiles main.c and relinks.
       # A campaign's inputs, crashes and logs are its own, in RUNNER_TEMP/fuzz-CAMPAIGN. A pull request's or merge-queue
       # candidate's job stops at its first failed campaign, as its draws fail fast; any other run's later campaign runs
       # once the tree is built, though an earlier campaign failed, so that it fuzzes every campaign. A failed campaign
@@ -179,13 +179,13 @@ jobs:
           bash tools/ci/sanitizers.sh configure "$RUNNER_TEMP/sanitizer-reports"
           bash tools/ci/sanitizers.sh probe "$RUNNER_TEMP/sanitizer-probes"
 
-      # The default entry (src/buster/compiler/fuzz.c): the input as assembly source, through the assembler into an
-      # object in memory.
-      - name: Build the assembler campaign's entry and check ordinary dispatch
-        id: fuzz-build-assembler
+      # The default entry (src/buster/compiler/fuzz.c): the input as an ELF file, through the import's bounded header
+      # reader, as a relocatable object and as a shared library.
+      - name: Build the ELF import campaign's entry and check ordinary dispatch
+        id: fuzz-build-elf-import
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         env:
-          BUSTER_FUZZ_CAMPAIGN: assembler
+          BUSTER_FUZZ_CAMPAIGN: elf-import
           BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c
         run: &fuzz-build |
           campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
@@ -195,27 +195,23 @@ jobs:
           trap 'cp -- "$compiler" "$campaign/compiler"' ERR
           test build/compiler -ef "$compiler"
           printf 'BUSTER_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
-          "$compiler" assemble -o "$campaign/sum.o" examples/assembler/sum.s
+          "$compiler" --help > "$campaign/help.txt"
           # A later campaign's entry is main.c's alone: its build recompiles that unit and relinks, or the job's budget
           # would pay for the whole tree again.
-          if [ "$BUSTER_FUZZ_CAMPAIGN" != assembler ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
+          if [ "$BUSTER_FUZZ_CAMPAIGN" != elf-import ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
               printf '%s\n' "::error::switching the fuzz entry to $BUSTER_FUZZ_ENTRY compiled more than main.c's unit (#4616)"
               exit 1
           fi
 
-      # Both fuzzing campaigns start from the same seeds: assembly sources for the assembler's entry (an example's and
-      # two the step writes, AT&T and Intel syntax), and an object and a shared library for the ELF import's.
-      - name: Fuzz the assembler with retained seeds and deterministic mutation seed
+      # Both fuzzing campaigns start from the same seeds: an object and a shared library that clang makes of one function.
+      - name: Fuzz the ELF import with retained seeds and deterministic mutation seed
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         env:
-          BUSTER_FUZZ_CAMPAIGN: assembler
+          BUSTER_FUZZ_CAMPAIGN: elf-import
         run: &fuzz-run |
           campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
           trap 'cp -- "$BUSTER_COMPILER" "$campaign/compiler"' ERR
           mkdir -p "$campaign/corpus" "$campaign/artifacts" "$campaign/seeds"
-          cp examples/assembler/sum.s "$campaign/corpus/sum.s"
-          printf '.text\n.globl f\nf:\n    movl $1, %%eax\n    addq %%rdi, %%rax\n    ret\n' > "$campaign/corpus/att.s"
-          printf '.intel_syntax noprefix\n.data\nvalue: .quad 7\n.text\n.globl g\ng:\n    mov rax, qword ptr [rip+value]\n    vpaddd zmm0, zmm1, zmm2\n    ret\n' > "$campaign/corpus/intel.s"
           printf 'int f(int x) { return x + 1; }\n' > "$campaign/seeds/seed.c"
           clang -c -march=x86-64 "$campaign/seeds/seed.c" -o "$campaign/corpus/object.elf"
           clang -shared -fPIC "$campaign/seeds/seed.c" -o "$campaign/corpus/shared.elf"
@@ -229,7 +225,7 @@ jobs:
 
       - name: Build the ELF import's override's entry and check ordinary dispatch
         id: fuzz-build-elf-override
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
         env:
           BUSTER_FUZZ_CAMPAIGN: elf-override
           BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c
@@ -243,7 +239,7 @@ jobs:
 
       - name: Build the crash-replay proof's planted entry and check ordinary dispatch
         id: fuzz-build-crash-replay-proof
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-assembler.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
         env:
           BUSTER_FUZZ_CAMPAIGN: crash-replay-proof
           BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c
@@ -293,7 +289,7 @@ jobs:
         with:
           name: libfuzzer-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/fuzz-assembler
+            ${{ runner.temp }}/fuzz-elf-import
             ${{ runner.temp }}/fuzz-elf-override
             ${{ runner.temp }}/fuzz-crash-replay-proof
             !${{ runner.temp }}/fuzz-*/compiler

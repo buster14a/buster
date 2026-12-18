@@ -2,12 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The baked tables (#590, baked.h). `bake-tables OUTPUT` writes this executable with its buster_baked section as the
-// initializers leave it, so that a command starts with x86_encode's templates, the x86 semantics' tables and the
-// disassembler's decoder and formatter tables (#3451) built.
-// build.sh runs it on each executable it links. It runs in the assembler's unit, whose encoder and semantics copies
-// assemble uses (main.c), and builds the disassembler's in the driver's unit, their home, through
-// x86_disassembler_initialize: it zeroes the section, runs the three initializers, checks that they wrote nothing in the
-// image's writable memory outside the section (but the GOT, which the loader may fill as functions are first called),
+// initializer leaves it, so that a command starts with x86_encode's templates built. (The x86 semantics' tables and
+// the disassembler's were baked with them until #5383 deleted both.)
+// build.sh runs it on each executable it links: it zeroes the section, runs the initializer, checks that it wrote
+// nothing in the image's writable memory outside the section (but the GOT, which the loader may fill as functions are first called),
 // and copies the section's bytes over its place in /proc/self/exe's. The file's GNU build ID is then recomputed over the
 // baked bytes, since the linker's note is over the pre-bake file. A TSan or MSan PIE verifies the table bytes in a fresh
 // process at a different address. Fuzzing PIEs, hosts that repeat the same mapping, and links without the section use
@@ -32,6 +30,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 #define BUSTER_BAKE_PAGE 4096
 #define BUSTER_BAKE_REPORTED 16
@@ -295,7 +295,7 @@ static bool bake_build(const BakeImage* image)
     if (valid)
     {
         memset(__start_buster_baked, 0, bake_section_size());
-        const bool built = x86_encoder_initialize() && x86_semantics_initialize() && x86_disassembler_initialize();
+        const bool built = x86_encoder_initialize();
         const uint64_t changed = outside_checked ? bake_hashes(image, NULL, before) : 0;
         valid = built && changed == 0;
         if (!valid)
@@ -593,8 +593,8 @@ static int run_baked_tables_test(int argc, char** argv)
     // Whether this executable started with any table built: then its file must be a fresh build's, and a complete bake
     // has every initializer's state. A file that starts with none is the unbaked path (BUSTER_BAKE=0, or a link
     // without build.sh), which builds the tables when it runs.
-    const bool initialized = result == 0 && (x86_encoder_initialized || x86_semantics_initialized || x86_decode_initialized);
-    const bool complete = initialized && x86_encoder_initialized && x86_semantics_initialized && x86_decode_initialized;
+    const bool initialized = result == 0 && x86_encoder_initialized;
+    const bool complete = initialized;
     uint8_t* first = result == 0 ? malloc(bake_section_size()) : NULL;
     if (argc != 1 && !verify_pie)
     {

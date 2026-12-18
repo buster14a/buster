@@ -75,8 +75,8 @@ IDENTITY
         for product in reference prepared; do
             mkdir -p "$output/$side/$product"
             printf '%s\t%s\t%s\t%s\n' "$side" "$product" "$digest" "$digest" >> "$output/binaries.tsv"
-            printf 'fixture object bytes\n' > "$output/$side/$product/program.o"
-            for name in baked assemble invalid link run; do
+            printf 'fixture executable bytes\n' > "$output/$side/$product/program"
+            for name in baked link invalid run; do
                 status=0
                 if [ "$name" = invalid ]; then status=1; fi
                 printf '%s\t%s\t%s\t%s\n' "$side" "$product" "$name" "$status" >> "$output/results.tsv"
@@ -138,7 +138,7 @@ mutate
 rm -rf -- "$scratch/mutation/head/prepared"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-rm -- "$scratch/mutation/base/prepared/assemble.stderr"
+rm -- "$scratch/mutation/base/prepared/link.stderr"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 mkdir "$scratch/mutation/unexpected-empty-directory"
@@ -159,7 +159,7 @@ mutate
 sed -i 's/invalid\t1/invalid\t0/' "$scratch/mutation/results.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-sed -i 's/assemble\t0/assemble\t139/' "$scratch/mutation/results.tsv"
+sed -i 's/link\t0/link\t139/' "$scratch/mutation/results.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 sed -i '2d' "$scratch/mutation/binaries.tsv"
@@ -168,7 +168,7 @@ mutate
 sed -i '2s/yes/no/' "$scratch/mutation/capabilities.tsv"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-: > "$scratch/mutation/head/prepared/program.o"
+: > "$scratch/mutation/head/prepared/program"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 : > "$scratch/mutation/bake-base.supervisor.log"
@@ -184,7 +184,7 @@ rm "$scratch/mutation/head/prepared/run.stdout"
 ln -s ../reference/run.stdout "$scratch/mutation/head/prepared/run.stdout"
 reject "$scratch/mutation" "$paired_digest"
 mutate
-printf 'changed bytes\n' > "$scratch/mutation/head/prepared/assemble.stdout"
+printf 'changed bytes\n' > "$scratch/mutation/head/prepared/link.stdout"
 reject "$scratch/mutation" "$paired_digest"
 # An attacker rewriting both a file and the in-artifact manifest still lacks the independently supplied digest.
 seal "$scratch/mutation" > /dev/null
@@ -198,7 +198,7 @@ mutate
 printf 'different diagnostic\n' > "$scratch/mutation/base/prepared/invalid.stderr"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-printf 'different object\n' > "$scratch/mutation/base/prepared/program.o"
+printf 'different executable\n' > "$scratch/mutation/base/prepared/program"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 
 # Capture failures must exist as partial attempts even if admission cannot start.

@@ -64,8 +64,7 @@
 //     instruction_is_valid (x86_instruction_is_valid, x86_instruction_is_valid_address32, x86_instruction_is_valid_apx,
 //     x86_instruction_is_valid_32 and x86_instruction_is_valid_16) and x86_validate (and x86_validate_address32,
 //     x86_validate_apx, x86_validate_32 and x86_validate_16).
-//   - The scalar encoder: encode_one (which validation in 16- and 32-bit modes measures by, and the assembler's form
-//     matching).
+//   - The scalar encoder: encode_one (which validation in 16- and 32-bit modes measures by).
 //   - The vectorized encoder: X86Gather, X86Store and X86FixupStore (the variants the benchmark compares), X86Fields,
 //     the addressing mode tables (x86_mode_fields, x86_mode_constants and x86_mode_presence; for APX
 //     x86_mode_fields_apx; and for 16- and 32-bit modes x86_mode_fields_16, the
@@ -5207,8 +5206,7 @@ static uint8_t x86_legacy_map(const X86FormDescription* form)
 #define BUSTER_X86_LEGACY_ADDRESS_32 0x40
 // The encoder's state that its initialization writes (these properties, and the templates below): main.c's units share
 // it, as they share lane.c's thread context, the driver's unit's, since a command's code runs in more than one of them
-// (main.c), and the bake builds it in the assembler's (baked.c). A unit of its own, a benchmark's, has its own. x86_semantics.c's tables take the
-// same linkage.
+// (main.c), and the bake builds it in the unit that holds baked.c. A unit of its own, a benchmark's, has its own.
 // But under AddressSanitizer, a unit of its own in the executable (BUSTER_EXECUTABLE_UNIT) takes main.c's too: every unit
 // builds the same tables, and LeakSanitizer reads every writable byte at each process's exit, where 15 units' 33 private
 // template tables were 117 MB, about 25 ms of every ASan process without transparent huge pages (#2068). Other builds,
@@ -6517,7 +6515,7 @@ static bool instruction_is_valid(const X86Instruction* instruction, X86EncoderMo
     return result;
 }
 
-static bool x86_instruction_is_valid(const X86Instruction* instruction)
+static __attribute__((unused)) bool x86_instruction_is_valid(const X86Instruction* instruction)
 {
     return instruction_is_valid(instruction, X86_ENCODER_MODE_64);
 }
