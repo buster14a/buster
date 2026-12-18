@@ -44,7 +44,7 @@ static void wf_emit_movabs_i64_cold(WfEngine* eng, uint8_t reg, uint64_t val)
     wf_store_mop32(eng, mc + 1u, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w1);
     wf_store_mop32(eng, mc + 2u, (2u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w2);
     eng->mop_count = mc + 3u;
-    if (__builtin_expect(mc + 3u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+    if (__builtin_expect(mc + 3u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
     {
         wf_encode_flush(eng);
     }

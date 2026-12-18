@@ -896,7 +896,7 @@ static inline __attribute__((always_inline)) void wf_emit_mop_fast(WfEngine* eng
 
 static inline __attribute__((always_inline)) void wf_maybe_flush_mops(WfEngine* eng)
 {
-    if (__builtin_expect(eng->mop_count >= BUSTER_WF_MOP_FLUSH_AT, 0))
+    if (__builtin_expect(eng->mop_count >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
     {
         wf_encode_flush(eng);
     }
@@ -907,7 +907,7 @@ static inline void wf_emit_mop(WfEngine* eng, uint64_t mop)
     const uint32_t c = eng->mop_count;
     eng->mops[c] = mop;
     eng->mop_count = c + 1u;
-    if (__builtin_expect(c + 1u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+    if (__builtin_expect(c + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
     {
         wf_encode_flush(eng);
     }
@@ -919,7 +919,7 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u32(WfEngine* eng,
     const uint32_t mc = eng->mop_count;
     wf_store_mop32(eng, mc, (n << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
     eng->mop_count = mc + 1u;
-    if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+    if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
     {
         wf_encode_flush(eng);
     }
@@ -932,7 +932,7 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng,
     {
         wf_store_mop32(eng, mc, (n << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)w);
         eng->mop_count = mc + 1u;
-        if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+        if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
         {
             wf_encode_flush(eng);
         }
@@ -942,7 +942,7 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng,
         wf_store_mop32(eng, mc, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)w);
         wf_store_mop32(eng, mc + 1u, ((n - 4u) << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)(w >> 32));
         eng->mop_count = mc + 2u;
-        if (__builtin_expect(mc + 2u >= BUSTER_WF_MOP_FLUSH_AT, 0))
+        if (__builtin_expect(mc + 2u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
         {
             wf_encode_flush(eng);
         }
