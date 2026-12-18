@@ -12267,6 +12267,9 @@ static inline void wf_pp_eval_apply_cold(WfPpVal* vs, uint32_t* vsp_io, uint8_t 
     }
 }
 
+// Tokens wf_pp_eval_if_cold holds of an #if line, and the depth of its operator and value stacks.
+#define BUSTER_WF_IF_EVAL_TOKS 512u
+
 // __COUNTER__ read by #if or #elif (#5317). Its value counts every expansion above the directive in source order, as
 // clang's does, but the lexer evaluates a directive before the text it lexed ahead of it in the tile is expanded. So a
 // directive that reads the counter while such text waits undoes its read, gives 0 and sets pp_if_counter_stop: its
@@ -12286,12 +12289,12 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
         sl = wf_pp_copy_spliced_cold(eng->src, p, end, sbuf, 4096u);
         sptr = sbuf;
     }
-    WfPpTok raw[512];
-    WfPpTok pre[512];
-    WfPpTok exp[512];
-    WfPpTok fin_buf[512];
+    WfPpTok raw[BUSTER_WF_IF_EVAL_TOKS];
+    WfPpTok pre[BUSTER_WF_IF_EVAL_TOKS];
+    WfPpTok exp[BUSTER_WF_IF_EVAL_TOKS];
+    WfPpTok fin_buf[BUSTER_WF_IF_EVAL_TOKS];
 
-    const uint32_t nr = wf_pp_lex_buffer_cold(eng, sptr, sl, (uint32_t)p, false, raw, 512u);
+    const uint32_t nr = wf_pp_lex_buffer_cold(eng, sptr, sl, (uint32_t)p, false, raw, BUSTER_WF_IF_EVAL_TOKS);
     bool has_q = false;
     bool has_m = false;
     for (uint32_t i = 0u; i < nr; i += 1u)
@@ -12316,7 +12319,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
     uint32_t np = nr;
     if (has_q)
     {
-        np = wf_pp_rewrite_if_queries_cold(eng, raw, nr, pre, 512u);
+        np = wf_pp_rewrite_if_queries_cold(eng, raw, nr, pre, BUSTER_WF_IF_EVAL_TOKS);
         pre_ptr = pre;
         has_m = false;
         for (uint32_t i = 0u; i < np; i += 1u)
@@ -12353,8 +12356,8 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
     uint32_t nf = np;
     if (has_m)
     {
-        const uint32_t ne = wf_pp_expand_stream_cold(eng, pre_ptr, np, exp, 512u, false, NULL);
-        nf = wf_pp_rewrite_if_queries_cold(eng, exp, ne, fin_buf, 512u);
+        const uint32_t ne = wf_pp_expand_stream_cold(eng, pre_ptr, np, exp, BUSTER_WF_IF_EVAL_TOKS, false, NULL);
+        nf = wf_pp_rewrite_if_queries_cold(eng, exp, ne, fin_buf, BUSTER_WF_IF_EVAL_TOKS);
         fin = fin_buf;
         if (BUSTER_UNLIKELY(eng->hdr_rec_active))
         {
@@ -12379,8 +12382,10 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
         }
     }
 
-    WfPpVal vs[64];
-    uint16_t ops[64];
+    // Each push takes a token of the line, so stacks as deep as the token buffers never overflow, however deeply
+    // the line nests (#5374).
+    WfPpVal vs[BUSTER_WF_IF_EVAL_TOKS];
+    uint16_t ops[BUSTER_WF_IF_EVAL_TOKS];
     uint32_t vsp = 0u;
     uint32_t osp = 0u;
     bool want_val = true;
@@ -12392,7 +12397,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
         {
             if (k == WF_TOK_LPAREN)
             {
-                if (osp < 64u)
+                if (osp < BUSTER_WF_IF_EVAL_TOKS)
                 {
                     ops[osp++] = 0u; // lparen prec=0
                 }
@@ -12401,7 +12406,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
             if (k == WF_TOK_LNOT || k == WF_TOK_BITNOT || k == WF_TOK_MINUS || k == WF_TOK_PLUS)
             {
                 const uint8_t uop = k == WF_TOK_LNOT ? 20u : (k == WF_TOK_BITNOT ? 21u : (k == WF_TOK_MINUS ? 22u : 23u));
-                if (osp < 64u)
+                if (osp < BUSTER_WF_IF_EVAL_TOKS)
                 {
                     ops[osp++] = (uint16_t)((13u << 8) | uop);
                 }
@@ -12418,7 +12423,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
                 v.uns = (eng->i64_type[fin[i].data] & BUSTER_WF_TY_UNSIGNED) != 0u;
             }
             // Any remaining identifier (undefined macro) evaluates to 0 per C17 6.10.1!
-            if (vsp < 64u)
+            if (vsp < BUSTER_WF_IF_EVAL_TOKS)
             {
                 vs[vsp++] = v;
             }
@@ -12444,7 +12449,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
             {
                 wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
             }
-            if (osp < 64u)
+            if (osp < BUSTER_WF_IF_EVAL_TOKS)
             {
                 ops[osp++] = (uint16_t)((2u << 8) | 18u); // ternary '?' marker
             }
@@ -12564,7 +12569,7 @@ static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
         {
             wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
         }
-        if (osp < 64u)
+        if (osp < BUSTER_WF_IF_EVAL_TOKS)
         {
             ops[osp++] = (uint16_t)((prec << 8) | bop);
         }
