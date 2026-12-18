@@ -19,6 +19,7 @@
 # sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
+# str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
 # lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
 # the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
@@ -67,6 +68,7 @@ compact_encode
 cl_elide
 esc_range
 scalar_excess
+str_char
 lit_prefix
 "
 tiled="
