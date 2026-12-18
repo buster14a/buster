@@ -36,7 +36,7 @@ fixture()
     if [ "$comparison" != none ]; then sides+=(base); base_value=$base; tree_value=$base_tree; fi
     mkdir -p "$output/producer-records"
     cat > "$output/identity.tsv" <<IDENTITY
-format	buster-zen5-bundle-v2
+format	buster-zen5-bundle-v3
 repository	1421805693
 run	123
 attempt	1
@@ -46,17 +46,16 @@ base	$base_value
 base_tree	$tree_value
 target	znver5
 config	Release
-bake	deferred
 toolchain	$digest
 sysroot	$digest
 harness	$sha
 recipe	$digest
 IDENTITY
-    printf 'format\tbuster-zen5-qualification-v2\nstatus\tcomplete\n' > "$output/state.tsv"
+    printf 'format\tbuster-zen5-qualification-v3\nstatus\tcomplete\n' > "$output/state.tsv"
     for ((name=0; name<71; name++)); do printf 'fixture-feature-%s\tyes\n' "$name"; done > "$output/capabilities.tsv"
     printf 'hosted_preparation_seconds\t12\nhosted_build_seconds\t10\n' > "$output/preparation.tsv"
     printf 'verification_seconds\t2\narchive_sha256\t%s\n' "$digest" > "$output/verification.tsv"
-    printf 'residual_baking_seconds\t1\nnative_qualification_seconds\t3\nreference_preparation_seconds\t17\nlock_occupation_seconds\tunknown\n' > "$output/native-costs.tsv"
+    printf 'native_qualification_seconds\t3\nreference_preparation_seconds\t17\nlock_occupation_seconds\tunknown\n' > "$output/native-costs.tsv"
     printf 'side\tproduct\tcase\tstatus\n' > "$output/results.tsv"
     printf 'side\tproduct\tinput_sha256\texecutable_sha256\n' > "$output/binaries.tsv"
     printf 'fixture sysroot packages\n' > "$output/producer-records/sysroot-packages.tsv"
@@ -69,14 +68,14 @@ IDENTITY
         for name in configuration flags target sources source; do printf 'fixture %s\n' "$name" > "$output/reference-$side-$name"; done
         printf '%s\n%s\n' "$revision" "$revision_tree" > "$output/producer-records/$side-source"
         cp "$output/producer-records/$side-source" "$output/reference-$side-source"
-        : > "$output/bake-$side.stdout"
-        : > "$output/bake-$side.stderr"
-        printf 'fixture supervisor barrier\n' > "$output/bake-$side.supervisor.log"
+        : > "$output/start-$side.stdout"
+        : > "$output/start-$side.stderr"
+        printf 'fixture supervisor barrier\n' > "$output/start-$side.supervisor.log"
         for product in reference prepared; do
             mkdir -p "$output/$side/$product"
             printf '%s\t%s\t%s\t%s\n' "$side" "$product" "$digest" "$digest" >> "$output/binaries.tsv"
             printf 'fixture executable bytes\n' > "$output/$side/$product/program"
-            for name in baked link invalid run; do
+            for name in link invalid run; do
                 status=0
                 if [ "$name" = invalid ]; then status=1; fi
                 printf '%s\t%s\t%s\t%s\n' "$side" "$product" "$name" "$status" >> "$output/results.tsv"
@@ -171,7 +170,7 @@ mutate
 : > "$scratch/mutation/head/prepared/program"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
-: > "$scratch/mutation/bake-base.supervisor.log"
+: > "$scratch/mutation/start-base.supervisor.log"
 reject "$scratch/mutation" "$(seal "$scratch/mutation")"
 mutate
 printf 'wrong source\n' > "$scratch/mutation/reference-base-source"
@@ -296,7 +295,7 @@ child=$!
 for ((attempt=0; attempt<100; attempt++)); do
     if [ -s "$scratch/descendant.pid" ]; then break; fi
     kill -0 "$child" 2>/dev/null || {
-        cat "$scratch/cancelled.log" "$scratch/cancelled/"bake-* >&2
+        cat "$scratch/cancelled.log" "$scratch/cancelled/"start-* >&2
         exit 1
     }
     sleep 0.05

@@ -286,8 +286,7 @@ jobs:
 
       - name: Build the compiler
         # A native row's shard builds its own, for the CPU it runs on; so does a vector configuration's item 1, on a CPU
-        # its probe qualified, for the configuration's items: the build runs the executable (the post-link step's
-        # baked tables, #590). tools/ci/feedback.sh records its log, revision, CPU and flags, and a replay script (#1427).
+        # its probe qualified, for the configuration's items, which run the executable. tools/ci/feedback.sh records its log, revision, CPU and flags, and a replay script (#1427).
         if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')
         run: bash tools/ci/feedback.sh build "$RUNNER_TEMP/feedback-build"
 

@@ -56,7 +56,7 @@ database as usual. Use Release for compiler throughput and generated-code work.
 | --- | --- |
 | `build.log` | End-to-end wall, user and system time inside the host grant. `--report` includes Clang's pass timing reports. |
 | `phases.tsv` | Build-driver wall time in microseconds for setup, tree lock, configure check, preparation, previous stage, Ninja, receipt collection and publication when applicable. |
-| `edges.tsv` | Start, finish and duration in milliseconds for each Ninja command in this invocation. The first output identifies a multi-output step. Splitting, compiling a part, joining, linking and baking appear when those steps run. Parallel intervals overlap. |
+| `edges.tsv` | Start, finish and duration in milliseconds for each Ninja command in this invocation. The first output identifies a multi-output step. Splitting, compiling a part, joining and linking appear when those steps run. Parallel intervals overlap. |
 | `traces/` | With `--trace`, verbose Clang time-trace JSON for rebuilt C units and native IR parts. Open one in Perfetto or `chrome://tracing`. A no-op build emits no new traces. |
 
 If Ninja compacts its log during a build, the wrapper reports that the

@@ -298,12 +298,12 @@ prepare()
     snapshot_sysroot "$bundle/sysroot" "$bundle/records"
     toolchain_digest=$(tree_hash "$bundle/toolchain")
     sysroot_digest=$(tree_hash "$bundle/sysroot")
-    export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld BUSTER_BAKE=0
+    export BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld
     export BUSTER_TOOLCHAIN=path BUSTER_SYSROOT="$bundle/sysroot" BUSTER_GCC_TOOLCHAIN="$bundle/sysroot/usr"
     export BUSTER_SANITIZER='' BUSTER_BUILD_DEFINES='' BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY=''
     export BUSTER_CLANG_TIMING=off BUSTER_PARALLEL_CODEGEN=auto BUSTER_RELEASE_PARTS=0
     build_started=$SECONDS
-    # Reuse the existing supervisor and base worktree. Only table baking remains host-specific.
+    # Reuse the existing supervisor and base worktree. Only running the binaries remains host-specific.
     local status=0
     run env GITHUB_ENV="$work/build.env" GITHUB_OUTPUT="$work/build.output" GITHUB_EVENT_NAME=workflow_dispatch \
         AB_BASE_SHA="${base/none/}" PAIRED_BASE="${base/none/}" \
@@ -326,9 +326,9 @@ prepare()
     [ "$(tree_hash "$bundle/toolchain")" = "$toolchain_digest" ] || die 'toolchain changed during preparation'
     [ "$(tree_hash "$bundle/sysroot")" = "$sysroot_digest" ] || die 'sysroot changed during preparation'
     {
-        printf 'format\tbuster-zen5-bundle-v2\nrepository\t%s\nrun\t%s\nattempt\t%s\n' "$GITHUB_REPOSITORY_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+        printf 'format\tbuster-zen5-bundle-v3\nrepository\t%s\nrun\t%s\nattempt\t%s\n' "$GITHUB_REPOSITORY_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
         printf 'head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\n' "$head" "$head_tree" "$base" "$base_tree"
-        printf 'target\tznver5\nconfig\tRelease\nbake\tdeferred\n'
+        printf 'target\tznver5\nconfig\tRelease\n'
         printf 'toolchain\t%s\nsysroot\t%s\nharness\t%s\n' "$toolchain_digest" "$sysroot_digest" "$harness"
         printf 'recipe\t%s\n' "$(hash "$root/tools/ci/zen5-bundle.sh")"
     } > "$work/identity.tsv"
@@ -336,7 +336,7 @@ prepare()
         printf 'hosted_preparation_seconds\t%s\nhosted_build_seconds\t%s\n' "$((SECONDS-started))" "$build_seconds"
         printf 'producer_cpu\t%s\n' "$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)"
         printf 'producer_image\t%s %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
-        printf 'table_baking\tdeferred; target binaries never executed on producer\n'
+        printf 'target_binaries\tnever executed on producer\n'
     } > "$bundle/records/preparation.tsv"
     pack "$bundle" "$work/identity.tsv" "$output"
 }
@@ -480,7 +480,7 @@ install_bundle()
     rm -rf -- "$publication"
     publication=''
     printf 'verification_seconds\t%s\narchive_sha256\t%s\n' "$((SECONDS-started))" "$digest" > "$output.verification.tsv"
-    # No incoming executable has run yet. The explicit qualification step owns capabilities, baking and warmup.
+    # No incoming executable has run yet. The explicit qualification step owns capabilities, the first run and warmup.
     if [ "$#" -eq 6 ]; then
         activate_verified "$output" "$5" "$6"
     else
@@ -490,7 +490,7 @@ install_bundle()
 
 activate_verified()
 {
-    local bundle=$1 head_root=$2 builds=$3 started=$SECONDS side revision path target baking_started baking_seconds
+    local bundle=$1 head_root=$2 builds=$3 started=$SECONDS side revision path target
     local -a sides=(head)
     local base
     base=$(field "$bundle/identity.tsv" base)
@@ -530,22 +530,19 @@ activate_verified()
     cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/zen5-capabilities.c" -o "$work/capabilities"
     "$work/capabilities" > "$builds/evidence/capabilities.tsv"
     cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 -mtune=generic "$root/tools/ci/build-budget.c" -o "$work/build-budget"
-    baking_started=$SECONDS
     for side in "${sides[@]}"; do
         revision=$head_root
         if [ "$side" = base ]; then revision="$builds/base"; fi
         mkdir -p -- "$revision/build"
         path=compiler
         target="$revision/build/$path"
-        run timeout --kill-after=5s 30s "$work/build-budget" single \
-            env BUSTER_EXIT_HELPER=0 "$bundle/$side/build/$path" bake-tables "$target.baked"
-        chmod 0755 "$target.baked"
-        mv -T -- "$target.baked" "$target"
-        run timeout --kill-after=5s 30s "$work/build-budget" single env BUSTER_EXIT_HELPER=0 taskset -c 2 "$target" test-baked-tables
+        cp -- "$bundle/$side/build/$path" "$target"
+        chmod 0755 "$target"
+        # The binary's first run, on CPU 2: it must start on the qualified CPU.
+        run timeout --kill-after=5s 30s "$work/build-budget" single env BUSTER_EXIT_HELPER=0 taskset -c 2 "$target" --help
     done
-    baking_seconds=$((SECONDS-baking_started))
     cp -a -- "$bundle/harness" "$builds/"
-    printf 'activation_seconds\t%s\nbaking_and_table_checks_seconds\t%s\n' "$((SECONDS-started))" "$baking_seconds" > "$builds/evidence/activation.tsv"
+    printf 'activation_seconds\t%s\n' "$((SECONDS-started))" > "$builds/evidence/activation.tsv"
     cat -- "$bundle/records/preparation.tsv" "$bundle.verification.tsv" "$builds/evidence/activation.tsv"
     # Bind the derived binaries and runtime resources, including the independent archive and identity receipts.
     {

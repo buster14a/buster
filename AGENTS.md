@@ -315,7 +315,7 @@ Use `./build.sh` (CI's toolchain): Develop (parts at `-O3`) by default;
 debugger; incremental in `build/cmake/VARIANT`, published as
 `build/compiler`, under the lock and `cores` rules. `BUSTER_DEBUG_INFO=0`
 omits Release's `-g`. Read [build details](docs/commands/build.md) before
-changing translation units, flags, baked tables or code-placement experiments.
+changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 
 ## Current repository and exact smoke commands
@@ -328,7 +328,6 @@ From the repository root, on the approved Linux Ryzen 7 9700X host:
 ./build.sh check-call-graph --config Release
 ./build/compiler test-profile
 ./build/compiler test-parallel
-./build/compiler test-baked-tables
 ./build/compiler test-lanes
 ./build/compiler benchmark-lanes
 ./build/compiler test-link
@@ -352,7 +351,7 @@ Source entry points below are relative to `src/buster/compiler/`, except
 `tools/` paths; each guide has the details. [Detailed section
 index](docs/commands/README.md#detailed-sections).
 
-- `./build.sh, bake-tables, test-baked-tables, build-work` — [guide](docs/commands/build.md).
+- `./build.sh, build-work` — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).

@@ -113,7 +113,7 @@ date. Release is for the product and every timing, Develop for edits and tests
   and optimization: the same language and aliasing contracts, host ISA,
   sanitizers and definitions, with every variable readable in a debugger.
   It compiles in a fraction of Release's time, and its tests run several times
-  slower. The bake and the canary check run on it as on Release.
+  slower. The canary check runs on it as on Release.
 - **Develop** is Release's flags and optimization with DWARF 4 line tables
   (`-gdwarf-4 -gline-tables-only`, whatever `BUSTER_DEBUG_INFO` says) in place
   of `-g`, its `main.c` units optimized in parts ([Units in
@@ -121,8 +121,8 @@ date. Release is for the product and every timing, Develop for edits and tests
   benchmark units left out ([Develop](#develop), #2559):
   the edit loop's configuration. Its executable ran the C compile path, before
   #5156 deleted it, about 1% to 2% slower than Release's, writes the same
-  outputs, and has lines, not variables, for a debugger. The bake and the
-  canary check run on it too.
+  outputs, and has lines, not variables, for a debugger. The canary check runs
+  on it too.
 
 The flags differ from a direct clang command only in the build's mechanics:
 CMake's depfile options, `CMAKE_INTDIR`, a definition no source reads, the
@@ -233,8 +233,7 @@ afresh, since its objects and CMake's cache can't be reused; any other change
 reconfigures in place, and Ninja reruns exactly the steps whose commands
 changed: `BUSTER_BUILD_DEFINES` recompiles every unit, `BUSTER_LINKER` relinks
 (and joins the split units' parts again where it changes whether the link merges
-constants, below),
-and `BUSTER_BAKE` reruns the post-link step alone. A tree that a preset
+constants, below). A tree that a preset
 configured is reused when its clang is the one it records
 (`buster-toolchain.txt`). CMake alone notices a compiler at another path, but
 not another file or version at the same one: after such an upgrade, configure
@@ -254,7 +253,6 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | `BUSTER_SANITIZER_OPTIMIZATION` | `3` | a sanitizer build's Release optimization, `1` to `3` |
 | `BUSTER_FUZZ_AVAILABLE` | `0` | `1` adds libFuzzer and `--fuzz`, with AddressSanitizer unless a sanitizer is given |
 | `BUSTER_FUZZ_ENTRY` | `fuzz.c` | the fuzzing entry's C file, with `BUSTER_FUZZ_AVAILABLE=1` alone; `main.c`'s definition, not every unit's |
-| `BUSTER_BAKE` | `1` | `0` leaves the tables to be built when the executable runs |
 | `BUSTER_OMIT_BENCHMARKS` | `0` | `1` leaves the benchmark units a sanitizer tree leaves out of every configuration's executable, in an uninstrumented tree too: a `-nobench` tree, for builds that run none of their commands (the hosted rows'; [below](#develop)). A sanitizer tree is the same either way |
 | `BUSTER_TOOLCHAIN` | `ci` | `build.sh`'s alone: `ci` builds with CI's clang, CMake and Ninja ([The toolchain](#the-toolchain)), staged once where `PATH` hasn't them; `path` with `PATH`'s as found |
 | `BUSTER_PARALLEL_CODEGEN` | `auto` | Develop's `main.c` units, and `main_unit_executable.c`'s Release native code (a sanitizer build's too), in parallel parts (below): `auto` where the tools are, `1` requires them, `0` never |
@@ -265,8 +263,8 @@ which reject it; the incompatible combinations fail as they always have
 (fuzzing with ThreadSanitizer). With CMake directly, they are cache variables of the same
 names.
 
-For hosted Zen 5 preparation, set `BUSTER_HOST_ARCH=znver5`,
-`BUSTER_SYSROOT=/absolute/verified/root` and `BUSTER_BAKE=0`. The root must carry
+For hosted Zen 5 preparation, set `BUSTER_HOST_ARCH=znver5`
+and `BUSTER_SYSROOT=/absolute/verified/root`. The root must carry
 the selected GCC installation and the Linux headers and static runtime used by
 the link. Configuration refuses required startup objects or libraries that are
 missing or resolve outside it. The caller verifies the root's complete contents
@@ -277,9 +275,8 @@ build tree. Ordinary builds without a root retain their existing flags.
 Target code, including custom native-code parts and placement links, uses the
 private root. The LLVM splitters run on the preparation machine and keep its
 ordinary host flags. CMake's root-specific compiler probes compile and archive
-without needing a dynamic runtime. An unbaked
-product still needs its bounded bake and sanity checks on a qualified CPU
-before it is measured; it is not equivalent to a baked production executable.
+without needing a dynamic runtime. The product still needs its first run and
+sanity checks on a qualified CPU before it is measured.
 `bash tests/ci/zen5-sysroot.sh` checks the root contract with a tiny real ELF and
 the generated build graph, without running a target executable. On the hosted
 Debian/Ubuntu producer, add `--packages` to also snapshot its package-owned
@@ -323,7 +320,7 @@ In `build/cmake/VARIANT/` (a preset's tree is the same):
   its time puts it in the order; configuring fails for one the order doesn't
   name.
 - `compiler` (built by default): `CONFIG/compiler`, the post-link step's output
-  (`cmake/BusterPostLink.cmake`), which bakes the tables and checks the canary.
+  (`cmake/BusterPostLink.cmake`), a copy of the link's whose canary it checks.
   The step writes a new file and renames it into place, removing the old one
   first, so that a failed step leaves no executable there.
 - `compiler_compile_commands`, when `CMAKE_EXPORT_COMPILE_COMMANDS` is enabled:
@@ -373,27 +370,8 @@ The link wraps `__register_frame_info` and `__deregister_frame_info` into
 through `_dl_find_object` instead, as in a dynamic executable, and `test-lanes`
 checks that `backtrace` walks them. A dynamic link takes libm only as needed.
 
-The post-link step has each executable write itself with the encoder's, the
-x86 semantics' and the disassembler's tables built (`bake-tables`, `baked.c`,
-#590): the state that `x86_encoder_initialize` writes (the x86 semantics' and
-the disassembler's tables were baked with it until #5383 deleted both) is in a
-section of its own (`buster_baked`: `BUSTER_BAKED` for state main.c's units
-share), so a command
-starts with it built; the file's build ID is recomputed over the baked
-bytes. Where lld's start order script placed the section in a segment of its
-own (["The executable in huge pages"](#the-executable-in-huge-pages)), the
-bake also makes that segment read-only (`bake_seal`, #2886): `link-foreign`
-leaves the tables as they are, and every other command makes their pages
-writable as it starts (`main_baked_writable`, `main.c`), since tests and benchmarks build
-them again or reset them. A new table those initializers write goes there too: the bake fails
-the build when they write anything outside it, including when its own
-tracking arrays fill. A TSan or MSan PIE runs the prospective executable at a
-different load address. That process checks the loaded table bytes against the
-file, rebuilds them twice and verifies the build ID before publication. The build starts the verifier independently of the baker.
-When their load addresses coincide, it tries up to 32 independent starts in total, then uses the cold
-executable. A mismatched table, incomplete initialization or stale build ID fails immediately. Fuzzing builds and
-`BUSTER_BAKE=0` also initialize their tables at startup. `test-baked-tables`
-checks either kind and fails when the section is missing. The stack-protector policy is pinned (#916): `-fno-stack-protector`,
+The post-link step copies the linked executable (it baked the encoder's tables
+into the copy, #590, until #5396 deleted the bake with the encoder). The stack-protector policy is pinned (#916): `-fno-stack-protector`,
 and the step fails an executable whose objects reference `__stack_chk_fail`,
 which the toolchain's configured default would have added back (in the
 objects, since a static link's libc.a defines and calls it itself).
@@ -406,7 +384,7 @@ a few functions' stack slots).
 
 **Regression programs are runtime data** (#2053, #3629): a suite's ordinary inputs,
 expected outputs and case list live under `tests/`, which the tests read when
-they run, so that editing a case or adding one compiles, links and bakes
+they run, so that editing a case or adding one compiles and links
 nothing. A new ordinary regression program goes there, not into a C string:
 the assembler's programs are under `tests/assembler/`, and the foreign
 linker's link-order cases under `tests/foreign/`.
@@ -568,8 +546,8 @@ A direct build doesn't publish `build/compiler`; its executable is
 `build/cmake/native/Release/compiler`. Keep `CMakeUserPresets.json`, which git
 ignores, for presets of your own.
 
-CTest's tests run the configuration's own executable: `build` (`baked-tables`,
-`parallel-runner`) checks what the build made and needs nothing else;
+CTest's tests run the configuration's own executable: `build`
+(`parallel-runner`) checks what the build made and needs nothing else;
 `correctness` runs the whole inventory, `tools/ci/correctness.tests`, through
 that executable's parallel runner, which gives each command the executable as
 `BUSTER_COMPILER`, and the tree's settings to the commands' own `./build.sh`
@@ -593,7 +571,7 @@ generates its longest unit's native code, `main_unit_executable.c`'s, in parts
 ```text
 UNIT.c --clang, no LLVM pass--> UNIT bitcode --presplit--> part0.bc ... partN.bc, the data part
 partK.bc --clang -x ir -O3--> partK.o      (a job a part, rerun only when its bitcode changed)
-part*.o --join--> native.o --link--> CONFIG/compiler.link --bake--> CONFIG/compiler
+part*.o --join--> native.o --link--> CONFIG/compiler.link --copy--> CONFIG/compiler
 ```
 
 1. The unit compiles with the configuration's flags and `-Xclang
@@ -777,7 +755,7 @@ have the release's paths, so only the 9700X's build maps one. The full build
 regression also builds the compiler with `BUSTER_RELEASE_PARTS=1` once, checks
 that Release built every `main.c` unit in parts (`main_unit_executable`'s 8
 code parts, `part7.o` the last) and placed the start's functions first, and
-runs its baking checks; Develop's checks are
+runs its checks; Develop's checks are
 [below](#develop).
 
 ### Release in parts
@@ -1312,18 +1290,12 @@ once, and the instruction TLB holds it in one entry (#2873).
   its place in the file, and the kernel could never map it by huge pages. The
   segments' contents are the same; the file is up to 2 MB longer, and the
   addresses between segments skip to the next 2 MB.
-- **The data a compile only reads** (#2886): the baked tables
-  (`buster_baked`, 6.5 MB) and the compiler's own objects' `.data.rel.ro`
-  (12.4 MB, pointers that a static link at a fixed address relocates in the
-  file) are never written by a compile, but a static link puts them with
-  writable data, which the kernel maps privately: no huge page maps such a
-  mapping. The script places the two (`.data.rel.ro.buster`) in a segment of
-  their own, from a 2 MB boundary before the code, and the bake makes it
-  read-only (`bake_seal`, `baked.c`), so that the look below asks for its
-  ranges as for the code's. The C library's `.data.rel.ro` (18 KB), which its
-  start writes, stays in the RELRO segment. Every command but a compile's
-  makes the tables' pages writable as it starts (`main_baked_writable`,
-  `main.c`); a compile that wrote them would fault.
+- **The data a compile only reads** (#2886): the baked tables and the
+  compiler's own objects' `.data.rel.ro` had a segment of their own, from a
+  2 MB boundary before the code, which the bake made read-only so that the look
+  below asked for its ranges as for the code's. #5396 deleted the bake with the
+  encoder whose tables it baked, and the script no longer places that data:
+  it is in the RELRO segment with the C library's.
 - **The asking:** the kernel makes a huge page of a file's pages for a process
   that lives long enough for `khugepaged` to reach it, which a compile
   doesn't, or when asked (`MADV_COLLAPSE`, Linux 6.1, of a kernel with
@@ -1422,22 +1394,6 @@ same bytes. What the executable still takes is its data: of `-c sqlite3.c`'s
 80 faults in it, 20 are in `.data.rel.ro`, 21 in the baked tables and 22 in
 `.bss`, where the text took 121 and the read-only data 29 before.
 
-## Read-only startup tables
-
-The static lld start-order script places the compiler's objects' relocated
-read-only data in `.data.rel.ro.buster` (#2886); the selectors cover both
-whole-unit objects and the units in parts' `native.o`. Until #5156 deleted
-those units, it put the tape path's, the front end's and the checker's first,
-each group on a 64 KB boundary, the kernel's file fault-around window, so that
-the preceding group's size could not shift its tables partway across a window.
-
-This changes placement alone. The baked tables keep their existing order and
-2 MB alignment, the C library's writable relocation state stays outside the
-sealed section, and `bake_seal` still checks the segment before making it
-read-only. The exit helper uses its existing threshold of 64 mapped base pages
-per 2 MB range; ordering gathers the compile's tables without lowering that
-threshold.
-
 ## Compact writable startup state
 
 The small globals a compile reads or writes belong together, away from the
@@ -1457,8 +1413,7 @@ private test/benchmark state stays in ordinary `.bss`; dynamic and sanitizer
 builds use ordinary declarations. A static link by another linker collects
 the inputs as ordinary `.bss` subsections, without the one-page guarantee.
 `test-lanes` checks the marked objects' placement and base-page advice when
-the lld script's bounds are present. `test-baked-tables` still checks the
-separate read-only tables and their bake. This layout does not change the
+the lld script's bounds are present. This layout does not change the
 exit helper's huge-page threshold or ask for more huge pages.
 
 ## Experiments
@@ -1543,8 +1498,8 @@ failure restoration. These functional checks run on standard hosted runners.
 The harness's
 `profile author` command lists the trusted author-request cases. The
 `profile nightly` command includes those cases plus the shared header
-and checker roots (the checker's until #5156), the generated input, the bake option and the link-only
-input. Prepare each paired block from exact source commits before
+and checker roots (the checker's until #5156), the generated input, the bake option (until #5396 deleted the
+bake: the version 2 harness still expects it) and the link-only input. Prepare each paired block from exact source commits before
 requesting the Benchpress lock. The harness guide gives the commands,
 core allocation, cache modes and evidence fields.
 

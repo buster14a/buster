@@ -483,8 +483,8 @@ coverage read it, as they read an older run's native shards.
 **Drawn AVX-512 jobs** (#2924). Every other hosted job that builds the compiler
 for its runner's CPU, or runs code built for it, draws its runner the same way,
 through one reusable workflow, `.github/workflows/drawn.yml`, whose `row` input
-names the job: `regressions` (`build.yml`'s build regressions, whose post-link
-bake runs the compiler; three items, `r1` to `r3`, each running its shard of
+names the job: `regressions` (`build.yml`'s build regressions, which run the
+compiler; three items, `r1` to `r3`, each running its shard of
 `build_regression.c`'s checks, #4618) and `fuzz` (`9700x.yml`'s three campaigns,
 one item, `f1`, that runs the default entry's campaign, the ELF override and
 the crash-replay proof in one tree; see "In-process coverage-guided fuzzing").
@@ -640,8 +640,8 @@ and, by the same model, for the pool's 16 items:
 | 41% (busiest hours) | 10.9% | 1.05% | 0.072% | 0.005% |
 | 59% (sampled mean) | 0.0094% | 0.0002% | ~0 | ~0 |
 
-**One product per configuration** (#2032). The build runs the executable (the
-post-link step's baked tables), so it needs a qualifying CPU too. The holder of
+**One product per configuration** (#2032). The build is checked by running the
+executable, so it needs a qualifying CPU too. The holder of
 a configuration's item 1 builds it (`hosted-product.sh build`), checks unity
 fixture ownership on the build's tree, rejects any sanitizer report so far,
 packs it with its identity (`hosted-product.sh pack`) and publishes it as
@@ -1288,8 +1288,8 @@ Every `9700x.yml` run has an `evidence` job, which must succeed:
   plain-only source or missing vector qualification also keeps the full native inventory.
   The snapshot and manual full dispatch also run the full native inventory.
 
-  The smoke (`tools/ci/znver5-smoke.tests`) runs `test-link`,
-  `test-baked-tables` and `test-executable`; its C lexer and deferred checker
+  The smoke (`tools/ci/znver5-smoke.tests`) runs `test-link` and
+  `test-executable`; its C lexer and deferred checker
   cases went with the C compile path (#5156).
   The full hosted inventory covers the broader compiler suite on the same
   revision. The snapshot covers the rest of that suite on the measured host.

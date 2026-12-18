@@ -8,7 +8,7 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/main.c` is the executable's entry point:
   `./build/compiler COMMAND [ARGUMENT]...` runs one of its commands:
-  `link-foreign`, `bake-tables`, `parallel`,
+  `link-foreign`, `parallel`,
   `check-call-graph`, the profile tools ([profiling](profiling.md)) and the
   `test-*` and `benchmark-*` commands the [command index](README.md) lists.
   The driver's unit asks each of the other units (`main_unit_link.c`,

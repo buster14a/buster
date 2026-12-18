@@ -61,7 +61,7 @@ int main(void)
     return buster_sysroot_fixture();
 }
 C
-settings=(-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld
+settings=(-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld
           "-DBUSTER_SYSROOT=$sysroot" "-DBUSTER_GCC_TOOLCHAIN=$sysroot/usr")
 describe=("$cmake" "-DBUSTER_C_COMPILER=$clang" -DBUSTER_PRINT=compile-flags "-DBUSTER_PRINT_OUTPUT=$work/flags"
           "${settings[@]}" -P "$root/cmake/BusterPrint.cmake")
@@ -71,7 +71,7 @@ grep -Fx -- "--target=x86_64-unknown-linux-gnu" "$work/flags"
 grep -Fx -- "--sysroot=$sysroot" "$work/flags"
 grep -Fx -- "--gcc-toolchain=$sysroot/usr" "$work/flags"
 # The shell front end passes the settings too, with the default GCC prefix selected from the private root.
-env BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_BAKE=0 BUSTER_LINKER=lld \
+env BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld \
     BUSTER_SYSROOT="$sysroot" BUSTER_GCC_TOOLCHAIN= BUSTER_SANITIZER=none BUSTER_BUILD_DEFINES= \
     BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= \
     "$root/build.sh" print-compile-flags --config Release | tr '\0' '\n' > "$work/wrapper-flags"
@@ -155,7 +155,6 @@ for configuration in Release Develop; do
         tr -d '"' < "$work/commands" | grep -F " -o $configuration/shifts/compiler-$shift.link " | grep -F -- "--sysroot=$sysroot" > /dev/null
     done
 done
-grep -F -- '-DBAKE=0' "$work/commands" > /dev/null
 
 # The unconfigured, ordinary build keeps its original ISA-only host flag and no sysroot or GCC override.
 "$cmake" -DBUSTER_PRINT=host-flags -DBUSTER_PRINT_OUTPUT=/dev/stdout -DBUSTER_HOST_ARCH=znver5 \

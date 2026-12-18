@@ -18,8 +18,8 @@
 #
 # A build configures build/cmake/VARIANT, Ninja Multi-Config's tree for the BUSTER_* environment's host ISA,
 # runtime, sanitizer, fuzzing, debug information and Release in parts (BUSTER_RELEASE_PARTS=1), only when the settings, PATH or the toolchain changed since it
-# last did (a changed clang starts the tree afresh), then has Ninja build what changed: an unchanged build compiles,
-# links and bakes nothing. It builds Develop (Release's optimization in parts, for the edit loop; the owner's default
+# last did (a changed clang starts the tree afresh), then has Ninja build what changed: an unchanged build compiles
+# and links nothing. It builds Develop (Release's optimization in parts, for the edit loop; the owner's default
 # since #2559) unless --config says Release or Debug; Release is the configuration every timing and benchmark measures,
 # and the default of the command that exists to measure (shifts). It runs at most one compile per core of the CPUs it may run on, and when it builds the executable,
 # build/cmake/VARIANT/CONFIG/compiler, it publishes that file as build/compiler (a hard link, the same file) and its
@@ -205,7 +205,6 @@ settings=(
     "-DBUSTER_SANITIZER_OPTIMIZATION=${BUSTER_SANITIZER_OPTIMIZATION:-3}"
     "-DBUSTER_FUZZ_AVAILABLE=${BUSTER_FUZZ_AVAILABLE:-0}"
     "-DBUSTER_FUZZ_ENTRY=$fuzz_entry"
-    "-DBUSTER_BAKE=${BUSTER_BAKE:-1}"
     "-DBUSTER_OMIT_BENCHMARKS=${BUSTER_OMIT_BENCHMARKS:-0}"
     "-DBUSTER_CI_OBJECT_LAUNCHER=${BUSTER_CI_OBJECT_LAUNCHER:-}"
     "-DBUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN:-auto}"
