@@ -180,6 +180,7 @@
 //     executable_dynamic_relocations and executable_relr_relocations) and executable_dynamic_sections;
 //     executable_chunks and executable_write.
 
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -940,13 +941,13 @@ struct ExecutableResult
 // and closed, with the same value on every lane: whether it succeeded. Lane 0 fills *result; read it after the call.
 // The link must have passed link_check, and must not change while it runs.
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-BUSTER_LINKER_ENTRY __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
+BUSTER_LINKER_ENTRY BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #else
-__attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
+BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #endif
 
 // The writer's clock, which its phases read (executable_impl.c) and its benchmark: a unit that has neither has no call.
-static __attribute__((unused)) uint64_t executable_now(void)
+static BUSTER_MAYBE_UNUSED uint64_t executable_now(void)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);

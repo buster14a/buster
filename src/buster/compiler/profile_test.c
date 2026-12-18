@@ -1540,7 +1540,7 @@ static void profile_test_start_trace(ProfileTest* test)
 
 static int run_profile_tests(int argc, char** argv)
 {
-    (void)argv;
+    BUSTER_UNUSED(argv);
     int result = 1;
     if (argc != 0)
     {

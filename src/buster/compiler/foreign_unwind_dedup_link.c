@@ -386,7 +386,7 @@ static ForeignLinkResult foreign_unwind_dedup_link_external(ForeignUnwindDedupLi
     return result;
 }
 
-static __attribute__((unused)) ForeignLinkResult foreign_unwind_dedup_link(ForeignUnwindDedupLink* output, const Foreign* foreign, const ForeignLink* input,
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_unwind_dedup_link(ForeignUnwindDedupLink* output, const Foreign* foreign, const ForeignLink* input,
                                                                          const ForeignGcRoots* roots, Arena* arena, Arena* name_arena)
 {
     const uint64_t saved = arena != 0 ? arena->length : 0;

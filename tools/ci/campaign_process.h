@@ -3,6 +3,8 @@
 // the supervisor adopts escaped grandchildren and reaps every descendant before returning to the lock owner.
 #pragma once
 
+#include <buster/base.h>
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -35,7 +37,7 @@ static volatile sig_atomic_t campaign_process_owner;
 
 static void campaign_process_parent_exited(int number)
 {
-    (void)number;
+    BUSTER_UNUSED(number);
     // Linux also sends the parent-death signal when the thread that forked us exits. The runner's process can still
     // own this step through another thread. Only loss of the parent process cancels the command.
     if (getppid() != campaign_process_owner)
