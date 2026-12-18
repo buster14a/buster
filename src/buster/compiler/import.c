@@ -384,36 +384,36 @@ struct ImportScript
 };
 
 // How many records importing the object can add to each table: what a link the caller makes for it needs room for.
-static __attribute__((unused)) ImportResult import_object_capacity(String8 bytes, LinkCapacity* capacity, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_object_capacity(String8 bytes, LinkCapacity* capacity, Arena* arena);
 // Imports a relocatable object into `link` as input `unit`, its defined symbols of `source`; object->section_atoms and
 // symbols are pushed from `arena`. One reader, eight records at a time, which reads every form and reports what is
 // wrong and where: the first thing wrong in the order of the sections, then of the symbols, then of each relocation
 // section's entries by offset. On failure, what was added before it stays in the link, and the tables may hold more
 // past their counts.
-BUSTER_LINKER_ENTRY __attribute__((unused)) ImportResult import_object(Link* link, String8 bytes, uint32_t unit, uint8_t source, Arena* arena, ImportObject* object);
+BUSTER_LINKER_ENTRY BUSTER_MAYBE_UNUSED ImportResult import_object(Link* link, String8 bytes, uint32_t unit, uint8_t source, Arena* arena, ImportObject* object);
 // Reads an archive's members and symbol index; the arrays are pushed from `arena`, the names and bytes are slices of
 // the archive's. One reader, which reads every form and reports what is wrong and where; on a failure the archive has
 // no members and no symbols, and the arena may hold what was pushed.
-static __attribute__((unused)) ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena* arena);
 // Reads an archive's symbol index alone (ImportArchiveIndex), without its members' headers: an archive without an index
 // has no symbols and no members in it. The indexed members are numbered in archive order, whatever the index's order.
-static __attribute__((unused)) ImportResult import_archive_lazy(ImportArchiveIndex* index, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_archive_lazy(ImportArchiveIndex* index, String8 bytes, Arena* arena);
 // The header of the indexed member of rank `rank`: its name, its bytes (empty for a thin archive's member) and offset.
 // A header that doesn't read, or a special member's, fails at its offset.
-static __attribute__((unused)) ImportResult import_archive_member(ImportMember* member, String8 bytes, const ImportArchiveIndex* index, uint32_t rank);
+static BUSTER_MAYBE_UNUSED ImportResult import_archive_member(ImportMember* member, String8 bytes, const ImportArchiveIndex* index, uint32_t rank);
 // Reads a shared library's soname, versions, exports and references, and indexes the exports by hash; the arrays are
 // pushed from `arena`, the names are slices of the library's bytes. One reader, eight entries at a time, which reports
 // what is wrong and where (#3453).
-static __attribute__((unused)) ImportResult import_library(ImportLibrary* library, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_library(ImportLibrary* library, String8 bytes, Arena* arena);
 // The index of the library's first export of that name plus 1, or 0 if it doesn't export it.
-static __attribute__((unused)) uint32_t import_library_find(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash);
+static BUSTER_MAYBE_UNUSED uint32_t import_library_find(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash);
 // Indexes `count` items by their hashes (ImportNameIndex), pushed from `arena`; false if it can't hold them.
-static __attribute__((unused)) bool import_index_build(ImportNameIndex* index, const uint64_t* hashes, uint32_t count, Arena* arena);
+static BUSTER_MAYBE_UNUSED bool import_index_build(ImportNameIndex* index, const uint64_t* hashes, uint32_t count, Arena* arena);
 // The places in index->order of the bucket of `hash`: from *begin to *end.
-static __attribute__((unused)) void import_index_bucket(const ImportNameIndex* index, uint64_t hash, uint32_t* begin, uint32_t* end);
+static BUSTER_MAYBE_UNUSED void import_index_bucket(const ImportNameIndex* index, uint64_t hash, uint32_t* begin, uint32_t* end);
 
 // Reads a linker script's inputs; the array is pushed from `arena`, the names are slices of the script's bytes.
-static __attribute__((unused)) ImportResult import_script(ImportScript* script, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_script(ImportScript* script, String8 bytes, Arena* arena);
 static uint64_t import_strings_end(String8 table);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1404,7 +1404,7 @@ static bool import_section_name_is_kept(String8 name)
 // Imports the sections, one at a time, for link-foreign's exact path (#4359): an atom for each one with a class, but
 // those `discarded` marks (a byte a section, or none): a COMDAT group's copy that lost is checked as the others are and
 // makes no atom.
-static __attribute__((unused)) ImportResult import_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, ImportObject* object)
+static BUSTER_MAYBE_UNUSED ImportResult import_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, ImportObject* object)
 {
     ImportResult result = { 0 };
     for (uint32_t index = 1; result.error == IMPORT_ERROR_NONE && index < elf->section_count; index += 1)
@@ -1476,7 +1476,7 @@ static bool import_symbol_flags(const Elf64_Sym* symbol, uint8_t* flags)
 
 // Imports the symbols, one at a time, for link-foreign's exact path (#4359): one for each that names a place in an
 // atom, a value (SHN_ABS) or a reference, none for FILE symbols and locals of dropped sections.
-static __attribute__((unused)) ImportResult import_object_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, ImportObject* object)
+static BUSTER_MAYBE_UNUSED ImportResult import_object_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, ImportObject* object)
 {
     ImportResult result = { 0 };
     for (uint32_t index = 1; result.error == IMPORT_ERROR_NONE && index < symbols->count; index += 1)
@@ -1672,7 +1672,7 @@ static ImportResult import_relocation_entries(Link* link, const ImportSymbols* s
 
 // Imports one .rela section's entries as its atom's fixups, in offset order, one at a time, for link-foreign's exact
 // path (#4359).
-static __attribute__((unused)) ImportResult import_relocations(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index, const ImportObject* object, Arena* arena)
+static BUSTER_MAYBE_UNUSED ImportResult import_relocations(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index, const ImportObject* object, Arena* arena)
 {
     const Elf64_Shdr header = import_section_header(elf, index);
     const uint64_t header_offset = elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr);
@@ -1821,7 +1821,7 @@ struct ImportGroupGlobalCache
     uint32_t count;
 };
 
-static __attribute__((unused)) ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
+static BUSTER_MAYBE_UNUSED ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
                                                                         const uint32_t* group_headers, uint32_t group_count,
                                                                         uint64_t member_words, const uint8_t* shf_group_bits,
                                                                         const ImportGroupGlobalCache* global_cache,
@@ -2070,7 +2070,7 @@ struct ImportVectorSections
     bool grouped;
 };
 
-static __attribute__((unused)) ImportMark import_mark(const Link* link, const Arena* arena)
+static BUSTER_MAYBE_UNUSED ImportMark import_mark(const Link* link, const Arena* arena)
 {
     ImportMark result = {
         .names = link->names.count,
@@ -2191,7 +2191,7 @@ static inline __attribute__((always_inline)) void import_load_records3_8(const c
     words[2] = _mm512_permutex2var_epi64(t2, _mm512_set_epi64(15, 12, 9, 4, 3, 2, 1, 0), r2);
 }
 
-static __attribute__((unused)) void import_load_records3_words12(const char* records, uint32_t count, __m512i* word1, __m512i* word2)
+static BUSTER_MAYBE_UNUSED void import_load_records3_words12(const char* records, uint32_t count, __m512i* word1, __m512i* word2)
 {
     __m512i r0;
     __m512i r1;
@@ -3689,7 +3689,7 @@ static inline void import_fixup_check_scan_range(const ImportFixupCheck* base, c
 }
 
 // Pre-scans one object's mapped symbol table for special (TLS or shared) symbols so import_vector_fixups avoids per-batch gathers.
-static inline __attribute__((unused)) void import_fixup_check_for_object(const ImportFixupCheck* base, const SymbolId* symbols, uint32_t first_global,
+static inline BUSTER_MAYBE_UNUSED void import_fixup_check_for_object(const ImportFixupCheck* base, const SymbolId* symbols, uint32_t first_global,
                                                                         uint32_t symbol_count, ImportFixupCheck* out)
 {
     *out = *base;

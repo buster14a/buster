@@ -7,7 +7,7 @@ cd -- "$root"
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
 for variant in optimized sanitize; do
-    flags=(-std=c17 -Wall -Wextra -Werror -fno-strict-aliasing)
+    flags=(-std=c17 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc)
     if [ "$variant" = optimized ]; then
         flags+=(-O2)
     else

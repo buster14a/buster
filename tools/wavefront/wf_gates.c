@@ -2590,15 +2590,16 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
-                            // brace_depth.c's compound statements 253 deep (#5418) and
-                            // scalar_excess.c's braced scalars with excess values (#5422).
+                            // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
+                            // literals of aggregates (#5421) and scalar_excess.c's braced scalars with excess
+                            // values (#5422).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
                                 "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase",
                                 "unity", "wide", "zero_fill", "splice_skip", "str_subscript", "splice_token", "t1l_pp",
                                 "hide_chain", "elide", "static_linkage", "fold_reloc", "callee_save", "local_init", "fold64", "pointee_addr",
-                                "paren_depth", "brace_depth", "nested_regs", "compact_encode", "scalar_excess",
+                                "paren_depth", "brace_depth", "nested_regs", "compact_encode", "cl_elide", "scalar_excess",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
@@ -2630,7 +2631,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 24u\n");
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 27u\n");
                             result = true;
                         }
                     }

@@ -460,6 +460,16 @@ compiled them all.
     `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
     the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
     a frame (`wf_init_global_step_cold`, `wf_init_global_raw_bytes_cold` and `wf_init_local_mem_cold`'s two sites). The `san` gate compiles `elide.c` under ASan+UBSan.
+  - `cl_elide.c` ([#5421](https://github.com/buster14a/buster/issues/5421)): unsized array compound literals of
+    aggregates under brace elision, in functions and at file scope: `sizeof` of the literal and the bytes of the
+    literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared
+    in the type name. Their element count follows the element type as a declared unsized array's does:
+    `wf_expr_compound_lit_cold` (a literal's storage in a function), `wf_eval_global_scalar_cold` (at file scope) and
+    `wf_unsized_lit_bytes_cold` (`sizeof`, from `wf_infer_expr_type_cold`) call `wf_count_init_elems_cold` for an array
+    or struct element type. Scalar elements keep their top-level count unless the initializer has a `[` at its top
+    level; then `wf_count_scalar_lit_elems_cold` counts it as a declared array's (`wf_count_brace_elems_cold`), so
+    designators that move the index back and forward size the literal as clang does. Verified at every tile target
+    from 16 to 80 and under ASan+UBSan in `san`.
   - `scalar_excess.c` ([#5422](https://github.com/buster14a/buster/issues/5422)): braced scalars holding two and three
     values (`{2, 3}` for an `int`), which C17 6.7.9p2 forbids and clang accepts with `excess elements in scalar
     initializer`: it keeps the first value, discards the rest and goes on with the next subobject. Globals, static

@@ -913,33 +913,33 @@ typedef enum ForeignFlowRound
 // --as-needed and --no-as-needed; -Bstatic, -Bdynamic, -static, -dn and -dy; and --start-group, --end-group, -( and -),
 // which the frontier walk makes moot (see "Archive members"). Arrays from `arena`. Returns the failure, with the index
 // of the argument it is about.
-static __attribute__((unused)) ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char** argv, Arena* arena);
+static BUSTER_MAYBE_UNUSED ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char** argv, Arena* arena);
 // Resolves `command` on a group of `lanes` lanes (pinned to `cpus`, if given), by `path`: fills `foreign`, whose arena
 // it reserves. Returns the first failure by position (also foreign->failure); release `foreign` either way. It is
 // foreign_begin and foreign_run_lanes, between which a caller may open the first inputs (foreign_open_first).
-static __attribute__((unused)) ForeignFailure foreign_run(Foreign* foreign, const ForeignCommand* command, uint32_t lanes, const uint32_t* cpus);
+static BUSTER_MAYBE_UNUSED ForeignFailure foreign_run(Foreign* foreign, const ForeignCommand* command, uint32_t lanes, const uint32_t* cpus);
 // Sets `foreign` up to resolve `command` on up to `capacity` lanes: reserves its arena, and pushes its inputs
 // and its lanes' states. Returns false, with foreign->failure saying why, if `capacity` is 0 or past
 // BUSTER_LANE_MAX_COUNT or the arena can't hold them; release `foreign` either way.
-static __attribute__((unused)) bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity);
+static BUSTER_MAYBE_UNUSED bool foreign_begin(Foreign* foreign, const ForeignCommand* command, uint32_t capacity);
 // Opens the command line's inputs on the calling thread, as lane 0 (foreign_open_input), in link order, until the
 // objects among them, and the archives under --whole-archive, come to `enough` bytes, or every one is open; returns
 // those bytes, or 0 once one fails (lane 0's failure, as in the open phase, which the link then fails in on any number
 // of lanes). The lanes open the others, and the scripts' inputs, in their open phase. A caller decides from the bytes
 // how many lanes the link pays for (link-foreign's default, #594): one lane's link then opens each input once, as on
 // one lane it would.
-static __attribute__((unused)) uint64_t foreign_open_first(Foreign* foreign, uint64_t enough);
+static BUSTER_MAYBE_UNUSED uint64_t foreign_open_first(Foreign* foreign, uint64_t enough);
 // Resolves what foreign_begin set up on a group of `lanes` lanes, at most its capacity (pinned to `cpus`, if given).
 // Returns the first failure by position (also foreign->failure); release `foreign` either way.
-static __attribute__((unused)) ForeignFailure foreign_run_lanes(Foreign* foreign, uint32_t lanes, const uint32_t* cpus);
+static BUSTER_MAYBE_UNUSED ForeignFailure foreign_run_lanes(Foreign* foreign, uint32_t lanes, const uint32_t* cpus);
 // Unmaps the inputs and releases the arena.
-static __attribute__((unused)) void foreign_release(Foreign* foreign);
+static BUSTER_MAYBE_UNUSED void foreign_release(Foreign* foreign);
 // The id of the loaded object a global symbol belongs to.
-static __attribute__((unused)) uint32_t foreign_symbol_object(const Foreign* foreign, uint32_t symbol);
+static BUSTER_MAYBE_UNUSED uint32_t foreign_symbol_object(const Foreign* foreign, uint32_t symbol);
 // The round a global symbol belongs to; its columns are that round's, at the symbol's id less the round's first.
-static __attribute__((unused)) const ForeignRound* foreign_symbol_round(const Foreign* foreign, uint32_t symbol);
+static BUSTER_MAYBE_UNUSED const ForeignRound* foreign_symbol_round(const Foreign* foreign, uint32_t symbol);
 // The name id of `name` (link_hash `hash`), plus 1, or 0 if no loaded object has a global symbol of it.
-static __attribute__((unused)) uint32_t foreign_find_name(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash);
+static BUSTER_MAYBE_UNUSED uint32_t foreign_find_name(const Foreign* foreign, const uint8_t* name, uint32_t length, uint64_t hash);
 // Whether a definition before library `provider` on the line satisfies library `referrer`'s reference `reference`: an
 // object's, or a library's that GNU ld has when it comes.
 static bool foreign_defined_before(const Foreign* foreign, const ForeignLibrary* referrer, uint32_t reference, uint32_t provider);
@@ -2069,7 +2069,7 @@ static void foreign_open(Foreign* foreign, ForeignLane* lane)
         more = lane_broadcast(decision, 0) != 0;
     }
     start = foreign_time(lane, FOREIGN_PHASE_OPEN, start);
-    (void)start;
+    BUSTER_UNUSED(start);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -4579,7 +4579,7 @@ static void foreign_parse(Foreign* foreign, uint32_t index, ForeignLane* lane)
         }
     }
     start = foreign_time(lane, FOREIGN_PHASE_SYMBOLS, start);
-    (void)start;
+    BUSTER_UNUSED(start);
     lane_sync();
 }
 
@@ -4870,7 +4870,7 @@ static void foreign_exchange(Foreign* foreign, uint32_t index, ForeignLane* lane
     }
     scratch_end(scratch);
     start = foreign_time(lane, FOREIGN_PHASE_EXCHANGE, start);
-    (void)start;
+    BUSTER_UNUSED(start);
     lane_sync();
 }
 
@@ -6315,7 +6315,7 @@ static void foreign_resolve(Foreign* foreign, uint32_t index, ForeignLane* lane)
         foreign_resolve_partition(foreign, (uint32_t)p, index, lane);
     }
     start = foreign_time(lane, FOREIGN_PHASE_RESOLVE, start);
-    (void)start;
+    BUSTER_UNUSED(start);
     lane_sync();
 }
 
@@ -6363,7 +6363,7 @@ __attribute__((cold, noinline)) static void foreign_settle(Foreign* foreign, For
         }
     }
     start = foreign_time(lane, FOREIGN_PHASE_RESOLVE, start);
-    (void)start;
+    BUSTER_UNUSED(start);
     lane_sync();
 }
 
@@ -7833,7 +7833,7 @@ static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane
         }
     }
     start = foreign_time(lane, FOREIGN_PHASE_LOAD, start);
-    (void)start;
+    BUSTER_UNUSED(start);
     return added;
 }
 
@@ -7971,7 +7971,7 @@ static void foreign_groups(Foreign* foreign, ForeignLane* lane)
         foreign->discarding[id] = object->discarded != 0 ? 1 : 0;
     }
     start = foreign_time(lane, FOREIGN_PHASE_GROUPS, start);
-    (void)start;
+    BUSTER_UNUSED(start);
     lane_sync();
 }
 
@@ -8475,7 +8475,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
         foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
     }
     start = foreign_time(lane, FOREIGN_PHASE_WINNERS, start);
-    (void)start;
+    BUSTER_UNUSED(start);
     lane_sync();
 }
 
@@ -8524,7 +8524,7 @@ static void foreign_lane_main(void* argument)
             foreign_first_round(foreign, lane);
         }
         start = foreign_time(lane, FOREIGN_PHASE_INDICES, start);
-        (void)start;
+        BUSTER_UNUSED(start);
         lane_sync();
     }
     bool more = foreign_proceed(foreign, lane);
@@ -8568,7 +8568,7 @@ static void foreign_lane_main(void* argument)
             uint64_t start = foreign_now();
             added = foreign_retain_unversioned(foreign, lane);
             start = foreign_time(lane, FOREIGN_PHASE_LOAD, start);
-            (void)start;
+            BUSTER_UNUSED(start);
         }
         added = (uint32_t)lane_broadcast(added, 0);
         const bool going = foreign_proceed(foreign, lane);
@@ -8597,7 +8597,7 @@ static void foreign_lane_main(void* argument)
             foreign_check_versions(foreign, lane);
         }
         start = foreign_time(lane, FOREIGN_PHASE_LOAD, start);
-        (void)start;
+        BUSTER_UNUSED(start);
     }
     lane_sync();
 }

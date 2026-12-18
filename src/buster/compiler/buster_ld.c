@@ -72,13 +72,13 @@ void* __wrap___deregister_frame_info(const void* begin);
 
 void __wrap___register_frame_info(const void* begin, void* object)
 {
-    (void)begin;
-    (void)object;
+    BUSTER_UNUSED(begin);
+    BUSTER_UNUSED(object);
 }
 
 void* __wrap___deregister_frame_info(const void* begin)
 {
-    (void)begin;
+    BUSTER_UNUSED(begin);
     return NULL;
 }
 #endif

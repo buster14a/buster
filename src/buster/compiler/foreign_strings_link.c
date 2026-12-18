@@ -17,7 +17,7 @@
 // conservatively unsupported: instruction field-end bias is not retained in Link and can cross a string boundary. The caller may retain
 // the unchanged Link on UNSUPPORTED, rather than guessing that bias from a relocation kind alone.
 
-static __attribute__((unused)) ForeignStringsError foreign_strings_apply(Link* link, const ForeignStrings* strings,
+static BUSTER_MAYBE_UNUSED ForeignStringsError foreign_strings_apply(Link* link, const ForeignStrings* strings,
                                                                          const uint32_t* atom_inputs, const uint8_t* section_symbols);
 
 typedef struct ForeignStringsMerge ForeignStringsMerge;
@@ -31,7 +31,7 @@ struct ForeignStringsMerge
     bool applied;
 };
 
-static __attribute__((unused)) ForeignStringsError foreign_strings_merge(ForeignLink* converted, const Foreign* foreign,
+static BUSTER_MAYBE_UNUSED ForeignStringsError foreign_strings_merge(ForeignLink* converted, const Foreign* foreign,
                                                                          Arena* arena, ForeignStringsMerge* output);
 
 static bool foreign_strings_direct(uint8_t kind)

@@ -696,49 +696,49 @@ struct LinkReference
 
 // The 64-bit hash of a name's bytes. A library's exports' index is built on it (ImportNameIndex), so
 // link_hash_names computes the same function eight names at a time.
-static __attribute__((unused)) uint64_t link_hash(const uint8_t* bytes, uint64_t length);
+static BUSTER_MAYBE_UNUSED uint64_t link_hash(const uint8_t* bytes, uint64_t length);
 // hashes[i] = link_hash(names[i], lengths[i]) for `count` names, eight at a time in vectors.
-static __attribute__((unused)) void link_hash_names(const uint8_t* const* names, const uint32_t* lengths, uint64_t count, uint64_t* hashes);
+static BUSTER_MAYBE_UNUSED void link_hash_names(const uint8_t* const* names, const uint32_t* lengths, uint64_t count, uint64_t* hashes);
 // At most how many bytes link_initialize pushes for `capacity`: what to reserve for the tables' arena.
-static __attribute__((unused)) uint64_t link_capacity_bytes(LinkCapacity capacity);
+static BUSTER_MAYBE_UNUSED uint64_t link_capacity_bytes(LinkCapacity capacity);
 // Pushes the columns of every table from `arena`, with room for `capacity`, and has names' bytes copied to `name_arena`.
 // Returns false, with LINK_ERROR_FULL and every table without room, if the arena can't hold them or a capacity is
 // UINT32_MAX (ids are 32-bit); the arena is then as it was.
-static __attribute__((unused)) bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity);
-static __attribute__((unused)) bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity, bool defer_fixups);
-static __attribute__((unused)) bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends);
+static BUSTER_MAYBE_UNUSED bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity);
+static BUSTER_MAYBE_UNUSED bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity, bool defer_fixups);
+static BUSTER_MAYBE_UNUSED bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends);
 // A copy of the name, with its hash: its id, or 0 if the table or the name arena is full or the name is empty.
-static __attribute__((unused)) NameId link_add_name(Link* link, const uint8_t* bytes, uint32_t length);
+static BUSTER_MAYBE_UNUSED NameId link_add_name(Link* link, const uint8_t* bytes, uint32_t length);
 // The same with the name's hash given, which the caller computed with link_hash or link_hash_names.
-static __attribute__((unused)) NameId link_add_name_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
+static BUSTER_MAYBE_UNUSED NameId link_add_name_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
 // Registers a NUL-terminated borrowed name pointer without copying bytes into name_arena (#4273).
-static __attribute__((unused)) NameId link_add_name_borrowed_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
+static BUSTER_MAYBE_UNUSED NameId link_add_name_borrowed_hashed(Link* link, const uint8_t* bytes, uint32_t length, uint64_t hash);
 // An atom: its id, or 0. Its fixups are added after it, with link_add_fixup or link_add_code_fixups, and its address
 // starts at 0.
-static __attribute__((unused)) AtomId link_add_atom(Link* link, uint8_t class, uint8_t alignment_log2, uint64_t size, uint8_t* bytes, uint32_t unit);
+static BUSTER_MAYBE_UNUSED AtomId link_add_atom(Link* link, uint8_t class, uint8_t alignment_log2, uint64_t size, uint8_t* bytes, uint32_t unit);
 // Gives `atom` the input section it came from, as a __start_ and __stop_ reference bounds it: false for an atom that
 // doesn't exist, or section bytes without a pointer or a length.
-static __attribute__((unused)) bool link_set_atom_section(Link* link, AtomId atom, String8 section);
+static BUSTER_MAYBE_UNUSED bool link_set_atom_section(Link* link, AtomId atom, String8 section);
 // The suffix of `name` after __start_ or __stop_, and whether it is __stop_'s: an empty String8 for another name, or
 // one whose suffix isn't a C identifier, which no output section name in C can be.
-static __attribute__((unused)) String8 link_bound_suffix(const Link* link, NameId name, bool* stop);
+static BUSTER_MAYBE_UNUSED String8 link_bound_suffix(const Link* link, NameId name, bool* stop);
 // Takes `delta` off each of `count` ids that isn't 0, the id of nothing: the ids of records that link_move_* moved down
 // by it, 16 at a time, the last ones under a mask.
-static __attribute__((unused)) void link_rebase_ids(uint32_t* ids, uint64_t count, uint32_t delta);
+static BUSTER_MAYBE_UNUSED void link_rebase_ids(uint32_t* ids, uint64_t count, uint32_t delta);
 // A symbol, defined in `atom` at `value` or (atom 0) defined later with link_define_symbol, elsewhere or nowhere: its id,
 // or 0. The linker's columns start at 0.
-static __attribute__((unused)) SymbolId link_add_symbol(Link* link, NameId name, AtomId atom, uint64_t value, uint64_t size, uint8_t flags, uint8_t source);
+static BUSTER_MAYBE_UNUSED SymbolId link_add_symbol(Link* link, NameId name, AtomId atom, uint64_t value, uint64_t size, uint8_t flags, uint8_t source);
 // Defines a symbol added without an atom (a function the code refers to before it is encoded). Returns false if it has
 // an atom already, or the definition breaks the symbol rules.
-static __attribute__((unused)) bool link_define_symbol(Link* link, SymbolId symbol, AtomId atom, uint64_t value, uint64_t size);
+static BUSTER_MAYBE_UNUSED bool link_define_symbol(Link* link, SymbolId symbol, AtomId atom, uint64_t value, uint64_t size);
 // A fixup of `atom`'s field at `offset`, of `kind` (without BUSTER_LINK_FIXUP_WIDE), which the addend gets if it doesn't
 // fit in int32: its id, or 0. It must follow the atom's other fixups, in id and in offset.
-static __attribute__((unused)) FixupId link_add_fixup(Link* link, AtomId atom, uint32_t offset, uint8_t kind, SymbolId target, int64_t addend);
+static BUSTER_MAYBE_UNUSED FixupId link_add_fixup(Link* link, AtomId atom, uint32_t offset, uint8_t kind, SymbolId target, int64_t addend);
 // A fixup's addend, from the side table if it is wide.
-static __attribute__((unused)) int64_t link_fixup_addend(const Link* link, FixupId fixup);
+static BUSTER_MAYBE_UNUSED int64_t link_fixup_addend(const Link* link, FixupId fixup);
 // Gives `atom`, an init or fini array atom after every atom that has one, a priority up to 65535. Returns false if the
 // table is full, or the atom or the priority breaks those rules.
-static __attribute__((unused)) bool link_add_priority(Link* link, AtomId atom, uint32_t priority);
+static BUSTER_MAYBE_UNUSED bool link_add_priority(Link* link, AtomId atom, uint32_t priority);
 // Adds the fixups of `atom`, whose bytes are `instructions` encoded from the atom's start: one fixup per reference.
 // fixup_ends are the ends of the instructions marked with BUSTER_X86_FORM_FIXUP in those bytes, of
 // which there are `marked`. References are sorted by instruction, and an instruction's displacement comes before its
@@ -746,15 +746,15 @@ static __attribute__((unused)) bool link_add_priority(Link* link, AtomId atom, u
 // they don't match, or if a field isn't one its kind can patch (link_instruction_field and LinkFixupKind.fields; and
 // CALL_GOT only on call and jmp, LOAD_GOT only on mov r64 and GOTTPOFF only on mov and add r64, without a segment
 // override, since linkers rewrite those instructions); the fixups added before the failure stay.
-static __attribute__((unused)) bool link_add_code_fixups(Link* link, AtomId atom, const X86Instruction* instructions, uint64_t instruction_count, const uint32_t* fixup_ends,
+static BUSTER_MAYBE_UNUSED bool link_add_code_fixups(Link* link, AtomId atom, const X86Instruction* instructions, uint64_t instruction_count, const uint32_t* fixup_ends,
                                                          uint64_t marked, const LinkReference* references, uint64_t reference_count);
 // Checks what only the whole representation shows (see the rules above) and returns the first problem, which it also
 // records in link->error, or LINK_ERROR_NONE.
-static __attribute__((unused)) LinkError link_check(Link* link);
+static BUSTER_MAYBE_UNUSED LinkError link_check(Link* link);
 // link_check by every lane of the calling thread's group (lane.c), each a range of the symbols and of the atoms, with
 // the same result on every lane. A link without a problem passes in a lane's share of the time; a link with one is
 // checked again by link_check on lane 0, whose first problem it returns, and records in link->error.
-static __attribute__((unused)) LinkError link_check_lanes(Link* link);
+static BUSTER_MAYBE_UNUSED LinkError link_check_lanes(Link* link);
 
 // Records the link's first failure.
 static void link_fail(Link* link, LinkError error)
@@ -914,7 +914,7 @@ static __m512i link_hash_word_counts(__m512i lengths)
 // The hashes of eight names of up to 64 bytes, rows[lane] holding a name's bytes and zeros past its length: the rows
 // transposed so that a vector holds word j of the eight names, then the words mixed in lane by lane while a lane's name
 // has them. Each lane's hash is link_hash's for its name; a longer name's is not, and is the caller's to replace.
-static __attribute__((unused)) __m512i link_hash_rows(const __m512i* rows, __m512i lengths)
+static BUSTER_MAYBE_UNUSED __m512i link_hash_rows(const __m512i* rows, __m512i lengths)
 {
     __m512i words[BUSTER_LINK_HASH_BATCH];
     const __m512i word_counts = link_hash_word_counts(lengths);
@@ -1453,7 +1453,7 @@ struct LinkSectionIndex
     uint64_t mask;
 };
 
-static __attribute__((unused)) LinkSectionIndex link_section_index(Arena* arena, const String8* names, uint32_t capacity)
+static BUSTER_MAYBE_UNUSED LinkSectionIndex link_section_index(Arena* arena, const String8* names, uint32_t capacity)
 {
     uint64_t slots = 2;
     while (slots < 2 * (uint64_t)capacity)
@@ -1473,7 +1473,7 @@ static __attribute__((unused)) LinkSectionIndex link_section_index(Arena* arena,
 }
 
 // The matching or first empty slot. At most half the slots are occupied.
-static __attribute__((unused)) uint32_t* link_section_slot(const LinkSectionIndex* index, String8 name)
+static BUSTER_MAYBE_UNUSED uint32_t* link_section_slot(const LinkSectionIndex* index, String8 name)
 {
     uint64_t slot = link_hash((const uint8_t*)name.pointer, name.length) & index->mask;
     while (index->slots[slot] != 0)
@@ -1510,7 +1510,7 @@ static bool link_symbol_flags_are_valid(uint8_t flags)
 
 // An Elf64_Sym's st_info for symbol flags: their type and binding, BUSTER_LINK_SYMBOL_UNIQUE's STB_GNU_UNIQUE (10), and
 // a common symbol's STT_OBJECT, as a linker writes the object it allocates for one.
-static __attribute__((unused)) uint8_t link_symbol_elf_info(uint8_t flags)
+static BUSTER_MAYBE_UNUSED uint8_t link_symbol_elf_info(uint8_t flags)
 {
     const bool unique = (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_UNIQUE;
     const uint8_t type = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_COMMON ? BUSTER_LINK_SYMBOL_OBJECT : flags & BUSTER_LINK_SYMBOL_TYPE;
@@ -1848,7 +1848,7 @@ static __mmask8 link_check_lanes_below(uint64_t count)
 // their combined units, and a shared library's
 // symbol only through the GOT, by its absolute address (which the executable relocates when it loads), or for a function
 // by a call (through a stub).
-static __attribute__((unused)) bool link_check_target(const Link* link, AtomId atom, uint8_t kind, SymbolId target)
+static BUSTER_MAYBE_UNUSED bool link_check_target(const Link* link, AtomId atom, uint8_t kind, SymbolId target)
 {
     const uint8_t flags = link->symbols.flags[target];
     const uint8_t source = link->symbols.source[target];
@@ -2151,7 +2151,7 @@ static inline __attribute__((always_inline)) LinkError link_check_fixup_batches(
 }
 
 // link_check's record rules for the fixups [begin, end) of `atom` (link_check_fixup_batches's), without their targets'.
-static __attribute__((unused)) bool link_fixup_fields_valid(const Link* link, AtomId atom, FixupId begin, uint64_t end)
+static BUSTER_MAYBE_UNUSED bool link_fixup_fields_valid(const Link* link, AtomId atom, FixupId begin, uint64_t end)
 {
     const LinkCheckColumns columns = link_check_columns(link);
     return link_check_fixup_batches(&columns, atom, begin, end, NULL, false, false) == LINK_ERROR_NONE;
@@ -2191,7 +2191,7 @@ static bool link_check_own_fixups(uint64_t* owned, FixupId begin, uint64_t end, 
 
 // Whether the atom's fixups are one contiguous range of the table, which it has bytes for, that passes the record
 // rules (link_fixup_fields_valid) and that no other atom owns (link_check_own_fixups, which marks it).
-static __attribute__((unused)) bool link_check_fixups(const Link* link, AtomId atom, uint64_t* owned, bool shared)
+static BUSTER_MAYBE_UNUSED bool link_check_fixups(const Link* link, AtomId atom, uint64_t* owned, bool shared)
 {
     const FixupId begin = link->atoms.fixup_begin[atom];
     const uint32_t count = link->atoms.fixup_count[atom];
@@ -2298,7 +2298,7 @@ static LinkError link_check_symbols(const Link* link, uint64_t* targets, const L
     return link_check_symbols_range(link, targets, ranges, range_count, 1, link->symbols.count);
 }
 
-static __attribute__((unused)) LinkError link_check_symbols_and_mark_special(const Link* link, uint32_t* special_bits, uint32_t* shared_func_bits, uint64_t qword_begin,
+static BUSTER_MAYBE_UNUSED LinkError link_check_symbols_and_mark_special(const Link* link, uint32_t* special_bits, uint32_t* shared_func_bits, uint64_t qword_begin,
                                                                              uint64_t qword_end, uint32_t global_sym_begin, bool* out_globals_nonlocal,
                                                                              SymbolId* out_min_local_special, SymbolId* out_max_local_special,
                                                                              SymbolId* out_min_global_special, SymbolId* out_max_global_special)
@@ -2591,7 +2591,7 @@ static LinkError link_check(Link* link)
 }
 
 // Whether symbol `symbol` passes link_check's rules for a symbol.
-static __attribute__((unused)) bool link_check_symbol(const Link* link, SymbolId symbol)
+static BUSTER_MAYBE_UNUSED bool link_check_symbol(const Link* link, SymbolId symbol)
 {
     const LinkSymbols* symbols = &link->symbols;
     const uint8_t source = symbols->source[symbol];

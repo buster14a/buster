@@ -6,7 +6,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 source="$root/tools/ci/zen5-capabilities.c"
-flags=(-std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -march=x86-64 -mtune=generic)
+flags=(-std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -I"$root/src" -march=x86-64 -mtune=generic)
 
 # The synthetic CPUID/XCR0 readers exist in this test build alone. No target executable is compiled or executed.
 cc "${flags[@]}" -DBUSTER_ZEN5_CAPABILITIES_TEST "$source" -o "$scratch/fixtures"

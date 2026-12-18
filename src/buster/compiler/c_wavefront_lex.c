@@ -2102,7 +2102,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         }
     }
 #else
-    (void)start_pos;
+    BUSTER_UNUSED(start_pos);
 #endif
     return out_pos;
 }

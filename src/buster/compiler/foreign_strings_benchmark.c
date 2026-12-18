@@ -512,7 +512,7 @@ static bool foreign_strings_benchmark_order(const char* text, uint32_t* order, u
     return valid;
 }
 
-static __attribute__((unused)) int run_foreign_strings_benchmark(int argc, char** argv)
+static BUSTER_MAYBE_UNUSED int run_foreign_strings_benchmark(int argc, char** argv)
 {
     uint32_t counts[16] = { 64, 4096, 131072 };
     uint32_t count = 3;

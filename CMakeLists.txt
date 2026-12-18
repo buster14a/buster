@@ -412,6 +412,7 @@ target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_fla
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
 
 add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/compiler/buster_ld_client.c)
+target_include_directories(buster-ldc PRIVATE "${CMAKE_SOURCE_DIR}/src")
 set_target_properties(buster-ldc PROPERTIES
     LINKER_LANGUAGE C
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
@@ -509,6 +510,11 @@ foreach(index IN LISTS order)
         set(unit_flags ${buster_fuzz_entry_flags})
     endif()
     buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
+endforeach()
+# The wavefront engine's two drivers, each a unity build of the engine with its own main (docs/commands/wavefront.md),
+# checked one at a time against the engine's own allowlist (#5365).
+foreach(driver wf_cc wf_driver)
+    buster_capture(tools/wavefront/${driver}.c "${call_graph}/wavefront/${driver}.ll")
 endforeach()
 add_custom_target(call-graph-ir DEPENDS ${captures})
 add_custom_target(check-call-graph

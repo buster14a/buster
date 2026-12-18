@@ -598,7 +598,7 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
             eng->macros[mid] = mm;
             wf_pp_sync_mac_fast(eng, mid, &mm);
             eng->macro_pdep[mid] = 0u;
-            (void)is_new_ident;
+            BUSTER_UNUSED(is_new_ident);
             wf_pp_bump_macro_ver(eng, id);
             eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
             eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
@@ -6672,8 +6672,8 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
     WfEngine* eng, uint8_t ck, uint8_t cl, uint32_t cd, uint8_t rk, uint8_t rl, uint32_t rd,
     uint8_t* out_k, uint8_t* out_l, uint32_t* out_d)
 {
-    (void)cl;
-    (void)rl;
+    BUSTER_UNUSED(cl);
+    BUSTER_UNUSED(rl);
     const bool l_id = (ck == WF_TOK_IDENT || ck == WF_TOK_MACRO_IDENT || (ck >= WF_TOK_KW_FIRST && ck <= WF_TOK_KW_LAST));
     const bool r_id = (rk == WF_TOK_IDENT || rk == WF_TOK_MACRO_IDENT || (rk >= WF_TOK_KW_FIRST && rk <= WF_TOK_KW_LAST));
     bool ok = false;
@@ -8021,7 +8021,7 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
 BUSTER_WF_WARM_FE
 static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
 {
-    (void)allow_work_in;
+    BUSTER_UNUSED(allow_work_in);
     WfMacro* const slot = &eng->macros[mid];
     const uint32_t id = slot->ident_id;
     const uint64_t def_hash = (eng->batch_ident_persist && eng->hdr_pool != NULL && mid < BUSTER_WF_MAX_MACROS)
@@ -19825,10 +19825,10 @@ static uint64_t wf_pp_tag7_burst_cold(
         }
     }
 #else
-    (void)n_burst;
-    (void)n_burst_toks;
-    (void)n_single;
-    (void)n_empty;
+    BUSTER_UNUSED(n_burst);
+    BUSTER_UNUSED(n_burst_toks);
+    BUSTER_UNUSED(n_single);
+    BUSTER_UNUSED(n_empty);
 #endif
     return ((uint64_t)out_n << 32) | (uint64_t)in_i;
 }
@@ -20854,7 +20854,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     }
 }
 
-BUSTER_WF_COLD __attribute__((unused))
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_pp_materialize_all_lazy_cold(WfEngine* eng)
 {
     for (uint32_t m = 1u; m <= eng->macro_count; m += 1u)

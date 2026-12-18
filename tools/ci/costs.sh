@@ -50,7 +50,7 @@ for run in "$@"; do
     done < "$logs/jobs-$run.txt"
     printf 'costs.sh: run %s: %s shard logs\n' "$run" "$(wc -l < "$logs/jobs-$run.txt")" >&2
 done
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o "$logs/costs"
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc tools/ci/costs.c -o "$logs/costs"
 (( ${#fetched[@]} > 0 )) || { echo 'costs.sh: the runs have no shard logs' >&2; exit 1; }
 if [ "$step" = peaks ]; then
     "$logs/costs" peaks --tests tools/ci/correctness.tests --costs tools/ci/costs "${fetched[@]}"
