@@ -686,8 +686,8 @@ struct LinkReference
     int64_t addend;
 };
 
-// The 64-bit hash of a name's bytes. It is part of the format from the runtime snapshot on (docs/object-writer-and-
-// linker.md, "The runtime snapshot"), so link_hash_names computes the same function eight names at a time.
+// The 64-bit hash of a name's bytes. A library's exports' index is built on it (ImportNameIndex), so
+// link_hash_names computes the same function eight names at a time.
 static __attribute__((unused)) uint64_t link_hash(const uint8_t* bytes, uint64_t length);
 // hashes[i] = link_hash(names[i], lengths[i]) for `count` names, eight at a time in vectors.
 static __attribute__((unused)) void link_hash_names(const uint8_t* const* names, const uint32_t* lengths, uint64_t count, uint64_t* hashes);
