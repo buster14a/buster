@@ -2369,6 +2369,7 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
 //   bit 1 (2): explicit `signed` specifier (distinguishes `signed char` from plain `char`)
 //   bit 2 (4): `long long` (distinguishes `long long` from `long`)
 //   bit 3 (8): top-level `const` (stripped by C17 lvalue conversion in _Generic controlling expr)
+//   bit 4 (16): top-level `volatile` (stripped by C17 lvalue conversion; blocks callee-saved register homing)
 
 static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint8_t* out_ex, bool* out_fnptr)
 {
@@ -2472,9 +2473,9 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
             else
             {
                 aty = wf_val_type(b);
-                // C17 6.5.1.1p2: lvalue conversion strips top-level const (bit 3), keeps pointee const (bit 0)!
+                // C17 6.5.1.1p2: lvalue conversion strips top-level const (bit 3) and volatile (bit 4), keeps pointee const (bit 0)!
                 const uint8_t raw_ex = eng->ident_ty_extra[id];
-                aex = (uint8_t)(raw_ex & ~8u);
+                aex = (uint8_t)(raw_ex & ~24u);
                 if ((aty & BUSTER_WF_TY_ARRAY) != 0u)
                 {
                     if ((raw_ex & 8u) != 0u)
@@ -2496,7 +2497,7 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
             const uint32_t cn = wf_parse_type_name_cold(eng, i + 1u, e, &cty);
             if (cn != 0u)
             {
-                *out_ex = (uint8_t)(eng->last_ty_extra & ~8u);
+                *out_ex = (uint8_t)(eng->last_ty_extra & ~24u);
                 *out_fnptr = wf_ty_is_fnptr(cty);
                 result = cty;
                 done = true;
@@ -2648,8 +2649,8 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
                         aty = wf_make_array_type_cold(eng, aty, 1u);
                     }
 
-                    // Top-level const in association NEVER matches lvalue-converted controlling expression!
-                    bool eq = ((aex & 8u) == 0u) && ((aty & BUSTER_WF_TY_ARRAY) == 0u);
+                    // Top-level const/volatile in association NEVER matches lvalue-converted controlling expression!
+                    bool eq = ((aex & 24u) == 0u) && ((aty & BUSTER_WF_TY_ARRAY) == 0u);
                     if (eq)
                     {
                         if (ctrl_fnptr || a_fnptr)
