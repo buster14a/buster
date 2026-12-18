@@ -374,7 +374,6 @@ static void check_standalone_preprocessing(void)
         { "src/buster/compiler/object_writer_test.c", "run_object_writer_tests(" },
         { "src/buster/compiler/executable_test.c", "run_executable_tests(" },
         { "src/buster/compiler/foreign_test.c", "run_foreign_tests(" },
-        { "src/buster/compiler/test_tool.c", "test_tool_test(" },
     };
     for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
     {
@@ -1196,7 +1195,6 @@ static void ownership_check_structure(const OwnershipUnits* units, const Ownersh
 static void ownership_check_nonstandard(const OwnershipUnits* units, const OwnershipGraph* graph)
 {
     const OwnershipBoundary files[] = {
-        { "src/buster/compiler/test_tool_test.c", "main.c", true },
         { "src/buster/compiler/executable_impl.c", "main_unit_dynamic.c main_unit_executable.c", false },
         { "src/buster/compiler/baked.c", "main.c", false },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c", false },
@@ -1668,8 +1666,6 @@ static void check_incremental(void)
         { "src/buster/compiler/profile_test.c", "main.c " },
         { "src/buster/compiler/parallel_test.c", "main.c " },
         { "src/buster/compiler/call_graph_test.c", "main.c " },
-        { "src/buster/compiler/oracle_cache_test.c", "main.c " },
-        { "src/buster/compiler/test_tool_test.c", "main.c " },
         { "src/buster/compiler/baked.c", "main.c " },
         { "src/buster/compiler/import_test.c", "main_unit_link.c " },
         { "src/buster/compiler/foreign_driver.c", "main_unit_executable.c " },

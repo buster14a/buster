@@ -92,7 +92,6 @@ jobs:
       run:
         shell: bash
     env:
-      BUSTER_ORACLE_CACHE: check
       BUSTER_DRAW_LEVEL: '1'
       BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}
     # Every row's steps (draw-2 to draw-4 reuse them), each of which runs only with an item.
@@ -479,11 +478,6 @@ jobs:
           bash tools/ci/feedback.sh run "$RUNNER_TEMP/feedback-suite" full --jobs "$(nproc)" --timeout "$timeout" "${fail_fast[@]}" \
             --shard "$BUSTER_SHARD/$shards" \
             --costs "tools/ci/costs/$BUSTER_HOST_ARCH-$BUSTER_SANITIZER-O$BUSTER_SANITIZER_OPTIMIZATION.costs"
-          oracle="${XDG_CACHE_HOME:-$HOME/.cache}/buster/oracle"
-          if [ "$BUSTER_ORACLE_CACHE" = check ] && [ -d "$oracle" ]; then
-              find "$oracle" -type f -mtime +2 -delete
-              find "$oracle" -mindepth 1 -type d -empty -delete
-          fi
 
       # The item's feedback records (its build's and its suite's): each with result.tsv, which tells a
       # product failure from an infrastructure failure and an incomplete run, and reproduce.sh, which replays it from a
@@ -647,7 +641,6 @@ jobs:
       run:
         shell: bash
     env:
-      BUSTER_ORACLE_CACHE: check
       BUSTER_DRAW_LEVEL: '2'
       BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}
     steps: *row-steps
@@ -690,7 +683,6 @@ jobs:
       run:
         shell: bash
     env:
-      BUSTER_ORACLE_CACHE: check
       BUSTER_DRAW_LEVEL: '3'
       BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}
     steps: *row-steps
@@ -733,7 +725,6 @@ jobs:
       run:
         shell: bash
     env:
-      BUSTER_ORACLE_CACHE: check
       BUSTER_DRAW_LEVEL: '4'
       BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}
     steps: *row-steps

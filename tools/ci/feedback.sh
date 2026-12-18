@@ -161,7 +161,7 @@ record()
     # The CPU's AVX-512 features as the draw's probe saw them; its replay requires a CPU that qualifies the same way.
     probe "$directory/probe.txt" || true
     : > "$directory/environment.sh"
-    for name in BUSTER_HOST_ARCH BUSTER_SANITIZER BUSTER_SANITIZER_OPTIMIZATION BUSTER_LINKER BUSTER_DEBUG_INFO BUSTER_OMIT_BENCHMARKS BUSTER_ORACLE_CACHE ImageOS ImageVersion; do
+    for name in BUSTER_HOST_ARCH BUSTER_SANITIZER BUSTER_SANITIZER_OPTIMIZATION BUSTER_LINKER BUSTER_DEBUG_INFO BUSTER_OMIT_BENCHMARKS ImageOS ImageVersion; do
         if [[ -v $name ]]; then
             printf 'export %s=%q\n' "$name" "${!name}" >> "$directory/environment.sh"
         else

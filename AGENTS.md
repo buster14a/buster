@@ -375,7 +375,6 @@ index](docs/commands/README.md#detailed-sections).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
 - `test-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
-- `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
-- `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
+- `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.sh, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf, buster-wf-cc, wf_gates, wf_bench` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).

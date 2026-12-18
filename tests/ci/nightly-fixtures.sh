@@ -966,7 +966,7 @@ for mode in smoke run; do
     for expected in 0 1; do
         : > "$GITHUB_OUTPUT"
         result=0
-        OBSERVED_SUITE="$work/observed.tests" BUSTER_COMPILER=measured-compiler BUSTER_ORACLE_CACHE=use FIXTURE_STATUS=$expected \
+        OBSERVED_SUITE="$work/observed.tests" BUSTER_COMPILER=measured-compiler FIXTURE_STATUS=$expected \
             PATH="$work/native-bin:$PATH" NATIVE_MODE=$mode bash -eo pipefail "$work/native-step.sh" > /dev/null || result=$?
         cmp "$work/observed.tests" "$suite" || fail "$mode selected the wrong inventory"
         [ "$result" = "$expected" ] || fail "$mode lost the suite exit status"

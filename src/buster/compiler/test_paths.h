@@ -3,8 +3,8 @@
 //
 // The temporary directory the tests build their trees in (#1104): $TMPDIR (or /tmp) with runs of slashes collapsed and
 // trailing slashes removed, so that a path a test spells and a path a tool resolves from its working directory name the
-// same bytes. A value too long for the buffer is returned raw, and the oracle cache then leaves its roots off rather
-// than truncating a path. This thread's buffer, valid until the next call here.
+// same bytes. A value too long for the buffer is returned raw rather than truncated. This thread's buffer, valid until
+// the next call here.
 #ifndef BUSTER_TEST_PATHS_INCLUDED
 #define BUSTER_TEST_PATHS_INCLUDED
 

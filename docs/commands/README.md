@@ -45,8 +45,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `dev.sh build, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `test-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
-| `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
-| `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
+| `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-wf-cc, wf_gates, wf_bench` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
 
@@ -63,8 +62,6 @@ The original section titles are retained in their owning guides.
 - [Call graph check](call-graph.md#call-graph-check).
 - [Profiling tools](profiling.md#profiling-tools).
 - [The parallel runner](parallel.md#the-parallel-runner).
-- [Test tool probing](parallel.md#test-tool-probing).
-- [The oracle cache](oracle-cache.md#the-oracle-cache).
 - [Lane tests](lanes.md#lane-tests).
 - [Lane benchmark](lanes.md#lane-benchmark).
 - [Link representation tests](link.md#link-representation-tests).

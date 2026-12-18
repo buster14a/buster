@@ -1233,8 +1233,8 @@ its own first parent, with native correctness first in the same job. A state
 whose first-parent change is documentation alone needs no targeted measurements,
 and the ledger says so; its merge-queue candidate ran the full hosted contract
 on it.
-The cycle's snapshot also needs **full** coverage, which adds every benchmark,
-the isolated samples and the oracle-cache audit. Plain coverage, every plain
+The cycle's snapshot also needs **full** coverage, which adds every benchmark
+and the isolated samples. Plain coverage, every plain
 run as pushes measured before the nightly mode, satisfies neither.
 
 A state is measured behind its own plain hosted rows (the hosted plain rows,
