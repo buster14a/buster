@@ -12,6 +12,8 @@
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
+# last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
 # lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
 # the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
@@ -50,6 +52,8 @@ compact_encode
 cond
 counter_args
 counter_if
+def_burst
+def_burst_crlf
 dense
 elide
 esc_range
@@ -94,6 +98,8 @@ cl_elide
 compact_encode
 counter_args
 counter_if
+def_burst
+def_burst_crlf
 dense
 elide
 fold64
