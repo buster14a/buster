@@ -11698,6 +11698,19 @@ static uint32_t wf_init_find_rbrace_cold(
     return result;
 }
 
+// A brace-enclosed scalar initializer that holds more than one value (`{2, 3}` for an `int`) breaks C17 6.7.9p2's
+// constraint. clang keeps the first value and discards the rest, so the walk goes on after the scalar's closing brace,
+// whose next position this returns, and the following values take the next subobject (#5422). `p` is the token after
+// the first value, inside the scalar's braces, where the tile's brace depth counts the scalar's `{`.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_init_scalar_excess_end_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t inner_bd = (uint8_t)(tile->brace_depth[p] - (tile->kind[p] == WF_TOK_LBRACE ? 1u : 0u));
+    const uint32_t rb = wf_init_find_rbrace_cold(tile->kind, tile->brace_depth, p, limit, (uint8_t)(inner_bd - 1u));
+    return rb < limit ? rb + 1u : limit;
+}
+
 // Qword/dword/word/byte-packed local string-array initializer emission (#5275).
 // Writes strictly [dst_off, dst_off + ncpy); skips all-zero chunks only when the caller guarantees the slot is still zeroed.
 BUSTER_WF_PRESERVE_COLD
@@ -13065,9 +13078,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 }
                             }
                         }
-                        if (scalar_braced && p < limit && kinds[p] == WF_TOK_RBRACE)
+                        if (scalar_braced && p < limit)
                         {
-                            p += 1u;
+                            p = BUSTER_UNLIKELY(kinds[p] != WF_TOK_RBRACE) ? wf_init_scalar_excess_end_cold(eng, p, limit) : p + 1u;
                         }
                         if (p < limit && kinds[p] == WF_TOK_COMMA)
                         {
@@ -15648,9 +15661,9 @@ static uint32_t wf_init_global_step_cold(
         {
             written = end_w;
         }
-        if (scalar_braced && p < limit && kinds[p] == WF_TOK_RBRACE)
+        if (scalar_braced && p < limit)
         {
-            p += 1u;
+            p = BUSTER_UNLIKELY(kinds[p] != WF_TOK_RBRACE) ? wf_init_scalar_excess_end_cold(eng, p, limit) : p + 1u;
         }
         if (p < limit && kinds[p] == WF_TOK_COMMA)
         {

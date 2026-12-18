@@ -9,6 +9,7 @@
 # clang refuses it (#5375). if_depth.c nests #if conditions past the general evaluator's old limits (#5374, #5364).
 # cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
 # tile target too.
+# scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
@@ -63,6 +64,7 @@ nested_regs
 compact_encode
 cl_elide
 esc_range
+scalar_excess
 "
 tiled="
 tiles
@@ -91,6 +93,7 @@ brace_depth
 nested_regs
 compact_encode
 cl_elide
+scalar_excess
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
