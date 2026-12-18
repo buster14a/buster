@@ -18,7 +18,6 @@ enum
     BUILD_WORK_COMPILE_LINKS,
     BUILD_WORK_LINKS,
     BUILD_WORK_POST_LINKS,
-    BUILD_WORK_BAKES,
     BUILD_WORK_DIRTY,
     BUILD_WORK_COUNTS,
     BUILD_WORK_PATH_LIMIT = 16384
@@ -32,7 +31,6 @@ static const char* const build_work_counts[] =
     "compile_and_links",
     "links",
     "post_links",
-    "bakes",
     "dirty_reasons"
 };
 
@@ -49,8 +47,8 @@ static const char* const build_work_scenarios[] =
     "no-op",
     "leaf",
     "shared-header",
-    "checker-private",
-    "checker-shared",
+    "unit-private",
+    "unit-shared",
     "generated-input",
     "build-option",
     "link-input"
@@ -178,8 +176,8 @@ static bool build_work_identity(BuildWorkReport* report)
     uint64_t version = 0;
     const uint32_t producer = perf_json_find(json, 0, "producer");
     bool valid = perf_json_is(json, perf_json_find(json, producer, "name"), "build-scenarios") &&
-                 perf_json_is(json, perf_json_find(json, producer, "version"), "2") &&
-                 build_work_number(json, id, "version", 2, &version) && version == 2 &&
+                 perf_json_is(json, perf_json_find(json, producer, "version"), "3") &&
+                 build_work_number(json, id, "version", 3, &version) && version == 3 &&
                  build_work_number(json, id, "jobs", 99, &report->jobs) &&
                  build_work_number(json, id, "budget_s", 540, &report->budget);
     const char* const strings[] =
@@ -240,7 +238,7 @@ static PerfResource* build_work_resource(BuildWorkReport* report, const char* na
 {
     PerfResource* resource = perf_resource_find(&report->dataset, perf_literal(name));
     const PerfJson* json = &report->dataset.document;
-    if (resource != NULL && !perf_json_is(json, perf_json_find(json, resource->definition, "format"), "build-scenarios-v2"))
+    if (resource != NULL && !perf_json_is(json, perf_json_find(json, resource->definition, "format"), "build-scenarios-v3"))
     {
         resource = NULL;
     }
@@ -358,7 +356,7 @@ static bool build_work_commands(PerfBytes bytes, BuildWorkCommands* commands)
     const uint64_t* counts = commands->counts;
     valid = valid && seen == (1u << BUILD_WORK_COUNTS) - 1 && outputs[0] == counts[BUILD_WORK_COMPILES] &&
             outputs[1] == counts[BUILD_WORK_COMPILE_LINKS] && outputs[2] == counts[BUILD_WORK_LINKS] &&
-            counts[BUILD_WORK_INVOCATIONS] >= outputs[0] + outputs[1] + outputs[2] && counts[BUILD_WORK_BAKES] <= counts[BUILD_WORK_POST_LINKS];
+            counts[BUILD_WORK_INVOCATIONS] >= outputs[0] + outputs[1] + outputs[2];
     free(paths);
     return valid;
 }
@@ -523,7 +521,7 @@ static bool build_work_shared(BuildWorkReport* report)
     PerfBytes line;
     PerfBytes fields[3];
     bool valid = build_work_bytes(report, "", "scenario-tsv", &bytes) && build_work_line(&bytes, &line) && bytes.size == 0 &&
-                 build_work_fields(line, fields, 3) && perf_bytes_equal(fields[0], perf_literal("2")) &&
+                 build_work_fields(line, fields, 3) && perf_bytes_equal(fields[0], perf_literal("3")) &&
                  perf_bytes_equal(fields[1], build_work_field(json, report->identity, "profile")) &&
                  perf_bytes_equal(fields[2], build_work_field(json, report->identity, "scenario"));
     const char* const keys[] = { "cpus", "jobs", "budget_s", "order", "cache", "configuration", "architecture", "linker" };
@@ -600,14 +598,9 @@ static bool build_work_side(BuildWorkReport* report, size_t index)
             valid = counts[i] == 0;
         }
     }
-    else if (valid && report->scenario == 7)
-    {
-        valid = counts[BUILD_WORK_INVOCATIONS] == 0 && counts[BUILD_WORK_LINKS] == 0 &&
-                counts[BUILD_WORK_POST_LINKS] == 1 && counts[BUILD_WORK_BAKES] == 0 && side->object_count == 0;
-    }
     else if (valid)
     {
-        valid = counts[BUILD_WORK_LINKS] == 1 && counts[BUILD_WORK_POST_LINKS] == 1 && counts[BUILD_WORK_BAKES] == 1;
+        valid = counts[BUILD_WORK_LINKS] == 1 && counts[BUILD_WORK_POST_LINKS] == 1;
         if (report->scenario == 6 || report->scenario == 8)
         {
             valid = valid && counts[BUILD_WORK_INVOCATIONS] == 1 && counts[BUILD_WORK_COMPILES] == 0 &&

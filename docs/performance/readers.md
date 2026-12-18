@@ -53,7 +53,7 @@ and explicit bounds; it does not add a Buster physical-schema file format.
 
 ## Build-work comparisons
 
-`build/performance/build-work report MANIFEST.bmf.json` reads version 2 of
+`build/performance/build-work report MANIFEST.bmf.json` reads version 3 of
 the [stage 1 build scenarios](../commands/build.md#versioned-build-scenarios).
 The command runs offline, from this repository's root, and emits JSON. It uses
 the same BMF schema/resource verification as the other readers, then checks
@@ -73,8 +73,8 @@ blocks remain separate identities. Synthetic evidence retains its explicit
 A valid single block always reports `inconclusive` and `promotable: false`.
 An identified plan without resources is `not_measured`. Missing, damaged,
 failed, timed-out or incompatible evidence is `invalid_incomplete` and exits
-nonzero. Version 1 receipts are historical and cannot satisfy version 2's
-additional controls. This descriptive reader supplies no calibrated timing
+nonzero. Version 1 and 2 receipts are historical: version 2's carry the bake count
+that #5396 removed from the build, and version 1's lack version 2's controls. This descriptive reader supplies no calibrated timing
 budget and does not change the paired `time-runs-v2` reader below.
 
 `build/performance/build-work --self-test` exercises the receipt contract with
