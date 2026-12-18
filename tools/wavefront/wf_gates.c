@@ -368,7 +368,8 @@ struct WfLdShape
 static WfLdShape wf_ld_shapes[BUSTER_WF_LD_SHAPES];
 static uint32_t wf_ld_shape_next;
 
-// The last line of clang -###'s output whose first word is quoted: the link job's command. Its words are split in
+// The one line of clang -###'s output whose first word is quoted: the link job's command (a source among the
+// inputs would add a compile job, whose temporary object the command names). Its words are split in
 // place, unquoted as clang's driver quotes them (a backslash escapes the next byte inside quotes).
 static bool wf_ld_read_command(const char* path, WfLdShape* shape)
 {
@@ -379,6 +380,7 @@ static bool wf_ld_read_command(const char* path, WfLdShape* shape)
         char* line = NULL;
         size_t cap = 0u;
         char* last = NULL;
+        uint32_t jobs = 0u;
         while (getline(&line, &cap, fp) >= 0)
         {
             const char* q = line;
@@ -390,10 +392,17 @@ static bool wf_ld_read_command(const char* path, WfLdShape* shape)
             {
                 free(last);
                 last = strdup(q);
+                jobs += 1u;
             }
         }
         free(line);
         fclose(fp);
+        if (jobs > 1u)
+        {
+            fprintf(stderr, "link: clang -### ran %u jobs: a link takes objects and libraries alone\n", jobs);
+            free(last);
+            last = NULL;
+        }
         char** const tokens = last != NULL ? malloc(BUSTER_WF_LD_MAX_ARGS * sizeof(char*)) : NULL;
         if (tokens != NULL)
         {
@@ -1847,8 +1856,9 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
             // Musl run set: link & execute wavefront-compiled musl string/crypt/sort routines against clang -O0
             if (ok)
             {
-                char drv[PATH_MAX], exe_w[PATH_MAX], exe_c[PATH_MAX], out_w[PATH_MAX], out_c[PATH_MAX];
+                char drv[PATH_MAX], drv_o[PATH_MAX], exe_w[PATH_MAX], exe_c[PATH_MAX], out_w[PATH_MAX], out_c[PATH_MAX];
                 snprintf(drv, sizeof(drv), "%s/musl_run.c", cfg->tmp_dir);
+                snprintf(drv_o, sizeof(drv_o), "%s/musl_run.o", cfg->tmp_dir);
                 snprintf(exe_w, sizeof(exe_w), "%s/musl_run_wf", cfg->tmp_dir);
                 snprintf(exe_c, sizeof(exe_c), "%s/musl_run_c0", cfg->tmp_dir);
                 snprintf(out_w, sizeof(out_w), "%s/musl_run_wf.out", cfg->tmp_dir);
@@ -1884,13 +1894,16 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                 char* c1[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_svc, "-o", o_svc_c, NULL };
                 char* c2[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_sha, "-o", o_sha_c, NULL };
                 char* c3[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_bs, "-o", o_bs_c, NULL };
-                char* lw[] = { drv, o_svc_w, o_sha_w, o_bs_w, "-o", exe_w, NULL };
-                char* lc[] = { drv, o_svc_c, o_sha_c, o_bs_c, "-o", exe_c, NULL };
+                // The harness compiles once, so that both links take objects alone, as buster-ld's do.
+                char* c4[] = { (char*)cfg->clang_bin, "-w", "-c", drv, "-o", drv_o, NULL };
+                char* lw[] = { drv_o, o_svc_w, o_sha_w, o_bs_w, "-o", exe_w, NULL };
+                char* lc[] = { drv_o, o_svc_c, o_sha_c, o_bs_c, "-o", exe_c, NULL };
                 char* rw[] = { exe_w, NULL };
                 char* rc[] = { exe_c, NULL };
                 if (wf_run_proc(c1, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
                     wf_run_proc(c2, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
                     wf_run_proc(c3, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
+                    wf_run_proc(c4, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
                     !wf_link(cfg, lw, false, cfg->tmp_dir, log, 30u) ||
                     !wf_link(cfg, lc, true, cfg->tmp_dir, log, 30u) ||
                     wf_run_proc(rw, cfg->tmp_dir, "/dev/null", out_w, log, NULL, 0u, 15u) != 0 ||
