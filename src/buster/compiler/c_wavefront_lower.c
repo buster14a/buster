@@ -3976,6 +3976,60 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
     return wf_val_pack(treg, BUSTER_WF_VAL_LVAL, rty, 0);
 }
 
+// The value of the hex digits of a \u or \U escape at sp[*i_io], at most max_digits of them; advances *i_io past them.
+static inline uint32_t wf_ucn_hex(const uint8_t* sp, uint32_t* i_io, uint32_t slen, uint32_t max_digits)
+{
+    uint32_t i = *i_io;
+    uint32_t v = 0u;
+    for (uint32_t k = 0u; k < max_digits && i < slen && wf_hex_lut[sp[i]] != 0u; k += 1u)
+    {
+        v = (v << 4) | (uint32_t)(wf_hex_lut[sp[i]] - 1u);
+        i += 1u;
+    }
+    *i_io = i;
+    return v;
+}
+
+// Writes code point cp as UTF-8 to dp when dp is not NULL; returns its length in bytes.
+static inline uint32_t wf_utf8_put(uint8_t* dp, uint32_t cp)
+{
+    uint8_t b[4];
+    uint32_t n;
+    if (cp < 0x80u)
+    {
+        b[0] = (uint8_t)cp;
+        n = 1u;
+    }
+    else if (cp < 0x800u)
+    {
+        b[0] = (uint8_t)(0xc0u | (cp >> 6));
+        b[1] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 2u;
+    }
+    else if (cp < 0x10000u)
+    {
+        b[0] = (uint8_t)(0xe0u | (cp >> 12));
+        b[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3fu));
+        b[2] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 3u;
+    }
+    else
+    {
+        b[0] = (uint8_t)(0xf0u | ((cp >> 18) & 0x07u));
+        b[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3fu));
+        b[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3fu));
+        b[3] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 4u;
+    }
+    if (dp != NULL)
+    {
+        memcpy(dp, b, n);
+    }
+    return n;
+}
+
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, bool* out_range);
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp)
 {
@@ -4161,6 +4215,13 @@ static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* 
                             v = (v << 3) | (uint32_t)(sp[i++] - '0');
                         }
                         c = (uint8_t)v;
+                    }
+                    else if (e == 'u' || e == 'U')
+                    {
+                        // A universal character name is its code point's UTF-8 sequence (#5345): the literal is decoded
+                        // again, from its start, by the shared decoder, which this loop needs no registers for.
+                        out = wf_unescape_wide_cold(sp, slen, 1u, dp, dp != NULL ? UINT32_MAX : 0u, NULL);
+                        break;
                     }
                     else
                     {
@@ -10034,6 +10095,128 @@ static uint32_t wf_count_brace_elems_cold(WfEngine* eng, uint32_t lbrace_pos, ui
         q += 1u;
     }
     return max_cnt > 0u ? max_cnt : 1u;
+}
+
+// The body of a string literal piece, sp[0, slen), as code units of width bytes, 2 (UTF-16, a code point above U+FFFF
+// as a surrogate pair) or 4 (UTF-32), little-endian, without the terminating NUL (#5345). A source character (UTF-8)
+// and a \u or \U escape give their code point; a \x or octal escape gives one code unit, its value truncated to the
+// width. Width 1 is a narrow literal with a universal character name (wf_unescape_str_cold): source bytes are copied
+// and a \u or \U escape is its code point's UTF-8 sequence. Writes the units that fit in dp[0, dp_cap) when dp is not NULL; returns the byte length of them all.
+// A \x escape whose value does not fit a code unit sets *out_range, as clang refuses it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, bool* out_range)
+{
+    bool range = false;
+    uint32_t out = 0u;
+    uint32_t i = 0u;
+    while (i < slen)
+    {
+        uint32_t v = sp[i];
+        bool unit = false;
+        bool skip = false;
+        i += 1u;
+        if (v == '\\' && i < slen)
+        {
+            const uint8_t e = sp[i];
+            i += 1u;
+            if (e == '\n')
+            {
+                skip = true;
+            }
+            else if (e == '\r' && i < slen && sp[i] == '\n')
+            {
+                i += 1u;
+                skip = true;
+            }
+            else if (e == 'u' || e == 'U')
+            {
+                v = wf_ucn_hex(sp, &i, slen, e == 'u' ? 4u : 8u);
+            }
+            else if (e == 'x')
+            {
+                uint64_t x = 0u;
+                while (i < slen && wf_hex_lut[sp[i]] != 0u)
+                {
+                    x = ((x << 4) | (uint64_t)(wf_hex_lut[sp[i]] - 1u)) & UINT64_C(0x1fffffffff);
+                    range = range || x > (width == 2u ? UINT64_C(0xffff) : UINT64_C(0xffffffff));
+                    i += 1u;
+                }
+                v = (uint32_t)x;
+                unit = true;
+            }
+            else if (e >= '0' && e <= '7')
+            {
+                v = (uint32_t)(e - '0');
+                for (uint32_t k = 0u; k < 2u && i < slen && sp[i] >= '0' && sp[i] <= '7'; k += 1u)
+                {
+                    v = (v << 3) | (uint32_t)(sp[i++] - '0');
+                }
+                unit = true;
+            }
+            else
+            {
+                static const uint8_t simple[128] = {
+                    ['n'] = '\n', ['r'] = '\r', ['t'] = '\t', ['a'] = '\a', ['b'] = '\b', ['f'] = '\f', ['v'] = '\v',
+                };
+                v = (e < 128u && simple[e] != 0u) ? simple[e] : e;
+                unit = true;
+            }
+        }
+        else if (width == 1u)
+        {
+            unit = true;
+        }
+        else if ((v & 0xe0u) == 0xc0u && i < slen)
+        {
+            v = ((v & 0x1fu) << 6) | (uint32_t)(sp[i] & 0x3fu);
+            i += 1u;
+        }
+        else if ((v & 0xf0u) == 0xe0u && i + 1u < slen)
+        {
+            v = ((v & 0x0fu) << 12) | ((uint32_t)(sp[i] & 0x3fu) << 6) | (uint32_t)(sp[i + 1u] & 0x3fu);
+            i += 2u;
+        }
+        else if ((v & 0xf8u) == 0xf0u && i + 2u < slen)
+        {
+            v = ((v & 0x07u) << 18) | ((uint32_t)(sp[i] & 0x3fu) << 12) | ((uint32_t)(sp[i + 1u] & 0x3fu) << 6) |
+                (uint32_t)(sp[i + 2u] & 0x3fu);
+            i += 3u;
+        }
+        if (!skip && width == 1u && !unit)
+        {
+            const uint32_t n = wf_utf8_put(NULL, v);
+            if (dp != NULL && out + n <= dp_cap)
+            {
+                (void)wf_utf8_put(dp + out, v);
+            }
+            out += n;
+        }
+        else if (!skip)
+        {
+            uint32_t units[2];
+            uint32_t n = 1u;
+            units[0] = v;
+            if (width == 2u && !unit && v > 0xffffu)
+            {
+                units[0] = 0xd800u | (((v - 0x10000u) >> 10) & 0x3ffu);
+                units[1] = 0xdc00u | ((v - 0x10000u) & 0x3ffu);
+                n = 2u;
+            }
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                if (dp != NULL && out + width <= dp_cap)
+                {
+                    memcpy(dp + out, &units[k], width);
+                }
+                out += width;
+            }
+        }
+    }
+    if (out_range != NULL)
+    {
+        *out_range = *out_range || range;
+    }
+    return out;
 }
 
 BUSTER_WF_PRESERVE_COLD
