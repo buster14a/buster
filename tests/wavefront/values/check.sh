@@ -26,8 +26,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body cl_elide"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth cl_elide"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body nested_regs cl_elide"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth nested_regs cl_elide"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -244,6 +244,45 @@ if command -v objdump > /dev/null 2>&1; then
         awk -v f="<$fn>:" '$0 ~ f {p=1; next} /^$/ {p=0} p' "$out/pointee_addr.asm" > "$out/pa_fn.asm"
         if ! grep -Eq 'mov[[:space:]]+%rdi,-0x[0-9a-f]+\(%rbp\)' "$out/pa_fn.asm"; then
             echo "pointee_addr: $fn failed to spill address-taken param p to stack frame"
+            bad=$((bad + 1))
+        fi
+    done
+    objdump -d --no-show-raw-insn "$out/nested_regs-wf.o" > "$out/nested_regs.dis"
+    for spec in nr_for_inside:3 nr_nested_warm:5 nr_sibling_fors_reuse:3 nr_peak_after_pop:4 nr_volatile_nested_zero:0 nr_addr_taken_nested:3; do
+        fn="${spec%:*}"
+        want="${spec#*:}"
+        got=$(awk -v fn="$fn" '
+            $0 ~ ("<" fn ">:") { infn = 1; inpro = 1; np = 0; nr = 0; nrun = 0; next }
+            infn && /^$/ { infn = 0; inpro = 0 }
+            infn {
+                if (inpro) {
+                    if ($0 ~ /push.*%rbp/ || $0 ~ /mov.*%rsp,%rbp/) next
+                    if ($0 ~ /push.*%(rbx|r12|r13|r14|r15)/) { np++; next }
+                    inpro = 0
+                }
+                if ($0 ~ /mov[[:space:]]+-0x[0-9a-f]+\(%rbp\),%(rbx|r12|r13|r14|r15)$/) { nrun++; next }
+                if ($0 ~ /[[:space:]]leaveq?$/) { nr = nrun; nrun = 0; next }
+                nrun = 0
+            }
+            END { printf "%d:%d\n", np + 0, nr + 0 }
+        ' "$out/nested_regs.dis")
+        if [ "$got" != "$want:$want" ]; then
+            echo "nested_regs: $fn emitted pushes:reloads=$got, expected $want:$want"
+            bad=$((bad + 1))
+        fi
+    done
+    for fn in nr_for_inside nr_nested_warm nr_sibling_fors_reuse; do
+        body_rbp=$(awk -v fn="$fn" '
+            $0 ~ ("<" fn ">:") { infn = 1; next }
+            infn && /^$/ { infn = 0 }
+            infn && /\(%rbp\)/ {
+                if ($0 ~ /mov[[:space:]]+-0x[0-9a-f]+\(%rbp\),%(rbx|r12|r13|r14|r15)$/) next
+                cnt++
+            }
+            END { printf "%d\n", cnt + 0 }
+        ' "$out/nested_regs.dis")
+        if [ "$body_rbp" -ne 0 ]; then
+            echo "nested_regs: $fn still touched (%rbp) $body_rbp times in body"
             bad=$((bad + 1))
         fi
     done
