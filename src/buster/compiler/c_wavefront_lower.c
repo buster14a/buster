@@ -19820,6 +19820,14 @@ static uint32_t wf_try_defer_inline_lazy_cold(
     return next_p;
 }
 
+// A top-level initializer longer than a tile is lowered across tiles. Where a tile's part stops, braces (and in
+// principle parentheses) are still open, and the driver scans the rest of the tile again from depth 0
+// (wf_structure_tile at carry 0), so that tile's depths would be too low by the open count: they wrap below zero when
+// the initializer closes, and the `{` after it reads as 254 or more levels deep (#5453). The function therefore hands
+// back that many of its consumed tokens, rewritten as the open `{` and `(`: the next tile starts with them, its scan
+// starts at the true depths, and its part of the initializer starts after them (`stream_init_lead`). The open counts
+// are the tile's own depths at the stop, exact because each tile's scan starts at the true depth; the root `{` stays
+// open while the stream is active, and every open token lies before the stop, so the lead fits in the consumed part.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_eof)
 {
@@ -19828,6 +19836,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
     const uint32_t count = tile->count;
     const uint8_t* const kinds = tile->kind;
     const uint32_t stop_at = is_eof ? count : (count > 1024u ? count - 1024u : 0u);
+    p += eng->stream_init_lead;
 
     // 16-wide AVX-512 flat integer array fast lane (e.g. multi-megabyte embedded font/icon/LUT U8/U16/U32/U64 arrays).
     if (si->sp == 1u && si->st[0].is_array)
@@ -19903,7 +19912,20 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         wf_set_bind(eng, si->cur_name, wf_bind_sym(WF_SYM_GLOBAL_DATA, gty));
         si->active = false;
     }
-    return p;
+    uint32_t lead = 0u;
+    if (si->active && p > 0u)
+    {
+        const uint32_t open_b = tile->brace_depth[p - 1u];
+        const uint32_t open_p = tile->paren_depth[p - 1u];
+        if (open_b + open_p <= p)
+        {
+            lead = open_b + open_p;
+            memset(tile->kind + p - lead, WF_TOK_LBRACE, open_b);
+            memset(tile->kind + p - open_p, WF_TOK_LPAREN, open_p);
+        }
+    }
+    eng->stream_init_lead = (uint16_t)lead;
+    return p - lead;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -20119,6 +20141,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
                         si->root_unbounded = si->st[0].is_array && si->st[0].count == 0u;
+                        eng->stream_init_lead = 0u;
                         result = wf_stream_init_continue_cold(eng, p, false);
                     }
                 }
