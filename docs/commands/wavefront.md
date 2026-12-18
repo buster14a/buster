@@ -537,6 +537,15 @@ compiled them all.
     `&x` vs `#5278` pointees, sub-32 narrowing, `({ ... })`, and nested floats/doubles; `check.sh` verifies exact
     `objdump -d` push/reload counts and zero-frame-access loop bodies plus tile invariance from 16 to 80, and
     `san` compiles `nested_regs.c` under ASan+UBSan.
+  - `compact_encode.c` ([#5239](https://github.com/buster14a/buster/issues/5239)): branch-free AVX-512 compact
+    encodings in `wf_encode_flush` and `wf_encode_flush_sib_cold` (`disp0` and `disp8` with mandatory
+    `rbp`/`r13` `Mod=01 + disp8=0` and `rsp`/`r12` SIB `0x24`, `imm8` ALU/CMP/IMUL `0x83`/`0x6B` boundaries
+    `-129/-128/127/128`, `MOV_RI32` `0` -> `xor r32, r32` vs non-zero `C7` 32/64-bit sign-extension, bare REX
+    `0x40` omission preserving `spl`/`bpl`/`sil`/`dil` byte-register accesses and 2-byte `PUSH_R`, RIP-relative
+    32/64-bit relocation offset sync, and flushed large-frame prologue `sub rsp` patching). `check.sh` verifies
+    values against clang, checks `objdump -d` on `compact_encode-wf.o` (zero `(bad)` decodes, compact `xor`/
+    `disp0`/`disp8`/`imm8`/`0x0(%r13)`/`(%rsp)` SIB encodings, zero `%[abcd]h` misencodings), and verifies tile
+    invariance from 16 to 80; `san` compiles `compact_encode.c` under ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
