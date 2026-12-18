@@ -16,8 +16,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -139,6 +139,41 @@ fi
 if ! "$out/sl_iso/run-wf" > "$out/sl_iso/wf.txt" || ! cmp -s "$out/sl_iso/clang.txt" "$out/sl_iso/wf.txt"; then
     echo "static_linkage iso: linked multi-TU output differs from clang"
     bad=$((bad + 1))
+fi
+if command -v readelf > /dev/null 2>&1; then
+    readelf -Wr "$out/fold_reloc-wf.o" > "$out/fold_reloc.rela"
+    awk '/^Relocation section '\''\.rela\.text'\''/{p=1;next} /^Relocation section /{p=0} p' "$out/fold_reloc.rela" > "$out/fold_reloc.rela.text"
+    awk '/^Relocation section '\''\.rela\.data'\''/{p=1;next} /^Relocation section /{p=0} p' "$out/fold_reloc.rela" > "$out/fold_reloc.rela.data"
+    for folded in st_bwd st_bwd_2 st_bwd_8 st_fwd st_inl st_addr_target st_aliased st_even st_odd; do
+        if grep -Eq "[[:space:]]${folded}([[:space:]]|$)" "$out/fold_reloc.rela.text"; then
+            echo "fold_reloc: .rela.text still holds a relocation to STB_LOCAL .text symbol $folded"
+            bad=$((bad + 1))
+        fi
+    done
+    for kept_plt in glob_same_tu weak_same_tu weak_alias_fn ext_fn; do
+        if ! grep -Eq "R_X86_64_PLT32[[:space:]].*[[:space:]]${kept_plt}([[:space:]]|$)" "$out/fold_reloc.rela.text"; then
+            echo "fold_reloc: .rela.text lost R_X86_64_PLT32 relocation for $kept_plt"
+            bad=$((bad + 1))
+        fi
+    done
+    for kept_pc in glob_same_tu st_data st_bss; do
+        if ! grep -Eq "R_X86_64_PC32[[:space:]].*[[:space:]]${kept_pc}([[:space:]]|$)" "$out/fold_reloc.rela.text"; then
+            echo "fold_reloc: .rela.text lost R_X86_64_PC32 relocation for $kept_pc"
+            bad=$((bad + 1))
+        fi
+    done
+    for kept_data in st_bwd st_fwd; do
+        if ! grep -Eq "R_X86_64_64[[:space:]].*[[:space:]]${kept_data}([[:space:]]|$)" "$out/fold_reloc.rela.data"; then
+            echo "fold_reloc: .rela.data lost R_X86_64_64 relocation for $kept_data"
+            bad=$((bad + 1))
+        fi
+    done
+    printf 'static int fr_z(int x) { return x + 7; }\nint fr_zero_entry(int x) { return fr_z(x) + fr_z(x + 1); }\n' > "$out/fold_zero.c"
+    "$cc" -c -w "$out/fold_zero.c" -o "$out/fold_zero-wf.o"
+    if readelf -Wr "$out/fold_zero-wf.o" | grep -Eq 'R_X86_64_(PLT32|PC32)'; then
+        echo "fold_reloc: all-static unit still emitted PC32/PLT32 relocations"
+        bad=$((bad + 1))
+    fi
 fi
 refused=0
 nrefuse=0

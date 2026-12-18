@@ -2543,7 +2543,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             static const char* const vunits[] = {
                                 "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase",
                                 "unity", "wide", "zero_fill", "splice_skip", "str_subscript", "splice_token", "t1l_pp",
-                                "hide_chain", "elide", "static_linkage",
+                                "hide_chain", "elide", "static_linkage", "fold_reloc",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];

@@ -1214,6 +1214,266 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
     }
 }
 
+// #5292 (0C in-contract): resolve direct PC-relative .text -> .text relocations (R_X86_64_PLT32 / R_X86_64_PC32)
+// targeting STB_LOCAL symbols defined in .text directly into eng->text before ELF section layout, compacting
+// surviving relocations in order via AVX-512 register vpcompressq. Runs once in wf_build_elf (never in
+// wf_flush_and_patch_tile, where per-reloc scalar branches cost 2.7x-4.1x more cycles on Zen 5).
+// Preserves all STB_GLOBAL/STB_WEAK/SHN_UNDEF/cross-section/section-symbol/non-PC32-PLT32 relocations and .rela.data.
+// Memory contract: reads syms[0..sym_end), writes loc_off[0..sym_end) (reusing eng->sym_remap before remap population),
+// reads/compacts relocs[0..nrel) in place without touching elements >= nrel, and patches eng->text[off..off+3] only
+// when off <= eng->text_used - 4 and the exact signed 64-bit displacement fits int32_t.
+__attribute__((noinline))
+static void wf_fold_local_text_relocs(WfEngine* eng)
+{
+    _Static_assert(sizeof(WfObjSym) == 16u, "WfObjSym must be 16 bytes");
+    _Static_assert(offsetof(WfObjSym, value) == 4u, "WfObjSym.value offset");
+    _Static_assert(offsetof(WfObjSym, shndx) == 12u, "WfObjSym.shndx offset");
+    _Static_assert(offsetof(WfObjSym, bind) == 14u, "WfObjSym.bind offset");
+    _Static_assert(sizeof(WfObjReloc) == 16u, "WfObjReloc must be 16 bytes");
+    _Static_assert(offsetof(WfObjReloc, offset) == 0u, "WfObjReloc.offset offset");
+    _Static_assert(offsetof(WfObjReloc, sym_idx) == 4u, "WfObjReloc.sym_idx offset");
+    _Static_assert(offsetof(WfObjReloc, addend) == 8u, "WfObjReloc.addend offset");
+    _Static_assert(offsetof(WfObjReloc, type) == 12u, "WfObjReloc.type offset");
+
+    const uint32_t sym_end = eng->sym_count;
+    const uint32_t nrel = eng->reloc_count;
+    const WfObjSym* const syms = eng->syms;
+    uint32_t* const loc_off = eng->sym_remap;
+
+    const __m512i v_zero = _mm512_setzero_si512();
+    const __m512i v_max = _mm512_set1_epi32(-1);
+    const __m512i v_half_lim = _mm512_set1_epi32(0x40000000);
+    const __m512i v_mask24 = _mm512_set1_epi32(0x00ffffff);
+    const __m512i v_want_lt = _mm512_set1_epi32((int)((uint32_t)BUSTER_WF_SH_TEXT | ((uint32_t)STB_LOCAL << 16)));
+    const __m512i idx_13 = _mm512_setr_epi32(1, 5, 9, 13, 17, 21, 25, 29, 3, 7, 11, 15, 19, 23, 27, 31);
+
+    uint32_t min_lt = UINT32_MAX;
+    uint32_t max_lt = 0u;
+    bool large_text = eng->text_used > UINT32_C(0x40000000);
+
+    for (uint32_t si = 0u; si < sym_end; si += 16u)
+    {
+        const uint32_t rem = sym_end - si;
+        const bool full = rem >= 16u;
+        __m512i s0;
+        __m512i s1;
+        __m512i s2;
+        __m512i s3;
+        __mmask16 m_store = 0xffffu;
+        if (__builtin_expect(full, 1))
+        {
+            s0 = _mm512_load_si512((const void*)(syms + si));
+            s1 = _mm512_load_si512((const void*)(syms + si + 4u));
+            s2 = _mm512_load_si512((const void*)(syms + si + 8u));
+            s3 = _mm512_load_si512((const void*)(syms + si + 12u));
+        }
+        else
+        {
+            m_store = (__mmask16)((1u << rem) - 1u);
+            s0 = _mm512_maskz_loadu_epi32((__mmask16)(rem >= 4u ? 0xffffu : ((1u << (rem * 4u)) - 1u)), (const void*)(syms + si));
+            s1 = rem > 4u
+                     ? _mm512_maskz_loadu_epi32((__mmask16)(rem >= 8u ? 0xffffu : ((1u << ((rem - 4u) * 4u)) - 1u)), (const void*)(syms + si + 4u))
+                     : v_zero;
+            s2 = rem > 8u
+                     ? _mm512_maskz_loadu_epi32((__mmask16)(rem >= 12u ? 0xffffu : ((1u << ((rem - 8u) * 4u)) - 1u)), (const void*)(syms + si + 8u))
+                     : v_zero;
+            s3 = rem > 12u
+                     ? _mm512_maskz_loadu_epi32((__mmask16)((1u << ((rem - 12u) * 4u)) - 1u), (const void*)(syms + si + 12u))
+                     : v_zero;
+        }
+        // Index 0 is reserved (never a user symbol); keep loc_off[0] == UINT32_MAX.
+        const __mmask16 m_check = (__mmask16)(m_store & (si == 0u ? 0xfffeu : 0xffffu));
+        const __m512i t01 = _mm512_permutex2var_epi32(s0, idx_13, s1);
+        const __m512i t23 = _mm512_permutex2var_epi32(s2, idx_13, s3);
+        const __m512i v_val = _mm512_shuffle_i32x4(t01, t23, 0x44);
+        const __m512i v_meta = _mm512_shuffle_i32x4(t01, t23, 0xEE);
+        const __mmask16 m_sh = _mm512_mask_cmpeq_epi32_mask(m_check, _mm512_and_si512(v_meta, v_mask24), v_want_lt);
+        const __mmask16 m_lt = _mm512_mask_cmpneq_epu32_mask(m_sh, v_val, v_max);
+        const __m512i v_out = _mm512_mask_mov_epi32(v_max, m_lt, v_val);
+        if (__builtin_expect(full, 1))
+        {
+            _mm512_store_si512((void*)(loc_off + si), v_out);
+        }
+        else
+        {
+            _mm512_mask_storeu_epi32((void*)(loc_off + si), m_store, v_out);
+        }
+        if (m_lt != 0u)
+        {
+            if (min_lt == UINT32_MAX)
+            {
+                min_lt = si + (uint32_t)__builtin_ctz((uint32_t)m_lt);
+            }
+            max_lt = si + 31u - (uint32_t)__builtin_clz((uint32_t)m_lt);
+            if (__builtin_expect(_mm512_mask_cmpgt_epu32_mask(m_lt, v_val, v_half_lim) != 0u, 0))
+            {
+                large_text = true;
+            }
+        }
+    }
+
+    if (min_lt <= max_lt)
+    {
+        WfObjReloc* const relocs = eng->relocs;
+        uint8_t* const text = eng->text;
+        const uint32_t text_lim = eng->text_used - 4u;
+        uint32_t out_pos = 0u;
+
+        const __m512i v_plt32 = _mm512_set1_epi32((int)R_X86_64_PLT32);
+        const __m512i v_pc32 = _mm512_set1_epi32((int)R_X86_64_PC32);
+        const __m512i v_min_lt = _mm512_set1_epi32((int)min_lt);
+        const __m512i v_max_lt = _mm512_set1_epi32((int)max_lt);
+        const __m512i v_tlim = _mm512_set1_epi32((int)text_lim);
+        const __m512i idx_01 = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29);
+        const __m512i idx_23 = _mm512_setr_epi32(2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31);
+        uint32_t f_off[16] __attribute__((aligned(64)));
+        int32_t f_disp[16] __attribute__((aligned(64)));
+
+        for (uint32_t i = 0u; i < nrel; i += 16u)
+        {
+            const uint32_t rem = nrel - i;
+            const bool full = rem >= 16u;
+            __m512i r0;
+            __m512i r1;
+            __m512i r2;
+            __m512i r3;
+            __mmask16 m_valid = 0xffffu;
+            if (__builtin_expect(full, 1))
+            {
+                r0 = _mm512_load_si512((const void*)(relocs + i));
+                r1 = _mm512_load_si512((const void*)(relocs + i + 4u));
+                r2 = _mm512_load_si512((const void*)(relocs + i + 8u));
+                r3 = _mm512_load_si512((const void*)(relocs + i + 12u));
+            }
+            else
+            {
+                m_valid = (__mmask16)((1u << rem) - 1u);
+                r0 = _mm512_maskz_loadu_epi32((__mmask16)(rem >= 4u ? 0xffffu : ((1u << (rem * 4u)) - 1u)), (const void*)(relocs + i));
+                r1 = rem > 4u
+                         ? _mm512_maskz_loadu_epi32((__mmask16)(rem >= 8u ? 0xffffu : ((1u << ((rem - 4u) * 4u)) - 1u)), (const void*)(relocs + i + 4u))
+                         : v_zero;
+                r2 = rem > 8u
+                         ? _mm512_maskz_loadu_epi32((__mmask16)(rem >= 12u ? 0xffffu : ((1u << ((rem - 8u) * 4u)) - 1u)), (const void*)(relocs + i + 8u))
+                         : v_zero;
+                r3 = rem > 12u
+                         ? _mm512_maskz_loadu_epi32((__mmask16)((1u << ((rem - 12u) * 4u)) - 1u), (const void*)(relocs + i + 12u))
+                         : v_zero;
+            }
+
+            const __m512i t01 = _mm512_permutex2var_epi32(r0, idx_01, r1);
+            const __m512i t23 = _mm512_permutex2var_epi32(r2, idx_01, r3);
+            const __m512i u01 = _mm512_permutex2var_epi32(r0, idx_23, r1);
+            const __m512i u23 = _mm512_permutex2var_epi32(r2, idx_23, r3);
+
+            const __m512i v_off = _mm512_shuffle_i32x4(t01, t23, 0x44);
+            const __m512i v_sym = _mm512_shuffle_i32x4(t01, t23, 0xEE);
+            const __m512i v_add = _mm512_shuffle_i32x4(u01, u23, 0x44);
+            const __m512i v_typ = _mm512_shuffle_i32x4(u01, u23, 0xEE);
+
+            const __mmask16 m_type = (__mmask16)(_mm512_mask_cmpeq_epi32_mask(m_valid, v_typ, v_plt32) |
+                                                 _mm512_mask_cmpeq_epi32_mask(m_valid, v_typ, v_pc32));
+            const __mmask16 m_sym = _mm512_mask_cmpge_epu32_mask(_mm512_mask_cmple_epu32_mask(m_type, v_sym, v_max_lt), v_sym, v_min_lt);
+            const __mmask16 m_cand = _mm512_mask_cmple_epu32_mask(m_sym, v_off, v_tlim);
+
+            uint32_t m_fold = 0u;
+            if (m_cand != 0u)
+            {
+                const __m512i v_tval = _mm512_mask_i32gather_epi32(v_max, m_cand, v_sym, loc_off, 4);
+                m_fold = (uint32_t)_mm512_mask_cmpneq_epu32_mask(m_cand, v_tval, v_max);
+                if (m_fold != 0u)
+                {
+                    const __m512i v_disp = _mm512_add_epi32(_mm512_sub_epi32(v_tval, v_off), v_add);
+                    const __mmask16 m_add_ok = _mm512_mask_cmpge_epi32_mask((__mmask16)m_fold, _mm512_add_epi32(v_add, v_half_lim), v_zero);
+                    if (__builtin_expect(large_text || (uint32_t)m_add_ok != m_fold, 0))
+                    {
+                        uint32_t m_chk = large_text ? m_fold : (m_fold & ~(uint32_t)m_add_ok);
+                        while (m_chk != 0u)
+                        {
+                            const uint32_t lane = (uint32_t)__builtin_ctz(m_chk);
+                            const WfObjReloc* const r = relocs + i + lane;
+                            const int64_t disp64 = (int64_t)loc_off[r->sym_idx] + (int64_t)r->addend - (int64_t)r->offset;
+                            if (disp64 < INT32_MIN || disp64 > INT32_MAX)
+                            {
+                                m_fold &= ~(1u << lane);
+                            }
+                            m_chk &= m_chk - 1u;
+                        }
+                    }
+                    if (m_fold != 0u)
+                    {
+                        const uint32_t n_fold = (uint32_t)__builtin_popcount(m_fold);
+                        _mm512_store_si512((void*)f_off, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_off));
+                        _mm512_store_si512((void*)f_disp, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_disp));
+                        // Keep a single scalar loop: vectorization emits 88-uop vpscatterqd and 8x unroll adds a coin-flip n_fold >= 8 branch.
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+#endif
+                        for (uint32_t k = 0u; k < n_fold; k += 1u)
+                        {
+                            memcpy(text + f_off[k], &f_disp[k], 4u);
+                        }
+                    }
+                }
+            }
+
+            const uint32_t m_keep = (~m_fold) & (uint32_t)m_valid;
+            if (m_fold == 0u && out_pos == i)
+            {
+                out_pos += full ? 16u : rem;
+            }
+            else if (m_keep != 0u)
+            {
+                const uint32_t k32 = _pdep_u32(m_keep, UINT32_C(0x55555555)) * 3u;
+                const uint32_t c0 = (uint32_t)__builtin_popcount(m_keep & 0xfu);
+                const uint32_t c1 = (uint32_t)__builtin_popcount((m_keep >> 4) & 0xfu);
+                const uint32_t c2 = (uint32_t)__builtin_popcount((m_keep >> 8) & 0xfu);
+                const uint32_t c3 = (uint32_t)__builtin_popcount(m_keep >> 12);
+                const __m512i z0 = _mm512_maskz_compress_epi64((__mmask8)k32, r0);
+                const __m512i z1 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 8), r1);
+                const __m512i z2 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 16), r2);
+                const __m512i z3 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 24), r3);
+                if (__builtin_expect(full, 1))
+                {
+                    // Because out_pos <= i and each quarter keeps <= 4 entries, p3 + 4 <= i + 16 <= nrel.
+                    const uint32_t p0 = out_pos;
+                    const uint32_t p1 = p0 + c0;
+                    const uint32_t p2 = p1 + c1;
+                    const uint32_t p3 = p2 + c2;
+                    _mm512_storeu_si512((void*)(relocs + p0), z0);
+                    _mm512_storeu_si512((void*)(relocs + p1), z1);
+                    _mm512_storeu_si512((void*)(relocs + p2), z2);
+                    _mm512_storeu_si512((void*)(relocs + p3), z3);
+                    out_pos = p3 + c3;
+                }
+                else
+                {
+                    if (c0 != 0u)
+                    {
+                        _mm512_mask_storeu_epi64((void*)(relocs + out_pos), (__mmask8)((1u << (c0 * 2u)) - 1u), z0);
+                        out_pos += c0;
+                    }
+                    if (c1 != 0u)
+                    {
+                        _mm512_mask_storeu_epi64((void*)(relocs + out_pos), (__mmask8)((1u << (c1 * 2u)) - 1u), z1);
+                        out_pos += c1;
+                    }
+                    if (c2 != 0u)
+                    {
+                        _mm512_mask_storeu_epi64((void*)(relocs + out_pos), (__mmask8)((1u << (c2 * 2u)) - 1u), z2);
+                        out_pos += c2;
+                    }
+                    if (c3 != 0u)
+                    {
+                        _mm512_mask_storeu_epi64((void*)(relocs + out_pos), (__mmask8)((1u << (c3 * 2u)) - 1u), z3);
+                        out_pos += c3;
+                    }
+                }
+            }
+        }
+        eng->reloc_count = out_pos;
+    }
+}
+
 // The file driver can supply .data directly from its slab at write time.
 // Memory consumers always get the contiguous SysV x86-64 ET_REL object.
 __attribute__((noinline))
@@ -1267,6 +1527,11 @@ static bool wf_build_elf(WfEngine* eng)
                 asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, ts.type);
                 wf_set_ident_sym_idx(eng, al.alias_id, asym);
             }
+        }
+
+        if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
+        {
+            wf_fold_local_text_relocs(eng);
         }
 
         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
