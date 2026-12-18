@@ -29,8 +29,74 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth if_depth ucn brace_depth pragma_pack_body nested_regs compact_encode cl_elide esc_range scalar_excess str_char"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth brace_depth nested_regs compact_encode cl_elide scalar_excess"
+units="
+literals
+cond
+holes
+tiles
+dense
+pp_tmpl
+two_phase
+unity
+wide
+zero_fill
+counter_if
+counter_args
+splice_skip
+splice_skip_crlf
+str_subscript
+splice_token
+splice_token_crlf
+t1l_pp
+hide_chain
+elide
+static_linkage
+fold_reloc
+callee_save
+local_init
+fold64
+pointee_addr
+paren_depth
+if_depth
+ucn
+brace_depth
+pragma_pack_body
+nested_regs
+compact_encode
+cl_elide
+esc_range
+scalar_excess
+str_char
+"
+tiled="
+tiles
+dense
+pp_tmpl
+two_phase
+unity
+zero_fill
+counter_if
+counter_args
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+t1l_pp
+hide_chain
+elide
+static_linkage
+fold_reloc
+callee_save
+local_init
+fold64
+pointee_addr
+paren_depth
+brace_depth
+nested_regs
+compact_encode
+cl_elide
+scalar_excess
+"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
