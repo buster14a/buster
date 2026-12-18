@@ -21,11 +21,12 @@ to identify the limiting resource and validate progress toward that ceiling,
 while preserving correctness and generated-program quality.
 
 `main` holds the linker (`link-foreign` and `buster-ld`: the link
-representation, the import, the foreign linker and the executable writer) with
-the x86-64 encoder and the object writer that make its tests' programs
+representation, the import, the foreign linker and the executable writer), whose
+tests' programs clang assembles
 ([#5383](https://github.com/buster14a/buster/issues/5383) deleted the
-assembler, disassembler, x86 semantics, target tables and branch sizing, which
-no product used). The C compiler is the wavefront engine
+assembler, disassembler, x86 semantics, target tables and branch sizing, and
+[#5396](https://github.com/buster14a/buster/issues/5396) the x86-64 encoder and
+the object writer, which no product used). The C compiler is the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
 built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
 the earlier C compile path was deleted in
@@ -215,8 +216,8 @@ ownership rules](docs/commands/build.md#unity-test-dependencies).
 ## Data-parallel first
 
 Design every stage and every pull request data-parallel, vectorized and
-branch-free first, as `src/buster/compiler/x86_64_encoder.c` and the linker
-(`link.c`, `foreign*.c`) are built. The tools include masks over many items,
+branch-free first, as the linker (`link.c`, `foreign*.c`) and the wavefront
+compiler (`c_wavefront*.c`) are built. The tools include masks over many items,
 prefix sums, in-register permutes as table lookups, compress and expand,
 sorting and segmented scans, bitsets, nearest-smaller-values and pointer
 jumping. Each function has one
@@ -331,7 +332,6 @@ From the repository root, on the approved Linux Ryzen 7 9700X host:
 ./build/compiler test-lanes
 ./build/compiler benchmark-lanes
 ./build/compiler test-link
-./build/compiler test-object-writer --cross-check
 ./build/compiler test-import --cross-check
 ./build/compiler benchmark-import
 ./build/compiler test-executable
@@ -373,7 +373,6 @@ index](docs/commands/README.md#detailed-sections).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
-- `test-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.sh, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf, buster-wf-cc, wf_gates, wf_bench` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).

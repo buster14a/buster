@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The link representation: the compiler's encoded code and data as the object writer and the linker take them
+// The link representation: encoded code and data as the linker takes them
 // (docs/object-writer-and-linker.md, "Representation"). Four tables of column arrays, each indexed by a 32-bit id of its
 // own, in which id 0 means none and its record is zero:
 //   - Names (NameId): a spelling's bytes in the name arena, followed by a NUL for the ELF string tables, its length, and
@@ -10,7 +10,7 @@
 //   - Atoms (AtomId): what the linker places, and keeps or drops, as a whole (a function, a global object, a pool of
 //     string literals, a piece of a synthetic section): its class (BUSTER_LINK_CLASS_*, the output section it goes
 //     to), alignment, size, bytes (null for the zero-fill classes), unit (the translation unit or input it comes from,
-//     which is the object the object writer puts it in), the range of its fixups, and after layout its address.
+//     which is the object it comes from), the range of its fixups, and after layout its address.
 //   - Symbols (SymbolId): what binding is about: a name (or none, for a string literal or another local the code
 //     refers to only by id), the atom that defines it and the offset there (value), size, flags (ELF's type, binding
 //     and visibility: BUSTER_LINK_SYMBOL_*), source (where it is defined: BUSTER_LINK_SOURCE_*), and four columns the
@@ -22,10 +22,9 @@
 //     arithmetic. An addend outside int32 goes to a side table: the kind gets BUSTER_LINK_FIXUP_WIDE and the addend
 //     column holds the addend's index there. link_fixup_addend reads either.
 //
-// Who writes what: the front end and the code generator (and the test programs, link_program.c) add the records, and
-// define the symbols they added before their atoms existed; after that, only the linker writes, and only the columns
-// that are its own: atoms' address, and symbols' got_slot, dynamic_index, version and reference. The object writer
-// reads. The atoms' bytes are the code generator's until the executable's patching, which writes the fields in place.
+// Who writes what: the import (and a code generator, and the tests' links made by hand) add the records, and define
+// the symbols they added before their atoms existed; after that, only the linker writes, and only the columns that are
+// its own: atoms' address, and symbols' got_slot, dynamic_index, version and reference. The atoms' bytes are the code generator's until the executable's patching, which writes the fields in place.
 //
 // Memory: link_initialize pushes every column from one arena (link_capacity_bytes says how much), with room for the
 // counts it is given: count, place, fill, so the counts come first, from the front end or the test program's options.
@@ -33,7 +32,7 @@
 // table's capacity, or a name the name arena can't hold, fails and returns 0: nothing is truncated, and link->error
 // keeps the first failure.
 //
-// What the adds enforce, so that the object writer and the linker can rely on it:
+// What the adds enforce, so that the linker can rely on it:
 //   - Every id a record holds exists, and every record a table holds was added whole.
 //   - An atom of a zero-fill class has no bytes, and any other atom with a size has them. Alignments are powers of two
 //     up to 2^BUSTER_LINK_MAX_ALIGNMENT_LOG2.
@@ -55,21 +54,22 @@
 // records' rows gathered by their ids: it reads every record of a link that is about to be written, which a compile's
 // static hello world, whose runtime joins 12,000 fixups, paid for a record at a time (#2546).
 //
-// Code: link_add_code_fixups turns x86_encode's output into an atom's fixups (docs/object-writer-and-linker.md, "Fixups
-// from the encoder"). The code generator marks each instruction with a symbolic field (BUSTER_X86_FORM_FIXUP) and
-// gives a LinkReference per field: the target and the addend as the source has them, and the kind. x86_encode reports
-// each marked instruction's end, x86_fixup_distance says how far before the end the field starts, and a PC-relative
-// kind's addend loses that distance, since the processor measures from the instruction's end: -4 for call f and lea
-// rax, [rip + x], -5 for cmp byte ptr [rip + x], 1. The fields are zeroed in the atom's bytes, as GNU as writes them,
-// so that an object can be written from the bytes as they are and an executable patches over them.
+// Code: link_add_code_fixups turns a code generator's encoded instructions into an atom's fixups
+// (docs/object-writer-and-linker.md, "Fixups from the encoder"). The code generator marks each instruction with a
+// symbolic field (BUSTER_X86_FORM_FIXUP, x86_instruction.h) and gives a LinkReference per field: the target and the
+// addend as the source has them, and the kind, and each marked instruction's end in its bytes. The form's description
+// says how far before the end the field starts, and a PC-relative kind's addend loses that distance, since the
+// processor measures from the instruction's end: -4 for call f and lea rax, [rip + x], -5 for cmp byte ptr [rip + x], 1.
+// The fields are zero in the atom's bytes, as GNU as writes them, so that an executable patches over them. (#5396
+// deleted the encoder that made such bytes; the interface stays for the next code generator.)
 //
 // Lanes: the tables are plain columns, so a phase split across lanes counts its records per lane, has one lane reserve
 // each table's range (count += the total), and has each lane fill its own part of the columns (docs/object-writer-and-
 // linker.md, "Lanes", rule 3). The adds below are the one-lane path, which the first implementation and the test
 // programs use.
 //
-// main.c includes this file after x86_64_encoder.c and lane.c, whose X86Instruction, x86_fixup_distance and Arena it
-// uses. Layout, in this order:
+// main.c includes this file after lane.c, whose Arena it uses; it includes x86_instruction.h, whose X86Instruction
+// and form descriptions link_add_code_fixups reads. Layout, in this order:
 //   - API: the ids, the classes (BUSTER_LINK_CLASS_*), the symbol flags (BUSTER_LINK_SYMBOL_*) and sources
 //     (BUSTER_LINK_SOURCE_*), the fixup kinds (BUSTER_LINK_FIXUP_*), the instruction fields they patch (LinkField) and
 //     their properties (LinkFixupKind and link_fixup_kinds), LinkError, the tables (LinkNames, LinkAtoms, LinkSymbols,
@@ -89,6 +89,15 @@
 
 // CPU architecture dependent includes
 #include "host_isa.h"
+#include "buster/compiler/x86_instruction.h"
+
+// The helpers the linker's files share (the encoder defined them until #5396 deleted it).
+#ifndef BUSTER_ARRAY_LENGTH
+#define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
+#endif
+#define BUSTER_INLINE static inline __attribute__((always_inline))
+#define BUSTER_LIKELY(x) __builtin_expect(!!(x), 1)
+#define BUSTER_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
 // The linkage of the linker's entry points that main.c's units compile in one of them, their home, and call there
 // (main.c), in the modules that build on this file (import.c, runtime.c and executable.c): a unit of its own, such as
@@ -144,7 +153,7 @@ typedef uint32_t FixupId;
 // Symbol flags, laid out so that an Elf64_Sym's st_info is flags & BUSTER_LINK_SYMBOL_INFO and its st_other is
 // flags >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT: the type (STT_*) in bits 0 to 3, the binding (STB_*) in bits 4 and 5
 // and the visibility (STV_*) in bits 6 and 7, but for BUSTER_LINK_SYMBOL_UNIQUE, which an Elf64_Sym writes as
-// STB_GNU_UNIQUE (link_symbol_elf_info). The object writer makes the section and file symbols itself.
+// STB_GNU_UNIQUE (link_symbol_elf_info).
 #define BUSTER_LINK_SYMBOL_TYPE 0x0f
 #define BUSTER_LINK_SYMBOL_NOTYPE 0x00
 #define BUSTER_LINK_SYMBOL_OBJECT 0x01
@@ -612,7 +621,7 @@ struct LinkPriorities
 
 // Optional immutable section groups, published after the producer has built its atoms and symbols. Group 0 and
 // atom_groups[0] are null. Every other group belongs to one unit, and its atoms share its COMDAT selection. An absent
-// signature symbol (signature == 0 and signature_atom == 0) asks the object writer for a local NOTYPE symbol in
+// signature symbol (signature == 0 and signature_atom == 0) asks a writer of objects for a local NOTYPE symbol in
 // the group's own section. Otherwise signature is an ordinary Link symbol, or signature_atom identifies the section
 // whose STT_SECTION symbol is the signature. At most one of the two can be nonzero.
 #define BUSTER_LINK_GROUP_COMDAT 1u
@@ -675,7 +684,7 @@ struct LinkCapacity
 typedef struct LinkReference LinkReference;
 struct LinkReference
 {
-    // The instruction's index among those given to x86_encode, and which of its fields this is (an X86FixupField).
+    // The instruction's index among the code generator's, and which of its fields this is (an X86FixupField).
     uint32_t instruction;
     uint8_t field;
     // BUSTER_LINK_FIXUP_*, without BUSTER_LINK_FIXUP_WIDE.
@@ -731,8 +740,8 @@ static __attribute__((unused)) int64_t link_fixup_addend(const Link* link, Fixup
 // Gives `atom`, an init or fini array atom after every atom that has one, a priority up to 65535. Returns false if the
 // table is full, or the atom or the priority breaks those rules.
 static __attribute__((unused)) bool link_add_priority(Link* link, AtomId atom, uint32_t priority);
-// Adds the fixups of `atom`, whose bytes are x86_encode's output for `instructions` from the atom's start: one fixup
-// per reference. fixup_ends are the ends x86_encode reported for the instructions marked with BUSTER_X86_FORM_FIXUP, of
+// Adds the fixups of `atom`, whose bytes are `instructions` encoded from the atom's start: one fixup per reference.
+// fixup_ends are the ends of the instructions marked with BUSTER_X86_FORM_FIXUP in those bytes, of
 // which there are `marked`. References are sorted by instruction, and an instruction's displacement comes before its
 // immediate; every marked instruction has at least one, and every reference's instruction is marked. Returns false if
 // they don't match, or if a field isn't one its kind can patch (link_instruction_field and LinkFixupKind.fields; and

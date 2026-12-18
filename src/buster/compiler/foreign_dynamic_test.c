@@ -127,7 +127,7 @@ static bool foreign_dynamic_test_compile(const char* directory, ForeignTestTally
             object,
             0,
         };
-        bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && object_test_run(compile, output, errors) == 0;
+        bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && test_run(compile, output, errors) == 0;
         if (made && fixture->library != 0)
         {
             snprintf(library, sizeof(library), "%s/%s", directory, fixture->library);
@@ -148,7 +148,7 @@ static bool foreign_dynamic_test_compile(const char* directory, ForeignTestTally
                 fixture->version != 0 ? version_option : 0,
                 0,
             };
-            made = made && object_test_run(link, output, errors) == 0;
+            made = made && test_run(link, output, errors) == 0;
         }
         foreign_test_expect(tally, made, "compile original dynamic fixture", fixture->file);
         result = result && made;
@@ -299,7 +299,7 @@ static bool foreign_dynamic_test_run(const char* directory, char* executable, ui
         executable,
         0,
     };
-    const bool ran = object_test_run(arguments, output, errors) == 42;
+    const bool ran = test_run(arguments, output, errors) == 42;
     const String8 printed = foreign_test_read(arena, output);
     const char* expected = fixture == 3 ? "foreign dynamic\n" : "";
     return ran && printed.pointer != 0 && printed.length == strlen(expected) && memcmp(printed.pointer, expected, printed.length) == 0;
@@ -329,7 +329,7 @@ static void foreign_dynamic_test_oracles(ForeignTestTally* tally, const char* di
             arguments[2] = executable;
             memcpy(arguments + 3, line->theirs, (uint64_t)line->their_count * sizeof(char*));
             arguments[line->their_count + 3] = 0;
-            ready = object_test_run(arguments, output, errors) == 0;
+            ready = test_run(arguments, output, errors) == 0;
         }
         foreign_test_expect(tally, ready, "reference links dynamic foreign fixture", linkers[linker]);
         foreign_test_expect(tally, ready && foreign_dynamic_test_run(directory, executable, fixture, arena), "reference executes dynamic foreign fixture", linkers[linker]);

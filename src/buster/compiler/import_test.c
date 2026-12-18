@@ -6,17 +6,13 @@
 //
 //   build/compiler test-import [--seed N] [--cross-check]
 //
-// main.c includes this file after import.c and runtime.c, and after the object writer, whose objects the round trips
-// read back, and the encoder's tests, whose guarded mappings the page edges use. The checks, in this order:
-//   - Round trips: the object of every unit of test-link's programs (link_test_program_options), with and without
-//     function sections, and the object writer's unit of 33,000 functions in sections of their own (past
-//     SHN_LORESERVE sections: e_shnum and e_shstrndx in section 0, symbols through .symtab_shndx), each imported into a
-//     link of its own. Each section the object writer made of the unit's atoms becomes one atom, and each of the unit's
-//     atoms must be there, byte for byte, where the writer placed it (ObjectUnits.atom_section and atom_offset). Each
-//     symbol the unit defines must be at the same place, with the same name (".LC" and a number for the writer's
-//     unnamed locals), type, binding, visibility and size. Each fixup must be at the same place, of the same kind,
-//     pointing at the same place with the same addend: the writer may refer to a local through its section's symbol,
-//     which imports as an unnamed local at its atom's start, and to the unit's global and undefined symbols by name.
+// main.c includes this file after import.c, runtime.c, test_process.c and link_program.c, whose programs' objects the
+// round trips read back. The checks, in this order:
+//   - Round trips: the objects of every set of test-link's programs (link_test_program_options), with each function
+//     and variable in a section of its own and without, and a unit of 33,000 functions in sections of their own (past
+//     SHN_LORESERVE sections: e_shnum and e_shstrndx in section 0, symbols through .symtab_shndx), which clang
+//     assembles and link_program_generate imports into one link: each imports, the link passes link_check, and the
+//     many functions' sections each become an atom.
 //   - Objects made by hand (import_test_object): one with a section of every class the importer gives, sections it
 //     drops (.sframe with its relocations, .note.GNU-stack and .comment; the allocated .note.gnu.property it keeps
 //     as rodata, #4993), every kind of symbol (FILE, section
@@ -79,6 +75,8 @@
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 #define BUSTER_IMPORT_TEST_REPORTED 3
 #define BUSTER_IMPORT_TEST_ROUND_TRIP_FUNCTIONS 500
+// Functions each in a section of its own with its relocations' section: more sections than SHN_LORESERVE (0xff00).
+#define BUSTER_IMPORT_TEST_MANY_FUNCTIONS 33000
 // The unit the objects made by hand are imported as.
 #define BUSTER_IMPORT_TEST_UNIT 7
 
@@ -313,263 +311,54 @@ static bool import_test_link(Link* link, String8 bytes, Arena* arena)
     return import_object_capacity(bytes, &capacity, NULL).error == IMPORT_ERROR_NONE && link_initialize(link, arena, arena, capacity);
 }
 
-static bool import_test_same_name(const Link* a, NameId a_name, const Link* b, NameId b_name)
+// A program's objects, which link_program_generate assembles with clang and imports into one link, with each function
+// and variable in a section of its own or not: each must import, and the link they make pass link_check. Returns how
+// many objects it read, and with `text_atoms`, how many TEXT atoms they made.
+static uint64_t import_test_program(ImportTestTally* tally, LinkProgramOptions options, bool function_sections, uint64_t index, uint64_t* text_atoms)
 {
-    return a->names.length[a_name] == b->names.length[b_name] && memcmp(a->names.bytes[a_name], b->names.bytes[b_name], a->names.length[a_name]) == 0;
-}
-
-// The fixup of `atom` whose field is at `offset`, or 0: an atom's fixups are in offset order.
-static FixupId import_test_fixup_at(const Link* link, AtomId atom, uint64_t offset)
-{
-    const FixupId begin = link->atoms.fixup_begin[atom];
-    const uint32_t count = link->atoms.fixup_count[atom];
-    uint32_t low = 0;
-    uint32_t high = count;
-    while (low < high)
-    {
-        const uint32_t middle = low + (high - low) / 2;
-        if (link->fixups.offset[begin + middle] < offset)
-        {
-            low = middle + 1;
-        }
-        else
-        {
-            high = middle;
-        }
-    }
-    return low < count && link->fixups.offset[begin + low] == offset ? begin + low : 0;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Round trips
-
-// The imported link's defined symbols with names, by name's hash: open addressing, each slot a symbol or 0, a name's
-// symbols in id order along its probes.
-typedef struct ImportTestIndex ImportTestIndex;
-struct ImportTestIndex
-{
-    SymbolId* slots;
-    uint64_t mask;
-};
-
-static bool import_test_index(ImportTestIndex* index, const Link* link, Arena* arena)
-{
-    uint64_t capacity = 16;
-    while (capacity < 2 * (uint64_t)link->symbols.count)
-    {
-        capacity *= 2;
-    }
-    index->slots = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, capacity);
-    index->mask = capacity - 1;
-    if (index->slots != 0)
-    {
-        memset(index->slots, 0, capacity * sizeof(SymbolId));
-        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
-        {
-            const NameId name = link->symbols.name[symbol];
-            const bool indexed = name != 0 && link->symbols.atom[symbol] != 0;
-            uint64_t slot = link->names.hash[name] & index->mask;
-            while (indexed && index->slots[slot] != 0)
-            {
-                slot = (slot + 1) & index->mask;
-            }
-            index->slots[slot] = indexed ? symbol : index->slots[slot];
-        }
-    }
-    return index->slots != 0;
-}
-
-// The first imported symbol defined with the original's name, or 0.
-static SymbolId import_test_find(const ImportTestIndex* index, const Link* imported, const Link* original, NameId name)
-{
-    SymbolId result = 0;
-    bool searching = true;
-    for (uint64_t slot = original->names.hash[name] & index->mask; searching; slot = (slot + 1) & index->mask)
-    {
-        const SymbolId symbol = index->slots[slot];
-        const NameId other = imported->symbols.name[symbol];
-        const bool match = symbol != 0 && imported->names.hash[other] == original->names.hash[name] && import_test_same_name(imported, other, original, name);
-        result = match ? symbol : 0;
-        searching = symbol != 0 && !match;
-    }
-    return result;
-}
-
-// One unit's round trip: the original link and where the writer put its atoms, and the imported link with the atoms
-// the writer's sections became, which are the object's sections with atoms, in index order (ObjectUnits.atom_section
-// numbers the writer's sections from 0 in the order it made them).
-typedef struct ImportTestRoundTrip ImportTestRoundTrip;
-struct ImportTestRoundTrip
-{
-    const Link* original;
-    const ObjectUnits* units;
-    const Link* imported;
-    const AtomId* section_atoms;
-    uint32_t section_count;
-    ImportTestIndex index;
-};
-
-// Whether an original atom is in its copy, byte for byte where the writer put it, with each of its fixups at its place
-// of the same kind, pointing at the same place with the same addend; adds its fixups to *fixups.
-static bool import_test_same_atom(const ImportTestRoundTrip* trip, AtomId atom, uint64_t* fixups)
-{
-    const Link* original = trip->original;
-    const Link* imported = trip->imported;
-    const LinkAtoms* atoms = &original->atoms;
-    const LinkSymbols* symbols = &original->symbols;
-    const uint32_t section = trip->units->atom_section[atom];
-    const uint64_t offset = trip->units->atom_offset[atom];
-    const AtomId copy = section < trip->section_count ? trip->section_atoms[section] : 0;
-    const bool placed = copy != 0 && imported->atoms.class[copy] == atoms->class[atom] && offset + atoms->size[atom] <= imported->atoms.size[copy];
-    const bool zero_fill = link_class_is_zero_fill(atoms->class[atom]);
-    bool result = placed && (zero_fill || atoms->size[atom] == 0 || memcmp(imported->atoms.bytes[copy] + offset, atoms->bytes[atom], atoms->size[atom]) == 0);
-    for (uint32_t i = 0; result && i < atoms->fixup_count[atom]; i += 1)
-    {
-        const FixupId fixup = atoms->fixup_begin[atom] + i;
-        const FixupId found = import_test_fixup_at(imported, copy, offset + original->fixups.offset[fixup]);
-        const uint8_t kind = original->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
-        const SymbolId target = original->fixups.target[fixup];
-        const int64_t addend = link_fixup_addend(original, fixup);
-        const SymbolId imported_target = found != 0 ? imported->fixups.target[found] : 0;
-        const int64_t imported_addend = found != 0 ? link_fixup_addend(imported, found) : 0;
-        const bool local = (symbols->flags[target] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
-        result = found != 0 && (imported->fixups.kind[found] & BUSTER_LINK_FIXUP_KIND) == kind;
-        if (result && local)
-        {
-            // The same place: the original's atom and offset where the writer put them, or the copy's.
-            const AtomId target_atom = symbols->atom[target];
-            const uint64_t want = trip->units->atom_offset[target_atom] + symbols->value[target] + (uint64_t)addend;
-            const AtomId want_atom = trip->section_atoms[trip->units->atom_section[target_atom]];
-            const uint64_t have = imported->symbols.value[imported_target] + (uint64_t)imported_addend;
-            result = imported->symbols.atom[imported_target] == want_atom && have == want;
-        }
-        else if (result)
-        {
-            const NameId name = symbols->name[target];
-            const NameId imported_name = imported->symbols.name[imported_target];
-            result = imported_name != 0 && import_test_same_name(imported, imported_name, original, name) && imported_addend == addend;
-        }
-    }
-    *fixups += atoms->fixup_count[atom];
-    return result;
-}
-
-// Whether an original symbol with a name, defined in an atom, is defined in the copy at the same place with the same
-// flags and size.
-static bool import_test_same_symbol(const ImportTestRoundTrip* trip, SymbolId symbol)
-{
-    const LinkSymbols* symbols = &trip->original->symbols;
-    const Link* imported = trip->imported;
-    const AtomId atom = symbols->atom[symbol];
-    const SymbolId copy = import_test_find(&trip->index, imported, trip->original, symbols->name[symbol]);
-    const AtomId want_atom = trip->section_atoms[trip->units->atom_section[atom]];
-    const uint64_t want = trip->units->atom_offset[atom] + symbols->value[symbol];
-    return copy != 0 && imported->symbols.atom[copy] == want_atom && imported->symbols.value[copy] == want && imported->symbols.flags[copy] == symbols->flags[symbol] &&
-           imported->symbols.size[copy] == symbols->size[symbol];
-}
-
-// Checks one unit's object read back against the link it was written from.
-static void import_test_unit(ImportTestTally* tally, const Link* original, const ObjectUnits* units, uint32_t unit, String8 object_bytes, uint64_t index, Arena* arena)
-{
-    Link imported;
-    ImportObject object = { 0 };
-    const bool linked = import_test_link(&imported, object_bytes, arena);
-    const ImportResult result = linked ? import_object(&imported, object_bytes, unit, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &object) : import_test_result(IMPORT_ERROR_MEMORY, 0, 0, 0, 0, 0);
-    import_test_expect(tally, result.error == IMPORT_ERROR_NONE, "the object imports", index);
-    AtomId* section_atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, object.section_count + 1);
-    ImportTestRoundTrip trip = {
-        .original = original,
-        .units = units,
-        .imported = &imported,
-        .section_atoms = section_atoms,
-        .section_count = 0,
-    };
-    const bool ready = result.error == IMPORT_ERROR_NONE && section_atoms != 0 && import_test_index(&trip.index, &imported, arena);
-    for (uint32_t section = 1; ready && section < object.section_count; section += 1)
-    {
-        section_atoms[trip.section_count] = object.section_atoms[section];
-        trip.section_count += object.section_atoms[section] != 0 ? 1 : 0;
-    }
-    bool atoms_match = ready;
-    bool symbols_match = ready;
-    uint64_t fixups = 0;
-    for (AtomId atom = 1; ready && atom < original->atoms.count; atom += 1)
-    {
-        atoms_match = atoms_match && (original->atoms.unit[atom] != unit || import_test_same_atom(&trip, atom, &fixups));
-    }
-    for (SymbolId symbol = 1; ready && symbol < original->symbols.count; symbol += 1)
-    {
-        const AtomId atom = original->symbols.atom[symbol];
-        const bool own = atom != 0 && original->atoms.unit[atom] == unit && original->symbols.name[symbol] != 0;
-        symbols_match = symbols_match && (!own || import_test_same_symbol(&trip, symbol));
-    }
-    import_test_expect(tally, atoms_match, "each atom's bytes where the writer put them, and its fixups", index);
-    import_test_expect(tally, symbols_match, "each symbol at its place, with its flags and size", index);
-    import_test_expect(tally, ready && imported.fixups.count == fixups + 1, "no other fixups", index);
-}
-
-// The objects of a program's units, with function sections or not as `first_sections` to 1 say, read back.
-static uint64_t import_test_program(ImportTestTally* tally, LinkProgramOptions options, uint32_t first_sections, uint64_t index, Arena* arena)
-{
-    const uint64_t position = arena->length;
     LinkProgram program;
-    ObjectUnits units;
-    ObjectSymbols symbols;
-    uint64_t objects = 0;
+    options.function_sections = function_sections;
     const bool generated = link_program_generate(&program, options);
-    const bool prepared = generated && object_prepare(&units, &program.link, options.units, arena) && object_map_symbols(&symbols, &program.link, arena);
-    import_test_expect(tally, prepared, "the program and its units", index);
-    for (uint32_t sections = first_sections; prepared && sections < 2; sections += 1)
+    import_test_expect(tally, generated, "the program's objects, imported", index);
+    if (!generated)
     {
-        const ObjectOptions object_options = {
-            .function_sections = sections == 1,
-        };
-        for (uint32_t unit = 0; unit < units.count; unit += 1)
-        {
-            char source[64];
-            const uint64_t object_position = arena->length;
-            const Object built = object_build(&program.link, &units, &symbols, unit, object_options, object_test_source_name(source, sizeof(source), unit), arena);
-            const String8 bytes = {
-                .pointer = (char*)built.bytes,
-                .length = built.size,
-            };
-            import_test_expect(tally, built.error == OBJECT_ERROR_NONE, "the object", index);
-            if (built.error == OBJECT_ERROR_NONE)
-            {
-                import_test_unit(tally, &program.link, &units, unit, bytes, index, arena);
-                objects += 1;
-            }
-            arena_pop_to(arena, object_position);
-        }
+        printf("  round trips: %s, error %d\n", program.problem, program.link.error);
     }
-    if (generated)
+    uint64_t text = 0;
+    for (AtomId atom = 1; generated && atom < program.link.atoms.count; atom += 1)
     {
-        link_program_release(&program);
+        text += program.link.atoms.class[atom] == BUSTER_LINK_CLASS_TEXT ? 1 : 0;
     }
-    arena_pop_to(arena, position);
-    return objects;
+    *text_atoms = text;
+    link_program_release(&program);
+    return generated ? options.units : 0;
 }
 
 static bool import_test_round_trips(uint64_t seed, Arena* arena)
 {
+    (void)arena;
     ImportTestTally tally = {
         .check = "round trips",
     };
     LinkProgramOptions options[BUSTER_LINK_TEST_PROGRAMS];
     link_test_program_options(options, seed, BUSTER_IMPORT_TEST_ROUND_TRIP_FUNCTIONS);
     uint64_t objects = 0;
+    uint64_t text = 0;
     for (uint32_t i = 0; i < BUSTER_LINK_TEST_PROGRAMS; i += 1)
     {
-        objects += import_test_program(&tally, options[i], 0, i, arena);
+        objects += import_test_program(&tally, options[i], false, i, &text);
+        objects += import_test_program(&tally, options[i], true, i, &text);
     }
-    // The object writer's unit past SHN_LORESERVE sections.
+    // A unit of more functions, each in a section of its own, than SHN_LORESERVE: e_shnum and e_shstrndx in section 0,
+    // symbols through .symtab_shndx.
     LinkProgramOptions many = link_program_default_options();
     many.seed = seed;
     many.units = 1;
-    many.functions = BUSTER_OBJECT_TEST_MANY_FUNCTIONS;
+    many.functions = BUSTER_IMPORT_TEST_MANY_FUNCTIONS;
     many.filler = 0;
-    objects += import_test_program(&tally, many, 1, BUSTER_LINK_TEST_PROGRAMS, arena);
-    printf("  %llu objects read back, one of %u functions in sections of their own\n", (unsigned long long)objects, BUSTER_OBJECT_TEST_MANY_FUNCTIONS);
+    objects += import_test_program(&tally, many, true, BUSTER_LINK_TEST_PROGRAMS, &text);
+    import_test_expect(&tally, text >= BUSTER_IMPORT_TEST_MANY_FUNCTIONS, "an atom for each of the many functions' sections", BUSTER_LINK_TEST_PROGRAMS);
+    printf("  %llu objects read back, one of %u functions in sections of their own\n", (unsigned long long)objects, BUSTER_IMPORT_TEST_MANY_FUNCTIONS);
     return import_test_report(&tally);
 }
 #endif
@@ -1457,34 +1246,37 @@ static void import_test_common(ImportTestTally* tally, const ImportTestFile* bas
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
-// A round trip of common symbols (#1849): a link of a common's atom of 24 bytes aligned to 16 and a function that refers
-// to it, which the object writer writes as SHN_COMMON (its value 16) with the function's relocation against it, imports
-// as the same common, the relocation's fixup against it.
+// A round trip of common symbols (#1849): a function that reads a common of 24 bytes aligned to 16, which clang
+// assembles as SHN_COMMON (its value 16) with the function's relocation against it, imports as a common of its own
+// atom, the relocation's fixup against it.
 static void import_test_common_trip(ImportTestTally* tally, Arena* arena)
 {
     const uint64_t length = arena->length;
-    static const uint8_t code[] = { 0x8b, 0x05, 0, 0, 0, 0, 0xc3 };
-    const LinkCapacity room = { .names = 4, .atoms = 4, .symbols = 4, .fixups = 4 };
-    Link link;
-    bool built = link_initialize(&link, arena, arena, room);
-    const NameId common_name = built ? link_add_name(&link, (const uint8_t*)"shared_common", 13) : 0;
-    const NameId function_name = built ? link_add_name(&link, (const uint8_t*)"reader", 6) : 0;
-    const AtomId common_atom = common_name != 0 ? link_add_atom(&link, BUSTER_LINK_CLASS_BSS, 4, 24, 0, 0) : 0;
-    const AtomId text = common_atom != 0 ? link_add_atom(&link, BUSTER_LINK_CLASS_TEXT, 4, sizeof(code), (uint8_t*)code, 0) : 0;
-    const SymbolId common = text != 0 ? link_add_symbol(&link, common_name, common_atom, 0, 24, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_COMMON,
-                                                         BUSTER_LINK_SOURCE_PROGRAM) : 0;
-    const SymbolId reader = common != 0 ? link_add_symbol(&link, function_name, text, 0, sizeof(code), BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION,
-                                                           BUSTER_LINK_SOURCE_PROGRAM) : 0;
-    built = reader != 0 && link_add_fixup(&link, text, 2, BUSTER_LINK_FIXUP_PC32, common, -4) != 0;
-    ObjectUnits units;
-    ObjectSymbols symbols;
-    built = built && object_prepare(&units, &link, 1, arena) && object_map_symbols(&symbols, &link, arena);
-    const Object object = built ? object_build(&link, &units, &symbols, 0, (ObjectOptions){ 0 }, BUSTER_S8("common.c"), arena) : (Object){ .error = OBJECT_ERROR_FULL };
-    const String8 bytes = { .pointer = (char*)object.bytes, .length = object.size };
+    static const char source[] = "\t.text\n\t.globl\treader\n\t.type\treader,@function\nreader:\n\tmovl\tshared_common(%rip), %eax\n\tret\n"
+                                 "\t.size\treader, .-reader\n\t.comm\tshared_common,24,16\n\t.section\t.note.GNU-stack,\"\",@progbits\n";
+    char source_path[BUSTER_TEST_PATH_BYTES];
+    char object_path[BUSTER_TEST_PATH_BYTES];
+    char log_path[BUSTER_TEST_PATH_BYTES];
+    const char* directory = oracle_temporary_directory();
+    snprintf(source_path, sizeof(source_path), "%s/buster-import-common-%d.s", directory, (int)getpid());
+    snprintf(object_path, sizeof(object_path), "%s/buster-import-common-%d.o", directory, (int)getpid());
+    snprintf(log_path, sizeof(log_path), "%s/buster-import-common-%d.log", directory, (int)getpid());
+    FILE* file = fopen(source_path, "w");
+    const bool written = file != 0 && fputs(source, file) >= 0;
+    if (file != 0)
+    {
+        fclose(file);
+    }
+    char* arguments[] = { BUSTER_TEST_CC, "-c", source_path, "-o", object_path, 0 };
+    const bool assembled = written && test_run(arguments, log_path, log_path) == 0;
+    const String8 bytes = assembled ? test_read_file(arena, object_path) : (String8){ 0 };
+    unlink(source_path);
+    unlink(object_path);
+    unlink(log_path);
     LinkCapacity capacity = { 0 };
     Link imported;
     ImportObject imported_object;
-    bool read = object.error == OBJECT_ERROR_NONE && import_object_capacity(bytes, &capacity, NULL).error == IMPORT_ERROR_NONE &&
+    bool read = bytes.pointer != 0 && import_object_capacity(bytes, &capacity, NULL).error == IMPORT_ERROR_NONE &&
                 link_initialize(&imported, arena, arena, capacity);
     read = read && import_object(&imported, bytes, 0, BUSTER_LINK_SOURCE_FOREIGN_OBJECT, arena, &imported_object).error == IMPORT_ERROR_NONE;
     SymbolId found = 0;

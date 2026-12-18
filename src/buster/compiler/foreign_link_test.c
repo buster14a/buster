@@ -155,7 +155,7 @@ static bool foreign_link_test_compile(const char* directory, ForeignTestTally* t
             0,
         };
         const bool written = foreign_test_write(source, fixture->text, strlen(fixture->text));
-        const bool compiled = written && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = written && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "compile handoff fixture", fixture->name);
         result = compiled && result;
     }
@@ -169,7 +169,7 @@ static bool foreign_link_test_compile(const char* directory, ForeignTestTally* t
     snprintf(object, sizeof(object), "%s/fl_sections.o", directory);
     char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
     const bool written = foreign_test_write(source, section_source, strlen(section_source));
-    const bool compiled = written && object_test_run(arguments, output, errors) == 0;
+    const bool compiled = written && test_run(arguments, output, errors) == 0;
     foreign_test_expect(tally, compiled, "compile section family fixture", BUSTER_TEST_CC);
     result = compiled && result;
     return result;
@@ -349,13 +349,13 @@ static void foreign_link_test_oracles(ForeignTestTally* tally, const char* direc
         {
             arguments[6 + j] = inputs[j];
         }
-        const bool linked = object_test_run(arguments, output, errors) == 0;
+        const bool linked = test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, linked, "reference links handoff fixture", linkers[i]);
         char* run[] = {
             executable,
             0,
         };
-        foreign_test_expect(tally, linked && object_test_run(run, output, errors) == 42, "reference executes handoff fixture", linkers[i]);
+        foreign_test_expect(tally, linked && test_run(run, output, errors) == 42, "reference executes handoff fixture", linkers[i]);
     }
 }
 
@@ -426,7 +426,7 @@ static void foreign_link_test_program(ForeignTestTally* tally, const char* direc
                     destination,
                     0,
                 };
-                foreign_test_expect(tally, emitted && object_test_run(run, output, errors) == 42, "execute converted relocations and winners", detail);
+                foreign_test_expect(tally, emitted && test_run(run, output, errors) == 42, "execute converted relocations and winners", detail);
                 String8 bytes = emitted ? foreign_test_read(arena, destination) : (String8){ 0 };
                 const char* unwind = emitted && bytes.pointer != 0 ? executable_test_unwind(&converted.link, bytes, BUSTER_EXECUTABLE_BASE, foreign.object_count, &written) : "no output";
                 foreign_test_expect(tally, unwind == 0, "independent walk and lookup validate retained unwind ranges", unwind);
@@ -579,7 +579,7 @@ static bool foreign_link_test_generated(const char* directory, Arena* arena, con
         char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, options.units);
         char prefix[64];
         snprintf(prefix, sizeof(prefix), "fl_generated_%u", sizes[p]);
-        bool ready = generated && paths != 0 && arguments != 0 && foreign_test_write_program(&program.link, options.units, directory, prefix, paths, arena);
+        bool ready = generated && paths != 0 && arguments != 0 && foreign_test_write_program(&program, options.units, directory, prefix, paths, arena);
         uint64_t input_bytes = 0;
         for (uint32_t u = 0; ready && u < options.units; u += 1)
         {

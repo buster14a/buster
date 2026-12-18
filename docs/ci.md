@@ -774,7 +774,8 @@ builds that each test their own binary.
 **Evidence and verdict.** Before its suite, an item's candidate confirms that
 `host_isa.h` takes the build's target and runs the vector kernel check
 (`tools/ci/vector-kernels.sh`): `test-link`'s checks of the link
-representation, whose programs the vector encoder encodes, which must pass on
+representation, whose programs' objects the vector import reads (the vector
+encoder encoded them until #5396 deleted it), which must pass on
 this CPU (`test-x86-encoder` until #5383 deleted it; until #5156 deleted the
 lexer, `benchmark-lexer` on `x86_64_encoder.c`).
 Once every step passed, it uploads its evidence

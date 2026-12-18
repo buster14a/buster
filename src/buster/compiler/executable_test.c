@@ -595,12 +595,14 @@ static uint64_t executable_test_file_offset(const ExecutableTestImage* image, ui
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-// Native LOADs share one mapping base, even without intermediate segments. Gaps between their file bytes are zero.
+// Native LOADs share one mapping base, even without intermediate segments. Gaps between their file bytes are zero, but
+// for int3 after the code's segment.
 static bool executable_test_load_gaps(String8 file, uint64_t base)
 {
     const ExecutableTestImage image = executable_test_image_of(file, base != 0 ? ET_EXEC : ET_DYN);
     bool result = image.valid;
     uint64_t previous_end = 0;
+    bool after_code = false;
     for (uint32_t i = 0; result && i < image.header->e_phnum; i += 1)
     {
         const Elf64_Phdr* segment = &image.program_headers[i];
@@ -608,11 +610,14 @@ static bool executable_test_load_gaps(String8 file, uint64_t base)
         {
             result = segment->p_vaddr >= base && segment->p_vaddr - base == segment->p_offset && segment->p_offset >= previous_end &&
                      segment->p_offset <= file.length && segment->p_filesz <= file.length - segment->p_offset;
+            // The gap after the code's segment may hold int3 too, as lld pads it: the fill of .text's alignment after its
+            // last atom runs on to the next segment.
             for (uint64_t at = previous_end; result && at < segment->p_offset; at += 1)
             {
-                result = file.pointer[at] == 0;
+                result = file.pointer[at] == 0 || (after_code && (uint8_t)file.pointer[at] == BUSTER_EXECUTABLE_INT3);
             }
             previous_end = segment->p_offset + segment->p_filesz;
+            after_code = (segment->p_flags & PF_X) != 0;
         }
     }
     return result;
@@ -1738,6 +1743,58 @@ static void executable_test_refer(ExecutableTestCode* code, X86Instruction instr
     executable_test_add(code, instruction);
 }
 
+// The bytes of one instruction of the few forms these tests' code has, GNU as's encoding (#5396 deleted the encoder):
+// mov r32, imm32; mov r64, [rip + disp32]; call and jmp rel32; call [rip + disp32]; syscall; ret. Writes them at
+// `output` and returns their length, 0 for any other instruction.
+static uint32_t executable_test_encode(const X86Instruction* instruction, uint8_t* output)
+{
+    const uint32_t form = instruction->form & BUSTER_X86_FORM_NUMBER;
+    const bool rip = instruction->mode == BUSTER_X86_MEMORY_RIP;
+    const int32_t displacement = instruction->displacement;
+    uint32_t result = 0;
+    if (form == X86_FORM_MOV_R32_IMM32 && instruction->mode == BUSTER_X86_REGISTER_DIRECT)
+    {
+        const bool extended = instruction->rm >= 8;
+        output[0] = 0x41;
+        output[extended ? 1 : 0] = (uint8_t)(0xb8 + (instruction->rm & 7));
+        memcpy(output + (extended ? 2 : 1), &instruction->immediate, 4);
+        result = extended ? 6 : 5;
+    }
+    else if (form == X86_FORM_MOV_R64_RM64 && rip)
+    {
+        output[0] = (uint8_t)(0x48 | (instruction->reg >= 8 ? 0x04 : 0));
+        output[1] = 0x8b;
+        output[2] = (uint8_t)(0x05 | ((instruction->reg & 7) << 3));
+        memcpy(output + 3, &displacement, 4);
+        result = 7;
+    }
+    else if (form == X86_FORM_CALL_REL32 || form == X86_FORM_JMP_REL32)
+    {
+        output[0] = form == X86_FORM_CALL_REL32 ? 0xe8 : 0xe9;
+        memcpy(output + 1, &displacement, 4);
+        result = 5;
+    }
+    else if (form == X86_FORM_CALL_RM64 && rip)
+    {
+        output[0] = 0xff;
+        output[1] = 0x15;
+        memcpy(output + 2, &displacement, 4);
+        result = 6;
+    }
+    else if (form == X86_FORM_SYSCALL)
+    {
+        output[0] = 0x0f;
+        output[1] = 0x05;
+        result = 2;
+    }
+    else if (form == X86_FORM_RET)
+    {
+        output[0] = 0xc3;
+        result = 1;
+    }
+    return result;
+}
+
 // A TEXT atom of `size` bytes (a multiple of 16), int3 but for the runs of code, which don't overlap and are in order,
 // defining `symbol` at its start: its id, or 0.
 static AtomId executable_test_code(ExecutableTestLink* test, uint64_t size, ExecutableTestCode* runs, uint32_t run_count, SymbolId symbol)
@@ -1757,9 +1814,20 @@ static AtomId executable_test_code(ExecutableTestLink* test, uint64_t size, Exec
     for (uint32_t run = 0; atom != 0 && run < run_count; run += 1)
     {
         ExecutableTestCode* code = &runs[run];
-        uint8_t encoded[BUSTER_X86_ENCODER_CAPACITY(BUSTER_EXECUTABLE_TEST_MAX_CODE)];
-        uint32_t run_ends[BUSTER_X86_ENCODER_FIXUP_CAPACITY(BUSTER_EXECUTABLE_TEST_MAX_CODE)];
-        const int64_t length = x86_encode(code->instructions, code->instruction_count, encoded, sizeof(encoded), 0, run_ends);
+        uint8_t encoded[16 * BUSTER_EXECUTABLE_TEST_MAX_CODE];
+        uint32_t run_ends[BUSTER_EXECUTABLE_TEST_MAX_CODE];
+        int64_t length = 0;
+        uint32_t marked = 0;
+        for (uint32_t i = 0; length >= 0 && i < code->instruction_count; i += 1)
+        {
+            const uint32_t bytes_of = executable_test_encode(&code->instructions[i], encoded + length);
+            length = bytes_of != 0 ? length + bytes_of : -1;
+            if (length >= 0 && (code->instructions[i].form & BUSTER_X86_FORM_FIXUP) != 0)
+            {
+                run_ends[marked] = (uint32_t)length;
+                marked += 1;
+            }
+        }
         atom = length >= 0 && code->offset + (uint64_t)length <= size ? atom : 0;
         if (atom != 0)
         {
@@ -5047,10 +5115,6 @@ static int run_executable_tests(int argc, char** argv)
     else if (length <= 0 || (uint64_t)length + 64 >= sizeof(directory.path) || mkdtemp(directory.path) == 0)
     {
         fprintf(stderr, "test-executable: can't make a directory in %s\n", parent);
-    }
-    else if (!x86_encoder_initialized && !x86_encoder_initialize())
-    {
-        fprintf(stderr, "the encoder's templates can't be built\n");
     }
     else
     {

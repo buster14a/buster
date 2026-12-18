@@ -175,7 +175,7 @@ static bool foreign_link_order_test_compile(ForeignTestTally* tally, const char*
         const bool available = test_fixture_path(source, sizeof(source), "tests/foreign/link-order", relative) && access(source, R_OK) == 0;
         snprintf(object, sizeof(object), "%s/%s.o", directory, fixture);
         char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
-        const bool compiled = available && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = available && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "assemble link order fixture", fixture);
         result = compiled && result;
     }
@@ -252,7 +252,7 @@ static int foreign_link_order_test_link(const char* directory, const ForeignLink
             }
         }
         arguments[count] = 0;
-        status = object_test_run(arguments, out, errors);
+        status = test_run(arguments, out, errors);
     }
     return status;
 }

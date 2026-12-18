@@ -458,9 +458,9 @@ static uint64_t inflate_test_gzip(const char* directory, const uint8_t* input, u
         0,
     };
     const uint64_t mark = arena->length;
-    if (written && object_test_run(arguments, compressed, "/dev/null") == 0)
+    if (written && test_run(arguments, compressed, "/dev/null") == 0)
     {
-        const String8 file = object_test_read_file(arena, compressed);
+        const String8 file = test_read_file(arena, compressed);
         const uint8_t* bytes = (const uint8_t*)file.pointer;
         // The header: the magic, DEFLATE, no flags (-n leaves out the name); the trailer: CRC-32 and the size.
         const bool plain = file.pointer != 0 && file.length >= 18 && bytes[0] == 0x1f && bytes[1] == 0x8b && bytes[2] == 8 && bytes[3] == 0;
@@ -586,7 +586,7 @@ static int run_inflate_tests(int argc, char** argv)
         };
         if (!keep)
         {
-            object_test_run(remove, "/dev/null", "/dev/null");
+            test_run(remove, "/dev/null", "/dev/null");
         }
         else
         {

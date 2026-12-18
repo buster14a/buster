@@ -821,7 +821,7 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
             files->objects[f],
             0,
         };
-        const bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && object_test_run(arguments, output, errors) == 0;
+        const bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, made, "assemble original driver fixture", fixture->name);
         ready = ready && made;
     }
@@ -876,7 +876,7 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
             library,
             0,
         };
-        ready = object_test_run(arguments, output, errors) == 0;
+        ready = test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, ready, "link original driver DSO", library);
     }
     for (uint32_t k = 0; ready && k < 2; k += 1)
@@ -898,7 +898,7 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
             files->clash[k],
             0,
         };
-        ready = (mkdir(library_directory, 0755) == 0 || errno == EEXIST) && object_test_run(arguments, output, errors) == 0;
+        ready = (mkdir(library_directory, 0755) == 0 || errno == EEXIST) && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, ready, "link a driver DSO by another's soname", files->clash[k]);
     }
     // A script that names libfdriver_pick.so by a link whose name has spaces, in double quotes (#4199).
@@ -922,8 +922,8 @@ static bool foreign_driver_test_same(String8 left, String8 right)
 
 // Execute the output path directly: env would parse a path containing '=' as another assignment. Borrow every
 // inherited entry except LD_LIBRARY_PATH, replacing all its occurrences without changing the process environment.
-// Returns the exit status, or -1, as object_test_run_status does, with how the run ended in `run`.
-static int foreign_driver_test_run_status(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena, ObjectTestRun* run)
+// Returns the exit status, or -1, as test_run_status does, with how the run ended in `run`.
+static int foreign_driver_test_run_status(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena, TestRun* run)
 {
     const uint64_t saved = arena->length;
     char library_path[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
@@ -949,11 +949,11 @@ static int foreign_driver_test_run_status(const char* directory, const char* exe
         environment[used] = library_path;
         environment[used + 1] = 0;
         char* arguments[] = { (char*)executable, 0 };
-        result = object_test_run_status(arguments, output, errors, environment, run);
+        result = test_run_status(arguments, output, errors, environment, run);
     }
     else
     {
-        *run = (ObjectTestRun){
+        *run = (TestRun){
             .spawn_error = ENOMEM,
         };
     }
@@ -963,13 +963,13 @@ static int foreign_driver_test_run_status(const char* directory, const char* exe
 
 static int foreign_driver_test_run(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena)
 {
-    ObjectTestRun run;
+    TestRun run;
     return foreign_driver_test_run_status(directory, executable, output, errors, arena, &run);
 }
 
 // How `run` ended, into `text`: the spawn's error, waitpid's, the timeout, the signal or the exit status, and then the
 // first line of what the program wrote to the file at `errors`, read from `arena` (and popped), if it wrote any.
-static void foreign_driver_test_describe(const ObjectTestRun* run, const char* errors, Arena* arena, char* text, uint64_t capacity)
+static void foreign_driver_test_describe(const TestRun* run, const char* errors, Arena* arena, char* text, uint64_t capacity)
 {
     int length = 0;
     if (run->spawn_error != 0)
@@ -982,7 +982,7 @@ static void foreign_driver_test_describe(const ObjectTestRun* run, const char* e
     }
     else if (run->timed_out)
     {
-        length = snprintf(text, capacity, "still running after %u s, killed", (unsigned)BUSTER_OBJECT_TEST_RUN_SECONDS);
+        length = snprintf(text, capacity, "still running after %u s, killed", (unsigned)BUSTER_TEST_RUN_SECONDS);
     }
     else if (WIFSIGNALED(run->status))
     {
@@ -1008,7 +1008,7 @@ static void foreign_driver_test_describe(const ObjectTestRun* run, const char* e
 // (foreign_driver_test_describe), so that a failure seen once, in a merge queue's candidate, says which way it failed.
 static void foreign_driver_test_expect_runs(ForeignTestTally* tally, bool ready, const char* what, const char* name, const char* directory, const char* executable, const char* output, const char* errors, Arena* arena)
 {
-    ObjectTestRun run = { 0 };
+    TestRun run = { 0 };
     const int status = ready ? foreign_driver_test_run_status(directory, executable, output, errors, arena, &run) : -1;
     char detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 512];
     char how[384];
@@ -1025,17 +1025,17 @@ static void foreign_driver_test_expect_runs(ForeignTestTally* tally, bool ready,
 }
 
 // Runs link-foreign's command line `arguments` (from /proc/self/exe) with stdout and stderr in the files at `output` and
-// `errors` and the null-terminated `environment`, for up to BUSTER_OBJECT_TEST_RUN_SECONDS, as
-// object_test_run_environment does, but traced: stopped at the start of its exit (PTRACE_O_TRACEEXIT), before its
+// `errors` and the null-terminated `environment`, for up to BUSTER_TEST_RUN_SECONDS, as
+// test_run_environment does, but traced: stopped at the start of its exit (PTRACE_O_TRACEEXIT), before its
 // address space goes, it waits while the program at `executable` runs (foreign_driver_test_run_status, with its stdout
 // and stderr in the files at `exit_output` and `exit_errors`) into `run`, and then ends. Returns the command's exit
 // status, or -1 if it couldn't start, was killed by a signal or ran out of time; `run` holds ECHILD as its spawn's error
 // if the command never stopped at its exit (as where the kernel refuses to trace it). That run finds the output closed
 // only if the command closed it before its exit: a run after the command's end finds it closed whenever nothing else
 // holds the command's address space as it exits, which is nearly always (#5055).
-static int foreign_driver_test_link_traced(char* const* arguments, const char* output, const char* errors, char* const* environment, const char* directory, const char* executable, const char* exit_output, const char* exit_errors, Arena* arena, ObjectTestRun* run)
+static int foreign_driver_test_link_traced(char* const* arguments, const char* output, const char* errors, char* const* environment, const char* directory, const char* executable, const char* exit_output, const char* exit_errors, Arena* arena, TestRun* run)
 {
-    *run = (ObjectTestRun){
+    *run = (TestRun){
         .spawn_error = ECHILD,
     };
     int result = -1;
@@ -1062,12 +1062,12 @@ static int foreign_driver_test_link_traced(char* const* arguments, const char* o
         .tv_sec = 0,
         .tv_nsec = 1000000,
     };
-    while (traced && !ended && milliseconds < 1000ull * BUSTER_OBJECT_TEST_RUN_SECONDS)
+    while (traced && !ended && milliseconds < 1000ull * BUSTER_TEST_RUN_SECONDS)
     {
         traced = ptrace(PTRACE_CONT, child, 0, (void*)(intptr_t)forwarded) == 0;
         forwarded = 0;
         pid_t waited = 0;
-        while (traced && waited == 0 && milliseconds < 1000ull * BUSTER_OBJECT_TEST_RUN_SECONDS)
+        while (traced && waited == 0 && milliseconds < 1000ull * BUSTER_TEST_RUN_SECONDS)
         {
             waited = waitpid(child, &status, WNOHANG);
             if (waited < 0 && errno == EINTR)
@@ -1106,7 +1106,7 @@ static int foreign_driver_test_link_traced(char* const* arguments, const char* o
 }
 
 // A failed invocation must exit normally, issue a diagnostic, and preserve the old output byte for byte. A signal,
-// timeout or spawn failure is reported as -1 by object_test_run and must never pass as an expected refusal.
+// timeout or spawn failure is reported as -1 by test_run and must never pass as an expected refusal.
 // output_option uses the literal placeholders -oFILE and --output=FILE for the two joined spellings.
 // A scripted image's .eh_frame_hdr (#5201): 4-aligned under a PT_GNU_EH_FRAME of its own extent, version 1 with GNU ld's
 // encodings, pointing at .eh_frame, and indexing `count` FDEs whose initial locations are `locations` (ascending): each
@@ -1186,7 +1186,7 @@ static String8 foreign_driver_test_invoke(ForeignTestTally* tally, const char* d
         }
         memcpy(arguments + first, inputs, count * sizeof(char*));
         arguments[count + first] = 0;
-        const int status = object_test_run(arguments, output, errors);
+        const int status = test_run(arguments, output, errors);
         foreign_test_expect(tally, success ? status == 0 : status > 0, success ? "driver links fixture" : "driver refuses fixture normally", name);
         const String8 bytes = foreign_test_read(arena, executable);
         if (success && status == 0)
@@ -2434,7 +2434,7 @@ static void foreign_driver_test_oracles(ForeignTestTally* tally, const char* dir
                 }
             }
             arguments[count] = 0;
-            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const bool linked = test_run(arguments, output, errors) == 0;
             foreign_test_expect(tally, linked, "reference linker accepts original driver fixture", linkers[l]);
             if (linked)
             {
@@ -2489,7 +2489,7 @@ static void foreign_driver_test_interpreter(ForeignTestTally* tally, const char*
         {
             length = snprintf(text, sizeof(text), "GROUP (\n");
         }
-        const bool written = length > 0 && (uint32_t)length < sizeof(text) && object_write_file(path, (const uint8_t*)text, (uint64_t)length) == OBJECT_ERROR_NONE;
+        const bool written = length > 0 && (uint32_t)length < sizeof(text) && test_write_file(path, text, (uint64_t)length);
         const bool removed = i != 4 || unlink(path) == 0;
         Runtime scripted;
         const bool begun = runtime_begin(&scripted);
@@ -2532,7 +2532,7 @@ static bool foreign_driver_test_large(ForeignTestTally* tally, const char* direc
         0,
     };
     struct stat status;
-    const bool made = foreign_test_write(source, text, strlen(text)) && object_test_run(arguments, output, errors) == 0 && stat(files->large, &status) == 0 &&
+    const bool made = foreign_test_write(source, text, strlen(text)) && test_run(arguments, output, errors) == 0 && stat(files->large, &status) == 0 &&
                       (uint64_t)status.st_size >= 2 * BUSTER_FOREIGN_DRIVER_LANE_BYTES;
     foreign_test_expect(tally, made, "assemble the large driver fixture", files->large);
     return made;
@@ -2602,7 +2602,7 @@ static void foreign_driver_test_time(ForeignTestTally* tally, const char* direct
         }
         one[word] = saved[word] & (~saved[word] + 1);
         const bool narrowed = masked && syscall(SYS_sched_setaffinity, 0, sizeof(one), one) == 0;
-        const int status = !pinned || narrowed ? object_test_run(arguments, output, errors) : -1;
+        const int status = !pinned || narrowed ? test_run(arguments, output, errors) : -1;
         const bool restored = !narrowed || syscall(SYS_sched_setaffinity, 0, sizeof(saved), saved) == 0;
         const String8 report = foreign_test_read(arena, errors);
         // The lanes it ran on: 1, 3 (or fewer CPUs'), pinned 1, and by default 1, its object's bytes paying for no more.
@@ -2695,7 +2695,7 @@ static void foreign_driver_test_unstarted(ForeignTestTally* tally, const char* d
             const int err = open(errors, O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (out >= 0 && err >= 0 && dup2(out, 1) == 1 && dup2(err, 2) == 2 && limited)
             {
-                alarm(BUSTER_OBJECT_TEST_RUN_SECONDS);
+                alarm(BUSTER_TEST_RUN_SECONDS);
                 execv(arguments[0], arguments);
             }
             _exit(127);
@@ -2774,7 +2774,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         library,
         0,
     };
-    const bool built = foreign_test_write(source, counter, strlen(counter)) && object_test_run(compile, output, errors) == 0;
+    const bool built = foreign_test_write(source, counter, strlen(counter)) && test_run(compile, output, errors) == 0;
     foreign_test_expect(tally, built, "compile the preloaded counter of pthread_create", source);
     const uint32_t cpus = foreign_driver_cpus();
     // The large object's link on its lanes by default, which its link on one lane must write again.
@@ -2879,7 +2879,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         ForeignTestPath exit_errors;
         snprintf(exit_output, sizeof(exit_output), "%s.exit.out", executable);
         snprintf(exit_errors, sizeof(exit_errors), "%s.exit.err", executable);
-        ObjectTestRun at_exit = { 0 };
+        TestRun at_exit = { 0 };
         int status = -1;
         if (environment != 0)
         {
@@ -2887,7 +2887,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
             environment[used + 1] = count_path;
             environment[used + 2] = lanes_path;
             environment[used + 3] = 0;
-            status = traced ? foreign_driver_test_link_traced(arguments, output, errors, environment, directory, executable, exit_output, exit_errors, arena, &at_exit) : object_test_run_environment(arguments, output, errors, environment);
+            status = traced ? foreign_driver_test_link_traced(arguments, output, errors, environment, directory, executable, exit_output, exit_errors, arena, &at_exit) : test_run_environment(arguments, output, errors, environment);
         }
         const String8 text = foreign_test_read(arena, counted);
         const String8 lanes_text = foreign_test_read(arena, lanes_counted);
@@ -2929,7 +2929,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         foreign_test_expect(tally, !ran || !traced || (status == 0 && exit_ran), "a link on the command's threads runs from the command's exit, its output closed", exit_detail);
         // And after the command has ended, once: the merge queue's failures of this run (six candidates, 2026-12-12 to
         // 2026-12-14) were ETXTBSY from an output the command still held open (#5055), which retrying the run hid
-        // rather than fixed. A spawn starved of processes or memory is retried by object_test_run_status itself.
+        // rather than fixed. A spawn starved of processes or memory is retried by test_run_status itself.
         if (ran)
         {
             foreign_driver_test_expect_runs(tally, status == 0, "a link on the command's threads runs", executable, directory, executable, output, errors, arena);
@@ -2978,7 +2978,7 @@ static void foreign_driver_test_shared(ForeignTestTally* tally, const char* dire
             files->objects[FOREIGN_DRIVER_TEST_FIRST],
             0,
         };
-        const bool linked = mkdir(library_directory, 0755) == 0 && object_test_run(arguments, output, errors) == 0;
+        const bool linked = mkdir(library_directory, 0755) == 0 && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, linked, "driver links a shared library", forms[form]);
         const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
         const DynamicTestImage image = dynamic_test_image(bytes);
@@ -3013,7 +3013,7 @@ static void foreign_driver_test_shared(ForeignTestTally* tally, const char* dire
             library,
             0,
         };
-        const bool built = linked && object_test_run(program, output, errors) == 0;
+        const bool built = linked && test_run(program, output, errors) == 0;
         foreign_test_expect(tally, built && foreign_driver_test_run(library_directory, executable, output, errors, arena) == 42, "a PIE runs the shared library's function",
                             forms[form]);
     }
@@ -3077,7 +3077,7 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
         {
             environment[used] = (char*)settings[way % 4];
             environment[used + 1] = 0;
-            status = object_test_run_environment(arguments, output, errors, environment);
+            status = test_run_environment(arguments, output, errors, environment);
         }
         const String8 report = foreign_test_read(arena, errors);
         char detail[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
@@ -3166,7 +3166,7 @@ static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char
         library,
         0,
     };
-    foreign_test_expect(tally, object_test_run(build, output, errors) == 0, "link a shared library with local and hidden IFUNCs", 0);
+    foreign_test_expect(tally, test_run(build, output, errors) == 0, "link a shared library with local and hidden IFUNCs", 0);
     for (uint32_t lanes = 0; lanes < 2; lanes += 1)
     {
         char* arguments[] = {
@@ -3334,7 +3334,7 @@ static void foreign_driver_test_single_dash(ForeignTestTally* tally, const char*
                 i == 0 ? 0 : library,
                 0,
             };
-            const bool made = object_test_run(arguments, output, errors) == 0;
+            const bool made = test_run(arguments, output, errors) == 0;
             const String8 bytes = made ? foreign_test_read(arena, library) : (String8){ 0 };
             foreign_test_expect(tally, made && bytes.pointer != 0 && memmem(bytes.pointer, bytes.length, "libsd.so", 8) != 0,
                                 "single-dash/separate soname spellings write DT_SONAME", sonames[i][0]);
@@ -3776,7 +3776,7 @@ static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* 
             output,
             0,
         };
-        const int status = object_test_run(arguments, output, errors);
+        const int status = test_run(arguments, output, errors);
         const String8 diagnostic = foreign_test_read(arena, errors);
         foreign_test_expect(tally, status != 0 && foreign_driver_test_contains(diagnostic, "does not fit"),
                             "an ABS8 that does not fit is refused", diagnostic.pointer);
@@ -3840,7 +3840,7 @@ static void foreign_driver_test_max_page(ForeignTestTally* tally, const char* di
             library,
             0,
         };
-        const bool made = object_test_run(arguments, output, errors) == 0;
+        const bool made = test_run(arguments, output, errors) == 0;
         const String8 bytes = made ? foreign_test_read(arena, library) : (String8){ 0 };
         const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
         bool aligned = made && image.valid;
@@ -4382,7 +4382,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
         0,
     };
     const bool ready = foreign_test_write(list, list_bytes, sizeof(list_bytes)) && foreign_test_write(bad_list, bad_list_bytes, sizeof(bad_list_bytes)) &&
-                       object_test_run(build, output, errors) == 0;
+                       test_run(build, output, errors) == 0;
     foreign_test_expect(tally, ready, "write dynamic-list and poison-library fixtures", 0);
     if (ready)
     {
@@ -4865,7 +4865,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     arguments[count++] = poison;
                 }
                 arguments[count] = NULL;
-                const bool linked = object_test_run(arguments, output, errors) == 0;
+                const bool linked = test_run(arguments, output, errors) == 0;
                 foreign_test_expect(tally, linked, allowed_forms[form].verdict, name);
             }
         }
@@ -5580,8 +5580,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             char* tlsdesc_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", tlsdesc_main_source, "-o", tlsdesc_main_object, 0 };
             const bool tlsdesc_made = foreign_test_write(tlsdesc_source, tlsdesc_source_text, strlen(tlsdesc_source_text)) &&
                                       foreign_test_write(tlsdesc_main_source, tlsdesc_main_text, strlen(tlsdesc_main_text)) &&
-                                      object_test_run(tlsdesc_assemble, tlsdesc_output, tlsdesc_errors) == 0 &&
-                                      object_test_run(tlsdesc_assemble_main, tlsdesc_output, tlsdesc_errors) == 0;
+                                      test_run(tlsdesc_assemble, tlsdesc_output, tlsdesc_errors) == 0 &&
+                                      test_run(tlsdesc_assemble_main, tlsdesc_output, tlsdesc_errors) == 0;
             foreign_test_expect(tally, tlsdesc_made, "assemble gnu2 TLS fixtures", 0);
             if (tlsdesc_made)
             {
@@ -5602,7 +5602,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 ForeignTestPath tlsdesc_library;
                 snprintf(tlsdesc_library, sizeof(tlsdesc_library), "%s/libfdriver_tlsdesc.so", directory);
                 char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-o", tlsdesc_library, tlsdesc_object, 0 };
-                const bool shared_linked = object_test_run(shared_arguments, tlsdesc_output, tlsdesc_errors) == 0;
+                const bool shared_linked = test_run(shared_arguments, tlsdesc_output, tlsdesc_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a gnu2 shared library", 0);
             }
         }
@@ -5650,9 +5650,9 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             char* shlib_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", shlib_main_source, "-o", shlib_main_object, 0 };
             const bool shlib_made = foreign_test_write(shlib_library_source, shlib_library_text, strlen(shlib_library_text)) &&
                                     foreign_test_write(shlib_main_source, shlib_main_text, strlen(shlib_main_text)) &&
-                                    object_test_run(shlib_assemble_library, shlib_output, shlib_errors) == 0 &&
-                                    object_test_run(shlib_link_library, shlib_output, shlib_errors) == 0 &&
-                                    object_test_run(shlib_assemble_main, shlib_output, shlib_errors) == 0;
+                                    test_run(shlib_assemble_library, shlib_output, shlib_errors) == 0 &&
+                                    test_run(shlib_link_library, shlib_output, shlib_errors) == 0 &&
+                                    test_run(shlib_assemble_main, shlib_output, shlib_errors) == 0;
             foreign_test_expect(tally, shlib_made, "assemble shlib-undefined fixtures", 0);
             if (shlib_made)
             {
@@ -5769,11 +5769,11 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                   foreign_test_write(ver_b2_map, ver_script_v2, strlen(ver_script_v2)) &&
                                   foreign_test_write(ver_a_source, ver_library_a_text, strlen(ver_library_a_text)) &&
                                   foreign_test_write(ver_main_source, ver_main_text, strlen(ver_main_text)) &&
-                                  object_test_run(ver_link_b1, ver_output, ver_errors) == 0 &&
-                                  object_test_run(ver_link_b2, ver_output, ver_errors) == 0 &&
-                                  object_test_run(ver_assemble_a, ver_output, ver_errors) == 0 &&
-                                  object_test_run(ver_link_a, ver_output, ver_errors) == 0 &&
-                                  object_test_run(ver_assemble_main, ver_output, ver_errors) == 0;
+                                  test_run(ver_link_b1, ver_output, ver_errors) == 0 &&
+                                  test_run(ver_link_b2, ver_output, ver_errors) == 0 &&
+                                  test_run(ver_assemble_a, ver_output, ver_errors) == 0 &&
+                                  test_run(ver_link_a, ver_output, ver_errors) == 0 &&
+                                  test_run(ver_assemble_main, ver_output, ver_errors) == 0;
             foreign_test_expect(tally, ver_made, "assemble versioned-need fixtures", 0);
             if (ver_made)
             {
@@ -5896,7 +5896,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s_compile.err", directory, models[m].name);
                 char* assemble[] = { (char*)BUSTER_TEST_CC, "-c", source, "-o", object, 0 };
                 const bool made = foreign_test_write(source, models[m].text, strlen(models[m].text)) &&
-                                  object_test_run(assemble, output, errors) == 0;
+                                  test_run(assemble, output, errors) == 0;
                 foreign_test_expect(tally, made, "assemble code-model fixture", models[m].name);
                 if (made)
                 {
@@ -6024,10 +6024,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                      foreign_test_write(verref_script, verref_script_text, strlen(verref_script_text)) &&
                                      foreign_test_write(verref_reference_source, verref_reference_text, strlen(verref_reference_text)) &&
                                      foreign_test_write(verref_main_source, verref_main_text, strlen(verref_main_text)) &&
-                                     object_test_run(verref_link_library, verref_output, verref_errors) == 0 &&
-                                     object_test_run(verref_assemble, verref_output, verref_errors) == 0 &&
-                                     object_test_run(verref_assemble_pic, verref_output, verref_errors) == 0 &&
-                                     object_test_run(verref_assemble_main, verref_output, verref_errors) == 0;
+                                     test_run(verref_link_library, verref_output, verref_errors) == 0 &&
+                                     test_run(verref_assemble, verref_output, verref_errors) == 0 &&
+                                     test_run(verref_assemble_pic, verref_output, verref_errors) == 0 &&
+                                     test_run(verref_assemble_main, verref_output, verref_errors) == 0;
             foreign_test_expect(tally, verref_made, "assemble versioned-reference fixtures", 0);
             if (verref_made)
             {
@@ -6047,7 +6047,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 foreign_driver_test_invoke(tally, directory, "verref_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
                 char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verrefA.so", "-o", verref_shared_library,
                                              verref_pic_object, "-L", (char*)directory, "-l", "fdriver_verref", 0 };
-                const bool shared_linked = object_test_run(shared_arguments, verref_output, verref_errors) == 0;
+                const bool shared_linked = test_run(shared_arguments, verref_output, verref_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1", 0);
                 if (shared_linked)
                 {
@@ -6138,10 +6138,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                      foreign_test_write(verref2_script, verref2_script_text, strlen(verref2_script_text)) &&
                                      foreign_test_write(verref2_reference_source, verref2_reference_text, strlen(verref2_reference_text)) &&
                                      foreign_test_write(verref2_main_source, verref2_main_text, strlen(verref2_main_text)) &&
-                                     object_test_run(verref2_link_library, verref2_output, verref2_errors) == 0 &&
-                                     object_test_run(verref2_assemble, verref2_output, verref2_errors) == 0 &&
-                                     object_test_run(verref2_assemble_pic, verref2_output, verref2_errors) == 0 &&
-                                     object_test_run(verref2_assemble_main, verref2_output, verref2_errors) == 0;
+                                     test_run(verref2_link_library, verref2_output, verref2_errors) == 0 &&
+                                     test_run(verref2_assemble, verref2_output, verref2_errors) == 0 &&
+                                     test_run(verref2_assemble_pic, verref2_output, verref2_errors) == 0 &&
+                                     test_run(verref2_assemble_main, verref2_output, verref2_errors) == 0;
             foreign_test_expect(tally, verref2_made, "assemble non-default-version fixtures", 0);
             if (verref2_made)
             {
@@ -6161,7 +6161,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 foreign_driver_test_invoke(tally, directory, "verref2_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
                 char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
                                              verref2_pic_object, "-L", (char*)directory, "-l", "fdriver_verref2", 0 };
-                const bool shared_linked = object_test_run(shared_arguments, verref2_output, verref2_errors) == 0;
+                const bool shared_linked = test_run(shared_arguments, verref2_output, verref2_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1 (non-default)", 0);
                 if (shared_linked)
                 {
@@ -6235,9 +6235,9 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             char* canonical_assemble_main[] = { (char*)BUSTER_TEST_CC, "-c", canonical_main_source, "-o", canonical_main_object, 0 };
             const bool canonical_made = foreign_test_write(canonical_library_source, canonical_library_text, strlen(canonical_library_text)) &&
                                         foreign_test_write(canonical_main_source, canonical_main_text, strlen(canonical_main_text)) &&
-                                        object_test_run(canonical_assemble_library, canonical_output, canonical_errors) == 0 &&
-                                        object_test_run(canonical_link_library, canonical_output, canonical_errors) == 0 &&
-                                        object_test_run(canonical_assemble_main, canonical_output, canonical_errors) == 0;
+                                        test_run(canonical_assemble_library, canonical_output, canonical_errors) == 0 &&
+                                        test_run(canonical_link_library, canonical_output, canonical_errors) == 0 &&
+                                        test_run(canonical_assemble_main, canonical_output, canonical_errors) == 0;
             foreign_test_expect(tally, canonical_made, "assemble canonical-PLT fixtures", 0);
             if (canonical_made)
             {
@@ -6338,7 +6338,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s_compile.err", directory, models[m].name);
                 char* assemble[] = { (char*)BUSTER_TEST_CC, "-c", source, "-o", object, 0 };
                 const bool made = foreign_test_write(source, models[m].text, strlen(models[m].text)) &&
-                                  object_test_run(assemble, output, errors) == 0;
+                                  test_run(assemble, output, errors) == 0;
                 foreign_test_expect(tally, made, "assemble code-model fixture", models[m].name);
                 if (made)
                 {
@@ -6466,10 +6466,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                      foreign_test_write(verref_script, verref_script_text, strlen(verref_script_text)) &&
                                      foreign_test_write(verref_reference_source, verref_reference_text, strlen(verref_reference_text)) &&
                                      foreign_test_write(verref_main_source, verref_main_text, strlen(verref_main_text)) &&
-                                     object_test_run(verref_link_library, verref_output, verref_errors) == 0 &&
-                                     object_test_run(verref_assemble, verref_output, verref_errors) == 0 &&
-                                     object_test_run(verref_assemble_pic, verref_output, verref_errors) == 0 &&
-                                     object_test_run(verref_assemble_main, verref_output, verref_errors) == 0;
+                                     test_run(verref_link_library, verref_output, verref_errors) == 0 &&
+                                     test_run(verref_assemble, verref_output, verref_errors) == 0 &&
+                                     test_run(verref_assemble_pic, verref_output, verref_errors) == 0 &&
+                                     test_run(verref_assemble_main, verref_output, verref_errors) == 0;
             foreign_test_expect(tally, verref_made, "assemble versioned-reference fixtures", 0);
             if (verref_made)
             {
@@ -6489,7 +6489,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 foreign_driver_test_invoke(tally, directory, "verref_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
                 char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verrefA.so", "-o", verref_shared_library,
                                              verref_pic_object, "-L", (char*)directory, "-l", "fdriver_verref", 0 };
-                const bool shared_linked = object_test_run(shared_arguments, verref_output, verref_errors) == 0;
+                const bool shared_linked = test_run(shared_arguments, verref_output, verref_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1", 0);
                 if (shared_linked)
                 {
@@ -6580,10 +6580,10 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                                      foreign_test_write(verref2_script, verref2_script_text, strlen(verref2_script_text)) &&
                                      foreign_test_write(verref2_reference_source, verref2_reference_text, strlen(verref2_reference_text)) &&
                                      foreign_test_write(verref2_main_source, verref2_main_text, strlen(verref2_main_text)) &&
-                                     object_test_run(verref2_link_library, verref2_output, verref2_errors) == 0 &&
-                                     object_test_run(verref2_assemble, verref2_output, verref2_errors) == 0 &&
-                                     object_test_run(verref2_assemble_pic, verref2_output, verref2_errors) == 0 &&
-                                     object_test_run(verref2_assemble_main, verref2_output, verref2_errors) == 0;
+                                     test_run(verref2_link_library, verref2_output, verref2_errors) == 0 &&
+                                     test_run(verref2_assemble, verref2_output, verref2_errors) == 0 &&
+                                     test_run(verref2_assemble_pic, verref2_output, verref2_errors) == 0 &&
+                                     test_run(verref2_assemble_main, verref2_output, verref2_errors) == 0;
             foreign_test_expect(tally, verref2_made, "assemble non-default-version fixtures", 0);
             if (verref2_made)
             {
@@ -6603,7 +6603,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 foreign_driver_test_invoke(tally, directory, "verref2_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
                 char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
                                              verref2_pic_object, "-L", (char*)directory, "-l", "fdriver_verref2", 0 };
-                const bool shared_linked = object_test_run(shared_arguments, verref2_output, verref2_errors) == 0;
+                const bool shared_linked = test_run(shared_arguments, verref2_output, verref2_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1 (non-default)", 0);
                 if (shared_linked)
                 {
@@ -6730,14 +6730,14 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             const bool script_made = foreign_test_write(script_helper_source, script_helper_text, strlen(script_helper_text)) &&
                                      foreign_test_write(script_map, script_map_text, strlen(script_map_text)) &&
                                      foreign_test_write(script_main_source, script_main_text, strlen(script_main_text)) &&
-                                     object_test_run(assemble_helper, script_output, script_errors) == 0 &&
-                                     object_test_run(assemble_main, script_output, script_errors) == 0;
+                                     test_run(assemble_helper, script_output, script_errors) == 0 &&
+                                     test_run(assemble_main, script_output, script_errors) == 0;
             foreign_test_expect(tally, script_made, "assemble version-script-hidden helper fixtures", 0);
             if (script_made)
             {
                 char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_script.so", "-o", script_library,
                                              script_helper_object, (char*)"--version-script", script_map, 0 };
-                const bool shared_linked = object_test_run(shared_arguments, script_output, script_errors) == 0;
+                const bool shared_linked = test_run(shared_arguments, script_output, script_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library with a localized helper", 0);
                 if (shared_linked)
                 {
@@ -6855,7 +6855,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     files->objects[FOREIGN_DRIVER_TEST_FIRST],
                     0,
                 };
-                const bool linked = object_test_run(arguments, output, errors) == 0;
+                const bool linked = test_run(arguments, output, errors) == 0;
                 const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
                 const DynamicTestImage image = dynamic_test_image(bytes);
                 uint64_t flags = 0;
@@ -6899,7 +6899,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
                 char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)probes[form], 0 };
-                const int status = object_test_run(arguments, output, errors);
+                const int status = test_run(arguments, output, errors);
                 const String8 printed = foreign_test_read(arena, output);
                 foreign_test_expect(tally, status == 0 && printed.pointer != 0 && foreign_driver_test_contains(printed, "GNU ld-compatible"),
                                     "the version probe prints GNU ld-compatible and exits 0", name);
@@ -7116,7 +7116,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     files->first,
                     0,
                 };
-                const bool linked = object_test_run(arguments, output, errors) == 0;
+                const bool linked = test_run(arguments, output, errors) == 0;
                 const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
                 const bool hidden = !foreign_driver_test_dynamic_exported(bytes, "driver_pick");
                 foreign_test_expect(tally, linked && (form == 2 ? !hidden : hidden) && foreign_driver_test_dynamic_exported(bytes, "_start"),
@@ -7175,7 +7175,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     files->objects[FOREIGN_DRIVER_TEST_FIRST],
                     0,
                 };
-                const bool linked = object_test_run(arguments, output, errors) == 0;
+                const bool linked = test_run(arguments, output, errors) == 0;
                 const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
                 const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
                 const DynamicTestImage dynamic_image = dynamic_test_image(bytes);
@@ -7244,7 +7244,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     library,
                     0,
                 };
-                const bool linked = object_test_run(shared_arguments, output, errors) == 0;
+                const bool linked = test_run(shared_arguments, output, errors) == 0;
                 const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
                 const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
                 const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
@@ -7299,7 +7299,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 files->objects[FOREIGN_DRIVER_TEST_TEXTREL],
                 0,
             };
-            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const bool linked = test_run(arguments, output, errors) == 0;
             const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
             const DynamicTestImage image = dynamic_test_image(bytes);
             uint64_t value = 0;
@@ -7416,7 +7416,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     blob,
                     0,
                 };
-                const bool linked = object_test_run(arguments, output, errors) == 0;
+                const bool linked = test_run(arguments, output, errors) == 0;
                 const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
                 const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
                 const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
@@ -7476,7 +7476,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     blob,
                     0,
                 };
-                const bool linked = object_test_run(arguments, output, errors) == 0;
+                const bool linked = test_run(arguments, output, errors) == 0;
                 const String8 bytes = linked ? foreign_test_read(arena, library) : (String8){ 0 };
                 const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
                 const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
@@ -7717,7 +7717,7 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
                 objects[f],
                 0,
             };
-            const bool made = foreign_test_write(source, sources[f].text, strlen(sources[f].text)) && object_test_run(arguments, output, errors) == 0;
+            const bool made = foreign_test_write(source, sources[f].text, strlen(sources[f].text)) && test_run(arguments, output, errors) == 0;
             foreign_test_expect(tally, made, "compile defined TLS helper fixture", sources[f].name);
             ready = ready && made;
         }
@@ -7775,7 +7775,7 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
                     fixture == 2 ? inputs[2] : 0,
                     0,
                 };
-                const bool linked = object_test_run(arguments, output, errors) == 0;
+                const bool linked = test_run(arguments, output, errors) == 0;
                 foreign_test_expect(tally, linked, "reference linker accepts defined TLS helper", linkers[linker]);
                 if (linked)
                 {
@@ -7817,7 +7817,7 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
                 executable,
                 0,
             };
-            const int status = object_test_run(arguments, output, errors);
+            const int status = test_run(arguments, output, errors);
             foreign_test_expect(tally, status == 0, "dynamic PIE relaxes imported __tls_get_addr accesses (link only; the fake TCB cannot run them)", name);
             if (status == 0)
             {

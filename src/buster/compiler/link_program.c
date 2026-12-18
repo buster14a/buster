@@ -1,38 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The test programs: whole programs in the link representation (link.c), for the tests and benchmarks of the object
-// writer and of the direct path (steps 3 to 5 of the plan in docs/object-writer-and-linker.md).
-// link_program_generate makes one from LinkProgramOptions, deterministic from the seed and sized by the options, so
-// that a benchmark can scale it up. Its code is encoded with x86_encode and its fixups come from link_add_code_fixups,
-// as a code generator's would.
+// The test programs: whole programs for the tests and benchmarks of the linker (link.c, import.c, foreign*.c and
+// executable.c). link_program_generate makes one from LinkProgramOptions, deterministic from the seed and sized by the
+// options, so that a benchmark can scale it up. It prints each translation unit as GNU assembly (AT&T syntax, with
+// function and data sections and CFI directives, as a compiler's -S output has them), assembles each with clang -c into
+// a directory of its own, and imports the objects into the link representation (import_object), binding each unit's
+// references to the symbols another unit defines (link_program_bind). A test that needs the files reads them from
+// LinkProgram.directory (link_program_object_path); one that needs the representation has LinkProgram.link. #5396
+// replaced the encoder and the object writer that made the code's bytes and the objects before.
 //
 // A program is one of two kinds, as LinkProgramOptions.libc says:
-//   - Without libc, a static executable whose _start makes system calls, as with -nostdlib: the first kind the direct
-//     path writes (step 4). Its objects link with ld -static -e _start (step 3), at any fixed address, below 2 GB with
-//     LinkProgramOptions.absolute. The linker provides __init_array_start, __init_array_end, __fini_array_start and
-//     __fini_array_end (BUSTER_LINK_SOURCE_LINKER), and the program headers in a loaded segment, where the auxiliary
-//     vector's AT_PHDR points.
-//   - With libc, a main that the C runtime calls, as in step 5: its objects link with cc, which makes a PIE unless
-//     given -no-pie, so without absolute. The runtime sets up TLS, and runs the init functions before main and the fini
-//     functions after it. The program imports write, strlen, environ and __errno_location from libc
-//     (BUSTER_LINK_SOURCE_RUNTIME_SHARED, without a type, as undefined symbols are in a compiler's objects), and its
-//     code reaches them through the GOT, as the direct path binds imports (docs/object-writer-and-linker.md, "Binding
-//     before instruction selection").
+//   - Without libc, a static executable whose _start makes system calls, as with -nostdlib. Its objects link with
+//     ld -static -e _start, at any fixed address, below 2 GB with LinkProgramOptions.absolute. The linker provides
+//     __init_array_start, __init_array_end, __fini_array_start and __fini_array_end (BUSTER_LINK_SOURCE_LINKER), and the
+//     program headers in a loaded segment, where the auxiliary vector's AT_PHDR points.
+//   - With libc, a main that the C runtime calls: its objects link with cc, which makes a PIE unless given -no-pie, so
+//     without absolute. The runtime sets up TLS, and runs the init functions before main and the fini functions after
+//     it. The program imports write, strlen, environ and __errno_location from libc (BUSTER_LINK_SOURCE_RUNTIME_SHARED,
+//     without a type, as undefined symbols are in a compiler's objects), and its code reaches them through the GOT.
 //   - With LinkProgramOptions.shared, a program that calls libc built as a shared library, as -shared links it: its
 //     main is buster_library_main, which a program loads the library (dlopen) to call (dlsym) with main's arguments,
 //     after the loader has run its init functions. Its code is position-independent: its functions (the workers,
 //     buster_mix and buster_library_main) are its exports, global with default visibility, which another object may
 //     preempt, and every other global symbol is hidden, since the code reaches the variables and buster_constants
 //     RIP-relatively (PC32, PC64) and takes their sizes; its thread-locals are reached with initial-exec (GOTTPOFF),
-//     since a shared library can't know their offsets from the thread pointer (local-exec's TPOFF32); and each
-//     function's FDE points at a local symbol at the function's start, as a compiler's FDEs point at a local label,
-//     since a PC32 to a function another object may preempt is no offset the library can know.
+//     since a shared library can't know their offsets from the thread pointer (local-exec's TPOFF32).
 // Either kind refers through the GOT to buster_absent, a weak symbol that nothing defines (BUSTER_LINK_SOURCE_NONE).
 // Link either with wild 0.10, which doesn't link SIZE32 and SIZE64, without LinkProgramOptions.sizes. The program
 // prints a checksum of everything it read, as 16 hexadecimal digits and a newline (LinkProgram.output), and exits with
-// status 0; what a link gets wrong changes the checksum or crashes the program. Each unit is a translation unit, whose
-// atoms the object writer puts in one object:
+// status 0; what a link gets wrong changes the checksum or crashes the program. Each unit is a translation unit, one
+// object:
 //   - _start (GLOBAL, unit 0, without libc) calls buster_main with the initial stack. buster_main finds the program
 //     headers through the auxiliary vector, sets up the TLS block from PT_TLS in buster_tls_area (variant II: the
 //     block ends at the thread pointer, aligned to p_align, which points at itself, and its start keeps p_vaddr's
@@ -52,23 +50,21 @@
 //     arithmetic; stores the result to a global (PC32) and adds it to the local-exec thread-local (TPOFF32); and with
 //     depth 1 calls another worker directly (CALL), one through the GOT (CALL_GOT) and buster_mix (CALL), each with
 //     depth 0.
-//   - Globals g_N and thread-locals t_N (unit N % units): 8 bytes, or 16 aligned to 16 (an over-aligned object, padded
-//     to a multiple of its alignment), with random initial values (DATA, TDATA) or zero (BSS, TBSS): the first of each
-//     has a value and the second is zero. The first of each is GLOBAL, and of the others, a quarter are LOCAL, which
-//     only their own unit refers to.
-//   - init_N and fini_N (LOCAL, unit N % units) add a constant to a global; their unit's INIT_ARRAY or FINI_ARRAY atom
+//   - Globals g_N and thread-locals t_N (unit N % units): 8 bytes, or 16 aligned to 16 (an over-aligned object), with
+//     random initial values (DATA, TDATA) or zero (BSS, TBSS): the first of each has a value and the second is zero.
+//     The first of each is GLOBAL, and of the others, a quarter are LOCAL, which only their own unit refers to. Each is
+//     in a section of its own, as -fdata-sections puts them.
+//   - init_N and fini_N (LOCAL, unit N % units) add a constant to a global; their unit's .init_array or .fini_array
 //     lists them (ABS64).
-//   - A string pool per unit (STRINGS), in which each string is a LOCAL symbol without a name. Unit 0's starts with the
-//     hexadecimal digits.
+//   - A string pool per unit (.rodata.str1.1, STRINGS), whose strings the code reaches through local labels. Unit 0's
+//     starts with the hexadecimal digits.
 //   - In unit 0 besides: buster_mix (GLOBAL), buster_write_hex, buster_constants (RODATA, GLOBAL), buster_functions
 //     and buster_globals (DATA_RELRO, ABS64; buster_globals' last entries point into buster_constants, with addends),
 //     buster_relative (DATA_RELRO, PC64), buster_far (DATA, ABS64 with addends past 2^32, which go to the side table
 //     and which the code subtracts again), buster_output (BSS), and buster_tls_area (BSS) without libc or
 //     buster_imports (DATA_RELRO, ABS64 to strlen) with it.
-//   - Unwind tables: each unit's .eh_frame (EH_FRAME), a CIE and an FDE for each of the unit's functions (PC32 to the
-//     function), whose call frame instructions follow its pushes and pops as a compiler's would
-//     (link_program_emit_unwind), so that linking the program has the work a compiler's objects give, as
-//     docs/object-writer-and-linker.md's step 5 asks.
+//   - Unwind tables: each function's CFI follows its pushes and pops as a compiler's does, so that each unit's
+//     .eh_frame (EH_FRAME) has clang's CIE and an FDE for each of the unit's functions.
 // Every class but NONE, INIT and FINI (which only the C runtime's objects have) appears given two thread-locals, an
 // init function and a fini function (as with the defaults), and every fixup kind: ABS32, ABS32S and ABS64 in code only
 // with absolute addresses, and SIZE32 and SIZE64 only with sizes. With libc, a fini function shows only if it crashes,
@@ -76,22 +72,30 @@
 // LinkProgram.output comes from a model of the program that link_program_generate runs: the same arithmetic in C, on
 // the same random choices.
 //
-// Entry points: link_program_default_options, link_program_generate and link_program_release. A caller that adds
-// records of its own before and after the program's atoms (the C runtime's, which come before and after the program in
-// link order) calls link_program_generate_begin, which adds the program's symbols and no atom,
-// link_program_generate_atoms, which adds its atoms, and link_program_generate_end instead of link_program_generate. main.c includes this file after link.c. Layout, in this order: the API (LinkProgramOptions, LinkProgram and the prototypes); the plan,
-// which holds the random choices (LinkProgramPlan and link_program_plan); the model (link_program_mix,
-// link_program_model_body and link_program_run_model); the code (LinkProgramCode, LinkProgramBuilder, the instruction
-// builders, link_program_finish, and link_program_emit_start, _mix, _write_hex, _hooks, _fold, _kinds, _imports,
-// _runtime, _main, _worker and _hook, with each function's unwind instructions, link_program_unwind_instructions); the
-// data (link_program_add_data, link_program_add_pointers, link_program_emit_variable and link_program_emit_data); the
-// unwind tables (link_program_emit_unwind); and generating (link_program_add_symbols,
-// link_program_capacity, link_program_bytes and link_program_generate).
+// Entry points: link_program_default_options, link_program_generate, link_program_object_path and
+// link_program_release. main.c includes this file after link.c, import.c and test_process.c, whose runner assembles
+// the units. Layout, in this order: the API (LinkProgramOptions, LinkProgram and the prototypes); the plan, which holds
+// the random choices (LinkProgramPlan and link_program_plan); the model (link_program_mix, link_program_model_body and
+// link_program_run_model); the code (LinkProgramCode, LinkProgramBuilder, the instruction builders, the printer,
+// link_program_finish, and link_program_emit_start, _mix, _write_hex, _hooks, _fold, _kinds, _imports, _runtime, _main,
+// _worker and _hook); the data (link_program_emit_variable and link_program_emit_data); the symbols
+// (link_program_add_symbols); and generating (link_program_emit_unit, link_program_assemble, link_program_import,
+// link_program_bind and link_program_generate).
 
+#include "buster/compiler/test_paths.h"
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+
+extern char** environ;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // API
@@ -102,6 +106,9 @@
 // code within the 2 GB that PC32 fields reach.
 #define BUSTER_LINK_PROGRAM_MAX_COUNT (1u << 22)
 #define BUSTER_LINK_PROGRAM_MAX_FILLER 64
+// The directory a program's files are in: TMPDIR's buster-program-XXXXXX; and a path of link_program_write_link's.
+#define BUSTER_LINK_PROGRAM_DIRECTORY_BYTES 512
+#define BUSTER_LINK_PROGRAM_PATH_BYTES 4096
 
 typedef struct LinkProgramOptions LinkProgramOptions;
 struct LinkProgramOptions
@@ -131,6 +138,14 @@ struct LinkProgramOptions
     // buster_library_main, with main's arguments: position-independent code, whose exports are its functions alone (see
     // the orientation comment). With libc, and without absolute.
     bool shared;
+    // Whether each function goes in a section of its own (.text.NAME, as -ffunction-sections puts them; one atom each),
+    // or each unit's functions in one .text (one atom a unit).
+    bool function_sections;
+    // Whether link_program_release leaves the directory and its files.
+    bool keep;
+    // Whether link_program_generate stops at the units' objects, without importing them into LinkProgram.link (whose
+    // entry and code_bytes stay 0): for a caller that reads the files alone.
+    bool files_only;
 };
 
 typedef struct LinkProgramPlan LinkProgramPlan;
@@ -140,22 +155,23 @@ typedef struct LinkProgram LinkProgram;
 struct LinkProgram
 {
     Link link;
-    // What the link's tables, its names' bytes and its atoms' bytes are in, which link_program_release releases.
+    // What the link's tables, its names' bytes and the objects' bytes (which the link's atoms point into) are in,
+    // which link_program_release releases.
     Arena tables;
     Arena names;
     Arena bytes;
-    // The plan and the builder from link_program_generate_begin to link_program_generate_end, and what they and the
-    // code being built are in.
+    // The plan, the builder and the code being built, and the import's scratch.
     Arena work;
     LinkProgramPlan* plan;
-    LinkProgramBuilder* builder;
     // What it was generated with.
     LinkProgramOptions options;
-    // _start, or main with libc.
+    // The directory with each unit's assembly (unit_N.s), object (unit_N.o) and clang's messages (unit_N.log).
+    char directory[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES];
+    // _start, or main with libc (buster_library_main for a shared library).
     SymbolId entry;
     // What the program writes to its standard output.
     uint8_t output[BUSTER_LINK_PROGRAM_OUTPUT_BYTES];
-    // How many instructions its functions have, and their bytes of code (without the padding between functions).
+    // How many instructions its functions have, and their bytes of code (the TEXT atoms').
     uint64_t instructions;
     uint64_t code_bytes;
     // Why link_program_generate failed, or 0.
@@ -164,20 +180,18 @@ struct LinkProgram
 
 // Small sizes, for the tests.
 static __attribute__((unused)) LinkProgramOptions link_program_default_options(void);
-// Generates the program the options describe into `program`, whose arenas it reserves. Returns false, with
-// program->problem (and program->link.error if the representation refused a record), if the options are out of range or
-// memory runs out; release the program either way.
+// Generates the program the options describe: its files in a new directory, and its link in `program`, whose arenas it
+// reserves. Returns false, with program->problem (and program->link.error if the representation refused a record), if
+// the options are out of range, a file can't be written, clang fails or memory runs out; release the program either
+// way.
 static __attribute__((unused)) bool link_program_generate(LinkProgram* program, LinkProgramOptions options);
-// link_program_generate in three steps. link_program_generate_begin checks the options, reserves the arenas with room for the
-// program and for `extra` more records, `extra_name_bytes` more bytes of names (with their NULs) and `extra_bytes` more
-// bytes of atoms (with their alignments), plans the program and adds its symbols, none of them defined yet.
-// link_program_generate_atoms adds the program's atoms and fixups, and defines its symbols; link_program_generate_end
-// computes its output
-// and checks the link with link_check. Each returns false, with program->problem, as link_program_generate does; once
-// one has, the next ones do too. Release the program either way.
-static __attribute__((unused)) bool link_program_generate_begin(LinkProgram* program, LinkProgramOptions options, LinkCapacity extra, uint64_t extra_name_bytes, uint64_t extra_bytes);
-static __attribute__((unused)) bool link_program_generate_atoms(LinkProgram* program);
-static __attribute__((unused)) bool link_program_generate_end(LinkProgram* program);
+// The path of unit `unit`'s file with `extension` ("s", "o"), in `buffer`: false if it doesn't fit.
+static __attribute__((unused)) bool link_program_object_path(const LinkProgram* program, uint32_t unit, const char* extension, char* buffer, uint64_t capacity);
+// Copies unit `unit`'s object to `destination`: whether every byte was written.
+static __attribute__((unused)) bool link_program_copy_object(const LinkProgram* program, uint32_t unit, const char* destination);
+// Unit `unit`'s object's bytes, read into `arena`, or empty if it can't be read.
+static __attribute__((unused)) String8 link_program_read_unit(const LinkProgram* program, uint32_t unit, Arena* arena);
+// Releases the program's memory and, unless LinkProgramOptions.keep, removes its directory.
 static __attribute__((unused)) void link_program_release(LinkProgram* program);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -618,14 +632,16 @@ static bool link_program_run_model(const LinkProgramPlan* plan, Arena* arena, ui
     }
     return result;
 }
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The code
 
 // The most instructions a function of the program has (buster_main's 130 or so, or a worker's 37 and its filler), and
-// the most branches and labels: branches are jumps within the function, whose rel32s come from a first encoding.
+// the most branches and labels: branches are jumps within the function, to local labels.
 #define BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS (192 + BUSTER_LINK_PROGRAM_MAX_FILLER)
 #define BUSTER_LINK_PROGRAM_MAX_BRANCHES 32
+// The longest name a symbol of the program has ("buster_library_main", "__fini_array_start", "f_4194303"), with its
+// NUL.
+#define BUSTER_LINK_PROGRAM_NAME_BYTES 24
 
 // A function being built: its instructions, the references of their symbolic fields, and its branches and labels.
 typedef struct LinkProgramCode LinkProgramCode;
@@ -633,8 +649,6 @@ struct LinkProgramCode
 {
     X86Instruction instructions[BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS];
     LinkReference references[BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS];
-    uint32_t offsets[BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS];
-    uint32_t fixup_ends[BUSTER_X86_ENCODER_FIXUP_CAPACITY(BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS)];
     // Each branch's instruction and label, and each label's instruction: the one it is before.
     uint32_t branches[BUSTER_LINK_PROGRAM_MAX_BRANCHES];
     uint32_t branch_labels[BUSTER_LINK_PROGRAM_MAX_BRANCHES];
@@ -647,61 +661,33 @@ struct LinkProgramCode
     uint32_t marked;
 };
 
-// The unwind tables (link_program_emit_unwind): each unit's .eh_frame holds a CIE, GCC's and clang's for x86-64
-// (augmentation "zR", code alignment 1, data alignment -8, the return address in DWARF register 16, FDE pointers
-// pc-relative sdata4, the CFA at rsp + 8 and the return address below it), then an FDE for each of the unit's functions
-// in the order they were added, each padded to 4 bytes as clang pads them: its pc_begin a PC32 fixup to the function,
-// its range the function's length, and its instructions from link_program_unwind_instructions.
-#define BUSTER_LINK_PROGRAM_CIE_BYTES 24
-// An FDE's bytes before its instructions: its length, its CIE pointer, pc_begin, the range and the augmentation data's
-// length (0).
-#define BUSTER_LINK_PROGRAM_FDE_HEADER_BYTES 17
-// The most bytes of instructions an FDE has: after each instruction that moves rsp an advance (at most 5 bytes),
-// DW_CFA_def_cfa_offset (at most 3) and a register's save or restore (at most 3); _start's has 2.
-#define BUSTER_LINK_PROGRAM_MAX_UNWIND_BYTES (11 * BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS + 2)
-// A bound on an FDE's bytes, for link_program_bytes: buster_main moves rsp the most, 12 times.
-#define BUSTER_LINK_PROGRAM_MAX_FDE_BYTES (BUSTER_LINK_PROGRAM_FDE_HEADER_BYTES + 11 * 12 + 3)
-// The DWARF call frame instructions the FDEs use, and DWARF's number of the return address (rip).
-#define BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC 0x40
-#define BUSTER_LINK_PROGRAM_CFA_OFFSET 0x80
-#define BUSTER_LINK_PROGRAM_CFA_RESTORE 0xc0
-#define BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC1 0x02
-#define BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC2 0x03
-#define BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC4 0x04
-#define BUSTER_LINK_PROGRAM_CFA_UNDEFINED 0x07
-#define BUSTER_LINK_PROGRAM_CFA_DEF_CFA_OFFSET 0x0e
-#define BUSTER_LINK_PROGRAM_DWARF_RIP 16
-
-static const uint8_t link_program_cie[BUSTER_LINK_PROGRAM_CIE_BYTES] = {
-    // Its length past this field, and the CIE id.
-    0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    // Version 1, "zR", code alignment 1, data alignment -8, return address register 16, and one byte of augmentation
-    // data: DW_EH_PE_pcrel | DW_EH_PE_sdata4.
-    0x01, 'z', 'R', 0x00, 0x01, 0x78, 0x10, 0x01, 0x1b,
-    // DW_CFA_def_cfa rsp + 8, DW_CFA_offset rip at CFA - 8, and two DW_CFA_nops.
-    0x0c, 0x07, 0x08, 0x90, 0x01, 0x00, 0x00,
-};
-
-// A function's FDE until its unit's .eh_frame is built: its symbol and unit, its length (the FDE's range) and its
-// instructions.
-typedef struct LinkProgramUnwind LinkProgramUnwind;
-struct LinkProgramUnwind
+// A symbol of the program, by the id the code refers to it by: its name (empty for a string, which the code reaches
+// through a local label), its BUSTER_LINK_SYMBOL_* flags and what defines it (BUSTER_LINK_SOURCE_PROGRAM for the
+// program's own symbols, RUNTIME_SHARED for libc's, LINKER for the linker's and NONE for buster_absent).
+typedef struct LinkProgramSymbol LinkProgramSymbol;
+struct LinkProgramSymbol
 {
-    // What its FDE points at: the function's symbol, or an exported function's anchor (LinkProgramBuilder.first_anchor).
-    SymbolId symbol;
-    uint32_t unit;
-    uint32_t length;
-    uint32_t instruction_bytes;
-    const uint8_t* instructions;
+    char name[BUSTER_LINK_PROGRAM_NAME_BYTES];
+    uint8_t flags;
+    uint8_t source;
 };
 
-// What generating a program works with: the program, the plan, the function being built and the symbols' ids (0 for
-// those the program's kind doesn't have). The symbols of each kind are added one after another, from the first's id.
+// What generating a program works with: the plan, the function being built, the unit's file and the symbols' ids (0
+// for those the program's kind doesn't have). The symbols of each kind are added one after another, from the first's
+// id.
 struct LinkProgramBuilder
 {
     LinkProgram* program;
     const LinkProgramPlan* plan;
     LinkProgramCode* code;
+    // The unit being printed, and its assembly file.
+    uint32_t unit;
+    FILE* file;
+    // How many functions have been printed: each function's labels are .L<function>_<label>.
+    uint32_t functions_printed;
+    LinkProgramSymbol* symbols;
+    uint32_t symbol_count;
+    uint32_t symbol_capacity;
     SymbolId start;
     // buster_main, or main with libc.
     SymbolId main;
@@ -729,14 +715,8 @@ struct LinkProgramBuilder
     SymbolId first_thread_local;
     SymbolId first_hook;
     SymbolId first_string;
-    // With LinkProgramOptions.shared, the local symbols at the exported functions' starts that their FDEs point at:
-    // each worker's, then buster_mix's and buster_library_main's.
-    SymbolId first_anchor;
-    // Each function's FDE, in the order the functions were added, room for unwind_capacity of them.
-    LinkProgramUnwind* unwind;
-    uint32_t unwind_count;
-    uint32_t unwind_capacity;
 };
+
 
 // Instructions. A register operand with a form's ModRM.reg and ModRM.rm (or +r) roles, an immediate, a memory operand
 // at [base + displacement] or [base + index * 2^scale + displacement], and a symbolic memory operand: RIP-relative, or
@@ -873,54 +853,191 @@ static void link_program_jump(LinkProgramCode* code, uint32_t form, uint32_t lab
     link_program_add(code, link_program_bare(form));
 }
 
-// Appends `value` as an unsigned LEB128: the end of what `bytes` holds.
-static uint32_t link_program_uleb128(uint8_t* bytes, uint32_t used, uint64_t value)
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The printer: the function being built as GNU assembly, in AT&T syntax, into the unit's file.
+
+// A register's name by its number and size in bytes (1, 4 or 8), without its %.
+static const char* link_program_register_name(uint8_t number, uint32_t bytes)
 {
-    uint64_t left = value;
-    uint32_t result = used;
-    bool more = true;
-    while (more)
-    {
-        const uint8_t low = (uint8_t)(left & 0x7f);
-        left >>= 7;
-        more = left != 0;
-        bytes[result] = more ? (uint8_t)(low | 0x80) : low;
-        result += 1;
-    }
-    return result;
+    static const char* const names8[16] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15" };
+    static const char* const names4[16] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d", "r14d", "r15d" };
+    static const char* const names1[16] = { "al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b", "r11b", "r12b", "r13b", "r14b", "r15b" };
+    const uint8_t index = number & 15;
+    return bytes == 1 ? names1[index] : bytes == 4 ? names4[index] : names8[index];
 }
 
-// Appends an advance of the location by `delta` bytes: in DW_CFA_advance_loc's low 6 bits, or after advance_loc1, 2 or
-// 4 in as many bytes.
-static uint32_t link_program_unwind_advance(uint8_t* bytes, uint32_t used, uint64_t delta)
+// A register class's size in bytes.
+static uint32_t link_program_class_bytes(uint8_t operand)
 {
-    uint32_t result = used;
-    if (delta < 64)
+    const uint8_t class = operand & BUSTER_X86_OPERAND_CLASS;
+    return class == BUSTER_X86_CLASS_GPR8 ? 1 : class == BUSTER_X86_CLASS_GPR32 ? 4 : 8;
+}
+
+// The symbol `symbol` as the assembly names it: its name, or a string's local label.
+static void link_program_print_symbol(const LinkProgramBuilder* builder, SymbolId symbol)
+{
+    const LinkProgramSymbol* entry = &builder->symbols[symbol];
+    if (entry->name[0] != 0)
     {
-        bytes[result] = (uint8_t)(BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC | delta);
-        result += 1;
+        fputs(entry->name, builder->file);
     }
     else
     {
-        const uint32_t width = delta < 256 ? 1 : delta < 65536 ? 2 : 4;
-        bytes[result] = width == 1 ? BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC1 : width == 2 ? BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC2 : BUSTER_LINK_PROGRAM_CFA_ADVANCE_LOC4;
-        // Little-endian: the low bytes come first.
-        memcpy(bytes + result + 1, &delta, width);
-        result += 1 + width;
+        fprintf(builder->file, ".Ls%u", symbol);
+    }
+}
+
+// A reference's expression: the target, the operator its kind needs, and the addend.
+static void link_program_print_reference(const LinkProgramBuilder* builder, const LinkReference* reference)
+{
+    link_program_print_symbol(builder, reference->target);
+    const uint8_t kind = reference->kind;
+    const char* suffix = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL ? "@GOTPCREL"
+                         : kind == BUSTER_LINK_FIXUP_GOTTPOFF                                                                           ? "@GOTTPOFF"
+                         : kind == BUSTER_LINK_FIXUP_TPOFF32                                                                            ? "@TPOFF"
+                         : kind == BUSTER_LINK_FIXUP_SIZE32 || kind == BUSTER_LINK_FIXUP_SIZE64                                         ? "@SIZE"
+                                                                                                                                         : "";
+    fputs(suffix, builder->file);
+    if (reference->addend != 0)
+    {
+        fprintf(builder->file, "%+lld", (long long)reference->addend);
+    }
+}
+
+// The reference of instruction `index`'s field `field`, or 0.
+static const LinkReference* link_program_reference_of(const LinkProgramCode* code, uint32_t index, uint8_t field)
+{
+    const LinkReference* result = 0;
+    for (uint32_t i = 0; i < code->reference_count; i += 1)
+    {
+        const LinkReference* reference = &code->references[i];
+        result = reference->instruction == index && reference->field == field ? reference : result;
     }
     return result;
 }
 
-// The FDE instructions of the function that `code` holds, `length` bytes of it encoded, into `bytes`
-// (BUSTER_LINK_PROGRAM_MAX_UNWIND_BYTES of room): their count. The generator's functions move rsp with pushes and pops
-// alone, so after each the location advances to its end, the CFA's offset from rsp changes by 8, and a callee-saved
-// register pushed is saved at the new offset, or restored when popped, as GCC's CFI says. The outermost function's
-// (_start's) say instead that the return address is undefined, as glibc's _start does: it has no caller to unwind to,
-// and its `and rsp, -16` leaves the CFA unknown.
-static uint32_t link_program_unwind_instructions(const LinkProgramCode* code, uint64_t length, bool outermost, uint8_t* bytes)
+// The rm operand: a register of the form's class, or memory, with FS's override and the displacement's reference.
+static void link_program_print_rm(const LinkProgramBuilder* builder, const X86Instruction* instruction, const X86FormDescription* description,
+                                  const LinkReference* displacement)
 {
-    // DWARF's numbers of the registers, by the encoder's, and whether the ABI has the callee save each.
-    static const uint8_t dwarf[16] = { 0, 2, 1, 3, 7, 6, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15 };
+    FILE* file = builder->file;
+    const uint8_t mode = instruction->mode;
+    if ((mode & BUSTER_X86_MODE_MEMORY) == 0)
+    {
+        fprintf(file, "%%%s", link_program_register_name(instruction->rm, link_program_class_bytes(description->rm)));
+    }
+    else
+    {
+        if ((instruction->form & BUSTER_X86_FORM_NUMBER) >= BUSTER_X86_FORM_FS)
+        {
+            fputs("%fs:", file);
+        }
+        if (displacement != 0)
+        {
+            link_program_print_reference(builder, displacement);
+        }
+        else if (instruction->displacement != 0 || (mode & (BUSTER_X86_MODE_BASE | BUSTER_X86_MODE_RIP)) == 0)
+        {
+            fprintf(file, "%d", instruction->displacement);
+        }
+        if ((mode & BUSTER_X86_MODE_RIP) != 0)
+        {
+            fputs("(%rip)", file);
+        }
+        else if ((mode & BUSTER_X86_MODE_INDEX) != 0)
+        {
+            fprintf(file, "(%%%s,%%%s,%u)", link_program_register_name(instruction->rm, 8), link_program_register_name(instruction->index, 8),
+                    1u << (mode & BUSTER_X86_MODE_SCALE));
+        }
+        else if ((mode & BUSTER_X86_MODE_BASE) != 0)
+        {
+            fprintf(file, "(%%%s)", link_program_register_name(instruction->rm, 8));
+        }
+    }
+}
+
+// The immediate: its value, or its reference's expression.
+static void link_program_print_immediate(const LinkProgramBuilder* builder, const X86Instruction* instruction, const LinkReference* immediate)
+{
+    fputc('$', builder->file);
+    if (immediate != 0)
+    {
+        link_program_print_reference(builder, immediate);
+    }
+    else
+    {
+        fprintf(builder->file, "%d", instruction->immediate);
+    }
+}
+
+// Instruction `index` of the function being built, on a line of its own, its branch to a label of function `function`.
+static bool link_program_print_instruction(const LinkProgramBuilder* builder, uint32_t index, uint32_t function)
+{
+    const LinkProgramCode* code = builder->code;
+    const X86Instruction* instruction = &code->instructions[index];
+    const X86FormDescription* description = x86_form_description(instruction->form);
+    const LinkReference* displacement = link_program_reference_of(code, index, X86_FIXUP_DISPLACEMENT);
+    const LinkReference* immediate = link_program_reference_of(code, index, X86_FIXUP_IMMEDIATE);
+    FILE* file = builder->file;
+    const uint8_t syntax = description->syntax;
+    const uint32_t bytes = description->operand_bytes;
+    const char* suffix = syntax == X86_SYNTAX_NONE || syntax == X86_SYNTAX_RELATIVE ? "" : bytes == 1 ? "b" : bytes == 4 ? "l" : "q";
+    // call and jmp through memory take a *.
+    const uint32_t form = instruction->form & BUSTER_X86_FORM_NUMBER;
+    const bool indirect = form == X86_FORM_CALL_RM64 || form == X86_FORM_JMP_RM64;
+    bool result = syntax != X86_SYNTAX_VECTOR;
+    fprintf(file, "\t%s%s\t", description->mnemonic, suffix);
+    if (syntax == X86_SYNTAX_RM)
+    {
+        fputs(indirect ? "*" : "", file);
+        link_program_print_rm(builder, instruction, description, displacement);
+    }
+    else if (syntax == X86_SYNTAX_RM_REG)
+    {
+        fprintf(file, "%%%s, ", link_program_register_name(instruction->reg, link_program_class_bytes(description->reg)));
+        link_program_print_rm(builder, instruction, description, displacement);
+    }
+    else if (syntax == X86_SYNTAX_REG_RM)
+    {
+        link_program_print_rm(builder, instruction, description, displacement);
+        fprintf(file, ", %%%s", link_program_register_name(instruction->reg, link_program_class_bytes(description->reg)));
+    }
+    else if (syntax == X86_SYNTAX_RM_IMM)
+    {
+        link_program_print_immediate(builder, instruction, immediate);
+        fputs(", ", file);
+        link_program_print_rm(builder, instruction, description, displacement);
+    }
+    else if (syntax == X86_SYNTAX_REG_RM_IMM)
+    {
+        link_program_print_immediate(builder, instruction, immediate);
+        fputs(", ", file);
+        link_program_print_rm(builder, instruction, description, displacement);
+        fprintf(file, ", %%%s", link_program_register_name(instruction->reg, link_program_class_bytes(description->reg)));
+    }
+    else if (syntax == X86_SYNTAX_RELATIVE && displacement != 0)
+    {
+        link_program_print_reference(builder, displacement);
+    }
+    else if (syntax == X86_SYNTAX_RELATIVE)
+    {
+        uint32_t label = UINT32_MAX;
+        for (uint32_t i = 0; i < code->branch_count; i += 1)
+        {
+            label = code->branches[i] == index ? code->branch_labels[i] : label;
+        }
+        result = result && label != UINT32_MAX;
+        fprintf(file, ".L%u_%u", function, label);
+    }
+    fputc('\n', file);
+    return result;
+}
+
+// The CFI after a push or pop: the CFA's offset from rsp changes by 8, and a callee-saved register pushed is saved at
+// the new offset, or restored when popped, as GCC's CFI says.
+static void link_program_print_cfi(const LinkProgramBuilder* builder, const X86Instruction* instruction, uint32_t* offset)
+{
     static const bool callee_saved[16] = {
         [X86_REGISTER_RBX] = true,
         [X86_REGISTER_RBP] = true,
@@ -929,129 +1046,108 @@ static uint32_t link_program_unwind_instructions(const LinkProgramCode* code, ui
         [X86_REGISTER_R14] = true,
         [X86_REGISTER_R15] = true,
     };
-    uint32_t used = 0;
-    if (outermost)
+    const uint32_t form = instruction->form & BUSTER_X86_FORM_NUMBER;
+    const bool push = form == X86_FORM_PUSH_R64 || form == X86_FORM_PUSH_RM64;
+    const bool pop = form == X86_FORM_POP_R64;
+    const bool saved = (form == X86_FORM_PUSH_R64 || pop) && callee_saved[instruction->rm & 15];
+    if (push || pop)
     {
-        bytes[0] = BUSTER_LINK_PROGRAM_CFA_UNDEFINED;
-        bytes[1] = BUSTER_LINK_PROGRAM_DWARF_RIP;
-        used = 2;
+        *offset = push ? *offset + 8 : *offset - 8;
+        fprintf(builder->file, "\t.cfi_def_cfa_offset %u\n", *offset);
     }
-    uint64_t location = 0;
-    uint64_t offset = 8;
-    for (uint32_t i = 0; !outermost && i < code->instruction_count; i += 1)
+    if (saved && push)
     {
-        const X86Instruction* instruction = &code->instructions[i];
-        const uint32_t form = instruction->form & ~(uint32_t)BUSTER_X86_FORM_FIXUP;
-        const bool push = form == X86_FORM_PUSH_R64 || form == X86_FORM_PUSH_RM64;
-        const bool pop = form == X86_FORM_POP_R64;
-        const uint8_t reg = instruction->rm & 15;
-        const bool saved = (form == X86_FORM_PUSH_R64 || pop) && callee_saved[reg];
-        if (push || pop)
-        {
-            const uint64_t end = i + 1 < code->instruction_count ? code->offsets[i + 1] : length;
-            used = link_program_unwind_advance(bytes, used, end - location);
-            location = end;
-            offset = push ? offset + 8 : offset - 8;
-            bytes[used] = BUSTER_LINK_PROGRAM_CFA_DEF_CFA_OFFSET;
-            used = link_program_uleb128(bytes, used + 1, offset);
-        }
-        if (saved && push)
-        {
-            bytes[used] = (uint8_t)(BUSTER_LINK_PROGRAM_CFA_OFFSET | dwarf[reg]);
-            used = link_program_uleb128(bytes, used + 1, offset / 8);
-        }
-        else if (saved)
-        {
-            bytes[used] = (uint8_t)(BUSTER_LINK_PROGRAM_CFA_RESTORE | dwarf[reg]);
-            used += 1;
-        }
+        fprintf(builder->file, "\t.cfi_offset %%%s, -%u\n", link_program_register_name(instruction->rm, 8), *offset);
     }
-    return used;
+    else if (saved)
+    {
+        fprintf(builder->file, "\t.cfi_restore %%%s\n", link_program_register_name(instruction->rm, 8));
+    }
 }
 
-// Keeps the FDE of the function `symbol`, which `code` holds encoded at `length` bytes, for its unit's .eh_frame.
-static bool link_program_keep_unwind(LinkProgramBuilder* builder, uint32_t unit, SymbolId symbol, SymbolId anchor, uint64_t length)
+// A symbol's binding, visibility and type directives.
+static void link_program_print_attributes(const LinkProgramBuilder* builder, SymbolId symbol, const char* type)
 {
-    LinkProgram* program = builder->program;
-    uint8_t instructions[BUSTER_LINK_PROGRAM_MAX_UNWIND_BYTES];
-    const uint32_t count = link_program_unwind_instructions(builder->code, length, symbol == builder->start, instructions);
-    uint8_t* kept = builder->unwind_count < builder->unwind_capacity ? arena_push(&program->work, count, 1) : 0;
-    if (kept != 0)
+    const LinkProgramSymbol* entry = &builder->symbols[symbol];
+    const uint8_t binding = entry->flags & BUSTER_LINK_SYMBOL_BINDING;
+    if (binding == BUSTER_LINK_SYMBOL_GLOBAL)
     {
-        memcpy(kept, instructions, count);
-        builder->unwind[builder->unwind_count] = (LinkProgramUnwind){
-            .symbol = anchor,
-            .unit = unit,
-            .length = (uint32_t)length,
-            .instruction_bytes = count,
-            .instructions = kept,
-        };
-        builder->unwind_count += 1;
+        fprintf(builder->file, "\t.globl\t%s\n", entry->name);
     }
-    else
+    else if (binding == BUSTER_LINK_SYMBOL_WEAK)
     {
-        program->problem = "out of memory for the unwind tables";
+        fprintf(builder->file, "\t.weak\t%s\n", entry->name);
     }
-    return kept != 0;
+    if ((entry->flags & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_HIDDEN)
+    {
+        fprintf(builder->file, "\t.hidden\t%s\n", entry->name);
+    }
+    fprintf(builder->file, "\t.type\t%s,@%s\n", entry->name, type);
 }
 
-// The local symbol at an exported function's start that its FDE points at in a shared library, or 0 (see the
-// orientation comment): a worker's, buster_mix's or buster_library_main's.
-static SymbolId link_program_anchor(const LinkProgramBuilder* builder, SymbolId symbol)
+// The section a symbol's bytes go in: `base` (.text, .data, .bss, .tdata, .tbss, .rodata, .data.rel.ro), or
+// base.NAME of its own with function sections, with its flags and type.
+static void link_program_print_section(const LinkProgramBuilder* builder, const char* base, SymbolId symbol, const char* flags, const char* type)
 {
-    const uint32_t functions = builder->plan->options.functions;
-    const bool worker = symbol >= builder->first_worker && symbol < builder->first_worker + functions;
-    const SymbolId anchor = worker ? builder->first_anchor + (symbol - builder->first_worker)
-                            : symbol == builder->mix ? builder->first_anchor + functions
-                            : symbol == builder->main ? builder->first_anchor + functions + 1
-                                                      : 0;
-    return builder->plan->options.shared ? anchor : 0;
+    FILE* file = builder->file;
+    fprintf(file, "\t.section\t%s", base);
+    if (builder->plan->options.function_sections && symbol != 0)
+    {
+        fprintf(file, ".%s", builder->symbols[symbol].name);
+    }
+    fprintf(file, ",\"%s\",@%s\n", flags, type);
 }
 
-// Encodes the function being built as an atom of `unit` that defines `symbol`. The first encoding gives the offsets
-// that the branches' rel32s come from (the forms' lengths don't depend on them), and the second the marked
-// instructions' ends. The function is encoded after the code before it, whose 64-byte stores' overrun it overwrites,
-// and padded to 16 bytes with int3 once it is encoded.
+// Prints the function being built, which defines `symbol`, in unit `unit`'s file: its section, its symbol's directives,
+// its instructions with their labels and CFI, and its size.
 static bool link_program_finish(LinkProgramBuilder* builder, uint32_t unit, SymbolId symbol)
 {
-    LinkProgramCode* code = builder->code;
+    const LinkProgramCode* code = builder->code;
     LinkProgram* program = builder->program;
-    const uint32_t count = code->instruction_count;
-    const uint64_t capacity = BUSTER_X86_ENCODER_CAPACITY(count);
-    uint8_t* output = arena_push(&program->bytes, capacity, 1ull << BUSTER_LINK_PROGRAM_FUNCTION_ALIGNMENT_LOG2);
-    int64_t length = output != 0 ? x86_encode(code->instructions, count, output, capacity, code->offsets, 0) : -1;
-    for (uint32_t i = 0; length >= 0 && i < code->branch_count; i += 1)
+    FILE* file = builder->file;
+    const uint32_t function = builder->functions_printed;
+    const char* name = builder->symbols[symbol].name;
+    bool result = unit == builder->unit;
+    link_program_print_section(builder, ".text", symbol, "ax", "progbits");
+    fputs("\t.p2align\t4, 0xcc\n", file);
+    link_program_print_attributes(builder, symbol, "function");
+    fprintf(file, "%s:\n\t.cfi_startproc\n", name);
+    // The outermost function's (_start's) CFI says instead that the return address is undefined, as glibc's _start's
+    // does: it has no caller to unwind to, and its `and rsp, -16` leaves the CFA unknown.
+    const bool outermost = symbol == builder->start;
+    if (outermost)
     {
-        const uint32_t branch = code->branches[i];
-        const uint32_t target = code->labels[code->branch_labels[i]];
-        const int64_t end = branch + 1 < count ? code->offsets[branch + 1] : length;
-        const int64_t destination = target < count ? code->offsets[target] : length;
-        code->instructions[branch].displacement = (int32_t)(destination - end);
+        fputs("\t.cfi_undefined %rip\n", file);
     }
-    if (length >= 0)
+    uint32_t offset = 8;
+    for (uint32_t i = 0; result && i < code->instruction_count; i += 1)
     {
-        length = x86_encode(code->instructions, count, output, capacity, 0, code->fixup_ends);
+        for (uint32_t label = 0; label < code->label_count; label += 1)
+        {
+            if (code->labels[label] == i)
+            {
+                fprintf(file, ".L%u_%u:\n", function, label);
+            }
+        }
+        result = link_program_print_instruction(builder, i, function);
+        if (!outermost)
+        {
+            link_program_print_cfi(builder, &code->instructions[i], &offset);
+        }
     }
-    bool result = false;
-    if (length < 0)
+    for (uint32_t label = 0; label < code->label_count; label += 1)
     {
-        program->problem = output == 0 ? "out of memory for the code" : "x86_encode rejected an instruction";
+        if (code->labels[label] == code->instruction_count)
+        {
+            fprintf(file, ".L%u_%u:\n", function, label);
+        }
     }
-    else
+    fprintf(file, "\t.cfi_endproc\n\t.size\t%s, .-%s\n", name, name);
+    builder->functions_printed += 1;
+    program->instructions += code->instruction_count;
+    if (!result)
     {
-        const uint64_t alignment = 1ull << BUSTER_LINK_PROGRAM_FUNCTION_ALIGNMENT_LOG2;
-        const uint64_t padded = ((uint64_t)length + alignment - 1) & ~(alignment - 1);
-        memset(output + length, BUSTER_LINK_PROGRAM_INT3, padded - (uint64_t)length);
-        arena_pop_to(&program->bytes, (uint64_t)(output - program->bytes.base) + padded);
-        const AtomId atom = link_add_atom(&program->link, BUSTER_LINK_CLASS_TEXT, BUSTER_LINK_PROGRAM_FUNCTION_ALIGNMENT_LOG2, padded, output, unit);
-        // An exported function's FDE points at its anchor, defined at its start too.
-        const SymbolId anchor = link_program_anchor(builder, symbol);
-        result = atom != 0 && link_add_code_fixups(&program->link, atom, code->instructions, count, code->fixup_ends, code->marked, code->references,
-                                                   code->reference_count) &&
-                 link_define_symbol(&program->link, symbol, atom, 0, (uint64_t)length) && (anchor == 0 || link_define_symbol(&program->link, anchor, atom, 0, 0)) &&
-                 link_program_keep_unwind(builder, unit, symbol, anchor != 0 ? anchor : symbol, (uint64_t)length);
-        program->instructions += count;
-        program->code_bytes += (uint64_t)length;
+        program->problem = "an instruction the printer can't print";
     }
     return result;
 }
@@ -1555,110 +1651,129 @@ static bool link_program_emit_hook(LinkProgramBuilder* builder, uint32_t index, 
 // ---------------------------------------------------------------------------------------------------------------------
 // The data
 
-// A data atom of `unit` with `size` bytes: zero-fill in a zero-fill class, or else a copy of `bytes` (zero without them)
-// in the bytes arena. 0 if the arena or the representation refuses it.
-static AtomId link_program_add_data(LinkProgramBuilder* builder, uint8_t class, uint8_t alignment_log2, uint64_t size, const uint8_t* bytes, uint32_t unit)
+// Starts the bytes of data symbol `symbol` in its section: the section, the alignment, the symbol's directives and its
+// label.
+static void link_program_begin_object(LinkProgramBuilder* builder, const char* base, const char* flags, const char* type, uint8_t alignment_log2, SymbolId symbol)
 {
-    LinkProgram* program = builder->program;
-    uint8_t* copy = 0;
-    if (!link_class_is_zero_fill(class))
-    {
-        copy = arena_push(&program->bytes, size, 1ull << alignment_log2);
-        if (copy != 0 && bytes != 0)
-        {
-            memcpy(copy, bytes, size);
-        }
-        else if (copy != 0)
-        {
-            memset(copy, 0, size);
-        }
-    }
-    AtomId result = 0;
-    if (!link_class_is_zero_fill(class) && copy == 0)
-    {
-        program->problem = "out of memory for the data";
-    }
-    else
-    {
-        result = link_add_atom(&program->link, class, alignment_log2, size, copy, unit);
-    }
-    return result;
+    link_program_print_section(builder, base, symbol, flags, type);
+    fprintf(builder->file, "\t.p2align\t%u\n", alignment_log2);
+    link_program_print_attributes(builder, symbol, (builder->symbols[symbol].flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS ? "tls_object" : "object");
+    fprintf(builder->file, "%s:\n", builder->symbols[symbol].name);
 }
 
-// A table of `count` pointers (ABS64 fixups) as an atom of `class` in `unit`: entry i points at targets[i] plus
-// addends[i] (or plus 0 without addends).
-static AtomId link_program_add_pointers(LinkProgramBuilder* builder, uint8_t class, uint32_t unit, const SymbolId* targets, const int64_t* addends, uint32_t count)
+// Ends data symbol `symbol`'s bytes, of `size` bytes.
+static void link_program_end_object(LinkProgramBuilder* builder, SymbolId symbol, uint64_t size)
 {
-    Link* link = &builder->program->link;
-    const AtomId result = link_program_add_data(builder, class, 3, 8 * (uint64_t)count, 0, unit);
-    bool added = result != 0;
-    for (uint32_t i = 0; added && i < count; i += 1)
+    fprintf(builder->file, "\t.size\t%s, %llu\n", builder->symbols[symbol].name, (unsigned long long)size);
+}
+
+// A table of `count` pointers (ABS64) in `symbol`: entry i points at targets[i] plus addends[i] (or plus 0 without
+// addends).
+static void link_program_emit_pointers(LinkProgramBuilder* builder, const char* base, SymbolId symbol, const SymbolId* targets, const int64_t* addends, uint32_t count)
+{
+    link_program_begin_object(builder, base, "aw", "progbits", 3, symbol);
+    for (uint32_t i = 0; i < count; i += 1)
     {
-        added = link_add_fixup(link, result, 8 * i, BUSTER_LINK_FIXUP_ABS64, targets[i], addends != 0 ? addends[i] : 0) != 0;
+        fputs("\t.quad\t", builder->file);
+        link_program_print_symbol(builder, targets[i]);
+        const int64_t addend = addends != 0 ? addends[i] : 0;
+        if (addend != 0)
+        {
+            fprintf(builder->file, "%+lld", (long long)addend);
+        }
+        fputc('\n', builder->file);
     }
-    return added ? result : 0;
+    link_program_end_object(builder, symbol, 8 * (uint64_t)count);
 }
 
 // A global or a thread-local: its value in its first 8 bytes, or zero-fill.
-static bool link_program_emit_variable(LinkProgramBuilder* builder, const LinkProgramVariable* variable, bool tls, uint32_t unit, SymbolId symbol)
+static void link_program_emit_variable(LinkProgramBuilder* builder, const LinkProgramVariable* variable, bool tls, SymbolId symbol)
 {
     const uint64_t size = 1ull << variable->alignment_log2;
-    uint8_t bytes[16] = { 0 };
-    memcpy(bytes, &variable->value, sizeof(variable->value));
-    const uint8_t class = variable->value == 0 ? (tls ? BUSTER_LINK_CLASS_TBSS : BUSTER_LINK_CLASS_BSS) : (tls ? BUSTER_LINK_CLASS_TDATA : BUSTER_LINK_CLASS_DATA);
-    const AtomId atom = link_program_add_data(builder, class, variable->alignment_log2, size, bytes, unit);
-    return atom != 0 && link_define_symbol(&builder->program->link, symbol, atom, 0, size);
+    const bool zero = variable->value == 0;
+    const char* base = zero ? (tls ? ".tbss" : ".bss") : (tls ? ".tdata" : ".data");
+    link_program_begin_object(builder, base, tls ? "awT" : "aw", zero ? "nobits" : "progbits", variable->alignment_log2, symbol);
+    if (zero)
+    {
+        fprintf(builder->file, "\t.zero\t%llu\n", (unsigned long long)size);
+    }
+    else
+    {
+        fprintf(builder->file, "\t.quad\t%llu\n", (unsigned long long)variable->value);
+        if (size > 8)
+        {
+            fprintf(builder->file, "\t.zero\t%llu\n", (unsigned long long)(size - 8));
+        }
+    }
+    link_program_end_object(builder, symbol, size);
 }
 
-static bool link_program_emit_data(LinkProgramBuilder* builder, Arena* scratch)
+// A zero-filled object of `size` bytes in .bss.
+static void link_program_emit_zero(LinkProgramBuilder* builder, SymbolId symbol, uint8_t alignment_log2, uint64_t size)
+{
+    link_program_begin_object(builder, ".bss", "aw", "nobits", alignment_log2, symbol);
+    fprintf(builder->file, "\t.zero\t%llu\n", (unsigned long long)size);
+    link_program_end_object(builder, symbol, size);
+}
+
+// The unit's data: its globals and thread-locals, its string pool, its .init_array and .fini_array, and in unit 0 the
+// tables. `targets` and `addends` have room for the longest table.
+static void link_program_emit_data(LinkProgramBuilder* builder, SymbolId* targets, int64_t* addends)
 {
     const LinkProgramPlan* plan = builder->plan;
     const LinkProgramOptions* options = &plan->options;
-    Link* link = &builder->program->link;
     const uint32_t units = options->units;
+    const uint32_t unit = builder->unit;
+    FILE* file = builder->file;
+    for (uint32_t i = unit; i < options->globals; i += units)
+    {
+        link_program_emit_variable(builder, &plan->globals[i], false, builder->first_global + i);
+    }
+    for (uint32_t i = unit; i < options->thread_locals; i += units)
+    {
+        link_program_emit_variable(builder, &plan->thread_locals[i], true, builder->first_thread_local + i);
+    }
 
-    const AtomId constants = link_program_add_data(builder, BUSTER_LINK_CLASS_RODATA, 4, sizeof(plan->constants), (const uint8_t*)plan->constants, 0);
-    bool result = constants != 0 && link_define_symbol(link, builder->constants, constants, 0, sizeof(plan->constants));
-    for (uint32_t i = 0; result && i < options->globals; i += 1)
+    // The string pool, each string at its local label.
+    fputs("\t.section\t.rodata.str1.1,\"aMS\",@progbits,1\n", file);
+    const uint32_t first = unit == 0 ? 0 : 1 + unit * options->strings;
+    const uint32_t last = 1 + (unit + 1) * options->strings;
+    for (uint32_t string = first; string < last; string += 1)
     {
-        result = link_program_emit_variable(builder, &plan->globals[i], false, i % units, builder->first_global + i);
+        fprintf(file, ".Ls%u:\n\t.asciz\t\"%.*s\"\n", builder->first_string + string, (int)plan->string_lengths[string],
+                (const char*)plan->pools[unit] + plan->string_offsets[string]);
     }
-    for (uint32_t i = 0; result && i < options->thread_locals; i += 1)
+
+    // The unit's .init_array and .fini_array, listing its init and fini functions in order.
+    for (uint32_t list = 0; list < 2; list += 1)
     {
-        result = link_program_emit_variable(builder, &plan->thread_locals[i], true, i % units, builder->first_thread_local + i);
-    }
-    for (uint32_t unit = 0; result && unit < units; unit += 1)
-    {
-        const AtomId pool = link_program_add_data(builder, BUSTER_LINK_CLASS_STRINGS, 0, plan->pool_lengths[unit], plan->pools[unit], unit);
-        const uint32_t first = unit == 0 ? 0 : 1 + unit * options->strings;
-        const uint32_t last = 1 + (unit + 1) * options->strings;
-        result = pool != 0;
-        for (uint32_t string = first; result && string < last; string += 1)
+        const uint32_t hook = list == 0 ? 0 : options->init_functions;
+        const uint32_t count = list == 0 ? options->init_functions : options->fini_functions;
+        if (unit < count)
         {
-            result = link_define_symbol(link, builder->first_string + string, pool, plan->string_offsets[string], plan->string_lengths[string] + 1u);
+            fprintf(file, "\t.section\t%s,\"aw\",@%s\n\t.p2align\t3\n", list == 0 ? ".init_array" : ".fini_array", list == 0 ? "init_array" : "fini_array");
+            for (uint32_t i = unit; i < count; i += units)
+            {
+                fprintf(file, "\t.quad\t%s\n", builder->symbols[builder->first_hook + hook + i].name);
+            }
         }
     }
 
-    // buster_functions, buster_globals and buster_far, whose targets and addends are in scratch memory with room for the
-    // longest table (the INIT_ARRAY and FINI_ARRAY atoms' below among them).
-    uint32_t table_count = plan->global_globals + BUSTER_LINK_PROGRAM_CONSTANT_POINTERS;
-    table_count = options->functions > table_count ? options->functions : table_count;
-    table_count = options->init_functions > table_count ? options->init_functions : table_count;
-    table_count = options->fini_functions > table_count ? options->fini_functions : table_count;
-    SymbolId* targets = BUSTER_ARENA_PUSH_ARRAY(scratch, SymbolId, table_count);
-    int64_t* addends = BUSTER_ARENA_PUSH_ARRAY(scratch, int64_t, table_count);
-    result = result && targets != 0 && addends != 0;
-    if (result)
+    if (unit == 0)
     {
+        link_program_begin_object(builder, ".rodata", "a", "progbits", 4, builder->constants);
+        for (uint32_t i = 0; i < BUSTER_LINK_PROGRAM_CONSTANTS; i += 1)
+        {
+            fprintf(file, "\t.quad\t%llu\n", (unsigned long long)plan->constants[i]);
+        }
+        link_program_end_object(builder, builder->constants, sizeof(plan->constants));
+
         for (uint32_t i = 0; i < options->functions; i += 1)
         {
             targets[i] = builder->first_worker + i;
         }
-        const AtomId functions = link_program_add_pointers(builder, BUSTER_LINK_CLASS_DATA_RELRO, 0, targets, 0, options->functions);
-        result = functions != 0 && link_define_symbol(link, builder->functions, functions, 0, 8 * (uint64_t)options->functions);
-    }
-    if (result)
-    {
+        link_program_emit_pointers(builder, ".data.rel.ro", builder->functions, targets, 0, options->functions);
+
         uint32_t count = 0;
         for (uint32_t i = 0; i < options->globals; i += 1)
         {
@@ -1675,202 +1790,63 @@ static bool link_program_emit_data(LinkProgramBuilder* builder, Arena* scratch)
             addends[count] = 8 * (int64_t)plan->constant_pointers[i];
             count += 1;
         }
-        const AtomId globals = link_program_add_pointers(builder, BUSTER_LINK_CLASS_DATA_RELRO, 0, targets, addends, count);
-        result = globals != 0 && link_define_symbol(link, builder->globals_table, globals, 0, 8 * (uint64_t)count);
-    }
-    if (result)
-    {
+        link_program_emit_pointers(builder, ".data.rel.ro", builder->globals_table, targets, addends, count);
+
         for (uint32_t i = 0; i < BUSTER_LINK_PROGRAM_FAR_POINTERS; i += 1)
         {
             targets[i] = builder->first_global + plan->far_globals[i];
             addends[i] = (int64_t)(i + 1) << BUSTER_LINK_PROGRAM_FAR_SHIFT;
         }
-        const AtomId far = link_program_add_pointers(builder, BUSTER_LINK_CLASS_DATA, 0, targets, addends, BUSTER_LINK_PROGRAM_FAR_POINTERS);
-        result = far != 0 && link_define_symbol(link, builder->far, far, 0, 8 * BUSTER_LINK_PROGRAM_FAR_POINTERS);
-    }
-    if (result)
-    {
-        const AtomId relative = link_program_add_data(builder, BUSTER_LINK_CLASS_DATA_RELRO, 3, 8, 0, 0);
-        result = relative != 0 && link_add_fixup(link, relative, 0, BUSTER_LINK_FIXUP_PC64, builder->first_global + plan->kind_globals[1], 0) != 0 &&
-                 link_define_symbol(link, builder->relative, relative, 0, 8);
-    }
-    if (result && options->libc)
-    {
-        const AtomId imports = link_program_add_pointers(builder, BUSTER_LINK_CLASS_DATA_RELRO, 0, &builder->libc_strlen, 0, 1);
-        result = imports != 0 && link_define_symbol(link, builder->imports, imports, 0, 8);
-    }
+        link_program_emit_pointers(builder, ".data", builder->far, targets, addends, BUSTER_LINK_PROGRAM_FAR_POINTERS);
 
-    // Each unit's INIT_ARRAY and FINI_ARRAY atoms, listing its init and fini functions in order.
-    for (uint32_t list = 0; result && list < 2; list += 1)
-    {
-        const uint32_t first = list == 0 ? 0 : options->init_functions;
-        const uint32_t count = list == 0 ? options->init_functions : options->fini_functions;
-        for (uint32_t unit = 0; result && unit < units && unit < count; unit += 1)
+        // buster_relative: a global's address less its own (PC64).
+        link_program_begin_object(builder, ".data.rel.ro", "aw", "progbits", 3, builder->relative);
+        fprintf(file, "\t.quad\t%s-.\n", builder->symbols[builder->first_global + plan->kind_globals[1]].name);
+        link_program_end_object(builder, builder->relative, 8);
+
+        if (options->libc)
         {
-            uint32_t entries = 0;
-            for (uint32_t i = unit; i < count; i += units)
-            {
-                targets[entries] = builder->first_hook + first + i;
-                entries += 1;
-            }
-            const uint8_t class = list == 0 ? BUSTER_LINK_CLASS_INIT_ARRAY : BUSTER_LINK_CLASS_FINI_ARRAY;
-            result = link_program_add_pointers(builder, class, unit, targets, 0, entries) != 0;
+            link_program_emit_pointers(builder, ".data.rel.ro", builder->imports, &builder->libc_strlen, 0, 1);
         }
+        else
+        {
+            link_program_emit_zero(builder, builder->tls_area, 6, plan->tls_area_bytes);
+        }
+        link_program_emit_zero(builder, builder->output, 3, 24);
     }
-
-    if (result && !options->libc)
-    {
-        const AtomId tls_area = link_program_add_data(builder, BUSTER_LINK_CLASS_BSS, 6, plan->tls_area_bytes, 0, 0);
-        result = tls_area != 0 && link_define_symbol(link, builder->tls_area, tls_area, 0, plan->tls_area_bytes);
-    }
-    if (result)
-    {
-        const AtomId output = link_program_add_data(builder, BUSTER_LINK_CLASS_BSS, 3, 24, 0, 0);
-        result = output != 0 && link_define_symbol(link, builder->output, output, 0, 24);
-    }
-    return result;
 }
+
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The unwind tables
+// The symbols
 
-// An FDE's bytes: its header, its instructions and DW_CFA_nops to a multiple of 4.
-static uint32_t link_program_fde_bytes(const LinkProgramUnwind* unwind)
+// A symbol, named prefix and number (or prefix alone unless numbered, or nothing without a prefix): its id.
+static SymbolId link_program_symbol(LinkProgramBuilder* builder, const char* prefix, uint32_t number, bool numbered, uint8_t flags, uint8_t source)
 {
-    return (BUSTER_LINK_PROGRAM_FDE_HEADER_BYTES + unwind->instruction_bytes + 3) & ~3u;
-}
-
-// The units' .eh_frame atoms, after every other atom (see BUSTER_LINK_PROGRAM_CIE_BYTES): each unit's FDEs in the order
-// its functions were added, found by a counting sort of the functions by unit. A unit without functions has none.
-static bool link_program_emit_unwind(LinkProgramBuilder* builder)
-{
-    LinkProgram* program = builder->program;
-    Link* link = &program->link;
-    const uint32_t units = builder->plan->options.units;
-    const uint32_t count = builder->unwind_count;
-    const uint64_t mark = program->work.length;
-    // Unit u's functions at order[start[u]] to order[start[u + 1] - 1]: counted in start[u + 1], whose exclusive sum is
-    // then where u's go; each placed moves it on by one, so that it ends as u + 1's start.
-    uint32_t* start = BUSTER_ARENA_PUSH_ARRAY(&program->work, uint32_t, (uint64_t)units + 1);
-    uint32_t* order = BUSTER_ARENA_PUSH_ARRAY(&program->work, uint32_t, (uint64_t)count + 1);
-    bool result = start != 0 && order != 0;
-    if (result)
+    const SymbolId result = builder->symbol_count;
+    assert(result < builder->symbol_capacity);
+    LinkProgramSymbol* symbol = &builder->symbols[result];
+    *symbol = (LinkProgramSymbol){
+        .flags = flags,
+        .source = source,
+    };
+    if (prefix != 0 && numbered)
     {
-        memset(start, 0, ((uint64_t)units + 1) * sizeof(uint32_t));
-        for (uint32_t f = 0; f < count; f += 1)
-        {
-            start[builder->unwind[f].unit + 1] += 1;
-        }
-        uint32_t sum = 0;
-        for (uint32_t u = 1; u <= units; u += 1)
-        {
-            const uint32_t here = start[u];
-            start[u] = sum;
-            sum += here;
-        }
-        for (uint32_t f = 0; f < count; f += 1)
-        {
-            const uint32_t place = start[builder->unwind[f].unit + 1];
-            start[builder->unwind[f].unit + 1] = place + 1;
-            order[place] = f;
-        }
+        snprintf(symbol->name, sizeof(symbol->name), "%s%u", prefix, number);
     }
-    for (uint32_t unit = 0; result && unit < units; unit += 1)
+    else if (prefix != 0)
     {
-        uint64_t size = BUSTER_LINK_PROGRAM_CIE_BYTES;
-        for (uint32_t f = start[unit]; f < start[unit + 1]; f += 1)
-        {
-            size += link_program_fde_bytes(&builder->unwind[order[f]]);
-        }
-        const bool functions = start[unit + 1] != start[unit];
-        uint8_t* bytes = functions ? arena_push(&program->bytes, size, 8) : 0;
-        result = !functions || bytes != 0;
-        program->problem = result ? program->problem : "out of memory for the unwind tables";
-        AtomId atom = 0;
-        if (bytes != 0)
-        {
-            memcpy(bytes, link_program_cie, BUSTER_LINK_PROGRAM_CIE_BYTES);
-            uint32_t fde = BUSTER_LINK_PROGRAM_CIE_BYTES;
-            for (uint32_t f = start[unit]; f < start[unit + 1]; f += 1)
-            {
-                const LinkProgramUnwind* unwind = &builder->unwind[order[f]];
-                const uint32_t fde_bytes = link_program_fde_bytes(unwind);
-                const uint32_t fields[4] = {
-                    // The length past this field, the distance back to the CIE from the next field, pc_begin (the
-                    // fixup's) and the range.
-                    fde_bytes - 4,
-                    fde + 4,
-                    0,
-                    unwind->length,
-                };
-                memcpy(bytes + fde, fields, sizeof(fields));
-                bytes[fde + 16] = 0;
-                memcpy(bytes + fde + BUSTER_LINK_PROGRAM_FDE_HEADER_BYTES, unwind->instructions, unwind->instruction_bytes);
-                memset(bytes + fde + BUSTER_LINK_PROGRAM_FDE_HEADER_BYTES + unwind->instruction_bytes, 0,
-                       fde_bytes - BUSTER_LINK_PROGRAM_FDE_HEADER_BYTES - unwind->instruction_bytes);
-                fde += fde_bytes;
-            }
-            atom = link_add_atom(link, BUSTER_LINK_CLASS_EH_FRAME, 3, size, bytes, unit);
-            result = atom != 0;
-        }
-        uint32_t fde = BUSTER_LINK_PROGRAM_CIE_BYTES;
-        for (uint32_t f = start[unit]; result && atom != 0 && f < start[unit + 1]; f += 1)
-        {
-            const LinkProgramUnwind* unwind = &builder->unwind[order[f]];
-            result = link_add_fixup(link, atom, fde + 8, BUSTER_LINK_FIXUP_PC32, unwind->symbol, 0) != 0;
-            fde += link_program_fde_bytes(unwind);
-        }
+        snprintf(symbol->name, sizeof(symbol->name), "%s", prefix);
     }
-    arena_pop_to(&program->work, mark);
+    builder->symbol_count += 1;
     return result;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Generating
-
-// The names of the program's symbols that have one: a prefix and a number, or a fixed name.
-static NameId link_program_name(Link* link, const char* prefix, uint32_t number, bool numbered)
-{
-    char buffer[32];
-    uint32_t length = 0;
-    while (prefix[length] != 0)
-    {
-        buffer[length] = prefix[length];
-        length += 1;
-    }
-    if (numbered)
-    {
-        char digits[10];
-        uint32_t digit_count = 0;
-        do
-        {
-            digits[digit_count] = (char)('0' + number % 10);
-            number /= 10;
-            digit_count += 1;
-        } while (number != 0);
-        while (digit_count != 0)
-        {
-            digit_count -= 1;
-            buffer[length] = digits[digit_count];
-            length += 1;
-        }
-    }
-    return link_add_name(link, (const uint8_t*)buffer, length);
-}
-
-// A symbol without its atom yet (or ever, for the linker's), named prefix and number unless the prefix is null.
-static SymbolId link_program_symbol(Link* link, const char* prefix, uint32_t number, bool numbered, uint8_t flags, uint8_t source)
-{
-    const NameId name = prefix != 0 ? link_program_name(link, prefix, number, numbered) : 0;
-    return prefix == 0 || name != 0 ? link_add_symbol(link, name, 0, 0, 0, flags, source) : 0;
 }
 
 // Adds every symbol, before any code refers to one: the fixed ones, then each kind's in order.
-static bool link_program_add_symbols(LinkProgramBuilder* builder)
+static void link_program_add_symbols(LinkProgramBuilder* builder)
 {
     const LinkProgramPlan* plan = builder->plan;
     const LinkProgramOptions* options = &plan->options;
-    Link* link = &builder->program->link;
     const uint8_t program = BUSTER_LINK_SOURCE_PROGRAM;
     const uint8_t global_function = BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION;
     const uint8_t local_function = BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION;
@@ -1883,113 +1859,80 @@ static bool link_program_add_symbols(LinkProgramBuilder* builder)
     const bool libc = options->libc;
     // A shared library's data, which its code reaches RIP-relatively, is hidden (see the orientation comment).
     const uint8_t hidden = options->shared ? BUSTER_LINK_SYMBOL_HIDDEN : 0;
+    // Id 0 is no symbol.
+    builder->symbol_count = 1;
     if (options->shared)
     {
-        builder->main = link_program_symbol(link, "buster_library_main", 0, false, global_function, program);
+        builder->main = link_program_symbol(builder, "buster_library_main", 0, false, global_function, program);
     }
     else if (libc)
     {
-        builder->main = link_program_symbol(link, "main", 0, false, global_function, program);
+        builder->main = link_program_symbol(builder, "main", 0, false, global_function, program);
     }
     else
     {
-        builder->start = link_program_symbol(link, "_start", 0, false, global_function, program);
-        builder->main = link_program_symbol(link, "buster_main", 0, false, local_function, program);
+        builder->start = link_program_symbol(builder, "_start", 0, false, global_function, program);
+        builder->main = link_program_symbol(builder, "buster_main", 0, false, local_function, program);
     }
-    builder->mix = link_program_symbol(link, "buster_mix", 0, false, global_function, program);
-    builder->write_hex = link_program_symbol(link, "buster_write_hex", 0, false, local_function, program);
-    builder->constants = link_program_symbol(link, "buster_constants", 0, false, global_object | hidden, program);
-    builder->functions = link_program_symbol(link, "buster_functions", 0, false, local_object, program);
-    builder->globals_table = link_program_symbol(link, "buster_globals", 0, false, local_object, program);
-    builder->far = link_program_symbol(link, "buster_far", 0, false, local_object, program);
-    builder->relative = link_program_symbol(link, "buster_relative", 0, false, local_object, program);
-    builder->output = link_program_symbol(link, "buster_output", 0, false, local_object, program);
-    builder->absent = link_program_symbol(link, "buster_absent", 0, false, BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_NONE);
+    builder->mix = link_program_symbol(builder, "buster_mix", 0, false, global_function, program);
+    builder->write_hex = link_program_symbol(builder, "buster_write_hex", 0, false, local_function, program);
+    builder->constants = link_program_symbol(builder, "buster_constants", 0, false, global_object | hidden, program);
+    builder->functions = link_program_symbol(builder, "buster_functions", 0, false, local_object, program);
+    builder->globals_table = link_program_symbol(builder, "buster_globals", 0, false, local_object, program);
+    builder->far = link_program_symbol(builder, "buster_far", 0, false, local_object, program);
+    builder->relative = link_program_symbol(builder, "buster_relative", 0, false, local_object, program);
+    builder->output = link_program_symbol(builder, "buster_output", 0, false, local_object, program);
+    builder->absent = link_program_symbol(builder, "buster_absent", 0, false, BUSTER_LINK_SYMBOL_WEAK | BUSTER_LINK_SYMBOL_NOTYPE, BUSTER_LINK_SOURCE_NONE);
     if (libc)
     {
-        builder->imports = link_program_symbol(link, "buster_imports", 0, false, local_object, program);
-        builder->libc_write = link_program_symbol(link, "write", 0, false, import, runtime);
-        builder->libc_strlen = link_program_symbol(link, "strlen", 0, false, import, runtime);
-        builder->libc_environ = link_program_symbol(link, "environ", 0, false, import, runtime);
-        builder->libc_errno_location = link_program_symbol(link, "__errno_location", 0, false, import, runtime);
+        builder->imports = link_program_symbol(builder, "buster_imports", 0, false, local_object, program);
+        builder->libc_write = link_program_symbol(builder, "write", 0, false, import, runtime);
+        builder->libc_strlen = link_program_symbol(builder, "strlen", 0, false, import, runtime);
+        builder->libc_environ = link_program_symbol(builder, "environ", 0, false, import, runtime);
+        builder->libc_errno_location = link_program_symbol(builder, "__errno_location", 0, false, import, runtime);
     }
     else
     {
-        builder->tls_area = link_program_symbol(link, "buster_tls_area", 0, false, local_object, program);
-        builder->init_array_start = link_program_symbol(link, "__init_array_start", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
-        builder->init_array_end = link_program_symbol(link, "__init_array_end", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
-        builder->fini_array_start = link_program_symbol(link, "__fini_array_start", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
-        builder->fini_array_end = link_program_symbol(link, "__fini_array_end", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
+        builder->tls_area = link_program_symbol(builder, "buster_tls_area", 0, false, local_object, program);
+        builder->init_array_start = link_program_symbol(builder, "__init_array_start", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
+        builder->init_array_end = link_program_symbol(builder, "__init_array_end", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
+        builder->fini_array_start = link_program_symbol(builder, "__fini_array_start", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
+        builder->fini_array_end = link_program_symbol(builder, "__fini_array_end", 0, false, linker, BUSTER_LINK_SOURCE_LINKER);
     }
-    builder->first_worker = link->symbols.count;
+    builder->first_worker = builder->symbol_count;
     for (uint32_t i = 0; i < options->functions; i += 1)
     {
-        link_program_symbol(link, "f_", i, true, global_function, program);
+        link_program_symbol(builder, "f_", i, true, global_function, program);
     }
-    builder->first_global = link->symbols.count;
+    builder->first_global = builder->symbol_count;
     for (uint32_t i = 0; i < options->globals; i += 1)
     {
-        link_program_symbol(link, "g_", i, true, plan->globals[i].local ? local_object : global_object | hidden, program);
+        link_program_symbol(builder, "g_", i, true, plan->globals[i].local ? local_object : global_object | hidden, program);
     }
-    builder->first_thread_local = link->symbols.count;
+    builder->first_thread_local = builder->symbol_count;
     for (uint32_t i = 0; i < options->thread_locals; i += 1)
     {
         const uint8_t binding = plan->thread_locals[i].local ? BUSTER_LINK_SYMBOL_LOCAL : BUSTER_LINK_SYMBOL_GLOBAL | hidden;
-        link_program_symbol(link, "t_", i, true, binding | BUSTER_LINK_SYMBOL_TLS, program);
+        link_program_symbol(builder, "t_", i, true, binding | BUSTER_LINK_SYMBOL_TLS, program);
     }
-    builder->first_hook = link->symbols.count;
+    builder->first_hook = builder->symbol_count;
     for (uint32_t i = 0; i < options->init_functions; i += 1)
     {
-        link_program_symbol(link, "init_", i, true, local_function, program);
+        link_program_symbol(builder, "init_", i, true, local_function, program);
     }
     for (uint32_t i = 0; i < options->fini_functions; i += 1)
     {
-        link_program_symbol(link, "fini_", i, true, local_function, program);
+        link_program_symbol(builder, "fini_", i, true, local_function, program);
     }
-    builder->first_string = link->symbols.count;
+    builder->first_string = builder->symbol_count;
     for (uint32_t i = 0; i < plan->string_count; i += 1)
     {
-        link_program_symbol(link, 0, 0, false, local_object, program);
+        link_program_symbol(builder, 0, 0, false, local_object, program);
     }
-    builder->first_anchor = link->symbols.count;
-    for (uint32_t i = 0; options->shared && i < options->functions + 2; i += 1)
-    {
-        link_program_symbol(link, 0, 0, false, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_NOTYPE, program);
-    }
-    return link->error == LINK_ERROR_NONE;
 }
 
-// The representation's room: the exact count of wide addends, and bounds on the others (the 16 fixed names, which
-// either kind of program has at most, the hexadecimal digits' symbol, and the helpers' fixups).
-static LinkCapacity link_program_capacity(LinkProgramOptions options)
-{
-    const uint32_t hooks = options.init_functions + options.fini_functions;
-    const uint32_t variables = options.globals + options.thread_locals;
-    LinkCapacity result = {
-        .names = options.functions + variables + hooks + 16,
-        .atoms = options.functions + variables + hooks + 5 * options.units + 11,
-        .symbols = options.functions + variables + hooks + options.units * options.strings + 17 + (options.shared ? options.functions + 2 : 0),
-        .fixups = 13 * options.functions + options.globals + 3 * hooks + 68 + options.units,
-        .wide_addends = BUSTER_LINK_PROGRAM_FAR_POINTERS,
-    };
-    return result;
-}
-
-// A bound on the atoms' bytes: each function's at most 15 bytes an instruction and its padding, the room x86_encode
-// needs past the last one, and the data's, with each atom's alignment.
-static uint64_t link_program_bytes(LinkProgramOptions options)
-{
-    const uint64_t hooks = (uint64_t)options.init_functions + options.fini_functions;
-    const uint64_t variables = (uint64_t)options.globals + options.thread_locals;
-    const uint64_t worker = (40 + (uint64_t)options.filler) * BUSTER_X86_MAX_INSTRUCTION_BYTES + 16;
-    const uint64_t helpers = 4 * (BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS * BUSTER_X86_MAX_INSTRUCTION_BYTES + 16) + BUSTER_X86_ENCODER_CAPACITY(BUSTER_LINK_PROGRAM_MAX_INSTRUCTIONS);
-    const uint64_t code = (uint64_t)options.functions * worker + hooks * (4 * BUSTER_X86_MAX_INSTRUCTION_BYTES + 16) + helpers;
-    const uint64_t pools = (uint64_t)options.units * ((uint64_t)options.strings * (BUSTER_LINK_PROGRAM_MAX_STRING + 1) + 32);
-    const uint64_t tables = 8 * ((uint64_t)options.functions + options.globals + hooks + BUSTER_LINK_PROGRAM_CONSTANT_POINTERS + BUSTER_LINK_PROGRAM_FAR_POINTERS);
-    const uint64_t data = 32 * variables + pools + tables + 2 * (uint64_t)options.units * 8 + 1024;
-    const uint64_t unwind = (uint64_t)options.units * (BUSTER_LINK_PROGRAM_CIE_BYTES + 8) + ((uint64_t)options.functions + hooks + 4) * BUSTER_LINK_PROGRAM_MAX_FDE_BYTES;
-    return code + data + unwind;
-}
+// ---------------------------------------------------------------------------------------------------------------------
+// Generating
 
 static LinkProgramOptions link_program_default_options(void)
 {
@@ -2006,14 +1949,335 @@ static LinkProgramOptions link_program_default_options(void)
         .absolute = true,
         .sizes = true,
         .libc = false,
+        .function_sections = true,
     };
+    return result;
+}
+
+static bool link_program_object_path(const LinkProgram* program, uint32_t unit, const char* extension, char* buffer, uint64_t capacity)
+{
+    const int written = snprintf(buffer, capacity, "%s/unit_%u.%s", program->directory, unit, extension);
+    return written > 0 && (uint64_t)written < capacity;
+}
+
+// Prints unit `unit`: the declarations of the undefined symbols that need them, its functions (unit 0's helpers first,
+// then its workers and its init and fini functions in their numbers' order, as a compiler's objects have them), its
+// data and the stack note. False, with program->problem, if the file can't be written.
+static bool link_program_emit_unit(LinkProgramBuilder* builder, uint32_t unit, SymbolId* targets, int64_t* addends)
+{
+    LinkProgram* program = builder->program;
+    const LinkProgramOptions* options = &builder->plan->options;
+    char path[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
+    builder->unit = unit;
+    builder->file = link_program_object_path(program, unit, "s", path, sizeof(path)) ? fopen(path, "w") : 0;
+    bool result = builder->file != 0;
+    if (result && unit == 0)
+    {
+        fprintf(builder->file, "\t.weak\t%s\n", builder->symbols[builder->absent].name);
+        const SymbolId linker[] = { builder->init_array_start, builder->init_array_end, builder->fini_array_start, builder->fini_array_end };
+        for (uint32_t i = 0; !options->libc && i < BUSTER_ARRAY_LENGTH(linker); i += 1)
+        {
+            fprintf(builder->file, "\t.hidden\t%s\n", builder->symbols[linker[i]].name);
+        }
+        result = (options->libc || link_program_emit_start(builder)) && link_program_emit_main(builder) && link_program_emit_mix(builder) &&
+                 link_program_emit_write_hex(builder);
+    }
+    for (uint32_t i = unit; result && i < options->functions; i += options->units)
+    {
+        result = link_program_emit_worker(builder, i);
+    }
+    for (uint32_t number = unit; result && number < options->init_functions; number += options->units)
+    {
+        result = link_program_emit_hook(builder, number, unit);
+    }
+    for (uint32_t number = unit; result && number < options->fini_functions; number += options->units)
+    {
+        result = link_program_emit_hook(builder, options->init_functions + number, unit);
+    }
+    if (result)
+    {
+        link_program_emit_data(builder, targets, addends);
+        fputs("\t.section\t.note.GNU-stack,\"\",@progbits\n", builder->file);
+    }
+    const bool written = builder->file != 0 && !ferror(builder->file);
+    const bool closed = builder->file != 0 && fclose(builder->file) == 0;
+    builder->file = 0;
+    if (result && !(written && closed))
+    {
+        program->problem = "a unit's assembly can't be written";
+    }
+    else if (!result && program->problem == 0)
+    {
+        program->problem = "a unit's assembly can't be opened";
+    }
+    return result && written && closed;
+}
+
+// Starts clang -c on the assembly at `source`, writing `object`, with its messages in `log`: the child's id, or -1.
+static pid_t link_program_spawn_clang(char* source, char* object, const char* log)
+{
+    pid_t result = -1;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) == 0)
+    {
+        char* arguments[] = { (char*)"clang", (char*)"-c", source, (char*)"-o", object, 0 };
+        const bool ready = posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0 && posix_spawn_file_actions_adddup2(&actions, 1, 2) == 0;
+        pid_t child = -1;
+        if (ready && posix_spawnp(&child, arguments[0], &actions, 0, arguments, environ) == 0)
+        {
+            result = child;
+        }
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    return result;
+}
+
+// Starts clang -c on unit `unit`'s assembly, its messages in unit_N.log: the child's id, or -1.
+static pid_t link_program_spawn(const LinkProgram* program, uint32_t unit)
+{
+    char source[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
+    char object[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
+    char log[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
+    const bool named = link_program_object_path(program, unit, "s", source, sizeof(source)) && link_program_object_path(program, unit, "o", object, sizeof(object)) &&
+                       link_program_object_path(program, unit, "log", log, sizeof(log));
+    return named ? link_program_spawn_clang(source, object, log) : -1;
+}
+
+// Assembles every unit with clang, as many at once as this process may use CPUs, each waited for in the order they
+// started. False, with program->problem, if one fails.
+static bool link_program_assemble(LinkProgram* program)
+{
+    const uint32_t units = program->options.units;
+    const uint32_t usable = lane_cpu_count();
+    const uint32_t most = usable < units ? usable : units;
+    pid_t* children = BUSTER_ARENA_PUSH_ARRAY(&program->work, pid_t, units);
+    bool result = children != 0;
+    uint32_t started = 0;
+    for (uint32_t waited = 0; children != 0 && waited < units; waited += 1)
+    {
+        while (started < units && started < waited + most)
+        {
+            children[started] = result ? link_program_spawn(program, started) : -1;
+            result = result && children[started] > 0;
+            started += 1;
+        }
+        int status = 0;
+        const bool reaped = children[waited] > 0 && waitpid(children[waited], &status, 0) == children[waited];
+        result = result && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    if (!result)
+    {
+        program->problem = "clang couldn't assemble a unit (see its unit_N.log)";
+    }
+    return result;
+}
+
+static String8 link_program_read_unit(const LinkProgram* program, uint32_t unit, Arena* arena)
+{
+    char path[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
+    String8 result = { 0 };
+    const int fd = link_program_object_path(program, unit, "o", path, sizeof(path)) ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+    struct stat stats;
+    if (fd != -1 && fstat(fd, &stats) == 0)
+    {
+        const uint64_t length = (uint64_t)stats.st_size;
+        char* bytes = arena_push(arena, length, 64);
+        uint64_t done = 0;
+        while (bytes != 0 && done < length)
+        {
+            const ssize_t count = read(fd, bytes + done, length - done);
+            done += count > 0 ? (uint64_t)count : 0;
+            bytes = count > 0 ? bytes : 0;
+        }
+        if (bytes != 0)
+        {
+            result.pointer = bytes;
+            result.length = length;
+        }
+    }
+    if (fd != -1)
+    {
+        close(fd);
+    }
+    return result;
+}
+
+static bool link_program_copy_object(const LinkProgram* program, uint32_t unit, const char* destination)
+{
+    Arena scratch = arena_reserve(1ull << 34);
+    const String8 bytes = scratch.base != 0 ? link_program_read_unit(program, unit, &scratch) : (String8){ 0 };
+    const int fd = bytes.pointer != 0 ? open(destination, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666) : -1;
+    uint64_t written = 0;
+    bool result = fd != -1;
+    while (result && written < bytes.length)
+    {
+        const ssize_t count = write(fd, bytes.pointer + written, bytes.length - written);
+        written += count > 0 ? (uint64_t)count : 0;
+        result = count > 0;
+    }
+    result = fd != -1 && close(fd) == 0 && result;
+    arena_release(&scratch);
+    return result;
+}
+
+// The bytes the program's objects take, a bound on what the bytes arena and the names need.
+static uint64_t link_program_object_bytes(const LinkProgram* program)
+{
+    char path[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
+    uint64_t result = 0;
+    for (uint32_t unit = 0; unit < program->options.units; unit += 1)
+    {
+        struct stat stats;
+        const bool found = link_program_object_path(program, unit, "o", path, sizeof(path)) && stat(path, &stats) == 0;
+        result += found ? (uint64_t)stats.st_size + 64 : 0;
+    }
+    return result;
+}
+
+// Imports every unit's object into program->link, unit u's as unit u, its symbols the program's.
+static bool link_program_import(LinkProgram* program)
+{
+    const uint32_t units = program->options.units;
+    const uint64_t total = link_program_object_bytes(program);
+    program->bytes = arena_reserve(total + 4096);
+    String8* objects = BUSTER_ARENA_PUSH_ARRAY(&program->work, String8, units);
+    bool result = program->bytes.base != 0 && objects != 0;
+    LinkCapacity capacity = { 0 };
+    for (uint32_t unit = 0; result && unit < units; unit += 1)
+    {
+        objects[unit] = link_program_read_unit(program, unit, &program->bytes);
+        LinkCapacity own = { 0 };
+        result = objects[unit].pointer != 0 && import_object_capacity(objects[unit], &own, 0).error == IMPORT_ERROR_NONE;
+        capacity.names += own.names;
+        capacity.atoms += own.atoms;
+        capacity.symbols += own.symbols;
+        capacity.fixups += own.fixups;
+        capacity.wide_addends += own.wide_addends;
+        capacity.priorities += own.priorities;
+    }
+    if (result)
+    {
+        program->tables = arena_reserve(link_capacity_bytes(capacity));
+        program->names = arena_reserve(2 * total + 64 * ((uint64_t)capacity.names + 1));
+        result = program->tables.base != 0 && program->names.base != 0 && link_initialize(&program->link, &program->tables, &program->names, capacity);
+    }
+    for (uint32_t unit = 0; result && unit < units; unit += 1)
+    {
+        const uint64_t mark = program->work.length;
+        ImportObject object;
+        result = import_object(&program->link, objects[unit], unit, BUSTER_LINK_SOURCE_PROGRAM, &program->work, &object).error == IMPORT_ERROR_NONE;
+        arena_pop_to(&program->work, mark);
+    }
+    if (!result)
+    {
+        program->problem = "the units' objects don't import";
+    }
+    return result;
+}
+
+// Whether a link's name is `name`.
+static bool link_program_named(const Link* link, NameId name, const char* text)
+{
+    const uint64_t length = strlen(text);
+    return name != 0 && link->names.length[name] == length && memcmp(link->names.bytes[name], text, length) == 0;
+}
+
+// Binds the units' references, as a linker resolves them: each fixup to an undefined symbol that another unit defines
+// (a global of the same name) goes to that definition. Then the undefined symbols that remain are the ones the program's
+// builder says another provides: libc's (RUNTIME_SHARED), the linker's (LINKER, hidden) and buster_absent (NONE).
+// The undefined symbols that the units' definitions replaced become unreferenced local copies of them. A table of the
+// defined globals by name's hash, open-addressed, finds each definition.
+static bool link_program_bind(LinkProgram* program, const LinkProgramBuilder* builder)
+{
+    Link* link = &program->link;
+    const uint32_t count = link->symbols.count;
+    uint64_t slots = 16;
+    while (slots < 2ull * count)
+    {
+        slots *= 2;
+    }
+    SymbolId* table = BUSTER_ARENA_PUSH_ARRAY(&program->work, SymbolId, slots);
+    SymbolId* bound = BUSTER_ARENA_PUSH_ARRAY(&program->work, SymbolId, count);
+    bool result = table != 0 && bound != 0;
+    if (result)
+    {
+        memset(table, 0, slots * sizeof(SymbolId));
+        for (SymbolId symbol = 1; symbol < count; symbol += 1)
+        {
+            const NameId name = link->symbols.name[symbol];
+            const bool global = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL;
+            if (name != 0 && global && link->symbols.atom[symbol] != 0)
+            {
+                uint64_t slot = link_hash(link->names.bytes[name], link->names.length[name]) & (slots - 1);
+                while (table[slot] != 0)
+                {
+                    slot = (slot + 1) & (slots - 1);
+                }
+                table[slot] = symbol;
+            }
+        }
+        for (SymbolId symbol = 0; symbol < count; symbol += 1)
+        {
+            const NameId name = link->symbols.name[symbol];
+            SymbolId found = symbol;
+            if (symbol != 0 && name != 0 && link->symbols.atom[symbol] == 0)
+            {
+                const uint64_t length = link->names.length[name];
+                uint64_t slot = link_hash(link->names.bytes[name], length) & (slots - 1);
+                while (table[slot] != 0)
+                {
+                    const NameId other = link->symbols.name[table[slot]];
+                    found = link->names.length[other] == length && memcmp(link->names.bytes[other], link->names.bytes[name], length) == 0 ? table[slot] : found;
+                    slot = (slot + 1) & (slots - 1);
+                }
+            }
+            bound[symbol] = found;
+        }
+        for (FixupId fixup = 1; fixup < link->fixups.count; fixup += 1)
+        {
+            link->fixups.target[fixup] = bound[link->fixups.target[fixup]];
+        }
+        // The undefined symbols the definitions replaced, which nothing refers to now, become local copies of them, so
+        // that no strong undefined symbol of the program's own is left.
+        for (SymbolId symbol = 1; result && symbol < count; symbol += 1)
+        {
+            const SymbolId definition = bound[symbol];
+            if (definition != symbol)
+            {
+                const uint8_t flags = (uint8_t)((link->symbols.flags[definition] & ~(BUSTER_LINK_SYMBOL_BINDING | BUSTER_LINK_SYMBOL_VISIBILITY)) | BUSTER_LINK_SYMBOL_LOCAL);
+                link->symbols.flags[symbol] = flags;
+                link->symbols.source[symbol] = link->symbols.source[definition];
+                result = link_define_symbol(link, symbol, link->symbols.atom[definition], link->symbols.value[definition], link->symbols.size[definition]);
+            }
+        }
+        // What provides the undefined symbols that remain: the builder's symbol of the same name, among the few that
+        // the program doesn't define (they come before the workers).
+        for (SymbolId symbol = 1; symbol < count; symbol += 1)
+        {
+            const NameId name = link->symbols.name[symbol];
+            const bool undefined = name != 0 && link->symbols.atom[symbol] == 0 && bound[symbol] == symbol;
+            for (SymbolId own = 1; undefined && own < builder->first_worker; own += 1)
+            {
+                const LinkProgramSymbol* entry = &builder->symbols[own];
+                if (entry->source != BUSTER_LINK_SOURCE_PROGRAM && link_program_named(link, name, entry->name))
+                {
+                    link->symbols.source[symbol] = entry->source;
+                    link->symbols.flags[symbol] = entry->flags;
+                }
+            }
+        }
+    }
+    if (!result)
+    {
+        program->problem = "out of memory for the binding";
+    }
     return result;
 }
 
 // The work arena's capacity: the plan's arrays, which grow with the counts, and the code being built.
 #define BUSTER_LINK_PROGRAM_WORK_BYTES (16ull << 30)
 
-static bool link_program_generate_begin(LinkProgram* program, LinkProgramOptions options, LinkCapacity extra, uint64_t extra_name_bytes, uint64_t extra_bytes)
+static bool link_program_generate(LinkProgram* program, LinkProgramOptions options)
 {
     *program = (LinkProgram){
         .options = options,
@@ -2024,138 +2288,359 @@ static bool link_program_generate_begin(LinkProgram* program, LinkProgramOptions
                        options.strings <= maximum && (uint64_t)options.units * options.strings <= maximum && options.init_functions <= maximum &&
                        options.fini_functions <= maximum && options.filler <= BUSTER_LINK_PROGRAM_MAX_FILLER &&
                        (!options.shared || (options.libc && !options.absolute));
-    // Room for the extra records: each table's total stays below UINT32_MAX, which link_initialize refuses.
-    const LinkCapacity own = link_program_capacity(options);
-    const bool extra_fits = extra.names < UINT32_MAX - own.names && extra.atoms < UINT32_MAX - own.atoms && extra.symbols < UINT32_MAX - own.symbols &&
-                            extra.fixups < UINT32_MAX - own.fixups && extra.wide_addends < UINT32_MAX - own.wide_addends && extra_name_bytes <= (1ull << 40) &&
-                            extra_bytes <= (1ull << 40);
-    bool result = false;
-    if (!valid || !extra_fits)
+    bool result = valid;
+    program->problem = valid ? 0 : "the options are out of range";
+    if (result)
     {
-        program->problem = "the options are out of range";
-    }
-    else
-    {
-        const LinkCapacity capacity = {
-            .names = own.names + extra.names,
-            .atoms = own.atoms + extra.atoms,
-            .symbols = own.symbols + extra.symbols,
-            .fixups = own.fixups + extra.fixups,
-            .wide_addends = own.wide_addends + extra.wide_addends,
-        };
-        program->tables = arena_reserve(link_capacity_bytes(capacity));
-        program->names = arena_reserve(32 * ((uint64_t)own.names + 1) + extra_name_bytes);
-        program->bytes = arena_reserve(link_program_bytes(options) + extra_bytes);
         program->work = arena_reserve(BUSTER_LINK_PROGRAM_WORK_BYTES);
-        result = link_initialize(&program->link, &program->tables, &program->names, capacity) && program->names.base != 0 && program->bytes.base != 0 &&
-                 program->work.base != 0;
-        if (!result)
-        {
-            program->problem = "out of memory for the representation";
-        }
+        const int written = snprintf(program->directory, sizeof(program->directory), "%s/buster-program-XXXXXX", oracle_temporary_directory());
+        result = program->work.base != 0 && written > 0 && (uint64_t)written < sizeof(program->directory) && mkdtemp(program->directory) != 0;
+        program->problem = result ? 0 : "the program's directory can't be made";
+        program->directory[0] = result ? program->directory[0] : 0;
     }
-    if (result && !x86_encoder_initialized)
-    {
-        result = x86_encoder_initialize();
-        program->problem = result ? 0 : "the encoder's templates can't be built";
-    }
+    LinkProgramBuilder* builder = 0;
+    SymbolId* targets = 0;
+    int64_t* addends = 0;
     if (result)
     {
         program->plan = BUSTER_ARENA_PUSH_ARRAY(&program->work, LinkProgramPlan, 1);
-        program->builder = BUSTER_ARENA_PUSH_ARRAY(&program->work, LinkProgramBuilder, 1);
+        builder = BUSTER_ARENA_PUSH_ARRAY(&program->work, LinkProgramBuilder, 1);
         LinkProgramCode* code = BUSTER_ARENA_PUSH_ARRAY(&program->work, LinkProgramCode, 1);
-        result = program->plan != 0 && program->builder != 0 && code != 0 && link_program_plan(program->plan, &program->work, options);
-        program->problem = result ? 0 : "out of memory for the plan";
-        // An FDE for every function: the workers, the init and fini functions, and _start, main, buster_mix and
-        // buster_write_hex.
-        const uint32_t functions = options.functions + options.init_functions + options.fini_functions + 4;
-        LinkProgramUnwind* unwind = result ? BUSTER_ARENA_PUSH_ARRAY(&program->work, LinkProgramUnwind, functions) : 0;
-        result = result && unwind != 0;
+        result = program->plan != 0 && builder != 0 && code != 0 && link_program_plan(program->plan, &program->work, options);
+        const uint32_t hooks = options.init_functions + options.fini_functions;
+        const uint32_t capacity = options.functions + options.globals + options.thread_locals + hooks + (result ? program->plan->string_count : 0) + 32;
+        LinkProgramSymbol* symbols = result ? BUSTER_ARENA_PUSH_ARRAY(&program->work, LinkProgramSymbol, capacity) : 0;
+        // The longest table: buster_functions, buster_globals and its constant pointers, or buster_far.
+        const uint64_t table = (uint64_t)options.functions + options.globals + BUSTER_LINK_PROGRAM_CONSTANT_POINTERS + BUSTER_LINK_PROGRAM_FAR_POINTERS;
+        targets = result ? BUSTER_ARENA_PUSH_ARRAY(&program->work, SymbolId, table) : 0;
+        addends = result ? BUSTER_ARENA_PUSH_ARRAY(&program->work, int64_t, table) : 0;
+        result = result && symbols != 0 && targets != 0 && addends != 0;
         program->problem = result ? 0 : "out of memory for the plan";
         if (result)
         {
-            *program->builder = (LinkProgramBuilder){
+            *builder = (LinkProgramBuilder){
                 .program = program,
                 .plan = program->plan,
                 .code = code,
-                .unwind = unwind,
-                .unwind_capacity = functions,
+                .symbols = symbols,
+                .symbol_capacity = capacity,
             };
+            link_program_add_symbols(builder);
         }
     }
-    result = result && link_program_add_symbols(program->builder);
-    if (!result && program->problem == 0)
-    {
-        program->problem = "the representation refused a record";
-    }
-    // The steps after a failed one fail too.
-    program->builder = result ? program->builder : 0;
-    return result;
-}
-
-static bool link_program_generate_atoms(LinkProgram* program)
-{
-    LinkProgramBuilder* builder = program->builder;
-    const LinkProgramOptions options = program->options;
-    bool result = builder != 0;
-    // The functions unit by unit, as a compiler's objects have them: unit 0's helpers, then each unit's workers and its
-    // init and fini functions, in their numbers' order. So the functions' addresses go in the order of their FDEs in
-    // the units' .eh_frame, as in a link of a compiler's objects.
-    result = result && (options.libc || link_program_emit_start(builder)) && link_program_emit_main(builder) && link_program_emit_mix(builder) &&
-             link_program_emit_write_hex(builder);
     for (uint32_t unit = 0; result && unit < options.units; unit += 1)
     {
-        for (uint32_t i = unit; result && i < options.functions; i += options.units)
-        {
-            result = link_program_emit_worker(builder, i);
-        }
-        for (uint32_t number = unit; result && number < options.init_functions; number += options.units)
-        {
-            result = link_program_emit_hook(builder, number, unit);
-        }
-        for (uint32_t number = unit; result && number < options.fini_functions; number += options.units)
-        {
-            result = link_program_emit_hook(builder, options.init_functions + number, unit);
-        }
+        result = link_program_emit_unit(builder, unit, targets, addends);
     }
-    result = result && link_program_emit_data(builder, &program->work) && link_program_emit_unwind(builder);
-    if (builder != 0 && !result && program->problem == 0)
-    {
-        program->problem = "the representation refused a record";
-    }
-    program->builder = result ? builder : 0;
-    return result;
-}
-
-static bool link_program_generate_end(LinkProgram* program)
-{
-    LinkProgramBuilder* builder = program->builder;
-    bool result = builder != 0;
+    result = result && link_program_assemble(program) && (options.files_only || (link_program_import(program) && link_program_bind(program, builder)));
     if (result)
     {
         result = link_program_run_model(program->plan, &program->work, program->output);
         program->problem = result ? 0 : "out of memory for the model";
     }
-    if (result)
+    if (result && !options.files_only)
     {
-        program->entry = program->options.libc ? builder->main : builder->start;
-        result = link_check(&program->link) == LINK_ERROR_NONE;
-        program->problem = result ? 0 : "the representation refused a record";
+        // The entry and the code's bytes.
+        const char* entry = options.shared ? "buster_library_main" : options.libc ? "main" : "_start";
+        for (SymbolId symbol = 1; symbol < program->link.symbols.count; symbol += 1)
+        {
+            const bool defined = program->link.symbols.atom[symbol] != 0;
+            program->entry = defined && link_program_named(&program->link, program->link.symbols.name[symbol], entry) ? symbol : program->entry;
+        }
+        for (AtomId atom = 1; atom < program->link.atoms.count; atom += 1)
+        {
+            program->code_bytes += program->link.atoms.class[atom] == BUSTER_LINK_CLASS_TEXT ? program->link.atoms.size[atom] : 0;
+        }
+        result = program->entry != 0 && link_check(&program->link) == LINK_ERROR_NONE;
+        program->problem = result ? 0 : "the representation refused the program";
     }
-    program->builder = 0;
     return result;
 }
 
-static bool link_program_generate(LinkProgram* program, LinkProgramOptions options)
+// ---------------------------------------------------------------------------------------------------------------------
+// Objects of a link made by hand: GNU as source of a link's units, which clang assembles (link_program_write_link), for
+// a test or benchmark that builds its link itself and needs it as objects. (#5396 deleted the object writer, which
+// wrote them; this is test-link's --print-assembly before then.)
+
+// The section each class's atoms go to in an object, as GNU as's directive, and the relocation each fixup kind gets.
+static const char* const link_program_sections[BUSTER_LINK_CLASS_COUNT] = {
+    [BUSTER_LINK_CLASS_NONE] = 0,
+    [BUSTER_LINK_CLASS_RODATA] = ".section .rodata,\"a\",@progbits",
+    [BUSTER_LINK_CLASS_STRINGS] = ".section .rodata.str1.1,\"aMS\",@progbits,1",
+    [BUSTER_LINK_CLASS_EH_FRAME] = ".section .eh_frame,\"a\",@unwind",
+    [BUSTER_LINK_CLASS_TEXT] = ".section .text,\"ax\",@progbits",
+    [BUSTER_LINK_CLASS_INIT] = ".section .init,\"ax\",@progbits",
+    [BUSTER_LINK_CLASS_FINI] = ".section .fini,\"ax\",@progbits",
+    [BUSTER_LINK_CLASS_TDATA] = ".section .tdata,\"awT\",@progbits",
+    [BUSTER_LINK_CLASS_TBSS] = ".section .tbss,\"awT\",@nobits",
+    [BUSTER_LINK_CLASS_INIT_ARRAY] = ".section .init_array,\"aw\",@init_array",
+    [BUSTER_LINK_CLASS_FINI_ARRAY] = ".section .fini_array,\"aw\",@fini_array",
+    [BUSTER_LINK_CLASS_DATA_RELRO] = ".section .data.rel.ro,\"aw\",@progbits",
+    [BUSTER_LINK_CLASS_DATA] = ".section .data,\"aw\",@progbits",
+    [BUSTER_LINK_CLASS_BSS] = ".section .bss,\"aw\",@nobits",
+    [BUSTER_LINK_CLASS_EXCEPT_TABLE] = ".section .gcc_except_table,\"a\",@progbits",
+    [BUSTER_LINK_CLASS_PREINIT_ARRAY] = ".section .preinit_array,\"aw\",@preinit_array",
+};
+static const char* const link_program_relocations[BUSTER_LINK_FIXUP_KINDS] = {
+    [BUSTER_LINK_FIXUP_NONE] = 0,
+    [BUSTER_LINK_FIXUP_CALL] = "R_X86_64_PLT32",
+    [BUSTER_LINK_FIXUP_CALL_GOT] = "R_X86_64_GOTPCRELX",
+    [BUSTER_LINK_FIXUP_LOAD_GOT] = "R_X86_64_REX_GOTPCRELX",
+    [BUSTER_LINK_FIXUP_GOTPCREL] = "R_X86_64_GOTPCREL",
+    [BUSTER_LINK_FIXUP_PC32] = "R_X86_64_PC32",
+    [BUSTER_LINK_FIXUP_TPOFF32] = "R_X86_64_TPOFF32",
+    [BUSTER_LINK_FIXUP_GOTTPOFF] = "R_X86_64_GOTTPOFF",
+    [BUSTER_LINK_FIXUP_ABS64] = "R_X86_64_64",
+    [BUSTER_LINK_FIXUP_PC64] = "R_X86_64_PC64",
+    [BUSTER_LINK_FIXUP_ABS32] = "R_X86_64_32",
+    [BUSTER_LINK_FIXUP_ABS32S] = "R_X86_64_32S",
+    [BUSTER_LINK_FIXUP_SIZE32] = "R_X86_64_SIZE32",
+    [BUSTER_LINK_FIXUP_SIZE64] = "R_X86_64_SIZE64",
+    [BUSTER_LINK_FIXUP_TLSGD] = "R_X86_64_TLSGD",
+    [BUSTER_LINK_FIXUP_TLSLD] = "R_X86_64_TLSLD",
+    [BUSTER_LINK_FIXUP_DTPOFF32] = "R_X86_64_DTPOFF32",
+    [BUSTER_LINK_FIXUP_TPOFF64] = "R_X86_64_TPOFF64",
+    [BUSTER_LINK_FIXUP_DTPOFF64] = "R_X86_64_DTPOFF64",
+    [BUSTER_LINK_FIXUP_GOTPC32] = "R_X86_64_GOTPC32",
+    [BUSTER_LINK_FIXUP_GOT64] = "R_X86_64_GOT64",
+    [BUSTER_LINK_FIXUP_GOTPC64] = "R_X86_64_GOTPC64",
+    [BUSTER_LINK_FIXUP_GOTOFF64] = "R_X86_64_GOTOFF64",
+    [BUSTER_LINK_FIXUP_PLTOFF64] = "R_X86_64_PLTOFF64",
+    [BUSTER_LINK_FIXUP_ABS8] = "R_X86_64_8",
+    [BUSTER_LINK_FIXUP_ABS16] = "R_X86_64_16",
+    [BUSTER_LINK_FIXUP_PC8] = "R_X86_64_PC8",
+    [BUSTER_LINK_FIXUP_PC16] = "R_X86_64_PC16",
+    [BUSTER_LINK_FIXUP_GOT32] = "R_X86_64_GOT32",
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = "R_X86_64_GOTPC32_TLSDESC",
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = "R_X86_64_TLSDESC_CALL",
+};
+
+// A symbol's name in the source: its own, or .Lsym_ and its id without one (a label that stays out of the object's
+// symbol table, but where GNU as keeps it for a relocation into a SHF_MERGE section).
+static void link_program_print_name(FILE* file, const Link* link, SymbolId symbol)
 {
-    const LinkCapacity none = { 0 };
-    const bool begun = link_program_generate_begin(program, options, none, 0, 0);
-    const bool emitted = begun && link_program_generate_atoms(program);
-    return emitted && link_program_generate_end(program);
+    const NameId name = link->symbols.name[symbol];
+    if (name != 0)
+    {
+        fprintf(file, "%.*s", (int)link->names.length[name], (const char*)link->names.bytes[name]);
+    }
+    else
+    {
+        fprintf(file, ".Lsym_%u", symbol);
+    }
+}
+
+// A named symbol's binding, visibility, type and size, as directives: all of them for a definition, and for a symbol
+// that the unit refers to without defining it, what its undefined symbol needs (a weak binding, a visibility and a TLS
+// type, which linkers check against the definition's).
+static void link_program_print_link_attributes(FILE* file, const Link* link, SymbolId symbol, bool defined)
+{
+    static const char* const visibilities[] = { 0, ".internal", ".hidden", ".protected" };
+    const uint8_t flags = link->symbols.flags[symbol];
+    const uint8_t binding = flags & BUSTER_LINK_SYMBOL_BINDING;
+    const uint8_t type = flags & BUSTER_LINK_SYMBOL_TYPE;
+    const char* visibility = visibilities[flags >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT];
+    const char* type_name = type == BUSTER_LINK_SYMBOL_FUNCTION ? "@function" : type == BUSTER_LINK_SYMBOL_OBJECT ? "@object" : type == BUSTER_LINK_SYMBOL_TLS ? "@tls_object" : 0;
+    const char* binding_directive = binding == BUSTER_LINK_SYMBOL_WEAK ? ".weak" : binding == BUSTER_LINK_SYMBOL_GLOBAL && defined ? ".globl" : 0;
+    if (binding_directive != 0)
+    {
+        fprintf(file, "    %s ", binding_directive);
+        link_program_print_name(file, link, symbol);
+        fprintf(file, "\n");
+    }
+    if (visibility != 0)
+    {
+        fprintf(file, "    %s ", visibility);
+        link_program_print_name(file, link, symbol);
+        fprintf(file, "\n");
+    }
+    if (type_name != 0 && (defined || type == BUSTER_LINK_SYMBOL_TLS))
+    {
+        fprintf(file, "    .type ");
+        link_program_print_name(file, link, symbol);
+        fprintf(file, ", %s\n", type_name);
+    }
+    if (defined)
+    {
+        fprintf(file, "    .size ");
+        link_program_print_name(file, link, symbol);
+        fprintf(file, ", %llu\n", (unsigned long long)link->symbols.size[symbol]);
+    }
+}
+
+// Bytes `begin` to `end` of an atom: .byte lines, or .zero for a zero-fill atom.
+static void link_program_print_bytes(FILE* file, const uint8_t* bytes, uint64_t begin, uint64_t end)
+{
+    if (bytes == 0 && end > begin)
+    {
+        fprintf(file, "    .zero %llu\n", (unsigned long long)(end - begin));
+    }
+    for (uint64_t line = begin; bytes != 0 && line < end; line += 16)
+    {
+        const uint64_t line_end = end - line > 16 ? line + 16 : end;
+        fprintf(file, "    .byte 0x%02x", bytes[line]);
+        for (uint64_t i = line + 1; i < line_end; i += 1)
+        {
+            fprintf(file, ",0x%02x", bytes[i]);
+        }
+        fprintf(file, "\n");
+    }
+}
+
+// Writes one unit as GNU as source: each of its atoms in its class's section, at its alignment, as its bytes with a
+// label at each symbol defined there (`defined` holds the symbols of atom a, by value, from defined_begin[a] to
+// defined_begin[a + 1]) and a .reloc for each of its fixups; then the attributes of the named symbols it defines, and
+// of those it refers to without defining them (`declared` holds the unit + 1 that last declared each).
+static bool link_program_print_unit(const char* path, const Link* link, uint32_t unit, const SymbolId* defined, const uint32_t* defined_begin, uint32_t* declared)
+{
+    const LinkAtoms* atoms = &link->atoms;
+    const LinkSymbols* symbols = &link->symbols;
+    const LinkFixups* fixups = &link->fixups;
+    FILE* file = fopen(path, "w");
+    for (AtomId atom = 1; file != 0 && atom < atoms->count; atom += 1)
+    {
+        if (atoms->unit[atom] == unit)
+        {
+            fprintf(file, "    %s\n    .p2align %u\n.Latom_%u:\n", link_program_sections[atoms->class[atom]], atoms->alignment_log2[atom], atom);
+            uint64_t cursor = 0;
+            for (uint32_t i = defined_begin[atom]; i < defined_begin[atom + 1]; i += 1)
+            {
+                link_program_print_bytes(file, atoms->bytes[atom], cursor, symbols->value[defined[i]]);
+                cursor = symbols->value[defined[i]];
+                link_program_print_name(file, link, defined[i]);
+                fprintf(file, ":\n");
+            }
+            link_program_print_bytes(file, atoms->bytes[atom], cursor, atoms->size[atom]);
+            for (uint32_t i = 0; i < atoms->fixup_count[atom]; i += 1)
+            {
+                const FixupId fixup = atoms->fixup_begin[atom] + i;
+                fprintf(file, "    .reloc .Latom_%u+%u, %s, ", atom, fixups->offset[fixup], link_program_relocations[fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND]);
+                link_program_print_name(file, link, fixups->target[fixup]);
+                fprintf(file, "%+lld\n", (long long)link_fixup_addend(link, fixup));
+            }
+        }
+    }
+    for (SymbolId symbol = 1; file != 0 && symbol < symbols->count; symbol += 1)
+    {
+        const AtomId atom = symbols->atom[symbol];
+        if (atom != 0 && atoms->unit[atom] == unit && symbols->name[symbol] != 0)
+        {
+            link_program_print_link_attributes(file, link, symbol, true);
+        }
+    }
+    for (AtomId atom = 1; file != 0 && atom < atoms->count; atom += 1)
+    {
+        for (uint32_t i = 0; atoms->unit[atom] == unit && i < atoms->fixup_count[atom]; i += 1)
+        {
+            const SymbolId target = fixups->target[atoms->fixup_begin[atom] + i];
+            const AtomId target_atom = symbols->atom[target];
+            if ((target_atom == 0 || atoms->unit[target_atom] != unit) && declared[target] != unit + 1)
+            {
+                link_program_print_link_attributes(file, link, target, false);
+                declared[target] = unit + 1;
+            }
+        }
+    }
+    bool result = file != 0;
+    if (result)
+    {
+        fprintf(file, "    .section .note.GNU-stack,\"\",@progbits\n");
+        result = ferror(file) == 0;
+        result = fclose(file) == 0 && result;
+    }
+    if (!result)
+    {
+        fprintf(stderr, "can't write %s\n", path);
+    }
+    return result;
+}
+
+
+// Writes the link's units as objects, unit u's as `objects[u]` (directory/prefix_u<u>.o), from its assembly
+// (directory/prefix_u<u>.s, which clang assembles, its messages in .log). Whether every unit's object was written.
+static __attribute__((unused)) bool link_program_write_link(const Link* link, uint32_t units, const char* directory, const char* prefix, char (*objects)[BUSTER_LINK_PROGRAM_PATH_BYTES],
+                                                          Arena* arena)
+{
+    const uint64_t length = arena->length;
+    uint32_t* defined_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count + 1);
+    uint32_t* next = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count);
+    SymbolId* defined = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, link->symbols.count);
+    uint32_t* declared = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count);
+    bool result = defined_begin != 0 && next != 0 && defined != 0 && declared != 0;
+    if (result)
+    {
+        // The symbols by atom, counted, placed and filled, and then by value within an atom.
+        memset(defined_begin, 0, (link->atoms.count + 1) * sizeof(*defined_begin));
+        memset(declared, 0, link->symbols.count * sizeof(*declared));
+        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+        {
+            const AtomId atom = link->symbols.atom[symbol];
+            defined_begin[atom + 1] += atom != 0 ? 1 : 0;
+        }
+        for (AtomId atom = 1; atom <= link->atoms.count; atom += 1)
+        {
+            defined_begin[atom] += defined_begin[atom - 1];
+            next[atom - 1] = defined_begin[atom - 1];
+        }
+        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+        {
+            const AtomId atom = link->symbols.atom[symbol];
+            if (atom != 0)
+            {
+                defined[next[atom]] = symbol;
+                next[atom] += 1;
+            }
+        }
+        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+        {
+            for (uint32_t i = defined_begin[atom] + 1; i < defined_begin[atom + 1]; i += 1)
+            {
+                const SymbolId symbol = defined[i];
+                uint32_t j = i;
+                while (j > defined_begin[atom] && link->symbols.value[defined[j - 1]] > link->symbols.value[symbol])
+                {
+                    defined[j] = defined[j - 1];
+                    j -= 1;
+                }
+                defined[j] = symbol;
+            }
+        }
+    }
+    for (uint32_t unit = 0; result && unit < units; unit += 1)
+    {
+        char source[BUSTER_LINK_PROGRAM_PATH_BYTES];
+        char log[BUSTER_LINK_PROGRAM_PATH_BYTES];
+        snprintf(source, sizeof(source), "%s/%s_u%u.s", directory, prefix, unit);
+        snprintf(log, sizeof(log), "%s/%s_u%u.log", directory, prefix, unit);
+        snprintf(objects[unit], BUSTER_LINK_PROGRAM_PATH_BYTES, "%s/%s_u%u.o", directory, prefix, unit);
+        result = link_program_print_unit(source, link, unit, defined, defined_begin, declared);
+        const pid_t child = result ? link_program_spawn_clang(source, objects[unit], log) : -1;
+        int status = 0;
+        result = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    arena_pop_to(arena, length);
+    return result;
 }
 
 static void link_program_release(LinkProgram* program)
 {
+    // The directory's files: each unit's assembly, object and log.
+    static const char* const extensions[] = { "s", "o", "log" };
+    for (uint32_t unit = 0; program->directory[0] != 0 && !program->options.keep && unit < program->options.units; unit += 1)
+    {
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(extensions); i += 1)
+        {
+            char path[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
+            if (link_program_object_path(program, unit, extensions[i], path, sizeof(path)))
+            {
+                unlink(path);
+            }
+        }
+    }
+    if (program->directory[0] != 0 && !program->options.keep)
+    {
+        rmdir(program->directory);
+    }
     arena_release(&program->tables);
     arena_release(&program->names);
     arena_release(&program->bytes);

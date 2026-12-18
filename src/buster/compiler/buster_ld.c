@@ -36,14 +36,9 @@
 #undef BUSTER_EXECUTABLE_UNIT
 #endif
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/x86_64_encoder.c"
-#pragma clang diagnostic pop
 
 #include "buster/compiler/lane.c"
 #include "buster/compiler/link.c"
-#include "buster/compiler/object_writer.c"
 #include "buster/compiler/import.c"
 #include "buster/compiler/runtime.c"
 #include "buster/compiler/executable.c"

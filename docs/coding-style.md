@@ -158,7 +158,7 @@ fully audited merely because this rule was added.
   `ext_vector_type` directly where they pay for themselves. Do not create a
   cross-architecture SIMD abstraction or runtime CPU dispatch by default.
 - Design every stage data-parallel, vectorized, and branch-free first, as
-  `src/buster/compiler/x86_64_encoder.c` and the linker (`link.c`,
+  the encoder (until #5396 deleted it) and the linker (`link.c`,
   `foreign*.c`) are built. The tools
   include masks over many items, prefix sums, in-register permutes as table
   lookups, compress and expand, sorting and segmented scans, bitsets,
@@ -207,10 +207,10 @@ fully audited merely because this rule was added.
   of warm lighter work, using a representative preceding phase. Report
   nanoseconds as well as cycles, compare across several processes, and
   distinguish the initial transition from sustained execution.
-  The encoder benchmark provides `--only` for isolated runs and
+  The encoder's benchmark had `--only` for isolated runs and
   `--after-scalar MS` for conditioning before each timed vector sample; its
-  default interleaved runs do not establish either state alone.
-  Follow [the encoder's methodology](x86-64-encoder.md#both-states) and
+  default interleaved runs did not establish either state alone.
+  Follow [the encoder's methodology](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md#both-states) (the encoder was deleted in #5396) and
   [the dataflow measurements](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/dataflow.md#the-power-caps-state)
   (the dataflow module was deleted in #5156). Interpret
   raw event `0x1000008a0` only as an empirical indicator alongside clock,

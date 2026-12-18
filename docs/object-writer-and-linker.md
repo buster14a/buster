@@ -24,11 +24,14 @@ the sections below call the compiler's, are gone from `main`, and what they
 say of them is their record too. #5361 deleted what only tests still reached of
 that path: the DWARF writer for its objects (`debug.c`) with the two writers'
 inputs for it, and `runtime.c`'s import of the C runtime; the sections about them
-below are notes that link to their text. The object writer, `link.c`, the foreign
-linker and the executable writer remain. The document
-records the measurements on the Ryzen 7 9700X that the design rests on, the
-design itself, and the order to build it in, as `docs/x86-64-encoder.md` does
-for the encoder.
+below are notes that link to their text. #5396 deleted the encoder and the
+object writer, which only the generated test programs used: those programs are
+GNU assembly that clang assembles since (`link_program.c`), and the object
+writer's sections below are its record. `link.c`, the foreign linker and the
+executable writer remain. The document records the measurements on the Ryzen 7
+9700X that the design rests on, the design itself, and the order to build it
+in, as [the encoder's
+document](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md) did for the encoder.
 
 `executable.c` retains the shared writer interface, hash helpers and
 unwind/debug readers. `executable_impl.c` contains its private layout, patching
@@ -2910,8 +2913,9 @@ file, 6 MB of it DWARF:
 
 The object writer serializes the same state as an ET_REL file that GNU ld,
 lld, mold, wild and this linker accept, one object per unit (`atoms.unit`).
-`src/buster/compiler/object_writer.c` implements it, and its orientation
-comment has the rules below in full. Its structure is count, place, fill:
+`object_writer.c` implemented it until #5396 deleted it ([its last
+version](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/src/buster/compiler/object_writer.c)),
+and its orientation comment has the rules below in full. Its structure is count, place, fill:
 
 1. **Prepare,** once per link (`object_prepare`), for as many units as the
    caller says the link has, so that a translation unit without atoms still

@@ -98,7 +98,7 @@ static bool foreign_gc_link_test_compile(const char* directory, ForeignTestTally
             0,
         };
         const bool written = foreign_test_write(source, fixture->text, strlen(fixture->text));
-        const bool compiled = written && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = written && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "compile section GC fixture", fixture->name);
         result = compiled && result;
     }
@@ -391,13 +391,13 @@ static void foreign_gc_link_test_oracles(ForeignTestTally* tally, const char* di
             (char*)object,
             0,
         };
-        const bool linked = object_test_run(arguments, output, errors) == 0;
+        const bool linked = test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, linked, "reference linker collects original assembly", linkers[l]);
         char* run[] = {
             executable,
             0,
         };
-        foreign_test_expect(tally, linked && object_test_run(run, output, errors) == 42, "reference GC executable returns expected value", linkers[l]);
+        foreign_test_expect(tally, linked && test_run(run, output, errors) == 42, "reference GC executable returns expected value", linkers[l]);
     }
 }
 
@@ -546,7 +546,7 @@ static void foreign_gc_link_test_program(ForeignTestTally* tally, const char* di
                             executable,
                             0,
                         };
-                        foreign_test_expect(tally, emitted && object_test_run(run, output, errors) == 42, "execute compacted code and data relocations", detail);
+                        foreign_test_expect(tally, emitted && test_run(run, output, errors) == 42, "execute compacted code and data relocations", detail);
                         bytes[path] = emitted ? foreign_test_read(scratch, executable) : (String8){ 0 };
                         if (fixture == 1)
                         {
@@ -720,7 +720,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char* 
                                     destination.pointer,
                                     0,
                                 };
-                                foreign_test_expect(tally, emitted && object_test_run(run, stdout_path, stderr_path) == 42,
+                                foreign_test_expect(tally, emitted && test_run(run, stdout_path, stderr_path) == 42,
                                                     "executable runs after discarding a strong undefined closure", descriptions[mode]);
                                 if (path != 0)
                                 {

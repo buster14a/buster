@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 # The drawn item's runtime evidence (#2033): host_isa.h takes the build's target, and the item's compiler runs its
-# AVX-512 kernels on this CPU: test-link's checks of the link representation, whose programs the vector encoder encodes
-# and whose names vector code hashes, which must pass. Appended to DRAW/record only after both pass; the test's output
+# AVX-512 kernels on this CPU: test-link's checks of the link representation, whose programs' objects the vector import
+# reads and whose names vector code hashes, which must pass. Appended to DRAW/record only after both pass; the test's output
 # stays in DRAW/kernels.
 set -euo pipefail
 draw=${1:?expected draw directory}

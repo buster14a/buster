@@ -115,7 +115,7 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
             arguments[count++] = against;
         }
         arguments[count] = 0;
-        const bool built = written && object_test_run(arguments, output, errors) == 0;
+        const bool built = written && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, built, "build a shared library fixture", library);
         result = built && result;
     }
@@ -125,7 +125,7 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         snprintf(from, sizeof(from), "%s/fv_filler.so", directory);
         snprintf(path, sizeof(path), "%s/fv_filler_%u.so", directory, c);
         char* arguments[] = { (char*)"cp", from, path, 0 };
-        result = object_test_run(arguments, output, errors) == 0;
+        result = test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, result, "copy the library of another name", path);
     }
     static const char* const objects[][2] = {
@@ -153,7 +153,7 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         bool written = file != 0 && fputs(objects[o][1], file) >= 0;
         written = file != 0 && fclose(file) == 0 && written;
         char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-fPIC", source, (char*)"-o", object, 0 };
-        result = written && object_test_run(arguments, output, errors) == 0;
+        result = written && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, result, "compile the program's object", source);
     }
     static const char* const archives[] = { "fv_defined", "fv_helper_duplicate", "fv_helper_bar", "fv_helper_plain" };
@@ -164,7 +164,7 @@ static bool foreign_versions_test_build(const char* directory, ForeignTestTally*
         snprintf(archive, sizeof(archive), "%s/lib%s.a", directory, archives[a]);
         snprintf(object, sizeof(object), "%s/%s.o", directory, archives[a]);
         char* arguments[] = { (char*)"ar", (char*)"rcs", archive, object, 0 };
-        result = object_test_run(arguments, output, errors) == 0;
+        result = test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, result, "archive the executable's definition", archive);
     }
     return result;

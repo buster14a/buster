@@ -36,7 +36,7 @@
 //     producer of the representation makes one (#1849). GNU_UNIQUE symbols, other commons, and absolute TLS symbols and
 //     IFUNCs, are unsupported.
 //   - Relocations: each entry of an atom's .rela section becomes one of its fixups, of the kind its type names (the
-//     inverse of the object writer's object_relocation_types), with its target and addend, in offset order: sorted
+//     inverse of import_relocation_types), with its target and addend, in offset order: sorted
 //     if the file's aren't. Other types are unsupported.
 // Nothing is resolved: a reference to a name that another file defines stays a reference to this object's undefined
 // symbol, which the caller binds.
@@ -65,9 +65,10 @@
 // escapes inside them, as GNU ld and lld read it (#4199); quoted, it is a path, never a -l name or AS_NEEDED, as GNU ld
 // takes it. Any other command is an error.
 //
-// main.c includes this file after link.c, whose representation it fills, lane.c, whose arenas it uses, and
-// object_writer.c, whose relocation types it reads the other way. import_object takes BUSTER_LINKER_ENTRY rather than
-// static: main.c's units compile it in one unit alone (link.c). Layout, in this order:
+// main.c includes this file after link.c, whose representation it fills, and lane.c, whose arenas it uses.
+// import_relocation_types names the relocation each fixup kind is (#5396 moved it from the deleted object writer).
+// import_object takes BUSTER_LINKER_ENTRY rather than static: main.c's units compile it in one unit alone (link.c).
+// Layout, in this order:
 //   - API: ImportError, ImportResult, the readers' outputs and the entry points' prototypes.
 //   - Bytes: bounded reads, strings and the ELF header and section table (ImportElf).
 //   - Objects: import_section_class, import_fixup_kind, import_object_capacity and the passes a record at a time.
@@ -90,6 +91,44 @@
 
 // SFrame's section type (binutils 2.40 and later), which older <elf.h> don't have.
 #define BUSTER_IMPORT_SHT_GNU_SFRAME 0x6ffffff4
+
+// The relocation each fixup kind names (the table in docs/object-writer-and-linker.md, "Representation").
+static const uint32_t import_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
+    [BUSTER_LINK_FIXUP_NONE] = R_X86_64_NONE,
+    [BUSTER_LINK_FIXUP_CALL] = R_X86_64_PLT32,
+    [BUSTER_LINK_FIXUP_CALL_GOT] = R_X86_64_GOTPCRELX,
+    [BUSTER_LINK_FIXUP_LOAD_GOT] = R_X86_64_REX_GOTPCRELX,
+    [BUSTER_LINK_FIXUP_GOTPCREL] = R_X86_64_GOTPCREL,
+    [BUSTER_LINK_FIXUP_PC32] = R_X86_64_PC32,
+    [BUSTER_LINK_FIXUP_TPOFF32] = R_X86_64_TPOFF32,
+    [BUSTER_LINK_FIXUP_GOTTPOFF] = R_X86_64_GOTTPOFF,
+    [BUSTER_LINK_FIXUP_ABS64] = R_X86_64_64,
+    [BUSTER_LINK_FIXUP_PC64] = R_X86_64_PC64,
+    [BUSTER_LINK_FIXUP_ABS32] = R_X86_64_32,
+    [BUSTER_LINK_FIXUP_ABS32S] = R_X86_64_32S,
+    [BUSTER_LINK_FIXUP_SIZE32] = R_X86_64_SIZE32,
+    [BUSTER_LINK_FIXUP_SIZE64] = R_X86_64_SIZE64,
+    [BUSTER_LINK_FIXUP_TLSGD] = R_X86_64_TLSGD,
+    [BUSTER_LINK_FIXUP_TLSLD] = R_X86_64_TLSLD,
+    [BUSTER_LINK_FIXUP_DTPOFF32] = R_X86_64_DTPOFF32,
+    [BUSTER_LINK_FIXUP_TPOFF64] = R_X86_64_TPOFF64,
+    [BUSTER_LINK_FIXUP_DTPOFF64] = R_X86_64_DTPOFF64,
+    [BUSTER_LINK_FIXUP_GOTPC32] = R_X86_64_GOTPC32,
+    [BUSTER_LINK_FIXUP_GOT64] = R_X86_64_GOT64,
+    [BUSTER_LINK_FIXUP_GOTPC64] = R_X86_64_GOTPC64,
+    [BUSTER_LINK_FIXUP_GOTOFF64] = R_X86_64_GOTOFF64,
+    [BUSTER_LINK_FIXUP_PLTOFF64] = R_X86_64_PLTOFF64,
+    [BUSTER_LINK_FIXUP_ABS8] = R_X86_64_8,
+    [BUSTER_LINK_FIXUP_ABS16] = R_X86_64_16,
+    [BUSTER_LINK_FIXUP_PC8] = R_X86_64_PC8,
+    [BUSTER_LINK_FIXUP_PC16] = R_X86_64_PC16,
+    [BUSTER_LINK_FIXUP_GOT32] = R_X86_64_GOT32,
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = R_X86_64_GOTPC32_TLSDESC,
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = R_X86_64_TLSDESC_CALL,
+    // No R_X86_64_GOTOFF32 exists: 63 only round-trips the kind through an ELF32-normalized RELA stream
+    // (import's inverse reads it back); no producer generates the kind.
+    [BUSTER_LINK_FIXUP_GOTOFF32] = 63,
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // API
@@ -778,7 +817,7 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
                 const int64_t addend = width < 8 && (field & (1ull << (width * 8 - 1))) != 0 ? (int64_t)(field | (~0ull << (width * 8))) : (int64_t)field;
                 Elf64_Rela converted = {
                     .r_offset = rela.r_offset,
-                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), object_relocation_types[kind]),
+                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), import_relocation_types[kind]),
                     .r_addend = addend,
                 };
                 memcpy(place + e * sizeof(Elf64_Rela), &converted, sizeof(converted));
@@ -800,7 +839,7 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
                 }
                 Elf64_Rela converted = {
                     .r_offset = rela.r_offset,
-                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), object_relocation_types[kind]),
+                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), import_relocation_types[kind]),
                     .r_addend = rela.r_addend,
                 };
                 memcpy(place + e * sizeof(Elf64_Rela), &converted, sizeof(converted));
@@ -1200,14 +1239,14 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     return result;
 }
 
-// The fixup kind a relocation type names (the inverse of the object writer's object_relocation_types), or
+// The fixup kind a relocation type names (the inverse of import_relocation_types), or
 // BUSTER_LINK_FIXUP_NONE for one the representation doesn't have.
 static uint8_t import_fixup_kind(uint32_t type)
 {
     uint8_t result = BUSTER_LINK_FIXUP_NONE;
     for (uint8_t kind = 1; kind < BUSTER_LINK_FIXUP_KINDS; kind += 1)
     {
-        result = object_relocation_types[kind] == type ? kind : result;
+        result = import_relocation_types[kind] == type ? kind : result;
     }
     return result;
 }
@@ -1496,7 +1535,7 @@ static __attribute__((unused)) ImportResult import_object_symbols(Link* link, co
             else if (!failed && common_valid)
             {
                 // The common's own zero-filled atom, BUSTER_LINK_SYMBOL_COMMON's, as a producer of the representation makes
-                // one: the object writer gives it back SHN_COMMON, and a link allocates it in .bss.
+                // one: a link allocates it in .bss.
                 const AtomId own = link_add_atom(link, BUSTER_LINK_CLASS_BSS, (uint8_t)__builtin_ctzll(symbol.st_value), symbol.st_size, 0, unit);
                 const uint8_t common_flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_COMMON);
                 added = own != 0 ? link_add_symbol(link, name_id, own, 0, symbol.st_size, common_flags, source) : 0;
@@ -2411,7 +2450,7 @@ static __m512i import_name_matches(__m512i first, __m512i second)
     return result;
 }
 
-// The kinds of relocation types for the relocation pass: entry `type` is the kind that names it (object_relocation_types),
+// The kinds of relocation types for the relocation pass: entry `type` is the kind that names it (import_relocation_types),
 // with BUSTER_IMPORT_KIND_WIDE_FIELD for an 8-byte field and BUSTER_IMPORT_KIND_GOT for a GOT kind, or 0. Every type a
 // kind names is below 64, which test-import checks.
 static __m512i import_kind_table(void)
@@ -2419,7 +2458,7 @@ static __m512i import_kind_table(void)
     uint8_t table[BUSTER_IMPORT_KIND_TYPES] = { 0 };
     for (uint8_t kind = 1; kind < BUSTER_LINK_FIXUP_KINDS; kind += 1)
     {
-        const uint32_t type = object_relocation_types[kind];
+        const uint32_t type = import_relocation_types[kind];
         const bool got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT;
         table[type % BUSTER_IMPORT_KIND_TYPES] = (uint8_t)(kind | (link_fixup_kinds[kind].width == 8 ? BUSTER_IMPORT_KIND_WIDE_FIELD : 0) | (got ? BUSTER_IMPORT_KIND_GOT : 0));
     }
@@ -2929,7 +2968,7 @@ static __attribute__((noinline)) ImportSymbolBatch import_vector_symbol_refusals
 // The atoms of a batch's common symbols, the lanes `commons` of the symbols from `first`, whose records are `records`
 // from record `at`, one at a time: an object has a few (ncurses' debug archives and isl have one in a member, of the
 // 13,362 members of a system's archives). Each gets a zero-filled atom of its own, BUSTER_LINK_SYMBOL_COMMON's, as a
-// producer of the representation makes one: the object writer gives it back SHN_COMMON, and a link allocates it in .bss.
+// producer of the representation makes one: a link allocates it in .bss.
 // Returns the lane of the first one whose atom the table doesn't take, or BUSTER_IMPORT_BATCH.
 static __attribute__((noinline)) uint32_t import_vector_symbol_commons(Link* link, const ImportSymbols* symbols, uint32_t first, uint32_t commons, uint32_t records, SymbolId at,
                                                                        uint32_t unit, uint8_t source)

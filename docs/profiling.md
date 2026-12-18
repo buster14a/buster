@@ -1,7 +1,7 @@
 # Profiling on the 9700X
 
 How the lexer's and the encoder's optimization rounds were measured and profiled, and the tools this executable has
-for it. [x86-64-encoder.md](x86-64-encoder.md) and [the lexer's document](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-lexer.md) have what the rounds
+for it. [x86-64-encoder.md](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md) (deleted with the encoder in #5396) and [the lexer's document](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/c-lexer.md) have what the rounds
 found; this is the method, so that the next stage can be tuned the same way. The lexer, `build.sh lexer-variant` and
 `benchmark-lexer`'s variants went with the C compile path (#5156), and the lexer's findings below are their record. The
 commands are `build.sh shifts`, `ab`, `time-runs`, `hot-loops`, `label-spills`, `spill-report` and `branch-misses`
@@ -15,7 +15,7 @@ commands are `build.sh shifts`, `ab`, `time-runs`, `hot-loops`, `label-spills`, 
   `shifts` builds Release unless told otherwise.
 - **Decide on the 9700X.** Zen 5 runs 512-bit operations on four full-width pipes, so Zen 4's numbers mislead (merge-masked
   loads and `vpcompressb` to memory, for two, cost very differently), and models of the CPU from instruction tables,
-  llvm-mca among them, are well off (x86-64-encoder.md, "Zen 5's costs, measured"). A laptop is for building,
+  llvm-mca among them, are well off ([x86-64-encoder.md](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md), "Zen 5's costs, measured"). A laptop is for building,
   testing and reading code; every performance decision comes from runs on the 9700X.
 - **One run at a time.** Every build, test, benchmark and `perf` run there goes through
   `EXCLUSIVE_OWNER=<name> ~/buster-fast-bench/exclusive.sh COMMAND...`, one lock per run (AGENTS.md, "Sharing the
@@ -27,7 +27,7 @@ commands are `build.sh shifts`, `ab`, `time-runs`, `hot-loops`, `label-spills`, 
   AVX-512 loops then run 5–50% slower for 5–20 ms, which #199's measurements are consistent with a per-core power cap
   causing. The encoder's benchmark takes `--after-scalar MS` for that state and `--only NAME` for the
   back-to-back one; [the coding style](coding-style.md) ("SIMD and Zen 5") says how to measure both, and
-  x86-64-encoder.md ("Both states") has the encoder's.
+  [x86-64-encoder.md](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md) ("Both states") has the encoder's.
 - **Measure again after merging main.** In #35, a change of 16 ANDs per group that had measured free cost 2.4% once main's
   register allocation changed under it.
 
@@ -359,7 +359,7 @@ Explain a measurement with uops.info's measured Zen 5 data: the instruction's pa
 (`https://uops.info/html-instr/VPERMD_ZMM_ZMM_ZMM.html`) or its `instructions.xml`, read with a streaming parser. The
 lexer's write-out was explained this way: compares into masks, permutes, shuffles, compresses and expands all issue to
 FP1 and FP2; `kmovq k, m64` is one FP1/FP2 operation but `kmovq k, r64` two; `vpbroadcastd zmm, r32` is two operations
-with an 8-cycle latency. x86-64-encoder.md has the pipe and latency tables measured on the 9700X itself. Two cautions:
+with an 8-cycle latency. [x86-64-encoder.md](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md) has the pipe and latency tables measured on the 9700X itself. Two cautions:
 
 - An `<architecture name="ZEN5">` element isn't a measurement: 191 variants have only `<doc>` rows, from AMD's tables,
   and some are wrong (RTM's `xbegin` family and the `rdmsr` with an immediate, which Zen 5 doesn't have). Read

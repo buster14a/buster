@@ -18,7 +18,7 @@ not be filed: comment evidence that bears on wavefront on #4961 instead
 
 Confirm at least one before filing:
 
-- [ ] It concerns kept code (the linkers, the executable writer, the import, lanes, the encoder and object writer their tests use, tools or CI). Kept path / command:
+- [ ] It concerns kept code (the linkers, the executable writer, the import, lanes, the generated test programs, tools or CI). Kept path / command:
 - [ ] It concerns the wavefront engine (#4961):
 
 ## Details

@@ -2,9 +2,10 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The executable's entry point, main, which includes the linker (the link representation, the import, the foreign
-// linker and the executable writer), the x86-64 encoder and the object writer that make its tests' programs, the tools
-// CI runs it through, and all of their tests. (#5383 deleted the assembler, the disassembler, the x86 semantics, the
-// target tables and branch sizing, which neither the linker nor the wavefront compiler used.)
+// linker and the executable writer), the tools CI runs it through, and all of their tests, whose programs clang
+// assembles (link_program.c). (#5383 deleted the assembler, the disassembler, the x86 semantics, the target tables and
+// branch sizing, and #5396 the x86-64 encoder and the object writer, which neither the linker nor the wavefront
+// compiler used.)
 // build.sh compiles this file once per unit, in parallel, so that the build waits for the largest unit rather than for
 // all of this code in one clang process (#270): main.c alone is the driver's unit, and each main_unit_*.c names another
 // unit and includes this file. Shared interfaces and fixtures are read by their consumers; private implementation and
@@ -82,10 +83,6 @@
 // The tests' normalized temporary directory, for the test files and benchmarks that build their trees from it.
 #include "buster/compiler/test_paths.h"
 
-// The x86-64 encoder, which encodes the link tests' and benchmarks' generated programs (link_program.c). Its own tests
-// and benchmark went in #5383.
-#include "buster/compiler/x86_64_encoder.c"
-
 // The lane base layer (groups of threads, and the arenas they allocate from) and its tests, for the test-lanes command.
 // Its benchmark is another translation unit.
 #include "buster/compiler/lane.c"
@@ -94,28 +91,27 @@
 #endif
 int run_lane_benchmark(int argc, char** argv);
 
-// The link representation (atoms, symbols, fixups and names, which the object writer and the linker share), the test
-// programs generated in it, and their tests, for the test-link command.
+// The link representation (atoms, symbols, fixups and names, which the import and the linker share), with the
+// instructions its code-generator interface reads (x86_instruction.h).
 #include "buster/compiler/link.c"
+
+// The import path's readers (ELF objects, archives, shared libraries and linker scripts into the link representation)
+// and the search for the C runtime's files.
+#include "buster/compiler/import.c"
+#include "buster/compiler/runtime.c"
+
+// The tests' process helpers, the test programs (assembled by clang and imported into the link representation), and
+// the link and import tests, for the test-link and test-import commands.
+#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#include "buster/compiler/test_process.c"
+#endif
 #include "buster/compiler/link_program.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/link_test.c"
 #endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/link_order_test.c"
 #endif
-
-// The object writer (ET_REL objects from the link representation) and its tests, for the test-object-writer command.
-// Its benchmark is another translation unit.
-#include "buster/compiler/object_writer.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include "buster/compiler/object_writer_test.c"
-#endif
-
-// The import path's readers (ELF objects, archives, shared libraries and linker scripts into the link representation),
-// the search for the C runtime's files, and their tests, for the test-import command.
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
 #include "buster/compiler/import_test.c"
 #endif
@@ -158,8 +154,8 @@ int run_executable_benchmark(int argc, char** argv);
 #include "buster/compiler/foreign_test.c"
 #endif
 int run_foreign_benchmark(int argc, char** argv);
-// The link benchmark (the direct path against the object writer and the linkers, on the same programs) and the floors'
-// (what the machine and the kernel charge a linker) are other translation units.
+// The link benchmark (link-foreign against the other linkers, on the same programs) and the floors' (what the machine
+// and the kernel charge a linker) are other translation units.
 int run_link_benchmark(int argc, char** argv);
 int run_floors_benchmark(int argc, char** argv);
 int run_floors_input_tests(void);
@@ -226,10 +222,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-link") == 0)
     {
         result = run_link_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-object-writer") == 0)
-    {
-        result = run_object_writer_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
