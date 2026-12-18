@@ -8,52 +8,52 @@
 # failure, a lower bound (`lower-bound`); where it has none, the row's median per CPU times its CPUs (`unmeasured`),
 # which `costs refresh` also gives a command the inventory adds. The costs only deal the commands to the shards: a
 # stale cost makes a shard longer, never a test go missing.
-# `first-shard` is shard 1's extra time outside the suite, the medians' difference scaled like the commands'
-# times. For drawn jobs the interval starts once the product is ready and ends at successful suite evidence.
 # `peak` is a command's largest peak memory over its samples, in MiB, and `runner-memory` the smallest memory of the
 # hosted runners whose logs said (#2031): the runner and the deal hold the commands running at once to 90% of it.
 #: row native none O3
 #: runner-cpus 4
 #: runner-memory 15982
-#: first-shard 51.5
-#: samples 7 7
-#: revision 94cb72d7c10ea117d00678ed65cf211b42a3c086 4
-#: revision 8eead78337435b4cf46bb92ffe471eb861c3cbfd 4
-#: revision f9f757aa87058986651a9081dcca7aa39e854aa5 4
-#: revision cb9241e3f9a59dc15bc8d4cdd22686a1de413b30 4
-#: revision 1df63e3d94313b8dd4a956c798768b611cbd4b6e 4
-#: revision c2afa912927e97df7fc4f487b90559b7f0d51d16 4
-#: revision 72c4848fd5325758eeda042924486b377dc92c9f 4
-#: cpu 18 0.65 AMD EPYC 9V45 96-Core Processor
-#: cpu 9 0.78 AMD EPYC 9V74 80-Core Processor
-#: cpu 1 1.00 Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz
-#: unmeasured Test zstd decompression of debug sections against the reference encoder's frames
-#: unmeasured Test buster-ld's daemon against fresh links [2 CPUs]
-#: peak 253 Check unity fixture ownership without rebuilding
+#: samples 8 8
+#: revision c408ad492d0f88473c43c7acb52e9b4914503cc6 4
+#: revision c53614ed28021166bf54f7a4c4022f052d4298b1 4
+#: revision 63120cd7d662138802f5b359f2628d78d0030b97 4
+#: revision 31c876c07e0365cc1baab3d7c5c624b2e8a5fa98 4
+#: revision 17e77cdf1c67f7d1d4a6fb67f33b6c0a0bb8c22f 4
+#: revision d671518e88d676abd529c5c3bf19a4af02427649 4
+#: revision 0cc53604010064e95b5df971c12d75c0e7f570a0 4
+#: revision d7e486682acda2082ef9de247137c8afe10ea0fe 4
+#: cpu 16 0.89 AMD EPYC 9V45 96-Core Processor
+#: cpu 11 1.00 AMD EPYC 9V74 80-Core Processor
+#: cpu 1 - INTEL(R) XEON(R) PLATINUM 8573C
+#: cpu 3 - Intel(R) Xeon(R) 6973P-C
+#: cpu 1 - Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz
+#: peak 76 Check unity fixture ownership without rebuilding
 #: peak 154 Test the foreign inputs [2 CPUs]
-#: peak 1102 Check the no-recursion rule on the call graph [8 CPUs]
+#: peak 267 Check the no-recursion rule on the call graph [8 CPUs]
 #: peak 154 Test the foreign linker against lld and mold [2 CPUs]
-#: peak 22 Test the floors' shared-libc input
-#: peak 325 Test the direct path's executables [2 CPUs]
-#: peak 43 Test the lanes [3 CPUs]
-#: peak 27 Test the link representation [8 CPUs]
-#: peak 110 Test the runner
-#: peak 26 Test zlib decompression of debug sections against gzip's streams
-#: peak 85 Test the import path
+#: peak 5 Test the floors' shared-libc input
+#: peak 305 Test the direct path's executables [2 CPUs]
+#: peak 27 Test the lanes [3 CPUs]
+#: peak 33 Test the link representation [8 CPUs]
+#: peak 78 Test the runner
+#: peak 11 Test zlib decompression of debug sections against gzip's streams
+#: peak 5 Test zstd decompression of debug sections against the reference encoder's frames
+#: peak 419 Test the import path
 #: peak 91 Test compiler-owned resource failure boundaries
+#: peak 215 Test buster-ld's daemon against fresh links [2 CPUs]
 #: peak 61 Test the profiling tools
-11.2 Check unity fixture ownership without rebuilding
-91.1 Test the foreign inputs [2 CPUs]
-146.6 Check the no-recursion rule on the call graph [8 CPUs]
-15.3 Test the foreign linker against lld and mold [2 CPUs]
+0.9 Check unity fixture ownership without rebuilding
+52.2 Test the foreign inputs [2 CPUs]
+20.8 Check the no-recursion rule on the call graph [8 CPUs]
+16.0 Test the foreign linker against lld and mold [2 CPUs]
 0.0 Test the floors' shared-libc input
-17.1 Test the direct path's executables [2 CPUs]
-6.9 Test the lanes [3 CPUs]
-0.6 Test the link representation [8 CPUs]
-20.8 Test the runner
-12.5 Test zlib decompression of debug sections against gzip's streams
-7.6 Test zstd decompression of debug sections against the reference encoder's frames
-1.2 Test the import path
-1.1 Test compiler-owned resource failure boundaries
-15.2 Test buster-ld's daemon against fresh links [2 CPUs]
-0.9 Test the profiling tools
+13.0 Test the direct path's executables [2 CPUs]
+4.7 Test the lanes [3 CPUs]
+4.8 Test the link representation [8 CPUs]
+18.0 Test the runner
+8.3 Test zlib decompression of debug sections against gzip's streams
+0.2 Test zstd decompression of debug sections against the reference encoder's frames
+3.0 Test the import path
+0.4 Test compiler-owned resource failure boundaries
+48.4 Test buster-ld's daemon against fresh links [2 CPUs]
+0.8 Test the profiling tools
