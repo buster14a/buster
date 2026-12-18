@@ -134,9 +134,10 @@ static int wf_cc_main(int argc, char** argv)
     {
         int single_fd = -1;
         uint64_t single_sz = 0u;
+        uint64_t single_pre_got = 0u;
         bool have_prebuf = false;
         uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
-        if (in_count == 1u)
+        if (in_count == 1u && !wf_path_is_special_input(in_files[0]))
         {
             single_fd = open(in_files[0], O_RDONLY);
             if (single_fd < 0)
@@ -147,94 +148,134 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
-                struct stat st;
-                if (fstat(single_fd, &st) != 0 || st.st_size < 0)
+                // #5247 Part 1: read up to 8 KiB without fstat; small single-TU compiles finish in 1 read().
+                long pr = 0;
+                do
+                {
+                    pr = wf_sys_read_raw(single_fd, wf_cc_prebuf, 8192u);
+                }
+                while (pr == -EINTR);
+                if (pr < 0)
                 {
                     (void)close(single_fd);
-                    fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot stat source file\n", in_files[0]);
+                    single_fd = -1;
+                    fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot read source file\n", in_files[0]);
                     result = 1;
                     done = true;
                 }
+                else if (pr < 8192)
+                {
+                    (void)close(single_fd);
+                    single_fd = -1;
+                    single_sz = (uint64_t)pr;
+                    memset(wf_cc_prebuf + single_sz, 0, BUSTER_WF_SRC_PAD);
+                    have_prebuf = true;
+                }
                 else
                 {
-                    single_sz = (uint64_t)st.st_size;
-                    if (single_sz < 65536u)
+                    struct stat st;
+                    if (fstat(single_fd, &st) != 0 || st.st_size < 0)
                     {
-                        uint64_t got = 0u;
-                        if (single_sz >= 8192u)
-                        {
-                            (void)madvise(wf_cc_prebuf, (size_t)((single_sz + BUSTER_WF_SRC_PAD + 4095u) & ~UINT64_C(4095)), BUSTER_WF_MADV_POPULATE_WRITE);
-                        }
-                        while (got < single_sz)
-                        {
-                            const ssize_t r = read(single_fd, wf_cc_prebuf + got, (size_t)(single_sz - got));
-                            if (r <= 0)
-                            {
-                                break;
-                            }
-                            got += (uint64_t)r;
-                        }
                         (void)close(single_fd);
                         single_fd = -1;
-                        if (got != single_sz)
-                        {
-                            fprintf(stderr, "fatal error: wavefront compile failed (%s): short read\n", in_files[0]);
-                            result = 1;
-                            done = true;
-                        }
-                        else
-                        {
-                            memset(wf_cc_prebuf + single_sz, 0, BUSTER_WF_SRC_PAD);
-                            have_prebuf = true;
-                            const uint32_t hint = wf_cc_scan_unit_hint(wf_cc_prebuf, single_sz);
-                            if (hint == 2u)
-                            {
-                                init_flags |= BUSTER_WF_INIT_UNITY;
-                            }
-                            else if (cli->include_count == 0u && hint == 0u)
-                            {
-                                init_flags |= BUSTER_WF_INIT_SMALL_UNIT;
-                            }
-                            else
-                            {
-                                init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
-                                // Larger units with headers touch enough of the tile to amortize a huge page.
-                                if (single_sz >= 16384u)
-                                {
-                                    init_flags |= BUSTER_WF_INIT_DENSE_TILE;
-                                }
-                            }
-                        }
+                        fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot stat source file\n", in_files[0]);
+                        result = 1;
+                        done = true;
+                    }
+                    else if (!S_ISREG(st.st_mode))
+                    {
+                        // Non-regular input (e.g. FIFO): keep single_fd and pass the already-read 8 KiB into slab drain.
+                        single_sz = UINT64_MAX;
+                        single_pre_got = 8192u;
                     }
                     else
                     {
-                        // Dense initializers rarely touch the large macro, symbol,
-                        // relocation and header tables. Leave them demand-paged when
-                        // the first 8 KiB averages at least one comma per eight bytes.
-                        const ssize_t pr = pread(single_fd, wf_cc_prebuf, 8192u, 0);
-                        bool dense = false;
-                        if (pr > 0)
+                        single_sz = (uint64_t)st.st_size;
+                        if (single_sz < 65536u)
                         {
-                            memset(wf_cc_prebuf + (uint64_t)pr, 0, BUSTER_WF_SRC_PAD);
-                            if (single_sz < 1048576u && wf_cc_scan_unit_hint(wf_cc_prebuf, (uint64_t)pr) == 2u)
+                            uint64_t got = 8192u;
+                            if (single_sz > 8192u)
+                            {
+                                (void)madvise(wf_cc_prebuf + 8192u,
+                                              (size_t)(((single_sz - 8192u) + BUSTER_WF_SRC_PAD + 4095u) & ~UINT64_C(4095)),
+                                              BUSTER_WF_MADV_POPULATE_WRITE);
+                            }
+                            while (got < single_sz)
+                            {
+                                const long r = wf_sys_read_raw(single_fd, wf_cc_prebuf + got, (size_t)(single_sz - got));
+                                if (r == -EINTR)
+                                {
+                                    continue;
+                                }
+                                if (r <= 0)
+                                {
+                                    break;
+                                }
+                                got += (uint64_t)r;
+                            }
+                            (void)close(single_fd);
+                            single_fd = -1;
+                            if (got < single_sz)
+                            {
+                                fprintf(stderr, "fatal error: wavefront compile failed (%s): short read\n", in_files[0]);
+                                result = 1;
+                                done = true;
+                            }
+                            else
+                            {
+                                if (got > single_sz)
+                                {
+                                    single_sz = got;
+                                }
+                                memset(wf_cc_prebuf + single_sz, 0, BUSTER_WF_SRC_PAD);
+                                have_prebuf = true;
+                            }
+                        }
+                        else
+                        {
+                            // First 8 KiB is already in wf_cc_prebuf: skip pread() and classify density/unity.
+                            single_pre_got = 8192u;
+                            memset(wf_cc_prebuf + 8192u, 0, BUSTER_WF_SRC_PAD);
+                            if (single_sz < 1048576u && wf_cc_scan_unit_hint(wf_cc_prebuf, 8192u) == 2u)
                             {
                                 init_flags |= BUSTER_WF_INIT_UNITY;
                             }
                             uint32_t commas = 0u;
-                            for (uint32_t at = 0u; at < (uint32_t)pr; at += 64u)
+                            for (uint32_t at = 0u; at < 8192u; at += 64u)
                             {
                                 const __m512i v = _mm512_loadu_si512(wf_cc_prebuf + at);
                                 commas += (uint32_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(',')));
                             }
-                            dense = commas * 8u >= (uint32_t)pr;
-                        }
-                        if (!dense && (init_flags & BUSTER_WF_INIT_UNITY) == 0u)
-                        {
-                            init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
-                            if (single_sz >= (UINT64_C(4) << 20))
+                            const bool dense = commas * 8u >= 8192u;
+                            if (!dense && (init_flags & BUSTER_WF_INIT_UNITY) == 0u)
                             {
-                                init_flags |= BUSTER_WF_INIT_LARGE_4M;
+                                init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
+                                if (single_sz >= (UINT64_C(4) << 20))
+                                {
+                                    init_flags |= BUSTER_WF_INIT_LARGE_4M;
+                                }
                             }
+                        }
+                    }
+                }
+                if (!done && have_prebuf)
+                {
+                    const uint32_t hint = wf_cc_scan_unit_hint(wf_cc_prebuf, single_sz);
+                    if (hint == 2u)
+                    {
+                        init_flags |= BUSTER_WF_INIT_UNITY;
+                    }
+                    else if (cli->include_count == 0u && hint == 0u)
+                    {
+                        init_flags |= BUSTER_WF_INIT_SMALL_UNIT;
+                    }
+                    else
+                    {
+                        init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
+                        // Larger units with headers touch enough of the tile to amortize a huge page.
+                        if (single_sz >= 16384u)
+                        {
+                            init_flags |= BUSTER_WF_INIT_DENSE_TILE;
                         }
                     }
                 }
@@ -304,7 +345,7 @@ static int wf_cc_main(int argc, char** argv)
                     }
                     else if (fi == 0u && single_fd >= 0)
                     {
-                        built = wf_read_source_fd_into_slab(&eng, in_files[fi], single_fd, single_sz) && wf_compile_memory(&eng, false);
+                        built = wf_read_source_fd_into_slab_ex(&eng, in_files[fi], single_fd, single_sz, wf_cc_prebuf, single_pre_got) && wf_compile_memory(&eng, false);
                         single_fd = -1;
                     }
                     else
