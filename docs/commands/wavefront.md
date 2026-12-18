@@ -79,7 +79,8 @@ rejected options (separate and joined, with and without `-o`), ignored options (
 `-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, depfile file sets against clang's
 `-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
-installed, and objects unchanged by `-MD`.
+installed, objects unchanged by `-MD`, and, where `/dev/shm` is tmpfs, an advanced mtime after a large object is
+rewritten in place at the same size.
 
 ## Build commands (Zen 5 / `benchpress`)
 
@@ -116,7 +117,10 @@ chunked `MADV_POPULATE_WRITE` when extending or creating fresh unity objects) so
 and ELF tail tables emit straight into the destination file without an anonymous output
 buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, `/dev/null`,
 FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
-`writev`). The in-memory driver keeps a contiguous ELF image.
+`writev`). Stores through the mapping leave the file's mtime alone, so when the object keeps its size (no
+`ftruncate`) the driver sets its times with `utimensat(fd, NULL, NULL, 0)`; otherwise make, ninja and
+`buster-ld --daemon` would take the rewritten object for the old one (#5399). The in-memory driver keeps a
+contiguous ELF image.
 
 Header text that lies in 4 KiB pages is mapped ahead of its reads, 64 KiB at a time (`MADV_POPULATE_WRITE`,
 `wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is the

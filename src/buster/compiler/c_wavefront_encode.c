@@ -1552,6 +1552,12 @@ static bool wf_build_elf(WfEngine* eng)
                                 ok = false;
                             }
                         }
+                        else if (futimens(eng->elf_map_fd, NULL) != 0)
+                        {
+                            // Stores through a shared tmpfs mapping leave st_mtime alone, and with the size unchanged
+                            // make, ninja and buster-ld --daemon would take the rewritten object for the old one (#5399).
+                            ok = false;
+                        }
                         eng->elf_map_built = ok;
                     }
                 }
