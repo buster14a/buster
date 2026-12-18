@@ -9,6 +9,8 @@
 # clang refuses it (#5375).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
+# must fail with its diagnostic while clang compiles the unit (#5373).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes. Each must fail with a diagnostic instead of compiling.
@@ -17,8 +19,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr ucn"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth ucn"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64 pointee_addr paren_depth"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -285,6 +287,17 @@ while [ "$case_n" -le "$refuse_cases" ]; do
     fi
     case_n=$((case_n + 1))
 done
+deep_bad=0
+for depth in 256 257 300 511 512 513 1000; do
+    awk -v d="$depth" 'BEGIN { e = "0"; for (i = 0; i < d; i++) e = "(" e " + 1)"; printf "int f(void) { return %s; }\n", e }' > "$out/deep.c"
+    if ! "$clang" -w -c "$out/deep.c" -o "$out/deep.o" 2> /dev/null; then echo "paren depth $depth: clang refuses it"; deep_bad=$((deep_bad + 1)); fi
+    status=0
+    "$cc" -c -w "$out/deep.c" -o "$out/deep.o" 2> "$out/deep.txt" || status=$?
+    if [ "$status" -eq 0 ] || ! grep -q "parentheses nested 256 or more levels deep" "$out/deep.txt"; then
+        echo "paren depth $depth: not refused with the diagnostic (exit $status)"
+        deep_bad=$((deep_bad + 1))
+    fi
+done
 targets=0
 builds=0
 t=16
@@ -296,5 +309,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$targets" -eq 0 ]

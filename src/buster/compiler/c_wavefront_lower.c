@@ -342,6 +342,26 @@ static const uint8_t wf_inv_cc_lut[2][6] = {
     { WF_CC_NE, WF_CC_E, WF_CC_AE, WF_CC_A, WF_CC_BE, WF_CC_B },
 };
 
+// Paren depth limit (#5373): `paren_depth` holds each token's depth in a byte, so a compile whose nesting reaches 256
+// stops instead of wrapping. A `(` counts itself, so its depth is at least 1, and the depth rises only at `(`: nesting
+// reaches 256 exactly when some `(` holds the byte 0. wf_structure_tile and its tail fold their `(` bytes into a running
+// unsigned minimum (one masked vpminub per word, no branch) and test it once at the end. The lazy slices
+// (wf_lazy_prepare_tile_slice_cold) copy token ranges these scans already checked and start at depth 0, so a slice
+// cannot wrap where the tile did not.
+BUSTER_WF_COLD
+static void wf_paren_depth_fail_cold(WfEngine* eng)
+{
+    wf_fail_cold(eng, "parentheses nested 256 or more levels deep");
+}
+
+static inline __attribute__((always_inline)) void wf_paren_depth_check(WfEngine* eng, __m512i lp_min)
+{
+    if (__builtin_expect(_mm512_testn_epi8_mask(lp_min, lp_min) != 0u, 0))
+    {
+        wf_paren_depth_fail_cold(eng);
+    }
+}
+
 BUSTER_WF_COLD
 static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, uint8_t cb, uint8_t cp, uint64_t prev_val)
 {
@@ -395,6 +415,7 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const __m512i fp = _mm512_add_epi8(dp, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(pc4)));
     _mm512_store_si512((void*)(bdepth + i), fb);
     _mm512_store_si512((void*)(pdepth + i), fp);
+    wf_paren_depth_check(eng, _mm512_mask_min_epu8(_mm512_set1_epi8(-1), (__mmask64)((uint64_t)mp_l & vmask), _mm512_set1_epi8(-1), fp));
 
     const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
     const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -449,6 +470,7 @@ static void wf_structure_tile(WfEngine* eng)
     uint8_t cp = eng->carry_paren;
     uint64_t prev_val = 0u;
     uint64_t amp_any = 0u;
+    __m512i lp_min = _mm512_set1_epi8(-1);
 
     const uint32_t full_end = count & ~63u;
     uint32_t i = 0u;
@@ -498,6 +520,7 @@ static void wf_structure_tile(WfEngine* eng)
         const __m512i fp = _mm512_add_epi8(dp, p_carry);
         _mm512_store_si512((void*)(bdepth + i), fb);
         _mm512_store_si512((void*)(pdepth + i), fp);
+        lp_min = _mm512_mask_min_epu8(lp_min, mp_l, lp_min, fp);
 
         const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
         const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -516,6 +539,7 @@ static void wf_structure_tile(WfEngine* eng)
     }
     eng->carry_brace = cb;
     eng->carry_paren = cp;
+    wf_paren_depth_check(eng, lp_min);
     if (i < count)
     {
         amp_any |= wf_structure_tail_cold(eng, i, count, cb, cp, prev_val);
