@@ -651,11 +651,12 @@ static bool wf_gate_build_wf(const WfGateCfg* cfg)
             "-Wall", "-Wextra", "-Werror", src_inc, "-c", cc_c, "-o", cc_obj, NULL,
         };
         // buster-wf-cc compiles before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for
-        // the functions c_wavefront_sys.h gates. A call added without a gate fails here, not in someone's compile.
+        // the functions c_wavefront_sys.h gates, which tools/wavefront/wf_cc_glibc.allow lists (the analyze job reads
+        // it too, #5465). A call added without a gate fails here, not in someone's compile.
         char* argv_undef[] = {
             "/bin/sh", "-c",
-            "nm -u \"$1\" | awk '{print $2}' | grep -vxE '_start|exit|stderr|snprintf|fprintf|fwrite|strtod|strtoul|time|localtime_r|"
-            "clock_gettime|malloc|realloc|free|pthread_create|pthread_join' > \"$2\"; test ! -s \"$2\"",
+            "nm -u \"$1\" | awk 'NR == FNR { if ($0 != \"\" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' "
+            "tools/wavefront/wf_cc_glibc.allow - > \"$2\"; test ! -s \"$2\"",
             "sh", cc_obj, cc_undef, NULL,
         };
         char* argv_link[] = {
@@ -2590,18 +2591,22 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
+                            // macro_nest.c's macro arguments nested past the expander's stack frames (#5378),
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
-                            // literals of aggregates (#5421) and scalar_excess.c's braced scalars with excess
-                            // values (#5422).
+                            // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
+                            // values (#5422), char_const.c's character constants (#5419) and def_burst.c's #define
+                            // burst prefetching and interning (#5271).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
                                 "brace_depth",
                                 "call_abi",
                                 "callee_save",
+                                "char_const",
                                 "cl_elide",
                                 "compact_encode",
                                 "cond",
+                                "def_burst",
                                 "dense",
                                 "elide",
                                 "fold64",
@@ -2610,6 +2615,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "holes",
                                 "literals",
                                 "local_init",
+                                "macro_nest",
                                 "narrow_cast",
                                 "nested_regs",
                                 "paren_depth",

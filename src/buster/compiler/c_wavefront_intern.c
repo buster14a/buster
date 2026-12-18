@@ -1986,37 +1986,202 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
     return result;
 }
 
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_define_tag_name_cold(
+    WfEngine* restrict eng, const uint8_t* restrict name, uint32_t nlen, uint32_t hash, uint32_t id, bool dyn)
+{
+    if (nlen <= 8u)
+    {
+        const uint64_t k8 = wf_load_key8_src(name, nlen);
+        wf_t1s_update_kind(eng, k8, hash, nlen, id, WF_TOK_MACRO_IDENT, dyn);
+    }
+    else if (nlen > 24u && nlen <= 56u)
+    {
+        const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << nlen) - 1u), name);
+        wf_t1l_install_zmm(eng, hash, vkl, id, WF_TOK_MACRO_IDENT);
+    }
+}
+
+static const uint64_t wf_def_mask24_gen15_arr[8] __attribute__((aligned(64))) = {
+    UINT64_C(0xffffffffffffffff),
+    UINT64_C(0xffffffffffffffff),
+    UINT64_C(0xffffffffffffffff),
+    UINT64_C(0x7fff000000000000),
+    UINT64_C(0xffffffffffffffff),
+    UINT64_C(0xffffffffffffffff),
+    UINT64_C(0xffffffffffffffff),
+    UINT64_C(0x7fff000000000000),
+};
+
+static const uint64_t wf_def_clr80_arr[4] __attribute__((aligned(32))) = {
+    ~UINT64_C(0x80),
+    ~UINT64_C(0x80),
+    ~UINT64_C(0x80),
+    ~UINT64_C(0x80),
+};
+
+_Static_assert(sizeof(WfMacro) == 48u, "WfMacro size");
+_Static_assert(offsetof(WfMacro, ident_id) == 0u, "WfMacro.ident_id");
+_Static_assert(offsetof(WfMacro, mac_kind) == 4u, "WfMacro.mac_kind");
+_Static_assert(offsetof(WfMacro, single_kind) == 5u, "WfMacro.single_kind");
+_Static_assert(offsetof(WfMacro, flags) == 6u, "WfMacro.flags");
+_Static_assert(offsetof(WfMacro, dyn_kind) == 7u, "WfMacro.dyn_kind");
+_Static_assert(offsetof(WfMacro, single_data) == 8u, "WfMacro.single_data");
+_Static_assert(offsetof(WfMacro, single_len) == 12u, "WfMacro.single_len");
+_Static_assert(offsetof(WfMacro, const_int_val) == 32u, "WfMacro.const_int_val");
+_Static_assert(WF_MAC_SINGLE == WF_MAC_EMPTY + 1u, "WF_MAC_SINGLE");
+
+static const uint64_t wf_def_mw0_hi[2] = {
+    ((uint64_t)WF_MAC_EMPTY << 32) | ((uint64_t)BUSTER_WF_MAC_ALWAYS_PLAIN << 48),
+    ((uint64_t)WF_MAC_SINGLE << 32) | ((uint64_t)WF_TOK_INT << 40) |
+        ((uint64_t)(BUSTER_WF_MAC_ALWAYS_PLAIN | BUSTER_WF_MAC_HAS_INT) << 48),
+};
+
+BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline))
+static void wf_def_note_mac_mut_cold(WfEngine* eng, uint32_t mid, uint32_t id)
+{
+    wf_note_mac_mut(eng, mid, id);
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline))
+static void wf_def_bump_mac_ver_cold(WfEngine* eng, uint32_t id)
+{
+    wf_pp_bump_macro_ver(eng, id);
+}
+
+// Fast inline #define name interning (#5271): prioritizes 9..24B T1M (71-74% of #define names) with
+// 2-way AVX-512 probe + inline zero-copy/str_pool insert, plus 4-way AVX2 T1S hit. Preserves #5233 Part C's
+// batch_ident_persist invariant (stores WF_TOK_IDENT and skips T1 kind mutation when persist != 0).
+static inline __attribute__((always_inline)) uint32_t wf_define_intern_fast(
+    WfEngine* restrict eng, const uint8_t* restrict name, uint32_t nlen, bool tag_now,
+    uint32_t* restrict out_hash, WfT1Entry** restrict out_t1e, bool* restrict out_tagged)
+{
+    uint32_t hash = 0u;
+    uint32_t id = 0u;
+    WfT1Entry* t1e = NULL;
+    bool tagged = false;
+    if (BUSTER_LIKELY((nlen - 9u) <= 15u))
+    {
+        const __m256i vk = wf_load_key24_src(name, nlen);
+        const uint64_t h64 = wf_t1_hash24_ymm(vk);
+        hash = wf_h64_to_l2(h64);
+        const uint16_t t1_gen = eng->t1_gen;
+        const uint64_t gen_hi = (uint64_t)t1_gen << 48;
+        WfT1Set* const setp = (WfT1Set*)((const uint8_t*)eng->t1_sets + (((uint32_t)h64 & eng->t1_mask) << 6));
+        const __m512i vset = _mm512_load_si512((const void*)setp);
+        const __m512i vk2 = _mm512_broadcast_i64x4(_mm256_insert_epi64(vk, (long long)gen_hi, 3));
+        const __m512i vmask = _mm512_load_si512((const void*)wf_def_mask24_gen15_arr);
+        const uint32_t d = (uint32_t)_mm512_test_epi64_mask(_mm512_xor_si512(vset, vk2), vmask);
+        const uint32_t m0 = d & 0x0fu;
+        const uint32_t m1 = d >> 4;
+        const uint32_t w0_hit = (uint32_t)(m0 == 0u);
+        const uint32_t w1_hit = (uint32_t)(m1 == 0u);
+        if (BUSTER_LIKELY((w0_hit | w1_hit) != 0u))
+        {
+            t1e = &setp->w[w1_hit];
+            id = t1e->data;
+            if (tag_now && id >= 1u && id < BUSTER_WF_MAX_IDENTS)
+            {
+                const bool dyn = (eng->line_ident_id != 0u && id == eng->line_ident_id);
+                t1e->kind = WF_TOK_MACRO_IDENT;
+                t1e->gen = (uint16_t)(t1_gen | (dyn ? 0x8000u : 0u));
+                tagged = true;
+            }
+        }
+        else
+        {
+            const uintptr_t src_off = (uintptr_t)name - (uintptr_t)eng->src;
+            const bool can_zc = !eng->batch_mode && !eng->batch_ident_persist &&
+                                src_off < (uintptr_t)eng->cur_src_end && src_off < (uintptr_t)BUSTER_WF_IDENT_SRC_BIT;
+            if (BUSTER_LIKELY(((m0 & 8u) | (m1 & 8u)) != 0u) &&
+                BUSTER_LIKELY(eng->id_lazy_mode == 0u &&
+                              eng->ident_count + 1u < eng->ident_cap &&
+                              eng->ident_count >= BUSTER_WF_KW_COUNT &&
+                              eng->t1_used + 1u < eng->t1_grow_limit &&
+                              (can_zc || eng->str_pool_used + 96u <= eng->str_pool_cap)))
+            {
+                const uint32_t ins_w = (uint32_t)((m0 & 8u) == 0u);
+                const uint32_t new_id = eng->ident_count + 1u;
+                if (can_zc)
+                {
+                    eng->ident_str_off[new_id] = BUSTER_WF_IDENT_SRC_BIT | (uint32_t)src_off;
+                }
+                else
+                {
+                    const uint32_t soff = eng->str_pool_used;
+                    uint8_t* const pool = eng->str_pool;
+                    _mm256_storeu_si256((__m256i*)(pool + soff), vk);
+                    pool[soff + nlen] = 0u;
+                    eng->str_pool_used = soff + nlen + 1u;
+                    eng->ident_str_off[new_id] = soff;
+                }
+                eng->ident_count = new_id;
+                eng->ident_str_len[new_id] = (uint16_t)nlen;
+                WfT1Entry* const dst = &setp->w[ins_w];
+                const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)WF_TOK_IDENT;
+                const uint64_t dk = (uint64_t)new_id | (tk << 32) | ((uint64_t)nlen << 40) | gen_hi;
+                _mm256_store_si256((__m256i*)dst, _mm256_insert_epi64(vk, (long long)dk, 3));
+                eng->t1_used += 1u;
+                t1e = dst;
+                id = new_id;
+                tagged = tag_now;
+            }
+            else
+            {
+                t1e = wf_t1_intern_24_entry_cold(eng, nlen, vk, h64);
+                id = t1e != NULL ? t1e->data : 0u;
+            }
+        }
+    }
+    else if (nlen >= 1u && nlen <= 8u)
+    {
+        const uint64_t k8 = wf_load_key8_src(name, nlen);
+        hash = wf_t1s_hash8(k8);
+        WfT1Set8* const setp = eng->t1s_sets + ((hash >> (32u - eng->t1s_shift)) & eng->t1s_mask);
+        const __m256i vk4 = _mm256_load_si256((const __m256i*)setp->k);
+        const __m256i vclr = _mm256_load_si256((const __m256i*)wf_def_clr80_arr);
+        const uint32_t mh = (uint32_t)_mm256_cmpeq_epi64_mask(_mm256_and_si256(vk4, vclr), _mm256_set1_epi64x((long long)k8));
+        if (BUSTER_LIKELY(mh != 0u))
+        {
+            const uint32_t w = (uint32_t)_tzcnt_u32(mh);
+            id = (uint32_t)setp->dk[w];
+            if (tag_now && id >= 1u && id < BUSTER_WF_MAX_IDENTS)
+            {
+                const bool dyn = (eng->line_ident_id != 0u && id == eng->line_ident_id);
+                setp->k[w] = dyn ? (k8 | UINT64_C(0x80)) : k8;
+                setp->dk[w] = (uint64_t)id | ((uint64_t)WF_TOK_MACRO_IDENT << 32) | ((uint64_t)nlen << 40);
+                tagged = true;
+            }
+        }
+        else
+        {
+            id = (uint32_t)wf_t1s_intern_8_cold(eng, nlen, k8, hash);
+        }
+    }
+    else if (nlen > 24u)
+    {
+        hash = wf_hash_long(name, nlen);
+        id = (uint32_t)wf_intern_l2(eng, name, nlen, hash, 0u);
+    }
+    *out_hash = hash;
+    *out_t1e = t1e;
+    *out_tagged = tagged;
+    return id;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data)
 {
     bool done = false;
     uint32_t hash = 0u;
-    uint32_t id = 0u;
-    uint64_t k8 = 0u;
     WfT1Entry* t1e = NULL;
-    if (name_len >= 1u && name_len <= 8u)
-    {
-        k8 = wf_load_key8_src(name, name_len);
-        hash = wf_t1s_hash8(k8);
-        id = (uint32_t)wf_t1s_intern_8_cold(eng, name_len, k8, hash);
-    }
-    else if (BUSTER_LIKELY(name_len <= 24u))
-    {
-        const __m256i vk = wf_load_key24_src(name, name_len);
-        const uint64_t h64 = wf_t1_hash24_ymm(vk);
-        hash = wf_h64_to_l2(h64);
-        t1e = wf_t1_intern_24_entry_cold(eng, name_len, vk, h64);
-        id = t1e != NULL ? t1e->data : 0u;
-    }
-    else
-    {
-        hash = wf_hash_long(name, name_len);
-        id = (uint32_t)wf_intern_l2(eng, name, name_len, hash, 0u);
-    }
-    if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
+    bool t1_tagged = false;
+    const bool persist = eng->batch_ident_persist;
+    const uint32_t id = wf_define_intern_fast(eng, name, name_len, !persist, &hash, &t1e, &t1_tagged);
+    if (BUSTER_LIKELY(id >= 1u && id < BUSTER_WF_MAX_IDENTS))
     {
         uint32_t mid = eng->macro_of_ident[id];
-        if (mid == 0u)
+        if (BUSTER_LIKELY(mid == 0u))
         {
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
             {
@@ -2035,54 +2200,66 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
                 eng->macro_ident_id[mid] = id;
             }
         }
-        if (!done)
+        if (BUSTER_LIKELY(!done))
         {
-            const bool always_plain = (val_kind != WF_TOK_IDENT && !(val_kind >= WF_TOK_KW_FIRST && val_kind <= WF_TOK_KW_LAST) &&
-                                       val_kind != WF_TOK_MACRO_IDENT && val_kind != WF_TOK_OTHER &&
-                                       val_kind != WF_TOK_PP_EMPTY && val_kind != WF_TOK_PP_PLACEMARKER);
-            eng->macros[mid] = (WfMacro){
-                .ident_id = id,
-                .mac_kind = WF_MAC_SINGLE,
-                .single_kind = val_kind,
-                .flags = (uint8_t)((val_kind == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) |
-                                   (always_plain ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u)),
-                .single_data = val_data,
-                .single_len = 4u,
-                .const_int_val = val_kind == WF_TOK_INT ? (int64_t)(int32_t)val_data : 0,
-            };
-            wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
+            const uint32_t is_int = (uint32_t)(val_kind != 0u);
+            const uint64_t mw0 = (uint64_t)id | wf_def_mw0_hi[is_int];
+            const uint64_t mw1 = (uint64_t)val_data | ((uint64_t)(is_int << 2) << 32);
+            uint8_t* const mp = (uint8_t*)&eng->macros[mid];
+            _mm_storeu_si128((__m128i*)mp, _mm_set_epi64x((long long)mw1, (long long)mw0));
+            _mm_storeu_si128((__m128i*)(mp + 16), _mm_setzero_si128());
+            _mm_storeu_si128((__m128i*)(mp + 32), _mm_set_epi64x(0LL, (long long)(int64_t)(int32_t)val_data));
+
+            const uint32_t mid_hwm = eng->snap_mac_hwm > eng->pre_hwm_macro ? eng->snap_mac_hwm : eng->pre_hwm_macro;
+            if (BUSTER_UNLIKELY(((mid <= mid_hwm) | (id <= eng->snap_id_hwm)) != 0))
+            {
+                wf_def_note_mac_mut_cold(eng, mid, id);
+            }
+            const uint64_t mf_int = UINT64_C(2) | ((uint64_t)WF_TOK_INT << 8) | (UINT64_C(4) << 16) | ((uint64_t)val_data << 32);
+            const uint64_t mf64 = is_int != 0u ? mf_int : UINT64_C(1);
+            memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
+            memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
             eng->macro_pdep[mid] = 0u;
             if (BUSTER_UNLIKELY(eng->batch_mode || eng->hdr_cache_enabled))
             {
-                const uint64_t dh = (UINT64_C(0x2222000000000000) | ((uint64_t)val_kind << 32) | (uint64_t)val_data) * UINT64_C(0x9e3779b97f4a7c15);
+                const uint64_t dh = val_kind == 0u
+                                        ? UINT64_C(0x1111111111111111)
+                                        : ((UINT64_C(0x2222000000000000) | ((uint64_t)val_kind << 32) | (uint64_t)val_data) *
+                                           UINT64_C(0x9e3779b97f4a7c15));
                 eng->macro_def_hash[mid] = dh;
                 if (BUSTER_UNLIKELY(eng->hdr_rec_active))
                 {
-                    wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, 2u, (uint32_t)val_kind, val_data, dh);
+                    wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, val_kind == 0u ? 1u : 2u, (uint32_t)val_kind, val_data, dh);
                 }
             }
-            wf_pp_bump_macro_ver(eng, id);
-            eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
-            eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+            if (eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL)
+            {
+                if (BUSTER_LIKELY(eng->pp_plan_dep_used == 0u))
+                {
+                    eng->ident_mac_ver[id] += 1u;
+                }
+                else
+                {
+                    wf_def_bump_mac_ver_cold(eng, id);
+                }
+            }
+            const uint64_t id_bit = UINT64_C(1) << (id & 63u);
+            eng->is_macro_bits[id >> 6] |= id_bit;
+            eng->is_defined_bits[id >> 6] |= id_bit;
             eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
             eng->has_macros = true;
             eng->has_defines = true;
-            const bool dyn = (eng->line_ident_id != 0u && id == eng->line_ident_id);
-            if (!eng->batch_ident_persist)
+            if (!persist && !t1_tagged)
             {
-                if (BUSTER_LIKELY(name_len <= 8u))
-                {
-                    wf_t1s_update_kind(eng, k8, hash, name_len, id, WF_TOK_MACRO_IDENT, dyn);
-                }
-                else if (BUSTER_LIKELY(t1e != NULL))
+                const bool dyn = (eng->line_ident_id != 0u && id == eng->line_ident_id);
+                if (BUSTER_LIKELY(t1e != NULL))
                 {
                     t1e->kind = WF_TOK_MACRO_IDENT;
                     t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
                 }
-                else if (name_len > 24u && name_len <= 56u)
+                else
                 {
-                    const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << name_len) - 1u), name);
-                    wf_t1l_install_zmm(eng, hash, vkl, id, WF_TOK_MACRO_IDENT);
+                    wf_define_tag_name_cold(eng, name, name_len, hash, id, dyn);
                 }
             }
         }
@@ -2092,96 +2269,88 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
 BUSTER_WF_WARM_FE
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
-    bool done = false;
-    uint32_t hash = 0u;
-    uint32_t id = 0u;
-    uint64_t k8 = 0u;
-    WfT1Entry* t1e = NULL;
-    if (name_len >= 1u && name_len <= 8u)
+    wf_register_define(eng, name, name_len, 0u, 0u);
+}
+
+// Pure ZERO-CALL read-only burst prefetch leaf (#5271): scans up to 16 consecutive #define lines
+// with a 1-instruction vpcmpltub(v, '0') name-end scan, overlapping T0 prefetches for both T1M
+// (9..24B) and T1S (1..8B) target sets into Zen 5's L1D/L2 fill buffers.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static uint32_t wf_prefetch_define_burst_leaf(const WfEngine* restrict eng, uint64_t pos0, uint64_t hp0)
+{
+    const uint8_t* const restrict src = eng->src;
+    const uint64_t len = (uint64_t)eng->cur_src_end;
+    const __m512i v_nl = _mm512_set1_epi8('\n');
+    const __m512i v_0 = _mm512_set1_epi8('0');
+    const uint8_t* const restrict t1_base = (const uint8_t*)eng->t1_sets;
+    const uint32_t t1_mask = eng->t1_mask;
+    const WfT1Set8* const restrict t1s_sets = eng->t1s_sets;
+    const uint32_t t1s_mask = eng->t1s_mask;
+    const uint32_t t1s_rshift = 32u - eng->t1s_shift;
+    uint64_t cur_hp = hp0;
+    uint32_t count = 0u;
+    bool running = (pos0 < len);
+
+#pragma clang loop vectorize(disable) unroll(disable)
+    while (running && count < BUSTER_WF_DEF_BATCH_MAX)
     {
-        k8 = wf_load_key8_src(name, name_len);
-        hash = wf_t1s_hash8(k8);
-        id = (uint32_t)wf_t1s_intern_8_cold(eng, name_len, k8, hash);
-    }
-    else if (BUSTER_LIKELY(name_len <= 24u))
-    {
-        const __m256i vk = wf_load_key24_src(name, name_len);
-        const uint64_t h64 = wf_t1_hash24_ymm(vk);
-        hash = wf_h64_to_l2(h64);
-        t1e = wf_t1_intern_24_entry_cold(eng, name_len, vk, h64);
-        id = t1e != NULL ? t1e->data : 0u;
-    }
-    else
-    {
-        hash = wf_hash_long(name, name_len);
-        id = (uint32_t)wf_intern_l2(eng, name, name_len, hash, 0u);
-    }
-    if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
-    {
-        uint32_t mid = eng->macro_of_ident[id];
-        if (mid == 0u)
+        const uint64_t q = cur_hp + 7u;
+        if (BUSTER_LIKELY(q < len))
         {
-            if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+            const __m512i v = _mm512_loadu_si512((const void*)(src + q));
+            const uint32_t nlen = (uint32_t)_tzcnt_u64((uint64_t)_mm512_cmplt_epu8_mask(v, v_0));
+            if (BUSTER_LIKELY((nlen - 9u) <= 15u))
             {
-                (void)wf_grow_macro_tables_cold(eng, eng->macro_count + 2u);
+                const __m256i vk = _mm256_and_si256(_mm512_castsi512_si256(v),
+                                                    _mm256_load_si256((const __m256i*)wf_len_mask24[nlen]));
+                const uint32_t h0 = (uint32_t)wf_t1_hash24_ymm(vk);
+                _mm_prefetch((const char*)(t1_base + ((h0 & t1_mask) << 6)), _MM_HINT_T0);
             }
-            if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+            else if (nlen >= 1u && nlen <= 8u)
             {
-                wf_fail_cold(eng, "macro table capacity exceeded");
-                done = true;
+                const uint64_t k8 = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(v)) &
+                                    (UINT64_MAX >> ((8u - nlen) << 3));
+                const uint32_t h32 = wf_t1s_hash8(k8);
+                _mm_prefetch((const char*)(t1s_sets + ((h32 >> t1s_rshift) & t1s_mask)), _MM_HINT_T0);
+            }
+            count += 1u;
+
+            const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, v_nl);
+            if (BUSTER_LIKELY(m_nl != 0u))
+            {
+                const uint64_t next = q + (uint64_t)__builtin_ctzll(m_nl) + 1u;
+                if (BUSTER_LIKELY(next < len))
+                {
+                    const uint64_t np_off = next + (uint64_t)(src[next] == '\n');
+                    uint64_t w8 = 0u;
+                    memcpy(&w8, src + np_off, sizeof(w8));
+                    const uint8_t c7 = (uint8_t)(w8 >> 56);
+                    if ((w8 & UINT64_C(0x00ffffffffffffff)) == UINT64_C(0x00656e6966656423) &&
+                        (c7 == ' ' || c7 == '\t'))
+                    {
+                        cur_hp = np_off + 1u;
+                    }
+                    else
+                    {
+                        running = false;
+                    }
+                }
+                else
+                {
+                    running = false;
+                }
             }
             else
             {
-                mid = eng->macro_count + 1u;
-                eng->macro_count = mid;
-                eng->macro_of_ident[id] = (uint16_t)mid;
-                eng->macro_ident_id[mid] = id;
+                running = false;
             }
         }
-        if (!done)
+        else
         {
-            eng->macros[mid] = (WfMacro){
-                .ident_id = id,
-                .mac_kind = WF_MAC_EMPTY,
-                .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
-            };
-            wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
-            eng->macro_pdep[mid] = 0u;
-            if (BUSTER_UNLIKELY(eng->batch_mode || eng->hdr_cache_enabled))
-            {
-                const uint64_t dh = UINT64_C(0x1111111111111111);
-                eng->macro_def_hash[mid] = dh;
-                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-                {
-                    wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, 1u, 0u, 0u, dh);
-                }
-            }
-            wf_pp_bump_macro_ver(eng, id);
-            eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
-            eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
-            eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
-            eng->has_macros = true;
-            eng->has_defines = true;
-            const bool dyn = (eng->line_ident_id != 0u && id == eng->line_ident_id);
-            if (!eng->batch_ident_persist)
-            {
-                if (BUSTER_LIKELY(name_len <= 8u))
-                {
-                    wf_t1s_update_kind(eng, k8, hash, name_len, id, WF_TOK_MACRO_IDENT, dyn);
-                }
-                else if (BUSTER_LIKELY(t1e != NULL))
-                {
-                    t1e->kind = WF_TOK_MACRO_IDENT;
-                    t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
-                }
-                else if (name_len > 24u && name_len <= 56u)
-                {
-                    const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << name_len) - 1u), name);
-                    wf_t1l_install_zmm(eng, hash, vkl, id, WF_TOK_MACRO_IDENT);
-                }
-            }
+            running = false;
         }
     }
+    return count;
 }
 
 BUSTER_WF_WARM_FE
@@ -2323,7 +2492,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
     const uint32_t l = lens[idx];
     WfT1Set8* sets = eng->t1s_sets;
     uint32_t mask = eng->t1s_mask;
-    uint32_t rsh = 32u - eng->t1s_shift;
+    uint32_t rsh;
     const __m256i vclr80 = _mm256_set1_epi64x((long long)~UINT64_C(0x80));
     const __m256i vzero = _mm256_setzero_si256();
     const __m256i vkb = _mm256_set1_epi64x((long long)k);

@@ -295,6 +295,7 @@ enum WfTokKind
     WF_TOK_PP_NUMBER = 148,
     WF_TOK_PRAGMA_PACK = 149,
     WF_TOK_RAW_BYTES = 150,
+    WF_TOK_PRAGMA_OP = 151, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -1186,6 +1187,18 @@ struct WfMacro
 #define BUSTER_WF_CF_STR 8u
 
 typedef struct WfPpTok WfPpTok;
+// The arguments of a macro expansion stream (wf_pp_expand_stream_cold), kept for running it again (#5378).
+typedef struct WfPpStreamArgs WfPpStreamArgs;
+struct WfPpStreamArgs
+{
+    const WfPpTok* in_toks;
+    WfPpTok* out_toks;
+    uint32_t* out_deferred_stk_cnt;
+    uint32_t in_count;
+    uint32_t out_cap;
+    uint32_t counter; // pp_counter before the stream, given back for running it again
+    bool allow_defer;
+};
 struct WfPpTok
 {
     uint8_t kind;
@@ -1429,6 +1442,12 @@ struct WfArrayInfo
 #define BUSTER_WF_MAX_FN_SIGS 16384u
 #define BUSTER_WF_SIG_INLINE_PARAMS 8u
 #define BUSTER_WF_FN_SIG_EXT_CAP 65536u
+// Frames of the macro expander: one per macro invocation whose arguments are being prescanned, so the depth of
+// nested invocations in arguments (#5378). The first are on the stack; deeper nesting runs the expansion again on an
+// engine mapping. Long before its cap, nesting fills the expander's scratch (each pending level keeps its argument,
+// about 2 * d * d tokens at depth d), which fails with a diagnostic.
+#define BUSTER_WF_PP_EXP_FRAMES_LOCAL 16u
+#define BUSTER_WF_PP_EXP_FRAMES_CAP 4096u
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
 {
@@ -1962,6 +1981,8 @@ struct WfEngine
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
     bool pp_dyn_unit_bound;
+    // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
+    bool pp_pragma_pending;
     bool pre_pool_off;
     bool pre_trace;
     bool pre_capturing;
@@ -2086,6 +2107,11 @@ struct WfEngine
     uint32_t cur_dir_canon_next;
     bool cur_dir_has_dotdot;
     char out_dir_path[8][256];
+    // Macro expansion nested past the expander's first BUSTER_WF_PP_EXP_FRAMES_LOCAL frames (#5378): the current
+    // stream's arguments, to run it again, and BUSTER_WF_PP_EXP_FRAMES_CAP frames to run it on, mapped on first use and
+    // unmapped by wf_engine_destroy. At the end, so that no other member moves.
+    WfPpStreamArgs pp_stream_args;
+    struct WfPpExpFrame* pp_exp_frames;
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)

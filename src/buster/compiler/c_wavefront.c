@@ -1430,6 +1430,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->hdr_pool->map_raw, eng->hdr_pool->map_sz);
         eng->hdr_pool = NULL;
     }
+    if (eng->pp_exp_frames != NULL)
+    {
+        (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
+        eng->pp_exp_frames = NULL;
+    }
     if (eng->fn_sig_ext_types != NULL)
     {
         (void)munmap(eng->fn_sig_ext_types, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t));
@@ -3075,6 +3080,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->pp_pragma_pending = false;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->pp_if_depth = 0u;
@@ -3715,6 +3721,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_bc_used = fe->pp_bc_used;
     eng->pp_macro_gen = fe->pp_macro_gen;
     eng->pp_counter = fe->pp_counter;
+    eng->pp_exp_frames = fe->pp_exp_frames; // mapped by the front end's deep expansion (#5378), unmapped by eng
     eng->pp_has_line_macros = fe->pp_has_line_macros;
     eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
@@ -4859,6 +4866,7 @@ static uint32_t wf_pre_block_scan_ex(const WfEngine* eng, const WfPrePool* pool,
                             break;
                         }
                         if (vc == '\\' || vc == '#' || vc == '"' || vc == '\'' ||
+                            (vc == '%' && ve + 1u < lim && s[ve + 1u] == ':') ||
                             (vc == '_' && ve + 1u < lim && s[ve + 1u] == '_'))
                         {
                             okl = false;
@@ -6502,7 +6510,6 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             {
                 eng->stats.io_read_ns += read_ns;
             }
-            cap_live = false;
         }
         if (!did_restore)
         {

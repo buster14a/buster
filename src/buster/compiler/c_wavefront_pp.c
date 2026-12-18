@@ -5721,6 +5721,30 @@ static const uint8_t wf_pp_single_tok[256] __attribute__((aligned(64))) = {
     ['#'] = WF_TOK_PP_STR,
 };
 
+// The second bytes that send a punctuator to the multi-character path: '=' (an assignment or comparison), '>' ('->'
+// and the digraphs ':>' '%>'), '.' ('...'), and ':' and '%' (the digraphs '<:' '<%' '%:', #5303); all below 64.
+#define BUSTER_WF_PP_SLOW_SECOND \
+    ((UINT64_C(1) << '=') | (UINT64_C(1) << '>') | (UINT64_C(1) << '.') | (UINT64_C(1) << ':') | (UINT64_C(1) << '%'))
+
+// The digraph c c1 stands for (#5303), or 0.
+static inline uint8_t wf_pp_digraph_kind(uint8_t c, uint8_t c1)
+{
+    uint8_t k = 0u;
+    if (c == '<')
+    {
+        k = c1 == ':' ? WF_TOK_LBRACKET : (c1 == '%' ? WF_TOK_LBRACE : 0u);
+    }
+    else if (c == ':')
+    {
+        k = c1 == '>' ? WF_TOK_RBRACKET : 0u;
+    }
+    else if (c == '%')
+    {
+        k = c1 == '>' ? WF_TOK_RBRACE : (c1 == ':' ? WF_TOK_PP_STR : 0u);
+    }
+    return k;
+}
+
 static const uint8_t wf_pp_eq_tok[128] = {
     ['='] = WF_TOK_EQ, ['!'] = WF_TOK_NE, ['<'] = WF_TOK_LE, ['>'] = WF_TOK_GE,
     ['+'] = WF_TOK_ADD_ASSIGN, ['-'] = WF_TOK_SUB_ASSIGN, ['*'] = WF_TOK_MUL_ASSIGN,
@@ -5875,9 +5899,15 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                         p = q;
                         continue;
                     }
+                    // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419).
                     uint32_t cval = 0u;
-                    const uint64_t endq = wf_scan_char(buf, qpos, len, &cval);
+                    const uint64_t endq = wf_char_tok_tagged_cold(eng, buf, qpos, len, &cval);
                     out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = (uint8_t)(endq - qpos), .flags = fl, .hs_len = 0u, .data = cval, .src_off = cur_off, .hs_off = 0u };
+                    if (BUSTER_UNLIKELY((int32_t)cval < 0))
+                    {
+                        out[n - 1u].kind = WF_TOK_INT64;
+                        out[n - 1u].data = cval & 0x7fffffffu;
+                    }
                     p = (uint32_t)endq;
                     continue;
                 }
@@ -5967,15 +5997,23 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 continue;
             }
             uint32_t cval = 0u;
-            const uint64_t endq = wf_scan_char(buf, p, len, &cval);
+            const uint64_t endq = wf_scan_char(eng, buf, p, len, &cval);
             out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = (uint8_t)(endq - p), .flags = fl, .hs_len = 0u, .data = cval, .src_off = cur_off, .hs_off = 0u };
+            if (BUSTER_UNLIKELY((int32_t)cval < 0))
+            {
+                // '\377' is -1, and an INT token's value is below 2^31 (#5419).
+                const WfCharConst cc = { .end = endq, .value = cval, .ty = 0u };
+                out[n - 1u].data = wf_char_const_tok_cold(eng, cc, WF_TOK_INT, &out[n - 1u].kind);
+            }
+
             p = (uint32_t)endq;
             continue;
         }
 
         // Punctuators: O(1) LUT fast path (~85% of punctuators) + multi-char fallback:
         const uint8_t c1 = (p + 1u < len) ? buf[p + 1u] : 0u;
-        if (BUSTER_LIKELY(c1 != '=' && c1 != c && !(c == '-' && c1 == '>') && !(c == '.' && c1 == '.')))
+        // A second byte in BUSTER_WF_PP_SLOW_SECOND, or a doubled byte, takes the multi-character path.
+        if (BUSTER_LIKELY(!(c1 < 64u && ((BUSTER_WF_PP_SLOW_SECOND >> c1) & 1u) != 0u) && c1 != c))
         {
             const uint8_t k = wf_pp_single_tok[c];
             if (k != 0u)
@@ -5989,6 +6027,17 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
         const uint8_t c2 = (p + 2u < len) ? buf[p + 2u] : 0u;
         uint8_t k = wf_pp_single_tok[c];
         uint32_t step = 1u;
+        // Digraphs (#5303): '<:' '<%' ':>' '%>' '%:' '%:%:' are '[' '{' ']' '}' '#' '##'. Their len, 2 (4), keeps
+        // their spelling for # (wf_pp_spell_tok_cold).
+        const uint8_t dk = wf_pp_digraph_kind(c, c1);
+        if (BUSTER_UNLIKELY(dk != 0u))
+        {
+            const bool paste = dk == WF_TOK_PP_STR && c2 == '%' && p + 3u < len && buf[p + 3u] == ':';
+            const uint32_t dstep = paste ? 4u : 2u;
+            out[n++] = (WfPpTok){ .kind = paste ? WF_TOK_PP_PASTE : dk, .len = (uint8_t)dstep, .flags = fl, .hs_len = 0u, .data = cur_off, .src_off = cur_off, .hs_off = 0u };
+            p += dstep;
+            continue;
+        }
         if (c == '.' && c1 == '.' && c2 == '.')
         {
             for (uint32_t di = 0u; di < 3u && n < out_cap; di += 1u)
@@ -6135,7 +6184,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         }
                         else
                         {
-                            const char* s = "";
+                            const char* s;
                             switch (k)
                             {
                                 case WF_TOK_LPAREN: s = "("; break;
@@ -6187,6 +6236,18 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                                 case WF_TOK_PP_STR: s = "#"; break;
                                 default: s = ""; break;
                             }
+                            // A digraph keeps its spelling (C17 6.4.6p3, #5303): a token the PP lexer read from
+                            // one has its length, and a token of the tile its source bytes.
+                            const bool bracket = k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE;
+                            if ((bracket || k == WF_TOK_PP_STR) &&
+                                (t->len == 2u || (t->len == 0u && bracket && eng->src[t->data] != (uint8_t)s[0])))
+                            {
+                                s = k == WF_TOK_LBRACKET ? "<:" : (k == WF_TOK_RBRACKET ? ":>" : (k == WF_TOK_LBRACE ? "<%" : (k == WF_TOK_RBRACE ? "%>" : "%:")));
+                            }
+                            else if (k == WF_TOK_PP_PASTE && t->len == 4u)
+                            {
+                                s = "%:%:";
+                            }
                             const uint32_t sl = (uint32_t)strlen(s);
                             const uint32_t cp = sl < cap ? sl : cap;
                             if (cp > 0u)
@@ -6198,6 +6259,37 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                     }
                 }
             }
+        }
+    }
+    return result;
+}
+
+// The encoding prefix of the string literal whose opening quote is at eng->src[soff], copied to dst: `#` keeps a
+// string literal's spelling, prefix included (C17 6.10.3.2; #5448). The lexer drops the prefix token, so it is read
+// back from the bytes before the quote, as wf_str_lit_prefix reads it (an arena copy keeps the prefix byte there with a
+// 0 before it). Returns the prefix's length: 0, 1 (L, u, U) or 2 (u8).
+BUSTER_WF_COLD
+static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_t* dst)
+{
+    uint32_t result = 0u;
+    const uint8_t* const src = eng->src;
+    if (soff >= 3u)
+    {
+        const uint8_t c1 = src[soff - 1u];
+        const uint8_t c2 = src[soff - 2u];
+        const uint8_t c3 = src[soff - 3u];
+        const bool id2 = (c2 >= 'a' && c2 <= 'z') || (c2 >= 'A' && c2 <= 'Z') || (c2 >= '0' && c2 <= '9') || c2 == '_';
+        const bool id3 = (c3 >= 'a' && c3 <= 'z') || (c3 >= 'A' && c3 <= 'Z') || (c3 >= '0' && c3 <= '9') || c3 == '_';
+        if ((c1 == 'L' || c1 == 'U' || c1 == 'u') && !id2)
+        {
+            dst[0] = c1;
+            result = 1u;
+        }
+        else if (c1 == '8' && c2 == 'u' && !id3)
+        {
+            dst[0] = 'u';
+            dst[1] = '8';
+            result = 2u;
         }
     }
     return result;
@@ -6223,6 +6315,7 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
         const uint32_t sl = wf_pp_spell_tok_cold(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
         if (toks[i].kind == WF_TOK_STR)
         {
+            w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
             for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
             {
                 if (sp[j] == '\\' || sp[j] == '"')
@@ -6927,6 +7020,15 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         out.data = soff;
         out.len = flen;
     }
+    else if (m->dyn_kind == 7u)
+    {
+        // _Pragma (#5303): its operand follows in the tile; the end of this PP step takes them.
+        eng->pp_pragma_pending = true;
+        eng->pp_dyn_unit_bound = true;
+        out.kind = WF_TOK_PRAGMA_OP;
+        out.data = inv->src_off;
+        out.len = 7u;
+    }
     else if (m->dyn_kind == 3u)
     {
         // __COUNTER__
@@ -6993,11 +7095,19 @@ struct WfPpExpFrame
     bool is_prescan;
 };
 
-BUSTER_WF_COLD
-static uint32_t wf_pp_expand_stream_cold(
+// The Prosser expander, instantiated twice (#5378): wf_pp_expand_stream_local runs it on
+// BUSTER_WF_PP_EXP_FRAMES_LOCAL frames of its own stack, wf_pp_expand_stream_deep_cold on the engine's
+// BUSTER_WF_PP_EXP_FRAMES_CAP. frame_cap is a constant in each. A prescan that needs a frame past the local ones still
+// copies its argument unexpanded, but frame 0's output count becomes UINT32_MAX, so frame 0 writes nothing more and
+// the run returns UINT32_MAX for wf_pp_expand_stream_cold to run the expansion again on the engine's frames: the local
+// instance gains one store on a path it already took. Only the deep one checks for a full scratch or token stack, or
+// fails past its last frame: nesting fills the scratch only hundreds of calls deep.
+static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
-    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    WfPpExpFrame* frames, uint32_t frame_cap)
 {
+    const bool deep = frame_cap != BUSTER_WF_PP_EXP_FRAMES_LOCAL;
     if (out_deferred_stk_cnt != NULL)
     {
         *out_deferred_stk_cnt = 0u;
@@ -7015,7 +7125,6 @@ static uint32_t wf_pp_expand_stream_cold(
         eng->pp_stream_saw_dynamic = false;
         eng->pp_stream_saw_paste = false;
 
-        WfPpExpFrame frames[16];
         uint32_t fp = 0u;
 
         // Frame 0 = top-level expansion: push in_toks in reverse order onto stk[0..in_count).
@@ -7045,6 +7154,13 @@ static uint32_t wf_pp_expand_stream_cold(
 
         for (;;)
         {
+            // Every write to the scratch or the token stack stops at its capacity, so a full one has dropped tokens:
+            // fail instead of compiling what is left. Arguments nested d deep hold about 2 * d * d tokens.
+            if (deep && (scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
+            {
+                wf_fail_cold(eng, "macro expansion capacity exceeded");
+                break;
+            }
             WfPpExpFrame* const fr = &frames[fp];
 
             // If we are in the middle of substituting a function-like macro's body (after returning from a param prescan):
@@ -7152,8 +7268,21 @@ static uint32_t wf_pp_expand_stream_cold(
                                         break;
                                     }
                                 }
-                                if (!has_mac || fp + 1u >= 16u)
+                                if (!has_mac || fp + 1u >= frame_cap)
                                 {
+                                    if (has_mac)
+                                    {
+                                        // Left unexpanded, the argument would be painted by the rescan: run the
+                                        // expansion again on the engine's frames, or fail past them.
+                                        if (deep)
+                                        {
+                                            wf_fail_cold(eng, "macro arguments nested too deeply");
+                                        }
+                                        else
+                                        {
+                                            frames[0].out_cnt = UINT32_MAX;
+                                        }
+                                    }
                                     const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
                                     if (cp > 0u)
                                     {
@@ -7192,6 +7321,10 @@ static uint32_t wf_pp_expand_stream_cold(
                                         fr->pre_param = pi;
                                         paused_for_prescan = true;
                                         break;
+                                    }
+                                    if (deep)
+                                    {
+                                        wf_fail_cold(eng, "macro argument expansion capacity exceeded");
                                     }
                                 }
                             }
@@ -7833,7 +7966,74 @@ static uint32_t wf_pp_expand_stream_cold(
                 }
             }
         }
+        if (deep && (scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
+        {
+            wf_fail_cold(eng, "macro expansion capacity exceeded");
+        }
         result = frames[0].out_cnt;
+    }
+    return result;
+}
+
+// The expander on BUSTER_WF_PP_EXP_FRAMES_LOCAL frames of its own stack; UINT32_MAX when a prescan needs more.
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_local(
+    WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+{
+    WfPpExpFrame frames[BUSTER_WF_PP_EXP_FRAMES_LOCAL];
+    return wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL);
+}
+
+// Runs the expansion stream eng->pp_stream_args again from its start on the engine's frames, reserved once and paged
+// in as they fill, after its run on the local frames found a prescan nested past them (#5378). The __COUNTER__ values
+// the first run took are given back, so each expansion takes the values it would have.
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng)
+{
+    uint32_t result = 0u;
+    const WfPpStreamArgs a = eng->pp_stream_args;
+    eng->pp_counter = a.counter;
+    if (eng->pp_exp_frames == NULL)
+    {
+        void* const map = mmap(NULL, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(WfPpExpFrame), PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (map != MAP_FAILED)
+        {
+            eng->pp_exp_frames = (WfPpExpFrame*)map;
+        }
+    }
+    if (eng->pp_exp_frames == NULL)
+    {
+        wf_fail_cold(eng, "macro expander frame allocation failed");
+    }
+    else
+    {
+        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.out_deferred_stk_cnt, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP);
+    }
+    return result;
+}
+
+// Macro-expands in_toks into out_toks (at most out_cap tokens) and returns the count. It keeps its arguments in the
+// engine and runs the expander on the local frames; deep nesting (#5378) runs it again on the engine's. The loop
+// stays a function of its own, so deep nesting leaves it, and the callers, as they were.
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_cold(
+    WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+{
+    WfPpStreamArgs* const a = &eng->pp_stream_args;
+    a->in_toks = in_toks;
+    a->out_toks = out_toks;
+    a->out_deferred_stk_cnt = out_deferred_stk_cnt;
+    a->in_count = in_count;
+    a->out_cap = out_cap;
+    a->counter = eng->pp_counter;
+    a->allow_defer = allow_defer;
+    uint32_t result = wf_pp_expand_stream_local(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt);
+    if (__builtin_expect(result == UINT32_MAX, 0))
+    {
+        result = wf_pp_expand_stream_deep_cold(eng);
     }
     return result;
 }
@@ -8395,12 +8595,15 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                             p = q;
                             continue;
                         }
-                        uint32_t cval = 0u;
-                        const uint64_t endq = wf_scan_char(bp, qpos, body_bytes, &cval);
-                        tk[tw] = WF_TOK_INT;
+                        // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419).
+                        const WfCharConst cc = wf_char_const_cold(eng, bp, (uint64_t)qpos, (uint64_t)body_bytes);
+                        uint8_t ck = WF_TOK_INT;
+                        const uint32_t cd = wf_char_const_tok_cold(eng, cc, WF_TOK_INT, &ck);
+                        const uint64_t endq = cc.end;
+                        tk[tw] = ck;
                         tl[tw] = (uint8_t)(endq - qpos);
                         tfl[tw] = fl;
-                        td[tw] = cval;
+                        td[tw] = cd;
                         tw += 1u;
                         p = (uint32_t)endq;
                         continue;
@@ -8643,18 +8846,21 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     continue;
                 }
                 uint32_t cval = 0u;
-                const uint64_t endq = wf_scan_char(bp, p, body_bytes, &cval);
+                const uint64_t endq = wf_scan_char(eng, bp, p, body_bytes, &cval);
                 tk[tw] = WF_TOK_INT;
                 tl[tw] = (uint8_t)(endq - p);
                 tfl[tw] = fl;
                 td[tw] = cval;
+
                 tw += 1u;
                 p = (uint32_t)endq;
                 continue;
             }
 
             const uint8_t c1 = (p + 1u < body_bytes) ? bp[p + 1u] : 0u;
-            if (BUSTER_LIKELY(c1 != '=' && c1 != c && !(c == '-' && c1 == '>') && !(c == '.' && c1 == '.')))
+            // A second byte in BUSTER_WF_PP_SLOW_SECOND (a digraph's among them, #5303), or a doubled byte, takes the
+            // multi-character path below.
+            if (BUSTER_LIKELY(!(c1 < 64u && ((BUSTER_WF_PP_SLOW_SECOND >> c1) & 1u) != 0u) && c1 != c))
             {
                 const uint8_t k = wf_pp_single_tok[c];
                 if (k != 0u)
@@ -8702,7 +8908,14 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 
             uint8_t k = wf_pp_single_tok[c];
             uint32_t step = 1u;
-            if (c < 128u)
+            const uint8_t dk = wf_pp_digraph_kind(c, c1);
+            if (dk != 0u)
+            {
+                const bool paste = dk == WF_TOK_PP_STR && c2 == '%' && p + 3u < body_bytes && bp[p + 3u] == ':';
+                k = paste ? WF_TOK_PP_PASTE : dk;
+                step = paste ? 4u : 2u;
+            }
+            else if (c < 128u)
             {
                 if (c1 == '=')
                 {
@@ -8866,31 +9079,13 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
         const uint8_t* const np = src + name_start;
         const uint32_t prev_id_cnt = eng->ident_count;
         uint32_t hash = 0u;
-        uint32_t id = 0u;
         WfT1Entry* t1e = NULL;
-        if (BUSTER_LIKELY(name_len <= 8u))
-        {
-            const uint64_t k8 = wf_load_key8_src(np, name_len);
-            hash = wf_t1s_hash8(k8);
-            id = (uint32_t)wf_t1s_intern_8_cold(eng, name_len, k8, hash);
-        }
-        else if (BUSTER_LIKELY(name_len <= 24u))
-        {
-            const __m256i vk = wf_load_key24_src(np, name_len);
-            const uint64_t h64 = wf_t1_hash24_ymm(vk);
-            hash = wf_h64_to_l2(h64);
-            t1e = wf_t1_intern_24_entry_cold(eng, name_len, vk, h64);
-            id = t1e != NULL ? t1e->data : 0u;
-        }
-        else
-        {
-            hash = wf_hash_long(np, name_len);
-            id = (uint32_t)wf_intern_l2(eng, np, name_len, hash, 0u);
-        }
+        bool t1_tagged = false;
+        const uint32_t id = wf_define_intern_fast(eng, np, name_len, false, &hash, &t1e, &t1_tagged);
+        BUSTER_UNUSED(t1_tagged);
         if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
         {
             const bool is_new_ident = (id > prev_id_cnt);
-
             const uint64_t raw_len = line_end > after_name ? (line_end - after_name) : 0u;
             WfMacro m;
             memset(&m, 0, sizeof(m));
@@ -10085,7 +10280,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                 const uint64_t opens = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(1));
                                 const uint64_t closes = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(2));
                                 const uint64_t pairs = opens | closes;
-                                const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16));
+                                const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16 | 32));
                                 const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
                                 const uint64_t active_mask = UINT64_C(0) - (uint64_t)(((uint32_t)in_bc ^ 1u) | (closes != 0u));
                                 if (BUSTER_LIKELY((overlaps | (active_mask & stops)) == 0u))
@@ -10189,6 +10384,14 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     {
                                         if (c0 != ' ' && c0 != '\t')
                                         {
+                                            if (c0 == ':' && src[hpos] == '%')
+                                            {
+                                                // A '%:' directive (#5303): the header is read in full, not taken for a
+                                                // guarded one.
+                                                result = 0u;
+                                                done = true;
+                                                break;
+                                            }
                                             continue;
                                         }
                                         while (q < end && (src[q] == ' ' || src[q] == '\t'))
@@ -10297,6 +10500,12 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             p += 1u;
                                         }
                                         continue;
+                                    }
+                                    if (c == '%' && p + 1u < end && src[p + 1u] == ':')
+                                    {
+                                        result = 0u;
+                                        done = true;
+                                        break;
                                     }
                                     if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
                                     {
@@ -10766,6 +10975,12 @@ static void wf_cond_hdr_build_cold(
                     }
                     const uint8_t* const le = p;
                     const uint8_t* q = wf_cond_skip_hws(ls, le);
+                    if (BUSTER_UNLIKELY(q + 1u < le && q[0] == '%' && q[1] == ':'))
+                    {
+                        // A '%:' directive (#5303): no conditional-dispatch header, the header is read in full.
+                        ok = false;
+                        break;
+                    }
                     if (q < le && *q == '#')
                     {
                         q = wf_cond_skip_hws(q + 1u, le);
@@ -12700,6 +12915,200 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
     return result;
 }
 
+// `#pragma pack`'s operand, from p just after `pack` to next: its WF_TOK_PRAGMA_PACK code (op << 16 | value), or
+// UINT32_MAX when there is no `(`. Shared by the directive and the _Pragma operator (#5303).
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    const uint8_t* const src = eng->src;
+    uint32_t code = UINT32_MAX;
+    p = wf_pp_skip_ws(src, p, next);
+    if (!(p >= next || src[p] != '('))
+    {
+        p += 1u;
+        uint64_t end_p = p;
+        while (end_p < next && src[end_p] != ')' && src[end_p] != '\n')
+        {
+            end_p += 1u;
+        }
+        WfPpTok raw[16];
+        WfPpTok exp[16];
+        const uint32_t nr = wf_pp_lex_buffer_cold(eng, src + p, (uint32_t)(end_p - p), (uint32_t)p, false, raw, 16u);
+        const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 16u, false, NULL);
+        uint32_t op = 0u;
+        uint32_t val = 0u;
+        if (ne > 0u)
+        {
+            uint32_t idx = 0u;
+            if (exp[0].kind == WF_TOK_IDENT && exp[0].data < BUSTER_WF_MAX_IDENTS)
+            {
+                const uint32_t sl = eng->ident_str_len[exp[0].data];
+                const uint8_t* const sp = wf_ident_ptr(eng, exp[0].data);
+                if (sl == 4u && memcmp(sp, "push", 4u) == 0)
+                {
+                    op = 1u;
+                    val = 0xffffu;
+                    idx = 1u;
+                }
+                else if (sl == 3u && memcmp(sp, "pop", 3u) == 0)
+                {
+                    op = 2u;
+                    val = 0xffffu;
+                    idx = 1u;
+                }
+            }
+            for (; idx < ne; idx += 1u)
+            {
+                if (exp[idx].kind == WF_TOK_INT)
+                {
+                    val = exp[idx].data & 0xffffu;
+                    break;
+                }
+            }
+        }
+        code = (op << 16) | (val & 0xffffu);
+    }
+    return code;
+}
+
+// The _Pragma operator's operand (#5303): the string literal at src offset d is destringized (C17 6.10.9: the prefix and
+// quotes dropped, \" and \\ turned into " and \) and taken as a #pragma line. Returns a pack's WF_TOK_PRAGMA_PACK code,
+// else UINT32_MAX. prev_kind is the token before the _Pragma: a pack takes effect where #pragma pack can, between
+// declarations and statements. A pragma that acts on the preprocessor itself (once, push_macro, pop_macro) would act
+// after this step's text was expanded, so it fails the compile; any other is ignored, as #pragma ignores it.
+BUSTER_WF_COLD
+static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t prev_kind)
+{
+    uint32_t code = UINT32_MAX;
+    const uint8_t* src = eng->src;
+    while (src[d] != '"')
+    {
+        d += 1u;
+    }
+    const uint32_t end = (uint32_t)wf_scan_string(src, d, eng->src_arena_cap);
+    uint8_t buf[1024];
+    uint32_t n = 0u;
+    uint32_t i = d + 1u;
+    const uint32_t last = end > d + 1u ? end - 1u : d + 1u;
+    while (i < last && n < sizeof(buf))
+    {
+        const bool esc = src[i] == '\\' && i + 1u < last && (src[i + 1u] == '"' || src[i + 1u] == '\\');
+        buf[n] = src[i + (esc ? 1u : 0u)];
+        n += 1u;
+        i += esc ? 2u : 1u;
+    }
+    if (i < last)
+    {
+        wf_fail_cold(eng, "_Pragma operand longer than 1024 bytes");
+    }
+    else
+    {
+        const uint64_t q = wf_src_arena_copy_literal_cold(eng, buf, n, 0u);
+        src = eng->src;
+        const uint64_t qe = q + n;
+        uint64_t k = wf_pp_skip_ws(src, q, qe);
+        const uint64_t kw_s = k;
+        while (k < qe && wf_pp_is_ident_cont(src[k]))
+        {
+            k += 1u;
+        }
+        const uint32_t kw_len = (uint32_t)(k - kw_s);
+        if (kw_len == 4u && memcmp(src + kw_s, "pack", 4u) == 0)
+        {
+            code = wf_pp_pragma_pack_code_cold(eng, k, qe);
+            if (code != UINT32_MAX && !(prev_kind == WF_TOK_SEMI || prev_kind == WF_TOK_LBRACE ||
+                                        prev_kind == WF_TOK_RBRACE || prev_kind == WF_TOK_PRAGMA_PACK))
+            {
+                wf_fail_cold(eng, "_Pragma(\"pack\") inside a declaration or expression is not supported");
+            }
+        }
+        else if ((kw_len == 4u && memcmp(src + kw_s, "once", 4u) == 0) ||
+                 (kw_len == 10u && memcmp(src + kw_s, "push_macro", 10u) == 0) ||
+                 (kw_len == 9u && memcmp(src + kw_s, "pop_macro", 9u) == 0))
+        {
+            wf_fail_cold(eng, "_Pragma(\"once\"), _Pragma(\"push_macro\") and _Pragma(\"pop_macro\") are not supported");
+        }
+    }
+    return code;
+}
+
+// The end of a PP step after a _Pragma expanded (#5303; pp_pragma_pending, tested once a step): each
+// `WF_TOK_PRAGMA_OP ( string-literal )` in the tile's expanded part is taken out wherever it sits, so the text around it
+// reads as if it weren't there, and a pack leaves its WF_TOK_PRAGMA_PACK in its place, in token order. One whose operand
+// hasn't been lexed yet stays until a later step, and one still waiting at the unit's end fails there
+// (wf_cond_check_eof). Returns r less the tokens taken out before it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t count = tile->count;
+    const uint32_t limit = (eng->pp_deferred_macro && eng->pp_deferred_pos < count) ? eng->pp_deferred_pos : count;
+    uint8_t* const k = tile->kind;
+    uint32_t* const d = tile->data;
+    uint8_t* const l = tile->tok_len;
+    bool pending = false;
+    uint32_t w = 0u;
+    uint32_t r_out = r;
+    uint32_t i = 0u;
+    while (i < count)
+    {
+        uint32_t take = 0u;
+        if (i < limit && k[i] == WF_TOK_PRAGMA_OP)
+        {
+            static const uint8_t want[3] = { WF_TOK_LPAREN, WF_TOK_STR, WF_TOK_RPAREN };
+            uint32_t have = 0u;
+            while (have < 3u && i + 1u + have < limit && k[i + 1u + have] == want[have])
+            {
+                have += 1u;
+            }
+            if (have == 3u)
+            {
+                const uint32_t code = wf_pp_pragma_operand_cold(eng, d[i + 2u], w > 0u ? k[w - 1u] : WF_TOK_SEMI);
+                take = 4u;
+                if (code != UINT32_MAX)
+                {
+                    k[w] = WF_TOK_PRAGMA_PACK;
+                    d[w] = code;
+                    l[w] = 0u;
+                    w += 1u;
+                    take = 3u;
+                    i += 1u;
+                }
+            }
+            else if (i + 1u + have < limit)
+            {
+                wf_fail_cold(eng, "_Pragma takes a parenthesized string literal");
+            }
+            else
+            {
+                pending = true;
+            }
+        }
+        if (take != 0u)
+        {
+            r_out -= (i < r) ? take : 0u;
+            i += take;
+        }
+        else
+        {
+            k[w] = k[i];
+            d[w] = d[i];
+            l[w] = l[i];
+            w += 1u;
+            i += 1u;
+        }
+    }
+    const uint32_t removed = count - w;
+    tile->count = w;
+    memset(k + w, 0, BUSTER_WF_TILE_PAD);
+    if (eng->pp_deferred_macro && eng->pp_deferred_pos >= limit)
+    {
+        eng->pp_deferred_pos -= removed;
+    }
+    eng->pp_pragma_pending = pending;
+    return r_out;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
 {
@@ -12813,56 +13222,15 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                 {
                     wf_hdr_rec_abort_cold(eng);
                 }
-                p = wf_pp_skip_ws(src, p, next);
-                if (!(p >= next || src[p] != '('))
+                const uint32_t code = wf_pp_pragma_pack_code_cold(eng, p, next);
+                if (code != UINT32_MAX)
                 {
-                    p += 1u;
-                    uint64_t end_p = p;
-                    while (end_p < next && src[end_p] != ')' && src[end_p] != '\n')
-                    {
-                        end_p += 1u;
-                    }
-                    WfPpTok raw[16];
-                    WfPpTok exp[16];
-                    const uint32_t nr = wf_pp_lex_buffer_cold(eng, src + p, (uint32_t)(end_p - p), (uint32_t)p, false, raw, 16u);
-                    const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 16u, false, NULL);
-                    uint32_t op = 0u;
-                    uint32_t val = 0u;
-                    if (ne > 0u)
-                    {
-                        uint32_t idx = 0u;
-                        if (exp[0].kind == WF_TOK_IDENT && exp[0].data < BUSTER_WF_MAX_IDENTS)
-                        {
-                            const uint32_t sl = eng->ident_str_len[exp[0].data];
-                            const uint8_t* const sp = wf_ident_ptr(eng, exp[0].data);
-                            if (sl == 4u && memcmp(sp, "push", 4u) == 0)
-                            {
-                                op = 1u;
-                                val = 0xffffu;
-                                idx = 1u;
-                            }
-                            else if (sl == 3u && memcmp(sp, "pop", 3u) == 0)
-                            {
-                                op = 2u;
-                                val = 0xffffu;
-                                idx = 1u;
-                            }
-                        }
-                        for (; idx < ne; idx += 1u)
-                        {
-                            if (exp[idx].kind == WF_TOK_INT)
-                            {
-                                val = exp[idx].data & 0xffffu;
-                                break;
-                            }
-                        }
-                    }
                     if (BUSTER_LIKELY(eng->tile != NULL && eng->tile->count < BUSTER_WF_TILE_MAX))
                     {
                         const uint32_t ti = eng->tile->count++;
                         eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
                         eng->tile->tok_len[ti] = 0u;
-                        eng->tile->data[ti] = (op << 16) | (val & 0xffffu);
+                        eng->tile->data[ti] = code;
                     }
                     else if (eng->tile != NULL)
                     {
@@ -14958,6 +15326,53 @@ static inline uint8_t wf_pp_space_flag_at(
     return res;
 }
 
+// wf_pp_space_flag_at for string literal token ti, whose spelling starts at its encoding prefix, before the quote its
+// data names (#5448): `f(L"x")` stringizes as "f(L\"x\")" and `x L"y"` keeps its space.
+BUSTER_WF_COLD
+static uint8_t wf_pp_str_space_flag_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti)
+{
+    uint8_t pre[2];
+    const uint32_t plen = wf_pp_str_prefix_cold(eng, datas[ti], pre);
+    uint8_t res = BUSTER_WF_PP_SPACE;
+    if (plen == 0u)
+    {
+        res = wf_pp_space_flag_at(eng, kinds, datas, ti);
+    }
+    else
+    {
+        const uint32_t cur = datas[ti] - plen;
+        const uint8_t pk = kinds[ti - 1u];
+        const bool cur_off = cur > eng->cur_src_start && datas[ti] < eng->cur_src_end;
+        uint32_t prev_len = 0u;
+        if (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)
+        {
+            prev_len = wf_punct_tok_len(pk);
+        }
+        else if (pk == WF_TOK_STR && datas[ti - 1u] >= eng->cur_src_start && datas[ti - 1u] < eng->cur_src_end)
+        {
+            prev_len = (uint32_t)(wf_scan_string(eng->src, datas[ti - 1u], eng->cur_src_end) - datas[ti - 1u]);
+        }
+        const bool prev_off = prev_len != 0u &&
+                              datas[ti - 1u] >= eng->cur_src_start &&
+                              datas[ti - 1u] + prev_len < eng->cur_src_end;
+        if (cur_off && prev_off)
+        {
+            res = (datas[ti - 1u] + prev_len != cur) ? BUSTER_WF_PP_SPACE : 0u;
+        }
+        else if (cur_off)
+        {
+            const uint8_t b = eng->src[cur - 1u];
+            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        }
+        else if (prev_off)
+        {
+            const uint8_t b = eng->src[datas[ti - 1u] + prev_len];
+            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        }
+    }
+    return res;
+}
+
 // Out-of-line bulk 64-token AVX-512 SoA copy (keeps wf_pp_expand_subtile_cold compact in L1I!).
 BUSTER_WF_WARM_FE
 static void wf_soa_copy_large(
@@ -15067,9 +15482,10 @@ static void wf_soa_copy_warm(
 // the punctuator before it (#5448): `#` keeps its exact spelling, prefix and escapes included, with a `\` before each
 // `\` and `"` (C17 6.10.3.2), where the token alone holds only the value. Returns 0 when that source text isn't a
 // character constant of the token's value (a number, or a constant that came from elsewhere), and the caller spells
-// the value as before. Runs only while stringizing an integer token.
+// the value as before. Runs only while stringizing an integer token (WF_TOK_INT, or WF_TOK_INT64 for a u, U or negative
+// constant, #5419).
 BUSTER_WF_COLD
-static uint32_t wf_pp_spell_char_src_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti,
+static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti,
                                           uint8_t* dst, uint32_t cap)
 {
     uint32_t result = 0u;
@@ -15113,8 +15529,11 @@ static uint32_t wf_pp_spell_char_src_cold(const WfEngine* eng, const uint8_t* ki
         if (q < hi && src[q] == '\'')
         {
             uint32_t cval = 0u;
-            const uint64_t end = wf_scan_char(src, q, hi, &cval);
-            if (cval == datas[ti] && end > q + 2u && src[end - 1u] == '\'')
+            const uint64_t end = wf_scan_char(eng, src, q, hi, &cval);
+            // A u or U constant, or a negative one, is a WF_TOK_INT64 whose pool entry holds the value (#5419).
+            const bool pooled = kinds[ti] == WF_TOK_INT64;
+            const uint32_t want = pooled ? (datas[ti] < eng->i64_count ? (uint32_t)eng->i64_pool[datas[ti]] : ~cval) : datas[ti];
+            if (cval == want && end > q + 2u && src[end - 1u] == '\'')
             {
                 uint32_t w = 0u;
                 for (uint64_t j = p; j < end && w + 2u <= cap; j += 1u)
@@ -15152,8 +15571,19 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             }
             if (ti > as && w > 1u && buf[w - 1u] != ' ')
             {
-                const uint8_t sp_fl = src_is_body ? (eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE)
-                                                  : wf_pp_space_flag_at(eng, kinds, datas, ti);
+                uint8_t sp_fl = 0u;
+                if (src_is_body)
+                {
+                    sp_fl = eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE;
+                }
+                else if (BUSTER_UNLIKELY(k == WF_TOK_STR))
+                {
+                    sp_fl = wf_pp_str_space_flag_cold(eng, kinds, datas, ti);
+                }
+                else
+                {
+                    sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti);
+                }
                 if (sp_fl != 0u)
                 {
                     buf[w++] = ' ';
@@ -15172,7 +15602,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             }
             else
             {
-                if (BUSTER_UNLIKELY(k == WF_TOK_INT))
+                if (BUSTER_UNLIKELY(k == WF_TOK_INT || k == WF_TOK_INT64))
                 {
                     sl = wf_pp_spell_char_src_cold(eng, kinds, datas, ti, sp, (uint32_t)sizeof(sp) - 1u);
                 }
@@ -15184,6 +15614,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             }
             if (k == WF_TOK_STR)
             {
+                w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
                 for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
                 {
                     if (sp[j] == '\\' || sp[j] == '"')
@@ -15667,7 +16098,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 const WfMacro* const sm = wf_pp_get_macro(eng, smid);
                 if (sm->mac_kind == WF_MAC_DYNAMIC)
                 {
-                    if (sm->dyn_kind == 3u || wn >= 1024u)
+                    if (sm->dyn_kind == 3u || sm->dyn_kind == 7u || wn >= 1024u)
                     {
                         ok = false;
                         break;
@@ -20913,6 +21344,10 @@ dispatch_macro:
         tile->count = out_n;
         memset(out_k + out_n, 0, BUSTER_WF_TILE_PAD);
     }
+    if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
+    {
+        out_n = wf_pp_pragma_ops_cold(eng, out_n);
+    }
     return out_n;
 }
 
@@ -21032,6 +21467,10 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
             tile->dyn_line_count = 0u;
         }
     }
+    if (BUSTER_UNLIKELY(eng->pp_pragma_pending))
+    {
+        res = wf_pp_pragma_ops_cold(eng, res);
+    }
     return res;
 }
 
@@ -21127,6 +21566,31 @@ static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
     }
 }
 
+
+// The _Pragma operator (C17 6.10.9, #5303): a dynamic built-in macro (kind 7) whose expansion is one WF_TOK_PRAGMA_OP,
+// so recognizing it costs the macro lookup every identifier already has, and macro-generated uses expand alike;
+// wf_pp_pragma_ops_cold then takes `( string-literal )` after it. `defined(_Pragma)` is 1, as in clang. The baked
+// tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
+BUSTER_WF_COLD
+static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
+{
+    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)"_Pragma", 7u);
+    if (id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->macro_of_ident[id] == 0u)
+    {
+        WfMacro m;
+        memset(&m, 0, sizeof(m));
+        m.ident_id = id;
+        m.mac_kind = WF_MAC_DYNAMIC;
+        m.dyn_kind = 7u;
+        wf_pp_install_macro_struct(eng, id, &m, false);
+        const uint32_t mid = eng->macro_of_ident[id];
+        if (mid != 0u)
+        {
+            eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000007);
+        }
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
 {
@@ -21212,6 +21676,8 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
             eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000000) | (uint64_t)dyns[i].dk;
         }
     }
+
+    wf_pp_seed_pragma_op_cold(eng);
 
     // Standard x86-64 Linux C17 / GNU17 predefined macros (matching glibc & Clang headers):
     static const char* const predefs[] = {

@@ -18,7 +18,10 @@
 //
 // - code: whether the merge changes anything but documentation (docs/**, *.md), docs/performance aside;
 // - baselines, foreign, performance: whether the steps gated on it (`needs.changes.outputs.NAME !=
-//   'false'`) run, from the sources they measure or a change to such a step;
+//   'false'`) run, from the sources they measure or a change to such a step; performance gates the readers' job
+//   (`performance`, #5464), which a change to that job runs;
+// - glue: whether the CI glue fixtures (the job `glue`) run: a change to a path BUSTER_CHANGES_GLUE_PATHS names
+//   (#5464);
 // - measure: the plain benchmarks to run, `,NAME,NAME,` by `changes_benchmarks`' names, or `all`;
 // - auxiliary: a merge-queue candidate's auxiliary workflows, `,NAME,NAME,` by `changes_auxiliary`' names, or `,`.
 //
@@ -27,7 +30,7 @@
 // own hosted rows, including documentation-only changes (#1271; plain alone in the nightly mode, #2057), and
 // a push of several commits can bring code that its head's own change doesn't show. A merge-queue candidate
 // (`merge_group`, #1430) runs the full integration contract whatever it changes, documentation alone included: code,
-// measure all and the performance readers' qualification, which its hosted rows' shard 1 runs; the hardware-only
+// measure all, the CI glue fixtures and the performance readers' job; the hardware-only
 // outputs stay false, since a candidate never runs the 9700X job. Its auxiliary output names the workflows whose own
 // pull request paths its change touches (build.yml's), which it calls (changes_auxiliary_decide), except through a
 // CMake file whose change is to
@@ -39,8 +42,8 @@
 // (.github/workflows/hosted-correctness.yml, which the test job calls for each row: changes_row_policy) and its shards,
 // their list, their N and the counts the test job gives each row alike (changes_shard_policy), the vector row's probe
 // (tools/ci/vector-probe.c), target and claims against host_isa.h's predicate and the build's flags
-// (changes_vector_policy, #2033), and the AVX-512 jobs' draws (.github/workflows/drawn.yml: changes_drawn_policy, #2924). The row workflow's steps are not the selector's: a
-// change to that file runs the steps it gates on an output (the performance readers' qualification). The selector is CI
+// (changes_vector_policy, #2033), and the AVX-512 jobs' draws (.github/workflows/drawn.yml: changes_drawn_policy, #2924). The row workflow's steps are not the selector's: no
+// step there is gated on an output. The selector is CI
 // tooling outside the compile path and has no vector path: it reads a few hundred lines and files.
 //
 // Layout: Text and Arena; reading files; the tables (changes_benchmarks); the workflow's steps
@@ -66,11 +69,11 @@
 // The hosted correctness row that 9700x.yml's test job calls: its shards, and the build of a portable row's compiler.
 #define BUSTER_CHANGES_ROW_WORKFLOW ".github/workflows/hosted-correctness.yml"
 #define BUSTER_CHANGES_ROW_WORKFLOW_USES "./" BUSTER_CHANGES_ROW_WORKFLOW
-// The test job's rows (the x86-64 rows are gone with the scalar host, #2924): a pull request's vector row, `native`
-// everywhere else (#2033), and the vector row's call whose sanitizer lists its configurations, the plain and sanitizer
-// configurations as one pool of items wherever the sanitizer rows run (not on a pull request, nor in the `plain` scope).
-#define BUSTER_CHANGES_HOST_ARCHES "        host_arch: ${{ fromJSON(github.event_name == 'pull_request' && '[\"vector\"]' || '[\"native\"]') }}"
-#define BUSTER_CHANGES_VECTOR_ROWS "        include: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]' || '[{\"host_arch\":\"vector\",\"sanitizer\":\"none address thread memory\",\"optimization\":3}]') }}"
+// The test job's rows (the x86-64 rows are gone with the scalar host, #2924, and the hosted `native` plain row with
+// #5464): the vector row alone (#2033), whose sanitizer lists its configurations: the plain configuration on a pull
+// request and in the `plain` scope, the plain and sanitizer configurations as one pool of items everywhere else.
+#define BUSTER_CHANGES_HOST_ARCHES "        host_arch: [vector]"
+#define BUSTER_CHANGES_VECTOR_ROWS "        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]' || '[\"none address thread memory\"]') }}"
 // The host predicate, the build's explicit vector target, the draws' probe of it and the script that builds the probe
 // (changes_vector_policy).
 #define BUSTER_CHANGES_HOST_ISA "src/buster/compiler/host_isa.h"
@@ -293,6 +296,7 @@ typedef enum ChangesFixed
 {
     CHANGES_BASELINES,
     CHANGES_FOREIGN,
+    CHANGES_GLUE,
     CHANGES_PERFORMANCE,
     CHANGES_FIXED_COUNT,
 } ChangesFixed;
@@ -300,8 +304,15 @@ typedef enum ChangesFixed
 static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
     [CHANGES_BASELINES] = "baselines",
     [CHANGES_FOREIGN] = "foreign",
+    [CHANGES_GLUE] = "glue",
     [CHANGES_PERFORMANCE] = "performance",
 };
+
+// The paths whose change runs the CI glue fixtures on a pull request (#5464; 9700x.yml's job `glue`): the workflows,
+// the CI tools and their fixtures, the paired reader the job self-tests, the build's description, and the compiler
+// sources the fixtures copy (bench-run.sh's profile.c and profile_order.h, bench-request.sh's import_benchmark.c).
+// A merge-queue candidate runs them whatever it changes.
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|tools/ci/.*|tests/ci/.*|tools/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/compiler/(profile\\.c|profile_order\\.h|import_benchmark\\.c)"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -912,16 +923,19 @@ static void changes_set_gate(ChangesResult* result, Text gate)
     }
 }
 
+static Text changes_campaign_job(Text workflow, const char* name);
+
 static ChangesResult changes_decide(const ChangesInput* input)
 {
     ChangesResult result = { 0 };
     if (input->merge_group)
     {
         // The queue's candidate is the only per-merge correctness run (#1430): every hosted row whatever it changes,
-        // and the performance readers' qualification, which the rows' shard 1 runs. All hardware gates stay false (its
-        // evidence skips the 9700X).
+        // the CI glue fixtures and the performance readers' job. All hardware gates stay false (its evidence skips
+        // the 9700X).
         result.code = true;
         result.all = true;
+        result.fixed[CHANGES_GLUE] = true;
         result.fixed[CHANGES_PERFORMANCE] = true;
     }
     else if (input->push && !input->targeted)
@@ -944,11 +958,14 @@ static ChangesResult changes_decide(const ChangesInput* input)
         regfree(&documentation);
         result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/compiler/", "(link|floors)_benchmark\\.c|floors_input\\.c|runtime_paths\\.h", "", files);
         result.fixed[CHANGES_FOREIGN] = changes_files_match("src/buster/compiler/", "foreign_benchmark", "\\.c", files);
+        result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
         // The qualification's inputs: the readers and tools, the schema, and the pages the publisher reads at the
-        // pull request's commit (tools/performance/publish.c); and its steps and harnesses' pin, which are the hosted
-        // row workflow's, whose steps the selector doesn't read: any change to that file runs them.
+        // pull request's commit (tools/performance/publish.c); and its steps and harnesses' pin, which are the
+        // workflow's `performance` job (#5464): any change to that job runs it.
+        Text base_performance = changes_campaign_job(input->base_workflow, "performance");
+        Text head_performance = changes_campaign_job(input->head_workflow, "performance");
         result.fixed[CHANGES_PERFORMANCE] = changes_files_match("", "tools/performance|docs/performance|web/perf", "/.*", files) ||
-                                            list_contains(files, text_c(BUSTER_CHANGES_ROW_WORKFLOW));
+                                            !text_equal(base_performance, head_performance);
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
         ChangesSteps base = changes_split_steps(input->base_workflow);
@@ -1093,6 +1110,7 @@ static void changes_print(FILE* output, const ChangesResult* result)
     fprintf(output, "Changes code: %s\n", changes_bool(result->code));
     fprintf(output, "Changes the baselines' harnesses: %s\n", changes_bool(result->fixed[CHANGES_BASELINES]));
     fprintf(output, "Changes the foreign inputs' benchmark: %s\n", changes_bool(result->fixed[CHANGES_FOREIGN]));
+    fprintf(output, "Changes the CI glue or its fixtures' inputs: %s\n", changes_bool(result->fixed[CHANGES_GLUE]));
     fprintf(output, "Changes the performance readers, their harnesses' pin or their qualification's steps: %s\n", changes_bool(result->fixed[CHANGES_PERFORMANCE]));
     fprintf(output, "Runs the plain benchmarks: %s\n", changes_measure(result));
     fprintf(output, "Calls the auxiliary workflows: %s\n", changes_auxiliary_list(result));
@@ -1555,13 +1573,13 @@ static bool changes_measures(const ChangesResult* result, const char* name)
     return result->all || result->benchmarks[index];
 }
 
-// Whether any output but code is true.
+// Whether any output but code and glue (the hosted glue job's selection, which no step reads) is true.
 static bool changes_any_gate(const ChangesResult* result)
 {
     bool any = false;
     for (uint32_t i = 0; i < CHANGES_FIXED_COUNT; i += 1)
     {
-        any = any || result->fixed[i];
+        any = any || (i != CHANGES_GLUE && result->fixed[i]);
     }
     return any;
 }
@@ -1629,10 +1647,43 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_false = "baselines",
     },
     {
-        .name = "the hosted row workflow holds the readers' qualification steps and their harnesses' pin",
+        // #5464: the readers' qualification is 9700x.yml's job `performance`, not the row's shard 1.
+        .name = "the hosted row workflow is CI glue, not the readers' qualification",
         .files = BUSTER_CHANGES_ROW_WORKFLOW,
-        .outputs_true = "code performance",
-        .outputs_false = "baselines foreign",
+        .outputs_true = "code glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "CI tools and their fixtures run the glue fixtures",
+        .files = "tools/ci/nightly.c tests/ci/nightly-fixtures.sh",
+        .outputs_true = "code glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "the paired reader is glue and a performance reader",
+        .files = "tools/performance/paired.c",
+        .outputs_true = "code glue performance",
+    },
+    {
+        .name = "the build's description runs the glue fixtures",
+        .files = "build.sh CMakeLists.txt CMakePresets.json cmake/BusterSettings.cmake",
+        .outputs_true = "code glue",
+    },
+    {
+        .name = "the compiler sources the glue fixtures copy",
+        .files = "src/buster/compiler/profile.c",
+        .outputs_true = "code glue",
+    },
+    {
+        .name = "compiler sources the glue fixtures don't read skip them",
+        .files = "src/buster/compiler/foreign_strings.c src/buster/compiler/c_wavefront.c tests/foreign/0001.c",
+        .outputs_true = "code",
+        .outputs_false = "glue performance",
+    },
+    {
+        .name = "documentation skips the glue fixtures",
+        .files = "docs/ci.md docs/commands/ci.md",
+        .outputs_false = "code glue",
     },
     {
         .name = "the test programs, and the units that include them",
@@ -1834,8 +1885,8 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     }
 
     // A merge-queue candidate (#1430) runs the full integration contract whatever it changes, documentation alone and
-    // nothing at all included: code, every plain benchmark and the performance readers' qualification (its hosted rows'
-    // shard 1), and no gate of the 9700X job's steps, which a candidate never runs.
+    // nothing at all included: code, every plain benchmark, the CI glue fixtures and the performance readers' job,
+    // and no gate of the 9700X job's steps, which a candidate never runs.
     const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/foreign_strings.c", "tools/ci/qualification.c" };
     for (uint32_t i = 0; i < sizeof(candidate_files) / sizeof(candidate_files[0]); i += 1)
     {
@@ -1847,11 +1898,33 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
             .root = root,
         };
         ChangesResult full = changes_decide(&candidate);
-        changes_expect(test, full.code && full.all && changes_output(&full, "performance"), "a merge-queue candidate runs the full contract", text_c(candidate_files[i]));
+        changes_expect(test, full.code && full.all && changes_output(&full, "performance") && changes_output(&full, "glue"), "a merge-queue candidate runs the full contract", text_c(candidate_files[i]));
         changes_expect(test, strcmp(changes_measure(&full), "all") == 0, "a merge-queue candidate's measure is all", text_c(candidate_files[i]));
         full.fixed[CHANGES_PERFORMANCE] = false;
         changes_expect(test, !changes_any_gate(&full), "a merge-queue candidate opens no 9700X gate", text_c(candidate_files[i]));
     }
+
+    // The readers' job (#5464): a change to its steps or its harnesses' pin runs it, a change to another job's doesn't.
+    Text performance_job = changes_campaign_job(workflow, "performance");
+    changes_expect(test, performance_job.length != 0, "the workflow has the performance readers' job", (Text){ 0 });
+    Text performance_edited = changes_edit_step(workflow, text_c("Test-first-party-performance-readers-and-frozen-imports-on-Ubuntu-26-04"));
+    ChangesInput performance_change = {
+        .files = changes_words(BUSTER_CHANGES_WORKFLOW),
+        .base_workflow = workflow,
+        .head_workflow = performance_edited,
+        .root = root,
+    };
+    result = changes_decide(&performance_change);
+    changes_expect(test, !text_equal(performance_edited, workflow) && changes_output(&result, "performance") && changes_output(&result, "glue"), "a change to the readers' job runs it", (Text){ 0 });
+    Text glue_edited = changes_edit_step(workflow, text_c("Test-the-nightly-glue-and-the-9700X-s-caches-against-fixtures"));
+    ChangesInput glue_change = {
+        .files = changes_words(BUSTER_CHANGES_WORKFLOW),
+        .base_workflow = workflow,
+        .head_workflow = glue_edited,
+        .root = root,
+    };
+    result = changes_decide(&glue_change);
+    changes_expect(test, !text_equal(glue_edited, workflow) && !changes_output(&result, "performance") && changes_output(&result, "glue"), "a change to another job doesn't run the readers", (Text){ 0 });
 
     ChangesInput nothing = {
         .base_workflow = workflow,
@@ -2251,7 +2324,10 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
             // The auxiliary list the aggregate's coverage step checks is data, not a condition that skips the step.
             bool auxiliary_data = text_equal_c(all_gates.items[j], "auxiliary") &&
                                   strstr(text_terminated(step->body), "AUXILIARY: ${{ needs.changes.outputs.auxiliary }}") != NULL;
-            changes_expect(test, code_or_measure || auxiliary_data || list_contains(&gates, all_gates.items[j]) || strstr(text_terminated(step->body), text_concat(text_concat(text_c("needs.changes.outputs."), all_gates.items[j]), text_c(" == 'false'")).data) != NULL, "a gate the matcher reads", step->name);
+            // So are the selections the qualification predicate reads beside a job's result (NAME_SELECTED, #5464).
+            Text selection = text_concat(text_concat(text_c("_SELECTED: ${{ needs.changes.outputs."), all_gates.items[j]), text_c(" }}"));
+            bool selection_data = strstr(text_terminated(step->body), selection.data) != NULL;
+            changes_expect(test, code_or_measure || auxiliary_data || selection_data || list_contains(&gates, all_gates.items[j]) || strstr(text_terminated(step->body), text_concat(text_concat(text_c("needs.changes.outputs."), all_gates.items[j]), text_c(" == 'false'")).data) != NULL, "a gate the matcher reads", step->name);
         }
         TextList names = { 0 };
         changes_scan_names(step->body, "contains(env.MEASURE, ',", true, ",')", &names);
@@ -2718,12 +2794,12 @@ static void changes_test_hosted_policy(ChangesTest* test, Text workflow, Text ro
         const char* after;
     } mutants[] = {
         { "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES, "    uses: ./.github/workflows/absent.yml" },
-        { "|| '[\"native\"]') }}", "|| '[\"vector\"]') }}" },
-        { "github.event_name == 'pull_request' && '[\"vector\"]'", "github.event_name == 'pull_request' && '[]'" },
-        { "github.event_name == 'pull_request' && '[\"vector\"]'", "github.event_name != 'push' && '[\"vector\"]'" },
-        { "(github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]'", "true && '[]'" },
-        { "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none\"" },
-        { "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address memory\"" },
+        { "        host_arch: [vector]", "        host_arch: [native]" },
+        { "        host_arch: [vector]", "        host_arch: [native, vector]" },
+        { "(github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "true && '[\"none\"]'" },
+        { "(github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "(github.event_name != 'merge_group') && '[\"none\"]'" },
+        { "|| '[\"none address thread memory\"]') }}", "|| '[\"none\"]') }}" },
+        { "|| '[\"none address thread memory\"]') }}", "|| '[\"none address memory\"]') }}" },
         { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: changes" },
         { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: [changes, evidence, test]" },
         { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: [changes, test, fuzz]" },
@@ -3014,17 +3090,28 @@ static bool changes_main_policy(Text workflow)
         { 6, "        run: bash tools/ci/nightly.sh coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
-        { 6, "    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build]" },
+        { 6, "    needs: [changes, evidence, glue, analyze, performance, policy, test, fuzz, benchmarks, auxiliary-build]" },
         { 6, "          GLUE_RESULT: ${{ needs.glue.result }}" },
+        { 6, "          GLUE_SELECTED: ${{ needs.changes.outputs.glue }}" },
         { 6, "          ANALYZER_RESULT: ${{ needs.analyze.result }}" },
+        { 6, "          PERFORMANCE_RESULT: ${{ needs.performance.result }}" },
+        { 6, "          PERFORMANCE_SELECTED: ${{ needs.changes.outputs.performance }}" },
         { 11, "    name: Clang Static Analyzer" },
         { 11, "    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'" },
         { 11, "    runs-on: ubuntu-26.04" },
         { 11, "          ref: ${{ github.sha }}" },
-        // The CI glue's fixtures run on pull requests and candidates beside the rows, which don't wait for them (#2658);
-        // the aggregate requires them (tools/ci/qualification.c's qualification_evidence).
+        // The CI glue's fixtures run on candidates, and on pull requests that change their inputs (#5464), beside the
+        // rows, which don't wait for them (#2658); the aggregate requires them where the selector names them
+        // (tools/ci/qualification.c's qualification_evidence).
         { 3, "    name: CI glue fixtures" },
-        { 3, "    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'" },
+        { 3, "    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && needs.changes.outputs.glue != 'false') || github.event_name == 'merge_group') }}" },
+        { 5, "      glue: ${{ steps.files.outputs.glue }}" },
+        // The performance readers' one job (#5464), where the selector names it or no selector ran (every run but a
+        // pull request's and a backlog dispatch's); the aggregate and a candidate's coverage require it.
+        { 12, "    name: First-party performance readers" },
+        { 12, "    needs: [changes]" },
+        { 12, "    if: ${{ !cancelled() && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.performance != 'false')) }}" },
+        { 12, "          ref: ${{ github.sha }}" },
         // The auxiliary workflow by its job (7 build), whose job draws AVX-512 runners (drawn.yml, #2924) and grants
         // the draws' job reads.
         { 7, "    uses: ./.github/workflows/build.yml" },
@@ -3041,7 +3128,6 @@ static bool changes_main_policy(Text workflow)
         { 1, "      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}" },
         { 1, BUSTER_CHANGES_HOST_ARCHES },
         { 1, BUSTER_CHANGES_VECTOR_ROWS },
-        { 1, "        sanitizer: [none]" },
         { 1, "        optimization: [3]" },
         // The fuzz campaigns draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose one item runs the campaigns
         // (changes_drawn_policy keeps them, and their fail-fast, in that file; #4616).
@@ -3099,7 +3185,7 @@ static bool changes_main_policy(Text workflow)
             }
             else if (section == 3 && indent == 2)
             {
-                job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : 3;
+                job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : text_equal_c(line, "  performance:") ? 12 : 3;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -3242,8 +3328,17 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  qualification:", ", glue, ", ", ", "the aggregate doesn't wait for the CI glue's fixtures" },
         { "  qualification:", "          GLUE_RESULT: ${{ needs.glue.result }}\n", "", "the aggregate ignores the CI glue's fixtures" },
         { "  qualification:", "          ANALYZER_RESULT: ${{ needs.analyze.result }}\n", "", "the aggregate ignores analysis" },
-        { "  qualification:", "glue, analyze, policy", "glue, policy", "the aggregate does not await analysis" },
-        { "  glue:", "    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'", "    if: github.event_name == 'pull_request'", "a candidate skips the CI glue's fixtures" },
+        { "  qualification:", "glue, analyze, performance, policy", "glue, performance, policy", "the aggregate does not await analysis" },
+        { "  qualification:", "glue, analyze, performance, policy", "glue, analyze, policy", "the aggregate does not await the performance readers" },
+        { "  qualification:", "          PERFORMANCE_RESULT: ${{ needs.performance.result }}\n", "", "the aggregate ignores the performance readers" },
+        { "  qualification:", "          PERFORMANCE_SELECTED: ${{ needs.changes.outputs.performance }}\n", "", "the aggregate can't tell whether the readers were selected" },
+        { "  qualification:", "          GLUE_SELECTED: ${{ needs.changes.outputs.glue }}\n", "", "the aggregate can't tell whether the glue was selected" },
+        { "  glue:", " || github.event_name == 'merge_group') }}", ") }}", "a candidate skips the CI glue's fixtures" },
+        { "  glue:", "(github.event_name == 'pull_request' && needs.changes.outputs.glue != 'false')", "github.event_name == 'push'", "a pull request skips the CI glue's fixtures whatever it changes" },
+        { "  changes:", "      glue: ${{ steps.files.outputs.glue }}\n", "", "the glue selection dropped" },
+        { "\n  performance:\n", "needs.changes.result == 'skipped' || ", "", "a run without the selector skips the performance readers" },
+        { "\n  performance:\n", "needs.changes.outputs.performance != 'false'", "needs.changes.outputs.performance == 'true' && false", "the performance readers never run" },
+        { "\n  performance:\n", "    needs: [changes]", "    needs: [changes, test]", "the performance readers wait for the rows" },
         { "  qualification:", " && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}", " && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) && github.event_name != 'merge_group' }}", "a candidate without the required aggregate" },
         { "  qualification:", " && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}", " && !contains(github.event.pull_request.labels.*.name, 'hotfix') }}", "a hotfix label that could skip more than a pull request's aggregate" },
         { "  qualification:", "        if: github.event_name == 'merge_group'\n", "        if: false\n", "a candidate's coverage unchecked" },
@@ -3261,14 +3356,14 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  test:", " || github.event_name == 'merge_group' }}", " }}", "a candidate's rows don't fail fast" },
         { "  test:", "((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success')", "(github.event_name != 'pull_request' || needs.policy.result == 'success')", "a candidate's tests don't wait for the policy job" },
         { "  fuzz:", " && (github.event_name != 'merge_group' || needs.policy.result == 'success')", "", "a candidate's fuzzing doesn't wait for the policy job" },
-        { "  test:", "|| '[\"native\"]') }}", "|| '[\"vector\"]') }}", "main's native row replaced before its qualification" },
-        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none\"", "the vector sanitizer configurations dropped" },
-        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address thread\"", "the vector memory configuration dropped" },
-        { "  test:", " || needs.evidence.outputs.scope == 'plain') && '[]' || '[{", " || true) && '[]' || '[{", "the vector sanitizer configurations never run" },
-        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none thread memory\"", "missing address sanitizer" },
-        { "  test:", "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address memory\"", "missing thread sanitizer" },
-        { "  test:", "        sanitizer: [none]", "        sanitizer: [address]", "base matrix row missing plain none" },
-        { "  test:", "fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]'", "fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[]'", "push gets plain matrix" },
+        { "  test:", "        host_arch: [vector]", "        host_arch: [native]", "the vector row replaced by the native one" },
+        { "  test:", "|| '[\"none address thread memory\"]') }}", "|| '[\"none\"]') }}", "the vector sanitizer configurations dropped" },
+        { "  test:", "|| '[\"none address thread memory\"]') }}", "|| '[\"none address thread\"]') }}", "the vector memory configuration dropped" },
+        { "  test:", " || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", " || true) && '[\"none\"]'", "the vector sanitizer configurations never run" },
+        { "  test:", "|| '[\"none address thread memory\"]') }}", "|| '[\"none thread memory\"]') }}", "missing address sanitizer" },
+        { "  test:", "|| '[\"none address thread memory\"]') }}", "|| '[\"none address memory\"]') }}", "missing thread sanitizer" },
+        { "  test:", "&& '[\"none\"]' ||", "&& '[\"address\"]' ||", "a pull request's row missing plain none" },
+        { "  test:", "fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "push gets plain matrix" },
         { "  test:", "        optimization: [3]", "        optimization: [1]", "missing O3 optimization" },
         { "  test:", "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES, "    uses: ./.github/workflows/absent.yml", "missing hosted row workflow" },
         { "  test:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "rows without the verified preparation" },
@@ -3498,19 +3593,18 @@ static void changes_test_shard_policy(ChangesTest* test, Text workflow, Text row
         { false, "--shard \"$BUSTER_SHARD/$shards\"", "--shard \"$BUSTER_SHARD/4\"" },
         { false, "          shards=$BUSTER_VECTOR_SHARDS\n", "          shards=4\n" },
         { false, "      hosted-tools:\n", "      shards:\n        description: How many shards\n        type: number\n        required: true\n      hosted-tools:\n" },
-        { false, " n1 n2 n3 n4'", " n1 n2 n3'" },
-        { false, " n1 n2 n3 n4'", " n1 n2 n3 n3'" },
-        { false, " n1 n2 n3 n4'", " n1 n2 n3 n4 n5'" },
-        { false, " n1 n2 n3 n4'", " n0 n1 n2 n3'" },
-        { false, " n1 n2 n3 n4'", " n1 n2 n4 n5'" },
-        { false, " n1 n2 n3 n4'", " n1 n2 n3 n4 x1'" },
-        { false, "'m1 m2 m3 m4 ", "'m1 m2 m3 m4 m5 m6 m7 m8 m9 " },
-        { false, " a1 a2 a3 a4 ", " " },
-        { false, " n1 n2 n3 n4'", " n1 n2 n3 n4 '" },
-        { false, "'[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]'", "'[1, 2, 3, 4, 5, 6, 7, 8]'" },
-        { false, ", 46, 47, 48]'", ", 46, 47]'" },
-        { false, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '12' || '48' }}", "      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '12' || '36' }}" },
-        { false, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '12' || '48' }}", "      BUSTER_DRAW_CANDIDATES: '12'" },
+        { false, " a1 n1'", " a1 n2'" },
+        { false, " a1 n1'", " a1 n1 n1'" },
+        { false, " a1 n1'", " a1 n1 n2'" },
+        { false, " a1 n1'", " a1 n0'" },
+        { false, " a1 n1'", " a1 n1 x1'" },
+        { false, " a1 n1'", " a1 n1 '" },
+        { false, "'m1 ", "'m1 m2 m3 m4 m5 m6 m7 m8 m9 " },
+        { false, " a1 n1'", " n1'" },
+        { false, "'[1, 2, 3]'", "'[1, 2]'" },
+        { false, ", 10, 11, 12]'", ", 10, 11]'" },
+        { false, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '3' || '12' }}", "      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '3' || '9' }}" },
+        { false, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '3' || '12' }}", "      BUSTER_DRAW_CANDIDATES: '3'" },
         { true, "    with:\n      host_arch: ${{ matrix.host_arch }}\n", "    with:\n      shards: ${{ 4 }}\n      host_arch: ${{ matrix.host_arch }}\n" },
     };
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
@@ -3734,7 +3828,7 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
         "\n          test \"${BUSTER_VECTOR_ITEM:0:1}\" = \"${BUSTER_SANITIZER:0:1}\"\n          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n",
         changes_vector_product_wait,
         "\n          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"\n",
-        "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}\n",
+        "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
         "\n          if [ \"$path\" != vector ]; then\n",
         "\n        run: bash tools/ci/vector-kernels.sh \"$RUNNER_TEMP/vector-draw\"\n",
@@ -3800,7 +3894,8 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 0, "            .github/actions/vector-runtime\n", "", "a sparse checkout without the artifact runtime" },
         { 0, "            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"\n            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "a polling step that removes its runtime helper" },
         { 0, "            cat \"$RUNNER_TEMP/vector-assignment\"", "            gh api repos/owner/repo/actions/runs/1/artifacts?per_page=100\n            cat \"$RUNNER_TEMP/vector-assignment\"", "REST artifact polling restored in the collector" },
-        { 0, "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}", "        if: env.BUSTER_VECTOR_BUILDER == '1'", "a builder failure without its terminal marker" },
+        { 0, "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}", "        if: env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1'", "a builder failure without its terminal marker" },
+        { 0, "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}", "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS == '0' }}", "a configuration of several items without its terminal marker" },
         { 0, "-builder-${{ env.BUSTER_SANITIZER }}-ended", "-builder-ended", "a terminal marker without its configuration" },
         { 0, "      - name: Record the vector candidate's REST requests\n        if: ${{ always() }}", "      - name: Record the vector candidate's REST requests\n        if: success()", "a failed candidate's REST requests unreported" },
         { 0, "      - name: Record the vector collector's REST requests\n        if: always()", "      - name: Record the vector collector's REST requests\n        if: success()", "a failed collector's REST requests unreported" },

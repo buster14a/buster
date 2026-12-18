@@ -20,6 +20,22 @@ representative end-to-end measurements, hardware counters and generated assembly
 to identify the limiting resource and validate progress toward that ceiling,
 while preserving correctness and generated-program quality.
 
+**Single-core `0C` throughput comes first** (strictly single-threaded, cold
+fresh process, full C17 conformance, standalone `.o` output, runtime-quality
+gate intact). In every throughput review, plan or roadmap, start from Zen 5
+silicon arithmetic (`cyc/B`, `cyc/tok`, `IPC`, `bmiss/tok`, L1/L2/L3 bandwidth
+against 8-wide dispatch and 4×512-bit SIMD peak — today, planned and
+irreducible hardware floor, with measured rows marked) before triaging
+incremental backlog tickets or pitching multicore or relaxed-constraint
+multipliers. Never treat current pass boundaries as fixed or extrapolate
+narrow-tweak `NO-GO` gates into "little single-core headroom left": while
+`IPC << 4` or any stage burns `>> 0.25 cyc/B`, ask which whole passes, memory
+round-trips or pointer indirections can be deleted (fused streaming stages,
+SIMD raw-input matching, direct-payload tables, fast-path bypasses) and propose
+falsifiable `0C` censuses for them up front. Put multicore scaling and
+relaxed-constraint wins strictly second, and claim a single-core ceiling only
+when derived from explicit bottom-up silicon arithmetic.
+
 `main` holds the linker (`link-foreign` and `buster-ld`: the link
 representation, the import, the foreign linker and the executable writer), whose
 tests' programs clang assembles

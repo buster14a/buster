@@ -15,8 +15,10 @@ static WfCensus g_census;
 static WfRecorder g_rec;
 static WfPerfStages g_perf_stages;
 
-static void wf_print_stage_report(const char* label, uint64_t src_bytes, const WfTimings* st, uint64_t total_ns, uint32_t reps)
+static void wf_print_stage_report(const char* label, uint64_t src_bytes, const WfTimings* st, uint64_t total_ns, uint32_t rep_count)
 {
+    // A zero repetition count from the command line reports one pass rather than dividing by zero.
+    const uint32_t reps = rep_count != 0u ? rep_count : 1u;
     const double s_tot = (double)total_ns / (double)reps / 1e9;
     const double gbps = ((double)src_bytes / 1e9) / (s_tot > 0.0 ? s_tot : 1e-12);
     const double t0_pct = st->total_idents != 0u ? (100.0 * (double)st->t0_hits / (double)st->total_idents) : 0.0;
@@ -1185,6 +1187,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
             eng.pp_base_seeded = true;
         }
         wf_pp_materialize_all_lazy_cold(&eng);
+        wf_pp_seed_pragma_op_cold(&eng);
         for (uint32_t m = 1u; m <= eng.macro_count; m += 1u)
         {
             if (eng.macros[m].mac_kind == WF_MAC_LAZY)
@@ -1439,7 +1442,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     {
                         fprintf(fp, "%s0x%02xu,", (i & 15u) == 0u ? "\n    " : " ", a1[i]);
                     }
-                    fprintf(fp, "\n};\n\n#endif\n");
+                    fprintf(fp, "\n};\n");
                     fclose(fp);
                     printf("dumped baked predefs: idents=%u macros=%u t1=%u l2=%u bloom=%u str=%uB pp_tok=%u i64=%u f64=%u\n",
                            eng.ident_count, eng.macro_count, eng.t1_used, eng.l2_dirty_count, bl_cnt,

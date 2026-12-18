@@ -34,7 +34,10 @@ It captures the wavefront engine's two drivers, `tools/wavefront/wf_cc.c` and
 `wf_driver.c`, the same way, into `call-graph/wavefront/`: each is a unity
 build of the engine with its own `main`, so each runs alone, as
 `check-call-graph --wavefront FILE.ll`, against the engine's allowlist,
-`call_graph_wavefront_allowed` (#5365).
+`call_graph_wavefront_allowed` (#5365). It captures `buster-ld`'s unit,
+`src/buster/compiler/buster_ld.c`, into `call-graph/buster-ld/` and checks it
+alone too, against the compiler's allowlist, whose cycles are all the
+linker's (#5465).
 First it captures `src/buster/compiler/call_graph_capture` the same way, a
 cycle through an `extern inline` body beside a strong definition in another
 unit, and fails unless the check reports it. CMake's `check-call-graph` target

@@ -94,7 +94,9 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 `buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
-it runs none of them.
+it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
+object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
+and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
 
 The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
@@ -178,12 +180,14 @@ about 2,100 cycles.
   compile, which carries on. Diagnostics, `strtod`, the allocator, `__DATE__` and threads work as before.
 - **Raw system calls.** `c_wavefront_sys.h` gives the engine and every driver inline `syscall` wrappers under
   glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
-  do (-1 for an error) and do not set `errno`; the engine never read it.
+  do (-1 for an error) and do not set `errno`; the engine never read it. Under Clang's static analyzer,
+  MemorySanitizer and ThreadSanitizer (`BUSTER_WF_LIBC_SYSCALLS`), which can't see what an inline `syscall` wrote,
+  they call glibc's wrappers instead; every other build's code is unchanged (#5465).
 - **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
   `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
   **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
-  pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate fails when
-  `nm -u` of the driver's object names anything else.
+  pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate and the `Clang Static
+  Analyzer` job fail when `nm -u` of the driver's object names anything outside `tools/wavefront/wf_cc_glibc.allow`.
 - **Memory and string functions.** `wf_cc_start.c` defines `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
   `strlen`, `memchr`, `strchr`, `strrchr`, `strcmp`, `strncmp` and `strstr` for the static driver, in AVX-512, since
   the compiler emits calls to the first four by name. `buster-wf` and the sanitizer build keep glibc's.
@@ -316,6 +320,17 @@ compiled them all.
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
     nested, at spill depth); pointer, struct, `__int128` and long double arms; GNU `a ?: b`.
+  - `def_burst.c` ([#5271](https://github.com/buster14a/buster/issues/5271)): consecutive `#define` bursts exercising
+    inline 2-way AVX-512 T1M (`9..24 B`) zero-copy/`str_pool` interning + 4-way AVX2 T1S (`1..8 B`) hits in
+    `wf_define_intern_fast`, unified SIMD `WfMacro` registration in `wf_register_define`/`wf_register_define_empty`
+    (with out-of-line `BUSTER_WF_PRESERVE_COLD_OZ` cold hooks preserving `#5233` Part C's `batch_ident_persist`
+    invariant), and 16-wide zero-call burst T1M+T1S prefetching in `wf_prefetch_define_burst_leaf` (triggered in
+    `wf_handle_directive` on single-TU and header-recording runs). Covers duplicate-in-burst last-write-wins
+    transitions (`INT->INT`, `INT->EMPTY`, `EMPTY->INT`, `__LINE__->INT`, `INT->__LINE__`, `FULL->FULL`,
+    `FUNC->FUNC`), mixed `T1S`/`T1M`/`T1L`/`>56 B` tiers, `//` and spliced-`//` comment gaps, name splices,
+    multi-line `/* ... */` comments, keyword `#define`/`#undef`, and repeated `#include "def_burst_hdr.h"` header
+    bursts. Verified against clang on LF and CRLF, at every tile target from 16 to 80, and under ASan+UBSan in
+    `san`.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
@@ -423,6 +438,20 @@ compiled them all.
     `a00a9e09`, Lua's `lvm.c` retired 37 K fewer instructions (21.897 M to 21.860 M), Lua's batch 35 K fewer and
     `sqlite3.c` 0.9 K more; the gate corpora's objects are unchanged. Parenthesized chains stay below 256 nested
     parentheses, and `#if` chains use none.
+  - `macro_nest.c` ([#5378](https://github.com/buster14a/buster/issues/5378)): function-like invocations nested in each
+    other's arguments, 17 to 400 deep, through another macro, with two parameters and `__VA_ARGS__`, with
+    self-referential function-like and object-like macros inside the nest, with `__COUNTER__` in the argument and in
+    each level's body, and in `#if` lines 16 to 200 deep (true and false), which the same expander expands and which
+    gave a wrong condition from 17 levels, silently. The Prosser expander needs a frame per argument being prescanned.
+    Before, a 17th was copied unexpanded and its calls painted by the rescan. Now `wf_pp_expand_stream_cold` keeps its
+    arguments and `__COUNTER__` in the engine (`pp_stream_args`) and runs the loop on 16 frames of its own stack
+    (`wf_pp_expand_stream_local`, base's code but for one store on the path that needs a 17th: frame 0's count becomes
+    `UINT32_MAX`); that result runs the expansion again from its start on 4,096 frames mapped on first use
+    (`wf_pp_expand_stream_deep_cold`), with `__COUNTER__` given back. Every pending level keeps its argument in the
+    expander's scratch, about 2 d² tokens at depth d, so `F(x) x + 1` nested 419 deep fills it (418 compiles): in the
+    deep instance a full scratch or token stack fails with `macro expansion capacity exceeded` instead of compiling what
+    is left, and `check.sh` checks that for a 600-deep nest that clang compiles. Verified at every tile target from 16
+    to 80.
   - `brace_depth.c` ([#5418](https://github.com/buster14a/buster/issues/5418)): compound statements nested 253
     deep inside function bodies, with and without a local a level, and unbraced `if`/`while`/`for` bodies at 252.
     `WfTile.brace_depth` is a byte, and the control stack keeps 255 as the target depth of an unbraced body, so a
@@ -448,6 +477,23 @@ compiled them all.
     the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
     diagnostic, as clang refuses them; `check.sh` compiles one-line units for both. Character constants are
     decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
+  - `char_const.c` ([#5419](https://github.com/buster14a/buster/issues/5419)): character constants in
+    expressions, case labels, static initializers, enumerators, macro bodies and `#if`, LF and CRLF. A `\x` or octal
+    escape is one code unit of the prefix's width, `\u`, `\U` and a UTF-8 source character their code point, a plain
+    constant of one character a signed `char` and of more its last four bytes; `u'…'` is an `unsigned short`
+    (`WF_TOK_INT64`), `U'…'` an `unsigned int` and `L'…'` an `int`. `wf_scan_char` reads one character, a simple
+    escape and a short `\x` or octal escape below 0x80 inline; the rest go to `wf_char_const_cold`, which reads the
+    prefix back from the source, and a prefixed constant is decoded again where its prefix token is dropped
+    (`wf_lex_char_after_ident_cold`, and the preprocessor's prefixed branches). A constant whose prefix ends a tile
+    goes to the next tile with it (`wf_lex_tile_end_prefix_cold`, #5452). An `INT` token's value stays below 2^31 (`#if` and 8-byte array
+    elements read it zero-extended), so a negative one, `'\377'`, is an `int` `WF_TOK_INT64`. `check.sh` also
+    compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
+    its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
+    and unused macro bodies holding them, which compile. Verified against clang and at every tile target from 16 to
+    80. Left to [#5451](https://github.com/buster14a/buster/issues/5451): a prefixed constant of one character
+    without an escape keeps the lexer's hot path and type `int`, a negative constant in a macro body stays a negative
+    `INT` (wrong in 8-byte array elements, and in `#if` for a body of more tokens), and a lone byte above 0x7f that is
+    not UTF-8 keeps its unsigned value.
   - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
@@ -587,6 +633,9 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
+    `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
+    so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
   - `call_abi.c` ([#5274](https://github.com/buster14a/buster/issues/5274)): warm direct-call lowering
     (`wf_eval_call_reg_warm` / `wf_expr_call_slow_cold` in `.text.wf_warm_be`, leaving `.text.wf_hot_be`
     untouched) and shared SysV AMD64 `<= 16 B` eightbyte struct classification (`wf_sysv_classify_struct_cold`,
@@ -787,6 +836,59 @@ The lexer round's end also stops a round that gave back every token it lexed (`w
 before #5312's fix a round with one slot left that held only `10` of `10\⏎;` or `7` of `7 /` gave it back forever.
 `int v = 10\⏎;` repeated hung `buster-wf-cc` at tile targets 19, 24, 29, 34 and 39, and `int v = 7 / 1;` at
 18, 25, 32, 39, 46, 53 and 60; `tiles.c` and `splice_token.c` now cover it.
+
+## The _Pragma operator (#5303)
+
+`_Pragma ( string-literal )` (C17 6.10.9) is taken wherever it stands, written or produced by a macro, as clang takes it.
+
+- **Recognition.** `_Pragma` is a dynamic built-in macro (kind 7) in the baked tables, so it costs only the macro
+  lookup every identifier already gets. `wf_pp_seed_pragma_op_cold` installs it; `buster-wf --dump-baked-predefs` adds
+  it to tables that lack it. Its expansion is one `WF_TOK_PRAGMA_OP` token, and it sets `pp_pragma_pending`, so a
+  header that uses it isn't recorded for replay, as with any dynamic macro. `defined(_Pragma)` is 1, as in clang.
+- **Taking it out.** A PP step whose expansion set `pp_pragma_pending` ends in `wf_pp_pragma_ops_cold`; the valid path
+  pays one byte test per step, in `wf_pp_expand_tile` and `wf_pp_expand_raw_to_tile`. That function removes each
+  `WF_TOK_PRAGMA_OP ( string-literal )` from the tile's expanded part wherever it sits, so mid-expression and
+  call-argument uses read as if it weren't there. It destringizes the operand (`wf_pp_pragma_operand_cold`: prefix and
+  quotes dropped, `\"` and `\\` unescaped) and reads it as a `#pragma` line:
+  - A pack leaves a `WF_TOK_PRAGMA_PACK` in its place, coded by `wf_pp_pragma_pack_code_cold`, which is the same code
+    `#pragma pack` uses, so lowering applies it in token order. A pack whose `_Pragma` follows anything but `;`, `{`,
+    `}` or another pack sits inside a declaration or expression; it fails with a diagnostic.
+  - `once`, `push_macro` and `pop_macro` would act after the step's text was expanded; they fail with a diagnostic.
+  - Every other pragma is ignored, as `#pragma` ignores it.
+  - A `_Pragma` whose operand hasn't been lexed yet stays for a later step. One without `( string-literal )` fails.
+- **Fixtures.** `tests/wavefront/values/pragma_op.c`: pack push/pop through `_Pragma`, `DO_PRAGMA(x) _Pragma(#x)`,
+  `L`/`u8` operands and nested pushes, diagnostic macros at file scope, in bodies, after `if`/`else`/`for`, in an
+  expression and in a call argument, `STR(_Pragma("x"))` and `#ifdef _Pragma`. All match clang at every tile target
+  from 16 to 80, and the refused operands fail with a diagnostic.
+
+## Digraphs (#5303)
+
+`<:` `:>` `<%` `%>` `%:` `%:%:` (C17 6.4.6p3) are `[` `]` `{` `}` `#` `##`, everywhere, as in clang.
+
+- **Lexer.** `<:` and `:>` are two more pairs of the vector two-byte merge: `wf_op_first`/`wf_op_second` bits (no other
+  pair of those bytes matches) and two `wf_op_merge` slots, for which `&` gave up `BUSTER_WF_CLS_DUP`. `wf_lex_tile_core`
+  compiles to the same instructions. `%` is a rare special (`BUSTER_WF_CLS_RARE`), so `wf_lex_percent_cold` takes it:
+  - `%:` becomes `# ` in place (a mapped source is made writable first, as a splice rewrite is) and goes to
+    `wf_handle_directive` like a `#`, so every directive handler, and a lex that stops at the directive and resumes
+    there, sees an ordinary `#`;
+  - `%>` is `}`, `%=` and `%` are themselves, and a `%` right after a one-byte `<` token makes it `<%`, `{`;
+  - a full tile that ends between `<` and `%` joins them in `wf_lex_tile_end_cold`.
+- **What `%` costs.** Each `%` operator and each string literal whose closing quote follows a `%` in the same 64-byte
+  block now takes the rare path. Counted with an instrumented copy: `sqlite3.c` 90 operators and 261 strings, `shell.c`
+  9 and 182, Lua's 34 units 7 and 38, the 29-system-header batch none.
+- **Skipped groups.** `wf_skip_events` stops at `%` followed by `:` through a new first/follow bit, with the same
+  instructions. `wf_warp_inactive_if` reads the name after the `:` inside its existing unlikely branch, and
+  `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
+- **Headers.** A `%:` directive makes `wf_pp_detect_guard_cold` and `wf_cond_hdr_build_cold` read the header in full,
+  so it is never taken for a guarded or dispatch header. The preamble scan treats a `%:` in a `#define` value as it
+  treats `#`, and the unity check counts `%:include`.
+- **Macros.** `wf_pp_lex_buffer_cold` and `wf_pp_parse_macro_body_cold` lex the six digraphs with their length. 2 (4
+  for `%:%:`) keeps their spelling, which `wf_pp_spell_tok_cold` uses for `#`, as it does a tile token's source bytes:
+  `STR(<:)` is `"<:"` and `a %:%: b` pastes.
+- **Fixture.** `tests/wavefront/values/digraph.c` matches clang at every tile target from 16 to 80. It covers
+  `digraph.h`, a header guarded with `%:` directives and included twice, plus digraph punctuators, `%:define`,
+  `%:include`, `%:if`/`%:elif`/`%:else`/`%:endif` in active and skipped groups, stringizing and pasting, and `%`, `%=`
+  and digraph text in strings and comments.
 
 ## Label check (`BUSTER_WF_CHECK_LABELS`)
 

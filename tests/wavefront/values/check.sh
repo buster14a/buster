@@ -10,8 +10,19 @@
 # cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
+# anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
+# macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
+# nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
+# instead of compiling an argument cut short.
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
+# twice), in stringizing and pasting; also at every tile target.
+# pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
+# a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
+# fail with a diagnostic.
+# def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
+# last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
 # lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
 # the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
@@ -22,6 +33,7 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# str_prefix.c stringizes string literals, which keep their encoding prefix and spacing (#5448).
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
 # ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
@@ -33,21 +45,30 @@
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
 # clang refuses (#5429). Each must fail with a diagnostic instead of compiling.
+# char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
+# (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
+# list compiles under clang and must compile, since a constant clang refuses in an unused macro body is never decoded.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
+anon_member
 brace_depth
 call_abi
 callee_save
+char_const
+char_const_crlf
 cl_elide
 compact_encode
 cond
 counter_args
 counter_if
+def_burst
+def_burst_crlf
 dense
+digraph
 elide
 esc_range
 fold64
@@ -58,11 +79,13 @@ if_depth
 lit_prefix
 literals
 local_init
+macro_nest
 narrow_cast
 nested_regs
 paren_depth
 pointee_addr
 pp_tmpl
+pragma_op
 pragma_pack_body
 scalar_excess
 splice_skip
@@ -71,6 +94,7 @@ splice_token
 splice_token_crlf
 static_linkage
 str_char
+str_prefix
 str_subscript
 stray
 stream_depth
@@ -86,22 +110,29 @@ tiled="
 brace_depth
 call_abi
 callee_save
+char_const
+char_const_crlf
 cl_elide
 compact_encode
 counter_args
 counter_if
+def_burst
+def_burst_crlf
 dense
+digraph
 elide
 fold64
 fold_reloc
 hide_chain
 lit_prefix
 local_init
+macro_nest
 narrow_cast
 nested_regs
 paren_depth
 pointee_addr
 pp_tmpl
+pragma_op
 scalar_excess
 splice_skip
 splice_skip_crlf
@@ -457,6 +488,84 @@ const char x[] = "\x100000000";
 const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+# _Pragma operands the engine refuses (#5303): each fails with a diagnostic naming _Pragma and writes no object.
+while IFS= read -r body; do
+    printf '%b\n' "$body" > "$out/pragma_refuse.c"
+    rm -f "$out/pragma_refuse.o"
+    if "$cc" -c -w "$out/pragma_refuse.c" -o "$out/pragma_refuse.o" > "$out/refuse.txt" 2>&1; then
+        echo "_Pragma refusal compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q '_Pragma' "$out/refuse.txt" || [ -e "$out/pragma_refuse.o" ]; then
+        echo "_Pragma refusal failed without its diagnostic or left an object: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+_Pragma("once") int x;
+_Pragma("push_macro(\"X\")") int x;
+_Pragma("pop_macro(\"X\")") int x;
+_Pragma(1) int x;
+int x = 1 _Pragma("pack(1)") + 2;
+int x; _Pragma
+UNITS
+cc_refused=0
+cc_nrefuse=0
+while IFS= read -r body; do
+    cc_nrefuse=$((cc_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/cc_refuse.c"
+    if "$clang" -w -c "$out/cc_refuse.c" -o "$out/cc_refuse.o" 2> /dev/null; then
+        echo "character constant refusal $cc_nrefuse: clang accepts it: $body"
+    elif "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > "$out/cc_refuse.txt" 2>&1; then
+        echo "character constant refusal $cc_nrefuse compiled, and must fail: $body"
+    elif ! grep -Eq 'escape sequence|character|hex digits' "$out/cc_refuse.txt"; then
+        echo "character constant refusal $cc_nrefuse failed without its diagnostic: $body"
+        cat "$out/cc_refuse.txt"
+    else
+        cc_refused=$((cc_refused + 1))
+    fi
+done <<'UNITS'
+int x = '\x100';
+int x = '\400';
+int x = 'é';
+int x = '\u00e9';
+int x = '\u0041';
+int x = '\x';
+int x = u'ab';
+int x = U'ab';
+int x = L'ab';
+int x = u'\U0001F600';
+int x = u'😀';
+int x = u'\x10000';
+int x = L'\x100000000';
+int x = U'\U00110000';
+int x = U'\ud800';
+int x = U'\u12';
+int x = u8'\x61';
+int x = u'\xffffa';
+int x = '\x41' + '\xff\xffa';
+void f(void) { switch (0) { case L'ab': break; } }
+long x[] = { 1, u'\x12345' };
+#if u'ab'@@#endif
+#if 1 + '\x100'@@#endif
+#define B u'ab'@@int x = B;
+#define B '\x1\@@00'@@int x = B;
+UNITS
+if [ "$cc_refused" -ne "$cc_nrefuse" ]; then bad=$((bad + 1)); fi
+printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
+if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
+while IFS= read -r body; do
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/cc_accept.c"
+    if ! "$clang" -w -c "$out/cc_accept.c" -o "$out/cc_accept.o" 2> /dev/null; then
+        echo "character constant acceptance: clang refuses it: $body"
+        bad=$((bad + 1))
+    elif ! "$cc" -c -w "$out/cc_accept.c" -o "$out/cc_accept.o" > "$out/cc_accept.txt" 2>&1; then
+        echo "character constant acceptance: refused, and must compile: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+#define B '\x100'@@int x;
+#define B u'ab'@@int y = 1;
+#if 0@@int x = u'ab';@@#endif@@int y;
+UNITS
 stray_bad=0
 nstray=0
 while IFS= read -r body; do
@@ -523,6 +632,14 @@ for depth in 256 257 300 511 512 513 1000; do
         deep_bad=$((deep_bad + 1))
     fi
 done
+awk 'BEGIN { printf "#define F(x) x + 1\nint f(void) { return "; for (i = 0; i < 600; i++) printf "F("; printf "0"; for (i = 0; i < 600; i++) printf ")"; printf "; }\n" }' > "$out/macro_deep.c"
+if ! "$clang" -w -c "$out/macro_deep.c" -o "$out/macro_deep.o"; then echo "macro_deep: clang refuses the 600-deep nest"; refuse_bad=$((refuse_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/macro_deep.c" -o "$out/macro_deep.o" 2> "$out/macro_deep.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "macro expansion capacity exceeded" "$out/macro_deep.txt"; then
+    echo "macro_deep: the 600-deep nest was not refused with the capacity diagnostic (exit $status)"
+    refuse_bad=$((refuse_bad + 1))
+fi
 brace_bad=0
 for depth in 254 255 256 257 300 511 512 1000; do
     for locals in 0 1; do
@@ -552,5 +669,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$targets" -eq 0 ]
