@@ -456,6 +456,17 @@ compiled them all.
     bailouts, and qword/dword/word/byte-packed local `char[N] = "..."` across lengths `0..65` (exact fit without
     NUL, truncated, padded, embedded NUL overrides, high-bit bytes, braced and 2D arrays). Verified against clang,
     at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+  - `fold64.c` ([#5309](https://github.com/buster14a/buster/issues/5309)): 64-bit, `uint32_t`, and sub-32 `IMM op IMM`
+    constant folding in `wf_expr_binop_io_cold` / `wf_fold_const_binop_cold` (leaving `.text.wf_hot_be` untouched),
+    64-bit and `uint32_t` literal immediate packing (`wf_expr_rare_atom_warm`, `wf_leaf_slow`), constant index
+    displacement folding (`wf_expr_postfix_slow_io_cold`, guarded by `#5310`'s wide-address check), and constant
+    bitfield stores (`wf_emit_bitfield_store_imm_cold`). Covers `sizeof` arithmetic, `1ULL << 40`, `296L % 7L`,
+    `(0xffffffffU + 0L) / 2L`, `0xffffffffUL > 0L`, signed vs unsigned shifts/comparisons/division, `int32_t` overflow
+    into `int64_t`, untaken UB guards (`0 ? 1/0 : 7`, `INT64_MIN / -1`, negative/`>= width` shifts), pointer-immediate
+    scaling, constant enum/negative/side-effect/wide indexes, and plain/volatile bitfields. `check.sh` also checks
+    `objdump -d` on `fold64-wf.o` (no `div`/`idiv` in `f_sizeof_div`/`f_long_mod`, no `imul` in
+    `f_idx_enum`/`f_idx_neg`, no `push` in `f_bf_const`) and tile invariance from 16 to 80; `san` compiles `fold64.c`
+    under ASan+UBSan.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
