@@ -484,6 +484,15 @@ compiled them all.
     level; then `wf_count_scalar_lit_elems_cold` counts it as a declared array's (`wf_count_brace_elems_cold`), so
     designators that move the index back and forward size the literal as clang does. Verified at every tile target
     from 16 to 80 and under ASan+UBSan in `san`.
+  - `scalar_excess.c` ([#5422](https://github.com/buster14a/buster/issues/5422)): braced scalars holding two and three
+    values (`{2, 3}` for an `int`), which C17 6.7.9p2 forbids and clang accepts with `excess elements in scalar
+    initializer`: it keeps the first value, discards the rest and goes on with the next subobject. Globals, static
+    locals and locals, in 1-D and 2-D arrays, struct members, bit-fields, unsized arrays, among elided braces and
+    designators, with nested braces, strings, floating values, expressions and packed runs among the discarded values.
+    `wf_init_global_step_cold` and `wf_init_local_mem_cold` used to put the second value in the next scalar and let the
+    scalar's `}` end the enclosing object, dropping every later value; `wf_init_scalar_excess_end_cold` now moves the
+    walk to the scalar's closing brace. Wavefront prints no warning. Verified at every tile target from 16 to 80 and
+    under ASan+UBSan in `san`.
   - `static_linkage.c` ([#5394](https://github.com/buster14a/buster/issues/5394)): ISO C17 §6.2.2 ¶4–5 internal-linkage
     inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
     non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced

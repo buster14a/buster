@@ -1084,7 +1084,7 @@ enum WfMacroKind
 #define BUSTER_WF_HDR_HT_SIZE 2048u
 #define BUSTER_WF_MAX_VFS_HDRS 8192u
 #define BUSTER_WF_VFS_HT_SIZE 16384u
-#define BUSTER_WF_CUR_DIR_SLOTS 64u
+#define BUSTER_WF_CUR_DIR_SLOTS 128u
 #define BUSTER_WF_CUR_DIR_PATH_MAX 256u
 #define BUSTER_WF_MAX_PUSH_MACROS 128u
 #define BUSTER_WF_MAX_INC_DIRS 64u
@@ -1092,14 +1092,28 @@ enum WfMacroKind
 #define BUSTER_WF_VFS_ARENA_BASE (UINT32_C(96) << 20)
 #define BUSTER_WF_SRC_ARENA_BYTES (UINT64_C(192) << 20)
 
+#define BUSTER_WF_VFS_MODE_QUOTE_DIR 0u
+#define BUSTER_WF_VFS_MODE_ANGLED 1u
+#define BUSTER_WF_VFS_MODE_QUOTE_INC 2u
+#define BUSTER_WF_VFS_MODE_NEXT 3u
+#define BUSTER_WF_VFS_MODE_ABS 4u
+#define BUSTER_WF_VFS_MODE_QUOTE_CANON 5u
+#define BUSTER_WF_VFS_BASE_MASK 0x1fffu
+#define BUSTER_WF_VFS_MODE_SHIFT 13u
+
 typedef struct WfCurDirBloom WfCurDirBloom;
 struct WfCurDirBloom
 {
     uint64_t path_hash;
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t canon_id;
+    int dfd;
     uint16_t path_len;
     uint8_t state;
-    uint8_t pad0;
-    uint32_t pad1;
+    uint8_t misses;
+    uint8_t opens;
+    uint8_t pad0[3];
     uint64_t bloom[16];
 };
 
@@ -1111,19 +1125,36 @@ struct WfVfsEntry
     uint32_t src_start;
     uint32_t src_end;
     uint32_t path_off;
-    uint32_t path_len;
     uint32_t req_off;
     uint32_t req_hash;
     uint32_t cur_dir_off;
     uint32_t cur_dir_hash;
     uint32_t dir_idx;
+    uint32_t guard_off;
+    uint16_t path_len;
     uint16_t req_len;
     uint16_t cur_dir_len;
+    uint16_t guard_len;
+    uint16_t base_vidx_mode;
     bool req_angled;
     bool guard_checked;
-    uint16_t guard_len;
-    uint32_t guard_off;
 };
+_Static_assert(sizeof(WfVfsEntry) == 64u, "WfVfsEntry fits in one 64B cache line");
+
+static inline uint16_t wf_vfs_pack_base_mode(uint32_t base_vidx, uint8_t key_mode)
+{
+    return (uint16_t)((base_vidx & BUSTER_WF_VFS_BASE_MASK) | ((uint32_t)key_mode << BUSTER_WF_VFS_MODE_SHIFT));
+}
+
+static inline uint32_t wf_vfs_base_vidx(const WfVfsEntry* ve)
+{
+    return (uint32_t)(ve->base_vidx_mode & BUSTER_WF_VFS_BASE_MASK);
+}
+
+static inline uint8_t wf_vfs_key_mode(const WfVfsEntry* ve)
+{
+    return (uint8_t)(ve->base_vidx_mode >> BUSTER_WF_VFS_MODE_SHIFT);
+}
 
 typedef struct WfMacro WfMacro;
 struct WfMacro
@@ -2059,9 +2090,17 @@ struct WfEngine
     int16_t dep_parent[BUSTER_WF_MAX_HDR_CACHE];
     // wf_warp_inactive_if's seen-#else bits (#5294): bit n for the group n levels into the skip, and pp_skip_deep for
     // groups nested 64 or more levels, mapped on first use. Kept here so the skip's block loop keeps its registers.
-    // Last, so no other member moves.
     uint64_t pp_skip_else;
     uint64_t* pp_skip_deep;
+    // Cold #5247 batch output dirfd & canonical cur_dir state (kept at struct tail so hot field offsets stay unchanged).
+    uint32_t out_dir_next;
+    int out_dir_fd[8];
+    uint16_t out_dir_len[8];
+    uint8_t out_dir_eexist[8];
+    uint8_t out_cwd_eexist;
+    uint32_t cur_dir_canon_next;
+    bool cur_dir_has_dotdot;
+    char out_dir_path[8][256];
     // Macro expansion nested past the expander's first BUSTER_WF_PP_EXP_FRAMES_LOCAL frames (#5378): the current
     // stream's arguments, to run it again, and BUSTER_WF_PP_EXP_FRAMES_CAP frames to run it on, mapped on first use and
     // unmapped by wf_engine_destroy. At the end, so that no other member moves.

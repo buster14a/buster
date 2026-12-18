@@ -1374,6 +1374,30 @@ static void wf_engine_destroy(WfEngine* eng)
         }
         eng->pp_sys_dirs_inited = false;
     }
+    for (uint32_t i = 0u; i < 8u; i += 1u)
+    {
+        if (eng->src_dir_fd[i] > 0)
+        {
+            (void)close(eng->src_dir_fd[i]);
+            eng->src_dir_fd[i] = 0;
+        }
+        if (eng->out_dir_fd[i] > 0)
+        {
+            (void)close(eng->out_dir_fd[i]);
+            eng->out_dir_fd[i] = 0;
+        }
+    }
+    if (eng->cur_dir_blooms != NULL)
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_CUR_DIR_SLOTS; i += 1u)
+        {
+            if (eng->cur_dir_blooms[i].state != 0u && eng->cur_dir_blooms[i].dfd >= 0)
+            {
+                (void)close(eng->cur_dir_blooms[i].dfd);
+                eng->cur_dir_blooms[i].dfd = -1;
+            }
+        }
+    }
     if (eng->src_arena_raw != NULL)
     {
         (void)munmap(eng->src_arena_raw, eng->src_arena_map_sz);
@@ -2275,8 +2299,97 @@ static void wf_unmap_source(WfEngine* eng)
 #define BUSTER_WF_SRC_TOUCH_STRIDE 65536u
 #endif
 
+static inline bool wf_path_is_special_input(const char* path)
+{
+    bool special = (path == NULL) || (path[0] == '-' && path[1] == '\0');
+    if (!special && path[0] == '/')
+    {
+        const char c1 = path[1];
+        if (c1 == 'd')
+        {
+            special = (path[2] == 'e' && path[3] == 'v' && path[4] == '/' &&
+                       !(path[5] == 's' && path[6] == 'h' && path[7] == 'm' && path[8] == '/'));
+        }
+        else if (c1 == 'p')
+        {
+            special = (path[2] == 'r' && path[3] == 'o' && path[4] == 'c' && path[5] == '/');
+        }
+        else if (c1 == 's')
+        {
+            special = (path[2] == 'y' && path[3] == 's' && path[4] == '/');
+        }
+    }
+    return special;
+}
+
 BUSTER_WF_COLD
-static bool wf_read_source_fd_into_slab(WfEngine* eng, const char* path, int fd, uint64_t sz)
+static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
+{
+    eng->cur_src_start = 0u;
+    eng->cur_src_end = (uint32_t)sz;
+    eng->inc_depth = 0u;
+    const uint32_t plen = (uint32_t)strlen(path);
+    const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
+    WfIncFrame* const f0 = &eng->inc_stack[0];
+    memset(f0, 0, sizeof(*f0));
+    f0->src_start = 0u;
+    f0->src_end = (uint32_t)sz;
+    f0->saved_pos = 0u;
+    f0->line_off = 0u;
+    f0->line_num = 1;
+    f0->dir_idx = UINT32_MAX;
+    f0->file_path_off = poff;
+    f0->file_path_len = plen;
+    f0->virt_file_off = poff;
+    f0->virt_file_len = plen;
+    f0->if_depth_base = 0u;
+    f0->hdr_idx = -1;
+}
+
+BUSTER_WF_COLD
+static bool wf_read_fd_until_eof_cold(int fd, uint8_t* dst, uint64_t pre_got, uint64_t cap, uint64_t* out_got)
+{
+    uint64_t got = pre_got;
+    bool ok = true;
+    while (got < cap)
+    {
+        const long r = wf_sys_read_raw(fd, dst + got, (size_t)(cap - got));
+        if (r == -EINTR)
+        {
+            continue;
+        }
+        if (r < 0)
+        {
+            ok = false;
+            break;
+        }
+        if (r == 0)
+        {
+            break;
+        }
+        got += (uint64_t)r;
+    }
+    if (ok && got == cap)
+    {
+        uint8_t extra = 0u;
+        long r = 0;
+        do
+        {
+            r = wf_sys_read_raw(fd, &extra, 1u);
+        }
+        while (r == -EINTR);
+        if (r != 0)
+        {
+            ok = false;
+        }
+    }
+    *out_got = got;
+    return ok;
+}
+
+BUSTER_WF_COLD
+static bool wf_read_source_fd_into_slab_ex(
+    WfEngine* eng, const char* path, int fd, uint64_t sz, const uint8_t* pre_buf, uint64_t pre_got)
 {
     bool result;
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
@@ -2292,95 +2405,116 @@ static bool wf_read_source_fd_into_slab(WfEngine* eng, const char* path, int fd,
     }
     else
     {
-        wf_unmap_source(eng);
+        if (pre_got == 0u || pre_buf != eng->src_arena)
+        {
+            wf_unmap_source(eng);
+        }
         if (fd >= 0)
         {
-            const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
-            if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
+            if (sz == UINT64_MAX)
             {
-#if BUSTER_WF_USE_MMAP != 0
-                if (sz >= 65536u)
+                const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
+                uint64_t pre = pre_got < cap ? pre_got : cap;
+                if (pre > 0u && pre_buf != NULL && pre_buf != eng->src_arena)
                 {
-                    const int mflags = MAP_PRIVATE | MAP_FIXED
-#if BUSTER_WF_USE_MMAP == 2
-                                       | MAP_POPULATE
-#endif
-                        ;
-                    void* const m = mmap(eng->src_arena, sz, PROT_READ, mflags, fd, 0);
-                    if (m != MAP_FAILED)
+                    memcpy(eng->src_arena, pre_buf, (size_t)pre);
+                }
+                uint64_t got = 0u;
+                ok = (pre_got <= cap) && wf_read_fd_until_eof_cold(fd, eng->src_arena, pre, cap, &got);
+                if (ok)
+                {
+                    const uint64_t map_len = (got + 4095u) & ~UINT64_C(4095);
+                    memset(eng->src_arena + got, 0, BUSTER_WF_SRC_PAD);
+                    eng->src = eng->src_arena;
+                    eng->src_len = got;
+                    eng->src_mapped_len = 0u;
+                    eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                    wf_init_src_frame_0(eng, path, got);
+                }
+            }
+            else
+            {
+                const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
+                if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_ARENA_BASE)
+                {
+#if BUSTER_WF_USE_MMAP != 0
+                    if (sz >= 65536u && (pre_got < sz || pre_buf != eng->src_arena))
                     {
-#if BUSTER_WF_USE_MMAP == 3
-                        // Map the cached file before lexing with one touch a fault-around window (64 KB by default): the
-                        // fault maps the window's 16 pages under one page-table lock, where MAP_POPULATE locks once a page.
-                        const volatile uint8_t* const touch = (const volatile uint8_t*)m;
-                        for (uint64_t off = 0u; off < sz; off += BUSTER_WF_SRC_TOUCH_STRIDE)
-                        {
-                            (void)touch[off];
-                        }
+                        const int mflags = MAP_PRIVATE | MAP_FIXED
+#if BUSTER_WF_USE_MMAP == 2
+                                           | MAP_POPULATE
 #endif
-                        // Ensure 256 zero pad bytes past sz (kernel zeroes [sz, map_len); zero start of next page too!).
-                        memset(eng->src_arena + map_len, 0, BUSTER_WF_SRC_PAD);
+                            ;
+                        void* const m = mmap(eng->src_arena, sz, PROT_READ, mflags, fd, 0);
+                        if (m != MAP_FAILED)
+                        {
+#if BUSTER_WF_USE_MMAP == 3
+                            // Map the cached file before lexing with one touch a fault-around window (64 KB by default): the
+                            // fault maps the window's 16 pages under one page-table lock, where MAP_POPULATE locks once a page.
+                            const volatile uint8_t* const touch = (const volatile uint8_t*)m;
+                            for (uint64_t off = 0u; off < sz; off += BUSTER_WF_SRC_TOUCH_STRIDE)
+                            {
+                                (void)touch[off];
+                            }
+#endif
+                            // Ensure 256 zero pad bytes past sz (kernel zeroes [sz, map_len); zero start of next page too!).
+                            memset(eng->src_arena + map_len, 0, BUSTER_WF_SRC_PAD);
+                            eng->src = eng->src_arena;
+                            eng->src_len = sz;
+                            eng->src_mapped_len = map_len;
+                            eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                            ok = true;
+                        }
+                    }
+                    else if (sz == 0u)
+                    {
+                        memset(eng->src_arena, 0, BUSTER_WF_SRC_PAD);
                         eng->src = eng->src_arena;
-                        eng->src_len = sz;
-                        eng->src_mapped_len = map_len;
-                        eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                        eng->src_len = 0u;
+                        eng->src_mapped_len = 0u;
+                        eng->src_arena_used = 4096u;
                         ok = true;
                     }
-                }
-                else if (sz == 0u)
-                {
-                    memset(eng->src_arena, 0, BUSTER_WF_SRC_PAD);
-                    eng->src = eng->src_arena;
-                    eng->src_len = 0u;
-                    eng->src_mapped_len = 0u;
-                    eng->src_arena_used = 4096u;
-                    ok = true;
-                }
 #endif
-                if (!ok)
-                {
-                    uint64_t got = 0u;
-                    ok = true;
-                    while (got < sz)
+                    if (!ok)
                     {
-                        const ssize_t r = read(fd, eng->src_arena + got, (size_t)(sz - got));
-                        if (r <= 0)
+                        uint64_t got = 0u;
+                        if (pre_got > 0u)
                         {
-                            ok = false;
-                            break;
+                            got = pre_got < sz ? pre_got : sz;
+                            if (pre_buf != NULL && pre_buf != eng->src_arena && got > 0u)
+                            {
+                                memcpy(eng->src_arena, pre_buf, (size_t)got);
+                            }
                         }
-                        got += (uint64_t)r;
+                        ok = true;
+                        while (got < sz)
+                        {
+                            const long r = wf_sys_read_raw(fd, eng->src_arena + got, (size_t)(sz - got));
+                            if (r == -EINTR)
+                            {
+                                continue;
+                            }
+                            if (r <= 0)
+                            {
+                                ok = false;
+                                break;
+                            }
+                            got += (uint64_t)r;
+                        }
+                        if (ok)
+                        {
+                            memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
+                            eng->src = eng->src_arena;
+                            eng->src_len = sz;
+                            eng->src_mapped_len = 0u;
+                            eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                        }
                     }
                     if (ok)
                     {
-                        memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
-                        eng->src = eng->src_arena;
-                        eng->src_len = sz;
-                        eng->src_mapped_len = 0u;
-                        eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                        wf_init_src_frame_0(eng, path, sz);
                     }
-                }
-                if (ok)
-                {
-                    eng->cur_src_start = 0u;
-                    eng->cur_src_end = (uint32_t)sz;
-                    eng->inc_depth = 0u;
-                    const uint32_t plen = (uint32_t)strlen(path);
-                    const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
-                    WfIncFrame* const f0 = &eng->inc_stack[0];
-                    memset(f0, 0, sizeof(*f0));
-                    f0->src_start = 0u;
-                    f0->src_end = (uint32_t)sz;
-                    f0->saved_pos = 0u;
-                    f0->line_off = 0u;
-                    f0->line_num = 1;
-                    f0->dir_idx = UINT32_MAX;
-                    f0->file_path_off = poff;
-                    f0->file_path_len = plen;
-                    f0->virt_file_off = poff;
-                    f0->virt_file_len = plen;
-                    f0->if_depth_base = 0u;
-                    f0->hdr_idx = -1;
                 }
             }
             (void)close(fd);
@@ -2393,6 +2527,12 @@ static bool wf_read_source_fd_into_slab(WfEngine* eng, const char* path, int fd,
         result = ok;
     }
     return result;
+}
+
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
+static bool wf_read_source_fd_into_slab(WfEngine* eng, const char* path, int fd, uint64_t sz)
+{
+    return wf_read_source_fd_into_slab_ex(eng, path, fd, sz, NULL, 0u);
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
@@ -2421,25 +2561,7 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
             eng->src_len = sz;
             eng->src_mapped_len = 0u;
             eng->src_arena_used = (uint32_t)(map_len + 4096u);
-            eng->cur_src_start = 0u;
-            eng->cur_src_end = (uint32_t)sz;
-            eng->inc_depth = 0u;
-            const uint32_t plen = (uint32_t)strlen(path);
-            const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
-            WfIncFrame* const f0 = &eng->inc_stack[0];
-            memset(f0, 0, sizeof(*f0));
-            f0->src_start = 0u;
-            f0->src_end = (uint32_t)sz;
-            f0->saved_pos = 0u;
-            f0->line_off = 0u;
-            f0->line_num = 1;
-            f0->dir_idx = UINT32_MAX;
-            f0->file_path_off = poff;
-            f0->file_path_len = plen;
-            f0->virt_file_off = poff;
-            f0->virt_file_len = plen;
-            f0->if_depth_base = 0u;
-            f0->hdr_idx = -1;
+            wf_init_src_frame_0(eng, path, sz);
             ok = true;
         }
     }
@@ -2506,23 +2628,122 @@ static int wf_open_source_cold(WfEngine* eng, const char* path)
 BUSTER_WF_COLD
 static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
 {
-    bool result;
+    bool result = false;
     bool done = false;
-    const int fd = wf_open_source_cold(eng, path);
-    if (fd >= 0)
+    if (eng->src_arena != NULL)
     {
-        struct stat st;
-        if (fstat(fd, &st) == 0 && st.st_size >= 0)
+        const int fd = wf_open_source_cold(eng, path);
+        if (fd >= 0)
         {
-            result = wf_read_source_fd_into_slab(eng, path, fd, (uint64_t)st.st_size);
-            done = true;
-        }
-        else
-        {
-            (void)close(fd);
+            if (!wf_path_is_special_input(path))
+            {
+                const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
+                wf_unmap_source(eng);
+                // #5247 Part 1: read up to 64 KiB directly without fstat; >99% of musl/Lua TUs finish in 1 read().
+                long raw = 0;
+                do
+                {
+                    raw = wf_sys_read_raw(fd, eng->src_arena, 65536u);
+                }
+                while (raw == -EINTR);
+                if (raw >= 0 && raw < 65536)
+                {
+                    const uint64_t sz = (uint64_t)raw;
+                    const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
+                    memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
+                    eng->src = eng->src_arena;
+                    eng->src_len = sz;
+                    eng->src_mapped_len = 0u;
+                    eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                    wf_init_src_frame_0(eng, path, sz);
+                    (void)close(fd);
+                    wf_perf_pop(eng, prev_stg);
+                    result = true;
+                    done = true;
+                }
+                else if (raw == 65536)
+                {
+                    struct stat st;
+                    const bool st_ok = (fstat(fd, &st) == 0);
+                    wf_perf_pop(eng, prev_stg);
+                    if (st_ok && S_ISREG(st.st_mode) && st.st_size >= 65536)
+                    {
+                        result = wf_read_source_fd_into_slab_ex(eng, path, fd, (uint64_t)st.st_size, eng->src_arena, 65536u);
+                        done = true;
+                    }
+                    else if (st_ok)
+                    {
+                        const uint32_t stg2 = wf_perf_push(eng, WF_STG_READ);
+                        uint64_t got = 0u;
+                        const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
+                        const bool eof_ok = wf_read_fd_until_eof_cold(fd, eng->src_arena, 65536u, cap, &got);
+                        (void)close(fd);
+                        if (eof_ok)
+                        {
+                            const uint64_t map_len = (got + 4095u) & ~UINT64_C(4095);
+                            memset(eng->src_arena + got, 0, BUSTER_WF_SRC_PAD);
+                            eng->src = eng->src_arena;
+                            eng->src_len = got;
+                            eng->src_mapped_len = 0u;
+                            eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                            wf_init_src_frame_0(eng, path, got);
+                            result = true;
+                        }
+                        wf_perf_pop(eng, stg2);
+                        done = true;
+                    }
+                    else
+                    {
+                        (void)close(fd);
+                    }
+                }
+                else
+                {
+                    (void)close(fd);
+                    wf_perf_pop(eng, prev_stg);
+                }
+            }
+            else
+            {
+                struct stat st;
+                if (fstat(fd, &st) == 0)
+                {
+                    if (S_ISREG(st.st_mode) && st.st_size >= 0)
+                    {
+                        result = wf_read_source_fd_into_slab_ex(eng, path, fd, (uint64_t)st.st_size, NULL, 0u);
+                        done = true;
+                    }
+                    else
+                    {
+                        const uint32_t prev_stg = wf_perf_push(eng, WF_STG_READ);
+                        wf_unmap_source(eng);
+                        uint64_t got = 0u;
+                        const uint64_t cap = (uint64_t)BUSTER_WF_VFS_ARENA_BASE - 8192u;
+                        const bool eof_ok = wf_read_fd_until_eof_cold(fd, eng->src_arena, 0u, cap, &got);
+                        (void)close(fd);
+                        if (eof_ok)
+                        {
+                            const uint64_t map_len = (got + 4095u) & ~UINT64_C(4095);
+                            memset(eng->src_arena + got, 0, BUSTER_WF_SRC_PAD);
+                            eng->src = eng->src_arena;
+                            eng->src_len = got;
+                            eng->src_mapped_len = 0u;
+                            eng->src_arena_used = (uint32_t)(map_len + 4096u);
+                            wf_init_src_frame_0(eng, path, got);
+                            result = true;
+                        }
+                        wf_perf_pop(eng, prev_stg);
+                        done = true;
+                    }
+                }
+                else
+                {
+                    (void)close(fd);
+                }
+            }
         }
     }
-    if (!done)
+    if (!done || !result)
     {
         if (eng->fail_reason == NULL)
         {
@@ -2531,6 +2752,95 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
         result = false;
     }
     return result;
+}
+
+// #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
+// after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes.
+BUSTER_WF_COLD
+static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh)
+{
+    int dir_fd = AT_FDCWD;
+    const char* rel_name = out_path;
+    uint8_t* eexist_cnt = &eng->out_cwd_eexist;
+    const char* const slash = strrchr(out_path, '/');
+    if (eng->batch_mode && slash != NULL && slash != out_path && slash[1] != '\0' && (size_t)(slash - out_path) < sizeof(eng->out_dir_path[0]))
+    {
+        const uint32_t dlen = (uint32_t)(slash - out_path);
+        int32_t slot = -1;
+        for (uint32_t i = 0u; i < 8u && slot < 0; i += 1u)
+        {
+            if (eng->out_dir_fd[i] > 0 && eng->out_dir_len[i] == dlen && memcmp(eng->out_dir_path[i], out_path, dlen) == 0)
+            {
+                slot = (int32_t)i;
+            }
+        }
+        if (slot < 0)
+        {
+            char dir[sizeof(eng->out_dir_path[0]) + 1u];
+            memcpy(dir, out_path, dlen);
+            dir[dlen] = '\0';
+            int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (dfd == 0)
+            {
+                (void)close(dfd);
+                dfd = -1;
+            }
+            if (dfd > 0)
+            {
+                const uint32_t s = eng->out_dir_next & 7u;
+                eng->out_dir_next += 1u;
+                if (eng->out_dir_fd[s] > 0)
+                {
+                    (void)close(eng->out_dir_fd[s]);
+                }
+                eng->out_dir_fd[s] = dfd;
+                eng->out_dir_len[s] = (uint16_t)dlen;
+                eng->out_dir_eexist[s] = 0u;
+                memcpy(eng->out_dir_path[s], out_path, dlen);
+                slot = (int32_t)s;
+            }
+        }
+        if (slot >= 0)
+        {
+            dir_fd = eng->out_dir_fd[slot];
+            rel_name = slash + 1;
+            eexist_cnt = &eng->out_dir_eexist[slot];
+        }
+        else
+        {
+            eexist_cnt = NULL;
+        }
+    }
+    const bool skip_excl = (eexist_cnt != NULL && *eexist_cnt >= 2u);
+    int fd = -1;
+    bool is_fresh = false;
+    if (!skip_excl)
+    {
+        const long raw = wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (raw >= 0)
+        {
+            fd = (int)raw;
+            is_fresh = true;
+            if (eexist_cnt != NULL)
+            {
+                *eexist_cnt = 0u;
+            }
+        }
+        else if (raw == -EEXIST)
+        {
+            if (eexist_cnt != NULL && *eexist_cnt < 2u)
+            {
+                *eexist_cnt += 1u;
+            }
+            fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644);
+        }
+    }
+    else
+    {
+        fd = openat(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644);
+    }
+    *out_is_fresh = is_fresh;
+    return fd;
 }
 
 BUSTER_WF_COLD
@@ -2589,15 +2899,19 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
     const bool is_stdout = (out_path != NULL && strcmp(out_path, "-") == 0);
     if (!done && out_path != NULL)
     {
-        const int fd = is_stdout ? STDOUT_FILENO : open(out_path, O_WRONLY | O_CREAT, 0644);
+        bool is_fresh = false;
+        const int fd = is_stdout ? STDOUT_FILENO : wf_open_elf_out_cold(eng, out_path, &is_fresh);
         if (fd >= 0)
         {
-            // The object is written over what the file holds, and the file is cut only if it was longer: ftruncate
-            // to a regular file's own size still walks its pages (1,336 of them are 1.7 M of the 26 M kernel cycles
-            // of musl's batch on the 9700X, #4961), and fstat costs a third of that.
-            struct stat before;
-            const bool sized = !is_stdout && fstat(fd, &before) == 0;
-            const bool cut = !is_stdout && (!sized || (S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size));
+            // Fresh O_EXCL files start at size 0 (zero fstat, zero ftruncate). Existing files are written over in
+            // place and cut only if longer: ftruncate to a regular file's own size still walks its pages (#4961).
+            bool cut = false;
+            if (!is_stdout && !is_fresh)
+            {
+                struct stat before;
+                const bool sized = fstat(fd, &before) == 0;
+                cut = !sized || (S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size);
+            }
             uint32_t sent = 0u;
             ok = true;
             if (eng->elf_data_off != 0u)
@@ -2609,7 +2923,12 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
                     { eng->data_sec, eng->data_used },
                     { eng->elf_out + end, eng->elf_out_size - end },
                 };
-                const ssize_t w = writev(fd, vec, 3);
+                long w = 0;
+                do
+                {
+                    w = wf_sys_writev_raw(fd, vec, 3);
+                }
+                while (w == -EINTR);
                 ok = w > 0;
                 if (ok)
                 {
@@ -2623,7 +2942,11 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
             }
             while (ok && sent < eng->elf_out_size)
             {
-                const ssize_t w = write(fd, eng->elf_out + sent, (size_t)(eng->elf_out_size - sent));
+                const long w = wf_sys_write_raw(fd, eng->elf_out + sent, (size_t)(eng->elf_out_size - sent));
+                if (w == -EINTR)
+                {
+                    continue;
+                }
                 if (w <= 0)
                 {
                     ok = false;
@@ -3384,6 +3707,8 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->src_arena_used = fe->src_arena_used;
     eng->src_map_limit = fe->src_map_limit;
     eng->vfs_count = fe->vfs_count;
+    eng->cur_dir_canon_next = fe->cur_dir_canon_next;
+    eng->cur_dir_has_dotdot = fe->cur_dir_has_dotdot;
     eng->hdr_cache_count = fe->hdr_cache_count;
     eng->hdr_ang_count = fe->hdr_ang_count;
     eng->pp_tok_used = fe->pp_tok_used;
