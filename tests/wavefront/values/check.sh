@@ -15,6 +15,8 @@
 # instead of compiling an argument cut short.
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
+# the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
 # paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
 # must fail with its diagnostic while clang compiles the unit (#5373).
 # brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
@@ -23,6 +25,11 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
+# ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
+# stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
+# stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
+# after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
@@ -33,74 +40,81 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
-literals
+brace_depth
+call_abi
+callee_save
+cl_elide
+compact_encode
 cond
-holes
-tiles
+counter_args
+counter_if
 dense
+elide
+esc_range
+fold64
+fold_reloc
+hide_chain
+holes
+if_depth
+lit_prefix
+literals
+local_init
+macro_nest
+nested_regs
+paren_depth
+pointee_addr
 pp_tmpl
+pragma_pack_body
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+str_char
+str_subscript
+stray
+stream_depth
+t1l_pp
+tiles
 two_phase
+ucn
 unity
 wide
 zero_fill
-counter_if
-counter_args
-splice_skip
-splice_skip_crlf
-str_subscript
-splice_token
-splice_token_crlf
-t1l_pp
-hide_chain
-macro_nest
-elide
-static_linkage
-fold_reloc
-callee_save
-local_init
-fold64
-pointee_addr
-paren_depth
-if_depth
-ucn
-brace_depth
-pragma_pack_body
-nested_regs
-compact_encode
-cl_elide
-esc_range
-scalar_excess
-str_char
 "
 tiled="
-tiles
+brace_depth
+call_abi
+callee_save
+cl_elide
+compact_encode
+counter_args
+counter_if
 dense
+elide
+fold64
+fold_reloc
+hide_chain
+lit_prefix
+local_init
+macro_nest
+nested_regs
+paren_depth
+pointee_addr
 pp_tmpl
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+stream_depth
+t1l_pp
+tiles
 two_phase
 unity
 zero_fill
-counter_if
-counter_args
-splice_skip
-splice_skip_crlf
-splice_token
-splice_token_crlf
-t1l_pp
-hide_chain
-macro_nest
-elide
-static_linkage
-fold_reloc
-callee_save
-local_init
-fold64
-pointee_addr
-paren_depth
-brace_depth
-nested_regs
-compact_encode
-cl_elide
-scalar_excess
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
@@ -444,6 +458,45 @@ const char x[] = "\x100000000";
 const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+stray_bad=0
+nstray=0
+while IFS= read -r body; do
+    nstray=$((nstray + 1))
+    printf '%b\n' "$body" > "$out/stray.c"
+    if "$clang" -w -c "$out/stray.c" -o "$out/stray.o" 2> /dev/null; then
+        echo "stray row $nstray: clang accepts it: $body"
+        stray_bad=$((stray_bad + 1))
+    fi
+    status=0
+    "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || ! grep -q "stray '.' in program" "$out/stray.txt"; then
+        echo "stray row $nstray: not refused with the stray diagnostic (exit $status): $body"
+        stray_bad=$((stray_bad + 1))
+    fi
+done <<'UNITS'
+int g(void) { return 1 @ 2; }
+int g(void) { return 1 ` 2; }
+int g(void) { return 1 \\ 2; }
+int x @;
+int @x;
+struct s { int a; ` };
+int f(int a) { return (a @ 1); }
+#define M(x) (x @ 1)\nint f(int a) { return M(a); }
+#define M(x) (x ` 1)\nint f(int a) { return M(a); }
+#define AT @\nint g(void) { return 1 AT 2; }
+#define BS(x) x \\ 1\nint f(int a) { return BS(a); }
+#define A 1 @ 2\n#if A\n#endif
+#define E(x)\nint x = E(1) @;
+int x = 1;\n\\ int y;
+UNITS
+if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
+printf 'int caf\303\251 = 1;\n' > "$out/stray.c"
+status=0
+"$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
+    echo "stray: a non-ASCII identifier was not refused with the engine's diagnostic (exit $status)"
+    bad=$((bad + 1))
+fi
 refuse_bad=0
 refuse_cases=9
 case_n=1
