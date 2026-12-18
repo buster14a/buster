@@ -2611,6 +2611,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
+                            // macro_nest.c's macro arguments nested past the expander's stack frames (#5378),
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
                             // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
                             // values (#5422), char_const.c's character constants (#5419) and def_burst.c's #define
@@ -2634,6 +2635,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "holes",
                                 "literals",
                                 "local_init",
+                                "macro_nest",
                                 "nested_regs",
                                 "paren_depth",
                                 "pointee_addr",

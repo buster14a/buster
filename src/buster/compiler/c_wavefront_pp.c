@@ -7095,11 +7095,19 @@ struct WfPpExpFrame
     bool is_prescan;
 };
 
-BUSTER_WF_COLD
-static uint32_t wf_pp_expand_stream_cold(
+// The Prosser expander, instantiated twice (#5378): wf_pp_expand_stream_local runs it on
+// BUSTER_WF_PP_EXP_FRAMES_LOCAL frames of its own stack, wf_pp_expand_stream_deep_cold on the engine's
+// BUSTER_WF_PP_EXP_FRAMES_CAP. frame_cap is a constant in each. A prescan that needs a frame past the local ones still
+// copies its argument unexpanded, but frame 0's output count becomes UINT32_MAX, so frame 0 writes nothing more and
+// the run returns UINT32_MAX for wf_pp_expand_stream_cold to run the expansion again on the engine's frames: the local
+// instance gains one store on a path it already took. Only the deep one checks for a full scratch or token stack, or
+// fails past its last frame: nesting fills the scratch only hundreds of calls deep.
+static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
-    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    WfPpExpFrame* frames, uint32_t frame_cap)
 {
+    const bool deep = frame_cap != BUSTER_WF_PP_EXP_FRAMES_LOCAL;
     if (out_deferred_stk_cnt != NULL)
     {
         *out_deferred_stk_cnt = 0u;
@@ -7117,7 +7125,6 @@ static uint32_t wf_pp_expand_stream_cold(
         eng->pp_stream_saw_dynamic = false;
         eng->pp_stream_saw_paste = false;
 
-        WfPpExpFrame frames[16];
         uint32_t fp = 0u;
 
         // Frame 0 = top-level expansion: push in_toks in reverse order onto stk[0..in_count).
@@ -7147,6 +7154,13 @@ static uint32_t wf_pp_expand_stream_cold(
 
         for (;;)
         {
+            // Every write to the scratch or the token stack stops at its capacity, so a full one has dropped tokens:
+            // fail instead of compiling what is left. Arguments nested d deep hold about 2 * d * d tokens.
+            if (deep && (scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
+            {
+                wf_fail_cold(eng, "macro expansion capacity exceeded");
+                break;
+            }
             WfPpExpFrame* const fr = &frames[fp];
 
             // If we are in the middle of substituting a function-like macro's body (after returning from a param prescan):
@@ -7254,8 +7268,21 @@ static uint32_t wf_pp_expand_stream_cold(
                                         break;
                                     }
                                 }
-                                if (!has_mac || fp + 1u >= 16u)
+                                if (!has_mac || fp + 1u >= frame_cap)
                                 {
+                                    if (has_mac)
+                                    {
+                                        // Left unexpanded, the argument would be painted by the rescan: run the
+                                        // expansion again on the engine's frames, or fail past them.
+                                        if (deep)
+                                        {
+                                            wf_fail_cold(eng, "macro arguments nested too deeply");
+                                        }
+                                        else
+                                        {
+                                            frames[0].out_cnt = UINT32_MAX;
+                                        }
+                                    }
                                     const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
                                     if (cp > 0u)
                                     {
@@ -7294,6 +7321,10 @@ static uint32_t wf_pp_expand_stream_cold(
                                         fr->pre_param = pi;
                                         paused_for_prescan = true;
                                         break;
+                                    }
+                                    if (deep)
+                                    {
+                                        wf_fail_cold(eng, "macro argument expansion capacity exceeded");
                                     }
                                 }
                             }
@@ -7935,7 +7966,74 @@ static uint32_t wf_pp_expand_stream_cold(
                 }
             }
         }
+        if (deep && (scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
+        {
+            wf_fail_cold(eng, "macro expansion capacity exceeded");
+        }
         result = frames[0].out_cnt;
+    }
+    return result;
+}
+
+// The expander on BUSTER_WF_PP_EXP_FRAMES_LOCAL frames of its own stack; UINT32_MAX when a prescan needs more.
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_local(
+    WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+{
+    WfPpExpFrame frames[BUSTER_WF_PP_EXP_FRAMES_LOCAL];
+    return wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL);
+}
+
+// Runs the expansion stream eng->pp_stream_args again from its start on the engine's frames, reserved once and paged
+// in as they fill, after its run on the local frames found a prescan nested past them (#5378). The __COUNTER__ values
+// the first run took are given back, so each expansion takes the values it would have.
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng)
+{
+    uint32_t result = 0u;
+    const WfPpStreamArgs a = eng->pp_stream_args;
+    eng->pp_counter = a.counter;
+    if (eng->pp_exp_frames == NULL)
+    {
+        void* const map = mmap(NULL, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(WfPpExpFrame), PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (map != MAP_FAILED)
+        {
+            eng->pp_exp_frames = (WfPpExpFrame*)map;
+        }
+    }
+    if (eng->pp_exp_frames == NULL)
+    {
+        wf_fail_cold(eng, "macro expander frame allocation failed");
+    }
+    else
+    {
+        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.out_deferred_stk_cnt, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP);
+    }
+    return result;
+}
+
+// Macro-expands in_toks into out_toks (at most out_cap tokens) and returns the count. It keeps its arguments in the
+// engine and runs the expander on the local frames; deep nesting (#5378) runs it again on the engine's. The loop
+// stays a function of its own, so deep nesting leaves it, and the callers, as they were.
+BUSTER_WF_COLD
+static uint32_t wf_pp_expand_stream_cold(
+    WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+{
+    WfPpStreamArgs* const a = &eng->pp_stream_args;
+    a->in_toks = in_toks;
+    a->out_toks = out_toks;
+    a->out_deferred_stk_cnt = out_deferred_stk_cnt;
+    a->in_count = in_count;
+    a->out_cap = out_cap;
+    a->counter = eng->pp_counter;
+    a->allow_defer = allow_defer;
+    uint32_t result = wf_pp_expand_stream_local(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt);
+    if (__builtin_expect(result == UINT32_MAX, 0))
+    {
+        result = wf_pp_expand_stream_deep_cold(eng);
     }
     return result;
 }
