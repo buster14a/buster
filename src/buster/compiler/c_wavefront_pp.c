@@ -15022,6 +15022,75 @@ static void wf_soa_copy_warm(
     wf_soa_copy(dst_k, dst_d, src_k, src_d, n);
 }
 
+// The stringized spelling of WF_TOK_INT token ti when it is a character constant written in the current file right after
+// the punctuator before it (#5448): `#` keeps its exact spelling, prefix and escapes included, with a `\` before each
+// `\` and `"` (C17 6.10.3.2), where the token alone holds only the value. Returns 0 when that source text isn't a
+// character constant of the token's value (a number, or a constant that came from elsewhere), and the caller spells
+// the value as before. Runs only while stringizing an integer token.
+BUSTER_WF_COLD
+static uint32_t wf_pp_spell_char_src_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti,
+                                          uint8_t* dst, uint32_t cap)
+{
+    uint32_t result = 0u;
+    const uint32_t plen = ti > 0u ? wf_punct_tok_len(kinds[ti - 1u]) : 0u;
+    const uint64_t hi = eng->cur_src_end;
+    if (plen != 0u && datas[ti - 1u] >= eng->cur_src_start && (uint64_t)datas[ti - 1u] + plen < hi)
+    {
+        const uint8_t* const src = eng->src;
+        uint64_t p = (uint64_t)datas[ti - 1u] + plen;
+        bool skipping = true;
+        while (skipping && p < hi)
+        {
+            const uint8_t c = src[p];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
+            {
+                p += 1u;
+            }
+            else if (c == '/' && p + 1u < hi && src[p + 1u] == '*')
+            {
+                p += 2u;
+                while (p + 1u < hi && !(src[p] == '*' && src[p + 1u] == '/'))
+                {
+                    p += 1u;
+                }
+                p += 2u;
+            }
+            else
+            {
+                skipping = false;
+            }
+        }
+        uint64_t q = p;
+        if (q + 1u < hi && (src[q] == 'L' || src[q] == 'U' || src[q] == 'u') && src[q + 1u] == '\'')
+        {
+            q += 1u;
+        }
+        else if (q + 2u < hi && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
+        {
+            q += 2u;
+        }
+        if (q < hi && src[q] == '\'')
+        {
+            uint32_t cval = 0u;
+            const uint64_t end = wf_scan_char(src, q, hi, &cval);
+            if (cval == datas[ti] && end > q + 2u && src[end - 1u] == '\'')
+            {
+                uint32_t w = 0u;
+                for (uint64_t j = p; j < end && w + 2u <= cap; j += 1u)
+                {
+                    if (src[j] == '\\' || src[j] == '"')
+                    {
+                        dst[w++] = '\\';
+                    }
+                    dst[w++] = src[j];
+                }
+                result = w;
+            }
+        }
+    }
+    return result;
+}
+
 // Direct SoA `#param` stringifier (matches wf_pp_stringify_cold byte-for-byte without WfPpTok AoS round-trip!).
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
@@ -15062,8 +15131,15 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             }
             else
             {
-                WfPpTok tmp = { .kind = k, .len = 0u, .flags = 0u, .hs_len = 0u, .data = datas[ti], .src_off = 0u, .hs_off = 0u };
-                sl = wf_pp_spell_tok_cold(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
+                if (BUSTER_UNLIKELY(k == WF_TOK_INT))
+                {
+                    sl = wf_pp_spell_char_src_cold(eng, kinds, datas, ti, sp, (uint32_t)sizeof(sp) - 1u);
+                }
+                if (sl == 0u)
+                {
+                    WfPpTok tmp = { .kind = k, .len = 0u, .flags = 0u, .hs_len = 0u, .data = datas[ti], .src_off = 0u, .hs_off = 0u };
+                    sl = wf_pp_spell_tok_cold(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
+                }
             }
             if (k == WF_TOK_STR)
             {
