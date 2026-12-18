@@ -21,7 +21,7 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* en
 BUSTER_WF_COLD_OZ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t ident_id);
 BUSTER_WF_WARM_OZ static void wf_call_save_regs_cold(WfEngine* eng, uint32_t save_mask);
 BUSTER_WF_WARM_OZ static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, uint32_t* out_ty);
 BUSTER_WF_WARM_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
@@ -2061,7 +2061,7 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
                         const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
                         if (BUSTER_LIKELY(total + slen + 2u <= sizeof(abuf)))
                         {
-                            total += wf_unescape_str_cold(eng->src + d + 1u, slen, abuf + total);
+                            total += wf_unescape_str_cold(eng, eng->src + d + 1u, slen, abuf + total);
                         }
                         else
                         {

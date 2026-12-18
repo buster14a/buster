@@ -4144,10 +4144,50 @@ static inline uint32_t wf_utf8_put(uint8_t* dp, uint32_t cp)
     return n;
 }
 
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, bool* out_range);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, uint32_t* out_range);
+
+// wf_unescape_wide_cold's *out_range bits: a \x escape, or an octal escape, whose value does not fit a code unit.
+#define BUSTER_WF_ESC_RANGE_HEX 1u
+#define BUSTER_WF_ESC_RANGE_OCT 2u
+
+// A narrow or u8 string literal's \x or octal escape whose value does not fit a byte fails the unit with clang's
+// diagnostic (#5429).
+BUSTER_WF_PRESERVE_COLD
+static void wf_esc_hex_range_fail_cold(WfEngine* eng)
+{
+    wf_fail_cold(eng, "hex escape sequence out of range in a string literal");
+}
 
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp)
+static void wf_esc_oct_range_fail_cold(WfEngine* eng)
+{
+    wf_fail_cold(eng, "octal escape sequence out of range in a string literal");
+}
+
+// A narrow or u8 string literal piece with a universal character name, decoded by wf_unescape_wide_cold as width 1
+// (#5345): returns its byte count, writing the bytes to dp when it is not NULL, and fails the unit for a \x or octal
+// escape past a byte (#5429).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_unescape_ucn_narrow_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp)
+{
+    uint32_t range = 0u;
+    const uint32_t result = wf_unescape_wide_cold(sp, slen, 1u, dp, dp != NULL ? UINT32_MAX : 0u, &range);
+    if ((range & BUSTER_WF_ESC_RANGE_HEX) != 0u)
+    {
+        wf_esc_hex_range_fail_cold(eng);
+    }
+    if ((range & BUSTER_WF_ESC_RANGE_OCT) != 0u)
+    {
+        wf_esc_oct_range_fail_cold(eng);
+    }
+    return result;
+}
+
+// The bytes of a narrow or u8 string literal piece's body, sp[0, slen), without the terminating NUL, written to dp
+// when it is not NULL; returns their count. A \x or octal escape whose value does not fit a byte fails the unit, as
+// clang refuses it (#5429).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp)
 {
     uint32_t result;
     bool done = false;
@@ -4311,7 +4351,8 @@ static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* 
                     else if (e == 'x')
                     {
                         uint32_t v = 0u;
-                        while (i < slen)
+                        // A value past a byte stops the scan before v can wrap, and fails the unit.
+                        while (i < slen && v <= 0xffu)
                         {
                             const uint32_t h = wf_hex_lut[sp[i]];
                             if (h == 0u)
@@ -4320,6 +4361,10 @@ static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* 
                             }
                             v = (v << 4) | (h - 1u);
                             i += 1u;
+                        }
+                        if (BUSTER_UNLIKELY(v > 0xffu))
+                        {
+                            wf_esc_hex_range_fail_cold(eng);
                         }
                         c = (uint8_t)v;
                     }
@@ -4330,13 +4375,17 @@ static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* 
                         {
                             v = (v << 3) | (uint32_t)(sp[i++] - '0');
                         }
+                        if (BUSTER_UNLIKELY(v > 0xffu))
+                        {
+                            wf_esc_oct_range_fail_cold(eng);
+                        }
                         c = (uint8_t)v;
                     }
                     else if (e == 'u' || e == 'U')
                     {
                         // A universal character name is its code point's UTF-8 sequence (#5345): the literal is decoded
                         // again, from its start, by the shared decoder, which this loop needs no registers for.
-                        out = wf_unescape_wide_cold(sp, slen, 1u, dp, dp != NULL ? UINT32_MAX : 0u, NULL);
+                        out = wf_unescape_ucn_narrow_cold(eng, sp, slen, dp);
                         break;
                     }
                     else
@@ -4515,7 +4564,7 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                 const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
                 if (roff + slen + 1u <= eng->rodata_cap)
                 {
-                    const uint32_t ulen = wf_unescape_str_cold(sp, slen, dp);
+                    const uint32_t ulen = wf_unescape_str_cold(eng, sp, slen, dp);
                     dp[ulen] = 0;
                     eng->rodata_used = roff + ulen + 1u;
                 }
@@ -4703,7 +4752,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
                 {
                     *out_next = p + 3u;
                 }
-                result = wf_unescape_str_cold(eng->src + sd + 1u, slen, NULL) + 1u;
+                result = wf_unescape_str_cold(eng, eng->src + sd + 1u, slen, NULL) + 1u;
                 done = true;
             }
         }
@@ -8226,7 +8275,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
             const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
             if (cur + slen + 1u <= eng->rodata_cap)
             {
-                cur += wf_unescape_str_cold(eng->src + d + 1u, slen, eng->rodata + cur);
+                cur += wf_unescape_str_cold(eng, eng->src + d + 1u, slen, eng->rodata + cur);
             }
             else
             {
@@ -10296,11 +10345,12 @@ static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_po
 // and a \u or \U escape give their code point; a \x or octal escape gives one code unit, its value truncated to the
 // width. Width 1 is a narrow literal with a universal character name (wf_unescape_str_cold): source bytes are copied
 // and a \u or \U escape is its code point's UTF-8 sequence. Writes the units that fit in dp[0, dp_cap) when dp is not NULL; returns the byte length of them all.
-// A \x escape whose value does not fit a code unit sets *out_range, as clang refuses it.
+// A \x or octal escape whose value does not fit a code unit sets its BUSTER_WF_ESC_RANGE_* bit in *out_range, as
+// clang refuses it; only a byte (width 1) is narrower than an octal escape's 0777.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, bool* out_range)
+static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, uint32_t* out_range)
 {
-    bool range = false;
+    uint32_t range = 0u;
     uint32_t out = 0u;
     uint32_t i = 0u;
     while (i < slen)
@@ -10332,7 +10382,7 @@ static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t
                 while (i < slen && wf_hex_lut[sp[i]] != 0u)
                 {
                     x = ((x << 4) | (uint64_t)(wf_hex_lut[sp[i]] - 1u)) & UINT64_C(0x1fffffffff);
-                    range = range || x > (width == 2u ? UINT64_C(0xffff) : UINT64_C(0xffffffff));
+                    range |= x > (width == 1u ? UINT64_C(0xff) : (width == 2u ? UINT64_C(0xffff) : UINT64_C(0xffffffff))) ? BUSTER_WF_ESC_RANGE_HEX : 0u;
                     i += 1u;
                 }
                 v = (uint32_t)x;
@@ -10345,6 +10395,7 @@ static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t
                 {
                     v = (v << 3) | (uint32_t)(sp[i++] - '0');
                 }
+                range |= width == 1u && v > 0xffu ? BUSTER_WF_ESC_RANGE_OCT : 0u;
                 unit = true;
             }
             else
@@ -10408,7 +10459,7 @@ static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t
     }
     if (out_range != NULL)
     {
-        *out_range = *out_range || range;
+        *out_range |= range;
     }
     return out;
 }
@@ -10426,7 +10477,7 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
     uint32_t p = *pos_io;
     uint32_t cur = 0u;
     const uint32_t width = wf_str_adj_width(eng, p, limit);
-    bool range = false;
+    uint32_t range = 0u;
     if (width > 1u)
     {
         wf_str_adj_check_cold(eng, p, limit);
@@ -10441,7 +10492,7 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
         cur += need < room ? need : room - room % width;
         p += 1u;
     }
-    if (range)
+    if (range != 0u)
     {
         wf_fail_cold(eng, "hex escape sequence out of range in a wide string literal");
     }
@@ -10469,12 +10520,12 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
         const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
         if (cur + slen <= dst_cap)
         {
-            cur += wf_unescape_str_cold(sp, slen, dst + cur);
+            cur += wf_unescape_str_cold(eng, sp, slen, dst + cur);
         }
         else if (cur < dst_cap)
         {
             uint8_t tmp[512];
-            const uint32_t chunk = slen < sizeof(tmp) ? wf_unescape_str_cold(sp, slen, tmp) : 0u;
+            const uint32_t chunk = slen < sizeof(tmp) ? wf_unescape_str_cold(eng, sp, slen, tmp) : 0u;
             const uint32_t cp = (cur + chunk <= dst_cap) ? chunk : (dst_cap - cur);
             memcpy(dst + cur, tmp, cp);
             cur += cp;
@@ -11292,7 +11343,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             uint32_t total_len = 0u;
             uint32_t sp = cur_s;
             const uint32_t char_w = wf_str_adj_width(eng, sp, cur_e);
-            bool range = false;
+            uint32_t range = 0u;
             if (char_w > 1u)
             {
                 wf_str_adj_check_cold(eng, sp, cur_e);
@@ -11313,11 +11364,11 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, sd, eng->src_arena_cap) - sd);
                     const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
                     total_len += char_w > 1u ? wf_unescape_wide_cold(eng->src + sd + 1u, slen, char_w, NULL, 0u, &range) / char_w
-                                             : wf_unescape_str_cold(eng->src + sd + 1u, slen, NULL);
+                                             : wf_unescape_str_cold(eng, eng->src + sd + 1u, slen, NULL);
                 }
                 sp += 1u;
             }
-            if (range)
+            if (range != 0u)
             {
                 wf_fail_cold(eng, "hex escape sequence out of range in a wide string literal");
             }
