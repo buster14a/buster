@@ -2590,10 +2590,10 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
+                            // macro_nest.c's macro arguments nested past the expander's stack frames (#5378),
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
-                            // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
-                            // values (#5422) and macro_nest.c's macro arguments nested past the expander's stack
-                            // frames, run again on the engine's (#5378).
+                            // literals of aggregates (#5421) and scalar_excess.c's braced scalars with excess
+                            // values (#5422).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
@@ -2612,6 +2612,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "splice_token",
                                 "t1l_pp",
                                 "hide_chain",
+                                "macro_nest",
                                 "elide",
                                 "static_linkage",
                                 "fold_reloc",
@@ -2625,7 +2626,6 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "compact_encode",
                                 "cl_elide",
                                 "scalar_excess",
-                                "macro_nest",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];

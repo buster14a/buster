@@ -569,6 +569,12 @@ compiled them all.
     values against clang, checks `objdump -d` on `compact_encode-wf.o` (zero `(bad)` decodes, compact `xor`/
     `disp0`/`disp8`/`imm8`/`0x0(%r13)`/`(%rsp)` SIB encodings, zero `%[abcd]h` misencodings), and verifies tile
     invariance from 16 to 80; `san` compiles `compact_encode.c` under ASan+UBSan.
+  - `str_char.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a character constant gives its
+    exact spelling (plain, escaped, `L`/`u`/`U`, multi-character, inside larger operands, through one more macro
+    level), not its value. The stringizer has only the value, so `wf_pp_spell_char_src_cold` reads the constant from
+    the current file right after the punctuator before it and keeps it when its value matches. A constant with no
+    punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
+    stringizes as its value.
 
   ```sh
   tests/wavefront/values/check.sh build/buster-wf-cc
