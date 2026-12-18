@@ -16,8 +16,8 @@ cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init"
+units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64"
+tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide static_linkage fold_reloc callee_save local_init fold64"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -200,6 +200,28 @@ if command -v objdump > /dev/null 2>&1; then
             bad=$((bad + 1))
         fi
     done
+    objdump -d "$out/fold64-wf.o" > "$out/fold64.asm"
+    awk '/<f_sizeof_div>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_sizeof_div.asm"
+    awk '/<f_long_mod>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_long_mod.asm"
+    awk '/<f_idx_enum>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_idx_enum.asm"
+    awk '/<f_idx_neg>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_idx_neg.asm"
+    awk '/<f_bf_const>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_bf_const.asm"
+    if grep -Eq '[[:space:]]i?div' "$out/f_sizeof_div.asm"; then
+        echo "fold64: f_sizeof_div still emits div/idiv"
+        bad=$((bad + 1))
+    fi
+    if grep -Eq '[[:space:]](i?div|movabs)' "$out/f_long_mod.asm"; then
+        echo "fold64: f_long_mod still emits div/idiv/movabs"
+        bad=$((bad + 1))
+    fi
+    if grep -Eq '[[:space:]]imul' "$out/f_idx_enum.asm" || grep -Eq '[[:space:]]imul' "$out/f_idx_neg.asm"; then
+        echo "fold64: f_idx_enum or f_idx_neg still emits imul"
+        bad=$((bad + 1))
+    fi
+    if grep -Eq '[[:space:]](pushq?[[:space:]]+%(rax|rcx|rdx|r11)|shl)' "$out/f_bf_const.asm"; then
+        echo "fold64: f_bf_const still emits bitfield scratch push or shift"
+        bad=$((bad + 1))
+    fi
 fi
 refused=0
 nrefuse=0

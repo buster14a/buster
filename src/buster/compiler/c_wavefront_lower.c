@@ -4201,13 +4201,12 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                 const uint32_t ty = eng->i64_type[d];
                 if (wf_ty_size_log2(ty) == 2u)
                 {
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, scratch_reg, 0u, 0u, 0u, (int32_t)(uint32_t)val));
+                    result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, ty, (int32_t)(uint32_t)val);
                 }
                 else
                 {
-                    wf_emit_movabs_i64_cold(eng, scratch_reg, val);
+                    result = wf_pack_or_emit_i64(eng, ty, val, scratch_reg);
                 }
-                result = wf_val_pack(scratch_reg, 0u, ty, 0);
                 done = true;
             }
         }
@@ -5025,20 +5024,10 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                                             }
                                             else
                                             {
-                                                const bool is_uns = (rty & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PTR_MASK)) != 0u;
-                                                const uint64_t v64 = is_uns ? (uint64_t)(uint32_t)v : (uint64_t)(int64_t)v;
+                                                const uint64_t v64 = (uint64_t)(int64_t)v;
                                                 const uint64_t r64 = (kind == WF_TOK_MINUS) ? (0u - v64) : ~v64;
-                                                if (is_uns ? (r64 <= UINT32_MAX) : ((int64_t)r64 >= INT32_MIN && (int64_t)r64 <= INT32_MAX))
-                                                {
-                                                    result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, rty, (int32_t)(uint32_t)r64);
-                                                    done = true;
-                                                }
-                                                else
-                                                {
-                                                    wf_emit_movabs_i64_cold(eng, dst_reg, r64);
-                                                    result = wf_val_pack(dst_reg, 0u, rty, 0);
-                                                    done = true;
-                                                }
+                                                result = wf_pack_or_emit_i64(eng, rty, r64, dst_reg);
+                                                done = true;
                                             }
                                         }
                                     }
@@ -5266,13 +5255,6 @@ static void wf_emit_assign_divmod_cold(WfEngine* eng, uint8_t kind, uint32_t lty
     }
 }
 
-// A constant byte offset is computed at full width, modulo 2^64 as the address is (#5310). It keeps the disp32 or
-// imm32 form when it sign-extends from 32 bits.
-static inline bool wf_disp_fits32(uint64_t disp)
-{
-    return (int64_t)disp == (int64_t)(int32_t)disp;
-}
-
 // dst = base + disp for a constant byte offset that does not fit a sign-extended 32-bit field (#5310): movabs, add.
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_wide_addr_cold(WfEngine* eng, uint8_t dst, uint8_t base, uint64_t disp)
@@ -5319,29 +5301,38 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
 
         if (kind == WF_TOK_ASSIGN)
         {
-            const uint8_t target_reg = !lhs_lval ? lhs_reg : val_reg;
-            if (wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(rty) || wf_ty_is_bool(lty) || wf_ty_is_i128(rty) ||
-                (lsz == 3u && wf_ty_size_log2(rty) < 3u))
+            if (lhs_lval && wf_ty_is_bitfield(raw_lty) && wf_val_is_imm(rhs) && !wf_ty_is_float(rty) &&
+                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= 32u)
             {
-                const WfVal cv = wf_emit_cast_cold(eng, rhs, lty, target_reg);
-                wf_emit_load_lval(eng, cv, target_reg);
+                result = wf_emit_bitfield_store_imm_cold(eng, lhs, rhs, val_reg);
+                done = true;
             }
             else
             {
-                wf_emit_load_lval(eng, rhs, target_reg);
-            }
-            if (!lhs_lval)
-            {
-                if (lsz == 0u)
+                const uint8_t target_reg = !lhs_lval ? lhs_reg : val_reg;
+                if (wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(rty) || wf_ty_is_bool(lty) || wf_ty_is_i128(rty) ||
+                    (lsz == 3u && wf_ty_size_log2(rty) < 3u))
                 {
-                    wf_emit_mop_fast(eng, wf_mop_pack((lty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR, 2u, lhs_reg, lhs_reg, 0u, 0u, 0));
+                    const WfVal cv = wf_emit_cast_cold(eng, rhs, lty, target_reg);
+                    wf_emit_load_lval(eng, cv, target_reg);
                 }
-                else if (lsz == 1u)
+                else
                 {
-                    wf_emit_mop_fast(eng, wf_mop_pack((lty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_MOP_MOVZX16_RR : WF_MOP_MOVSX16_RR, 2u, lhs_reg, lhs_reg, 0u, 0u, 0));
+                    wf_emit_load_lval(eng, rhs, target_reg);
                 }
-                result = wf_val_pack(lhs_reg, 0u, lty, 0);
-                done = true;
+                if (!lhs_lval)
+                {
+                    if (lsz == 0u)
+                    {
+                        wf_emit_mop_fast(eng, wf_mop_pack((lty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR, 2u, lhs_reg, lhs_reg, 0u, 0u, 0));
+                    }
+                    else if (lsz == 1u)
+                    {
+                        wf_emit_mop_fast(eng, wf_mop_pack((lty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_MOP_MOVZX16_RR : WF_MOP_MOVSX16_RR, 2u, lhs_reg, lhs_reg, 0u, 0u, 0));
+                    }
+                    result = wf_val_pack(lhs_reg, 0u, lty, 0);
+                    done = true;
+                }
             }
         }
         else if (__builtin_expect(wf_ty_is_float(lty) || wf_ty_is_float(rty), 0))
@@ -5372,10 +5363,11 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
                 wf_emit_load_lval(eng, lhs, cur_reg);
             }
             const uint8_t iop = wf_cassign_ri_lut[kind & 63u];
-            if (wf_val_is_imm(rhs) && iop != 0u)
+            const bool ptr_step = (lty & BUSTER_WF_TY_PTR_MASK) != 0u && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN);
+            if (wf_val_is_imm(rhs) && iop != 0u &&
+                (rsz < 3u || ptr_step || wf_ty_size_log2(rty) == 3u || (rty & BUSTER_WF_TY_UNSIGNED) == 0u || wf_val_disp(rhs) >= 0))
             {
                 uint64_t imm = (uint64_t)(int64_t)wf_val_disp(rhs);
-                const bool ptr_step = (lty & BUSTER_WF_TY_PTR_MASK) != 0u && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN);
                 if (ptr_step)
                 {
                     const bool zext = (rty & BUSTER_WF_TY_UNSIGNED) != 0u && wf_ty_size_log2(rty) < 3u;
@@ -5524,117 +5516,110 @@ static WfVal wf_emit_binop_fp_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal
     return result;
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ
-static bool wf_fold_const_binop_cold(uint8_t kind, WfVal lhs, WfVal rhs, uint32_t lty, uint32_t rty, WfVal* out_v)
+static inline bool wf_fold_int_binop_impl(
+    WfEngine* eng, uint8_t tok, WfVal lv, WfVal rv, uint32_t lty, uint32_t rty, uint8_t dst, WfVal* out_v)
 {
-    bool result;
-    bool done = false;
-    const uint32_t out_ty = (kind == WF_TOK_SHL || kind == WF_TOK_SHR)
-                                ? (wf_ty_size_log2(lty) < 2u ? wf_ty_scalar(2u, false) : lty)
-                                : wf_ty_common(lty, rty);
-    if (wf_ty_size_log2(out_ty) > 2u)
+    bool ok = true;
+    const uint32_t l_eff = (lty & 3u) < 2u ? 2u : (lty & 7u);
+    const uint32_t r_eff = (rty & 3u) < 2u ? 2u : (rty & 7u);
+    const bool is_shift = tok == WF_TOK_SHL || tok == WF_TOK_SHR;
+    const uint32_t c_sz = is_shift ? (l_eff & 3u) : (((l_eff | r_eff) & 1u) != 0u ? 3u : 2u);
+    const bool is64 = c_sz == 3u;
+    const bool is_uns = is_shift
+                            ? ((l_eff & BUSTER_WF_TY_UNSIGNED) != 0u)
+                            : (is64 ? (l_eff == 7u || r_eff == 7u) : (((l_eff | r_eff) & BUSTER_WF_TY_UNSIGNED) != 0u));
+    const uint64_t la = wf_imm_to_u64(lv, lty);
+    const uint64_t rb = wf_imm_to_u64(rv, rty);
+    const uint64_t a64 = is64 ? la : (is_uns ? (uint64_t)(uint32_t)la : (uint64_t)(int64_t)(int32_t)la);
+    const uint64_t b64 = is64 ? rb : (is_uns ? (uint64_t)(uint32_t)rb : (uint64_t)(int64_t)(int32_t)rb);
+    const bool is_cmp = (tok >= WF_TOK_EQ && tok <= WF_TOK_GE) || tok == WF_TOK_LAND || tok == WF_TOK_LOR;
+    const uint32_t res_ty = is_cmp ? 2u : wf_ty_scalar(c_sz, is_uns);
+    const uint64_t sh_lim = is64 ? 64u : 32u;
+    const int64_t smin = is64 ? INT64_MIN : (int64_t)INT32_MIN;
+    uint64_t r64 = 0u;
+    switch (tok)
     {
-        result = false;
+        case WF_TOK_PLUS: r64 = a64 + b64; break;
+        case WF_TOK_MINUS: r64 = a64 - b64; break;
+        case WF_TOK_STAR: r64 = a64 * b64; break;
+        case WF_TOK_BITOR: r64 = a64 | b64; break;
+        case WF_TOK_AMP: r64 = a64 & b64; break;
+        case WF_TOK_BITXOR: r64 = a64 ^ b64; break;
+        case WF_TOK_SHL:
+            if (rb < sh_lim)
+            {
+                r64 = a64 << (uint32_t)rb;
+            }
+            else
+            {
+                ok = false;
+            }
+            break;
+        case WF_TOK_SHR:
+            if (rb < sh_lim)
+            {
+                const uint32_t sh = (uint32_t)rb;
+                r64 = (is_uns || sh == 0u) ? (a64 >> sh) : ((a64 >> sh) | ((int64_t)a64 < 0 ? (~UINT64_C(0) << (64u - sh)) : 0u));
+            }
+            else
+            {
+                ok = false;
+            }
+            break;
+        case WF_TOK_SLASH:
+            if (b64 != 0u && (is_uns || !((int64_t)a64 == smin && (int64_t)b64 == -1)))
+            {
+                r64 = is_uns ? (a64 / b64) : (uint64_t)((int64_t)a64 / (int64_t)b64);
+            }
+            else
+            {
+                ok = false;
+            }
+            break;
+        case WF_TOK_PERCENT:
+            if (b64 != 0u && (is_uns || !((int64_t)a64 == smin && (int64_t)b64 == -1)))
+            {
+                r64 = is_uns ? (a64 % b64) : (uint64_t)((int64_t)a64 % (int64_t)b64);
+            }
+            else
+            {
+                ok = false;
+            }
+            break;
+        case WF_TOK_EQ: r64 = a64 == b64 ? 1u : 0u; break;
+        case WF_TOK_NE: r64 = a64 != b64 ? 1u : 0u; break;
+        case WF_TOK_LT: r64 = (is_uns ? (a64 < b64) : ((int64_t)a64 < (int64_t)b64)) ? 1u : 0u; break;
+        case WF_TOK_LE: r64 = (is_uns ? (a64 <= b64) : ((int64_t)a64 <= (int64_t)b64)) ? 1u : 0u; break;
+        case WF_TOK_GT: r64 = (is_uns ? (a64 > b64) : ((int64_t)a64 > (int64_t)b64)) ? 1u : 0u; break;
+        case WF_TOK_GE: r64 = (is_uns ? (a64 >= b64) : ((int64_t)a64 >= (int64_t)b64)) ? 1u : 0u; break;
+        case WF_TOK_LAND: r64 = (a64 != 0u && b64 != 0u) ? 1u : 0u; break;
+        case WF_TOK_LOR: r64 = (a64 != 0u || b64 != 0u) ? 1u : 0u; break;
+        default: ok = false; break;
     }
-    else
+    if (ok)
     {
-        const bool is_u = (out_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
-        const int32_t a = wf_val_disp(lhs);
-        const int32_t b = wf_val_disp(rhs);
-        const uint32_t ua = (uint32_t)a;
-        const uint32_t ub = (uint32_t)b;
-        int32_t r = 0;
-        uint32_t res_ty = out_ty;
-        if (kind == WF_TOK_PLUS)
+        if (is_cmp || !is64)
         {
-            r = (int32_t)(ua + ub);
-        }
-        else if (kind == WF_TOK_MINUS)
-        {
-            r = (int32_t)(ua - ub);
-        }
-        else if (kind == WF_TOK_STAR)
-        {
-            r = (int32_t)(ua * ub);
-        }
-        else if (kind == WF_TOK_BITOR)
-        {
-            r = (int32_t)(ua | ub);
-        }
-        else if (kind == WF_TOK_BITXOR)
-        {
-            r = (int32_t)(ua ^ ub);
-        }
-        else if (kind == WF_TOK_AMP)
-        {
-            r = (int32_t)(ua & ub);
-        }
-        else if (kind == WF_TOK_SHL)
-        {
-            r = (int32_t)(ua << (ub & 31u));
-        }
-        else if (kind == WF_TOK_SHR)
-        {
-            r = is_u ? (int32_t)(ua >> (ub & 31u)) : (a >> (b & 31));
-        }
-        else if (kind == WF_TOK_SLASH && b != 0 && !(a == INT32_MIN && b == -1 && !is_u))
-        {
-            r = is_u ? (int32_t)(ua / ub) : (a / b);
-        }
-        else if (kind == WF_TOK_PERCENT && b != 0 && !(a == INT32_MIN && b == -1 && !is_u))
-        {
-            r = is_u ? (int32_t)(ua % ub) : (a % b);
-        }
-        else if (kind == WF_TOK_EQ)
-        {
-            r = (a == b);
-            res_ty = wf_ty_scalar(2u, false);
-        }
-        else if (kind == WF_TOK_NE)
-        {
-            r = (a != b);
-            res_ty = wf_ty_scalar(2u, false);
-        }
-        else if (kind == WF_TOK_LT)
-        {
-            r = is_u ? (ua < ub) : (a < b);
-            res_ty = wf_ty_scalar(2u, false);
-        }
-        else if (kind == WF_TOK_LE)
-        {
-            r = is_u ? (ua <= ub) : (a <= b);
-            res_ty = wf_ty_scalar(2u, false);
-        }
-        else if (kind == WF_TOK_GT)
-        {
-            r = is_u ? (ua > ub) : (a > b);
-            res_ty = wf_ty_scalar(2u, false);
-        }
-        else if (kind == WF_TOK_GE)
-        {
-            r = is_u ? (ua >= ub) : (a >= b);
-            res_ty = wf_ty_scalar(2u, false);
-        }
-        else if (kind == WF_TOK_LAND)
-        {
-            r = (a != 0 && b != 0);
-            res_ty = wf_ty_scalar(2u, false);
-        }
-        else if (kind == WF_TOK_LOR)
-        {
-            r = (a != 0 || b != 0);
-            res_ty = wf_ty_scalar(2u, false);
+            *out_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, res_ty, (int32_t)(uint32_t)r64);
         }
         else
         {
-            result = false;
-            done = true;
+            *out_v = wf_pack_or_emit_i64(eng, res_ty, r64, dst);
         }
-        if (!done)
-        {
-            *out_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, res_ty, r);
-            result = true;
-        }
+    }
+    return ok;
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_fold_const_binop_cold(
+    WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint32_t lty, uint32_t rty, uint8_t dst_reg, WfVal* out_v)
+{
+    bool result = false;
+    const bool l_int = (lty & ~7u) == 0u || wf_ty_is_bool(lty);
+    const bool r_int = (rty & ~7u) == 0u || wf_ty_is_bool(rty);
+    if (l_int && r_int)
+    {
+        result = wf_fold_int_binop_impl(eng, kind, lhs, rhs, lty, rty, dst_reg, out_v);
     }
     return result;
 }
@@ -5820,7 +5805,7 @@ static bool wf_emit_binop_special_cold(
                 {
                     if ((lhs & rhs & BUSTER_WF_VAL_IMM) != 0u)
                     {
-                        if (wf_fold_const_binop_cold(kind, lhs, rhs, lty, rty, out_v))
+                        if (wf_fold_const_binop_cold(eng, kind, lhs, rhs, lty, rty, dst_reg, out_v))
                         {
                             result = true;
                             done = true;
@@ -5975,7 +5960,8 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
                     }
                     else
                     {
-                        if (wf_val_is_imm(rhs))
+                        if (wf_val_is_imm(rhs) &&
+                            (rsz < 3u || wf_ty_size_log2(rty) == 3u || (rty & BUSTER_WF_TY_UNSIGNED) == 0u || wf_val_disp(rhs) >= 0))
                         {
                             const int32_t imm = wf_val_disp(rhs);
                             const uint8_t ri_op = wf_op_ri_lut[kind & 63u];
@@ -7467,7 +7453,17 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         const uint32_t elog2 = wf_ty_size_log2(ety);
         if (wf_val_is_imm(idx_v))
         {
-            result = wf_val_pack(breg, BUSTER_WF_VAL_LVAL, ety, (int32_t)((uint32_t)wf_val_disp(idx_v) << elog2));
+            const uint32_t ity = wf_ty_strip_bitfield(wf_val_type(idx_v));
+            const uint64_t disp = wf_imm_to_u64(idx_v, ity) << elog2;
+            if (wf_disp_fits32(disp) && wf_disp_fits32(disp + (UINT64_C(1) << elog2)))
+            {
+                result = wf_val_pack(breg, BUSTER_WF_VAL_LVAL, ety, (int32_t)disp);
+            }
+            else
+            {
+                wf_emit_wide_addr_cold(eng, breg, breg, disp);
+                result = wf_val_pack(breg, BUSTER_WF_VAL_LVAL, ety, 0);
+            }
         }
         else
         {
@@ -7509,7 +7505,17 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
                                        : ((bty >> BUSTER_WF_TY_PELEM_SHIFT) & 3u);
             if (wf_val_is_imm(idx_v))
             {
-                result = wf_val_pack(breg, BUSTER_WF_VAL_LVAL, wf_ty_deref_ext(eng, bty), (int32_t)((uint32_t)wf_val_disp(idx_v) << elog2));
+                const uint32_t ity = wf_ty_strip_bitfield(wf_val_type(idx_v));
+                const uint64_t disp = wf_imm_to_u64(idx_v, ity) << elog2;
+                if (wf_disp_fits32(disp) && wf_disp_fits32(disp + (UINT64_C(1) << elog2)))
+                {
+                    result = wf_val_pack(breg, BUSTER_WF_VAL_LVAL, wf_ty_deref_ext(eng, bty), (int32_t)disp);
+                }
+                else
+                {
+                    wf_emit_wide_addr_cold(eng, breg, breg, disp);
+                    result = wf_val_pack(breg, BUSTER_WF_VAL_LVAL, wf_ty_deref_ext(eng, bty), 0);
+                }
             }
             else
             {
@@ -8081,14 +8087,13 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
                     const uint32_t ty = eng->i64_type[d];
                     if (wf_ty_size_log2(ty) == 2u)
                     {
-                        wf_em_d(eng, WF_MOP_MOV_RI32 | (2u << 6), sv, 0u, (int32_t)(uint32_t)val);
+                        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, ty, (int32_t)(uint32_t)val);
                     }
                     else
                     {
-                        wf_emit_movabs_i64_cold(eng, sv, val);
+                        result = wf_pack_or_emit_i64(eng, ty, val, sv);
                     }
                     eng->expr_io[0] = (uint64_t)(p + 1u);
-                    result = wf_val_pack(sv, 0u, ty, 0);
                     done = true;
                 }
             }
@@ -8319,14 +8324,25 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
                 int32_t spill_slot = 0;
                 uint32_t next_p = p + 3u;
                 bool idx_done = false;
+                bool idx_imm = false;
+                uint64_t imm_val = 0u;
                 if (kinds[p + 2u] == WF_TOK_RBRACKET && kinds[p + 1u] == WF_TOK_IDENT)
                 {
                     const WfBind ib = eng->binds[datas[p + 1u]];
                     const uint32_t ity = wf_val_type(ib);
-                    if (wf_bind_is_fast(ib) && !wf_val_is_imm(ib) && (ity & ~7u) == 0u && (ity & 3u) >= 2u)
+                    if (wf_bind_is_fast(ib) && (ity & ~7u) == 0u)
                     {
-                        wf_load_widen_warm(eng, ib, WF_REG_R11, true);
-                        idx_done = true;
+                        if (wf_val_is_imm(ib))
+                        {
+                            imm_val = wf_imm_to_u64(ib, ity);
+                            idx_imm = true;
+                            idx_done = true;
+                        }
+                        else if ((ity & 3u) >= 2u)
+                        {
+                            wf_load_widen_warm(eng, ib, WF_REG_R11, true);
+                            idx_done = true;
+                        }
                     }
                 }
                 if (!idx_done)
@@ -8368,43 +8384,89 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
                     eng->expr_outer_live = saved_ol;
                     eng->expr_stk_top = (uint16_t)sb;
                     eng->expr_cast_top = (uint16_t)cb;
-                    wf_load_widen_warm(eng, ie.v, WF_REG_R11, true);
-                    next_p = (ie.next_p < end && kinds[ie.next_p] == WF_TOK_RBRACKET) ? (ie.next_p + 1u) : ie.next_p;
-                }
-                uint8_t br = wf_val_reg(vtop);
-                if (spill_slot != 0)
-                {
-                    wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, WF_REG_RBP, spill_slot);
-                    br = sreg_v;
-                }
-                else if ((vtop & BUSTER_WF_VAL_LVAL) != 0u)
-                {
-                    wf_em_d(eng, base_op, sreg_v, br, wf_val_disp(vtop));
-                    br = sreg_v;
-                }
-                if ((stride - 1u) < 8u && (stride & (stride - 1u)) == 0u)
-                {
-                    wf_em_raw(eng, WF_MOP_LEA_SIB | ((uint32_t)__builtin_ctz(stride) << 6) | ((uint32_t)sreg_v << 8) | ((uint32_t)br << 12) | ((uint32_t)WF_REG_R11 << 16), 0u);
-                }
-                else
-                {
-                    if (stride > 1u && (stride & (stride - 1u)) == 0u)
+                    const uint32_t ity = wf_val_type(ie.v);
+                    if (wf_val_is_imm(ie.v) && ((ity & ~7u) == 0u || wf_ty_is_bool(ity)))
                     {
-                        wf_em_d(eng, WF_MOP_SHL_RI | (3u << 6), WF_REG_R11, 0u, (int32_t)__builtin_ctz(stride));
+                        imm_val = wf_imm_to_u64(ie.v, ity);
+                        idx_imm = true;
                     }
                     else
                     {
-                        wf_em_d(eng, WF_MOP_IMUL_RI | (3u << 6), WF_REG_R11, WF_REG_R11, (int32_t)stride);
+                        wf_load_widen_warm(eng, ie.v, WF_REG_R11, true);
                     }
-                    if (br != sreg_v)
-                    {
-                        wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), sreg_v, br);
-                    }
-                    wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), sreg_v, WF_REG_R11);
+                    next_p = (ie.next_p < end && kinds[ie.next_p] == WF_TOK_RBRACKET) ? (ie.next_p + 1u) : ie.next_p;
                 }
-                eng->expr_io[1] = (uint64_t)next_p;
-                result = wf_val_pack(sreg_v, BUSTER_WF_VAL_LVAL, elem_ty, 0);
-                done = true;
+                if (idx_imm)
+                {
+                    uint8_t br = wf_val_reg(vtop);
+                    uint32_t fl = BUSTER_WF_VAL_LVAL;
+                    uint64_t disp = imm_val * (uint64_t)stride;
+                    if (spill_slot != 0)
+                    {
+                        wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, WF_REG_RBP, spill_slot);
+                        br = sreg_v;
+                    }
+                    else if ((vtop & BUSTER_WF_VAL_LVAL) != 0u)
+                    {
+                        if ((bty & BUSTER_WF_TY_ARRAY) != 0u)
+                        {
+                            fl |= wf_val_is_stack(vtop) ? BUSTER_WF_VAL_STACK : 0u;
+                            disp += (uint64_t)(int64_t)wf_val_disp(vtop);
+                        }
+                        else
+                        {
+                            wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, br, wf_val_disp(vtop));
+                            br = sreg_v;
+                        }
+                    }
+                    if (!wf_disp_fits32(disp) || !wf_disp_fits32(disp + (uint64_t)stride))
+                    {
+                        wf_emit_wide_addr_cold(eng, sreg_v, br, disp);
+                        br = sreg_v;
+                        fl = BUSTER_WF_VAL_LVAL;
+                        disp = 0u;
+                    }
+                    eng->expr_io[1] = (uint64_t)next_p;
+                    result = wf_val_pack(br, fl, elem_ty, (int32_t)disp);
+                    done = true;
+                }
+                else
+                {
+                    uint8_t br = wf_val_reg(vtop);
+                    if (spill_slot != 0)
+                    {
+                        wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, WF_REG_RBP, spill_slot);
+                        br = sreg_v;
+                    }
+                    else if ((vtop & BUSTER_WF_VAL_LVAL) != 0u)
+                    {
+                        wf_em_d(eng, base_op, sreg_v, br, wf_val_disp(vtop));
+                        br = sreg_v;
+                    }
+                    if ((stride - 1u) < 8u && (stride & (stride - 1u)) == 0u)
+                    {
+                        wf_em_raw(eng, WF_MOP_LEA_SIB | ((uint32_t)__builtin_ctz(stride) << 6) | ((uint32_t)sreg_v << 8) | ((uint32_t)br << 12) | ((uint32_t)WF_REG_R11 << 16), 0u);
+                    }
+                    else
+                    {
+                        if (stride > 1u && (stride & (stride - 1u)) == 0u)
+                        {
+                            wf_em_d(eng, WF_MOP_SHL_RI | (3u << 6), WF_REG_R11, 0u, (int32_t)__builtin_ctz(stride));
+                        }
+                        else
+                        {
+                            wf_em_d(eng, WF_MOP_IMUL_RI | (3u << 6), WF_REG_R11, WF_REG_R11, (int32_t)stride);
+                        }
+                        if (br != sreg_v)
+                        {
+                            wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), sreg_v, br);
+                        }
+                        wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), sreg_v, WF_REG_R11);
+                    }
+                    eng->expr_io[1] = (uint64_t)next_p;
+                    result = wf_val_pack(sreg_v, BUSTER_WF_VAL_LVAL, elem_ty, 0);
+                    done = true;
+                }
             }
         }
     }
@@ -8448,34 +8510,11 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
     const bool r_any_ptr = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u && (rv_ty & BUSTER_WF_TY_ARRAY) == 0u;
     const bool lv_not_r11 = wf_val_is_imm(lv) || wf_val_is_stack(lv) || wf_val_reg(lv) != WF_REG_R11;
 
-    // 1. Plain 32-bit IMM op IMM constant fold (ALU + CMP)
-    if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && lv_ty == 2u && rv_ty == 2u)
+    // 1. Plain integer (i8..u64) IMM op IMM constant fold (ALU + SHIFT + DIV/MOD + CMP, #5309)
+    if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && l_plain_int && r_plain_int)
     {
-        const uint32_t a = (uint32_t)wf_val_disp(lv);
-        const uint32_t b = (uint32_t)wf_val_disp(rv);
-        uint32_t f = 0u;
-        bool ok = true;
-        switch (tok)
+        if (wf_fold_int_binop_impl(eng, tok, lv, rv, lv_ty, rv_ty, dst, &result))
         {
-            case WF_TOK_PLUS: f = a + b; break;
-            case WF_TOK_MINUS: f = a - b; break;
-            case WF_TOK_STAR: f = a * b; break;
-            case WF_TOK_BITOR: f = a | b; break;
-            case WF_TOK_AMP: f = a & b; break;
-            case WF_TOK_BITXOR: f = a ^ b; break;
-            case WF_TOK_SHL: f = a << (b & 31u); break;
-            case WF_TOK_SHR: f = (uint32_t)((int32_t)a >> (b & 31u)); break;
-            case WF_TOK_EQ: f = (a == b); break;
-            case WF_TOK_NE: f = (a != b); break;
-            case WF_TOK_LT: f = ((int32_t)a < (int32_t)b); break;
-            case WF_TOK_LE: f = ((int32_t)a <= (int32_t)b); break;
-            case WF_TOK_GT: f = ((int32_t)a > (int32_t)b); break;
-            case WF_TOK_GE: f = ((int32_t)a >= (int32_t)b); break;
-            default: ok = false; break;
-        }
-        if (ok)
-        {
-            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)f);
             done = true;
         }
     }
@@ -8690,10 +8729,19 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
             {
                 if ((uop == WF_TOK_MINUS || uop == WF_TOK_BITNOT) && r_int)
                 {
-                    if (wf_val_is_imm(vtop) && (rty & 3u) <= 2u)
+                    if (wf_val_is_imm(vtop))
                     {
-                        const uint32_t iv = (uint32_t)wf_val_disp(vtop);
-                        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, (rty & 3u) < 2u ? 2u : rty, (int32_t)(uop == WF_TOK_MINUS ? (0u - iv) : ~iv));
+                        if ((rty & 3u) <= 2u)
+                        {
+                            const uint32_t iv = (uint32_t)wf_val_disp(vtop);
+                            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, (rty & 3u) < 2u ? 2u : rty, (int32_t)(uop == WF_TOK_MINUS ? (0u - iv) : ~iv));
+                        }
+                        else
+                        {
+                            const uint64_t v64 = (uint64_t)(int64_t)wf_val_disp(vtop);
+                            const uint64_t r64 = uop == WF_TOK_MINUS ? (0u - v64) : ~v64;
+                            result = wf_pack_or_emit_i64(eng, rty, r64, dst);
+                        }
                     }
                     else
                     {
