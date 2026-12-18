@@ -14,15 +14,20 @@ cleanup()
 }
 trap cleanup EXIT
 checks=0
+# The cases' controller is one revision: its recipe reader compiles once, not once per case (#5464).
+export BENCH_READER_CACHE="$work/reader-cache"
 fail() { printf 'bench-request fixtures: %s\n' "$*" >&2; exit 1; }
 checked() { checks=$((checks + 1)); }
 has() { grep -Fx -- "$2" "$1" > /dev/null || { cat "$1" >&2; fail "$3"; }; checked; }
 if [[ "$#" -gt 1 || ( "$#" -eq 1 && "$1" != --policy-only ) ]]; then
     fail 'usage: bash tests/ci/bench-request.sh [--policy-only]'
 fi
+# The sanitized build compiles beside the plain one and its self-test (#5464).
+cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/bench.c -o "$work/bench-sanitize" &
+sanitize_build=$!
 cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench.c -o "$work/bench"
 "$work/bench" --self-test --root "$root"
-cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/bench.c -o "$work/bench-sanitize"
+wait "$sanitize_build" || fail 'the sanitized bench build failed'
 ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=1:abort_on_error=1} UBSAN_OPTIONS=halt_on_error=1 "$work/bench-sanitize" --self-test --root "$root"
 
 command_case()
@@ -790,12 +795,14 @@ for event in pull_request merge_group; do
     coverage=skipped
     if [[ "$event" == merge_group ]]; then fuzz=success; coverage=success; fi
     EVENT_NAME="$event" PR_DRAFT=false CODE_CHANGED=true PURPOSE='' HARDWARE=skip CHANGES_RESULT=success \
-        SIZE_RESULT=success DCO_RESULT=success EVIDENCE_RESULT=success GLUE_RESULT=success ANALYZER_RESULT=success \
+        SIZE_RESULT=success DCO_RESULT=success EVIDENCE_RESULT=success GLUE_RESULT=success GLUE_SELECTED=true ANALYZER_RESULT=success \
+        PERFORMANCE_RESULT=success PERFORMANCE_SELECTED=true \
         TEST_RESULT=success FUZZ_RESULT="$fuzz" BENCHMARK_RESULT=skipped COVERAGE_RESULT="$coverage" \
         "$work/qualification" > "$work/qualification.log" 2>&1 || fail "$event: hosted correctness unexpectedly required hardware"
     checked
     if EVENT_NAME="$event" PR_DRAFT=false CODE_CHANGED=true PURPOSE='' HARDWARE=skip CHANGES_RESULT=success \
-        SIZE_RESULT=success DCO_RESULT=success EVIDENCE_RESULT=success GLUE_RESULT=success ANALYZER_RESULT=success \
+        SIZE_RESULT=success DCO_RESULT=success EVIDENCE_RESULT=success GLUE_RESULT=success GLUE_SELECTED=true ANALYZER_RESULT=success \
+        PERFORMANCE_RESULT=success PERFORMANCE_SELECTED=true \
         TEST_RESULT=failure FUZZ_RESULT="$fuzz" BENCHMARK_RESULT=skipped COVERAGE_RESULT="$coverage" \
         "$work/qualification" > "$work/qualification.log" 2>&1; then fail "$event: failed hosted tests were excused"; fi
     checked
