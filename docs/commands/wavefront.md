@@ -94,7 +94,9 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 `buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
-it runs none of them.
+it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
+object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
+and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
 
 The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do
@@ -178,12 +180,14 @@ about 2,100 cycles.
   compile, which carries on. Diagnostics, `strtod`, the allocator, `__DATE__` and threads work as before.
 - **Raw system calls.** `c_wavefront_sys.h` gives the engine and every driver inline `syscall` wrappers under
   glibc's names (function-like macros: `open`, `read`, `mmap`, `madvise`, `fstat`, ...). They return what glibc's
-  do (-1 for an error) and do not set `errno`; the engine never read it.
+  do (-1 for an error) and do not set `errno`; the engine never read it. Under Clang's static analyzer,
+  MemorySanitizer and ThreadSanitizer (`BUSTER_WF_LIBC_SYSCALLS`), which can't see what an inline `syscall` wrote,
+  they call glibc's wrappers instead; every other build's code is unchanged (#5465).
 - **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
   `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
   **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
-  pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate fails when
-  `nm -u` of the driver's object names anything else.
+  pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate and the `Clang Static
+  Analyzer` job fail when `nm -u` of the driver's object names anything outside `tools/wavefront/wf_cc_glibc.allow`.
 - **Memory and string functions.** `wf_cc_start.c` defines `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
   `strlen`, `memchr`, `strchr`, `strrchr`, `strcmp`, `strncmp` and `strstr` for the static driver, in AVX-512, since
   the compiler emits calls to the first four by name. `buster-wf` and the sanitizer build keep glibc's.
@@ -599,6 +603,9 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
+    `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
+    so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
   - `call_abi.c` ([#5274](https://github.com/buster14a/buster/issues/5274)): warm direct-call lowering
     (`wf_eval_call_reg_warm` / `wf_expr_call_slow_cold` in `.text.wf_warm_be`, leaving `.text.wf_hot_be`
     untouched) and shared SysV AMD64 `<= 16 B` eightbyte struct classification (`wf_sysv_classify_struct_cold`,

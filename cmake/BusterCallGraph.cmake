@@ -9,8 +9,8 @@
 # source, at the Release configuration's optimization level, so it holds every body the build may inline (at -O0, clang
 # doesn't emit an extern inline body at all). First EXECUTABLE checks the captures of
 # src/buster/compiler/call_graph_capture, whose cycle runs through such a body, and the step fails if the check doesn't
-# report it; then it checks the units' IR, in the sources' order (BusterSettings.cmake), and last each of the wavefront
-# engine's drivers alone (wavefront/NAME.ll, --wavefront).
+# report it; then it checks the units' IR, in the sources' order (BusterSettings.cmake), then buster-ld's unit alone
+# (buster-ld/buster_ld.ll), and last each of the wavefront engine's drivers alone (wavefront/NAME.ll, --wavefront).
 
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/BusterSettings.cmake")
@@ -40,6 +40,13 @@ endforeach()
 execute_process(COMMAND "${COMPILER}" check-call-graph ${names} WORKING_DIRECTORY "${IR}" RESULT_VARIABLE status)
 if(NOT status EQUAL 0)
     message(FATAL_ERROR "build.sh check-call-graph: the call graph breaks the no-recursion rule")
+endif()
+
+# buster-ld's unit, buster-ld/buster_ld.ll: the linker's sources again with buster_ld.c's main, so it is checked in a run
+# of its own, against the compiler's allowlist, whose cycles are all the linker's (#5465).
+execute_process(COMMAND "${COMPILER}" check-call-graph buster_ld.ll WORKING_DIRECTORY "${IR}/buster-ld" RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "build.sh check-call-graph: buster-ld's call graph (buster_ld.c) breaks the no-recursion rule")
 endif()
 
 # The wavefront engine's drivers, wavefront/wf_cc.ll and wavefront/wf_driver.ll: each defines main, so each is checked in

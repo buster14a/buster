@@ -10,6 +10,7 @@
 # cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
+# anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
@@ -29,6 +30,7 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# str_prefix.c stringizes string literals, which keep their encoding prefix and spacing (#5448).
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
 # ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
@@ -47,6 +49,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
+anon_member
 brace_depth
 call_abi
 callee_save
@@ -84,6 +87,7 @@ splice_token
 splice_token_crlf
 static_linkage
 str_char
+str_prefix
 str_subscript
 stray
 stream_depth

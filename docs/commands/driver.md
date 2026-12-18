@@ -63,7 +63,8 @@ and the patches wrote other atoms' addresses).
 ## Response files
 
 `buster-ld`, the standalone linker executable (`buster_ld.c`, the CMake target
-`buster-ld`), expands `@file` arguments before it reads its options
+`buster-ld`, which `./build.sh --config Release` builds with the compiler and
+publishes as `build/buster-ld`, #5465), expands `@file` arguments before it reads its options
 (`main_response.c`, #1476). Arguments replace that word in place, including
 after `--`; write `./@name` to name a file whose basename starts with `@`.
 Nested paths use the process's working directory. `build/compiler link-foreign`

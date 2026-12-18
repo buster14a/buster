@@ -6184,7 +6184,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         }
                         else
                         {
-                            const char* s = "";
+                            const char* s;
                             switch (k)
                             {
                                 case WF_TOK_LPAREN: s = "("; break;
@@ -6264,6 +6264,37 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
     return result;
 }
 
+// The encoding prefix of the string literal whose opening quote is at eng->src[soff], copied to dst: `#` keeps a
+// string literal's spelling, prefix included (C17 6.10.3.2; #5448). The lexer drops the prefix token, so it is read
+// back from the bytes before the quote, as wf_str_lit_prefix reads it (an arena copy keeps the prefix byte there with a
+// 0 before it). Returns the prefix's length: 0, 1 (L, u, U) or 2 (u8).
+BUSTER_WF_COLD
+static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_t* dst)
+{
+    uint32_t result = 0u;
+    const uint8_t* const src = eng->src;
+    if (soff >= 3u)
+    {
+        const uint8_t c1 = src[soff - 1u];
+        const uint8_t c2 = src[soff - 2u];
+        const uint8_t c3 = src[soff - 3u];
+        const bool id2 = (c2 >= 'a' && c2 <= 'z') || (c2 >= 'A' && c2 <= 'Z') || (c2 >= '0' && c2 <= '9') || c2 == '_';
+        const bool id3 = (c3 >= 'a' && c3 <= 'z') || (c3 >= 'A' && c3 <= 'Z') || (c3 >= '0' && c3 <= '9') || c3 == '_';
+        if ((c1 == 'L' || c1 == 'U' || c1 == 'u') && !id2)
+        {
+            dst[0] = c1;
+            result = 1u;
+        }
+        else if (c1 == '8' && c2 == 'u' && !id3)
+        {
+            dst[0] = 'u';
+            dst[1] = '8';
+            result = 2u;
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t count, uint32_t src_off, uint8_t flags)
 {
@@ -6284,6 +6315,7 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
         const uint32_t sl = wf_pp_spell_tok_cold(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
         if (toks[i].kind == WF_TOK_STR)
         {
+            w += wf_pp_str_prefix_cold(eng, toks[i].data, buf + w);
             for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
             {
                 if (sp[j] == '\\' || sp[j] == '"')
@@ -15303,6 +15335,53 @@ static inline uint8_t wf_pp_space_flag_at(
     return res;
 }
 
+// wf_pp_space_flag_at for string literal token ti, whose spelling starts at its encoding prefix, before the quote its
+// data names (#5448): `f(L"x")` stringizes as "f(L\"x\")" and `x L"y"` keeps its space.
+BUSTER_WF_COLD
+static uint8_t wf_pp_str_space_flag_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti)
+{
+    uint8_t pre[2];
+    const uint32_t plen = wf_pp_str_prefix_cold(eng, datas[ti], pre);
+    uint8_t res = BUSTER_WF_PP_SPACE;
+    if (plen == 0u)
+    {
+        res = wf_pp_space_flag_at(eng, kinds, datas, ti);
+    }
+    else
+    {
+        const uint32_t cur = datas[ti] - plen;
+        const uint8_t pk = kinds[ti - 1u];
+        const bool cur_off = cur > eng->cur_src_start && datas[ti] < eng->cur_src_end;
+        uint32_t prev_len = 0u;
+        if (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)
+        {
+            prev_len = wf_punct_tok_len(pk);
+        }
+        else if (pk == WF_TOK_STR && datas[ti - 1u] >= eng->cur_src_start && datas[ti - 1u] < eng->cur_src_end)
+        {
+            prev_len = (uint32_t)(wf_scan_string(eng->src, datas[ti - 1u], eng->cur_src_end) - datas[ti - 1u]);
+        }
+        const bool prev_off = prev_len != 0u &&
+                              datas[ti - 1u] >= eng->cur_src_start &&
+                              datas[ti - 1u] + prev_len < eng->cur_src_end;
+        if (cur_off && prev_off)
+        {
+            res = (datas[ti - 1u] + prev_len != cur) ? BUSTER_WF_PP_SPACE : 0u;
+        }
+        else if (cur_off)
+        {
+            const uint8_t b = eng->src[cur - 1u];
+            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        }
+        else if (prev_off)
+        {
+            const uint8_t b = eng->src[datas[ti - 1u] + prev_len];
+            res = (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v' || b == '/') ? BUSTER_WF_PP_SPACE : 0u;
+        }
+    }
+    return res;
+}
+
 // Out-of-line bulk 64-token AVX-512 SoA copy (keeps wf_pp_expand_subtile_cold compact in L1I!).
 BUSTER_WF_WARM_FE
 static void wf_soa_copy_large(
@@ -15501,8 +15580,19 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             }
             if (ti > as && w > 1u && buf[w - 1u] != ' ')
             {
-                const uint8_t sp_fl = src_is_body ? (eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE)
-                                                  : wf_pp_space_flag_at(eng, kinds, datas, ti);
+                uint8_t sp_fl = 0u;
+                if (src_is_body)
+                {
+                    sp_fl = eng->pp_tok_flags[ti] & BUSTER_WF_PP_SPACE;
+                }
+                else if (BUSTER_UNLIKELY(k == WF_TOK_STR))
+                {
+                    sp_fl = wf_pp_str_space_flag_cold(eng, kinds, datas, ti);
+                }
+                else
+                {
+                    sp_fl = wf_pp_space_flag_at(eng, kinds, datas, ti);
+                }
                 if (sp_fl != 0u)
                 {
                     buf[w++] = ' ';
@@ -15533,6 +15623,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             }
             if (k == WF_TOK_STR)
             {
+                w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
                 for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
                 {
                     if (sp[j] == '\\' || sp[j] == '"')

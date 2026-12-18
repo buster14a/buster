@@ -11568,7 +11568,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         }
 
         // Primary expression at cur_s.
-        uint32_t post_start = cur_e;
+        uint32_t post_start;
         if (kinds[cur_s] == WF_TOK_LPAREN)
         {
             // Check compound literal `(T){...}` first.
@@ -12068,6 +12068,113 @@ static uint32_t wf_init_scalar_excess_end_cold(WfEngine* eng, uint32_t p, uint32
     const uint8_t inner_bd = (uint8_t)(tile->brace_depth[p] - (tile->kind[p] == WF_TOK_LBRACE ? 1u : 0u));
     const uint32_t rb = wf_init_find_rbrace_cold(tile->kind, tile->brace_depth, p, limit, (uint8_t)(inner_bd - 1u));
     return rb < limit ? rb + 1u : limit;
+}
+
+// The field after `fi` in a positional initializer walk, past `fi`'s union siblings, as both walkers step.
+static uint32_t wf_init_field_after_cold(WfEngine* eng, uint32_t fi)
+{
+    const WfStructField f = eng->struct_fields[fi];
+    uint32_t nxt = f.next_field;
+    if (!wf_ty_is_bitfield(f.field_type) && wf_type_byte_size_fast(eng, f.field_type) > 0u)
+    {
+        while (nxt != 0u && eng->struct_fields[nxt].byte_off <= f.byte_off && !wf_ty_is_bitfield(eng->struct_fields[nxt].field_type))
+        {
+            nxt = eng->struct_fields[nxt].next_field;
+        }
+    }
+    return nxt;
+}
+
+// The anonymous struct or union member whose fields `wf_flatten_anon_members_cold` copied into the struct `parent_sid`
+// from `taken` on, or 0. The member's struct was made inside the parent's body, after it, and the copies were appended
+// right after the member's own fields, so its last field is `taken - 1` and the run from `taken` repeats its fields.
+static uint32_t wf_init_anon_member_sid_cold(WfEngine* eng, uint32_t parent_sid, uint32_t taken)
+{
+    uint32_t asid = 0u;
+    for (uint32_t c = parent_sid + 1u; c <= eng->struct_count && asid == 0u; c += 1u)
+    {
+        const WfStructInfo* const ci = &eng->structs[c];
+        if (ci->first_field != 0u && ci->last_field + 1u == taken)
+        {
+            const uint32_t abase = eng->struct_fields[taken].byte_off - eng->struct_fields[ci->first_field].byte_off;
+            uint32_t pf = taken;
+            uint32_t cf = ci->first_field;
+            while (cf != 0u && pf != 0u && eng->struct_fields[pf].field_id == eng->struct_fields[cf].field_id &&
+                   eng->struct_fields[pf].field_type == eng->struct_fields[cf].field_type &&
+                   eng->struct_fields[pf].byte_off == abase + eng->struct_fields[cf].byte_off)
+            {
+                pf = eng->struct_fields[pf].next_field;
+                cf = eng->struct_fields[cf].next_field;
+            }
+            asid = cf == 0u ? c : 0u;
+        }
+    }
+    return asid;
+}
+
+// A brace-enclosed initializer at the position of an anonymous struct or union member initializes the whole member
+// (C17 6.7.2.1p13, 6.7.9p17), but the member's fields are flattened into its parent's (wf_flatten_anon_members_cold),
+// so the walk's positional target is the member's first field. When the struct frame `fr`'s field just taken for
+// `*target_off` and `target_ty` starts such a member, this returns the member's type, moves `*target_off` to the
+// member and `fr` past its fields; otherwise it returns 0 and the braces hold a scalar (#5474).
+static uint32_t wf_init_anon_member_cold(WfEngine* eng, WfInitFrame* fr, int32_t* target_off, uint32_t target_ty)
+{
+    uint32_t result = 0u;
+    const uint32_t sid = (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    if (fr->is_struct && sid != 0u && sid <= eng->struct_count)
+    {
+        // The field taken is the first at this offset and type from which the walk stepped to `fr->cur_fi`.
+        const uint32_t rel = (uint32_t)(*target_off - fr->base_off);
+        uint32_t taken = 0u;
+        for (uint32_t fi = eng->structs[sid].first_field; fi != 0u && taken == 0u; fi = eng->struct_fields[fi].next_field)
+        {
+            if (eng->struct_fields[fi].byte_off == rel && eng->struct_fields[fi].field_type == target_ty &&
+                wf_init_field_after_cold(eng, fi) == fr->cur_fi)
+            {
+                taken = fi;
+            }
+        }
+        const uint32_t asid = taken != 0u ? wf_init_anon_member_sid_cold(eng, sid, taken) : 0u;
+        if (asid != 0u)
+        {
+            const uint32_t abase = rel - eng->struct_fields[eng->structs[asid].first_field].byte_off;
+            uint32_t nxt = taken;
+            for (uint32_t ci = eng->structs[asid].first_field; ci != 0u && nxt != 0u; ci = eng->struct_fields[ci].next_field)
+            {
+                nxt = eng->struct_fields[nxt].next_field;
+            }
+            // In a union the member's siblings follow it at the same offset.
+            while (nxt != 0u && eng->struct_fields[nxt].byte_off <= abase && !wf_ty_is_bitfield(eng->struct_fields[nxt].field_type))
+            {
+                nxt = eng->struct_fields[nxt].next_field;
+            }
+            fr->cur_fi = nxt;
+            *target_off = fr->base_off + (int32_t)abase;
+            result = BUSTER_WF_TY_STRUCT | ((asid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
+        }
+    }
+    return result;
+}
+
+// wf_init_local_mem_cold's braced element, whose `{` is at `p - 1`, for `st[sp - 1]`'s target: when the braces open
+// an anonymous member, this puts its braced frame at `st[sp]` and returns true (#5474).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_anon_frame_local_cold(WfEngine* eng, WfInitFrame* st, uint32_t sp, uint32_t p, int32_t target_off, uint32_t target_ty)
+{
+    bool pushed = false;
+    // A designated element ends its designator with `=` before the `{`, a positional one follows `,` or `{`.
+    const uint8_t before = p >= 2u ? eng->tile->kind[p - 2u] : (uint8_t)WF_TOK_COMMA;
+    if (sp < 16u && (before == WF_TOK_COMMA || before == WF_TOK_LBRACE))
+    {
+        int32_t aoff = target_off;
+        const uint32_t aty = wf_init_anon_member_cold(eng, &st[sp - 1u], &aoff, target_ty);
+        if (aty != 0u)
+        {
+            st[sp] = wf_make_init_frame_cold(eng, aoff, aty, true);
+            pushed = true;
+        }
+    }
+    return pushed;
 }
 
 // Qword/dword/word/byte-packed local string-array initializer emission (#5275).
@@ -13059,7 +13166,6 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 {
                                     if (cfr->count != 0u && cfr->idx >= cfr->count)
                                     {
-                                        bi = rb.length;
                                         break;
                                     }
                                     toff = cfr->base_off + (int32_t)(cfr->idx * cfr->stride);
@@ -13070,7 +13176,6 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 {
                                     if (cfr->cur_fi == 0u)
                                     {
-                                        bi = rb.length;
                                         break;
                                     }
                                     const WfStructField f = eng->struct_fields[cfr->cur_fi];
@@ -13360,6 +13465,12 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         if (scalar_braced)
                         {
                             p += 1u;
+                            // Unless the braces open an anonymous struct or union member (#5474).
+                            if (BUSTER_UNLIKELY(wf_init_anon_frame_local_cold(eng, st, sp, p, target_off, target_ty)))
+                            {
+                                sp += 1u;
+                                continue;
+                            }
                         }
                         const uint32_t es = p;
                         if (pe_known > es && !scalar_braced)
@@ -15528,6 +15639,33 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
     return result;
 }
 
+// wf_init_global_step_cold's braced element, whose `{` is at `p - 1`, for `st[*sp_io - 1]`'s target: when the braces
+// open an anonymous member, this pushes its braced frame, counts the bytes it covers past `data_off` in `*written_io`
+// and returns true. The walker passes `sp` and `written` by address, which keeps its own code as it was (#5474).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_anon_frame_global_cold(
+    WfEngine* eng, WfInitFrame* st, uint32_t* sp_io, uint32_t p, uint32_t target_off, uint32_t target_ty,
+    uint32_t data_off, uint32_t* written_io)
+{
+    bool pushed = false;
+    const uint32_t sp = *sp_io;
+    // A designated element ends its designator with `=` before the `{`, a positional one follows `,` or `{`.
+    const uint8_t before = p >= 2u ? eng->tile->kind[p - 2u] : (uint8_t)WF_TOK_COMMA;
+    if (sp < 16u && (before == WF_TOK_COMMA || before == WF_TOK_LBRACE))
+    {
+        int32_t aoff = (int32_t)target_off;
+        const uint32_t aty = wf_init_anon_member_cold(eng, &st[sp - 1u], &aoff, target_ty);
+        if (aty != 0u)
+        {
+            const uint32_t end = ((uint32_t)aoff - data_off) + wf_push_init_frame_inline(eng, &st[sp], aoff, aty, true);
+            *written_io = end > *written_io ? end : *written_io;
+            *sp_io = sp + 1u;
+            pushed = true;
+        }
+    }
+    return pushed;
+}
+
 BUSTER_WF_COLD
 static uint32_t wf_init_global_step_cold(
     WfEngine* eng, WfInitFrame st[16], uint32_t* sp_io,
@@ -16007,6 +16145,11 @@ static uint32_t wf_init_global_step_cold(
         if (scalar_braced)
         {
             p += 1u;
+            // Unless the braces open an anonymous struct or union member (#5474).
+            if (BUSTER_UNLIKELY(wf_init_anon_frame_global_cold(eng, st, &sp, p, target_off, target_ty, data_off, &written)))
+            {
+                continue;
+            }
         }
         const uint32_t val_p = p;
         for (uint32_t ri = 0u; ri < range_cnt; ri += 1u)
