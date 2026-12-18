@@ -107,8 +107,7 @@ ISA, and output ABI separate. The host needs the complete AVX-512 feature set
 is the default, `znver5` selects approved benchmark builds and `vector` is CI's
 explicit target. The host choice is made at build time, outside compiler hot paths.
 Do not add other host operating systems. Broader output targets and extra
-applications are outside the current scope; but the x86 encoder encodes 16- and
-32-bit modes' instructions too, as the owner asked.
+applications are outside the current scope.
 
 ## Repository identity
 
@@ -329,14 +328,11 @@ From the repository root, on the approved Linux Ryzen 7 9700X host:
 ./build.sh check-call-graph --config Release
 ./build/compiler test-profile
 ./build/compiler test-parallel
-./build/compiler test-x86-encoder
 ./build/compiler test-baked-tables
-./build/compiler benchmark-x86-encoder
 ./build/compiler test-lanes
 ./build/compiler benchmark-lanes
 ./build/compiler test-link
 ./build/compiler test-object-writer --cross-check
-./build/compiler benchmark-object-writer
 ./build/compiler test-import --cross-check
 ./build/compiler benchmark-import
 ./build/compiler test-executable
@@ -378,9 +374,8 @@ index](docs/commands/README.md#detailed-sections).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
-- `test-object-writer, benchmark-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
+- `test-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
 - `test-oracle-cache, BUSTER_ORACLE_CACHE` — `oracle_cache.c` — [guide](docs/commands/oracle-cache.md).
 - `parallel, test-parallel, test-tool` — `parallel.c`, `test_tool.c` — [guide](docs/commands/parallel.md).
 - `dev.sh, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf, buster-wf-cc, wf_gates, wf_bench` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).
-- `test-x86-encoder, benchmark-x86-encoder` — `x86_64_encoder.c` — [guide](docs/commands/x86-encoder.md).

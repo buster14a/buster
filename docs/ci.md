@@ -773,9 +773,10 @@ builds that each test their own binary.
 
 **Evidence and verdict.** Before its suite, an item's candidate confirms that
 `host_isa.h` takes the build's target and runs the vector kernel check
-(`tools/ci/vector-kernels.sh`): `test-x86-encoder`'s semantic checks of the
-vector encoder, which must pass on this CPU (until #5156 deleted the lexer,
-`benchmark-lexer` on `x86_64_encoder.c`).
+(`tools/ci/vector-kernels.sh`): `test-link`'s checks of the link
+representation, whose programs the vector encoder encodes, which must pass on
+this CPU (`test-x86-encoder` until #5383 deleted it; until #5156 deleted the
+lexer, `benchmark-lexer` on `x86_64_encoder.c`).
 Once every step passed, it uploads its evidence
 (`-evidence-ITEM`): the probe's verdict and CPU, its decision, the target,
 `host-vector 1` (`host_isa.h` took it), the kernels' run, its item and configuration, the
@@ -1287,7 +1288,7 @@ Every `9700x.yml` run has an `evidence` job, which must succeed:
   plain-only source or missing vector qualification also keeps the full native inventory.
   The snapshot and manual full dispatch also run the full native inventory.
 
-  The smoke (`tools/ci/znver5-smoke.tests`) runs `test-x86-encoder`,
+  The smoke (`tools/ci/znver5-smoke.tests`) runs `test-link`,
   `test-baked-tables` and `test-executable`; its C lexer and deferred checker
   cases went with the C compile path (#5156).
   The full hosted inventory covers the broader compiler suite on the same

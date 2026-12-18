@@ -355,14 +355,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "link",
         .unit = "link_benchmark.c",
     },
-    {
-        .name = "object-writer",
-        .unit = "object_writer_benchmark.c",
-    },
-    {
-        .name = "x86-encoder",
-        .unit = "x86_64_encoder_benchmark.c",
-    },
 };
 
 #define BUSTER_CHANGES_BENCHMARK_COUNT (sizeof(changes_benchmarks) / sizeof(changes_benchmarks[0]))
@@ -1600,7 +1592,7 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "documentation alone",
         .files = "docs/ci.md AGENTS.md docs/notes.txt",
         .outputs_false = "code performance baselines foreign",
-        .unmeasured = "link x86-encoder",
+        .unmeasured = "link lanes",
     },
     {
         // #2053: runtime fixtures and their catalogs are under tests/, never Markdown, which counts as documentation.
@@ -1642,7 +1634,7 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/x86_64_encoder.c",
         .outputs_true = "code",
         .outputs_false = "baselines foreign",
-        .measured = "x86-encoder foreign-strings",
+        .measured = "foreign-strings",
     },
     {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
@@ -2403,7 +2395,7 @@ static void changes_test_sources(ChangesTest* test, const char* root)
         }
         closedir(listing);
     }
-    changes_expect(test, sources.count > 100, "the sources", text_c(directory));
+    changes_expect(test, sources.count > 50, "the sources", text_c(directory));
     for (uint32_t i = 0; i < BUSTER_CHANGES_BENCHMARK_COUNT; i += 1)
     {
         const char* name = changes_benchmarks[i].name;
@@ -2947,7 +2939,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 11 && assigned == cases && groups.count == 3;
+    valid = valid && cases == 9 && assigned == cases && groups.count == 3;
     return valid;
 }
 

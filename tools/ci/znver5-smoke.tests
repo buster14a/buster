@@ -1,7 +1,7 @@
 # Nightly backlog states whose exact commit passed the full hosted vector gate (#2033).
 # The 9700X runs the measured compiler, using the same commands and CPU grants as correctness.tests.
-== Test the x86-64 encoder
-"$BUSTER_COMPILER" test-x86-encoder
+== Test the link representation [8 CPUs]
+"$BUSTER_COMPILER" test-link
 == Test the backend's baked tables
 "$BUSTER_COMPILER" test-baked-tables
 == Test the direct path's executables [2 CPUs]

@@ -40,7 +40,6 @@
 #: peak 54 Test the oracle cache
 #: peak 111 Test the runner
 #: peak 22 Test the external tools' diagnostics
-#: peak 35 Test the x86-64 encoder
 #: peak 33 Test the backend's baked tables
 #: peak 24 Test zlib decompression of debug sections against gzip's streams
 #: peak 83 Test the import path
@@ -58,7 +57,6 @@
 23.7 Test the oracle cache
 21.5 Test the runner
 3.1 Test the external tools' diagnostics
-5.6 Test the x86-64 encoder
 0.9 Test the backend's baked tables
 8.8 Test zlib decompression of debug sections against gzip's streams
 3.1 Test zstd decompression of debug sections against the reference encoder's frames

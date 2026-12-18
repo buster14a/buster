@@ -4,7 +4,7 @@
 static void check_ownership_structure_fixtures(void)
 {
     static const OwnershipUnits units = {
-        .names = { "main.c", "main_unit_link.c", "main_unit_assembler.c" },
+        .names = { "main.c", "main_unit_link.c", "main_unit_executable.c" },
         .count = 3,
     };
     static const char base[] = "static int shared(void) { return 1; }\n";
@@ -28,8 +28,8 @@ static void check_ownership_structure_fixtures(void)
         { "standalone fallback", "static int shared(void) { return 1; }\n#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK\nstatic int private(void) { return 2; }\n#endif\n", true, true },
         { "private macro", "static int shared(void) { return 1; }\n#if BUSTER_UNIT == BUSTER_UNIT_LINK\n#define BUSTER_PRIVATE_DATA 3\n#endif\n", true, true },
         { "private elif", "static int shared(void) { return 1; }\n#if 0\n#elif BUSTER_UNIT == BUSTER_UNIT_LINK\nstatic int private(void) { return 2; }\n#endif\n", true, true },
-        { "private conjunction", "static int shared(void) { return 1; }\n#if defined(BUSTER_UNIT) && (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && !BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER))\nstatic int private(void) { return 2; }\n#endif\n", true, true },
-        { "widened private span", "static int shared(void) { return 1; }\n#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)\nstatic int leak(void) { return 3; }\n#endif\n", false, true },
+        { "private conjunction", "static int shared(void) { return 1; }\n#if defined(BUSTER_UNIT) && (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && !BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE))\nstatic int private(void) { return 2; }\n#endif\n", true, true },
+        { "widened private span", "static int shared(void) { return 1; }\n#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)\nstatic int leak(void) { return 3; }\n#endif\n", false, true },
         { "negated owner", "static int shared(void) { return 1; }\n#if BUSTER_UNIT != BUSTER_UNIT_LINK\nstatic int leak(void) { return 3; }\n#endif\n", false, true },
         { "unknown host predicate", "static int shared(void) { return 1; }\n#if BUSTER_HOST_VECTOR\nstatic int leak(void) { return 3; }\n#endif\n", false, true },
         { "unknown host else", "static int shared(void) { return 1; }\n#if BUSTER_HOST_VECTOR\n#else\nstatic int leak(void) { return 3; }\n#endif\n", false, true },
@@ -68,11 +68,11 @@ static void check_ownership_structure_fixtures(void)
 static void check_ownership_include_fixtures(void)
 {
     static const OwnershipUnits units = {
-        .names = { "main.c", "main_unit_link.c", "main_unit_assembler.c" },
+        .names = { "main.c", "main_unit_link.c", "main_unit_executable.c" },
         .count = 3,
     };
     static const OwnershipException shared[] = {
-        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_assembler.c", "shared helper negative fixture", 0 },
+        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_executable.c", "shared helper negative fixture", 0 },
     };
     OwnershipGraph graph = {
         .files = {
@@ -128,7 +128,7 @@ static void check_ownership_include_fixtures(void)
 static void check_ownership_exception_fixtures(void)
 {
     static const OwnershipUnits units = {
-        .names = { "main.c", "main_unit_link.c", "main_unit_assembler.c" },
+        .names = { "main.c", "main_unit_link.c", "main_unit_executable.c" },
         .count = 3,
     };
     const OwnershipGraph graph = {
@@ -137,7 +137,7 @@ static void check_ownership_exception_fixtures(void)
     };
     static const OwnershipException cases[] = {
         { "src/buster/compiler/shared_test.c", 0, "no automatic all-unit exception", 0 },
-        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_assembler.c", 0, 0 },
+        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_executable.c", 0, 0 },
         { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_link.c", "duplicate owner", 0 },
         { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_unknown.c", "unknown owner", 0 },
     };

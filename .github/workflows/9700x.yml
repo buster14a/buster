@@ -1206,34 +1206,14 @@ jobs:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
         run: bash tools/ci/campaign.sh begin "$BUSTER_CAMPAIGN_BLOCK"
 
-      - name: Benchmark the x86-64 encoder
-        id: c008
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-encoder,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c008
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-x86-encoder
-
       - name: Benchmark the lanes
         id: c013
         # It pins each lane to an allowed CPU of its own.
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')) }}
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c013
         shell: bash tools/ci/campaign-step.sh {0}
         run: ./build/compiler benchmark-lanes
-
-      - name: Benchmark the object writer
-        id: c018
-        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',object-writer,')) }}
-        env:
-          BUSTER_CAMPAIGN_CASE: c018
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: |
-          cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
-          taskset -c "$cpu" ./build/compiler benchmark-object-writer
 
       - name: Benchmark the import path
         id: c020

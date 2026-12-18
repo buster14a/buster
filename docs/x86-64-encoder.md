@@ -1,5 +1,12 @@
 # The x86-64 encoder
 
+> **What is left of it (#5383).** `main` keeps `x86_encode`, its form table and its 64-bit templates: the link tests'
+> and benchmarks' generated programs (`link_program.c`) are encoded with it. Nothing else used the encoder once the C
+> compile path (#5156) and the assembler (#5383) were gone, so #5383 deleted its tests and benchmark
+> (`test-x86-encoder`, `benchmark-x86-encoder`) and the functions nothing kept reaches: the scalar `encode_one`,
+> validation, `x86_measure`, the 32-bit-address and APX variants, and the 16- and 32-bit modes' encoders. The text
+> below is the design and its measurements as they were, with those parts.
+
 `src/buster/compiler/x86_64_encoder.c` turns a section (or a chunk of one) of
 selected machine instructions into machine code: legacy and REX forms (x87 with
 its waiting forms, MMX, 3DNow!, SSE to SSE4.2, AES-NI, SHA, GFNI, MPX, VIA's and

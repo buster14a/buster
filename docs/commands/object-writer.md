@@ -13,8 +13,7 @@ requirements. [Command index](README.md).
   unit's functions, `ObjectOptions.debug`, went in #5361 with `debug.c`, the
   one producer.) `object_writer_test.c`
   holds its tests (`main.c` includes it; `./build/compiler
-  test-object-writer` runs them), and `object_writer_benchmark.c` provides
-  `benchmark-object-writer`.
+  test-object-writer` runs them). Its benchmark went in #5383.
 
 ## Object writer tests
 
@@ -95,21 +94,3 @@ removed at the end unless `--keep`. `--seed N` changes the programs. On the
 9700X (binutils 2.47, LLVM 23.1.1, mold 3.0.0, wild 0.10.0 and GCC 16.2.1)
 the checks take about 0.04 s, and 3.7 s with `--cross-check`.
 
-## Object writer benchmark
-
-`./build/compiler benchmark-object-writer [--units N] [--functions N]
-[--filler N] [--function-sections] [--directory DIR] [--seed N]` generates a
-program of `--units` units (64 by default), each of `--functions` workers (200)
-of up to `--filler` filler instructions (40), with 8 globals, 2 thread-locals,
-20 strings and an init and a fini function per unit: by default each unit is
-about one of synth's translation units. It reports, per object, 21-pass medians
-of `object_prepare` (once per link), of `object_build` alone (with cycles,
-instructions and IPC), and of writing each object to a file in `--directory`
-(`$TMPDIR` or `/tmp`) over the one from the pass before (in place) and as a new
-file, each against its floor: the same system calls without the writer's
-`fstat`. Each way writes files of its own and the ways take turns going first,
-since rewriting pages just written costs less. Run it pinned to one CPU, and
-with `--directory` on each file system to measure;
-`docs/object-writer-and-linker.md` ("The object writer (`-c`)") has the numbers
-for tmpfs and btrfs. The default 9700X job runs it after the tests, pinned to
-one allowed CPU; like the others, its measurements are informational.

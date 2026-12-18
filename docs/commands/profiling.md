@@ -43,7 +43,7 @@ $p build
 ```sh
 $p build --config Develop --jobs 4
 $p build --trace --report --config Develop --jobs 4
-$p build --trace --report --config Develop --target buster_main_unit_assembler
+$p build --trace --report --config Develop --target buster_main_unit_link
 ```
 
 Keep configuration, job count and timing options fixed between edits. The first

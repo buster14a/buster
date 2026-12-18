@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 # A one-item draw on an already qualified CPU, through the real kernel evidence producer (tools/ci/vector-kernels.sh)
-# and the real verdict (tools/ci/vector-draw.sh): a stand-in compiler whose test-x86-encoder passes, then reports a
+# and the real verdict (tools/ci/vector-draw.sh): a stand-in compiler whose test-link passes, then reports a
 # difference and fails, then crashes. Only the passing run may record the item's kernels, and only it passes the verdict.
 set -euo pipefail
 work=$(mktemp -d)
@@ -13,7 +13,7 @@ unset GITHUB_STEP_SUMMARY BUSTER_DRAW_ROW
 export BUSTER_COMPILER="$work/compiler"
 cat > "$BUSTER_COMPILER" << 'SH'
 #!/usr/bin/env bash
-[ "$#" -eq 1 ] && [ "$1" = test-x86-encoder ] || { echo "stand-in compiler: unexpected arguments: $*" >&2; exit 2; }
+[ "$#" -eq 1 ] && [ "$1" = test-link ] || { echo "stand-in compiler: unexpected arguments: $*" >&2; exit 2; }
 echo 'templates against the builder: 32768 entries and their marked copies, 0 differ'
 case "${BUSTER_TEST_VECTOR_SEED:?}" in
     control) exit 0 ;;
@@ -41,11 +41,11 @@ for seed in control mismatch crash; do
     result=0
     bash tools/ci/vector-draw.sh verdict "$records" > "$work/verdict.log" 2>&1 || result=$?
     if [ "$seed" = control ]; then
-        [ "$status" = 0 ] && [ "$result" = 0 ] && grep -Fxq $'kernels\ttest-x86-encoder: passed' "$draw/record" ||
+        [ "$status" = 0 ] && [ "$result" = 0 ] && grep -Fxq $'kernels\ttest-link: passed' "$draw/record" ||
             { cat "$work/kernels.log" "$work/verdict.log"; exit 1; }
     else
         [ "$status" = 1 ] && [ "$result" = 1 ] &&
-            grep -Fq 'test-x86-encoder failed on this CPU' "$work/kernels.log" &&
+            grep -Fq 'test-link failed on this CPU' "$work/kernels.log" &&
             ! grep -q '^kernels' "$draw/record" &&
             grep -Fq 'Item(s) n1 have no single passing' "$work/verdict.log" ||
             { cat "$work/kernels.log" "$work/verdict.log"; exit 1; }

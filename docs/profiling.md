@@ -46,7 +46,7 @@ The noise sets which comparison to use.
 
   ```sh
   ./build/compiler ab --rounds 15 --cpu 2 --lock ~/buster-fast-bench/exclusive.sh ../main ../mine \
-      -- benchmark-x86-encoder --only x86_encode_64 -- benchmark-x86-encoder --vector --only x86_encode_64
+      -- benchmark-import -- benchmark-import
   ```
 
   Each TREE is a checkout with its own `build/compiler` (or an executable), and each `--` starts an argument list. Every
@@ -99,8 +99,8 @@ The noise sets which comparison to use.
 
   ```sh
   shifts="0 688 1376 2064 2752 3440"
-  (cd ../main && ./build.sh shifts ../shifts/main main_unit_assembler.c $shifts)
-  ./build.sh shifts ../shifts/mine main_unit_assembler.c $shifts
+  (cd ../main && ./build.sh shifts ../shifts/main main_unit_executable.c $shifts)
+  ./build.sh shifts ../shifts/mine main_unit_executable.c $shifts
   builds=()
   for b in main:main mine:mine main-again:main; do
       for s in $shifts; do builds+=(--build "${b%%:*}" "../shifts/${b#*:}/compiler-$s"); done
@@ -205,7 +205,7 @@ fixup interface's latency problems apart. Once its mispredictions were gone, the
 ### The hot loop: `hot-loops`
 
 ```sh
-perf record -o hot.data -e cycles:u -c 100003 -- taskset -c 2 ./build/compiler benchmark-x86-encoder --only x86_encode_64
+perf record -o hot.data -e cycles:u -c 100003 -- taskset -c 2 ./build/compiler benchmark-import
 perf script -i hot.data -F ip,sym,symoff,dsoff > hot.txt
 objdump -d -p --no-show-raw-insn build/compiler > compiler.dis
 ./build/compiler hot-loops x86_encode_64 compiler.dis hot.txt
@@ -274,7 +274,7 @@ operations at its 560 spills and reloads on the C library corpus.
 Zen 5 records the last branches (`perf record -j any,u`), with whether each was mispredicted:
 
 ```sh
-perf record -j any,u -e cycles:u -c 100003 -o lbr.data -- taskset -c 2 ./build/compiler benchmark-x86-encoder --only x86_encode_64
+perf record -j any,u -e cycles:u -c 100003 -o lbr.data -- taskset -c 2 ./build/compiler benchmark-import
 perf script -i lbr.data -F brstack > brstack.txt
 perf script -i lbr.data --show-mmap-events | grep -m1 'r-xp.*build/compiler'
 objdump -d --no-show-raw-insn build/compiler > compiler.dis

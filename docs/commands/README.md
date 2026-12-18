@@ -44,12 +44,11 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `dev.sh build, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
-| `test-object-writer, benchmark-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
+| `test-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
 | `parallel, test-parallel, test-tool` | `parallel.c`, `test_tool.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-wf-cc, wf_gates, wf_bench` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
-| `test-x86-encoder, benchmark-x86-encoder` | `x86_64_encoder.c` | [x86-encoder](x86-encoder.md) |
 
 ## Detailed sections
 
@@ -66,13 +65,10 @@ The original section titles are retained in their owning guides.
 - [The parallel runner](parallel.md#the-parallel-runner).
 - [Test tool probing](parallel.md#test-tool-probing).
 - [The oracle cache](oracle-cache.md#the-oracle-cache).
-- [x86-64 encoder tests](x86-encoder.md#x86-64-encoder-tests).
-- [x86-64 encoder benchmark](x86-encoder.md#x86-64-encoder-benchmark).
 - [Lane tests](lanes.md#lane-tests).
 - [Lane benchmark](lanes.md#lane-benchmark).
 - [Link representation tests](link.md#link-representation-tests).
 - [Object writer tests](object-writer.md#object-writer-tests).
-- [Object writer benchmark](object-writer.md#object-writer-benchmark).
 - [Import tests](import.md#import-tests).
 - [Import benchmark](import.md#import-benchmark).
 - [Direct executable tests](executable.md#direct-executable-tests).

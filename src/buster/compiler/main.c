@@ -26,8 +26,6 @@
 // share no static variable with its callers' units: main.c's units have one lane context (lane.c), and ./build.sh
 // check-call-graph checks the rest (call_graph.c).
 #define BUSTER_UNIT_DRIVER 0
-#define BUSTER_UNIT_X86 1
-#define BUSTER_UNIT_ASSEMBLER 2
 #define BUSTER_UNIT_LINK 3
 #define BUSTER_UNIT_EXECUTABLE 4
 #define BUSTER_UNIT_DYNAMIC 5
@@ -90,12 +88,9 @@
 #include "buster/compiler/test_tool.c"
 #endif
 
-// The x86-64 encoder and its tests, for the test-x86-encoder command. Its benchmark is another translation unit.
+// The x86-64 encoder, which encodes the link tests' and benchmarks' generated programs (link_program.c). Its own tests
+// and benchmark went in #5383.
 #include "buster/compiler/x86_64_encoder.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-#include "buster/compiler/x86_64_encoder_test.c"
-#endif
-int run_x86_encoder_benchmark(int argc, char** argv);
 
 // The lane base layer (groups of threads, and the arenas they allocate from) and its tests, for the test-lanes command.
 // Its benchmark is another translation unit.
@@ -126,10 +121,9 @@ int run_lane_benchmark(int argc, char** argv);
 // The object writer (ET_REL objects from the link representation) and its tests, for the test-object-writer command.
 // Its benchmark is another translation unit.
 #include "buster/compiler/object_writer.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86) || BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
 #include "buster/compiler/object_writer_test.c"
 #endif
-int run_object_writer_benchmark(int argc, char** argv);
 
 // The import path's readers (ELF objects, archives, shared libraries and linker scripts into the link representation),
 // the search for the C runtime's files, and their tests, for the test-import command.
@@ -183,9 +177,9 @@ int run_link_benchmark(int argc, char** argv);
 int run_floors_benchmark(int argc, char** argv);
 int run_floors_input_tests(void);
 
-// bake-tables (#590): the encoder's table written into this executable's own file, built, by build.sh, from this unit
-// (baked.h).
-#if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
+// bake-tables (#590): the encoder's table written into this executable's own file, built, by build.sh, from the
+// driver's unit, which defines it (baked.h).
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
 #include "buster/compiler/baked.c"
 #endif
 
@@ -211,8 +205,6 @@ int run_floors_input_tests(void);
 #endif
 
 // The other units' main_command, each in its own unit (at the top).
-int main_unit_x86(int argc, char** argv, bool* found);
-int main_unit_assembler(int argc, char** argv, bool* found);
 int main_unit_link(int argc, char** argv, bool* found);
 int main_unit_executable(int argc, char** argv, bool* found);
 int main_unit_dynamic(int argc, char** argv, bool* found);
@@ -239,14 +231,6 @@ static __attribute__((unused)) void main_driver_test_interfaces(void)
 }
 #endif
 
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-// The x86 unit reads the object writer's tests for their ELF views; the link unit checks the file reader's callers.
-static __attribute__((unused)) void main_object_test_interfaces(void)
-{
-    (void)&object_test_read_file;
-}
-#endif
-
 // Runs the command argv[1] names if it is one of this unit's (*found). Each branch first tests the unit whose code it
 // is, so that the other units' branches fold to false (at the top). noinline keeps this function's frame, the tests'
 // locals, out of main's.
@@ -259,26 +243,16 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     {
         *found = false;
     }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "bake-tables") == 0)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "bake-tables") == 0)
     {
         result = run_bake_command(argc - 1, argv + 1);
     }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER) && argc >= 2 && strcmp(argv[1], "test-baked-tables") == 0)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-baked-tables") == 0)
     {
         result = run_baked_tables_test(argc - 1, argv + 1);
     }
 #endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_X86)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_X86) && argc >= 2 && strcmp(argv[1], "test-x86-encoder") == 0)
-    {
-        result = run_x86_encoder_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-x86-encoder") == 0)
-    {
-        result = run_x86_encoder_benchmark(argc - 1, argv + 1);
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-lanes") == 0)
     {
@@ -299,10 +273,6 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
         result = run_object_writer_tests(argc - 2, argv + 2);
     }
 #endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-object-writer") == 0)
-    {
-        result = run_object_writer_benchmark(argc - 1, argv + 1);
-    }
 #if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-import") == 0)
     {
@@ -486,14 +456,6 @@ static int main_driver(int argc, char** argv)
     }
     if (!found)
     {
-        result = main_unit_x86(argc, argv, &found);
-    }
-    if (!found)
-    {
-        result = main_unit_assembler(argc, argv, &found);
-    }
-    if (!found)
-    {
         result = main_unit_link(argc, argv, &found);
     }
     if (!found)
@@ -581,16 +543,6 @@ int main(int argc, char** argv)
         result = main_driver(argc, argv);
     }
     return result;
-}
-#elif BUSTER_UNIT == BUSTER_UNIT_X86
-int main_unit_x86(int argc, char** argv, bool* found)
-{
-    return main_command(argc, argv, found);
-}
-#elif BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER
-int main_unit_assembler(int argc, char** argv, bool* found)
-{
-    return main_command(argc, argv, found);
 }
 #elif BUSTER_UNIT == BUSTER_UNIT_LINK
 int main_unit_link(int argc, char** argv, bool* found)

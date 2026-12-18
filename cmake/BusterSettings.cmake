@@ -78,14 +78,10 @@ endfunction()
 # another BUSTER_UNIT) and the benchmarks and measurements that are units of their own.
 set(BUSTER_SOURCES
     src/buster/compiler/main.c
-    src/buster/compiler/main_unit_x86.c
-    src/buster/compiler/main_unit_assembler.c
     src/buster/compiler/main_unit_link.c
     src/buster/compiler/main_unit_executable.c
     src/buster/compiler/main_unit_dynamic.c
-    src/buster/compiler/x86_64_encoder_benchmark.c
     src/buster/compiler/lane_benchmark.c
-    src/buster/compiler/object_writer_benchmark.c
     src/buster/compiler/executable_benchmark.c
     src/buster/compiler/import_benchmark.c
     src/buster/compiler/link_benchmark.c
@@ -98,9 +94,9 @@ set(BUSTER_SOURCES
 # its log has no times for them yet; with times (Ninja 1.12 and later), it starts the longest path first itself. A new
 # source goes where its time puts it.
 set(BUSTER_COMPILE_ORDER
-    main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c main_unit_x86.c
-    link_benchmark.c executable_benchmark.c main_unit_assembler.c foreign_benchmark.c x86_64_encoder_benchmark.c
-    import_benchmark.c object_writer_benchmark.c lane_benchmark.c floors_benchmark.c)
+    main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c
+    link_benchmark.c executable_benchmark.c foreign_benchmark.c
+    import_benchmark.c lane_benchmark.c floors_benchmark.c)
 
 # The sources' indices in BUSTER_SOURCES, in BUSTER_COMPILE_ORDER's order, into `output`. Fails, naming it, for two
 # sources of one file name, which the order couldn't tell apart, for a file that the order names twice or that isn't a
@@ -514,8 +510,7 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
 # --only references (executable_benchmark.c) and takes its stand-in, as it takes a scalar build's refusal (#4481).
 # Develop builds floors_benchmark.c, which also holds test-floors-input's tests.
 set(BUSTER_DEVELOP_ON_DEMAND
-    x86_64_encoder_benchmark.c lane_benchmark.c object_writer_benchmark.c executable_benchmark.c import_benchmark.c
-    link_benchmark.c foreign_benchmark.c)
+    lane_benchmark.c executable_benchmark.c import_benchmark.c link_benchmark.c foreign_benchmark.c)
 
 # The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
 # tree too (#4617): Develop's on-demand units. The correctness inventory runs none of their commands, and on the hosted

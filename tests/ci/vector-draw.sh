@@ -455,7 +455,7 @@ evidence()
     [ -n "$product" ] || { if [ "${item:1}" = 1 ]; then product="built $sha"; else product="installed $sha"; fi; }
     mkdir -p "$records/$p-$at-evidence-$item"
     record "$level" "$candidate" "Intel Xeon 8370C" qualified "$records/$p-$at-evidence-$item/record"
-    printf 'decision\t%s\ntarget\t-march=x86-64-v4\nhost-vector\t1\nkernels\ttest-x86-encoder: passed\nitem\t%s\nconfiguration\t%s\nshard\t%s\nproduct\t%s\nsuite\tpassed\n' \
+    printf 'decision\t%s\ntarget\t-march=x86-64-v4\nhost-vector\t1\nkernels\ttest-link: passed\nitem\t%s\nconfiguration\t%s\nshard\t%s\nproduct\t%s\nsuite\tpassed\n' \
         "$decision" "$item" "$BUSTER_VECTOR_CONFIGURATIONS" "${item:1}" "$product" >> "$records/$p-$at-evidence-$item/record"
     ledger "$p-$at-rest-draw-$level-$candidate" take 0
     if [[ "$product" == installed\ * ]]; then ledger "$p-$at-rest-draw-$level-$candidate" product 0; fi
@@ -521,7 +521,7 @@ for field in cpu target; do
     if verdict; then fail "evidence without $field passes"; fi
 done
 evidence 1 n2 1 5
-sed -i 's/^kernels\t.*/kernels\ttest-x86-encoder: failed/' "$records/$p-1-evidence-n2/record"
+sed -i 's/^kernels\t.*/kernels\ttest-link: failed/' "$records/$p-1-evidence-n2/record"
 if verdict; then fail 'a failed kernel test passes'; fi
 evidence 1 n2 1 5
 evidence 1 n1 1 3 'took n1' "installed $sha"
