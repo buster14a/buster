@@ -550,6 +550,12 @@ static void wf_t1_grow_cold(WfEngine* eng)
             if (new_bytes >= BUSTER_WF_HUGE_PAGE)
             {
                 (void)madvise(raw, new_bytes, MADV_HUGEPAGE);
+                volatile uint8_t* const p = (volatile uint8_t*)raw;
+                for (uint64_t off = 0u; off < new_bytes; off += BUSTER_WF_HUGE_PAGE)
+                {
+                    p[off] = 0u;
+                }
+                p[new_bytes - 1u] = 0u;
             }
             WfT1Set* const new_sets = (WfT1Set*)raw;
             const WfT1Set* const old_sets = eng->t1_sets;
@@ -858,6 +864,12 @@ static void wf_t1s_grow_cold(WfEngine* eng)
             if (new_bytes >= BUSTER_WF_HUGE_PAGE)
             {
                 (void)madvise(raw, new_bytes, MADV_HUGEPAGE);
+                volatile uint8_t* const p = (volatile uint8_t*)raw;
+                for (uint64_t off = 0u; off < new_bytes; off += BUSTER_WF_HUGE_PAGE)
+                {
+                    p[off] = 0u;
+                }
+                p[new_bytes - 1u] = 0u;
             }
             WfT1Set8* const old_sets = eng->t1s_sets;
             WfT1Set8* const new_sets = (WfT1Set8*)raw;
@@ -1361,6 +1373,42 @@ static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
     eng->id_lazy_mode = 0u;
     const uint16_t* const str_len = eng->ident_str_len;
     WfL2Set* const l2_base = eng->l2_idents;
+    if (eng->warm_reset_count == 0u)
+    {
+        // Write-fault fresh MADV_HUGEPAGE hot_slab and l2_idents THPs before the first read probe so Linux maps
+        // writable zeroed THPs directly instead of read-faulting the shared huge zero page then COW-splitting (#5279).
+        if (eng->t1s_used == 0u)
+        {
+            const uint64_t t1s_bytes = ((uint64_t)1u << eng->t1s_shift) * sizeof(WfT1Set8);
+            volatile uint8_t* const p = (volatile uint8_t*)eng->t1s_sets;
+            for (uint64_t off = 0u; off < t1s_bytes; off += BUSTER_WF_HUGE_PAGE)
+            {
+                p[off] = 0u;
+            }
+            if (t1s_bytes >= BUSTER_WF_HUGE_PAGE)
+            {
+                p[t1s_bytes - 1u] = 0u;
+            }
+        }
+        if (eng->t1_used == 0u)
+        {
+            const uint64_t t1_bytes = ((uint64_t)1u << eng->t1_shift) * sizeof(WfT1Set);
+            volatile uint8_t* const p = (volatile uint8_t*)eng->t1_sets;
+            for (uint64_t off = 0u; off < t1_bytes; off += BUSTER_WF_HUGE_PAGE)
+            {
+                p[off] = 0u;
+            }
+            if (t1_bytes >= BUSTER_WF_HUGE_PAGE)
+            {
+                p[t1_bytes - 1u] = 0u;
+            }
+        }
+        if (eng->l2_dirty_count == 0u)
+        {
+            volatile uint8_t* const p = (volatile uint8_t*)l2_base;
+            p[0] = 0u;
+        }
+    }
     for (uint32_t id = 1u; id <= max_id; id += 1u)
     {
         const uint8_t* const p = wf_ident_ptr(eng, id);
