@@ -15408,8 +15408,10 @@ static inline uint32_t wf_init_flat_int_array_avx512(
                         }
                         else
                         {
-                            _mm512_storeu_si512((void*)(dst + idx * 8u), _mm512_cvtepu32_epi64(_mm512_castsi512_si256(vals)));
-                            _mm512_storeu_si512((void*)(dst + (idx + 8u) * 8u), _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(vals, 1)));
+                            // Each value and its comma's data make a qword, whose low half, an int sign-extended, is
+                            // the element (#5451).
+                            _mm512_storeu_si512((void*)(dst + idx * 8u), _mm512_srai_epi64(_mm512_slli_epi64(v0, 32), 32));
+                            _mm512_storeu_si512((void*)(dst + (idx + 8u) * 8u), _mm512_srai_epi64(_mm512_slli_epi64(v1, 32), 32));
                         }
                         idx += 16u;
                         p += 32u;
@@ -15435,7 +15437,8 @@ static inline uint32_t wf_init_flat_int_array_avx512(
                     }
                     else
                     {
-                        const uint64_t v64 = (uint64_t)v;
+                        // An INT token's value is an int: a negative character constant of a macro body (#5451).
+                        const uint64_t v64 = (uint64_t)(int64_t)(int32_t)v;
                         memcpy(dst + boff, &v64, 8u);
                     }
                     idx += 1u;

@@ -9036,16 +9036,17 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 m.tok_start = tstart;
                 m.tok_count = ntok;
 
+                // An INT token's value is an int ('\377' is -1, #5451).
                 if (!is_func && ntok == 2u && tk[tstart] == WF_TOK_MINUS && tk[tstart + 1u] == WF_TOK_INT)
                 {
                     m.flags |= BUSTER_WF_MAC_HAS_INT;
-                    m.const_int_val = -(int64_t)(uint64_t)td[tstart + 1u];
+                    m.const_int_val = -(int64_t)(int32_t)td[tstart + 1u];
                 }
                 else if (!is_func && ntok == 3u && tk[tstart] == WF_TOK_LPAREN &&
                          tk[tstart + 1u] == WF_TOK_INT && tk[tstart + 2u] == WF_TOK_RPAREN)
                 {
                     m.flags |= BUSTER_WF_MAC_HAS_INT;
-                    m.const_int_val = (int64_t)(uint64_t)td[tstart + 1u];
+                    m.const_int_val = (int64_t)(int32_t)td[tstart + 1u];
                 }
             }
 
@@ -13872,7 +13873,8 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             WfPpVal v = { .v = 0, .uns = false };
             if (k == WF_TOK_INT)
             {
-                v.v = (int64_t)(uint64_t)fin[i].data;
+                // An int: a negative character constant of a macro body is an INT token (#5451).
+                v.v = (int64_t)(int32_t)fin[i].data;
             }
             else if (k == WF_TOK_INT64 && fin[i].data < eng->i64_count)
             {
@@ -14344,7 +14346,8 @@ static bool wf_ifx_from_pp(const WfEngine* eng, uint8_t k, uint8_t fl, uint32_t 
     *o = wf_ifx_num(0, false);
     if (k == WF_TOK_INT)
     {
-        o->u.val = (int64_t)(uint64_t)d;
+        // An INT token's value is an int: a negative character constant of a macro body is one (#5451).
+        o->u.val = (int64_t)(int32_t)d;
     }
     else if (k == WF_TOK_INT64)
     {

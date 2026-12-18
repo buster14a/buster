@@ -4272,9 +4272,9 @@ static const uint8_t wf_char_esc_lut[256] = {
 };
 
 // The character constant whose opening quote is at src[pos]: returns the offset past its closing quote and stores its
-// value. One character, a simple escape and a \x escape of one or two digits or an octal one, below 0x80, are read
-// here; the rest go to wf_char_const_cold (#5419): a prefixed constant, which may change their reading, takes this
-// path only when its value is the same.
+// value. One character (a lone byte above 0x7f as a signed char, #5451), a simple escape and a \x escape of one or
+// two digits or an octal one, below 0x80, are read here; the rest go to wf_char_const_cold (#5419): a prefixed
+// constant, which may change their reading, takes this path only when its value is the same.
 static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
 {
     uint64_t p = pos + 1u;
@@ -4314,7 +4314,8 @@ static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t 
     }
     else if (p < len)
     {
-        val = src[p];
+        // A lone byte above 0x7f is not UTF-8: a plain constant takes it as a signed char, as clang does.
+        val = (uint32_t)(int32_t)(int8_t)src[p];
         p += 1u;
     }
     if (BUSTER_LIKELY(p < len && src[p] == '\''))
@@ -5525,8 +5526,13 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                             }
                         }
                     }
-                    else if (sc == '\'' && sp + 2u < 64u && pos + sp + 2u < len &&
-                             src[pos + sp + 1u] != '\\' && src[pos + sp + 2u] == '\'')
+                    // One byte between quotes, other than a backslash, which starts an escape, and a byte above
+                    // 0x7f, a negative plain char ((byte ^ '\\') as an int8_t is 0 or negative for exactly those),
+                    // and the quote not after a word character, which may be its prefix (L, u, U, u8): the rare path
+                    // takes those and decodes a prefix with its constant (#5451). A quote in lane 0 may follow a
+                    // word character at the end of the previous block, so it takes the rare path too.
+                    else if (sc == '\'' && sp - 1u < 61u && ((word >> (sp - 1u)) & 1u) == 0u && pos + sp + 2u < len &&
+                             (int8_t)(src[pos + sp + 1u] ^ '\\') > 0 && src[pos + sp + 2u] == '\'')
                     {
                         sp_lit_off = (uint32_t)(pos + sp);
                         sp_lit_aux = (uint32_t)src[pos + sp + 1u];
@@ -5725,7 +5731,6 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
         else
         {
-            count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, sp_lit_off);
             out_kind[count] = WF_TOK_CHAR;
             out_len[count] = 3u;
             out_data[count] = sp_lit_aux;

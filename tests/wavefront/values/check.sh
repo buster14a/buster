@@ -48,6 +48,9 @@
 # char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
 # (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
 # list compiles under clang and must compile, since a constant clang refuses in an unused macro body is never decoded.
+# char_residual.c (#5451), checked at every tile target too, holds u'a' and U'a' where the lexer's 3-byte path read
+# them, and negative constants of macro bodies in long arrays and #if; prefixed constants holding one byte that is not
+# UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -60,6 +63,7 @@ call_abi
 callee_save
 char_const
 char_const_crlf
+char_residual
 cl_elide
 compact_encode
 cond
@@ -112,6 +116,7 @@ call_abi
 callee_save
 char_const
 char_const_crlf
+char_residual
 cl_elide
 compact_encode
 counter_args
@@ -540,6 +545,7 @@ int x = U'\U00110000';
 int x = U'\ud800';
 int x = U'\u12';
 int x = u8'\x61';
+int x = u8'a';
 int x = u'\xffffa';
 int x = '\x41' + '\xff\xffa';
 void f(void) { switch (0) { case L'ab': break; } }
@@ -552,6 +558,48 @@ UNITS
 if [ "$cc_refused" -ne "$cc_nrefuse" ]; then bad=$((bad + 1)); fi
 printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
 if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
+for p in u U L; do
+    printf 'int x = %s\047\351\047;\n' "$p" > "$out/cc_refuse.c"
+    if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: $p'' holding one byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
+done
+# A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path
+# and off it, in case labels, static initializers and #if. char_raw.c is written here, since the byte is not UTF-8; its
+# values must be clang's.
+printf '%b' 'int cr_raw(int i)\n{\n    int r = 0;\n    switch (i)\n    {\n    case 0: r = \047\351\047; break;\n    case 1: r = \047\200\047 + 1; break;\n    case 2: r=\047\377\047; break;\n    case 3: r = (\047\351\047 < 0); break;\n    case 4: r = \047a\351\047; break;\n    default: r = -1000; break;\n    }\n    return r;\n}\nint cr_raw_case(int v)\n{\n    int r = 0;\n    switch (v)\n    {\n    case \047\351\047: r = 1; break;\n    case \047\200\047: r = 2; break;\n    default: r = -1; break;\n    }\n    return r;\n}\nconst long cr_raw_long[] = { \047\351\047, \047\200\047, 1 };\nconst int cr_raw_int[] = { \047\351\047, \047\377\047 };\nconst signed char cr_raw_schar = \047\351\047;\nunsigned cr_raw_pp(void)\n{\n    unsigned r = 0;\n#if \047\351\047 == -23\n    r |= 1u;\n#endif\n#if \047\200\047 < 0\n    r |= 2u;\n#endif\n    return r;\n}\n' > "$out/char_raw.c"
+cat > "$out/char_raw_main.c" <<'EOF'
+#include <stdio.h>
+int cr_raw(int);
+int cr_raw_case(int);
+unsigned cr_raw_pp(void);
+extern const long cr_raw_long[3];
+extern const int cr_raw_int[2];
+extern const signed char cr_raw_schar;
+int main(void)
+{
+    for (int i = 0; i < 6; i += 1)
+    {
+        printf("raw %d %d\n", i, cr_raw(i));
+    }
+    printf("case %d %d %d %d\n", cr_raw_case(-23), cr_raw_case(233), cr_raw_case(-128), cr_raw_case(128));
+    printf("long %ld %ld %ld int %d %d schar %d pp 0x%x\n", cr_raw_long[0], cr_raw_long[1], cr_raw_long[2], cr_raw_int[0], cr_raw_int[1], cr_raw_schar, cr_raw_pp());
+    return 0;
+}
+EOF
+"$clang" -w -c "$out/char_raw_main.c" -o "$out/char_raw_main.o"
+"$clang" -w -c "$out/char_raw.c" -o "$out/char_raw-clang.o"
+"$clang" "$out/char_raw_main.o" "$out/char_raw-clang.o" -o "$out/char_raw-clang"
+"$out/char_raw-clang" > "$out/char_raw-clang.txt"
+if ! "$cc" -c -w "$out/char_raw.c" -o "$out/char_raw-wf.o"; then
+    echo "char_raw: the wavefront build failed"
+    bad=$((bad + 1))
+else
+    "$clang" "$out/char_raw_main.o" "$out/char_raw-wf.o" -o "$out/char_raw-wf"
+    if ! "$out/char_raw-wf" > "$out/char_raw-wf.txt" || ! cmp -s "$out/char_raw-clang.txt" "$out/char_raw-wf.txt"; then
+        echo "char_raw: values differ from clang's (clang <, wavefront >):"
+        diff "$out/char_raw-clang.txt" "$out/char_raw-wf.txt" | head -20 || true
+        bad=$((bad + 1))
+    fi
+fi
 while IFS= read -r body; do
     printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/cc_accept.c"
     if ! "$clang" -w -c "$out/cc_accept.c" -o "$out/cc_accept.o" 2> /dev/null; then
