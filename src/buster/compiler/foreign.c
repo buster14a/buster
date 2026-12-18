@@ -99,6 +99,7 @@
 //     foreign_winners.
 //   - Running: foreign_lane_main, foreign_run, foreign_release and the accessors.
 
+#include "buster/base.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -3367,7 +3368,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         }
         uint32_t matches[IMPORT_PATTERNS] = { 0 };
         const __mmask8 any_special = _mm512_test_epi64_mask(name_bits, _mm512_set1_epi64(~(1ll << IMPORT_PATTERN_DOT)));
-        if (__builtin_expect(any_special != 0, 0))
+        if (BUSTER_UNLIKELY(any_special != 0))
         {
             for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
             {
@@ -3379,7 +3380,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
             const __m512i prefix4 = _mm512_and_si512(first_bytes, _mm512_set1_epi64(0xffffffffll));
             const __mmask8 lto_cand = (__mmask8)active & (_mm512_cmpeq_epi64_mask(prefix4, _mm512_set1_epi64(0x756e672ell)) |
                                                           _mm512_cmpeq_epi64_mask(prefix4, _mm512_set1_epi64(0x766c6c2ell)));
-            if (__builtin_expect(lto_cand != 0, 0))
+            if (BUSTER_UNLIKELY(lto_cand != 0))
             {
                 uint32_t lto_matches = 0;
                 for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
@@ -3395,7 +3396,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena, ImportRe
         }
         // .note.ABI-tag and its NUL are the name's first 14 bytes; a name that starts .note is rare.
         const uint32_t notes = active & matches[IMPORT_PATTERN_NOTE];
-        if (__builtin_expect(notes != 0, 0) && object->abi_note_section == 0)
+        if (BUSTER_UNLIKELY(notes != 0) && object->abi_note_section == 0)
         {
             const uint32_t abi_note = notes & _mm512_cmpeq_epi64_mask(first_bytes, _mm512_set1_epi64(BUSTER_FOREIGN_ABI_NOTE_WORD0)) &
                                       _mm512_cmpeq_epi64_mask(_mm512_and_si512(second_bytes, _mm512_set1_epi64(BUSTER_FOREIGN_ABI_NOTE_MASK1)),
@@ -4094,7 +4095,7 @@ static bool foreign_symbols_vector(const ForeignCommand* command, const ForeignO
         if (result)
         {
             __m512i final_hash;
-            if (__builtin_expect(wide_mask == 0, 1))
+            if (BUSTER_LIKELY(wide_mask == 0))
             {
                 const __m512i mult = _mm512_set1_epi64((long long)BUSTER_LINK_HASH_MULTIPLIER);
                 __m512i h = _mm512_xor_si512(_mm512_set1_epi64((long long)BUSTER_LINK_HASH_SEED), length_vec);
@@ -5106,7 +5107,7 @@ static inline __attribute__((always_inline)) uint32_t foreign_entry(ForeignTable
                 .defined = BUSTER_FOREIGN_NO_POSITION,
                 .common = BUSTER_FOREIGN_NO_POSITION,
             };
-            if (__builtin_expect(table->owners != 0, 0))
+            if (BUSTER_UNLIKELY(table->owners != 0))
             {
                 table->owners[result] = (ForeignEntryOwner){ 0 };
             }

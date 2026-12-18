@@ -5,8 +5,7 @@
 // trailing slashes removed, so that a path a test spells and a path a tool resolves from its working directory name the
 // same bytes. A value too long for the buffer is returned raw rather than truncated. This thread's buffer, valid until
 // the next call here.
-#ifndef BUSTER_TEST_PATHS_INCLUDED
-#define BUSTER_TEST_PATHS_INCLUDED
+#pragma once
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -97,5 +96,3 @@ static inline __attribute__((unused)) const char* oracle_temporary_directory(voi
     directory[length] = 0;
     return fits ? directory : base;
 }
-
-#endif

@@ -9,8 +9,7 @@
 //
 // Layout: the registers and addressing modes, X86Instruction, the forms (X86Form) and their flags, X86FixupField, and
 // the form table with x86_form_description.
-#ifndef BUSTER_X86_INSTRUCTION_INCLUDED
-#define BUSTER_X86_INSTRUCTION_INCLUDED
+#pragma once
 
 #include <stdint.h>
 
@@ -248,5 +247,3 @@ static inline __attribute__((unused)) const X86FormDescription* x86_form_descrip
     row -= row >= BUSTER_X86_FORM_FS ? BUSTER_X86_FORM_FS : 0;
     return &x86_form_descriptions[row];
 }
-
-#endif

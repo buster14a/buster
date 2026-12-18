@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // One bounded command for campaign.c. The single-threaded caller owns no other children. Like build-budget.c,
 // the supervisor adopts escaped grandchildren and reaps every descendant before returning to the lock owner.
-#ifndef BUSTER_CAMPAIGN_PROCESS_H
-#define BUSTER_CAMPAIGN_PROCESS_H
+#pragma once
 
 #include <dirent.h>
 #include <errno.h>
@@ -369,5 +368,3 @@ static CampaignProcessResult campaign_process_run(char** arguments, const char* 
     }
     return result;
 }
-
-#endif

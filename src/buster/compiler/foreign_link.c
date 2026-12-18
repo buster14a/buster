@@ -19,6 +19,7 @@
 //
 // Layout: API; checked capacities/order; section and local-symbol import; canonical globals; relocation handoff;
 // foreign_link_build. main.c includes this after foreign.c and executable.c.
+#include "buster/base.h"
 
 typedef enum ForeignLinkError
 {
@@ -1383,11 +1384,11 @@ static inline __attribute__((always_inline)) ForeignLinkError foreign_link_add_n
     const uint32_t length = names->length[name];
     const AtomId atom = decision->atom;
     SymbolId symbol = 0;
-    if (__builtin_expect(decision->common_class == 0 && link->names.count < link->names.capacity && link->symbols.count < link->symbols.capacity &&
+    if (BUSTER_LIKELY(decision->common_class == 0 && link->names.count < link->names.capacity && link->symbols.count < link->symbols.capacity &&
                          length != 0 && bytes != 0 && atom < link->atoms.count &&
                          link_symbol_flags_are_valid(decision->flags) && decision->source < BUSTER_LINK_SOURCE_COUNT &&
                          (atom == 0 || link_symbol_fits(link, atom, decision->value, decision->size, decision->flags)) &&
-                         (decision->source != BUSTER_LINK_SOURCE_ABSOLUTE || link_absolute_fits(atom, decision->flags)), 1))
+                         (decision->source != BUSTER_LINK_SOURCE_ABSOLUTE || link_absolute_fits(atom, decision->flags))))
     {
         const NameId named = link->names.count;
         link->names.count = named + 1;
@@ -4414,7 +4415,7 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
                 {
                     hit |= _mm256_cmpeq_epi32_mask(tv, uv[k]);
                 }
-                if (__builtin_expect(hit != 0, 0))
+                if (BUSTER_UNLIKELY(hit != 0))
                 {
                     for (uint32_t m = (uint32_t)hit; m != 0; m &= m - 1)
                     {
@@ -4446,7 +4447,7 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
             {
                 const SymbolId target = out_names[name_ids[i]];
                 dst[i] = target;
-                if (__builtin_expect(target >= untyped->min_sym && target <= untyped->max_sym, 0))
+                if (BUSTER_UNLIKELY(target >= untyped->min_sym && target <= untyped->max_sym))
                 {
                     const uint8_t type = ELF64_ST_TYPE(infos[i]);
                     if (type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
@@ -4483,7 +4484,7 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
                 }
                 const SymbolId target = out_names[name_ids[i]];
                 dst[i] = target;
-                if (__builtin_expect(target >= min_sym && target <= max_sym, 0))
+                if (BUSTER_UNLIKELY(target >= min_sym && target <= max_sym))
                 {
                     const uint8_t type = ELF64_ST_TYPE(infos[i]);
                     if (type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&

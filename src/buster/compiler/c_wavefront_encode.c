@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront Stage 5: 16-Wide Branch-Free AVX-512 x86-64 Encoder + Vectorized ELF64 Writer.
-#ifndef BUSTER_C_WAVEFRONT_ENCODE_C
-#define BUSTER_C_WAVEFRONT_ENCODE_C
+#pragma once
 
 #include "buster/compiler/c_wavefront_base.h"
 
@@ -437,7 +436,7 @@ static uint32_t wf_encode_flush_sib_cold(
         {
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
             {
-                if (__builtin_expect(imm < BUSTER_WF_MAX_LABELS, 1))
+                if (BUSTER_LIKELY(imm < BUSTER_WF_MAX_LABELS))
                 {
                     eng->label_off[imm] = insn_off;
                 }
@@ -448,7 +447,7 @@ static uint32_t wf_encode_flush_sib_cold(
             }
             else if ((fl & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
             {
-                if (__builtin_expect(pc < BUSTER_WF_MAX_PATCHES, 1))
+                if (BUSTER_LIKELY(pc < BUSTER_WF_MAX_PATCHES))
                 {
                     const uint32_t disp_off = insn_off + ilen - 4u;
                     patches[pc++] = (WfBranchPatch){ .text_off = disp_off, .label_id = imm };
@@ -458,7 +457,7 @@ static uint32_t wf_encode_flush_sib_cold(
                     wf_fail_cold(eng, "branch patch capacity exceeded");
                 }
             }
-            else if (__builtin_expect(rc < BUSTER_WF_MAX_RELOCS, 1))
+            else if (BUSTER_LIKELY(rc < BUSTER_WF_MAX_RELOCS))
             {
                 const uint32_t disp_off = op == WF_MOP_CALL_REL32 ? insn_off + 1u : insn_off + 3u;
                 const uint32_t rtype = op == WF_MOP_CALL_REL32 ? R_X86_64_PLT32 : R_X86_64_PC32;
@@ -528,7 +527,7 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t* const restrict label_off = eng->label_off;
         const __m512i v_dummy_lbl = _mm512_set1_epi32(BUSTER_WF_MAX_LABELS);
 
-        if (__builtin_expect((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap, 0))
+        if (BUSTER_UNLIKELY((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap))
         {
             if (!wf_elf_map_grow_text_cold(eng, (uint64_t)text_pos + (uint64_t)padded * 9u + 64u))
             {
@@ -635,7 +634,7 @@ static void wf_encode_flush(WfEngine* eng)
 
                 // Single-bit VPMOVMSKB guard for truly rare formats; 100% branchless inside for LEA_SIB/STORE16/ADD_MI8/SETCC!
                 const uint32_t rare_bits = (uint32_t)_mm_movemask_epi8(lwfmt_b16);
-                if (__builtin_expect(rare_bits != 0u, 0))
+                if (BUSTER_UNLIKELY(rare_bits != 0u))
                 {
                     const __m512i v_slo = _mm512_srli_epi32(v_slo_sh16, 16);
                     const __m512i v_aux = _mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15));
@@ -656,7 +655,7 @@ static void wf_encode_flush(WfEngine* eng)
                     }
 
                     const __mmask16 km_rare = (__mmask16)rare_bits & ~km_lea;
-                    if (__builtin_expect(km_rare != 0, 0))
+                    if (BUSTER_UNLIKELY(km_rare != 0))
                     {
                         const __mmask16 km_s16 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_STORE_DISP16));
                         const __m512i f5_lo = _mm512_ternarylogic_epi32(
@@ -697,7 +696,7 @@ static void wf_encode_flush(WfEngine* eng)
                         out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, s_hi);
 
                         const __mmask16 km_div = km_rare & ~(km_s16 | km_ami8 | km_setcc);
-                        if (__builtin_expect(km_div != 0, 0))
+                        if (BUSTER_UNLIKELY(km_div != 0))
                         {
                             const __mmask16 km_idiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_CDQ_IDIV));
                             const __m512i d_lo = _mm512_or_si512(
@@ -725,7 +724,7 @@ static void wf_encode_flush(WfEngine* eng)
                 // x86-64 ModRM rm==4 (RSP/R12) on base+disp32 memory ops requires a mandatory SIB byte 0x24 after ModRM!
                 const __mmask16 km_sib_op = (__mmask16)(_mm512_cmpeq_epi32_mask(v_op1, _mm512_set1_epi32(0x80)) & ~km_ctrl);
                 const __mmask16 km_sib = _mm512_mask_cmpeq_epi32_mask(km_sib_op, v_slo_sh16, _mm512_set1_epi32(4 << 16));
-                if (__builtin_expect(km_sib != 0, 0))
+                if (BUSTER_UNLIKELY(km_sib != 0))
                 {
                     text_pos = wf_encode_flush_sib_cold(eng, b, text_pos, km_sib, out_lo, out_hi, len_b16, &pc, &rc);
                     continue;
@@ -754,7 +753,7 @@ static void wf_encode_flush(WfEngine* eng)
                 // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[BUSTER_WF_MAX_LABELS]!
                 const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
                 const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
-                if (__builtin_expect(km_lbl != km_lbl_raw, 0))
+                if (BUSTER_UNLIKELY(km_lbl != km_lbl_raw))
                 {
                     wf_fail_cold(eng, "label capacity exceeded");
                 }
@@ -771,7 +770,7 @@ static void wf_encode_flush(WfEngine* eng)
                 label_off[(uint32_t)lid23] = (uint32_t)loff23;
                 label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
                 const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
-                if (__builtin_expect(n_lbl > 4u, 0))
+                if (BUSTER_UNLIKELY(n_lbl > 4u))
                 {
                     uint32_t lids[16] __attribute__((aligned(64)));
                     uint32_t loffs[16] __attribute__((aligned(64)));
@@ -793,7 +792,7 @@ static void wf_encode_flush(WfEngine* eng)
                 _mm512_storeu_si512((void*)(patches + pc), _mm512_maskz_compress_epi64((__mmask8)km_br, bp0));
                 _mm512_storeu_si512((void*)(patches + pc + n_br0), _mm512_maskz_compress_epi64((__mmask8)(km_br >> 8), bp1));
                 pc += n_br;
-                if (__builtin_expect(pc >= patch_cap, 0))
+                if (BUSTER_UNLIKELY(pc >= patch_cap))
                 {
                     eng->patch_count = pc;
                     if (wf_grow_patches_cold(eng))
@@ -827,7 +826,7 @@ static void wf_encode_flush(WfEngine* eng)
                     };
                     rc += (uint32_t)(sp_rel != 0u);
                     uint32_t sp1 = sp_rel & (sp_rel - 1u);
-                    if (__builtin_expect(sp1 != 0u, 0))
+                    if (BUSTER_UNLIKELY(sp1 != 0u))
                     {
                         while (sp1 != 0u)
                         {
@@ -849,7 +848,7 @@ static void wf_encode_flush(WfEngine* eng)
                             rc += 1u;
                         }
                     }
-                    if (__builtin_expect(rc >= reloc_cap, 0))
+                    if (BUSTER_UNLIKELY(rc >= reloc_cap))
                     {
                         eng->reloc_count = rc;
                         if (wf_grow_relocs_cold(eng))
@@ -896,7 +895,7 @@ static inline __attribute__((always_inline)) void wf_emit_mop_fast(WfEngine* eng
 
 static inline __attribute__((always_inline)) void wf_maybe_flush_mops(WfEngine* eng)
 {
-    if (__builtin_expect(eng->mop_count >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
+    if (BUSTER_UNLIKELY(eng->mop_count >= BUSTER_WF_MOP_MID_FLUSH_AT))
     {
         wf_encode_flush(eng);
     }
@@ -907,7 +906,7 @@ static inline void wf_emit_mop(WfEngine* eng, uint64_t mop)
     const uint32_t c = eng->mop_count;
     eng->mops[c] = mop;
     eng->mop_count = c + 1u;
-    if (__builtin_expect(c + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
+    if (BUSTER_UNLIKELY(c + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT))
     {
         wf_encode_flush(eng);
     }
@@ -919,7 +918,7 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u32(WfEngine* eng,
     const uint32_t mc = eng->mop_count;
     wf_store_mop32(eng, mc, (n << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
     eng->mop_count = mc + 1u;
-    if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
+    if (BUSTER_UNLIKELY(mc + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT))
     {
         wf_encode_flush(eng);
     }
@@ -932,7 +931,7 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng,
     {
         wf_store_mop32(eng, mc, (n << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)w);
         eng->mop_count = mc + 1u;
-        if (__builtin_expect(mc + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
+        if (BUSTER_UNLIKELY(mc + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT))
         {
             wf_encode_flush(eng);
         }
@@ -942,7 +941,7 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng,
         wf_store_mop32(eng, mc, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)w);
         wf_store_mop32(eng, mc + 1u, ((n - 4u) << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)(w >> 32));
         eng->mop_count = mc + 2u;
-        if (__builtin_expect(mc + 2u >= BUSTER_WF_MOP_MID_FLUSH_AT, 0))
+        if (BUSTER_UNLIKELY(mc + 2u >= BUSTER_WF_MOP_MID_FLUSH_AT))
         {
             wf_encode_flush(eng);
         }
@@ -956,7 +955,7 @@ static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
     if (n != 0u)
     {
         const uint32_t nmops = (n + 3u) >> 2;
-        if (__builtin_expect(eng->mop_count + nmops + 8u >= BUSTER_WF_MOP_RING_CAP, 0))
+        if (BUSTER_UNLIKELY(eng->mop_count + nmops + 8u >= BUSTER_WF_MOP_RING_CAP))
         {
             wf_encode_flush(eng);
         }
@@ -992,15 +991,15 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n, uint32_t disp_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
     wf_encode_flush(eng);
-    if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u > (uint64_t)eng->text_cap, 0))
+    if (BUSTER_UNLIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u > (uint64_t)eng->text_cap))
     {
         (void)wf_elf_map_grow_text_cold(eng, (uint64_t)eng->text_used + (uint64_t)n + 64u);
     }
-    if (__builtin_expect(eng->reloc_count >= eng->reloc_cap, 0))
+    if (BUSTER_UNLIKELY(eng->reloc_count >= eng->reloc_cap))
     {
         (void)wf_grow_relocs_cold(eng);
     }
-    if (__builtin_expect((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < eng->reloc_cap, 1))
+    if (BUSTER_LIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < eng->reloc_cap))
     {
         const uint32_t base_off = eng->text_used;
         memcpy(eng->text + base_off, bytes, n);
@@ -1121,11 +1120,11 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
 static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* eng, uint32_t ident_id, uint16_t shndx, uint32_t value, uint32_t size, uint8_t bind, uint8_t type)
 {
     uint32_t idx = 0u;
-    if (__builtin_expect(eng->sym_count >= eng->sym_cap, 0))
+    if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
     {
         (void)wf_grow_syms_cold(eng);
     }
-    if (__builtin_expect(eng->sym_count < eng->sym_cap, 1))
+    if (BUSTER_LIKELY(eng->sym_count < eng->sym_cap))
     {
         idx = eng->sym_count;
         const uint32_t aoff = eng->ident_asm_off[ident_id];
@@ -1152,7 +1151,7 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
 {
     uint32_t result;
     bool done = false;
-    if (__builtin_expect(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off, 0))
+    if (BUSTER_UNLIKELY(eng->data_reloc_count > 0u && data_off <= eng->data_reloc_max_off))
     {
         for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
         {
@@ -1169,11 +1168,11 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     }
     if (!done)
     {
-        if (__builtin_expect(eng->data_reloc_count >= eng->data_reloc_cap, 0))
+        if (BUSTER_UNLIKELY(eng->data_reloc_count >= eng->data_reloc_cap))
         {
             (void)wf_grow_data_relocs_cold(eng);
         }
-        if (__builtin_expect(eng->data_reloc_count < eng->data_reloc_cap, 1))
+        if (BUSTER_LIKELY(eng->data_reloc_count < eng->data_reloc_cap))
         {
             if (data_off > eng->data_reloc_max_off)
             {
@@ -1201,7 +1200,7 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
 BUSTER_WF_PRESERVE_MOST
 static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 {
-    if (!__builtin_expect(eng->data_reloc_count == 0u || data_off > eng->data_reloc_max_off, 1))
+    if (!BUSTER_LIKELY(eng->data_reloc_count == 0u || data_off > eng->data_reloc_max_off))
     {
         for (uint32_t i = eng->data_reloc_count; i > 0u; i -= 1u)
         {
@@ -1260,7 +1259,7 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
         __m512i s2;
         __m512i s3;
         __mmask16 m_store = 0xffffu;
-        if (__builtin_expect(full, 1))
+        if (BUSTER_LIKELY(full))
         {
             s0 = _mm512_load_si512((const void*)(syms + si));
             s1 = _mm512_load_si512((const void*)(syms + si + 4u));
@@ -1290,7 +1289,7 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
         const __mmask16 m_sh = _mm512_mask_cmpeq_epi32_mask(m_check, _mm512_and_si512(v_meta, v_mask24), v_want_lt);
         const __mmask16 m_lt = _mm512_mask_cmpneq_epu32_mask(m_sh, v_val, v_max);
         const __m512i v_out = _mm512_mask_mov_epi32(v_max, m_lt, v_val);
-        if (__builtin_expect(full, 1))
+        if (BUSTER_LIKELY(full))
         {
             _mm512_store_si512((void*)(loc_off + si), v_out);
         }
@@ -1305,7 +1304,7 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
                 min_lt = si + (uint32_t)__builtin_ctz((uint32_t)m_lt);
             }
             max_lt = si + 31u - (uint32_t)__builtin_clz((uint32_t)m_lt);
-            if (__builtin_expect(_mm512_mask_cmpgt_epu32_mask(m_lt, v_val, v_half_lim) != 0u, 0))
+            if (BUSTER_UNLIKELY(_mm512_mask_cmpgt_epu32_mask(m_lt, v_val, v_half_lim) != 0u))
             {
                 large_text = true;
             }
@@ -1338,7 +1337,7 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
             __m512i r2;
             __m512i r3;
             __mmask16 m_valid = 0xffffu;
-            if (__builtin_expect(full, 1))
+            if (BUSTER_LIKELY(full))
             {
                 r0 = _mm512_load_si512((const void*)(relocs + i));
                 r1 = _mm512_load_si512((const void*)(relocs + i + 4u));
@@ -1384,7 +1383,7 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
                 {
                     const __m512i v_disp = _mm512_add_epi32(_mm512_sub_epi32(v_tval, v_off), v_add);
                     const __mmask16 m_add_ok = _mm512_mask_cmpge_epi32_mask((__mmask16)m_fold, _mm512_add_epi32(v_add, v_half_lim), v_zero);
-                    if (__builtin_expect(large_text || (uint32_t)m_add_ok != m_fold, 0))
+                    if (BUSTER_UNLIKELY(large_text || (uint32_t)m_add_ok != m_fold))
                     {
                         uint32_t m_chk = large_text ? m_fold : (m_fold & ~(uint32_t)m_add_ok);
                         while (m_chk != 0u)
@@ -1432,7 +1431,7 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
                 const __m512i z1 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 8), r1);
                 const __m512i z2 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 16), r2);
                 const __m512i z3 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 24), r3);
-                if (__builtin_expect(full, 1))
+                if (BUSTER_LIKELY(full))
                 {
                     // Because out_pos <= i and each quarter keeps <= 4 entries, p3 + 4 <= i + 16 <= nrel.
                     const uint32_t p0 = out_pos;
@@ -1650,10 +1649,10 @@ static bool wf_build_elf(WfEngine* eng)
             }
             for (uint32_t i = 1u; i < sym_end; i += 1u)
             {
-                if (__builtin_expect(i + 8u < sym_end, 1))
+                if (BUSTER_LIKELY(i + 8u < sym_end))
                 {
                     const uint32_t pnoff = eng->syms[i + 8u].name_off;
-                    if (__builtin_expect((pnoff & BUSTER_WF_IDENT_SRC_BIT) != 0u, 1))
+                    if (BUSTER_LIKELY((pnoff & BUSTER_WF_IDENT_SRC_BIT) != 0u))
                     {
                         const uint32_t pid = pnoff & ~BUSTER_WF_IDENT_SRC_BIT;
                         __builtin_prefetch(wf_ident_ptr(eng, pid), 0, 0);
@@ -1668,7 +1667,7 @@ static bool wf_build_elf(WfEngine* eng)
                 {
                     const uint8_t* nm = NULL;
                     uint32_t sl = 0u;
-                    if (__builtin_expect((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u, 1))
+                    if (BUSTER_LIKELY((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u))
                     {
                         const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
                         nm = wf_ident_ptr(eng, id);
@@ -1682,9 +1681,9 @@ static bool wf_build_elf(WfEngine* eng)
                     if (nm != NULL)
                     {
                         const uint32_t nl = sl + 1u;
-                        if (__builtin_expect(strtab_w + nl <= strtab_max, 1))
+                        if (BUSTER_LIKELY(strtab_w + nl <= strtab_max))
                         {
-                            if (__builtin_expect(strtab_off + strtab_w + nl > map_lim, 0))
+                            if (BUSTER_UNLIKELY(strtab_off + strtab_w + nl > map_lim))
                             {
                                 if (!wf_elf_map_ensure_cold(eng, strtab_off + strtab_w + nl, 32768u))
                                 {
@@ -1706,7 +1705,7 @@ static bool wf_build_elf(WfEngine* eng)
                     }
                 }
                 uint16_t esh = s->shndx;
-                if (__builtin_expect(esh >= BUSTER_WF_SH_TDATA, 0))
+                if (BUSTER_UNLIKELY(esh >= BUSTER_WF_SH_TDATA))
                 {
                     esh = (esh == BUSTER_WF_SH_TDATA) ? (uint16_t)sh_tdata : (uint16_t)sh_tbss;
                 }
@@ -1727,7 +1726,7 @@ static bool wf_build_elf(WfEngine* eng)
                 const uint32_t comment_off = shstrtab_off + shstrtab_size;
                 const uint32_t shdr_off = (comment_off + comment_size + 7u) & ~7u;
                 const uint32_t total_size = shdr_off + sh_count * (uint32_t)sizeof(Elf64_Shdr);
-                if (__builtin_expect(total_size > map_lim, 0))
+                if (BUSTER_UNLIKELY(total_size > map_lim))
                 {
                     ok = wf_elf_map_ensure_cold(eng, total_size, 4096u);
                 }
@@ -1836,5 +1835,3 @@ static bool wf_build_elf(WfEngine* eng)
     }
     return ok && !eng->failed;
 }
-
-#endif

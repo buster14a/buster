@@ -52,6 +52,34 @@ inherit its portability layers, build system, or performance-acceptance machiner
   provide a layout map using greppable symbol names rather than line numbers.
   Comments explain *why* and non-obvious safety constraints, not obvious C.
 
+## Base header and branch hints
+
+- `src/buster/base.h` is the shared internal base header, included as
+  `"buster/base.h"`. It owns freestanding C basics and project-wide definitions
+  modules need everywhere: currently `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`,
+  and the branch-prediction macros below. New or edited code includes it
+  instead of repeating those standard includes; a module that already reaches
+  it through its owning header needs no second include, and migration of
+  existing includes is opportunistic.
+- Keep `base.h` minimal. Add a definition only when it is project-wide, has no
+  OS, host-ISA, or module-specific dependency, and has no better owner. OS and
+  host headers (such as `src/buster/compiler/host_isa.h`), module types (such as
+  `src/buster/compiler/string8.h`), and subsystem macros stay in their owning
+  headers. Shared standard C basics, project-wide compiler attributes, and
+  shared project types may be admitted under this rule; do not add
+  compatibility layers for other compilers or hosts.
+- Project headers use `#pragma once`, not `#ifndef` include guards. Test
+  fixture headers under `tests/` that deliberately exercise include guards are
+  test data and keep their guards.
+- Prefer `BUSTER_LIKELY(condition)` and `BUSTER_UNLIKELY(condition)` for branch
+  expectations. `BUSTER_EXPECT(condition, truth)` is the underlying spelling
+  for an explicit expected value. Each macro evaluates `condition` once,
+  returns its value, and uses `truth` only as a compile-time 0/1 layout hint,
+  never as a correctness requirement. Do not call `__builtin_expect` directly
+  in project code. Add or change a hint only with measured evidence from the
+  9700X, such as generated assembly or runtime counts, and do not add a hint
+  where it does not change a branch.
+
 ## Explicit control flow
 
 - Use **one `return` per function**, at the end. Compute a result and converge

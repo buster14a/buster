@@ -83,6 +83,7 @@
 //     link_fixup_fields_valid, link_check_fixup_range, link_check_own_fixups, link_check_fixups, link_check_first,
 //     link_check_symbols, link_check_priorities, link_check_atom_fixups and link_check.
 
+#include "buster/base.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -96,8 +97,6 @@
 #define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
 #endif
 #define BUSTER_INLINE static inline __attribute__((always_inline))
-#define BUSTER_LIKELY(x) __builtin_expect(!!(x), 1)
-#define BUSTER_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
 // The linkage of the linker's entry points that main.c's units compile in one of them, their home, and call there
 // (main.c), in the modules that build on this file (import.c, runtime.c and executable.c): a unit of its own, such as
@@ -1036,7 +1035,7 @@ static __m512i link_hash_batch_rows2(const __m512i* rows0, const __m512i* rows1,
     const uint64_t first_steps = max_words < BUSTER_LINK_HASH_BATCH ? max_words : BUSTER_LINK_HASH_BATCH;
     __m512i mixed = link_hash_mix_steps(seeded, words, word_counts, 0, first_steps);
     __m512i result;
-    if (__builtin_expect(max_words <= BUSTER_LINK_HASH_BATCH, 1))
+    if (BUSTER_LIKELY(max_words <= BUSTER_LINK_HASH_BATCH))
     {
         result = link_hash_finish_vector(mixed);
     }

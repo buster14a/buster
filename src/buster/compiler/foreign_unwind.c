@@ -19,6 +19,7 @@
 // The adapter must separately translate references TO .eh_frame, including section-symbol-plus-addend expressions,
 // and symbol extents spanning removed records. An STT_SECTION symbol at zero names the compact section, even when
 // its first original record was removed. No terminator is synthesized; an all-discarded section stays empty.
+#include "buster/base.h"
 
 typedef enum ForeignUnwindError
 {
@@ -309,7 +310,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
         }
         else
         {
-            if (__builtin_expect(built.record_count == record_capacity, 0))
+            if (BUSTER_UNLIKELY(built.record_count == record_capacity))
             {
                 const uint32_t grown = record_capacity * 2;
                 ForeignUnwindRecord* next_records = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, ForeignUnwindRecord, grown);
@@ -341,7 +342,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
                 .auxiliary = UINT64_MAX,
                 .lsda = 0xff,
             };
-            if (__builtin_expect(length == 0, 0))
+            if (BUSTER_UNLIKELY(length == 0))
             {
                 for (uint64_t at = offset + 4; at < input->bytes.length; at += 1)
                 {
@@ -371,7 +372,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
                 uint32_t parent = last_cie_index;
                 uint8_t encoding = last_cie_lsda;
                 uint8_t aux_width = last_cie_aux_width;
-                if (__builtin_expect(cie == last_cie_offset && last_cie_index < r, 1))
+                if (BUSTER_LIKELY(cie == last_cie_offset && last_cie_index < r))
                 {
                     valid = length >= 13;
                 }
@@ -391,7 +392,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
                     uint64_t position = offset + 16;
                     uint64_t augmentation = 0;
                     const uint64_t end = offset + record->length;
-                    if (__builtin_expect(position < end && bytes[position] < 0x80, 1))
+                    if (BUSTER_LIKELY(position < end && bytes[position] < 0x80))
                     {
                         augmentation = bytes[position];
                         position += 1;
