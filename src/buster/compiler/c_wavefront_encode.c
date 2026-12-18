@@ -1580,9 +1580,39 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
 // The file driver can supply .data directly from its slab at write time.
 // Memory consumers always get the contiguous SysV x86-64 ET_REL object.
 __attribute__((noinline))
-static bool wf_build_elf(WfEngine* eng)
+// `#pragma weak` (#5303): each global symbol of a name in pragma_weak_ids is bound STB_WEAK, defined or not, as clang
+// binds a name the pragma named before any declaration of it; a static one fails the compile, as it does in clang.
+BUSTER_WF_COLD
+static void wf_apply_pragma_weak_cold(WfEngine* eng)
+{
+    for (uint32_t si = 0u; si < eng->sym_count; si += 1u)
+    {
+        WfObjSym* const sym = &eng->syms[si];
+        if ((sym->name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u)
+        {
+            const uint32_t id = sym->name_off & ~BUSTER_WF_IDENT_SRC_BIT;
+            bool weak = false;
+            for (uint32_t i = 0u; i < eng->pragma_weak_count; i += 1u)
+            {
+                weak = weak || eng->pragma_weak_ids[i] == id;
+            }
+            if (weak && sym->bind == STB_LOCAL)
+            {
+                wf_fail_cold(eng, "#pragma weak names a static function or object");
+            }
+            sym->bind = (weak && sym->bind == STB_GLOBAL) ? STB_WEAK : sym->bind;
+        }
+    }
+}
+
+// Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
+static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
     wf_flush_and_patch_tile(eng);
+    if (BUSTER_UNLIKELY(eng->pragma_weak_count != 0u))
+    {
+        wf_apply_pragma_weak_cold(eng);
+    }
     bool ok = !eng->failed;
     if (ok)
     {

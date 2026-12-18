@@ -2086,6 +2086,13 @@ struct WfEngine
     uint32_t cur_dir_canon_next;
     bool cur_dir_has_dotdot;
     char out_dir_path[8][256];
+    // Names `#pragma weak` made weak before any declaration of theirs (#5303); wf_build_elf binds their global
+    // symbols STB_WEAK.
+#define BUSTER_WF_MAX_PRAGMA_WEAK 64u
+// A WF_TOK_PRAGMA_PACK whose code has this bit is a #pragma weak, with NAME's ident id below it.
+#define BUSTER_WF_PRAGMA_WEAK_BIT 0x80000000u
+    uint32_t pragma_weak_count;
+    uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)

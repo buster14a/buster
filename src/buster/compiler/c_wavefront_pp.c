@@ -12801,15 +12801,90 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
     return code;
 }
 
+// Pragmas that change the object (#5303), with the keyword at kw_s (kw_len bytes) and its operands from p to next.
+// `weak NAME` returns NAME's ident id for a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id, which lowering
+// takes in token order where it takes a pack. Clang's own
+// result depends on what of NAME was emitted before the pragma, so lowering takes it only before any declaration of
+// NAME and fails the compile otherwise; `weak NAME = ALIAS` fails too. `GCC visibility push(default)` and `pop` change
+// nothing; any other visibility, `redefine_extname`, `ms_struct on`, `clang section` and `clang attribute` fail the
+// compile, naming the pragma. Returns 0 for every pragma but a weak one.
+BUSTER_WF_COLD
+static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t kw_len, uint64_t p, uint64_t next)
+{
+    const uint8_t* const src = eng->src;
+    uint32_t weak_id = 0u;
+    p = wf_pp_skip_ws(src, p, next);
+    const uint64_t ns = p;
+    while (p < next && wf_pp_is_ident_cont(src[p]))
+    {
+        p += 1u;
+    }
+    const uint32_t nlen = (uint32_t)(p - ns);
+    const uint64_t after = wf_pp_skip_ws(src, p, next);
+    if (kw_len == 4u && memcmp(src + kw_s, "weak", 4u) == 0)
+    {
+        if (nlen == 0u)
+        {
+            wf_fail_cold(eng, "#pragma weak takes a name");
+        }
+        else if (after < next && src[after] == '=')
+        {
+            wf_fail_cold(eng, "#pragma weak NAME = ALIAS is not supported");
+        }
+        else
+        {
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                wf_hdr_rec_abort_cold(eng);
+            }
+            eng->pp_dyn_unit_bound = true;
+            weak_id = wf_pp_intern_raw(eng, src + ns, nlen);
+        }
+    }
+    else if (kw_len == 3u && memcmp(src + kw_s, "GCC", 3u) == 0 && nlen == 10u && memcmp(src + ns, "visibility", 10u) == 0)
+    {
+        uint64_t v = after;
+        const uint64_t vs = v;
+        while (v < next && wf_pp_is_ident_cont(src[v]))
+        {
+            v += 1u;
+        }
+        const bool push = v - vs == 4u && memcmp(src + vs, "push", 4u) == 0;
+        uint64_t a = wf_pp_skip_ws(src, v, next);
+        a = (a < next && src[a] == '(') ? wf_pp_skip_ws(src, a + 1u, next) : next;
+        const bool dflt = push && a + 7u <= next && memcmp(src + a, "default", 7u) == 0;
+        if (push && !dflt)
+        {
+            wf_fail_cold(eng, "#pragma GCC visibility push other than default is not supported");
+        }
+    }
+    else if (kw_len == 16u && memcmp(src + kw_s, "redefine_extname", 16u) == 0)
+    {
+        wf_fail_cold(eng, "#pragma redefine_extname is not supported");
+    }
+    else if (kw_len == 9u && memcmp(src + kw_s, "ms_struct", 9u) == 0 && !(nlen == 3u && memcmp(src + ns, "off", 3u) == 0) &&
+             !(nlen == 5u && memcmp(src + ns, "reset", 5u) == 0))
+    {
+        wf_fail_cold(eng, "#pragma ms_struct is not supported");
+    }
+    else if (kw_len == 5u && memcmp(src + kw_s, "clang", 5u) == 0 &&
+             ((nlen == 7u && memcmp(src + ns, "section", 7u) == 0) || (nlen == 9u && memcmp(src + ns, "attribute", 9u) == 0)))
+    {
+        wf_fail_cold(eng, "#pragma clang section and #pragma clang attribute are not supported");
+    }
+    return weak_id;
+}
+
 // The _Pragma operator's operand (#5303): the string literal at src offset d is destringized (C17 6.10.9: the prefix and
 // quotes dropped, \" and \\ turned into " and \) and taken as a #pragma line. Returns a pack's WF_TOK_PRAGMA_PACK code,
 // else UINT32_MAX. prev_kind is the token before the _Pragma: a pack takes effect where #pragma pack can, between
 // declarations and statements. A pragma that acts on the preprocessor itself (once, push_macro, pop_macro) would act
 // after this step's text was expanded, so it fails the compile; any other is ignored, as #pragma ignores it.
 BUSTER_WF_COLD
-static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t prev_kind)
+static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t prev_kind, uint8_t* out_kind)
 {
     uint32_t code = UINT32_MAX;
+    *out_kind = WF_TOK_PRAGMA_PACK;
     const uint8_t* src = eng->src;
     while (src[d] != '"')
     {
@@ -12858,6 +12933,19 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
         {
             wf_fail_cold(eng, "_Pragma(\"once\"), _Pragma(\"push_macro\") and _Pragma(\"pop_macro\") are not supported");
         }
+        else
+        {
+            const uint32_t weak_id = wf_pp_pragma_object_cold(eng, kw_s, kw_len, k, qe);
+            if (weak_id != 0u)
+            {
+                code = BUSTER_WF_PRAGMA_WEAK_BIT | weak_id;
+                if (!(prev_kind == WF_TOK_SEMI || prev_kind == WF_TOK_LBRACE || prev_kind == WF_TOK_RBRACE ||
+                      prev_kind == WF_TOK_PRAGMA_PACK))
+                {
+                    wf_fail_cold(eng, "_Pragma(\"weak\") inside a declaration or expression is not supported");
+                }
+            }
+        }
     }
     return code;
 }
@@ -12893,11 +12981,12 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
             }
             if (have == 3u)
             {
-                const uint32_t code = wf_pp_pragma_operand_cold(eng, d[i + 2u], w > 0u ? k[w - 1u] : WF_TOK_SEMI);
+                uint8_t ok_kind = 0u;
+                const uint32_t code = wf_pp_pragma_operand_cold(eng, d[i + 2u], w > 0u ? k[w - 1u] : WF_TOK_SEMI, &ok_kind);
                 take = 4u;
                 if (code != UINT32_MAX)
                 {
-                    k[w] = WF_TOK_PRAGMA_PACK;
+                    k[w] = ok_kind;
                     d[w] = code;
                     l[w] = 0u;
                     w += 1u;
@@ -13065,6 +13154,24 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                     else if (eng->tile != NULL)
                     {
                         wf_fail_cold(eng, "tile token capacity exceeded at pragma pack");
+                    }
+                }
+            }
+            else
+            {
+                const uint32_t weak_id = wf_pp_pragma_object_cold(eng, kw_s, kw_len, p, next);
+                if (weak_id != 0u)
+                {
+                    if (BUSTER_LIKELY(eng->tile != NULL && eng->tile->count < BUSTER_WF_TILE_MAX))
+                    {
+                        const uint32_t ti = eng->tile->count++;
+                        eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
+                        eng->tile->tok_len[ti] = 0u;
+                        eng->tile->data[ti] = BUSTER_WF_PRAGMA_WEAK_BIT | weak_id;
+                    }
+                    else if (eng->tile != NULL)
+                    {
+                        wf_fail_cold(eng, "tile token capacity exceeded at pragma weak");
                     }
                 }
             }

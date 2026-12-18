@@ -979,6 +979,26 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     }
     if (ok)
     {
+        // Pragmas that change the object (#5303): #pragma weak against clang's symbols, the rest refused.
+        char script[PATH_MAX];
+        char wlog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/pragma/check.sh", cfg->repo);
+        snprintf(wlog, sizeof(wlog), "%s/self-pragma.log", cfg->tmp_dir);
+        char* wargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int wrc = wf_run_proc(wargv, cfg->tmp_dir, NULL, wlog, wlog, NULL, 0u, 120u);
+        ok = wrc == 0;
+        if (ok)
+        {
+            printf("  [self] pragma fixtures (#pragma weak against clang's symbols; visibility, redefine_extname and others refused) PASS\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/pragma/check.sh exited %d:\n", wrc);
+            wf_print_file_tail(wlog, 4096u);
+        }
+    }
+    if (ok)
+    {
         ok = wf_gate_self_include(cfg);
         if (ok)
         {
