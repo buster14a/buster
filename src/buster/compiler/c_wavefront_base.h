@@ -997,6 +997,7 @@ typedef struct WfUndo WfUndo;
 struct WfUndo
 {
     uint32_t ident_id;
+    uint8_t prev_next_callee;
     WfBind prev;
 };
 
@@ -1604,6 +1605,7 @@ struct WfEngine
     uint8_t fn_n_gp_params;
     uint8_t fn_n_fp_params;
     uint8_t fn_n_stack_params;
+    uint8_t fn_peak_callee;
     int32_t fn_va_save_slot;
     int32_t fn_sret_slot;
     uint32_t fn_sret_size;
