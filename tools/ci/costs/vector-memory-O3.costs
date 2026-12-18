@@ -26,6 +26,7 @@
 #: revision 72c4848fd5325758eeda042924486b377dc92c9f 4
 #: cpu 28 0.65 AMD EPYC 9V45 96-Core Processor
 #: unmeasured Test zstd decompression of debug sections against the reference encoder's frames
+#: unmeasured Test buster-ld's daemon against fresh links [2 CPUs]
 #: peak 40 Check unity fixture ownership without rebuilding
 #: peak 154 Test the foreign inputs [2 CPUs]
 #: peak 1102 Check the no-recursion rule on the call graph [8 CPUs]
@@ -52,4 +53,5 @@
 3.7 Test zstd decompression of debug sections against the reference encoder's frames
 3.7 Test the import path
 1.4 Test compiler-owned resource failure boundaries
+7.4 Test buster-ld's daemon against fresh links [2 CPUs]
 1.2 Test the profiling tools

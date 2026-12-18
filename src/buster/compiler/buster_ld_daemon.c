@@ -17,9 +17,21 @@
 #define BUSTER_LD_FILE_CACHE_BYTES (2ull << 30)
 #define BUSTER_LD_FILE_CACHE_MAX_ENTRIES 16384u
 // The links a daemon keeps by default, least recently used first out; --entries sets another count, up to the maximum
-// (#5397): a suite of many small executables wants one for each, a few large links' entries hold far more memory each.
-#define BUSTER_LD_LINK_LRU_CAPACITY 16u
+// (#5397). A suite of many small executables wants one for each: on the 9700X, a sweep of 220 small links took 100 ms
+// a pass with 16 entries and 31 ms warm with 256. Entries are also evicted, least recently used first, while their
+// arenas have written more than BUSTER_LD_LINK_LRU_BYTES together (DaemonLinkEntry.bytes; an entry held 0.9 MB for an
+// empty C program, 3.8 MB for sqlite3's shell and 4.3 MB for raddbg), and while the process's address space is past
+// BUSTER_LD_LINK_LRU_ADDRESS: each entry keeps its arenas' reservations, 64 GiB for the resolution's (buster_ld.c),
+// 64 GiB for each of its lanes and 80 GiB for the link's; with a 1 TiB resolution arena, the 9700X's 149th entry's
+// reservations failed. The link just made or patched always stays.
+#define BUSTER_LD_LINK_LRU_CAPACITY 256u
 #define BUSTER_LD_LINK_LRU_MAX 4096u
+#ifndef BUSTER_LD_LINK_LRU_BYTES
+#define BUSTER_LD_LINK_LRU_BYTES (512ull << 20)
+#endif
+#ifndef BUSTER_LD_LINK_LRU_ADDRESS
+#define BUSTER_LD_LINK_LRU_ADDRESS (96ull << 40)
+#endif
 #define BUSTER_LD_MAX_PATCH_OBJECTS 16u
 #define BUSTER_LD_MAX_LANES 64u
 #define BUSTER_LD_POOL_SLOTS 16u
@@ -1147,6 +1159,8 @@ struct DaemonLinkEntry
     bool valid;
     uint64_t key_hash;
     uint64_t lru_stamp;
+    // The bytes its arenas have written (daemon_entry_measure), counted in DaemonState.entry_bytes.
+    uint64_t bytes;
     String8 cwd;
     uint32_t argc;
     String8* argv;
@@ -1236,6 +1250,7 @@ struct DaemonState
     DaemonFileCache file_cache;
     DaemonLinkEntry* entries;
     uint32_t entry_count;
+    uint64_t entry_bytes;
     Arena aux_arena;
     DaemonLaneScratch lane_scratch[BUSTER_LD_MAX_LANES];
     uint8_t* shared_atom_buf;
@@ -1375,6 +1390,7 @@ static void daemon_entry_release(DaemonState* daemon, DaemonLinkEntry* entry)
 {
     if (entry->valid)
     {
+        daemon->entry_bytes -= entry->bytes;
         for (uint32_t i = 0; i < entry->input_count; i += 1)
         {
             DaemonCachedInput* cin = &entry->inputs[i];
@@ -1431,6 +1447,75 @@ static uint32_t daemon_pick_lru_slot(DaemonState* daemon)
         }
     }
     return best;
+}
+
+// The bytes an entry's arenas have written, their pages' high-water marks: its link, names, capture, key and patch
+// overrides, and its resolution's. The inputs' mappings are the file cache's, which evicting the entry leaves.
+static uint64_t daemon_entry_measure(const DaemonLinkEntry* entry)
+{
+    uint64_t bytes = entry->arena.peak + entry->names.peak + entry->capture_arena.peak + entry->key_arena.peak + entry->override_arena.peak +
+                     entry->foreign.arena.peak;
+    for (uint32_t i = 0; entry->foreign.lane_states != 0 && i < entry->foreign.lanes; i += 1)
+    {
+        bytes += entry->foreign.lane_states[i].arena.peak;
+    }
+    return bytes;
+}
+
+// The process's address space in bytes, /proc/self/statm's first field, or 0 where it can't be read.
+static uint64_t daemon_address_space(void)
+{
+    uint64_t pages = 0;
+    char text[128] = { 0 };
+    const int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0)
+    {
+        const ssize_t got = read(fd, text, sizeof(text) - 1);
+        for (ssize_t i = 0; got > 0 && i < got && text[i] >= '0' && text[i] <= '9'; i += 1)
+        {
+            pages = pages * 10 + (uint64_t)(text[i] - '0');
+        }
+        close(fd);
+    }
+    return pages * (uint64_t)sysconf(_SC_PAGESIZE);
+}
+
+// The least recently used valid entry but `keep`, or null.
+static DaemonLinkEntry* daemon_entry_oldest(DaemonState* daemon, const DaemonLinkEntry* keep)
+{
+    DaemonLinkEntry* oldest = 0;
+    for (uint32_t i = 0; i < daemon->entry_count; i += 1)
+    {
+        DaemonLinkEntry* entry = &daemon->entries[i];
+        if (entry->valid && entry != keep && (oldest == 0 || entry->lru_stamp < oldest->lru_stamp))
+        {
+            oldest = entry;
+        }
+    }
+    return oldest;
+}
+
+// After a request: the entry it used counted again, as a patch may have grown its arenas, then the least recently used
+// other entries evicted while the entries hold more than BUSTER_LD_LINK_LRU_BYTES, and, after a request that made an
+// entry (`made`: a warm one reads no file for it), while the address space is past BUSTER_LD_LINK_LRU_ADDRESS.
+static void daemon_entry_budget(DaemonState* daemon, DaemonLinkEntry* current, bool made)
+{
+    if (current != 0 && current->valid)
+    {
+        const uint64_t bytes = daemon_entry_measure(current);
+        daemon->entry_bytes = daemon->entry_bytes - current->bytes + bytes;
+        current->bytes = bytes;
+    }
+    bool over = daemon->entry_bytes > BUSTER_LD_LINK_LRU_BYTES || (made && daemon_address_space() > BUSTER_LD_LINK_LRU_ADDRESS);
+    while (over)
+    {
+        DaemonLinkEntry* oldest = daemon_entry_oldest(daemon, current);
+        if (oldest != 0)
+        {
+            daemon_entry_release(daemon, oldest);
+        }
+        over = oldest != 0 && (daemon->entry_bytes > BUSTER_LD_LINK_LRU_BYTES || (made && daemon_address_space() > BUSTER_LD_LINK_LRU_ADDRESS));
+    }
 }
 
 static void daemon_build_entry_indices(DaemonState* daemon, DaemonLinkEntry* entry)
@@ -6458,12 +6543,14 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
     }
 
     bool done = !prep_valid;
+    DaemonLinkEntry* current = hit;
     if (prep_valid && hit != 0)
     {
         daemon->lru_clock += 1;
         hit->lru_stamp = daemon->lru_clock;
         done = daemon_try_fast_entry(daemon, hit, &exit_code);
     }
+    const bool done_fast = hit != 0 && done;
 
     if (!done)
     {
@@ -6471,12 +6558,27 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
         const uint32_t slot = hit != 0 ? (uint32_t)(hit - daemon->entries) : daemon_pick_lru_slot(daemon);
         daemon_entry_release(daemon, &daemon->entries[slot]);
         DaemonLinkEntry* slot_entry = &daemon->entries[slot];
+        current = slot_entry;
 
         Arena key_arena = arena_reserve(16ull << 20);
         Arena cap_arena = arena_reserve(64ull << 20);
         Arena run_arena = arena_reserve(1ull << 36);
         Arena run_names = arena_reserve(1ull << 34);
         bool prep_ok = key_arena.base != 0 && cap_arena.base != 0 && run_arena.base != 0 && run_names.base != 0;
+        // Reservations that fail for want of address space take it from the least recently used entries (#5397).
+        for (DaemonLinkEntry* oldest = prep_ok ? 0 : daemon_entry_oldest(daemon, 0); oldest != 0; oldest = prep_ok ? 0 : daemon_entry_oldest(daemon, 0))
+        {
+            daemon_entry_release(daemon, oldest);
+            arena_release(&run_names);
+            arena_release(&run_arena);
+            arena_release(&cap_arena);
+            arena_release(&key_arena);
+            key_arena = arena_reserve(16ull << 20);
+            cap_arena = arena_reserve(64ull << 20);
+            run_arena = arena_reserve(1ull << 36);
+            run_names = arena_reserve(1ull << 34);
+            prep_ok = key_arena.base != 0 && cap_arena.base != 0 && run_arena.base != 0 && run_names.base != 0;
+        }
 
         char** persisted_argv = prep_ok ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, char*, (uint64_t)key_argc + 1) : 0;
         String8* persisted_key = prep_ok && key_argc != 0 ? BUSTER_ARENA_PUSH_ARRAY(&key_arena, String8, key_argc) : 0;
@@ -6625,6 +6727,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
     {
         main_response_release(&main_response_arguments);
     }
+    daemon_entry_budget(daemon, current, !done_fast);
 
     scratch_end(req_scratch);
     return exit_code;

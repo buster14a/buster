@@ -35,11 +35,23 @@ requirements. [Command index](README.md).
 layout and inputs' state) and serves later requests for the same command line
 from them, patching the output in place where only input bytes changed; a
 client is `buster-ld` with `--socket PATH` or `BUSTER_LD_SOCKET` set, and
-`--stop` or `--ping` with the same socket. It keeps 16 links by default, least
-recently used first out; `--entries N` (1 to 4,096, with `--daemon` only) keeps
-`N`, as a test suite of many small executables wants one per executable (#5397:
-an entry of a small C program held about 0.7 MB). The inputs' mappings are a
-separate cache, which a link's eviction leaves.
+`--stop` or `--ping` with the same socket. It keeps up to 256 links, least
+recently used first out (`--entries N`, 1 to 4,096, with `--daemon` only), and
+fewer when they hold more: it also evicts the least recently used links while
+their arenas have written more than 512 MiB together, and, after a request that
+made a link, while its address space is past 96 TiB, since each link keeps its
+arenas' reservations (64 GiB for the resolution's, 64 GiB a resolution lane's
+and 80 GiB for the link's). A reservation that fails anyway takes the oldest
+links' room. The link just made or patched always stays. The inputs' mappings
+are a separate cache, which a link's eviction leaves.
+
+On the 9700X (#5397), a sweep of 220 small executables took 93 ms a pass with
+16 entries and 32 ms once warm with the defaults, at 205 MB; 220 links of
+sqlite3's shell reached the byte budget at 743 MB of resident memory. With the
+1 TiB resolution arena that `link-foreign` reserves, the 149th cached link's
+reservations failed, so `buster-ld` reserves 64 GiB for it instead
+(`buster_ld.c`). `tests/foreign/daemon.c`, a correctness block, links through a
+daemon and checks every patched output against a fresh link.
 
 The patches read the link's atoms by the objects' section maps. The writer may
 reorder the atoms (link order, `__start_`/`__stop_` runs); it reorders the slot
