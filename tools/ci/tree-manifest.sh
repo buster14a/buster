@@ -45,13 +45,17 @@ case "$command" in
             grep -Ev $'^(file|link)\t' "$manifest" > "$scratch/hashes"
             test "$(wc -l < "$scratch/hashes")" -eq "$(grep -c $'^file\t' "$manifest" || true)"
             split -n l/8 "$scratch/hashes" "$scratch/part."
+            # Each part's pid, kept as it starts: `jobs -p` leaves out a part that has already exited, and with it a
+            # failure, while `wait PID` returns a part's status after it has exited too (#5460).
+            pids=()
             for part in "$scratch"/part.*; do
                 if [ -s "$part" ]; then
                     (cd "$directory" && sha256sum --check --status --strict "$part") &
+                    pids+=("$!")
                 fi
             done
-            for job in $(jobs -p); do
-                wait "$job" || status=1
+            for pid in "${pids[@]}"; do
+                wait "$pid" || status=1
             done
             if [ "$status" -ne 0 ]; then
                 echo "tree-manifest.sh: $directory's contents differ from its manifest" >&2
