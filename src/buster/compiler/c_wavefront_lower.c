@@ -1239,8 +1239,22 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_infer_expr_type_cold(WfEngine* eng, u
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end, bool is_align, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_utf8_to_utf32_cold(const uint8_t* src, uint32_t nbytes, uint32_t* out, uint32_t out_cap);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
+
+// Whether pc, the byte before a string literal's opening quote, is L, u or U, which may end a wide prefix: one table
+// test on the paths every literal takes, before the exact test (wf_str_lit_char_width). A literal token in an
+// expression never starts its source, so the byte exists.
+static const uint8_t wf_str_wide_prefix_lut[256] = {
+    ['L'] = 1u,
+    ['U'] = 1u,
+    ['u'] = 1u,
+};
+
+static inline bool wf_str_maybe_wide(uint8_t pc)
+{
+    return wf_str_wide_prefix_lut[pc] != 0u;
+}
 
 // Element width in bytes of the string literal whose opening quote is at eng->src[d0]: L and U give 4, u gives 2,
 // none and u8 give 1. The lexer drops the prefix token, so it is read back from the source byte before the quote.
@@ -1268,6 +1282,58 @@ static inline uint32_t wf_str_lit_char_width(const WfEngine* eng, uint32_t d0)
     return result;
 }
 
+// Element width in bytes of the string literal whose adjacent pieces start at token p: the widest piece's, since a
+// prefixed piece makes the whole literal take its prefix (C17 6.4.5p5).
+static uint32_t wf_str_adj_width(const WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    uint32_t width = 1u;
+    for (uint32_t q = p; q < limit && eng->tile->kind[q] == WF_TOK_STR; q += 1u)
+    {
+        const uint32_t d = eng->tile->data[q];
+        const uint32_t w = wf_str_maybe_wide(eng->src[d - 1u]) ? wf_str_lit_char_width(eng, d) : 1u;
+        width = w > width ? w : width;
+    }
+    return width;
+}
+
+// The encoding prefix of the string literal piece whose opening quote is at eng->src[d0]: 0 for none, else the
+// prefix's last byte ('8' for u8, 'u', 'U' or 'L').
+static uint8_t wf_str_lit_prefix(const WfEngine* eng, uint32_t d0)
+{
+    uint8_t result = 0u;
+    const uint32_t w = wf_str_lit_char_width(eng, d0);
+    if (w > 1u)
+    {
+        result = eng->src[d0 - 1u];
+    }
+    else if (d0 >= 2u && eng->src[d0 - 1u] == '8' && eng->src[d0 - 2u] == 'u')
+    {
+        const uint8_t c3 = d0 >= 3u ? eng->src[d0 - 3u] : 0u;
+        const bool ident = (c3 >= 'a' && c3 <= 'z') || (c3 >= 'A' && c3 <= 'Z') || (c3 >= '0' && c3 <= '9') || c3 == '_';
+        result = ident ? 0u : (uint8_t)'8';
+    }
+    return result;
+}
+
+// Adjacent string literal pieces with two different encoding prefixes (`u"a" U"b"`, `u8"a" L"b"`) are not one
+// literal (C17 6.4.5p2); fails the unit, as clang refuses them (#5345). Unprefixed pieces join any prefix.
+BUSTER_WF_PRESERVE_COLD
+static void wf_str_adj_check_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    uint8_t seen = 0u;
+    bool mixed = false;
+    for (uint32_t q = p; q < limit && eng->tile->kind[q] == WF_TOK_STR; q += 1u)
+    {
+        const uint8_t pre = wf_str_lit_prefix(eng, eng->tile->data[q]);
+        mixed = mixed || (pre != 0u && seen != 0u && pre != seen);
+        seen = pre != 0u ? pre : seen;
+    }
+    if (mixed)
+    {
+        wf_fail_cold(eng, "adjacent string literals with different encoding prefixes cannot be concatenated");
+    }
+}
+
 // A subscript of a string literal by an integer constant, `"7"[0]` or `L"ab"[1]` (#5343): C17 6.6 does not make it an
 // arithmetic constant expression, but clang and gcc fold it, so it folds to the element's value, the terminating
 // NUL included. p is the first of the literal's adjacent pieces, which must be followed by `[`. An index outside the
@@ -1279,28 +1345,18 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     int64_t result = 0;
-    uint32_t width = 1u;
     uint32_t q = p;
-    bool ucn = false;
-    bool numeric = false;
     while (q < limit && kinds[q] == WF_TOK_STR)
     {
-        const uint32_t d = datas[q];
-        const uint32_t w = wf_str_lit_char_width(eng, d);
-        width = w > width ? w : width;
-        // The bytes come from wf_unescape_str_cold, which does not decode \u and \U yet and makes a \x or octal
-        // escape one byte, where a wide literal takes it as one element (#5345). Such literals are refused, not folded.
-        const uint32_t raw_end = (uint32_t)wf_scan_string(eng->src, d, eng->src_arena_cap);
-        uint32_t i = d + 1u;
-        while (i + 1u < raw_end)
-        {
-            const uint8_t e = eng->src[i + 1u];
-            const bool esc = eng->src[i] == '\\';
-            ucn = ucn || (esc && (e == 'u' || e == 'U'));
-            numeric = numeric || (esc && (e == 'x' || (e >= '0' && e <= '7')));
-            i += esc ? 2u : 1u;
-        }
         q += 1u;
+    }
+    const uint32_t width = wf_str_adj_width(eng, p, q);
+    // char32_t is unsigned and wchar_t is int: a U piece makes the elements unsigned.
+    bool u32 = false;
+    for (uint32_t r = p; r < q; r += 1u)
+    {
+        const uint32_t d = datas[r];
+        u32 = u32 || (wf_str_lit_char_width(eng, d) == 4u && eng->src[d - 1u] == 'U');
     }
     // q is the `[`; find its `]` and refuse a string literal inside the index, which would nest this evaluation.
     uint32_t close = q + 1u;
@@ -1318,14 +1374,6 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
     if (close >= limit)
     {
         wf_fail_cold(eng, "a subscript of a string literal has no closing ']'");
-    }
-    else if (ucn)
-    {
-        wf_fail_cold(eng, "a string literal with a \\u or \\U escape subscripted in a constant expression is not supported");
-    }
-    else if (numeric && width > 1u)
-    {
-        wf_fail_cold(eng, "a wide string literal with a \\x or octal escape subscripted in a constant expression is not supported");
     }
     else if (nested)
     {
@@ -1348,37 +1396,18 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
         }
         else
         {
-            // units[] holds the array's elements as their int values (char is signed), without the terminating NUL,
-            // which is element `count`.
+            // units[] holds the array's elements as their int values (char is signed, char16_t is unsigned short,
+            // wchar_t and char32_t are 32 bits), without the terminating NUL, which is element `count`. A wide
+            // literal's bytes are its code units (#5345).
             uint32_t units[4096];
-            uint32_t count = 0u;
-            if (width == 1u)
+            const uint32_t count = ulen / width;
+            for (uint32_t i = 0u; i < count; i += 1u)
             {
-                for (uint32_t i = 0u; i < ulen; i += 1u)
-                {
-                    units[i] = (uint32_t)(int32_t)(int8_t)bytes[i];
-                }
-                count = ulen;
-            }
-            else
-            {
-                uint32_t cps[4096];
-                const uint32_t ncp = wf_utf8_to_utf32_cold(bytes, ulen, cps, (uint32_t)(sizeof(cps) / sizeof(cps[0])));
-                for (uint32_t i = 0u; i < ncp && count + 2u <= (uint32_t)(sizeof(units) / sizeof(units[0])); i += 1u)
-                {
-                    const uint32_t cp = cps[i];
-                    if (width == 2u && cp > 0xffffu)
-                    {
-                        units[count] = 0xd800u | ((cp - 0x10000u) >> 10);
-                        units[count + 1u] = 0xdc00u | ((cp - 0x10000u) & 0x3ffu);
-                        count += 2u;
-                    }
-                    else
-                    {
-                        units[count] = width == 2u ? (cp & 0xffffu) : cp;
-                        count += 1u;
-                    }
-                }
+                uint32_t u4 = 0u;
+                uint16_t u2 = 0u;
+                memcpy(&u4, bytes + i * width, width == 4u ? 4u : 0u);
+                memcpy(&u2, bytes + i * width, width == 2u ? 2u : 0u);
+                units[i] = width == 1u ? (uint32_t)(int32_t)(int8_t)bytes[i] : (width == 2u ? (uint32_t)u2 : u4);
             }
             if (idx < 0 || idx > (int64_t)count)
             {
@@ -1386,7 +1415,8 @@ static int64_t wf_eval_str_subscript_cold(WfEngine* eng, uint32_t p, uint32_t li
             }
             else
             {
-                result = idx == (int64_t)count ? 0 : (int64_t)(int32_t)units[idx];
+                const uint32_t unit = idx == (int64_t)count ? 0u : units[idx];
+                result = u32 ? (int64_t)unit : (int64_t)(int32_t)unit;
             }
         }
     }
@@ -4000,6 +4030,60 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
     return wf_val_pack(treg, BUSTER_WF_VAL_LVAL, rty, 0);
 }
 
+// The value of the hex digits of a \u or \U escape at sp[*i_io], at most max_digits of them; advances *i_io past them.
+static inline uint32_t wf_ucn_hex(const uint8_t* sp, uint32_t* i_io, uint32_t slen, uint32_t max_digits)
+{
+    uint32_t i = *i_io;
+    uint32_t v = 0u;
+    for (uint32_t k = 0u; k < max_digits && i < slen && wf_hex_lut[sp[i]] != 0u; k += 1u)
+    {
+        v = (v << 4) | (uint32_t)(wf_hex_lut[sp[i]] - 1u);
+        i += 1u;
+    }
+    *i_io = i;
+    return v;
+}
+
+// Writes code point cp as UTF-8 to dp when dp is not NULL; returns its length in bytes.
+static inline uint32_t wf_utf8_put(uint8_t* dp, uint32_t cp)
+{
+    uint8_t b[4];
+    uint32_t n;
+    if (cp < 0x80u)
+    {
+        b[0] = (uint8_t)cp;
+        n = 1u;
+    }
+    else if (cp < 0x800u)
+    {
+        b[0] = (uint8_t)(0xc0u | (cp >> 6));
+        b[1] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 2u;
+    }
+    else if (cp < 0x10000u)
+    {
+        b[0] = (uint8_t)(0xe0u | (cp >> 12));
+        b[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3fu));
+        b[2] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 3u;
+    }
+    else
+    {
+        b[0] = (uint8_t)(0xf0u | ((cp >> 18) & 0x07u));
+        b[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3fu));
+        b[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3fu));
+        b[3] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 4u;
+    }
+    if (dp != NULL)
+    {
+        memcpy(dp, b, n);
+    }
+    return n;
+}
+
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, bool* out_range);
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* dp)
 {
@@ -4186,6 +4270,13 @@ static uint32_t wf_unescape_str_cold(const uint8_t* sp, uint32_t slen, uint8_t* 
                         }
                         c = (uint8_t)v;
                     }
+                    else if (e == 'u' || e == 'U')
+                    {
+                        // A universal character name is its code point's UTF-8 sequence (#5345): the literal is decoded
+                        // again, from its start, by the shared decoder, which this loop needs no registers for.
+                        out = wf_unescape_wide_cold(sp, slen, 1u, dp, dp != NULL ? UINT32_MAX : 0u, NULL);
+                        break;
+                    }
                     else
                     {
                         c = e;
@@ -4328,6 +4419,12 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                     }
                 }
             }
+        }
+        else if (k == WF_TOK_STR && wf_str_maybe_wide(eng->src[d - 1u]) && wf_str_lit_char_width(eng, d) > 1u)
+        {
+            uint32_t sp = tok_i;
+            result = wf_emit_wide_str_cold(eng, &sp, tok_i + 1u, scratch_reg);
+            done = true;
         }
         else if (k == WF_TOK_STR)
         {
@@ -6573,8 +6670,9 @@ static WfExprOut wf_expr_call_slow_cold(
     return result;
 }
 
-BUSTER_WF_WARM_OZ
-static void wf_emit_str_lit_warm(WfEngine* eng, uint32_t tok_p, uint8_t dst)
+// The fast path of a narrow string literal at tok_p without escapes: copies it to .rodata and loads its address into
+// dst. Returns false, emitting nothing, when it does not apply.
+static inline __attribute__((always_inline)) bool wf_emit_str_lit_fast(WfEngine* eng, uint32_t tok_p, uint8_t dst)
 {
     bool done = false;
     const uint32_t d = eng->tile->data[tok_p];
@@ -6595,10 +6693,31 @@ static void wf_emit_str_lit_warm(WfEngine* eng, uint32_t tok_p, uint8_t dst)
             done = true;
         }
     }
-    if (!done)
+    return done;
+}
+
+// Loads the address of the string literal at tok_p into dst. A wide literal (#5345), whose byte before the quote is
+// L, u or U, and a literal with an escape go through wf_leaf_slow.
+BUSTER_WF_WARM_OZ
+static void wf_emit_str_lit_warm(WfEngine* eng, uint32_t tok_p, uint8_t dst)
+{
+    if (BUSTER_UNLIKELY(wf_str_maybe_wide(eng->src[eng->tile->data[tok_p] - 1u])) || !wf_emit_str_lit_fast(eng, tok_p, dst))
     {
         (void)wf_leaf_slow(eng, tok_p, dst);
     }
+}
+
+// wf_emit_str_lit_warm that also returns the loaded value: a pointer to char, or for a wide literal a pointer to its
+// code units (wf_expr_rare_atom_warm, which needs the type).
+BUSTER_WF_WARM_OZ
+static WfVal wf_emit_str_lit_val_warm(WfEngine* eng, uint32_t tok_p, uint8_t dst)
+{
+    WfVal result = wf_val_pack(dst, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
+    if (BUSTER_UNLIKELY(wf_str_maybe_wide(eng->src[eng->tile->data[tok_p] - 1u])) || !wf_emit_str_lit_fast(eng, tok_p, dst))
+    {
+        result = wf_leaf_slow(eng, tok_p, dst);
+    }
+    return result;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -8020,6 +8139,11 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
     {
         res = wf_eval_builtin_expr_cold(eng, p, end, sreg_v, outer_live, &np);
     }
+    else if (k == WF_TOK_STR && p + 1u < end && tile->kind[p + 1u] == WF_TOK_STR && wf_str_adj_width(eng, p, end) > 1u)
+    {
+        res = wf_emit_wide_str_cold(eng, &p, end, sreg_v);
+        np = p;
+    }
     else if (k == WF_TOK_STR && p + 1u < end && tile->kind[p + 1u] == WF_TOK_STR)
     {
         const uint32_t roff = eng->rodata_used;
@@ -8095,9 +8219,8 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
     {
         if (k == WF_TOK_STR && (p + 1u >= end || kinds[p + 1u] != WF_TOK_STR))
         {
-            wf_emit_str_lit_warm(eng, p, sv);
+            result = wf_emit_str_lit_val_warm(eng, p, sv);
             eng->expr_io[0] = (uint64_t)(p + 1u);
-            result = wf_val_pack(sv, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
         }
         else
         {
@@ -10060,6 +10183,132 @@ static uint32_t wf_count_brace_elems_cold(WfEngine* eng, uint32_t lbrace_pos, ui
     return max_cnt > 0u ? max_cnt : 1u;
 }
 
+// The body of a string literal piece, sp[0, slen), as code units of width bytes, 2 (UTF-16, a code point above U+FFFF
+// as a surrogate pair) or 4 (UTF-32), little-endian, without the terminating NUL (#5345). A source character (UTF-8)
+// and a \u or \U escape give their code point; a \x or octal escape gives one code unit, its value truncated to the
+// width. Width 1 is a narrow literal with a universal character name (wf_unescape_str_cold): source bytes are copied
+// and a \u or \U escape is its code point's UTF-8 sequence. Writes the units that fit in dp[0, dp_cap) when dp is not NULL; returns the byte length of them all.
+// A \x escape whose value does not fit a code unit sets *out_range, as clang refuses it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t width, uint8_t* dp, uint32_t dp_cap, bool* out_range)
+{
+    bool range = false;
+    uint32_t out = 0u;
+    uint32_t i = 0u;
+    while (i < slen)
+    {
+        uint32_t v = sp[i];
+        bool unit = false;
+        bool skip = false;
+        i += 1u;
+        if (v == '\\' && i < slen)
+        {
+            const uint8_t e = sp[i];
+            i += 1u;
+            if (e == '\n')
+            {
+                skip = true;
+            }
+            else if (e == '\r' && i < slen && sp[i] == '\n')
+            {
+                i += 1u;
+                skip = true;
+            }
+            else if (e == 'u' || e == 'U')
+            {
+                v = wf_ucn_hex(sp, &i, slen, e == 'u' ? 4u : 8u);
+            }
+            else if (e == 'x')
+            {
+                uint64_t x = 0u;
+                while (i < slen && wf_hex_lut[sp[i]] != 0u)
+                {
+                    x = ((x << 4) | (uint64_t)(wf_hex_lut[sp[i]] - 1u)) & UINT64_C(0x1fffffffff);
+                    range = range || x > (width == 2u ? UINT64_C(0xffff) : UINT64_C(0xffffffff));
+                    i += 1u;
+                }
+                v = (uint32_t)x;
+                unit = true;
+            }
+            else if (e >= '0' && e <= '7')
+            {
+                v = (uint32_t)(e - '0');
+                for (uint32_t k = 0u; k < 2u && i < slen && sp[i] >= '0' && sp[i] <= '7'; k += 1u)
+                {
+                    v = (v << 3) | (uint32_t)(sp[i++] - '0');
+                }
+                unit = true;
+            }
+            else
+            {
+                static const uint8_t simple[128] = {
+                    ['n'] = '\n', ['r'] = '\r', ['t'] = '\t', ['a'] = '\a', ['b'] = '\b', ['f'] = '\f', ['v'] = '\v',
+                };
+                v = (e < 128u && simple[e] != 0u) ? simple[e] : e;
+                unit = true;
+            }
+        }
+        else if (width == 1u)
+        {
+            unit = true;
+        }
+        else if ((v & 0xe0u) == 0xc0u && i < slen)
+        {
+            v = ((v & 0x1fu) << 6) | (uint32_t)(sp[i] & 0x3fu);
+            i += 1u;
+        }
+        else if ((v & 0xf0u) == 0xe0u && i + 1u < slen)
+        {
+            v = ((v & 0x0fu) << 12) | ((uint32_t)(sp[i] & 0x3fu) << 6) | (uint32_t)(sp[i + 1u] & 0x3fu);
+            i += 2u;
+        }
+        else if ((v & 0xf8u) == 0xf0u && i + 2u < slen)
+        {
+            v = ((v & 0x07u) << 18) | ((uint32_t)(sp[i] & 0x3fu) << 12) | ((uint32_t)(sp[i + 1u] & 0x3fu) << 6) |
+                (uint32_t)(sp[i + 2u] & 0x3fu);
+            i += 3u;
+        }
+        if (!skip && width == 1u && !unit)
+        {
+            const uint32_t n = wf_utf8_put(NULL, v);
+            if (dp != NULL && out + n <= dp_cap)
+            {
+                (void)wf_utf8_put(dp + out, v);
+            }
+            out += n;
+        }
+        else if (!skip)
+        {
+            uint32_t units[2];
+            uint32_t n = 1u;
+            units[0] = v;
+            if (width == 2u && !unit && v > 0xffffu)
+            {
+                units[0] = 0xd800u | (((v - 0x10000u) >> 10) & 0x3ffu);
+                units[1] = 0xdc00u | ((v - 0x10000u) & 0x3ffu);
+                n = 2u;
+            }
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                if (dp != NULL && out + width <= dp_cap)
+                {
+                    memcpy(dp + out, &units[k], width);
+                }
+                out += width;
+            }
+        }
+    }
+    if (out_range != NULL)
+    {
+        *out_range = *out_range || range;
+    }
+    return out;
+}
+
+// Writes the string literal whose adjacent pieces start at token *pos_io as its array's elements, without the
+// terminating NUL: bytes for a narrow or u8 literal, and for a wide one its code units (wf_unescape_wide_cold), of
+// wf_str_adj_width bytes each. Writes at most dst_cap bytes, returns how many it wrote and moves *pos_io past the
+// pieces.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap)
 {
@@ -10068,6 +10317,26 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
     const uint32_t* const datas = tile->data;
     uint32_t p = *pos_io;
     uint32_t cur = 0u;
+    const uint32_t width = wf_str_adj_width(eng, p, limit);
+    bool range = false;
+    if (width > 1u)
+    {
+        wf_str_adj_check_cold(eng, p, limit);
+    }
+    while (width > 1u && p < limit && kinds[p] == WF_TOK_STR)
+    {
+        const uint32_t d = datas[p];
+        const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+        const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
+        const uint32_t room = dst_cap - cur;
+        const uint32_t need = wf_unescape_wide_cold(eng->src + d + 1u, slen, width, dst + cur, room, &range);
+        cur += need < room ? need : room - room % width;
+        p += 1u;
+    }
+    if (range)
+    {
+        wf_fail_cold(eng, "hex escape sequence out of range in a wide string literal");
+    }
     while (p < limit && kinds[p] == WF_TOK_STR)
     {
         const uint32_t d = datas[p];
@@ -10108,45 +10377,28 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
     return cur;
 }
 
+// A wide string literal in an expression (#5345): its adjacent pieces from token *pos_io go to .rodata as code units,
+// aligned to their width and ending in a NUL unit; loads the address into dst and moves *pos_io past the pieces.
+// Its type is a pointer to the element type wf_infer_expr_type_cold gives it.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_utf8_to_utf32_cold(const uint8_t* src, uint32_t nbytes, uint32_t* out, uint32_t out_cap)
+static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst)
 {
-    uint32_t n = 0u;
-    uint32_t i = 0u;
-    while (i < nbytes)
+    const uint32_t width = wf_str_adj_width(eng, *pos_io, limit);
+    const uint32_t roff = (eng->rodata_used + width - 1u) & ~(width - 1u);
+    const uint32_t avail = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
+    const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, eng->rodata + roff, avail);
+    if (roff + ulen + width <= eng->rodata_cap)
     {
-        uint32_t cp = src[i];
-        if ((cp & 0x80u) == 0u)
-        {
-            i += 1u;
-        }
-        else if ((cp & 0xe0u) == 0xc0u && i + 1u < nbytes)
-        {
-            cp = ((cp & 0x1fu) << 6) | (uint32_t)(src[i + 1u] & 0x3fu);
-            i += 2u;
-        }
-        else if ((cp & 0xf0u) == 0xe0u && i + 2u < nbytes)
-        {
-            cp = ((cp & 0x0fu) << 12) | ((uint32_t)(src[i + 1u] & 0x3fu) << 6) | (uint32_t)(src[i + 2u] & 0x3fu);
-            i += 3u;
-        }
-        else if ((cp & 0xf8u) == 0xf0u && i + 3u < nbytes)
-        {
-            cp = ((cp & 0x07u) << 18) | ((uint32_t)(src[i + 1u] & 0x3fu) << 12) |
-                 ((uint32_t)(src[i + 2u] & 0x3fu) << 6) | (uint32_t)(src[i + 3u] & 0x3fu);
-            i += 4u;
-        }
-        else
-        {
-            i += 1u;
-        }
-        if (out != NULL && n < out_cap)
-        {
-            out[n] = cp;
-        }
-        n += 1u;
+        memset(eng->rodata + roff + ulen, 0, width);
+        eng->rodata_used = roff + ulen + width;
     }
-    return n;
+    else
+    {
+        wf_fail_cold(eng, "rodata buffer capacity exceeded");
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, dst, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
+    const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, false) : wf_ty_scalar(1u, true);
+    return wf_val_pack(dst, 0u, wf_ty_ptr(c_ty, 0u), 0);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -10917,14 +11169,20 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         {
             uint32_t total_len = 0u;
             uint32_t sp = cur_s;
-            const uint32_t char_w = wf_str_lit_char_width(eng, datas[sp]);
+            const uint32_t char_w = wf_str_adj_width(eng, sp, cur_e);
+            bool range = false;
+            if (char_w > 1u)
+            {
+                wf_str_adj_check_cold(eng, sp, cur_e);
+            }
             while (sp < cur_e && kinds[sp] == WF_TOK_STR)
             {
                 const uint32_t sd = datas[sp];
                 const __m512i v = _mm512_loadu_si512((const void*)(eng->src + sd + 1u));
                 const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
                 const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-                if (BUSTER_LIKELY(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
+                // A wide literal counts code units, not source bytes (#5345).
+                if (BUSTER_LIKELY(char_w == 1u && qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
                 {
                     total_len += (uint32_t)__builtin_ctzll(qm);
                 }
@@ -10932,9 +11190,14 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 {
                     const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, sd, eng->src_arena_cap) - sd);
                     const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
-                    total_len += wf_unescape_str_cold(eng->src + sd + 1u, slen, NULL);
+                    total_len += char_w > 1u ? wf_unescape_wide_cold(eng->src + sd + 1u, slen, char_w, NULL, 0u, &range) / char_w
+                                             : wf_unescape_str_cold(eng->src + sd + 1u, slen, NULL);
                 }
                 sp += 1u;
+            }
+            if (range)
+            {
+                wf_fail_cold(eng, "hex escape sequence out of range in a wide string literal");
             }
             const uint32_t c_ty = char_w == 4u ? wf_ty_scalar(2u, false) : (char_w == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
             ty = wf_ty_ptr(c_ty, 0u);
@@ -12004,7 +12267,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
             if ((ty & BUSTER_WF_TY_ARRAY) != 0u && kinds[p] == WF_TOK_STR)
             {
                 const uint32_t esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
-                if (esz == 1u)
+                // A wide literal's elements come as their code units' bytes (#5345), stored as a narrow one's.
+                if (esz == 1u || esz == 2u || esz == 4u)
                 {
                     const uint32_t total = wf_type_byte_size(eng, ty);
                     uint8_t tmp[4096];
@@ -12013,26 +12277,6 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                     wf_emit_packed_str_bytes_cold(eng, base_slot, tmp, ncpy, true);
                     *pos_io = p;
                     done = true;
-                }
-                else
-                {
-                    if (esz == 4u)
-                    {
-                        const uint32_t max_el = wf_type_byte_size(eng, ty) >> 2;
-                        uint8_t tmp[4096];
-                        uint32_t wbuf[1024];
-                        const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, (uint32_t)sizeof(tmp));
-                        const uint32_t wn = wf_utf8_to_utf32_cold(tmp, ulen, wbuf, 1024u);
-                        const uint32_t ncpy = wn < max_el ? wn : max_el;
-                        for (uint32_t ci = 0u; ci < ncpy; ci += 1u)
-                        {
-                            wf_maybe_flush_mops(eng);
-                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, (int32_t)wbuf[ci]));
-                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, base_slot + (int32_t)(ci * 4u)));
-                        }
-                        *pos_io = p;
-                        done = true;
-                    }
                 }
             }
             if (!done)
@@ -12072,7 +12316,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                 if (rb_pos < limit && kinds[rb_pos] == WF_TOK_RBRACE)
                 {
                     const uint32_t esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
-                    if (esz == 1u)
+                    if (esz == 1u || esz == 2u || esz == 4u)
                     {
                         const uint32_t total = wf_type_byte_size(eng, ty);
                         uint8_t tmp[4096];
@@ -12080,24 +12324,6 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         const uint32_t ulen = wf_unescape_adj_str_cold(eng, &sp_cur, sp_end, tmp, total < sizeof(tmp) ? total : (uint32_t)sizeof(tmp));
                         const uint32_t ncpy = ulen < total ? ulen : total;
                         wf_emit_packed_str_bytes_cold(eng, base_slot, tmp, ncpy, true);
-                        *pos_io = rb_pos + 1u;
-                        done = true;
-                    }
-                    else if (esz == 4u)
-                    {
-                        const uint32_t max_el = wf_type_byte_size(eng, ty) >> 2;
-                        uint8_t tmp[4096];
-                        uint32_t wbuf[1024];
-                        uint32_t sp_cur = p0;
-                        const uint32_t ulen = wf_unescape_adj_str_cold(eng, &sp_cur, sp_end, tmp, (uint32_t)sizeof(tmp));
-                        const uint32_t wn = wf_utf8_to_utf32_cold(tmp, ulen, wbuf, 1024u);
-                        const uint32_t ncpy = wn < max_el ? wn : max_el;
-                        for (uint32_t ci = 0u; ci < ncpy; ci += 1u)
-                        {
-                            wf_maybe_flush_mops(eng);
-                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, (int32_t)wbuf[ci]));
-                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, base_slot + (int32_t)(ci * 4u)));
-                        }
                         *pos_io = rb_pos + 1u;
                         done = true;
                     }
@@ -12506,7 +12732,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
 
                         // String literal initializing char/wchar_t array (bare `"abc"` or `{"abc"}`):
                         const uint32_t str_esz = t_is_arr ? wf_type_byte_size(eng, wf_ty_deref_ext(eng, target_ty)) : 0u;
-                        if (t_is_arr && (str_esz == 1u || str_esz == 4u) &&
+                        if (t_is_arr && (str_esz == 1u || str_esz == 2u || str_esz == 4u) &&
                             (kinds[p] == WF_TOK_STR || (kinds[p] == WF_TOK_LBRACE && p + 1u < limit && kinds[p + 1u] == WF_TOK_STR)))
                         {
                             const bool wrapped = (kinds[p] == WF_TOK_LBRACE);
@@ -12516,26 +12742,10 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             }
                             const uint32_t total = wf_type_byte_size(eng, target_ty);
                             uint8_t tmp[4096];
-                            if (str_esz == 1u)
-                            {
-                                const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, total < sizeof(tmp) ? total : (uint32_t)sizeof(tmp));
-                                const uint32_t ncpy = ulen < total ? ulen : total;
-                                wf_emit_packed_str_bytes_cold(eng, target_off, tmp, ncpy, false);
-                            }
-                            else
-                            {
-                                const uint32_t max_el = total >> 2;
-                                uint32_t wbuf[1024];
-                                const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, (uint32_t)sizeof(tmp));
-                                const uint32_t wn = wf_utf8_to_utf32_cold(tmp, ulen, wbuf, 1024u);
-                                const uint32_t ncpy = wn < max_el ? wn : max_el;
-                                for (uint32_t ci = 0u; ci < ncpy; ci += 1u)
-                                {
-                                    wf_maybe_flush_mops(eng);
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, (int32_t)wbuf[ci]));
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, target_off + (int32_t)(ci * 4u)));
-                                }
-                            }
+                            // A wide literal's elements come as their code units' bytes (#5345).
+                            const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, total < sizeof(tmp) ? total : (uint32_t)sizeof(tmp));
+                            const uint32_t ncpy = ulen < total ? ulen : total;
+                            wf_emit_packed_str_bytes_cold(eng, target_off, tmp, ncpy, false);
                             if (wrapped && p < limit && kinds[p] == WF_TOK_RBRACE)
                             {
                                 p += 1u;
@@ -12991,18 +13201,20 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
         // 1. String literal -> .rodata + R_X86_64_64 reloc (with optional `+ const_off`!).
         if (p < limit && kinds[p] == WF_TOK_STR && (target_ty & BUSTER_WF_TY_PTR_MASK) != 0u)
         {
-            const uint32_t roff = eng->rodata_used;
-            const uint32_t avail = eng->rodata_cap > roff + 1u ? eng->rodata_cap - roff - 1u : 0u;
+            // A wide literal is an array of its code units, aligned to their width (#5345).
+            const uint32_t width = wf_str_adj_width(eng, p, limit);
+            const uint32_t roff = (eng->rodata_used + width - 1u) & ~(width - 1u);
+            const uint32_t avail = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
             const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->rodata + roff, avail);
-            if (roff + ulen < eng->rodata_cap)
+            if (roff + ulen + width <= eng->rodata_cap)
             {
-                eng->rodata[roff + ulen] = 0;
+                memset(eng->rodata + roff + ulen, 0, width);
             }
             else
             {
                 wf_fail_cold(eng, "rodata buffer capacity exceeded");
             }
-            eng->rodata_used = roff + ulen + 1u;
+            eng->rodata_used = roff + ulen + width;
             int64_t addend = (int64_t)roff;
             while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN)
             {
@@ -13344,65 +13556,26 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
             else if ((ty & BUSTER_WF_TY_ARRAY) != 0u && kinds[p] == WF_TOK_STR)
             {
                 const uint32_t esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
-                if (esz == 1u)
+                // A wide literal's elements come as their code units' bytes (#5345); the NUL is one element.
+                if (esz == 1u || esz == 2u || esz == 4u)
                 {
                     const uint32_t cap = eng->data_cap > data_off ? eng->data_cap - data_off : 0u;
                     const uint32_t total = wf_type_byte_size(eng, ty);
                     const uint32_t lim = (total > 0u && total < cap) ? total : cap;
                     const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + data_off, lim);
-                    if (data_off + ulen > eng->data_cap || (total == 0u && data_off + ulen >= eng->data_cap))
+                    const bool nul = ulen + esz <= lim;
+                    if (data_off + ulen > eng->data_cap || (total == 0u && data_off + ulen + esz > eng->data_cap))
                     {
                         wf_fail_cold(eng, "data section capacity exceeded");
                     }
-                    else if (ulen < lim)
+                    else if (nul)
                     {
-                        eng->data_sec[data_off + ulen] = 0;
+                        memset(eng->data_sec + data_off + ulen, 0, esz);
                     }
-                    written = ulen + (ulen < lim ? 1u : 0u);
+                    written = ulen + (nul ? esz : 0u);
                     *pos_io = p;
                     result = written;
                     done = true;
-                }
-                else
-                {
-                    if (esz == 4u)
-                    {
-                        uint8_t tmp[4096];
-                        uint32_t wbuf[1024];
-                        const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, (uint32_t)sizeof(tmp));
-                        const uint32_t wn = wf_utf8_to_utf32_cold(tmp, ulen, wbuf, 1024u);
-                        const uint32_t total = wf_type_byte_size(eng, ty);
-                        const uint32_t max_el = total > 0u ? (total >> 2) : (wn + 1u);
-                        const uint32_t ncpy = wn < max_el ? wn : max_el;
-                        for (uint32_t ci = 0u; ci < ncpy; ci += 1u)
-                        {
-                            if (data_off + (ci + 1u) * 4u <= eng->data_cap)
-                            {
-                                memcpy(eng->data_sec + data_off + ci * 4u, &wbuf[ci], 4u);
-                            }
-                            else
-                            {
-                                wf_fail_cold(eng, "data section capacity exceeded");
-                                break;
-                            }
-                        }
-                        if (ncpy < max_el)
-                        {
-                            if (data_off + (ncpy + 1u) * 4u <= eng->data_cap)
-                            {
-                                const uint32_t z = 0u;
-                                memcpy(eng->data_sec + data_off + ncpy * 4u, &z, 4u);
-                            }
-                            else
-                            {
-                                wf_fail_cold(eng, "data section capacity exceeded");
-                            }
-                        }
-                        written = (ncpy + (ncpy < max_el ? 1u : 0u)) * 4u;
-                        *pos_io = p;
-                        result = written;
-                        done = true;
-                    }
                 }
             }
             else
@@ -15220,7 +15393,7 @@ static uint32_t wf_init_global_step_cold(
         if (BUSTER_UNLIKELY(t_is_arr && (kinds[p] == WF_TOK_STR || (kinds[p] == WF_TOK_LBRACE && p + 1u < limit && kinds[p + 1u] == WF_TOK_STR))))
         {
             const uint32_t gstr_esz = wf_type_byte_size_fast(eng, wf_ty_deref_ext(eng, target_ty));
-            if (gstr_esz == 1u || gstr_esz == 4u)
+            if (gstr_esz == 1u || gstr_esz == 2u || gstr_esz == 4u)
             {
                 const bool wrapped = (kinds[p] == WF_TOK_LBRACE);
                 if (wrapped)
@@ -15228,50 +15401,22 @@ static uint32_t wf_init_global_step_cold(
                     p += 1u;
                 }
                 const uint32_t total = wf_type_byte_size_fast(eng, target_ty);
-                if (gstr_esz == 1u)
+                // A wide literal's elements come as their code units' bytes (#5345); the NUL is one element.
+                const uint32_t cap = eng->data_cap > target_off ? eng->data_cap - target_off : 0u;
+                const uint32_t lim = (total > 0u && total < cap) ? total : cap;
+                const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + target_off, lim);
+                if (target_off + ulen > eng->data_cap || (total == 0u && target_off + ulen + gstr_esz > eng->data_cap))
                 {
-                    const uint32_t cap = eng->data_cap > target_off ? eng->data_cap - target_off : 0u;
-                    const uint32_t lim = (total > 0u && total < cap) ? total : cap;
-                    const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + target_off, lim);
-                    if (target_off + ulen > eng->data_cap || (total == 0u && target_off + ulen >= eng->data_cap))
-                    {
-                        wf_fail_cold(eng, "data section capacity exceeded");
-                    }
-                    else if (ulen < lim)
-                    {
-                        eng->data_sec[target_off + ulen] = 0;
-                    }
-                    const uint32_t end_off = (target_off - data_off) + (total > 0u ? total : ulen + 1u);
-                    if (end_off > written)
-                    {
-                        written = end_off;
-                    }
+                    wf_fail_cold(eng, "data section capacity exceeded");
                 }
-                else
+                else if (ulen + gstr_esz <= lim)
                 {
-                    uint8_t tmp[4096];
-                    uint32_t wbuf[1024];
-                    const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, (uint32_t)sizeof(tmp));
-                    const uint32_t wn = wf_utf8_to_utf32_cold(tmp, ulen, wbuf, 1024u);
-                    const uint32_t max_el = total > 0u ? (total >> 2) : (wn + 1u);
-                    const uint32_t ncpy = wn < max_el ? wn : max_el;
-                    for (uint32_t ci = 0u; ci < ncpy; ci += 1u)
-                    {
-                        if (target_off + (ci + 1u) * 4u <= eng->data_cap)
-                        {
-                            memcpy(eng->data_sec + target_off + ci * 4u, &wbuf[ci], 4u);
-                        }
-                        else
-                        {
-                            wf_fail_cold(eng, "data section capacity exceeded");
-                            break;
-                        }
-                    }
-                    const uint32_t end_off = (target_off - data_off) + (total > 0u ? total : (ncpy + 1u) * 4u);
-                    if (end_off > written)
-                    {
-                        written = end_off;
-                    }
+                    memset(eng->data_sec + target_off + ulen, 0, gstr_esz);
+                }
+                const uint32_t end_off = (target_off - data_off) + (total > 0u ? total : ulen + gstr_esz);
+                if (end_off > written)
+                {
+                    written = end_off;
                 }
                 if (wrapped && p < limit && kinds[p] == WF_TOK_RBRACE)
                 {
@@ -15606,15 +15751,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         uint32_t sp_tmp = p + 1u;
                         uint8_t tmp[4096];
                         const uint32_t blen = wf_unescape_adj_str_cold(eng, &sp_tmp, stmt_semi, tmp, sizeof(tmp));
-                        if (nd == 1u && wf_type_byte_size(eng, dty) == 4u)
-                        {
-                            uint32_t wtmp[4096];
-                            dims[0] = wf_utf8_to_utf32_cold(tmp, blen, wtmp, 4096u) + 1u;
-                        }
-                        else
-                        {
-                            dims[0] = blen + 1u;
-                        }
+                        // A wide literal's elements are code units of its width (#5345).
+                        const uint32_t esz = nd == 1u ? wf_str_adj_width(eng, p + 1u, stmt_semi) : 1u;
+                        dims[0] = blen / esz + 1u;
                     }
                     else if (!is_static && kinds[p + 1u] == WF_TOK_LBRACE)
                     {
@@ -15822,7 +15961,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     p += 1u;
                     const uint32_t arr_esz = is_arr ? wf_type_byte_size(eng, wf_ty_deref_ext(eng, var_ty)) : 0u;
                     if (p < stmt_semi && (kinds[p] == WF_TOK_LBRACE ||
-                                          (is_arr && (arr_esz == 1u || arr_esz == 4u) && kinds[p] == WF_TOK_STR)))
+                                          (is_arr && (arr_esz == 1u || arr_esz == 2u || arr_esz == 4u) && kinds[p] == WF_TOK_STR)))
                     {
                         if (!eng->failed)
                         {
@@ -18274,15 +18413,9 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             uint32_t sp_tmp = p + 1u;
             uint8_t tmp[4096];
             const uint32_t blen = wf_unescape_adj_str_cold(eng, &sp_tmp, count, tmp, sizeof(tmp));
-            if (nd == 1u && wf_type_byte_size(eng, cur_ty) == 4u)
-            {
-                uint32_t wtmp[4096];
-                dims[0] = wf_utf8_to_utf32_cold(tmp, blen, wtmp, 4096u) + 1u;
-            }
-            else
-            {
-                dims[0] = blen + 1u;
-            }
+            // A wide literal's elements are code units of its width (#5345).
+            const uint32_t esz = nd == 1u ? wf_str_adj_width(eng, p + 1u, count) : 1u;
+            dims[0] = blen / esz + 1u;
         }
 
         uint32_t elem_ty = pre_unsized ? eng->arr_info[wf_ty_arr_id(cur_ty)].elem_type : cur_ty;

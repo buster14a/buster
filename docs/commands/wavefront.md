@@ -401,9 +401,18 @@ compiled them all.
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
-    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array, a
-    string literal inside the index, and, until the shared unescaper decodes them (#5345), a `\u` or `\U` escape in
-    any literal and a `\x` or octal escape in a wide one.
+    `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
+    string literal inside the index.
+  - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
+    `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
+    literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
+    UCN gives its code point (a surrogate pair above U+FFFF in `u"..."`), a `\x` or octal escape one whole unit.
+    `wf_unescape_adj_str_cold` writes a literal's elements at the widest piece's width (`wf_str_adj_width`), so
+    `char16_t`, `char32_t` and `wchar_t` arrays (static, thread-local, local, members, rows, sized and unsized),
+    `.rodata` pointers (aligned to the unit, `wf_emit_wide_str_cold`), `sizeof` and folded subscripts all take
+    the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
+    diagnostic, as clang refuses them; `check.sh` compiles one-line units for both. Character constants are
+    decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
   - `splice_token.c`: backslash-newline splices inside tokens, comment openers and directive names, which C17's
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
