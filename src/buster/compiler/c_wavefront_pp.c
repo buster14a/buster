@@ -1368,6 +1368,115 @@ static void wf_hdr_rec_dep_id_cold(WfEngine* eng, uint32_t id, uint8_t kind, uin
     }
 }
 
+// One name for wf_dep_operand_may_probe_cold: whether it is __has_include or __has_include_next; a macro not met yet
+// joins work (at most 64, more counts as a probe). The preamble pool notes the name as tested and a recording depends
+// on it, a macro by its definition, so a restored preamble or a replay decides the same.
+BUSTER_WF_COLD
+static bool wf_dep_name_may_probe_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t* work, uint32_t* io_count)
+{
+    const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
+    const uint32_t id = wf_lookup_ident_ro_len_hash(eng, name, len, hash);
+    const bool defined = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+    const uint32_t mid = defined && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) ? eng->macro_of_ident[id] : 0u;
+    bool probe = id != 0u && (id == eng->has_include_id || id == eng->has_include_next_id);
+    if (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing))
+    {
+        wf_pre_note_tested_cold(eng, name, len, hash);
+    }
+    if (eng->hdr_rec_active)
+    {
+        wf_hdr_rec_dep_cold(eng, name, len, hash, mid != 0u ? 1u : (defined ? 2u : 0u), mid != 0u ? eng->macro_def_hash[mid] : 0u);
+    }
+    if (!probe && mid != 0u)
+    {
+        bool seen = false;
+        for (uint32_t k = 0u; k < *io_count && !seen; k += 1u)
+        {
+            seen = work[k] == id;
+        }
+        if (!seen && *io_count == 64u)
+        {
+            probe = true;
+        }
+        else if (!seen)
+        {
+            work[*io_count] = id;
+            *io_count += 1u;
+        }
+    }
+    return probe;
+}
+
+// Under dep_track, whether a short-circuited #if operand s[a, b) can reach __has_include, whose hits a depfile lists
+// even in a dead operand (#5301): it names __has_include or __has_include_next, or a macro whose replacement does,
+// directly or through the macros it names (glibc's __glibc_has_include, xxhash's XXH_HAS_INCLUDE). The flat
+// evaluator skips other operands unread and refuses these lines, so wf_pp_eval_if_cold evaluates their queries
+// (#5368). A name pasted together into __has_include is not seen.
+BUSTER_WF_COLD
+static bool wf_dep_operand_may_probe_cold(WfEngine* eng, const uint8_t* s, uint32_t a, uint32_t b)
+{
+    if (__builtin_expect(eng->pp_baked_lazy, 0))
+    {
+        wf_materialize_baked_pp_cold(eng);
+    }
+    uint32_t work[64];
+    uint32_t work_count = 0u;
+    bool probe = false;
+    uint32_t i = a;
+    while (i < b && !probe)
+    {
+        const uint8_t c = s[i];
+        const bool word = c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (word)
+        {
+            uint32_t j = i + 1u;
+            while (j < b && (s[j] == '_' || (s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9')))
+            {
+                j += 1u;
+            }
+            // A number (1e5, 0x1fu) names nothing.
+            if (c < '0' || c > '9')
+            {
+                probe = wf_dep_name_may_probe_cold(eng, s + i, j - i, work, &work_count);
+            }
+            i = j;
+        }
+        else
+        {
+            i += 1u;
+        }
+    }
+    for (uint32_t k = 0u; k < work_count && !probe; k += 1u)
+    {
+        const uint32_t mid = eng->macro_of_ident[work[k]];
+        const WfMacro* const m = &eng->macros[mid];
+        // A body that is a plain integer names nothing; another waiting unparsed is parsed as wf_pp_get_macro does.
+        const bool int_val = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
+                             (m->mac_kind != WF_MAC_SINGLE || m->single_kind == WF_TOK_INT);
+        if (!int_val && m->mac_kind == WF_MAC_LAZY)
+        {
+            wf_pp_materialize_macro_cold(eng, mid);
+        }
+        if (!int_val && (m->mac_kind == WF_MAC_OBJECT || m->mac_kind == WF_MAC_FUNC))
+        {
+            for (uint32_t t = 0u; t < m->tok_count && !probe; t += 1u)
+            {
+                if (eng->pp_tok_kind[m->tok_start + t] == WF_TOK_IDENT)
+                {
+                    const uint32_t tid = eng->pp_tok_data[m->tok_start + t];
+                    probe = wf_dep_name_may_probe_cold(eng, wf_ident_ptr(eng, tid), (uint32_t)eng->ident_str_len[tid], work, &work_count);
+                }
+            }
+        }
+        else if (!int_val && m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_IDENT)
+        {
+            const uint32_t tid = m->single_data;
+            probe = wf_dep_name_may_probe_cold(eng, wf_ident_ptr(eng, tid), (uint32_t)eng->ident_str_len[tid], work, &work_count);
+        }
+    }
+    return probe;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_use_macro_cold(WfEngine* eng, uint32_t mid)
 {

@@ -764,6 +764,7 @@ static inline __attribute__((always_inline)) bool wf_skip_hash_line_start(const 
 }
 
 static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+BUSTER_WF_COLD static bool wf_dep_operand_may_probe_cold(WfEngine* eng, const uint8_t* s, uint32_t a, uint32_t b);
 static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
@@ -2453,13 +2454,13 @@ static inline uint32_t wf_if_skip_ws(const uint8_t* s, uint32_t i, uint32_t n)
 // Skips a short-circuited operand up to ")" at depth 0, or to "||" at depth 0 when stop_at_or, or to the end.
 // Returns n + 1 when the operand holds a quote or '?' or leaves a parenthesis open (the caller refuses the line).
 // Single-pass 64B AVX-512 scanner keeps all 10 character compares in k-registers (1 kmovq per 64B).
-// refuse (dep_track) refuses every operand: wf_pp_eval_if_cold then evaluates it, and gcc and clang list a header
-// __has_include finds even in a short-circuited operand, also through a macro (xxhash.h's XXH_HAS_INCLUDE), #5301.
-static uint32_t wf_if_skip_operand(const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or, bool refuse)
+// Under dep_track the caller also refuses an operand that can reach __has_include (wf_dep_operand_may_probe_cold):
+// gcc and clang list a header __has_include finds even in a short-circuited operand, also through a macro, #5301.
+static uint32_t wf_if_skip_operand(const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
 {
     uint32_t d = 0u;
     uint32_t r = n;
-    bool bad = refuse;
+    bool bad = false;
     bool stop = false;
     const __m512i v_lp = _mm512_set1_epi8('(');
     const __m512i v_rp = _mm512_set1_epi8(')');
@@ -3021,7 +3022,12 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             if (!stk[sp].and_acc)
             {
                 // Short-circuit &&: skip balanced RHS up to '||', ')' at depth 0, or end of line.
-                i = wf_if_skip_operand(s, i, n, true, eng->dep_track);
+                const uint32_t from = i;
+                i = wf_if_skip_operand(s, i, n, true);
+                if (__builtin_expect(eng->dep_track && i <= n, 0) && wf_dep_operand_may_probe_cold(eng, s, from, i))
+                {
+                    i = n + 1u;
+                }
                 running = i <= n;
                 after_atom = true;
             }
@@ -3035,7 +3041,12 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             if (stk[sp].or_acc)
             {
                 // Short-circuit ||: skip balanced RHS up to ')' at depth 0 or end of line.
-                i = wf_if_skip_operand(s, i, n, false, eng->dep_track);
+                const uint32_t from = i;
+                i = wf_if_skip_operand(s, i, n, false);
+                if (__builtin_expect(eng->dep_track && i <= n, 0) && wf_dep_operand_may_probe_cold(eng, s, from, i))
+                {
+                    i = n + 1u;
+                }
                 running = i <= n;
                 stk[sp].has_atom = true;
                 after_atom = true;
