@@ -457,10 +457,59 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
 }
 
 // Stage 3A: 64-wide AVX-512 structural depth scan + exact unary_amp_mask (zero stack spills, cold tail!).
+// A plain int literal kept in the i64 pool for its source spelling (#5448) returns to WF_TOK_INT with its value
+// before lowering, so generated code takes the same path as before. Only tokens from a macro body or a directive
+// buffer carry the mark; each tile is scanned 64 kinds at a time.
+BUSTER_WF_WARM_FE
+static void wf_restore_spelled_ints(WfEngine* eng)
+{
+    WfTile* const tile = eng->tile;
+    const uint32_t count = tile->count;
+    uint8_t* const kinds = tile->kind;
+    uint32_t* const datas = tile->data;
+    const __m512i vi64 = _mm512_set1_epi8((char)WF_TOK_INT64);
+    const uint32_t full = count & ~63u;
+    for (uint32_t i = 0u; i < full; i += 64u)
+    {
+        uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vi64);
+        while (m != 0u)
+        {
+            const uint32_t b = (uint32_t)_tzcnt_u64(m);
+            const uint32_t d = datas[i + b];
+            m &= m - 1u;
+            if (d < eng->i64_count && eng->i64_is_ll[d] == BUSTER_WF_I64_SPELL_MARK)
+            {
+                kinds[i + b] = WF_TOK_INT;
+                datas[i + b] = (uint32_t)eng->i64_pool[d];
+            }
+        }
+    }
+    if (full < count)
+    {
+        const uint64_t valid = (UINT64_C(1) << (count - full)) - 1u;
+        uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + full)), vi64) & valid;
+        while (m != 0u)
+        {
+            const uint32_t b = (uint32_t)_tzcnt_u64(m);
+            const uint32_t d = datas[full + b];
+            m &= m - 1u;
+            if (d < eng->i64_count && eng->i64_is_ll[d] == BUSTER_WF_I64_SPELL_MARK)
+            {
+                kinds[full + b] = WF_TOK_INT;
+                datas[full + b] = (uint32_t)eng->i64_pool[d];
+            }
+        }
+    }
+}
+
 BUSTER_WF_HOT_FE
 static void wf_structure_tile(WfEngine* eng)
 {
     WfTile* const tile = eng->tile;
+    if (tile->count != 0u)
+    {
+        wf_restore_spelled_ints(eng);
+    }
     const uint32_t count = tile->count;
     const uint8_t* const kinds = tile->kind;
     uint8_t* const bdepth = tile->brace_depth;

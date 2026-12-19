@@ -9,6 +9,8 @@
 #define BIG 100000000000
 #define HEXUL 0x10ul
 #define FLT 1.5e-3f
+#define FHEX 0x1p-3
+#define UWIDE u'\x41'
 
 const char* sl_strs[] = {
     STR(1u),
@@ -31,6 +33,11 @@ const char* sl_strs[] = {
     XSTR(ID(1u)),
     XSTR(ID(2.5e+3)),
     XSTR(ID(u'\x41')),
+    XSTR(FHEX),
+    XSTR(UWIDE),
+    XSTR(ID(HEXUL)),
+    XSTR(ID(FLT)),
+    XSTR(ID(UWIDE)),
 };
 unsigned long sl_count = sizeof(sl_strs) / sizeof(sl_strs[0]);
 

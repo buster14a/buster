@@ -6,7 +6,17 @@
 // global initializer, in a function and through one more macro level. Numbers keep their spelling as before.
 #define STR(a) #a
 #define XSTR(a) STR(a)
+#define ID(a) a
 #define STR2(a, b) #a "|" #b
+#define RC 'q'
+#define RN '\n'
+#define RCW u'\x41'
+#define RCL L'x'
+#define RCM 'ab'
+#define RCNEG '\377'
+#define RCBIG L'\xffffffff'
+#define RCESC '\''
+#define RCHEX '\xff'
 
 const char* sc_strs[] = {
     STR('a'),
@@ -38,6 +48,17 @@ const char* sc_strs[] = {
     XSTR('z'),
     STR(97),
     STR(c == 'q' ? 1 : 0),
+    XSTR(RC),
+    XSTR(RN),
+    XSTR(RCW),
+    XSTR(RCL),
+    XSTR(RCM),
+    XSTR(RCNEG),
+    XSTR(RCBIG),
+    XSTR(RCESC),
+    XSTR(RCHEX),
+    XSTR(ID(RC)),
+    XSTR(ID(RCW)),
 };
 unsigned long sc_count = sizeof(sc_strs) / sizeof(sc_strs[0]);
 

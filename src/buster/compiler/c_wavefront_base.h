@@ -135,6 +135,9 @@
 #define BUSTER_WF_MAX_RELOCS 524288u
 #define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_MAX_I64_POOL 131072u
+// i64_is_ll value of a plain int literal kept in the pool only for its source spelling (#5448): lowering turns the
+// tile token back into WF_TOK_INT, restoring the code path an INT token takes.
+#define BUSTER_WF_I64_SPELL_MARK 2u
 #define BUSTER_WF_MAX_F64_POOL 32768u
 #define BUSTER_WF_MAX_LABELS 32768u
 #define BUSTER_WF_MAX_PATCHES 131072u
