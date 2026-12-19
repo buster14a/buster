@@ -7621,7 +7621,6 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 scr_used = su;
                 if (frames[0].out_cnt == UINT32_MAX)
                 {
-                    result = UINT32_MAX;
                     break;
                 }
                 work += (uint64_t)(cur_bi - body_i_start);
