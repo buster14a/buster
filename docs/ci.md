@@ -2089,7 +2089,7 @@ flags `./build.sh print-host-flags` prints, then fuzzes with `-max_len=8192
 engine slab, compiles each input through
 `wf_load_source_buf_into_slab` and `wf_compile_memory(&eng, false)` into memory
 with no disk I/O, and clears per-input engine state between inputs. Its corpus
-is all 227 `.c` and `.h` fixtures under `tests/wavefront/`; `.o`, `.so`, `.a`,
+is all 229 `.c` and `.h` fixtures under `tests/wavefront/`; `.o`, `.so`, `.a`,
 script and compressed-debug seeds cover the linker target. Setting
 `BUSTER_WF_FUZZ_PROBE=1` enables its planted exact-input abort for the
 crash-preservation and replay proof.
