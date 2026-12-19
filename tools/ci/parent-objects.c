@@ -1362,10 +1362,18 @@ static bool setup_objects(void)
     {
         exit(1);
     }
+    // A row that builds its own compiler (the drawn linker fuzzer item) reads the launcher directly; hosted products
+    // read the QUEUE name and set this one in hosted-product.c, which is the same value.
+    format_text(launcher_line, sizeof(launcher_line), "BUSTER_CI_OBJECT_LAUNCHER=%s", self_executable);
+    if (!append_env_line(launcher_line))
+    {
+        exit(1);
+    }
     const char* item = require_env("BUSTER_VECTOR_ITEM");
     const char* run_attempt = require_env("GITHUB_RUN_ATTEMPT");
     bool item_one = strcmp(run_attempt, "1") == 0 &&
-                    (strcmp(item, "a1") == 0 || strcmp(item, "m1") == 0 || strcmp(item, "t1") == 0 || strcmp(item, "n1") == 0);
+                    (strcmp(item, "a1") == 0 || strcmp(item, "m1") == 0 || strcmp(item, "t1") == 0 ||
+                     strcmp(item, "n1") == 0 || strcmp(item, "fl1") == 0);
     if (!item_one)
     {
         result = true;

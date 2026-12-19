@@ -8,7 +8,7 @@ requirements. [Command index](README.md).
 
 Every change reaches `main` through the merge queue (#1430). The queue's
 candidate runs the complete hosted contract on its exact commit before it
-merges: every row and sanitizer, the vector pool, the fuzz campaigns and the
+merges: every row and sanitizer, the vector pool, the two fuzz items and the
 auxiliary workflows its change touches. Documentation-only changes run it too.
 A push to `main` runs no checks (the owner's decision on 2026-11-10). Each
 candidate takes its own run-id concurrency group. PRs still cancel only their
@@ -78,22 +78,23 @@ nothing, since the queue tested it before it landed.
     `native` plain row, and the `x86-64` rows are gone with the scalar host,
     #2924);
   - the performance readers' one job and the CI glue fixtures (#5464);
-  - the three fuzz campaigns, in one drawn job (#4616).
+  - two fuzz items in one drawn job, `fl1` (the expanded linker libFuzzer entry,
+    override and crash/replay proof) and `fw1` (the Wavefront C17 libFuzzer
+    target and its crash/replay proof), drawn in parallel (#4616, #5468).
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
-  - its tests and fuzz campaigns wait for both policy and verified tool
+  - its tests and fuzz items wait for both policy and verified tool
     preparation. Preparation can start as soon as the selector and evidence
     jobs admit hosted work;
-  - its rows, shards, vector draws and the fuzz campaigns' draws fail fast,
-    each within its own matrix, and the fuzz job stops at its first failed
-    campaign;
+  - its rows, shards, vector draws and the fuzz items' draws fail fast, each
+    within its own matrix, and a fuzz item stops at its first failed step;
   - each shard stops at its first failing command (`parallel --fail-fast`,
     #2703), as a pull request's does;
-  - once its test rows or fuzz campaigns have failed, `stop-tests` or
+  - once its test rows or fuzz items have failed, `stop-tests` or
     `stop-fuzz` cancels its run (#2703), so its aggregate fails at once
-    rather than after the other matrix (the fuzz campaigns take about 21
-    minutes).
+    rather than after the other matrix (the fuzz items run in parallel on their
+    drawn candidates).
   It never uses the 9700X (`hardware=skip`, reason `merge-group`).
 - **Selector.** `changes --event merge_group --files LIST --base-root BASE
   --workflow .github/workflows/9700x.yml` is its profile: `code`,
@@ -118,8 +119,8 @@ nothing, since the queue tested it before it landed.
   - the performance readers' job, `First-party performance readers` (#5464;
     a native plain verdict, which it needed until then, counts for nothing);
   - the vector verdict;
-  - the fuzz campaigns' verdict (they draw AVX-512 runners through
-    `drawn.yml`, #2924);
+  - the fuzz items' verdict (`fl1` and `fw1`, drawn on AVX-512 runners through
+    `drawn.yml`, #2924, #5468);
   - every job of each auxiliary workflow the selector named
     (`--auxiliary "$AUXILIARY"`), but its draws' skipped ones, and its drawn
     job's one verdict; and none of the others;
@@ -298,11 +299,18 @@ proofs and child-report auditing. `BUSTER_FUZZ_AVAILABLE=1` adds in-process
 coverage and the `--fuzz` driver override; `BUSTER_FUZZ_ENTRY=FILE.c` replaces
 its byte-input callback, a definition of `main.c`'s unit alone, so that
 switching it recompiles that unit and relinks (#4616); the default entry,
-`fuzz.c`, fuzzes the assembler, from assembly source to an object in memory
-(#5156). Hosted fuzz campaigns (the default entry's, ELF and crash/replay)
-gate the same runs, in order in one drawn job's tree for
-the explicit vector target; each later campaign's build must compile `main.c`
-alone, and only a failed run uploads the executables. The hosted matrix runs at `-O3` throughout;
+`fuzz.c`, dispatches by magic into ELF imports, shared libraries, archives,
+linker scripts and compressed debug streams (#5386, #5468). Hosted `fl1`
+builds the compiler once for the explicit vector target and runs its expanded
+default-entry campaign, a 100-input `entry_override.c` campaign and the
+`entry_probe.c` crash/replay proof in that tree; `fw1` builds
+`tools/wavefront/wf_fuzz.c` with clang and the explicit vector flags,
+ASan+UBSan+libFuzzer and `BUSTER_WF_CHECK_LABELS=1`, seeds it from
+`tests/wavefront/` and runs its own planted crash/replay proof. The two items
+draw in parallel, each has 10,000 inputs on merge-queue candidates and 100,000
+on scheduled/manual runs, and only a failed run uploads its executables. The
+drawn matrix's compiler builds run at `-O3` throughout; the standalone
+Wavefront fuzzer builds with clang at `-O0 -g`.
 `BUSTER_SANITIZER_OPTIMIZATION=1|2|3` remains available for explicit diagnostic builds.
 See `docs/ci.md` for usage and the precise coverage boundaries.
 After all the hosted variants and fuzz jobs a run has pass on the same triggering revision, Benchpress
@@ -319,7 +327,7 @@ skipped hosted tests cannot queue the hardware job; failed native tests cannot
 start benchmarks. A pull request's run stops at its first failure: its test rows
 fail fast, each shard stops at its first failing command (`parallel
 --fail-fast`, #2703), and its tests don't start when the guide-size or DCO hook
-check fails. A merge-queue candidate's run does too, its fuzz campaigns fail
+check fails. A merge-queue candidate's run does too, its fuzz items fail
 fast as well, and its first failed test or fuzz matrix cancels the run. Pushes to main, the daily and dispatched runs report every row. The
 existing required check name is retained by a hosted aggregation job that fails
 when either stage fails.
@@ -734,7 +742,7 @@ never ones that failed, so green keeps meaning the tests passed.
   | `Restore verified hosted release inputs` | `.github/actions/hosted-tools` |
   | `Acquire missing inputs once and verify the complete set`, `Acquire missing offline inputs once and check each as the jobs read it`, `Acquire missing wavefront inputs once and check each as the item reads it` | `prepare-hosted-tools.yml`'s acquisitions |
   | `Read the wavefront corpora from the offline bundle` | the wavefront item's read of its bundle (#5466) |
-  | `Install official Clang 23.1.4 and test tools`, `Install official Clang, sanitizer and libFuzzer runtimes` (the fuzz campaigns' before #2924) | `tools/ci/setup-hosted.c` |
+  | `Install official Clang 23.1.4 and test tools`, `Install official Clang, sanitizer and libFuzzer runtimes` (the fuzz items' before #2924) | `tools/ci/setup-hosted.c` |
   | `Fetch generic baseline startup objects and runtime for emulation` (historical: the scalar host's, gone with #2924) | the scalar host's baseline runtime script, removed |
 
   The corpus, c-testsuite and SQLite fetches it also listed went with the C

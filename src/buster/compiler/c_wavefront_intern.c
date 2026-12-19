@@ -4396,14 +4396,6 @@ static inline __attribute__((always_inline)) uint32_t wf_emit_idx_zmm(uint16_t* 
     return n + c;
 }
 
-static inline __attribute__((always_inline)) uint32_t wf_emit_idx_zmm32(uint16_t* restrict dst, uint32_t n, __mmask64 km, __m512i vi64, __m512i vbase)
-{
-    const uint32_t c = (uint32_t)__builtin_popcountll((uint64_t)km);
-    const __m512i v = _mm512_maskz_compress_epi8(km, vi64);
-    _mm512_storeu_si512((void*)(dst + n), _mm512_or_si512(vbase, _mm512_cvtepu8_epi16(_mm512_castsi512_si256(v))));
-    return n + c;
-}
-
 // Decimal arrays and struct initializers often occupy whole groups of
 // tokens. Decode consecutive lanes before partitioning by length. Each
 // 16-token group fetches one source line, using the lexer offsets for
@@ -4530,25 +4522,10 @@ static inline __attribute__((always_inline)) void wf_intern_chunk64(
     const __mmask64 k_id24 = _kandn_mask64(k_xl, k_gt8);
     const uint32_t b8 = *n_id8;
     const uint32_t b24 = *n_id24;
-    const uint32_t e8 = wf_emit_idx_zmm32(tile->intern_id8_idxs, b8, k_le8, vi64, vbase);
-    const uint32_t e24 = wf_emit_idx_zmm32(tile->intern_id24_idxs, b24, k_id24, vi64, vbase);
+    const uint32_t e8 = wf_emit_idx_zmm(tile->intern_id8_idxs, b8, k_le8, vi64, vbase);
+    const uint32_t e24 = wf_emit_idx_zmm(tile->intern_id24_idxs, b24, k_id24, vi64, vbase);
     *n_id8 = e8;
     *n_id24 = e24;
-    if (BUSTER_UNLIKELY((((e8 - b8 + 31u) | (e24 - b24 + 31u)) & 64u) != 0u))
-    {
-        if (e8 - b8 > 32u)
-        {
-            const __m512i v = _mm512_maskz_compress_epi8(k_le8, vi64);
-            _mm512_storeu_si512((void*)(tile->intern_id8_idxs + b8 + 32u),
-                                _mm512_or_si512(vbase, _mm512_cvtepu8_epi16(_mm512_extracti64x4_epi64(v, 1))));
-        }
-        if (e24 - b24 > 32u)
-        {
-            const __m512i v = _mm512_maskz_compress_epi8(k_id24, vi64);
-            _mm512_storeu_si512((void*)(tile->intern_id24_idxs + b24 + 32u),
-                                _mm512_or_si512(vbase, _mm512_cvtepu8_epi16(_mm512_extracti64x4_epi64(v, 1))));
-        }
-    }
     if (BUSTER_UNLIKELY(k_xl != 0u))
     {
         *nxlong = wf_emit_idx_zmm(tile->intern_xlong_idxs, *nxlong, k_xl, vi64, vbase);
@@ -4556,16 +4533,16 @@ static inline __attribute__((always_inline)) void wf_intern_chunk64(
 
     const __mmask64 k_i1 = _mm512_mask_cmpeq_epi8_mask(k_int, vl, vident);
     const __mmask64 k_r1 = _kandn_mask64(k_i1, k_int);
-    *nint1 = wf_emit_idx_zmm32(tile->intern_int1_idxs, *nint1, k_i1, vi64, vbase);
+    *nint1 = wf_emit_idx_zmm(tile->intern_int1_idxs, *nint1, k_i1, vi64, vbase);
     if (BUSTER_UNLIKELY(k_r1 != 0u))
     {
         const __mmask64 k_i2 = _mm512_mask_cmpeq_epi8_mask(k_r1, vl, vint);
         const __mmask64 k_r2 = _kandn_mask64(k_i2, k_r1);
-        *nint2 = wf_emit_idx_zmm32(tile->intern_int2_idxs, *nint2, k_i2, vi64, vbase);
+        *nint2 = wf_emit_idx_zmm(tile->intern_int2_idxs, *nint2, k_i2, vi64, vbase);
         const __mmask64 k_i3 = _mm512_mask_cmpeq_epi8_mask(k_r2, vl, v3);
         const __mmask64 k_i4 = _kandn_mask64(k_i3, k_r2);
-        *nint3 = wf_emit_idx_zmm32(tile->intern_int3_idxs, *nint3, k_i3, vi64, vbase);
-        *nint4p = wf_emit_idx_zmm32(tile->intern_int4p_idxs, *nint4p, k_i4, vi64, vbase);
+        *nint3 = wf_emit_idx_zmm(tile->intern_int3_idxs, *nint3, k_i3, vi64, vbase);
+        *nint4p = wf_emit_idx_zmm(tile->intern_int4p_idxs, *nint4p, k_i4, vi64, vbase);
     }
 }
 

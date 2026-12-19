@@ -7347,12 +7347,16 @@ struct WfPpExpFrame
 static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
     WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
-    WfPpExpFrame* frames, uint32_t frame_cap)
+    bool* out_truncated, WfPpExpFrame* frames, uint32_t frame_cap)
 {
     const bool deep = frame_cap != BUSTER_WF_PP_EXP_FRAMES_LOCAL;
     if (out_deferred_stk_cnt != NULL)
     {
         *out_deferred_stk_cnt = 0u;
+    }
+    if (out_truncated != NULL)
+    {
+        *out_truncated = false;
     }
     uint32_t result = 0u;
     if (in_count != 0u)
@@ -7393,12 +7397,23 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].is_prescan = false;
 
         uint32_t scr_used = 0u;
+        uint64_t work = 0u;
+        const uint64_t work_limit = (uint64_t)eng->pp_work_cap * 32u;
+        bool overflow = false;
+        bool truncated = false;
 
         for (;;)
         {
-            // Every write to the scratch or the token stack stops at its capacity, so a full one has dropped tokens:
-            // fail instead of compiling what is left. Arguments nested d deep hold about 2 * d * d tokens.
-            if (deep && (scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
+            if (BUSTER_UNLIKELY(eng->failed))
+            {
+                break;
+            }
+            // A full scratch or token stack has dropped tokens: fail instead of compiling what is left. The work
+            // budget stops exponential expansions before they spend seconds copying tokens toward that capacity
+            // (arguments nested d deep hold about 2*d*d tokens). Output truncation is reported to the caller, which
+            // regrows its buffer or fails.
+            work += 1u;
+            if (BUSTER_UNLIKELY(overflow || work > work_limit || scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
             {
                 wf_fail_cold(eng, "macro expansion capacity exceeded");
                 break;
@@ -7419,11 +7434,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
                 const bool kw_mac = (((mac_bits[0] & ~UINT64_C(1)) | (mac_bits[1] & kw1_mask)) != 0u);
                 const uint32_t inv_soff = fr->inv_src_off;
+                const uint32_t body_i_start = fr->cur_body_i;
                 uint32_t cur_bi = fr->cur_body_i;
                 uint32_t su = scr_used;
                 bool paused_for_prescan = false;
 
-                while (cur_bi < bcount)
+                while (cur_bi < bcount && frames[0].out_cnt != UINT32_MAX)
                 {
                     const uint32_t bi = cur_bi++;
                     const uint8_t tk = bks[bi];
@@ -7564,10 +7580,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         paused_for_prescan = true;
                                         break;
                                     }
-                                    if (deep)
-                                    {
-                                        wf_fail_cold(eng, "macro argument expansion capacity exceeded");
-                                    }
+                                    wf_fail_cold(eng, "macro argument expansion capacity exceeded");
                                 }
                             }
                         }
@@ -7606,6 +7619,16 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 }
                 fr->cur_body_i = cur_bi;
                 scr_used = su;
+                if (frames[0].out_cnt == UINT32_MAX)
+                {
+                    break;
+                }
+                work += (uint64_t)(cur_bi - body_i_start);
+                if (BUSTER_UNLIKELY(work > work_limit))
+                {
+                    wf_fail_cold(eng, "macro expansion capacity exceeded");
+                    break;
+                }
 
                 if (paused_for_prescan)
                 {
@@ -7649,6 +7672,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 const uint32_t sub_cnt = w - fr->subst_base;
                 if (sub_cnt > 0u)
                 {
+                    work += (uint64_t)sub_cnt;
+                    if (BUSTER_UNLIKELY(work > work_limit))
+                    {
+                        wf_fail_cold(eng, "macro expansion capacity exceeded");
+                        break;
+                    }
                     scratch[fr->subst_base].flags = (uint8_t)((scratch[fr->subst_base].flags & ~BUSTER_WF_PP_SPACE) | (fr->inv_flags & BUSTER_WF_PP_SPACE));
                     bool any_live = false;
                     const uint32_t sb = fr->subst_base;
@@ -7670,6 +7699,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             {
                                 memcpy(out_toks + fr->out_cnt, scratch + sb, (size_t)cp * sizeof(WfPpTok));
                                 fr->out_cnt += cp;
+                            }
+                            if (cp < sub_cnt)
+                            {
+                                truncated = true;
                             }
                             scr_used = fr->arg_tok_base;
                             fr->macro_id = 0u;
@@ -7697,6 +7730,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 memmove(scratch + dst_off, scratch + sb, (size_t)cp * sizeof(WfPpTok));
                                 fr->out_cnt += cp;
                             }
+                            if (cp < sub_cnt)
+                            {
+                                overflow = true;
+                            }
                             scr_used = fr->out_base + fr->out_cnt;
                             fr->macro_id = 0u;
                             continue;
@@ -7706,6 +7743,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     const __m128i v_fr_hs = _mm_setr_epi32((int)((uint32_t)fr->hs_len << 24), 0, 0, (int)fr->hs_off);
                     uint32_t sp_w = fr->in_sp;
                     const uint32_t push_n = (sp_w + sub_cnt <= stk_cap) ? sub_cnt : (sp_w < stk_cap ? (stk_cap - sp_w) : 0u);
+                    if (push_n < sub_cnt)
+                    {
+                        overflow = true;
+                    }
                     uint32_t last_in_off = UINT32_MAX;
                     uint8_t last_in_len = 0u;
                     uint32_t last_u_off = 0u;
@@ -7770,6 +7811,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         {
                             _mm_storeu_si128((__m128i*)(out_toks + oc), _mm_loadu_si128((const __m128i*)(stk + sp)));
                             oc += 1u;
+                        }
+                        else
+                        {
+                            truncated = true;
                         }
                     }
                     fr->out_cnt = oc;
@@ -7842,6 +7887,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         {
                             out_toks[fr->out_cnt++] = tok;
                         }
+                        else
+                        {
+                            truncated = true;
+                        }
                     }
                     continue;
                 }
@@ -7869,6 +7918,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         if (fr->out_cnt < out_cap)
                         {
                             out_toks[fr->out_cnt++] = dt;
+                        }
+                        else
+                        {
+                            truncated = true;
                         }
                     }
                     continue;
@@ -7912,6 +7965,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         {
                             out_toks[fr->out_cnt++] = st;
                         }
+                        else
+                        {
+                            truncated = true;
+                        }
                     }
                     continue;
                 }
@@ -7920,6 +7977,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 {
                     const uint32_t bstart = m->tok_start;
                     const uint32_t bcount = m->tok_count;
+                    work += (uint64_t)bcount;
+                    if (BUSTER_UNLIKELY(work > work_limit))
+                    {
+                        wf_fail_cold(eng, "macro expansion capacity exceeded");
+                        break;
+                    }
                     if ((m->flags & BUSTER_WF_MAC_HAS_PASTE) == 0u)
                     {
                         uint32_t nhs_off = 0u;
@@ -8005,6 +8068,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             {
                                 out_toks[fr->out_cnt++] = tok;
                             }
+                            else
+                            {
+                                truncated = true;
+                            }
                         }
                         continue;
                     }
@@ -8025,6 +8092,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             if (fr->out_cnt < out_cap)
                             {
                                 out_toks[fr->out_cnt++] = tok;
+                            }
+                            else
+                            {
+                                truncated = true;
                             }
                         }
                         continue;
@@ -8054,6 +8125,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 
                     uint32_t sp_a = fr->in_sp;
                     const uint32_t ib_a = fr->in_base;
+                    const uint32_t arg_scan_start = sp_a;
                     while (sp_a > ib_a)
                     {
                         sp_a -= 1u;
@@ -8097,7 +8169,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         }
                         else if (depth == 1u && (!is_var || arg_idx < fixed_params))
                         {
-                            fr->arg_len[arg_idx] = scr_used - fr->arg_start[arg_idx];
+                            if (arg_idx < 64u)
+                            {
+                                fr->arg_len[arg_idx] = scr_used - fr->arg_start[arg_idx];
+                            }
                             arg_idx += 1u;
                             if (arg_idx < 64u)
                             {
@@ -8117,6 +8192,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         }
                     }
                     fr->in_sp = sp_a;
+                    work += (uint64_t)(arg_scan_start - sp_a);
+                    if (BUSTER_UNLIKELY(work > work_limit))
+                    {
+                        wf_fail_cold(eng, "macro expansion capacity exceeded");
+                        break;
+                    }
 
                     if (!closed)
                     {
@@ -8150,6 +8231,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             if (fr->out_cnt < out_cap)
                             {
                                 out_toks[fr->out_cnt++] = tok;
+                            }
+                            else
+                            {
+                                truncated = true;
                             }
                         }
                         continue;
@@ -8206,11 +8291,19 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 {
                     out_toks[fr->out_cnt++] = tok;
                 }
+                else
+                {
+                    truncated = true;
+                }
             }
         }
-        if (deep && (scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
+        if (overflow || scr_used >= scr_cap || frames[fp].in_sp >= stk_cap)
         {
             wf_fail_cold(eng, "macro expansion capacity exceeded");
+        }
+        if (out_truncated != NULL)
+        {
+            *out_truncated = truncated;
         }
         result = frames[0].out_cnt;
     }
@@ -8221,17 +8314,18 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 BUSTER_WF_COLD
 static uint32_t wf_pp_expand_stream_local(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
-    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    bool* out_truncated)
 {
     WfPpExpFrame frames[BUSTER_WF_PP_EXP_FRAMES_LOCAL];
-    return wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL);
+    return wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, out_truncated, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL);
 }
 
 // Runs the expansion stream eng->pp_stream_args again from its start on the engine's frames, reserved once and paged
 // in as they fill, after its run on the local frames found a prescan nested past them (#5378). The __COUNTER__ values
 // the first run took are given back, so each expansion takes the values it would have.
 BUSTER_WF_COLD
-static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng)
+static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng, bool* out_truncated)
 {
     uint32_t result = 0u;
     const WfPpStreamArgs a = eng->pp_stream_args;
@@ -8251,7 +8345,7 @@ static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng)
     }
     else
     {
-        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.out_deferred_stk_cnt, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP);
+        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.out_deferred_stk_cnt, out_truncated, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP);
     }
     return result;
 }
@@ -8262,7 +8356,8 @@ static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng)
 BUSTER_WF_COLD
 static uint32_t wf_pp_expand_stream_cold(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
-    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt)
+    WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
+    bool* out_truncated)
 {
     WfPpStreamArgs* const a = &eng->pp_stream_args;
     a->in_toks = in_toks;
@@ -8272,10 +8367,10 @@ static uint32_t wf_pp_expand_stream_cold(
     a->out_cap = out_cap;
     a->counter = eng->pp_counter;
     a->allow_defer = allow_defer;
-    uint32_t result = wf_pp_expand_stream_local(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt);
+    uint32_t result = wf_pp_expand_stream_local(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, out_truncated);
     if (__builtin_expect(result == UINT32_MAX, 0))
     {
-        result = wf_pp_expand_stream_deep_cold(eng);
+        result = wf_pp_expand_stream_deep_cold(eng, out_truncated);
     }
     return result;
 }
@@ -9226,6 +9321,19 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 wf_pp_body_stray_cold(eng, bp, p, body_bytes);
             }
             p += step;
+        }
+
+        if (!aborted && is_func)
+        {
+            for (uint32_t i = tstart; i < tw; i += 1u)
+            {
+                if (tk[i] == WF_TOK_PP_STR)
+                {
+                    wf_fail_cold(eng, "function-like macro '#' is not followed by a macro parameter");
+                    aborted = true;
+                    break;
+                }
+            }
         }
 
         if (!aborted)
@@ -12664,7 +12772,7 @@ static bool wf_pp_parse_computed_inc_cold(
     WfPpTok raw[128];
     WfPpTok exp[128];
     const uint32_t nr = wf_pp_lex_buffer_cold(eng, sbuf, sl, (uint32_t)p, false, raw, 128u);
-    const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 128u, false, NULL);
+    const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 128u, false, NULL, NULL);
     if (ne == 0u)
     {
         wf_fail_cold(eng, "expected \"FILENAME\" or <FILENAME>");
@@ -13361,7 +13469,7 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
         WfPpTok raw[16];
         WfPpTok exp[16];
         const uint32_t nr = wf_pp_lex_buffer_cold(eng, src + p, (uint32_t)(end_p - p), (uint32_t)p, false, raw, 16u);
-        const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 16u, false, NULL);
+        const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 16u, false, NULL, NULL);
         uint32_t op = 0u;
         uint32_t val = 0u;
         if (ne > 0u)
@@ -13855,7 +13963,7 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
     WfPpTok raw[64];
     WfPpTok exp[64];
     const uint32_t nr = wf_pp_lex_buffer_cold(eng, sbuf, sl, (uint32_t)q, false, raw, 64u);
-    const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 64u, false, NULL);
+    const uint32_t ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, 64u, false, NULL, NULL);
     if (ne != 0u)
     {
         WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
@@ -14554,10 +14662,11 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEn
     if (has_m)
     {
         const uint32_t counter = eng->pp_counter;
-        const uint32_t ne = wf_pp_expand_stream_cold(eng, toks, n, b->exp, b->cap, false, NULL);
-        if (BUSTER_UNLIKELY(ne >= b->cap || (check_n && n > eng->pp_work_cap)))
+        const bool too_long = check_n && n > eng->pp_work_cap;
+        const uint32_t ne = too_long ? 0u : wf_pp_expand_stream_cold(eng, toks, n, b->exp, b->cap, false, NULL, NULL);
+        if (BUSTER_UNLIKELY(too_long || ne >= b->cap))
         {
-            if (regrow && !(check_n && n > eng->pp_work_cap))
+            if (regrow && !too_long)
             {
                 regrown = true;
                 result = wf_pp_eval_if_regrown_cold(eng, toks, n, counter);
@@ -19532,8 +19641,13 @@ static uint32_t wf_pp_phase2_case_e_cold(
     eng->pp_work_cap = half;
     const bool seg_allow_defer = (!is_eof && seg_end == count);
     uint32_t seg_defer = 0u;
-    const uint32_t n_out = wf_pp_expand_stream_cold(eng, seg_in, n_in, exp_out, seg_cap, seg_allow_defer, &seg_defer);
+    bool seg_truncated = false;
+    const uint32_t n_out = wf_pp_expand_stream_cold(eng, seg_in, n_in, exp_out, seg_cap, seg_allow_defer, &seg_defer, &seg_truncated);
     eng->pp_work_cap = saved_cap;
+    if (seg_truncated)
+    {
+        wf_fail_cold(eng, "macro expansion capacity exceeded");
+    }
 
     bool saw_flt = false;
     if (BUSTER_LIKELY(!(*io_spilled) && out_n + n_out <= max_tile))

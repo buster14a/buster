@@ -11,7 +11,8 @@ name: Drawn AVX-512 job
 #
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.c's table, whose name is its records' and its
 # jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `fuzz`
-# (9700x.yml's three campaigns, one item that runs them in one tree) and `wavefront` (9700x.yml's wavefront gates: w1,
+# (9700x.yml's two items, fl1 running the expanded linker campaigns and fw1 the Wavefront C17 fuzzer) and `wavefront`
+# (9700x.yml's wavefront gates: w1,
 # that runs tools/wavefront/wf_gates.c's nine gates, #5466; and, where the caller's `configurations` adds them, m1 and
 # t1, its MemorySanitizer and ThreadSanitizer gates, #5467). Each job's steps below run on its own row alone,
 # as they ran in its own workflow before; its settings are set once the item is taken. A caller grants
@@ -60,9 +61,9 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       matrix:
-        # 3 candidates per item: the regressions' 3 items 9, and the wavefront row's 3 where it runs its sanitizer items
-        # (#5467); every other job's one item 3 (the fuzz campaigns' too, since #4616). The collector refuses fewer.
-        candidate: ${{ fromJSON((inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}
+        # 3 candidates per item: the regressions' 3 items 9, the fuzz row's 2 items fl1 and fw1 6, and the wavefront
+        # row's 3 where it runs its sanitizer items (#5467); every other job's one item 3. The collector refuses fewer.
+        candidate: ${{ fromJSON((inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]')) }}
     defaults:
       run:
         shell: bash
@@ -139,7 +140,7 @@ jobs:
           settings=()
           case "$BUSTER_DRAW_ROW" in
               fuzz)
-                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)
+                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)
                   ;;
               # The wavefront gates build with clang alone, for the explicit vector target, never the compiler's CMake
               # tree, so LLVM's static libraries stay in the archive (#5466). A sanitizer item's configuration is its
@@ -188,13 +189,15 @@ jobs:
           TMPDIR="$RUNNER_TEMP" "$RUNNER_TEMP/build-regression" --shard "$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS"
 
       # --- The fuzz campaigns (9700x.yml): libFuzzer with ASan, UBSan and leaks ---
-      # One item runs the three campaigns in one tree (#4616), each on its own entry (BUSTER_FUZZ_ENTRY), which is
-      # main.c's alone: the first campaign's build makes the tree, and each later campaign's recompiles main.c and relinks.
-      # A campaign's inputs, crashes and logs are its own, in RUNNER_TEMP/fuzz-CAMPAIGN. A pull request's or merge-queue
-      # candidate's job stops at its first failed campaign, as its draws fail fast; any other run's later campaign runs
-      # once the tree is built, though an earlier campaign failed, so that it fuzzes every campaign. A failed campaign
-      # keeps the executable it ran (CAMPAIGN/compiler), which the next build replaces.
-      # Before the build, as in the sanitizer rows (#2060). It never fails the job.
+      # Two items, fl1 (linker) and fw1 (Wavefront C17), run in parallel on their own drawn candidates. The linker item
+      # builds the compiler for the explicit vector target once, with the expanded default entry
+      # (src/buster/compiler/fuzz.c), its ELF/library/archive/script and compressed-debug seeds, the override entry and
+      # the planted crash-replay proof; each later entry recompiles main.c alone. The Wavefront item builds
+      # tools/wavefront/wf_fuzz.c with clang alone for the same target, seeds it from tests/wavefront and proves its
+      # planted crash replay. A failure stops its candidate's later steps; on a scheduled or dispatched run, later
+      # linker campaigns still run once the tree is built. Each campaign keeps its inputs, crashes and logs in
+      # RUNNER_TEMP/fuzz-CAMPAIGN; a failed run also keeps its executable. Before the builds, as in the sanitizer rows
+      # (#2060), the host's sanitizer state is read; the report never fails the job.
       - name: Report sanitizer host kernel, CPU, seccomp and ptrace state
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         continue-on-error: true
@@ -209,13 +212,24 @@ jobs:
           "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
           "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
-      # The default entry (src/buster/compiler/fuzz.c): the input as an ELF file, through the import's bounded header
-      # reader, as a relocatable object and as a shared library.
-      - name: Build the ELF import campaign's entry and check ordinary dispatch
-        id: fuzz-build-elf-import
-        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
+      # The linker item's compiler build reuses verified first-parent objects on a merge-queue candidate where its
+      # address configuration applies, as the hosted vector row does; setup exports the launcher to later steps.
+      - name: Set up verified first-parent compiler objects for the linker fuzzer
+        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && github.event_name == 'merge_group'
         env:
-          BUSTER_FUZZ_CAMPAIGN: elf-import
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-bin"
+          "$RUNNER_TEMP/parent-objects-bin" setup
+
+      # The default entry (src/buster/compiler/fuzz.c): the expanded linker callback dispatches ELF imports, shared
+      # libraries, archives, linker scripts and compressed debug streams by magic. This build makes the tree; every
+      # later linker campaign's entry is main.c's alone (BUSTER_FUZZ_ENTRY), so each recompiles that unit and relinks.
+      - name: Build the linker fuzzer's entry and check ordinary dispatch
+        id: fuzz-build-linker
+        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1'
+        env:
+          BUSTER_FUZZ_CAMPAIGN: linker
           BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c
         run: &fuzz-build |
           campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
@@ -228,16 +242,17 @@ jobs:
           "$compiler" --help > "$campaign/help.txt"
           # A later campaign's entry is main.c's alone: its build recompiles that unit and relinks, or the job's budget
           # would pay for the whole tree again.
-          if [ "$BUSTER_FUZZ_CAMPAIGN" != elf-import ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
+          if [ "$BUSTER_FUZZ_CAMPAIGN" != linker ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
               printf '%s\n' "::error::switching the fuzz entry to $BUSTER_FUZZ_ENTRY compiled more than main.c's unit (#4616)"
               exit 1
           fi
 
-      # Both fuzzing campaigns start from the same seeds: an object and a shared library that clang makes of one function.
-      - name: Fuzz the ELF import with retained seeds and deterministic mutation seed
-        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
+      # The linker item's seeds: a relocatable object, a shared library, an archive, a linker script and compressed
+      # debug streams (zlib/zstd) from real debug information.
+      - name: Fuzz the linker with retained seeds and deterministic mutation seed
+        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1'
         env:
-          BUSTER_FUZZ_CAMPAIGN: elf-import
+          BUSTER_FUZZ_CAMPAIGN: linker
         run: &fuzz-run |
           campaign="$RUNNER_TEMP/fuzz-$BUSTER_FUZZ_CAMPAIGN"
           trap 'cp -- "$BUSTER_COMPILER" "$campaign/compiler"' ERR
@@ -245,38 +260,46 @@ jobs:
           printf 'int f(int x) { return x + 1; }\n' > "$campaign/seeds/seed.c"
           clang -c -march=x86-64 "$campaign/seeds/seed.c" -o "$campaign/corpus/object.elf"
           clang -shared -fPIC "$campaign/seeds/seed.c" -o "$campaign/corpus/shared.elf"
+          clang -c -g -march=x86-64 "$campaign/seeds/seed.c" -o "$campaign/seeds/seed-debug.o"
+          ar rcs "$campaign/corpus/archive.a" "$campaign/seeds/seed-debug.o"
+          objcopy --dump-section .debug_info="$campaign/seeds/debug.info" "$campaign/seeds/seed-debug.o"
+          python3 -c 'import sys, zlib; open(sys.argv[2], "wb").write(zlib.compress(open(sys.argv[1], "rb").read()))' \
+            "$campaign/seeds/debug.info" "$campaign/corpus/debug.zlib"
+          zstd -q -c -- "$campaign/seeds/debug.info" > "$campaign/corpus/debug.zst"
+          printf 'SECTIONS { .text : { *(.text*) } }\n' > "$campaign/corpus/script.ld"
           runs=10000
           if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then runs=100000; fi
-          "$BUSTER_COMPILER" --fuzz -seed=133 -runs="$runs" -max_len=4096 -timeout=10 -rss_limit_mb=4096 \
+          if [ "$BUSTER_FUZZ_CAMPAIGN" = linker-override ]; then runs=100; fi
+          "$BUSTER_COMPILER" --fuzz -seed=133 -runs="$runs" -max_len=65536 -timeout=10 -rss_limit_mb=4096 \
             -artifact_prefix="$campaign/artifacts/" "$campaign/corpus" 2>&1 | tee "$campaign/fuzzer.log"
-          if [ "$BUSTER_FUZZ_CAMPAIGN" = elf-override ]; then
+          if [ "$BUSTER_FUZZ_CAMPAIGN" = linker-override ]; then
               grep -Fq 'Buster fuzz entry: ELF import' "$campaign/fuzzer.log"
           fi
 
-      - name: Build the ELF import's override's entry and check ordinary dispatch
-        id: fuzz-build-elf-override
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+      - name: Build the linker override's entry and check ordinary dispatch
+        id: fuzz-build-linker-override
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-linker.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
         env:
-          BUSTER_FUZZ_CAMPAIGN: elf-override
+          BUSTER_FUZZ_CAMPAIGN: linker-override
           BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c
         run: *fuzz-build
 
-      - name: Fuzz the ELF import's override with retained seeds and deterministic mutation seed
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-override.outcome == 'success' }}
+      - name: Fuzz the linker override with retained seeds and deterministic mutation seed
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-linker-override.outcome == 'success' }}
         env:
-          BUSTER_FUZZ_CAMPAIGN: elf-override
+          BUSTER_FUZZ_CAMPAIGN: linker-override
         run: *fuzz-run
 
       - name: Build the crash-replay proof's planted entry and check ordinary dispatch
-        id: fuzz-build-crash-replay-proof
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
+        id: fuzz-build-probe
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-linker.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}
         env:
           BUSTER_FUZZ_CAMPAIGN: crash-replay-proof
           BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c
         run: *fuzz-build
 
       - name: Prove entry override, crash preservation and exact-input replay
-        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-crash-replay-proof.outcome == 'success' }}
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-probe.outcome == 'success' }}
         run: |
           campaign="$RUNNER_TEMP/fuzz-crash-replay-proof"
           trap 'cp -- "$BUSTER_COMPILER" "$campaign/compiler"' ERR
@@ -308,6 +331,69 @@ jobs:
               grep -Fq 'tests/fuzz/entry_probe.c:' "$report"
           done
 
+      # The Wavefront C17 target (tools/wavefront/wf_fuzz.c): clang alone, for the explicit vector target, with
+      # ASan+UBSan+libFuzzer, the label check, one in-process engine over the slab and no files.
+      - name: Build the Wavefront C17 fuzzer and check its options
+        id: fuzz-build-wavefront
+        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fw1'
+        run: |
+          set -euo pipefail
+          campaign="$RUNNER_TEMP/fuzz-wavefront"
+          mkdir -p "$campaign/corpus" "$campaign/artifacts"
+          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+          test "${#host_flags[@]}" -gt 0
+          clang -O0 -g "${host_flags[@]}" -fno-strict-aliasing -fsanitize=fuzzer,address,undefined \
+            -fno-omit-frame-pointer -DBUSTER_WF_CHECK_LABELS=1 -Wall -Wextra -Werror -Isrc \
+            tools/wavefront/wf_fuzz.c -o "$campaign/wf_fuzz" -lm 2>&1 | tee "$campaign/build.log"
+          "$campaign/wf_fuzz" -help=1 > "$campaign/help.txt" 2>&1
+
+      - name: Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed
+        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fw1'
+        run: |
+          set -euo pipefail
+          campaign="$RUNNER_TEMP/fuzz-wavefront"
+          mkdir -p "$campaign/corpus" "$campaign/artifacts"
+          n=0
+          while IFS= read -r -d '' fixture; do
+              cp -- "$fixture" "$campaign/corpus/seed-$n"
+              n=$((n + 1))
+          done < <(find tests/wavefront -type f \( -name '*.c' -o -name '*.h' \) -print0 | sort -z)
+          test "$n" -gt 0
+          runs=10000
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then runs=100000; fi
+          "$campaign/wf_fuzz" -seed=133 -runs="$runs" -max_len=8192 -timeout=5 -rss_limit_mb=4096 \
+            -artifact_prefix="$campaign/artifacts/" "$campaign/corpus" 2>&1 | tee "$campaign/fuzzer.log"
+
+      - name: Prove Wavefront crash preservation and exact-input replay
+        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fw1' && steps.fuzz-build-wavefront.outcome == 'success' }}
+        run: |
+          campaign="$RUNNER_TEMP/fuzz-wavefront"
+          mkdir -p "$campaign/proof/corpus" "$campaign/proof/artifacts" "$campaign/proof/replay" "$campaign/proof/planted"
+          printf %s BUSTER_FUZZ_ENTRY_PROBE > "$campaign/proof/corpus/trigger"
+          planted() { env BUSTER_WF_FUZZ_PROBE=1 \
+              "ASAN_OPTIONS=${ASAN_OPTIONS%log_path=*}log_path=$campaign/proof/planted/report" \
+              "UBSAN_OPTIONS=${UBSAN_OPTIONS%log_path=*}log_path=$campaign/proof/planted/report" \
+              "LSAN_OPTIONS=${LSAN_OPTIONS%log_path=*}log_path=$campaign/proof/planted/report" "$@"; }
+          status=0
+          planted "$campaign/wf_fuzz" -seed=133 -runs=2 -artifact_prefix="$campaign/proof/artifacts/" \
+            "$campaign/proof/corpus" > "$campaign/proof/fuzzer.log" 2>&1 || status=$?
+          test "$status" -eq 77
+          grep -Fq 'libFuzzer: deadly signal' "$campaign/proof/fuzzer.log"
+          artifacts=("$campaign/proof/artifacts/"crash-*)
+          test "${#artifacts[@]}" -eq 1
+          cmp "$campaign/proof/corpus/trigger" "${artifacts[0]}"
+          status=0
+          planted "$campaign/wf_fuzz" -runs=1 -artifact_prefix="$campaign/proof/replay/" \
+            "${artifacts[0]}" > "$campaign/proof/fuzzer-replay.log" 2>&1 || status=$?
+          test "$status" -eq 77
+          grep -Fq 'libFuzzer: deadly signal' "$campaign/proof/fuzzer-replay.log"
+          reports=("$campaign/proof/planted/"report.*)
+          test "${#reports[@]}" -eq 2
+          for report in "${reports[@]}"; do
+              grep -Fq 'in LLVMFuzzerTestOneInput' "$report"
+              grep -Fq 'tools/wavefront/wf_fuzz.c:' "$report"
+          done
+
       - name: Reject every unexpected sanitizer diagnostic
         if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}
         run: |
@@ -319,12 +405,14 @@ jobs:
         if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: libfuzzer-${{ github.run_attempt }}
+          name: libfuzzer-${{ env.BUSTER_VECTOR_ITEM }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/fuzz-elf-import
-            ${{ runner.temp }}/fuzz-elf-override
+            ${{ runner.temp }}/fuzz-linker
+            ${{ runner.temp }}/fuzz-linker-override
             ${{ runner.temp }}/fuzz-crash-replay-proof
+            ${{ runner.temp }}/fuzz-wavefront
             !${{ runner.temp }}/fuzz-*/compiler
+            !${{ runner.temp }}/fuzz-wavefront/wf_fuzz
             ${{ runner.temp }}/sanitizer-reports
             ${{ runner.temp }}/sanitizer-probes
             LICENSE
@@ -333,17 +421,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # And a failed run's executables, about 115 MB each, which a passing run doesn't need: the tree's last, and each
-      # failed campaign's own; with the compile commands they were built with but for main.c's entry.
+      # And a failed run's executables, about 115 MB each, which a passing run doesn't need: the tree's last and each
+      # failed campaign's own, with the compile commands they were built with but for main.c's entry.
       - name: Preserve the failed run's executables and compile commands
         if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: libfuzzer-executables-${{ github.run_attempt }}
+          name: libfuzzer-executables-${{ env.BUSTER_VECTOR_ITEM }}-${{ github.run_attempt }}
           path: |
             build/compiler
             build/compile_commands.json
             ${{ runner.temp }}/fuzz-*/compiler
+            ${{ runner.temp }}/fuzz-wavefront/wf_fuzz
             LICENSE
             THIRD_PARTY_NOTICES.md
             LICENSES/
@@ -492,7 +581,7 @@ jobs:
         shell: bash
     env:
       BUSTER_DRAW_LEVEL: '1'
-      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '3' }}
+      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '3') }}
       BUSTER_DRAW_NEXT: '4'
     steps: &collect-steps
       - name: Fetch the vector draw's script from this commit

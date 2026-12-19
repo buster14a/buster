@@ -13,7 +13,8 @@
 # anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
 # macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
 # nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
-# instead of compiling an argument cut short.
+# instead of compiling an argument cut short. A function-like macro's '#' without a parameter is refused with clang's
+# diagnostic (#5468).
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
 # digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
@@ -744,6 +745,24 @@ status=0
 "$cc" -c -w "$out/macro_deep.c" -o "$out/macro_deep.o" 2> "$out/macro_deep.txt" || status=$?
 if [ "$status" -eq 0 ] || ! grep -q "macro expansion capacity exceeded" "$out/macro_deep.txt"; then
     echo "macro_deep: the 600-deep nest was not refused with the capacity diagnostic (exit $status)"
+    refuse_bad=$((refuse_bad + 1))
+fi
+# A function-like macro's '#' must name a parameter (C17 6.10.3.2); clang refuses it too.
+printf '#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n' > "$out/macro_hash.c"
+if ! "$clang" -w -c "$out/macro_hash.c" -o "$out/macro_hash.o" 2> /dev/null; then :; else echo "macro_hash: clang accepts it"; refuse_bad=$((refuse_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/macro_hash.c" -o "$out/macro_hash.o" 2> "$out/macro_hash.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "not followed by a macro parameter" "$out/macro_hash.txt"; then
+    echo "macro_hash: '#' without a parameter was not refused with its diagnostic (exit $status)"
+    refuse_bad=$((refuse_bad + 1))
+fi
+# A macro that doubles its argument must fail the expansion capacity instead of compiling truncated tokens or
+# spending seconds on exponential work (#5468).
+awk 'BEGIN { printf "#define P(x) ((x) + (x))\nint f(void) { return "; for (i = 0; i < 30; i++) printf "P("; printf "0"; for (i = 0; i < 30; i++) printf ")"; printf "; }\n" }' > "$out/macro_explode.c"
+status=0
+timeout 10 "$cc" -c -w "$out/macro_explode.c" -o "$out/macro_explode.o" 2> "$out/macro_explode.txt" || status=$?
+if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q "macro expansion capacity exceeded" "$out/macro_explode.txt"; then
+    echo "macro_explode: exponential macro expansion was not refused with the capacity diagnostic (exit $status)"
     refuse_bad=$((refuse_bad + 1))
 fi
 expr_bad=0

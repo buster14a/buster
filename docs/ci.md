@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the performance readers' one job, the three fuzz campaigns, and each auxiliary workflow its change touches (see "The
+row, #5464), the performance readers' one job, the two fuzz items `fl1` and `fw1`, and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -23,7 +23,7 @@ guide](commands/ci.md) has the current rules.
 
 Before the queue, every merge and direct push to `main` ran hosted correctness
 against its own `github.sha` (#1271). In the nightly mode that was the plain
-rows alone (#2057), with the sanitizer rows and fuzz campaigns on the nightly
+rows alone (#2057), with the sanitizer rows and fuzz items on the nightly
 snapshot's daily run; before it, every row and campaign. The nightly still
 reads those runs' records, and the selector keeps its push modes for them.
 
@@ -280,10 +280,10 @@ measurement storage, agent-guide size and DCO/hook checks in one job, #2334), wh
 uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook
 and tailnet-hook fixtures in parallel while scheduled and dispatched runs
 also keep `build-scenarios.c qualify` there, and tests don't start when it fails. A
-merge-queue candidate's run does the same, and its fuzz campaigns fail fast too
+merge-queue candidate's run does the same, and its fuzz items fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test
-whatever those checks report: their sanitizer rows and fuzz campaigns are main's
+whatever those checks report: their sanitizer rows and fuzz items are main's
 coverage, and one detector's failure must not hide what the others find.
 The CI glue's fixtures are the exception (#2658): the scripts the evidence,
 record and 9700X jobs run, the vector row's draws and the setup re-run's
@@ -331,7 +331,8 @@ The address and memory rows' item 2 once built the checker unit's native object
 for its owner, item 1, on a merge group's first attempt; that helper went with
 the checker's unit in #5156.
 
-On the first attempt, a vector sanitizer owner and the plain configuration's builder can reuse compiler objects
+On the first attempt, a vector sanitizer owner, the plain configuration's builder and the drawn linker fuzz item
+`fl1` (where its address configuration and optimization 3 apply) can reuse compiler objects
 from the nearest passing commit within eight first-parent links. A pull
 request's plain builder reads them too, from the first-parent ancestry of its merge with its base, and publishes
 none: only a passing merge group's records reach a later candidate or pull request (#4617). Its plain
@@ -512,26 +513,27 @@ for its runner's CPU, or runs code built for it, draws its runner the same way,
 through one reusable workflow, `.github/workflows/drawn.yml`, whose `row` input
 names the job: `regressions` (`build.yml`'s build regressions, which run the
 compiler; three items, `r1` to `r3`, each running its shard of
-`build_regression.c`'s checks, #4618) and `fuzz` (`9700x.yml`'s three campaigns,
-one item, `f1`, that runs the default entry's campaign, the ELF override and
-the crash-replay proof in one tree; see "In-process coverage-guided fuzzing").
+`build_regression.c`'s checks, #4618) and `fuzz` (`9700x.yml`'s two fuzzer items:
+`fl1`, the expanded linker entry with its override and crash-replay proof in one
+compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
+the explicit vector target; both have planted crash-replay proofs; see
+"In-process coverage-guided fuzzing").
 The `bootstrap`, `tier1-problem` and `sqlite-full` rows went with the C compile
 path (#5156). The row is a
 row of `vector-draw.c`'s table (`BUSTER_DRAW_ROW`), which gives its
 configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
 meet a hosted row's or another job's. The draws are the rows': 3 candidates per
-item first (the regressions' 9, every other job's 3 for its one item), then 4,
-5 and 5 per item while one is missing, a collector each,
-and a verdict, `Vector row verdict (ROW)`, which is the job's credit. Its item
-sets no sanitizer: each job's own settings (the campaigns' `address` for the
-explicit vector target, each campaign's entry its build step's) are set once
-the item is taken, its steps run only for the
-candidate that holds it, and its
-evidence is the probe's CPU and its steps' pass, with no product or kernels'
-run. A job without a qualifying CPU after the last draw fails as incomplete,
+item first (the regressions' 9, the fuzz row's 6 for its two items, every other
+job's 3 for its one item), then 4, 5 and 5 per item while one is missing, a
+collector each, and a verdict, `Vector row verdict (ROW)`, which is the job's
+credit. Each job's own settings (the fuzz items' `address` for the explicit
+vector target and optimization 3, each linker campaign's entry its build
+step's) are set once the item is taken, its steps run only for the candidate
+that holds it, and its evidence is the probe's CPU and its steps' pass, with no
+product or kernels' run. A job without a qualifying CPU after the last draw fails as incomplete,
 where before #2924 the self-host bootstrap skipped itself on such a runner and
-passed. The fuzz campaigns never run on a pull request, so their draws first
+passed. The fuzz items never run on a pull request, so their draws first
 run in a merge-queue candidate or the nightly; the build regressions run on the
 pull requests whose paths their workflow lists, which include
 `drawn.yml`, the draw's script and its probe.
@@ -731,14 +733,14 @@ item consumes another's product and the bounds above are the 4-item design's
 upper limits. The native row (#2924), which ran outside pull requests, had no product
 consumers: its four collectors and two quota samples make at most 10, under its
 16-request bound (the formula's, which counts three product consumers). A drawn
-AVX-512 job (`drawn.yml`) has none either: at most 10 for one item, the fuzz
-campaigns' bound since their one item (#4616), and 14 for three, the build
-regressions' since their shards (#4618). So a pull request that runs the build
-regressions beside its vector row adds at most 14, and a merge-queue candidate
-that calls them and runs the campaigns beside its two rows uses at most 68
-requests for the draws (34 + 10 + 10 + 14).
+AVX-512 job (`drawn.yml`) has none either: at most 10 for one item, 12 for the
+fuzz row's two items `fl1` and `fw1` (#5468; one item was 10, #4616), and 14
+for three, the build regressions' since their shards (#4618). So a pull request
+that runs the build regressions beside its vector row adds at most 14, and a
+merge-queue candidate that calls them and runs the fuzz items beside its two
+rows uses at most 70 requests for the draws (34 + 12 + 10 + 14).
 The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
-to 77. Preparation looks up one completed queue run and up to four named row artifacts. Each of the four
+to 79. Preparation looks up one completed queue run and up to four named row artifacts. Each of the four
 eligible builders downloads one archive at most. A pull request's adds three: one queue run, the plain row's
 artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
@@ -1106,7 +1108,7 @@ on 2026-11-10). It works like this:
     #2924);
   - the performance readers' one job (#5464; before, each row's item 1);
   - the CI glue fixtures;
-  - the three fuzz campaigns.
+  - the two fuzz items `fl1` and `fw1` in the drawn `fuzz` row (#5468).
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   and the frozen SQLite object guard went with the C compile path (#5156).
@@ -1123,21 +1125,22 @@ on 2026-11-10). It works like this:
 - **Failing fast.** A candidate stops at its first failure, as a pull request
   does (the owner's choice on 2026-11-12). A failing candidate then leaves the
   queue sooner and holds fewer runners.
-  - Its tests and fuzz campaigns don't start when the policy job fails.
+  - Its tests and fuzz items don't start when the policy job fails.
   - Its first failing row cancels the other rows, and within a row its first
     failing shard or vector draw cancels the rest.
-  - Its first failing fuzz campaign stops the fuzz job, which runs the
-    campaigns in order (#4616; `drawn.yml`'s draws fail fast too).
+  - Each fuzz item stops at its first failed step; the `fuzz` row's two items
+    run in parallel on separate candidates (`drawn.yml`'s draws fail fast too,
+    #4616, #5468).
   - Within a shard, its first failing command stops the shard (`parallel
     --fail-fast`, #2703): nothing more starts, and the commands beside it are
     killed.
-  - Once its test rows or its fuzz campaigns have failed, `stop-tests` or
+  - Once its test rows or its fuzz items have failed, `stop-tests` or
     `stop-fuzz` cancels its run (#2703). GitHub's fail-fast works within one
     matrix only, so the aggregate used to wait for the other matrix, the glue
-    fixtures and the auxiliary workflows: the fuzz campaigns alone take about
-    21 minutes (`frontend`). Its `Integration qualification` still runs
-    (`always()`) and fails, as in the 68 runs `stale` had cancelled by 14
-    November, and GitHub rebuilds the entries behind it at once.
+    fixtures and the auxiliary workflows: the three sequential fuzz campaigns
+    alone took about 21 minutes (`frontend`). Its `Integration qualification`
+    still runs (`always()`) and fails, as in the 68 runs `stale` had cancelled
+    by 14 November, and GitHub rebuilds the entries behind it at once.
 
   Before #2703, a failing candidate's first failed job ended 22.5 minutes in,
   on average, over 15 failures (13–14 November), though its failing command
@@ -1177,7 +1180,7 @@ on 2026-11-10). It works like this:
   (#4537). The job never gates, a read that fails cancels nothing, and neither
   does a merged run, which may still be uploading its record.
 - **Aggregate.** `Integration qualification` runs for a candidate.
-  It passes only when the hosted rows, the fuzz campaigns, the policy job and
+  It passes only when the hosted rows, the fuzz items, the policy job and
   the coverage step all succeeded and the 9700X was skipped. There is no
   documentation exemption.
   - The coverage step (`nightly-worker.c coverage`, `nightly coverage`) reads the
@@ -1189,9 +1192,9 @@ on 2026-11-10). It works like this:
     readers`, #5464), exactly one, successful. A native verdict (the `native`
     plain row's until #5464) or a sharded row (a `native` sanitizer row, an
     `x86-64` row, a native row's shard) counts for nothing either way (#2032,
-    #2924, #5464). It also requires the vector pool's verdict and the fuzz campaigns' verdict (`libFuzzer (ASan +
-    UBSan + leaks) / Vector row verdict (fuzz)`, which requires its one item's
-    pass, every campaign's) to have completed successfully, each exactly once.
+    #2924, #5464). It also requires the vector pool's verdict and the fuzz items' verdict (`libFuzzer (ASan +
+    UBSan + leaks) / Vector row verdict (fuzz)`, which requires both `fl1` and `fw1` to
+    have a passing qualified execution) to have completed successfully, each exactly once.
   - Each auxiliary workflow the selector named must have run at least one job,
     and every job it ran must have succeeded, but the skipped jobs of its drawn
     job's draws (`Vector draw ...`, the later draws when an earlier one held
@@ -1392,7 +1395,7 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
    at dispatch, which may have moved on. The worker checks the state's
    first-parent ancestry against the pin and records it.
 3. **Prepare.** Before the window, the coordinator dispatches the snapshot's
-   deferred run: every hosted row and the 100,000-input fuzz campaigns, the
+   deferred run: every hosted row and the 100,000-input fuzz items, the
    daily diagnostics the old schedule ran. It also dispatches the plain rows of
    the oldest states that have none, three at a time and forty a cycle. A
    prepare job that waits for the window plans again every five minutes until
@@ -1932,11 +1935,12 @@ existing fixed-address link. `build.sh print-compile-flags` and
 Instrumentation is applied to every build unit and the final link; it cannot
 be combined with the private baseline runtime used for QEMU smoke tests.
 `BUSTER_SANITIZER_OPTIMIZATION=1|2|3` remains available for explicitly selected
-diagnostic builds. The hosted matrix runs at `-O3` throughout, without separate
-`-O1` sanitizer rows. Its sanitizer rows and the fuzz campaigns run on
+diagnostic builds. The hosted compiler matrix runs at `-O3` throughout, without separate
+`-O1` sanitizer rows. Its sanitizer rows and the fuzz items run on
 merge-queue candidates and on the daily and dispatched runs, not on pull
 requests, whose
-hosted job is the plain `vector` row.
+hosted job is the plain `vector` row. (The standalone Wavefront fuzzer target
+builds with clang at `-O0 -g`, like the Wavefront sanitizer driver.)
 The sanitizer rows' job limit is 360 minutes and each command's is 7200 seconds:
 the driver's in-process checks run the whole compiler per fixture and take tens
 of minutes each with a detector, while the plain rows have a 120-minute job
@@ -2030,7 +2034,7 @@ Benchpress, as described in `AGENTS.md`.
 
 ```sh
 BUSTER_FUZZ_AVAILABLE=1 ./build.sh
-./build/compiler --fuzz -seed=133 -runs=10000 -max_len=4096 \
+./build/compiler --fuzz -seed=133 -runs=10000 -max_len=65536 \
     -artifact_prefix=/absolute/crashes/ /absolute/corpus/
 ```
 
@@ -2048,13 +2052,16 @@ to be blocked" report that failed the audit (#2060). A leak the early scan
 finds is still reported and still fails the job.
 
 The default original callback in `src/buster/compiler/fuzz.c` accepts inputs up
-to 64 KiB. It takes the input as assembly source, through the assembler's
-lexer, parser, matcher, layout and encoder into the link representation, and
-from there into an ELF object in memory (#5156; until then it fuzzed the C
-front end). Malformed assembly is normal, a diagnostic; a crash or a sanitizer
-report is a failure. All per-input owning state is released, and nothing is
-read from or written to files. This callback does not execute input-derived
-machine code.
+to 64 KiB and dispatches by input magic into the linker's readers (#5386): ELF
+inputs through `import_elf` (`ET_REL` and `ET_DYN`), `import_library` and the
+`foreign.c` object section, symbol and group parse; `!<arch>` and `!<thin>`
+archives through `import_archive` and `import_archive_lazy`; zlib and zstd
+streams through `inflate_zlib` and `zstd_decompress`; and every other input
+through `import_script`. Each input gets its own bounded 16 MiB arena, released
+before the callback returns, and decompression output is bounded to 1 MiB.
+Malformed files, archives, scripts and compressed streams are normal inputs; a
+crash or sanitizer report is a failure. Nothing is read from or written to
+files, and input-derived machine code is never executed.
 
 To replace the callback while retaining the same instrumented compiler and
 driver, provide a C file that defines
@@ -2062,30 +2069,54 @@ driver, provide a C file that defines
 
 ```sh
 BUSTER_FUZZ_AVAILABLE=1 BUSTER_FUZZ_ENTRY=tests/fuzz/entry_override.c ./build.sh
-./build/compiler --fuzz -runs=10000 /absolute/elf-corpus/
+./build/compiler --fuzz -runs=100 /absolute/elf-corpus/
 ```
 
 The file is included in the driver unit after the module interfaces, so it can
 call their APIs directly. Its definition is that unit's alone (#4616): every
 other unit's command is the same for every entry, so one fuzzing tree serves
 them all, and switching `BUSTER_FUZZ_ENTRY` recompiles `main.c` and relinks.
-The shipped override exercises the ELF object/shared header reader. It is an
-actual replacement for the default assembler callback. Do not retain borrowed
-input pointers after the callback returns.
+The shipped override exercises the ELF object/shared header reader as a fast
+build-override proof. Do not retain borrowed input pointers after the callback
+returns.
 
-Hosted CI runs bounded assembler and ELF campaigns with seed 133, original assembly
-seeds and newly compiled original ELF fixtures. Merge-queue candidates (main
-pushes before the queue) run 10,000 inputs per campaign; scheduled/manual runs use 100,000. A third, deliberately
-crashing entry proves the override, saved crash bytes and exact-input replay.
-One drawn job runs the three campaigns in order in one tree for the explicit
-vector target (#4616): the assembler's build makes the tree, and each later
-campaign's build must compile `main.c` alone, or the step fails. A later
-campaign runs once the tree is built, even after an earlier campaign failed.
-Every run keeps each campaign's corpus, crash inputs, fuzzer and build logs
-(`RUNNER_TEMP/fuzz-CAMPAIGN`) and the sanitizer reports and detector proofs; a
-failed run alone keeps the executables, about 115 MB each (the tree's last and
-each failed campaign's own), with the compile commands. The campaigns must pass
-on those runs before hardware qualification can start.
+The Wavefront C17 engine has its own single-translation-unit libFuzzer target,
+`tools/wavefront/wf_fuzz.c` ([the Wavefront guide](commands/wavefront.md)): it is
+built with clang alone at `-O0 -g` for the explicit vector target,
+`-fsanitize=fuzzer,address,undefined`, `-DBUSTER_WF_CHECK_LABELS=1` and the host
+flags `./build.sh print-host-flags` prints, then fuzzes with `-max_len=8192
+-timeout=5 -rss_limit_mb=4096`. It reuses one `WfEngine` initialized on the
+engine slab, compiles each input through
+`wf_load_source_buf_into_slab` and `wf_compile_memory(&eng, false)` into memory
+with no disk I/O, and clears per-input engine state between inputs. Its corpus
+is all 229 `.c` and `.h` fixtures under `tests/wavefront/`; `.o`, `.so`, `.a`,
+script and compressed-debug seeds cover the linker target. Setting
+`BUSTER_WF_FUZZ_PROBE=1` enables its planted exact-input abort for the
+crash-preservation and replay proof.
+
+Hosted CI runs two fuzz items with seed 133 in parallel on separate drawn
+candidates of `drawn.yml`'s `fuzz` row (#5468):
+
+- `fl1` (linker) builds the compiler once for the explicit vector target and
+  runs the expanded default-entry campaign, the `entry_override.c` campaign
+  (100 inputs, the build-override and entry-proof contract) and the
+  `entry_probe.c` planted crash/replay proof. A merge-queue candidate restores
+  verified first-parent compiler objects through `tools/ci/parent-objects.c`
+  where eligible. The default corpus seeds a relocatable object, a shared
+  library, an archive, a linker script and zlib/zstd streams made from real
+  debug information.
+- `fw1` (Wavefront) builds `tools/wavefront/wf_fuzz.c` with clang for the same
+  target, seeds it from `tests/wavefront/`, fuzzes it, and proves its planted
+  crash preservation and exact-input replay with `BUSTER_WF_FUZZ_PROBE=1`.
+
+Merge-queue candidates (main pushes before the queue) run 10,000 inputs per
+fuzzer; scheduled/manual runs use 100,000. A failed item stops its candidate's
+later steps and the verdict requires one passing qualified execution of both
+`fl1` and `fw1`. Every run keeps each campaign's corpus, crash inputs, logs and
+the sanitizer reports and detector proofs (`RUNNER_TEMP/fuzz-*`); a failed run
+also keeps the executables, `build/compiler`, the compile commands and
+`fuzz-wavefront/wf_fuzz`. The campaigns must pass before hardware
+qualification can start.
 
 ## Wavefront gates on hosted runners
 

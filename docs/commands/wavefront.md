@@ -13,6 +13,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--record`, `--dump-baked-predefs` |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 
 ## Command-line options and depfiles (#5301, #5324)
@@ -509,7 +510,10 @@ compiled them all.
     (`wf_pp_expand_stream_deep_cold`), with `__COUNTER__` given back. Every pending level keeps its argument in the
     expander's scratch, about 2 d² tokens at depth d, so `F(x) x + 1` nested 419 deep fills it (418 compiles): in the
     deep instance a full scratch or token stack fails with `macro expansion capacity exceeded` instead of compiling what
-    is left, and `check.sh` checks that for a 600-deep nest that clang compiles. Verified at every tile target from 16
+    is left, and `check.sh` checks that for a 600-deep nest that clang compiles. An expansion stream also fails with
+    that diagnostic after `32 * pp_work_cap` token steps, so an exponential macro expansion stops before spending the
+    fuzzer's timeout reaching the capacity; a main-tile expansion whose output fills its segment is refused with the
+    same diagnostic rather than compiled truncated (#5468). Verified at every tile target from 16
     to 80.
   - `brace_depth.c` ([#5418](https://github.com/buster14a/buster/issues/5418)): compound statements nested 253
     deep inside function bodies, with and without a local a level, and unbraced `if`/`while`/`for` bodies at 252.
@@ -1016,9 +1020,39 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
     prints clang's value.
   - 14 refused units each fail with a diagnostic and leave no object.
 
+## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
+
+`tools/wavefront/wf_fuzz.c` is the Wavefront C17 in-process libFuzzer target. It includes the engine as one
+translation unit, initializes one `WfEngine` on `BUSTER_WF_SLAB_BYTES`, sets `pp_nostdinc` with empty include
+directories and the synthetic source path `/nonexistent-buster-wf-fuzz/unit.c`, resets the warm state between inputs,
+and compiles each input through `wf_load_source_buf_into_slab` and `wf_compile_memory(&eng, false)` into memory. It reads
+and writes no files on disk. A malformed input is a normal compile failure; a crash or sanitizer report is a failure.
+Its stack soft limit is raised to 32 MiB, as the compiler driver does, so valid 255-level input nesting compiles under
+ASan.
+
+Build it for the explicit vector target with the host flags:
+
+```sh
+mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+clang -O0 -g "${host_flags[@]}" -fno-strict-aliasing -fsanitize=fuzzer,address,undefined \
+    -fno-omit-frame-pointer -DBUSTER_WF_CHECK_LABELS=1 -Wall -Wextra -Werror -Isrc \
+    tools/wavefront/wf_fuzz.c -o /tmp/wf_fuzz -lm
+mkdir -p /tmp/wf-corpus /tmp/wf-artifacts
+for f in $(find tests/wavefront -type f \( -name '*.c' -o -name '*.h' \) | sort); do
+    cp "$f" "/tmp/wf-corpus/$(printf '%s' "$f" | sha256sum | cut -d' ' -f1)"
+done
+/tmp/wf_fuzz -seed=133 -runs=10000 -max_len=8192 -timeout=5 -rss_limit_mb=4096 \
+    -artifact_prefix=/tmp/wf-artifacts/ /tmp/wf-corpus
+```
+
+Scheduled and manual CI runs use `-runs=100000`. The corpus is every `.c` and `.h` fixture under `tests/wavefront/`.
+`BUSTER_WF_CHECK_LABELS=1` makes a branch to an unplaced label fail the compile, so the fuzzer exercises the same
+label check as `wf_gates`' sanitizer driver. Setting `BUSTER_WF_FUZZ_PROBE=1` enables the planted abort on the exact
+input `BUSTER_FUZZ_ENTRY_PROBE` that the CI proof uses to verify crash-artifact preservation and exact-input replay.
+
 ## Label check (`BUSTER_WF_CHECK_LABELS`)
 
-Built with `-DBUSTER_WF_CHECK_LABELS=1`, the engine fails a compile whose code branches to a label that is never placed, naming the function and the branch's offset in it (`wf_flush_and_patch_tile`). Without the check such a branch reads the offset its label number last had in an earlier tile or unit: the unit compiles to different bytes alone and in a batch, and jumps into unrelated code. `wf_gates` builds its ASan+UBSan driver with the check, so the sanitizer sweep also proves every branch of its corpora reaches a placed label. Production builds compile it out.
+Built with `-DBUSTER_WF_CHECK_LABELS=1`, the engine fails a compile whose code branches to a label that is never placed, naming the function and the branch's offset in it (`wf_flush_and_patch_tile`). Without the check such a branch reads the offset its label number last had in an earlier tile or unit: the unit compiles to different bytes alone and in a batch, and jumps into unrelated code. `wf_gates` builds its ASan+UBSan driver with the check, so the sanitizer sweep also proves every branch of its corpora reaches a placed label; `tools/wavefront/wf_fuzz.c` builds with it for the CI `fw1` libFuzzer item. Production builds compile it out.
 
 Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-120f`) is lexed as three tokens that the intern stage merges into one literal; the two it leaves behind ended the expression, so `c ? 2 - 0x1p-120f : 0` lost its `:` arm.
 
