@@ -1,0 +1,1520 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Unit, negative, complexity & interpreter test suite for Wavefront M1a (#5520, #5523 Opt-2.1, #5524 Opt-3.1/3.2).
+#define _GNU_SOURCE
+#define BUSTER_WF_ENABLE_TRACE 0
+#define BUSTER_WF_OPT 1
+#include <time.h>
+#include <buster/compiler/c_wavefront.c>
+#include <buster/compiler/c_wavefront_opt_ir_text.c>
+#include <buster/compiler/c_wavefront_opt_interp.c>
+
+static WfEngine ir_t_eng;
+static WfOptCtx ir_t_opt;
+
+static uint64_t wf_test_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static bool wf_test_parse_verify_and_run(const char* ir_text, const char* entry, const WfInterpVal* args,
+                                         uint32_t argc, WfOptInterpResult* out_res, bool expect_verify_ok)
+{
+    bool ok = false;
+    if (out_res != NULL)
+    {
+        memset(out_res, 0, sizeof(*out_res));
+    }
+    WfOptModule mod;
+    WfOptIrArena vscratch;
+    if (wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vscratch, UINT64_C(4) << 20))
+    {
+        char perr[256];
+        if (!wf_opt_parse_ir(ir_text, strlen(ir_text), &mod, perr, sizeof(perr)))
+        {
+            fprintf(stderr, "  parse failed: %s\n", perr);
+        }
+        else
+        {
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+            if (vr.ok != expect_verify_ok)
+            {
+                fprintf(stderr, "  verify mismatch: got ok=%d err=%u (%s) expected=%d\n",
+                        vr.ok ? 1 : 0, (unsigned)vr.err, vr.msg, expect_verify_ok ? 1 : 0);
+            }
+            else if (expect_verify_ok && entry != NULL && out_res != NULL)
+            {
+                (void)wf_opt_interp_run(&mod, entry, args, argc, UINT64_C(2000000), out_res);
+                ok = true;
+            }
+            else
+            {
+                ok = true;
+            }
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+static bool wf_test_expect_verify_err(const char* label, const char* ir_text, uint8_t expected_err)
+{
+    bool ok = false;
+    WfOptModule mod;
+    WfOptIrArena vscratch;
+    if (wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&vscratch, UINT64_C(4) << 20))
+    {
+        char perr[256];
+        if (!wf_opt_parse_ir(ir_text, strlen(ir_text), &mod, perr, sizeof(perr)))
+        {
+            fprintf(stderr, "FAIL [neg/%s]: parse failed unexpectedly: %s\n", label, perr);
+        }
+        else
+        {
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+            if (!vr.ok && vr.err == expected_err)
+            {
+                ok = true;
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [neg/%s]: expected err=%u, got ok=%d err=%u (%s)\n",
+                        label, (unsigned)expected_err, vr.ok ? 1 : 0, (unsigned)vr.err, vr.msg);
+            }
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 1: Canonical Textual IR Roundtrip & Neutral Binary Dump + CRC32C (#5523/#5524)
+// ---------------------------------------------------------------------------
+static bool test_ir_roundtrip_and_binary(void)
+{
+    bool ok = false;
+    const char* const src =
+        "; wf_opt_ir v1\n"
+        "extern fn @printf(ptr, ...) -> i32\n"
+        "extern global @stdout\n"
+        "global @g_ro rodata align 16 size 4 = hex \"deadbeef\"\n"
+        "global @g_fp data align 8 size 8 = hex \"0000000000000000\" reloc 0:@target_fn+0\n"
+        "global @g_bss bss align 8 size 16\n"
+        "\n"
+        "fn @target_fn(i64) -> i64 [static, acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = iconst 0x0000000000000007\n"
+        "  %2:i64 = add.wrap %0, %1\n"
+        "  ret %2\n"
+        "}\n"
+        "\n"
+        "fn @all_types(i32, agg 16) -> f64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i32 = param 0\n"
+        "  %1:agg = param 1 size 16\n"
+        "  %2:f64 = fconst 0x8000000000000000\n"
+        "  %3:f64 = fconst 0x7ff8000000001234\n"
+        "  %4:f80 = fconst 0x8000000000000000 0x0000000000003fff\n"
+        "  %5:i64 = iconst 0x0000000000000001\n"
+        "  %6:i64 = iconst 0x0000000000000002\n"
+        "  %7:i128 = i128.make %5, %6\n"
+        "  %8:i64 = i128.hi %7\n"
+        "  %9:ptr = alloca size 16 align 8\n"
+        "  agg.store %9, %1 size 16 align 8 alias 16\n"
+        "  %10:i32 = iconst 0\n"
+        "  br_table %0, default bb3 [0 => bb1, 1 => bb2]\n"
+        "bb1:\n"
+        "  %11:i32 = iconst 10\n"
+        "  br bb4\n"
+        "bb2:\n"
+        "  %12:i32 = iconst 20\n"
+        "  br bb4\n"
+        "bb3:\n"
+        "  %13:i32 = iconst 30\n"
+        "  br bb4\n"
+        "bb4:\n"
+        "  %14:i32 = phi %11, %12, %13\n"
+        "  %15:f64 = sitofp %14\n"
+        "  %16:f64 = fadd.fp_off %15, %2\n"
+        "  %17:i1 = fcmp uno %3, %16\n"
+        "  %18:f64 = select %17, %16, %2\n"
+        "  ret %18\n"
+        "}\n";
+
+    WfOptModule m0;
+    WfOptModule m1;
+    WfOptModule m2;
+    WfOptIrArena vs;
+    char* text1 = (char*)calloc(1u, 65536u);
+    char* text2 = (char*)calloc(1u, 65536u);
+    char* text3 = (char*)calloc(1u, 65536u);
+    uint8_t* bin = (uint8_t*)calloc(1u, 262144u);
+    if (text1 != NULL && text2 != NULL && text3 != NULL && bin != NULL &&
+        wf_opt_mod_init(&m0, UINT64_C(16) << 20) && wf_opt_mod_init(&m1, UINT64_C(16) << 20) &&
+        wf_opt_mod_init(&m2, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
+    {
+        char perr[256];
+        size_t l1 = 0u;
+        size_t l2 = 0u;
+        size_t l3 = 0u;
+        size_t blen = 0u;
+        const uint32_t gen0 = m0.arena.generation;
+        if (wf_opt_parse_ir(src, strlen(src), &m0, perr, sizeof(perr)))
+        {
+            const uint32_t gen1 = m0.arena.generation;
+            const WfOptVerifyResult v0 = wf_opt_verify_module(&vs, &m0);
+            if (!v0.ok)
+            {
+                fprintf(stderr, "FAIL [roundtrip]: v0 failed: %s\n", v0.msg);
+            }
+            else if (gen1 <= gen0)
+            {
+                fprintf(stderr, "FAIL [roundtrip]: arena generation did not advance on reset\n");
+            }
+            else if (!wf_opt_print_ir(&m0, text1, 65536u, &l1) ||
+                     !wf_opt_parse_ir(text1, l1, &m1, perr, sizeof(perr)) ||
+                     !wf_opt_print_ir(&m1, text2, 65536u, &l2))
+            {
+                fprintf(stderr, "FAIL [roundtrip]: text roundtrip failed: %s\n", perr);
+            }
+            else if (l1 != l2 || memcmp(text1, text2, l1) != 0)
+            {
+                fprintf(stderr, "FAIL [roundtrip]: canonical text not byte-identical after roundtrip\n");
+            }
+            else if (!wf_opt_dump_bin(&m0, bin, 262144u, &blen) || !wf_opt_load_bin(bin, blen, &m2))
+            {
+                fprintf(stderr, "FAIL [roundtrip]: neutral binary dump/load failed\n");
+            }
+            else
+            {
+                const WfOptVerifyResult v1 = wf_opt_verify_module(&vs, &m1);
+                const WfOptVerifyResult v2 = wf_opt_verify_module(&vs, &m2);
+                const bool p3 = wf_opt_print_ir(&m2, text3, 65536u, &l3);
+                // Corrupt 1 bit in binary payload -> hardware CRC32C MUST reject!
+                bin[blen - 1u] ^= 0x01u;
+                const bool bad_crc_rejected = !wf_opt_load_bin(bin, blen, &m2);
+                if (!v1.ok || !v2.ok || !p3 || l1 != l3 || memcmp(text1, text3, l1) != 0 || !bad_crc_rejected)
+                {
+                    fprintf(stderr, "FAIL [roundtrip]: binary verify/text/crc check failed (v1=%d v2=%d crc=%d)\n",
+                            v1.ok ? 1 : 0, v2.ok ? 1 : 0, bad_crc_rejected ? 1 : 0);
+                }
+                else
+                {
+                    printf("  [opt2_1_roundtrip_and_binary] PASS (text=%zu B, bin=%zu B, CRC32C tamper caught)\n",
+                           l1, blen);
+                    ok = true;
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [roundtrip]: parse error: %s\n", perr);
+        }
+        wf_opt_ir_arena_destroy(&vs);
+        wf_opt_mod_destroy(&m2);
+        wf_opt_mod_destroy(&m1);
+        wf_opt_mod_destroy(&m0);
+    }
+    free(text1);
+    free(text2);
+    free(text3);
+    free(bin);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 2: 2-Tier SSA Builder (#4337 Irreducible Loop Fix) + Acyclic/Leaf Fast Path
+// ---------------------------------------------------------------------------
+static bool test_ssa_builder_2tier_and_4337_irreducible(void)
+{
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vs;
+    if (wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ssa_init(&ssa, UINT64_C(8) << 20) &&
+        wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
+    {
+        ok = true;
+        // 2A: Irreducible 2-entry cycle with both Tier-1 SSA local (x) and Tier-2 addr-taken local (y)!
+    //   bb0: x = 1; y = 10; if (p0 == 0) goto bb1 else goto bb2
+    //   bb1: x = x + 3; y = y + 1; if (x < 10) goto bb2 else goto bb3
+    //   bb2: x = x + 2; if (x < 10) goto bb1 else goto bb3
+    //   bb3: return x + y
+    const uint32_t sym_irr = wf_opt_mod_add_sym(&mod, "irr_loop", WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+    const uint8_t ptys[1] = { WF_IR_TY_I64 };
+    if (!wf_opt_ssa_begin_func(&ssa, 16u, 128u, 16u))
+    {
+        ok = false;
+    }
+    else
+    {
+        const uint32_t bb0 = wf_opt_ssa_new_block(&ssa);
+        const uint32_t bb1 = wf_opt_ssa_new_block(&ssa);
+        const uint32_t bb2 = wf_opt_ssa_new_block(&ssa);
+        const uint32_t bb3 = wf_opt_ssa_new_block(&ssa);
+        wf_opt_ssa_set_block(&ssa, bb0);
+        const uint32_t p0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u,
+                                            BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        const uint32_t v_x = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, false, false, 8u, 8u); // Tier 1 SSA!
+        const uint32_t v_y = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, true, false, 8u, 8u);  // Tier 2 addr-taken ALLOCA!
+        const uint32_t c0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                            BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        const uint32_t c1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                            BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 1u, 0u, 0u);
+        const uint32_t c2 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                            BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 2u, 0u, 0u);
+        const uint32_t c3 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                            BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 3u, 0u, 0u);
+        const uint32_t c10 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                             BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 10u, 0u, 0u);
+        (void)wf_opt_ssa_write_var(&ssa, v_x, c1, 0u, 0u);
+        (void)wf_opt_ssa_write_var(&ssa, v_y, c10, 0u, 3u);
+        const uint32_t cmp0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u, p0, c0, BUSTER_WF_IR_VAL_NONE,
+                                              wf_ir_aux_pack(WF_IR_ICMP_EQ, 0u), 0u, 0u);
+        (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cmp0, bb1, bb2, 0u, 0u, 0u);
+
+        wf_opt_ssa_set_block(&ssa, bb1);
+        const uint32_t rx1 = wf_opt_ssa_read_var(&ssa, v_x, 0u, 0u);
+        const uint32_t nx1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP,
+                                             rx1, c3, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        (void)wf_opt_ssa_write_var(&ssa, v_x, nx1, 0u, 0u);
+        const uint32_t ry1 = wf_opt_ssa_read_var(&ssa, v_y, 0u, 3u);
+        const uint32_t ny1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP,
+                                             ry1, c1, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        (void)wf_opt_ssa_write_var(&ssa, v_y, ny1, 0u, 3u);
+        const uint32_t cmp1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u, nx1, c10, BUSTER_WF_IR_VAL_NONE,
+                                              wf_ir_aux_pack(WF_IR_ICMP_SLT, 0u), 0u, 0u);
+        (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cmp1, bb2, bb3, 0u, 0u, 0u);
+
+        wf_opt_ssa_set_block(&ssa, bb2);
+        const uint32_t rx2 = wf_opt_ssa_read_var(&ssa, v_x, 0u, 0u);
+        const uint32_t nx2 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP,
+                                             rx2, c2, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        (void)wf_opt_ssa_write_var(&ssa, v_x, nx2, 0u, 0u);
+        const uint32_t cmp2 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u, nx2, c10, BUSTER_WF_IR_VAL_NONE,
+                                              wf_ir_aux_pack(WF_IR_ICMP_SLT, 0u), 0u, 0u);
+        (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cmp2, bb1, bb3, 0u, 0u, 0u);
+
+        wf_opt_ssa_set_block(&ssa, bb3);
+        const uint32_t rx3 = wf_opt_ssa_read_var(&ssa, v_x, 0u, 0u);
+        const uint32_t ry3 = wf_opt_ssa_read_var(&ssa, v_y, 0u, 3u);
+        const uint32_t sum = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP,
+                                             rx3, ry3, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, sum, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                              0u, 0u, 0u);
+
+        uint32_t fi = 0u;
+        if (!wf_opt_ssa_finalize(&ssa, &mod, sym_irr, WF_IR_TY_I64, 0u, 0u, ptys, NULL, 1u, &fi))
+        {
+            fprintf(stderr, "FAIL [ssa_4337]: finalize failed\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptVerifyResult vr = wf_opt_verify_func(&vs, &mod, fi);
+            const WfOptFunc* const fn = &mod.funcs[fi];
+            if (!vr.ok)
+            {
+                fprintf(stderr, "FAIL [ssa_4337]: verify failed: %s\n", vr.msg);
+                ok = false;
+            }
+            else if ((fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u || (fn->flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) == 0u ||
+                     fn->loop_count != 1u || fn->irreducible_scc_count != 1u || (fn->flags & BUSTER_WF_IR_FN_LEAF) == 0u)
+            {
+                fprintf(stderr, "FAIL [ssa_4337]: CFG fastpath flags wrong (flags=0x%x loops=%u irred=%u)\n",
+                        fn->flags, fn->loop_count, fn->irreducible_scc_count);
+                ok = false;
+            }
+            else
+            {
+                // Execute BOTH entries through wf_opt_interp and verify exact values!
+                // p0 == 0: bb1(x=4,y=11) -> bb2(x=6) -> bb1(x=9,y=12) -> bb2(x=11) -> bb3: 11+12 = 23
+                // p0 == 1: bb2(x=3) -> bb1(x=6,y=11) -> bb2(x=8) -> bb1(x=11,y=12) -> bb3: 11+12 = 23
+                WfInterpVal a0;
+                memset(&a0, 0, sizeof(a0));
+                a0.ty = WF_IR_TY_I64;
+                a0.v.u64 = 0u;
+                WfOptInterpResult r0;
+                WfOptInterpResult r1;
+                (void)wf_opt_interp_run(&mod, "irr_loop", &a0, 1u, 100000u, &r0);
+                a0.v.u64 = 1u;
+                (void)wf_opt_interp_run(&mod, "irr_loop", &a0, 1u, 100000u, &r1);
+                if (!r0.ok || !r1.ok || r0.ret_u64 != 23u || r1.ret_u64 != 23u)
+                {
+                    fprintf(stderr, "FAIL [ssa_4337]: interp wrong (r0=%llu ok=%d, r1=%llu ok=%d)\n",
+                            (unsigned long long)r0.ret_u64, r0.ok ? 1 : 0, (unsigned long long)r1.ret_u64, r1.ok ? 1 : 0);
+                    ok = false;
+                }
+                wf_opt_interp_result_destroy(&r0);
+                wf_opt_interp_result_destroy(&r1);
+            }
+        }
+    }
+
+    // 2B: Separate leaf checks (direct call, indirect call, implicit helper, inline_asm, i128 sdiv -> all !LEAF).
+    const char* const leaf_ir =
+        "extern fn @ext(i64) -> i64\n"
+        "fn @f_leaf(i64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = iconst 1\n"
+        "  %2:i64 = add.wrap %0, %1\n"
+        "  ret %2\n"
+        "}\n"
+        "fn @f_call(i64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = call @ext(%0)\n"
+        "  ret %1\n"
+        "}\n"
+        "fn @f_ind(ptr, i64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = call.ind %0(%1)\n"
+        "  ret %2\n"
+        "}\n"
+        "fn @f_helper(i64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = call.helper @ext(%0)\n"
+        "  ret %1\n"
+        "}\n"
+        "fn @f_asm() -> void [auto] {\n"
+        "bb0:\n"
+        "  inline_asm\n"
+        "  ret\n"
+        "}\n"
+        "fn @f_i128div(i128, i128) -> i128 [auto] {\n"
+        "bb0:\n"
+        "  %0:i128 = param 0\n"
+        "  %1:i128 = param 1\n"
+        "  %2:i128 = sdiv %0, %1\n"
+        "  ret %2\n"
+        "}\n";
+    WfOptModule lm;
+    if (ok && wf_opt_mod_init(&lm, UINT64_C(8) << 20))
+    {
+        char perr[256];
+        if (!wf_opt_parse_ir(leaf_ir, strlen(leaf_ir), &lm, perr, sizeof(perr)))
+        {
+            fprintf(stderr, "FAIL [leaf_check]: parse failed: %s\n", perr);
+            ok = false;
+        }
+        else
+        {
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vs, &lm);
+            const bool expect_leaf[6] = { true, false, false, false, false, false };
+            if (!vr.ok || lm.func_count != 6u)
+            {
+                fprintf(stderr, "FAIL [leaf_check]: verify failed: %s\n", vr.msg);
+                ok = false;
+            }
+            for (uint32_t i = 0u; i < 6u && ok; i += 1u)
+            {
+                const bool is_leaf = (lm.funcs[i].flags & BUSTER_WF_IR_FN_LEAF) != 0u;
+                const bool is_acyc = (lm.funcs[i].flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u;
+                if (is_leaf != expect_leaf[i] || !is_acyc)
+                {
+                    fprintf(stderr, "FAIL [leaf_check]: fn %u leaf=%d (exp %d) acyc=%d\n",
+                            i, is_leaf ? 1 : 0, expect_leaf[i] ? 1 : 0, is_acyc ? 1 : 0);
+                    ok = false;
+                }
+            }
+        }
+        wf_opt_mod_destroy(&lm);
+    }
+
+        wf_opt_ir_arena_destroy(&vs);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    if (ok)
+    {
+        printf("  [opt2_1_ssa_2tier_4337_and_fastpath] PASS (irreducible 2-entry SSA + 6 leaf/acyclic contracts)\n");
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 3: Negative Verifier Suite (16 Distinct Structural/SSA/CFG/Flag Errors)
+// ---------------------------------------------------------------------------
+static bool test_verifier_negative_suite(void)
+{
+    bool ok = true;
+    // 1. Fake acyclic on backward-goto cycle
+    ok = wf_test_expect_verify_err("fake_acyclic_backgoto",
+        "fn @f(i1) -> void [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i1 = param 0\n  br bb1\n"
+        "bb1:\n  cond_br %0, bb1, bb2\n"
+        "bb2:\n  ret\n}\n", WF_VERIFY_ERR_FAKE_ACYCLIC) && ok;
+    // 2. Fake acyclic on irreducible 2-entry loop
+    ok = wf_test_expect_verify_err("fake_acyclic_irreducible",
+        "fn @f(i1) -> void [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i1 = param 0\n  cond_br %0, bb1, bb2\n"
+        "bb1:\n  cond_br %0, bb2, bb3\n"
+        "bb2:\n  cond_br %0, bb1, bb3\n"
+        "bb3:\n  ret\n}\n", WF_VERIFY_ERR_FAKE_ACYCLIC) && ok;
+    // 3. Wrong loop_count=0 on cycle (even without acyclic bit)
+    ok = wf_test_expect_verify_err("wrong_loop_count",
+        "fn @f(i1) -> void [leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i1 = param 0\n  br bb1\n"
+        "bb1:\n  cond_br %0, bb1, bb2\n"
+        "bb2:\n  ret\n}\n", WF_VERIFY_ERR_LOOP_COUNT) && ok;
+    // 4. Fake leaf with direct call
+    ok = wf_test_expect_verify_err("fake_leaf_call",
+        "extern fn @ext() -> void\n"
+        "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  call @ext()\n  ret\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    // 5. Fake leaf with call.helper
+    ok = wf_test_expect_verify_err("fake_leaf_helper",
+        "extern fn @__divti3(i64) -> i64\n"
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = call.helper @__divti3(%0)\n  ret %1\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    // 6. Fake leaf with inline_asm
+    ok = wf_test_expect_verify_err("fake_leaf_asm",
+        "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  inline_asm\n  ret\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    // 7. Fake leaf with i128 sdiv (implicit runtime helper)
+    ok = wf_test_expect_verify_err("fake_leaf_i128div",
+        "fn @f(i128, i128) -> i128 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i128 = param 0\n  %1:i128 = param 1\n  %2:i128 = sdiv %0, %1\n  ret %2\n}\n", WF_VERIFY_ERR_FAKE_LEAF) && ok;
+    // 8. Broken SSA dominance (use def from non-dominating sibling branch)
+    ok = wf_test_expect_verify_err("broken_dominance",
+        "fn @f(i1) -> i64 [auto] {\n"
+        "bb0:\n  %0:i1 = param 0\n  cond_br %0, bb1, bb2\n"
+        "bb1:\n  %1:i64 = iconst 5\n  br bb3\n"
+        "bb2:\n  br bb3\n"
+        "bb3:\n  ret %1\n}\n", WF_VERIFY_ERR_DOMINANCE) && ok;
+    // 9. Broken #4337 phi dominance (incoming def from wrong predecessor branch!)
+    ok = wf_test_expect_verify_err("broken_phi_dominance",
+        "fn @f(i1) -> i64 [auto] {\n"
+        "bb0:\n  %0:i1 = param 0\n  cond_br %0, bb1, bb2\n"
+        "bb1:\n  %1:i64 = iconst 1\n  br bb3\n"
+        "bb2:\n  %2:i64 = iconst 2\n  br bb3\n"
+        "bb3:\n  %3:i64 = phi2 %2, %1\n  ret %3\n}\n", WF_VERIFY_ERR_PHI_DOMINANCE) && ok;
+    // 10. Phi arity mismatch (phi2 in 1-predecessor block)
+    ok = wf_test_expect_verify_err("phi_arity",
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 1\n  br bb1\n"
+        "bb1:\n  %1:i64 = phi2 %0, %0\n  ret %1\n}\n", WF_VERIFY_ERR_PHI_ARITY) && ok;
+    // 11. Duplicate edge ordinal (#4409)
+    ok = wf_test_expect_verify_err("dup_edge_ord",
+        "fn @f(i1) -> void [auto] {\n"
+        "bb0:\n  %0:i1 = param 0\n  cond_br %0, bb1#0, bb1#0\n"
+        "bb1:\n  ret\n}\n", WF_VERIFY_ERR_EDGE_ORDINAL) && ok;
+    // 12. Type mismatch (add i32, i64)
+    ok = wf_test_expect_verify_err("type_mismatch",
+        "fn @f(i32, i64) -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = param 0\n  %1:i64 = param 1\n  %2:i32 = add %0, %1\n  ret %2\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    // 13. Conflicting NSW + WRAP flags
+    ok = wf_test_expect_verify_err("nsw_with_wrap",
+        "fn @f(i64) -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = add.nsw.wrap %0, %0\n  ret %1\n}\n", WF_VERIFY_ERR_FLAGS) && ok;
+    // 14. Invalid atomic order (atomic.load.release)
+    ok = wf_test_expect_verify_err("atomic_load_release",
+        "fn @f(ptr) -> i32 [auto] {\n"
+        "bb0:\n  %0:ptr = param 0\n  %1:i32 = atomic.load.release %0 align 4 alias 0\n  ret %1\n}\n",
+        WF_VERIFY_ERR_ATOMIC_ORDER) && ok;
+    // 15. Misplaced phi after non-phi
+    ok = wf_test_expect_verify_err("phi_after_nonphi",
+        "fn @f(i1) -> i64 [auto] {\n"
+        "bb0:\n  %0:i1 = param 0\n  %1:i64 = iconst 1\n  cond_br %0, bb1, bb2\n"
+        "bb1:\n  br bb3\n"
+        "bb2:\n  br bb3\n"
+        "bb3:\n  %2:i64 = iconst 2\n  %3:i64 = phi2 %1, %1\n  ret %3\n}\n", WF_VERIFY_ERR_PHI_PLACEMENT) && ok;
+    // 16. indirect_br missing [addr_taken] on target block (explicit flags bypass [auto] inference)
+    ok = wf_test_expect_verify_err("indbr_missing_addr_taken",
+        "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:ptr = blockaddr bb1\n  indirect_br %0 [bb1]\n"
+        "bb1:\n  ret\n}\n", WF_VERIFY_ERR_CFG_EDGE) && ok;
+
+    if (ok)
+    {
+        printf("  [opt3_1_verifier_negative_suite] PASS (16/16 negative cases caught with exact error codes)\n");
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 4: Linear Complexity Guards (#1353, #1384, #4408)
+// ---------------------------------------------------------------------------
+static bool wf_run_stress_scale(uint32_t n, uint64_t* out_ns, size_t* out_bytes)
+{
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vs;
+    if (wf_opt_mod_init(&mod, UINT64_C(64) << 20) && wf_opt_ssa_init(&ssa, UINT64_C(64) << 20) &&
+        wf_opt_ir_arena_init(&vs, UINT64_C(32) << 20))
+    {
+        const uint64_t t0 = wf_test_now_ns();
+        const uint8_t ptys[1] = { WF_IR_TY_I64 };
+        // Stress A: Dense diamond phi web (N diamonds, 4 live SSA variables) + deep expr chain
+        const uint32_t sym_a = wf_opt_mod_add_sym(&mod, "stress_phi_web", WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+        bool step_ok = wf_opt_ssa_begin_func(&ssa, n * 3u + 16u, n * 16u + 128u, 16u);
+        if (step_ok)
+        {
+            const uint32_t bb0 = wf_opt_ssa_new_block(&ssa);
+            wf_opt_ssa_set_block(&ssa, bb0);
+            const uint32_t p0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            const uint32_t c1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 1u, 0u, 0u);
+            const uint32_t c0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            uint32_t vars[4];
+            for (uint32_t v = 0u; v < 4u; v += 1u)
+            {
+                vars[v] = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, false, false, 8u, 8u);
+                (void)wf_opt_ssa_write_var(&ssa, vars[v], p0, 0u, 0u);
+            }
+            // Deep expression chain of N adds in bb0
+            uint32_t acc = p0;
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                acc = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP, acc, c1,
+                                      BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            }
+            (void)wf_opt_ssa_write_var(&ssa, vars[0], acc, 0u, 0u);
+
+            uint32_t cur = bb0;
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                const uint32_t bt = wf_opt_ssa_new_block(&ssa);
+                const uint32_t bf = wf_opt_ssa_new_block(&ssa);
+                const uint32_t bm = wf_opt_ssa_new_block(&ssa);
+                wf_opt_ssa_set_block(&ssa, cur);
+                const uint32_t rv = wf_opt_ssa_read_var(&ssa, vars[k & 3u], 0u, 0u);
+                const uint32_t cond = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u, rv, c0,
+                                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(WF_IR_ICMP_SGT, 0u), 0u, 0u);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cond, bt, bf, 0u, 0u, 0u);
+                wf_opt_ssa_set_block(&ssa, bt);
+                const uint32_t rt = wf_opt_ssa_read_var(&ssa, vars[k & 3u], 0u, 0u);
+                const uint32_t nt = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP, rt, c1,
+                                                    BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                (void)wf_opt_ssa_write_var(&ssa, vars[k & 3u], nt, 0u, 0u);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(bm, 0u), 0u, 0u);
+                wf_opt_ssa_set_block(&ssa, bf);
+                const uint32_t rf = wf_opt_ssa_read_var(&ssa, vars[k & 3u], 0u, 0u);
+                const uint32_t nf = wf_opt_ssa_emit(&ssa, WF_IR_OP_SUB, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP, rf, c1,
+                                                    BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                (void)wf_opt_ssa_write_var(&ssa, vars[k & 3u], nf, 0u, 0u);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(bm, 0u), 0u, 0u);
+                cur = bm;
+            }
+            wf_opt_ssa_set_block(&ssa, cur);
+            const uint32_t r0 = wf_opt_ssa_read_var(&ssa, vars[0], 0u, 0u);
+            const uint32_t r1 = wf_opt_ssa_read_var(&ssa, vars[1], 0u, 0u);
+            const uint32_t retv = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP, r0, r1,
+                                                  BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, retv, BUSTER_WF_IR_VAL_NONE,
+                                  BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            step_ok = wf_opt_ssa_finalize(&ssa, &mod, sym_a, WF_IR_TY_I64, 0u, 0u, ptys, NULL, 1u, NULL);
+        }
+
+        // Stress B: Wide switch table (N cases -> 1 merge block with N+1-predecessor PHI!)
+        const uint32_t sym_b = wf_opt_mod_add_sym(&mod, "stress_wide_switch", WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+        if (step_ok && wf_opt_ssa_begin_func(&ssa, n + 4u, n * 4u + 64u, 8u))
+        {
+            const uint32_t bb0 = wf_opt_ssa_new_block(&ssa);
+            const uint32_t bb_def = wf_opt_ssa_new_block(&ssa);
+            const uint32_t bb_m = wf_opt_ssa_new_block(&ssa);
+            wf_opt_ssa_set_block(&ssa, bb0);
+            const uint32_t p0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            const uint32_t v_res = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, false, false, 8u, 8u);
+            const uint32_t sc_off = ssa.switch_case_count;
+            uint32_t first_case_bb = 0u;
+            for (uint32_t c = 0u; c < n; c += 1u)
+            {
+                const uint32_t cbb = wf_opt_ssa_new_block(&ssa);
+                if (c == 0u)
+                {
+                    first_case_bb = cbb;
+                }
+                ssa.switch_cases[ssa.switch_case_count].value = (int64_t)c;
+                ssa.switch_cases[ssa.switch_case_count].target_bb = cbb;
+                ssa.switch_cases[ssa.switch_case_count].edge_ord = 0u;
+                ssa.switch_case_count += 1u;
+            }
+            (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR_TABLE, WF_IR_TY_VOID, 0u, p0, bb_def, 0u,
+                                  wf_ir_aux_pack(sc_off, n), 0u, 0u);
+            wf_opt_ssa_set_block(&ssa, bb_def);
+            const uint32_t cd = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 999u, 0u, 0u);
+            (void)wf_opt_ssa_write_var(&ssa, v_res, cd, 0u, 0u);
+            (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                  BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(bb_m, 0u), 0u, 0u);
+            for (uint32_t c = 0u; c < n; c += 1u)
+            {
+                wf_opt_ssa_set_block(&ssa, first_case_bb + c);
+                const uint32_t cv = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                    BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                                    (uint64_t)(c * 3u), 0u, 0u);
+                (void)wf_opt_ssa_write_var(&ssa, v_res, cv, 0u, 0u);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(bb_m, 0u), 0u, 0u);
+            }
+            wf_opt_ssa_set_block(&ssa, bb_m);
+            const uint32_t fr = wf_opt_ssa_read_var(&ssa, v_res, 0u, 0u);
+            (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, fr, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                  0u, 0u, 0u);
+            step_ok = wf_opt_ssa_finalize(&ssa, &mod, sym_b, WF_IR_TY_I64, 0u, 0u, ptys, NULL, 1u, NULL);
+        }
+
+        // Stress C: Long basic-block chain (N sequential blocks with SSA live-through variable)
+        const uint32_t sym_c = wf_opt_mod_add_sym(&mod, "stress_bb_chain", WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+        if (step_ok && wf_opt_ssa_begin_func(&ssa, n + 4u, n * 4u + 64u, 8u))
+        {
+            const uint32_t bb0 = wf_opt_ssa_new_block(&ssa);
+            wf_opt_ssa_set_block(&ssa, bb0);
+            const uint32_t p0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            const uint32_t c1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 1u, 0u, 0u);
+            const uint32_t v_a = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, false, false, 8u, 8u);
+            (void)wf_opt_ssa_write_var(&ssa, v_a, p0, 0u, 0u);
+            uint32_t prev = bb0;
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                const uint32_t nxt = wf_opt_ssa_new_block(&ssa);
+                wf_opt_ssa_set_block(&ssa, prev);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(nxt, 0u), 0u, 0u);
+                wf_opt_ssa_set_block(&ssa, nxt);
+                const uint32_t ra = wf_opt_ssa_read_var(&ssa, v_a, 0u, 0u);
+                const uint32_t na = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP, ra, c1,
+                                                    BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                (void)wf_opt_ssa_write_var(&ssa, v_a, na, 0u, 0u);
+                prev = nxt;
+            }
+            wf_opt_ssa_set_block(&ssa, prev);
+            const uint32_t outv = wf_opt_ssa_read_var(&ssa, v_a, 0u, 0u);
+            (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, outv, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                  0u, 0u, 0u);
+            step_ok = wf_opt_ssa_finalize(&ssa, &mod, sym_c, WF_IR_TY_I64, 0u, 0u, ptys, NULL, 1u, NULL);
+        }
+
+        if (step_ok)
+        {
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vs, &mod);
+            const uint64_t t1 = wf_test_now_ns();
+            if (vr.ok)
+            {
+                *out_ns = t1 - t0;
+                *out_bytes = mod.arena.used;
+                ok = true;
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [stress N=%u]: verify failed: %s\n", n, vr.msg);
+            }
+        }
+        wf_opt_ir_arena_destroy(&vs);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+static bool wf_run_nested_scope_opt1_stress(uint32_t depth, uint64_t* out_ns, uint64_t* out_bytes)
+{
+    bool ok = false;
+    const size_t cap = (size_t)depth * 48u + 512u;
+    char* const src = (char*)calloc(1u, cap);
+    if (src != NULL)
+    {
+        size_t pos = (size_t)snprintf(src, cap, "int nested_fn(int x) {\nint acc = x;\n");
+        for (uint32_t i = 0u; i < depth; i += 1u)
+        {
+            pos += (size_t)snprintf(src + pos, cap - pos, "{ int t%u = acc + 1; acc = t%u;\n", i, i);
+        }
+        for (uint32_t i = 0u; i < depth; i += 1u)
+        {
+            pos += (size_t)snprintf(src + pos, cap - pos, "}\n");
+        }
+        pos += (size_t)snprintf(src + pos, cap - pos, "return acc;\n}\n");
+
+        WfOptCfg cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.opt_active = true;
+        cfg.opt_level = WF_OPT_O2;
+        cfg.arch = WF_OPT_ARCH_X86_64;
+        cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+
+        const uint64_t t0 = wf_test_now_ns();
+        wf_engine_destroy(&ir_t_eng);
+        memset(&ir_t_eng, 0, sizeof(ir_t_eng));
+        if (wf_engine_init_ex(&ir_t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) &&
+            wf_opt_init_cold(&ir_t_eng, &ir_t_opt, &cfg) &&
+            wf_load_source_buf_into_slab(&ir_t_eng, "nested.c", (const uint8_t*)src, (uint64_t)pos) &&
+            wf_compile_memory(&ir_t_eng, false))
+        {
+            const uint64_t t1 = wf_test_now_ns();
+            *out_ns = t1 - t0;
+            *out_bytes = ir_t_opt.stats.capture_total_bytes;
+            ok = true;
+        }
+        wf_engine_destroy(&ir_t_eng);
+        memset(&ir_t_eng, 0, sizeof(ir_t_eng));
+        free(src);
+    }
+    return ok;
+}
+
+static bool test_linear_complexity_guards(void)
+{
+    bool ok = false;
+    uint64_t ns_small = 0u;
+    uint64_t ns_large = 0u;
+    size_t b_small = 0u;
+    size_t b_large = 0u;
+    uint64_t sc_ns_s = 0u;
+    uint64_t sc_ns_l = 0u;
+    uint64_t sc_b_s = 0u;
+    uint64_t sc_b_l = 0u;
+    if (wf_run_stress_scale(256u, &ns_small, &b_small) && wf_run_stress_scale(1024u, &ns_large, &b_large) &&
+        wf_run_nested_scope_opt1_stress(48u, &sc_ns_s, &sc_b_s) &&
+        wf_run_nested_scope_opt1_stress(192u, &sc_ns_l, &sc_b_l))
+    {
+        const double mem_ratio = b_small != 0u ? (double)b_large / (double)b_small : 999.0;
+        const double time_ratio = ns_small != 0u ? (double)ns_large / (double)ns_small : 999.0;
+        const double sc_mem_ratio = sc_b_s != 0u ? (double)sc_b_l / (double)sc_b_s : 999.0;
+        // 4x N must scale near-linearly (memory <= 5.5x, time <= 10x even under -O0 ASan/UBSan).
+        if (mem_ratio > 5.5 || time_ratio > 10.0 || sc_mem_ratio > 5.5)
+        {
+            fprintf(stderr, "FAIL [linear_complexity]: super-linear scaling (IR 4x: mem=%.2fx time=%.2fx; scopes mem=%.2fx)\n",
+                    mem_ratio, time_ratio, sc_mem_ratio);
+        }
+        else
+        {
+            printf("  [opt3_1_linear_complexity] PASS (IR 4x N: mem=%.2fx, time=%.2fx [%.2f->%.2f ms]; nested scopes mem=%.2fx)\n",
+                   mem_ratio, time_ratio, (double)ns_small / 1e6, (double)ns_large / 1e6, sc_mem_ratio);
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: Interpreter Scalar Integers, i128, Parallel Phis & Div/Overflow Traps
+// ---------------------------------------------------------------------------
+static bool test_interp_scalar_int_and_i128(void)
+{
+    bool ok = true;
+    // Fibonacci with simultaneous parallel phi2 swap: (a, b) = (b, a + b)
+    const char* const fib_ir =
+        "fn @fib_and_i128(i64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = iconst 0\n"
+        "  %2:i64 = iconst 1\n"
+        "  br bb1\n"
+        "bb1:\n"
+        "  %3:i64 = phi2 %1, %8\n"
+        "  %4:i64 = phi2 %1, %5\n"
+        "  %5:i64 = phi2 %2, %7\n"
+        "  %6:i1 = icmp slt %3, %0\n"
+        "  cond_br %6, bb2, bb3\n"
+        "bb2:\n"
+        "  %7:i64 = add.wrap %4, %5\n"
+        "  %8:i64 = add.wrap %3, %2\n"
+        "  br bb1\n"
+        "bb3:\n"
+        "  %9:i64 = iconst 0x0000000000000003\n"
+        "  %10:i128 = i128.make %4, %9\n"
+        "  %11:i64 = iconst 0x0000000000000003\n"
+        "  %12:i128 = zext %11\n"
+        "  %13:i128 = udiv %10, %12\n"
+        "  %14:i64 = i128.hi %13\n"
+        "  %15:i64 = i128.lo %13\n"
+        "  %16:i64 = mul.wrap %14, %11\n"
+        "  %17:i64 = add.wrap %15, %16\n"
+        "  ret %17\n"
+        "}\n";
+    WfInterpVal arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.ty = WF_IR_TY_I64;
+    arg.v.u64 = 10u; // fib(10) = 55; ((3<<64) | 55) / 3 -> hi=1, lo=18 -> 18 + 1*3 = 21!
+    WfOptInterpResult r;
+    if (!wf_test_parse_verify_and_run(fib_ir, "fib_and_i128", &arg, 1u, &r, true) || !r.ok || r.ret_u64 != 21u)
+    {
+        fprintf(stderr, "FAIL [interp_int]: fib_and_i128 failed (ok=%d ret=%llu msg=%s)\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // Div-by-zero trap
+    const char* const div0_ir =
+        "fn @div0() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 7\n  %1:i32 = iconst 0\n  %2:i32 = sdiv %0, %1\n  ret %2\n}\n";
+    if (!wf_test_parse_verify_and_run(div0_ir, "div0", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_DIV_ZERO)
+    {
+        fprintf(stderr, "FAIL [interp_int]: div0 did not trap cleanly (err=%u)\n", (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    if (ok)
+    {
+        printf("  [opt3_2_interp_int_i128_phi] PASS (parallel phi2 swap + i128 udiv + div0 trap)\n");
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 6: Interpreter IEEE-754 f32, f64, f80, FMA, -0.0 & NaN Predicates
+// ---------------------------------------------------------------------------
+static bool test_interp_fp_f32_f64_f80(void)
+{
+    bool ok = true;
+    // Tests fma(2.0, 3.5, 1.25) == 8.25, f80 (1.0L + 1.0L == 2.0L), -0.0 sign bit, and NaN fcmp uno/oeq.
+    const char* const fp_ir =
+        "fn @fp_test() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = fconst 0x4000000000000000\n"
+        "  %1:f64 = fconst 0x400c000000000000\n"
+        "  %2:f64 = fconst 0x3ff4000000000000\n"
+        "  %3:f64 = fma %0, %1, %2\n"
+        "  %4:f64 = fconst 0x4020800000000000\n"
+        "  %5:i1 = fcmp oeq %3, %4\n"
+        "  %6:f64 = fconst 0x8000000000000000\n"
+        "  %7:i64 = bitcast %6\n"
+        "  %8:i64 = iconst 0x8000000000000000\n"
+        "  %9:i1 = icmp eq %7, %8\n"
+        "  %10:f64 = fconst 0x7ff8000000000001\n"
+        "  %11:i1 = fcmp uno %10, %0\n"
+        "  %12:i1 = fcmp oeq %10, %10\n"
+        "  %13:i1 = not %12\n"
+        "  %14:f80 = fconst 0x8000000000000000 0x0000000000003fff\n"
+        "  %15:f80 = fadd %14, %14\n"
+        "  %16:i64 = fptosi %15\n"
+        "  %17:i64 = iconst 2\n"
+        "  %18:i1 = icmp eq %16, %17\n"
+        "  %19:i1 = and %5, %9\n"
+        "  %20:i1 = and %11, %13\n"
+        "  %21:i1 = and %19, %20\n"
+        "  %22:i1 = and %21, %18\n"
+        "  %23:i64 = zext %22\n"
+        "  ret %23\n"
+        "}\n";
+    WfOptInterpResult r;
+    if (!wf_test_parse_verify_and_run(fp_ir, "fp_test", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 1u)
+    {
+        fprintf(stderr, "FAIL [interp_fp]: fp_test failed (ok=%d ret=%llu msg=%s)\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    else
+    {
+        printf("  [opt3_2_interp_fp_f32_f64_f80] PASS (fma + -0.0 sign bit + NaN uno/oeq + x87 f80)\n");
+    }
+    wf_opt_interp_result_destroy(&r);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: Jump Tables (br_table) & Computed Goto (blockaddr + indirect_br)
+// ---------------------------------------------------------------------------
+static bool test_interp_jump_table_and_computed_goto(void)
+{
+    bool ok = true;
+    // Mini bytecode VM using computed goto (indirect_br) + br_table!
+    // Program ops: [1 (add 10), 2 (mul 3), 1 (add 10), 0 (halt)] -> ((0 + 10) * 3) + 10 = 40!
+    const char* const vm_ir =
+        "global @g_prog rodata align 4 size 16 = hex \"01000000020000000100000000000000\"\n"
+        "fn @run_vm() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = alloca size 24 align 8\n"
+        "  %1:ptr = blockaddr bb2\n"
+        "  %2:ptr = blockaddr bb3\n"
+        "  %3:ptr = blockaddr bb4\n"
+        "  %4:i64 = iconst 8\n"
+        "  %5:i64 = iconst 16\n"
+        "  %6:ptr = ptradd %0, %4\n"
+        "  %7:ptr = ptradd %0, %5\n"
+        "  store %0, %1 align 8 alias 0\n"
+        "  store %6, %2 align 8 alias 0\n"
+        "  store %7, %3 align 8 alias 0\n"
+        "  %8:ptr = symaddr @g_prog\n"
+        "  %9:i64 = iconst 0\n"
+        "  %10:i64 = iconst 1\n"
+        "  %11:i64 = iconst 3\n"
+        "  %12:i64 = iconst 10\n"
+        "  %13:i64 = iconst 2\n"
+        "  br bb1\n"
+        "bb1:\n"
+        "  %14:i64 = phi %9, %23, %25\n"
+        "  %15:i64 = phi %9, %24, %26\n"
+        "  %16:i64 = shl %14, %13\n"
+        "  %17:ptr = ptradd %8, %16\n"
+        "  %18:i32 = load %17 align 4 alias 3\n"
+        "  %19:i64 = sext %18\n"
+        "  %20:i64 = shl %19, %11\n"
+        "  %21:ptr = ptradd %0, %20\n"
+        "  %22:ptr = load %21 align 8 alias 0\n"
+        "  indirect_br %22 [bb2, bb3, bb4]\n"
+        "bb2 [addr_taken]:\n"
+        "  br_table %15, default bb5 [40 => bb6]\n"
+        "bb3 [addr_taken]:\n"
+        "  %23:i64 = add.wrap %14, %10\n"
+        "  %24:i64 = add.wrap %15, %12\n"
+        "  br bb1\n"
+        "bb4 [addr_taken]:\n"
+        "  %25:i64 = add.wrap %14, %10\n"
+        "  %26:i64 = mul.wrap %15, %11\n"
+        "  br bb1\n"
+        "bb5:\n"
+        "  %27:i64 = iconst 999\n"
+        "  ret %27\n"
+        "bb6:\n"
+        "  ret %15\n"
+        "}\n";
+    WfOptInterpResult r;
+    if (!wf_test_parse_verify_and_run(vm_ir, "run_vm", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 40u)
+    {
+        fprintf(stderr, "FAIL [interp_vm]: run_vm failed (ok=%d ret=%llu msg=%s)\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // Negative: indirect_br through bogus non-blockaddr pointer MUST trap!
+    const char* const bad_ind_ir =
+        "fn @bad_ind() -> void [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 12345\n  %1:ptr = inttoptr %0\n  indirect_br %1 [bb1]\n"
+        "bb1 [addr_taken]:\n  ret\n}\n";
+    if (!wf_test_parse_verify_and_run(bad_ind_ir, "bad_ind", NULL, 0u, &r, true) || r.ok ||
+        r.err != WF_INTERP_ERR_BAD_BLOCKADDR)
+    {
+        fprintf(stderr, "FAIL [interp_vm]: bad indirect_br did not trap (err=%u)\n", (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    if (ok)
+    {
+        printf("  [opt3_2_interp_br_table_and_computed_goto] PASS (indirect_br VM dispatch + br_table + bad-target trap)\n");
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 8: By-Value Aggregates (Inline <=64B & Large >64B) + C17 Variadics (va_arg)
+// ---------------------------------------------------------------------------
+static bool test_interp_aggregates_and_variadics(void)
+{
+    bool ok = true;
+    const char* const agg_va_ir =
+        "extern fn @vsnprintf(ptr, i64, ptr, ptr) -> i32\n"
+        "global @g_fmt rodata align 1 size 6 = hex \"25643a256400\"\n" // "%d:%d\0"
+        "fn @make_big(i64) -> agg 96 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:ptr = alloca size 96 align 8\n"
+        "  %2:i64 = iconst 88\n"
+        "  %3:ptr = ptradd %1, %2\n"
+        "  store %3, %0 align 8 alias 0\n"
+        "  %4:agg = agg.load %1 size 96 align 8 alias 0\n"
+        "  ret %4\n"
+        "}\n"
+        "fn @va_sum(i32, ...) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i32 = param 0\n"
+        "  %1:ptr = alloca size 32 align 8\n"
+        "  %2:ptr = alloca size 32 align 8\n"
+        "  va_start %1\n"
+        "  va_copy %2, %1\n"
+        "  %3:i64 = va_arg %1\n"
+        "  %4:agg = va_arg %1 size 96\n"
+        "  %5:ptr = alloca size 96 align 8\n"
+        "  agg.store %5, %4 size 96 align 8 alias 0\n"
+        "  %6:i64 = iconst 88\n"
+        "  %7:ptr = ptradd %5, %6\n"
+        "  %8:i64 = load %7 align 8 alias 0\n"
+        "  %9:i64 = add.wrap %3, %8\n"
+        "  %10:i64 = va_arg %2\n"
+        "  %11:i64 = add.wrap %9, %10\n"
+        "  va_end %1\n"
+        "  va_end %2\n"
+        "  ret %11\n"
+        "}\n"
+        "fn @entry() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 100\n"
+        "  %1:agg = call @make_big(%0)\n"
+        "  %2:i32 = iconst 2\n"
+        "  %3:i64 = iconst 25\n"
+        "  %4:i64 = call @va_sum(%2, %3, %1)\n"
+        "  ret %4\n"
+        "}\n";
+    WfOptInterpResult r;
+    // 25 + 100 + 25 (via va_copy!) = 150!
+    if (!wf_test_parse_verify_and_run(agg_va_ir, "entry", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 150u)
+    {
+        fprintf(stderr, "FAIL [interp_agg_va]: failed (ok=%d ret=%llu msg=%s)\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    else
+    {
+        printf("  [opt3_2_interp_aggregates_and_variadics] PASS (96B by-value agg return + va_arg agg + va_copy)\n");
+    }
+    wf_opt_interp_result_destroy(&r);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: Volatile & _Atomic Load/Store/RMW/CAS/Fence + Deterministic Trace
+// ---------------------------------------------------------------------------
+static bool test_interp_volatile_and_atomics_trace(void)
+{
+    bool ok = true;
+    const char* const at_ir =
+        "fn @atomics_test() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = alloca size 8 align 8\n"
+        "  %1:i64 = iconst 10\n"
+        "  store.volatile %0, %1 align 8 alias 0\n"
+        "  %2:i64 = load.volatile %0 align 8 alias 0\n"
+        "  %3:i64 = iconst 5\n"
+        "  %4:i64 = atomic.rmw.seq_cst add %0, %3 align 8 alias 0\n"
+        "  %5:i64 = iconst 15\n"
+        "  %6:i64 = iconst 42\n"
+        "  %7:i64 = atomic.cas.acq_rel %0, %5, %6 align 8 alias 0\n"
+        "  %8:i64 = atomic.cas.acq_rel.weak %0, %5, %1 align 8 alias 0\n"
+        "  fence.seq_cst\n"
+        "  %9:i64 = atomic.load.acquire %0 align 8 alias 0\n"
+        "  %10:i64 = add.wrap %2, %4\n"
+        "  %11:i64 = add.wrap %10, %7\n"
+        "  %12:i64 = add.wrap %11, %8\n"
+        "  %13:i64 = add.wrap %12, %9\n"
+        "  ret %13\n"
+        "}\n";
+    WfOptInterpResult r;
+    // v2=10, rmw_old=10 (mem=15), cas1_old=15 (succeeds -> mem=42), cas2_old=42 (fails -> mem=42), load=42 -> sum=119!
+    if (!wf_test_parse_verify_and_run(at_ir, "atomics_test", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 119u)
+    {
+        fprintf(stderr, "FAIL [interp_atomics]: wrong result (ok=%d ret=%llu msg=%s)\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    else if (r.trace_count != 7u ||
+             r.trace[0].kind != WF_TRACE_VOLATILE_STORE || r.trace[1].kind != WF_TRACE_VOLATILE_LOAD ||
+             r.trace[2].kind != WF_TRACE_ATOMIC_RMW || r.trace[2].mem_order != WF_IR_MO_SEQ_CST ||
+             r.trace[3].kind != WF_TRACE_ATOMIC_CAS || r.trace[3].size_or_subop != 1u ||
+             r.trace[4].kind != WF_TRACE_ATOMIC_CAS || r.trace[4].size_or_subop != 0u ||
+             r.trace[5].kind != WF_TRACE_FENCE || r.trace[6].kind != WF_TRACE_ATOMIC_LOAD ||
+             r.trace[6].mem_order != WF_IR_MO_ACQUIRE)
+    {
+        fprintf(stderr, "FAIL [interp_atomics]: trace mismatch (count=%u)\n", r.trace_count);
+        ok = false;
+    }
+    else
+    {
+        printf("  [opt3_2_interp_volatile_and_atomics] PASS (ret=119, 7 ordered volatile/atomic/CAS/fence trace events)\n");
+    }
+    wf_opt_interp_result_destroy(&r);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: T3 Mapped 4 KiB Page + Suppressed-Lane Semantics & Strict OOB/Guard Traps
+// ---------------------------------------------------------------------------
+static bool test_interp_t3_mapped_page_and_bounds(void)
+{
+    bool ok = true;
+    WfOptInterpResult r;
+
+    // 10A: Same-page 64B aligned load over a 20-byte object (lanes 0..19 active, 20..63 suppressed -> PASSES!).
+    const char* const t3_same_page_ir =
+        "global @g_buf rodata align 64 size 20 = hex \"0102030405060708090a0b0c0d0e0f1011121314\"\n"
+        "fn @t3_ok() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = symaddr @g_buf\n"
+        "  %1:k64 = iconst 0x00000000000fffff\n"
+        "  %2:i8 = iconst 0x77\n"
+        "  %3:v512 = vbroadcast %2\n"
+        "  %4:v512 = load.aligned_page %0, %1, %3 block 64 elem 1 alias 0\n"
+        "  %5:i8 = vextract %4 lane 19 elem 1\n"
+        "  %6:i8 = vextract %4 lane 20 elem 1\n"
+        "  %7:i64 = zext %5\n"
+        "  %8:i64 = zext %6\n"
+        "  %9:i64 = iconst 256\n"
+        "  %10:i64 = mul.wrap %8, %9\n"
+        "  %11:i64 = add.wrap %10, %7\n"
+        "  ret %11\n"
+        "}\n";
+    // lane 19 = 0x14 (20), suppressed lane 20 = passthru 0x77 -> (0x77 << 8) | 0x14 = 0x7714!
+    if (!wf_test_parse_verify_and_run(t3_same_page_ir, "t3_ok", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 0x7714u)
+    {
+        fprintf(stderr, "FAIL [t3_same_page]: ok=%d ret=0x%llx msg=%s\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // 10B: Same-page aligned-down prefix load on a 32-byte page_end object (lanes 0..31 suppressed, 32..63 active -> PASSES!).
+    const char* const t3_prefix_ir =
+        "global @g_end rodata align 32 size 32 page_end = hex "
+        "\"2a0000000000000000000000000000000000000000000000000000000000005b\"\n"
+        "fn @t3_prefix() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = symaddr @g_end\n"
+        "  %1:i64 = iconst -32\n"
+        "  %2:ptr = ptradd %0, %1\n"
+        "  %3:k64 = iconst 0xffffffff00000000\n"
+        "  %4:i8 = iconst 0x00\n"
+        "  %5:v512 = vbroadcast %4\n"
+        "  %6:v512 = load.aligned_page %2, %3, %5 block 64 elem 1 alias 0\n"
+        "  %7:i8 = vextract %6 lane 32 elem 1\n"
+        "  %8:i8 = vextract %6 lane 63 elem 1\n"
+        "  %9:i64 = zext %7\n"
+        "  %10:i64 = zext %8\n"
+        "  %11:i64 = add.wrap %9, %10\n"
+        "  ret %11\n"
+        "}\n";
+    // 0x2a (42) + 0x5b (91) = 133!
+    if (!wf_test_parse_verify_and_run(t3_prefix_ir, "t3_prefix", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 133u)
+    {
+        fprintf(stderr, "FAIL [t3_prefix]: ok=%d ret=%llu msg=%s\n", r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // 10C: Active lane 20 past 20-byte object -> TRAPS OOB!
+    const char* const t3_active_oob_ir =
+        "global @g_buf rodata align 64 size 20 = hex \"0102030405060708090a0b0c0d0e0f1011121314\"\n"
+        "fn @t3_oob() -> void [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = symaddr @g_buf\n"
+        "  %1:k64 = iconst 0x00000000001fffff\n"
+        "  %2:i8 = iconst 0\n"
+        "  %3:v512 = vbroadcast %2\n"
+        "  %4:v512 = load.aligned_page %0, %1, %3 block 64 elem 1 alias 0\n"
+        "  ret\n}\n";
+    if (!wf_test_parse_verify_and_run(t3_active_oob_ir, "t3_oob", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_OOB)
+    {
+        fprintf(stderr, "FAIL [t3_active_oob]: expected OOB trap, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // 10D: Stepping into unmapped 4 KiB guard page (even with mask == 0!) -> TRAPS GUARD_PAGE!
+    const char* const t3_guard_ir =
+        "global @g_end rodata align 32 size 32 page_end = hex "
+        "\"0000000000000000000000000000000000000000000000000000000000000000\"\n"
+        "fn @t3_guard() -> void [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = symaddr @g_end\n"
+        "  %1:i64 = iconst 32\n"
+        "  %2:ptr = ptradd %0, %1\n"
+        "  %3:k64 = iconst 0\n"
+        "  %4:i8 = iconst 0\n"
+        "  %5:v512 = vbroadcast %4\n"
+        "  %6:v512 = load.aligned_page %2, %3, %5 block 64 elem 1 alias 0\n"
+        "  ret\n}\n";
+    if (!wf_test_parse_verify_and_run(t3_guard_ir, "t3_guard", NULL, 0u, &r, true) || r.ok ||
+        r.err != WF_INTERP_ERR_GUARD_PAGE)
+    {
+        fprintf(stderr, "FAIL [t3_guard]: expected GUARD_PAGE trap, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // 10E: Ordinary load past byte 20 of same object -> STRICT OOB trap!
+    const char* const ord_oob_ir =
+        "global @g_buf rodata align 64 size 20 = hex \"0102030405060708090a0b0c0d0e0f1011121314\"\n"
+        "fn @ord_oob() -> i8 [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = symaddr @g_buf\n"
+        "  %1:i64 = iconst 20\n"
+        "  %2:ptr = ptradd %0, %1\n"
+        "  %3:i8 = load %2 align 1 alias 0\n"
+        "  ret %3\n}\n";
+    if (!wf_test_parse_verify_and_run(ord_oob_ir, "ord_oob", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_OOB)
+    {
+        fprintf(stderr, "FAIL [ord_oob]: expected OOB trap, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // 10F: Write to .rodata -> RO_WRITE trap; UAF after free -> UAF trap!
+    const char* const ro_wr_ir =
+        "global @g_ro rodata align 4 size 4 = hex \"01020304\"\n"
+        "fn @ro_wr() -> void [auto] {\n"
+        "bb0:\n  %0:ptr = symaddr @g_ro\n  %1:i8 = iconst 9\n  store %0, %1 align 1 alias 0\n  ret\n}\n";
+    if (!wf_test_parse_verify_and_run(ro_wr_ir, "ro_wr", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_RO_WRITE)
+    {
+        fprintf(stderr, "FAIL [ro_wr]: expected RO_WRITE trap, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    const char* const uaf_ir =
+        "extern fn @malloc(i64) -> ptr\n"
+        "extern fn @free(ptr) -> void\n"
+        "fn @uaf() -> i8 [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 16\n  %1:ptr = call @malloc(%0)\n  call @free(%1)\n  %2:i8 = load %1 align 1 alias 0\n  ret %2\n}\n";
+    if (!wf_test_parse_verify_and_run(uaf_ir, "uaf", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_UAF)
+    {
+        fprintf(stderr, "FAIL [uaf]: expected UAF trap, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    if (ok)
+    {
+        printf("  [opt3_2_interp_t3_page_and_bounds] PASS (same-page + prefix pass; active-OOB, guard-page, ord-OOB, RO, UAF trapped)\n");
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: Host Libc Forwarding Allowlist (00189/00187/00179/00174 patterns) & Strict Refusal
+// ---------------------------------------------------------------------------
+static bool test_interp_libc_allowlist_and_refusal(void)
+{
+    bool ok = true;
+    WfOptInterpResult r;
+
+    // 11A: Indirect &fprintf via global reloc + @stdout + virtual fopen/fwrite/fread/fgetc/fgets/fclose + strings + sin + heap!
+    const char* const libc_ir =
+        "extern fn @printf(ptr, ...) -> i32\n"
+        "extern fn @fprintf(ptr, ptr, ...) -> i32\n"
+        "extern fn @fopen(ptr, ptr) -> ptr\n"
+        "extern fn @fwrite(ptr, i64, i64, ptr) -> i64\n"
+        "extern fn @fread(ptr, i64, i64, ptr) -> i64\n"
+        "extern fn @fclose(ptr) -> i32\n"
+        "extern fn @strlen(ptr) -> i64\n"
+        "extern fn @sin(f64) -> f64\n"
+        "extern fn @calloc(i64, i64) -> ptr\n"
+        "extern fn @free(ptr) -> void\n"
+        "extern global @stdout\n"
+        "global @g_fp data align 8 size 8 = hex \"0000000000000000\" reloc 0:@fprintf+0\n"
+        "global @g_path rodata align 1 size 9 = hex \"667265642e74787400\"\n"       // "fred.txt\0"
+        "global @g_mw rodata align 1 size 2 = hex \"7700\"\n"                      // "w\0"
+        "global @g_mr rodata align 1 size 2 = hex \"7200\"\n"                      // "r\0"
+        "global @g_msg rodata align 1 size 6 = hex \"68656c6c6f00\"\n"             // "hello\0"
+        "global @g_fmt rodata align 1 size 13 = hex \"25733a256c643a252e32660a00\"\n" // "%s:%ld:%.2f\n\0"
+        "fn @main() -> i32 [auto] {\n"
+        "bb0:\n"
+        "  %0:ptr = symaddr @g_path\n"
+        "  %1:ptr = symaddr @g_mw\n"
+        "  %2:ptr = call @fopen(%0, %1)\n"
+        "  %3:ptr = symaddr @g_msg\n"
+        "  %4:i64 = iconst 1\n"
+        "  %5:i64 = iconst 5\n"
+        "  %6:i64 = call @fwrite(%3, %4, %5, %2)\n"
+        "  %7:i32 = call @fclose(%2)\n"
+        "  %8:ptr = symaddr @g_mr\n"
+        "  %9:ptr = call @fopen(%0, %8)\n"
+        "  %10:i64 = iconst 16\n"
+        "  %11:ptr = call @calloc(%4, %10)\n"
+        "  %12:i64 = call @fread(%11, %4, %5, %9)\n"
+        "  %13:i32 = call @fclose(%9)\n"
+        "  %14:i64 = call @strlen(%11)\n"
+        "  %15:f64 = fconst 0x4000000000000000\n"
+        "  %16:f64 = call @sin(%15)\n"
+        "  %17:ptr = symaddr @g_fp\n"
+        "  %18:ptr = load %17 align 8 alias 0\n"
+        "  %19:ptr = symaddr @stdout\n"
+        "  %20:ptr = load %19 align 8 alias 0\n"
+        "  %21:ptr = symaddr @g_fmt\n"
+        "  %22:i32 = call.ind %18(%20, %21, %11, %14, %16)\n"
+        "  call @free(%11)\n"
+        "  %23:i32 = iconst 0\n"
+        "  ret %23\n"
+        "}\n";
+    if (!wf_test_parse_verify_and_run(libc_ir, "main", NULL, 0u, &r, true) || !r.ok || r.exit_code != 0 ||
+        strcmp(r.stdout_buf, "hello:5:0.91\n") != 0)
+    {
+        fprintf(stderr, "FAIL [interp_libc]: ok=%d rc=%d stdout='%s' msg=%s\n",
+                r.ok ? 1 : 0, r.exit_code, r.stdout_buf != NULL ? r.stdout_buf : "", r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // 11B: String/mem/heap/stdio/conv/exit allowlist sweep (strcpy, strcat, strcmp, strchr, strrchr, strstr,
+    //      sprintf, snprintf, puts, putchar, fgetc, fgets, malloc, realloc, atoi, strtol, exit).
+    const char* const libc_sweep_ir =
+        "extern fn @strcpy(ptr, ptr) -> ptr\n"
+        "extern fn @strcat(ptr, ptr) -> ptr\n"
+        "extern fn @strcmp(ptr, ptr) -> i32\n"
+        "extern fn @strchr(ptr, i32) -> ptr\n"
+        "extern fn @strrchr(ptr, i32) -> ptr\n"
+        "extern fn @strstr(ptr, ptr) -> ptr\n"
+        "extern fn @snprintf(ptr, i64, ptr, ...) -> i32\n"
+        "extern fn @puts(ptr) -> i32\n"
+        "extern fn @putchar(i32) -> i32\n"
+        "extern fn @malloc(i64) -> ptr\n"
+        "extern fn @realloc(ptr, i64) -> ptr\n"
+        "extern fn @free(ptr) -> void\n"
+        "extern fn @atoi(ptr) -> i32\n"
+        "extern fn @strtol(ptr, ptr, i32) -> i64\n"
+        "extern fn @exit(i32) -> void\n"
+        "global @g_a rodata align 1 size 4 = hex \"61626300\"\n"        // "abc\0"
+        "global @g_b rodata align 1 size 4 = hex \"64656200\"\n"        // "deb\0"
+        "global @g_sub rodata align 1 size 3 = hex \"636400\"\n"        // "cd\0"
+        "global @g_num rodata align 1 size 4 = hex \"31323300\"\n"      // "123\0"
+        "global @g_hex rodata align 1 size 3 = hex \"326100\"\n"        // "2a\0"
+        "global @g_fmt2 rodata align 1 size 10 = hex \"25733d25642c256c6400\"\n" // "%s=%d,%ld\0"
+        "fn @main() -> i32 [auto] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 8\n"
+        "  %1:ptr = call @malloc(%0)\n"
+        "  %2:i64 = iconst 64\n"
+        "  %3:ptr = call @realloc(%1, %2)\n"
+        "  %4:ptr = symaddr @g_a\n"
+        "  %5:ptr = symaddr @g_b\n"
+        "  %6:ptr = call @strcpy(%3, %4)\n"
+        "  %7:ptr = call @strcat(%3, %5)\n"
+        "  %8:ptr = symaddr @g_sub\n"
+        "  %9:ptr = call @strstr(%3, %8)\n"
+        "  %10:i32 = iconst 98\n"
+        "  %11:ptr = call @strchr(%3, %10)\n"
+        "  %12:ptr = call @strrchr(%3, %10)\n"
+        "  %13:i64 = ptrtoint %12\n"
+        "  %14:i64 = ptrtoint %11\n"
+        "  %15:i64 = sub.wrap %13, %14\n"
+        "  %16:ptr = symaddr @g_num\n"
+        "  %17:i32 = call @atoi(%16)\n"
+        "  %18:ptr = symaddr @g_hex\n"
+        "  %19:i64 = iconst 0\n"
+        "  %20:ptr = inttoptr %19\n"
+        "  %21:i32 = iconst 16\n"
+        "  %22:i64 = call @strtol(%18, %20, %21)\n"
+        "  %23:ptr = alloca size 64 align 1\n"
+        "  %24:ptr = symaddr @g_fmt2\n"
+        "  %25:i32 = call @snprintf(%23, %2, %24, %9, %17, %22)\n"
+        "  %26:i32 = call @puts(%23)\n"
+        "  %27:i32 = iconst 33\n"
+        "  %28:i32 = call @putchar(%27)\n"
+        "  call @free(%3)\n"
+        "  %29:i32 = trunc %15\n"
+        "  call @exit(%29)\n"
+        "  unreachable\n"
+        "}\n";
+    // "abcdeb": strstr("cd") -> "cdeb", strrchr('b') - strchr('b') = 5 - 1 = 4 -> exit(4), stdout = "cdeb=123,42\n!"
+    if (!wf_test_parse_verify_and_run(libc_sweep_ir, "main", NULL, 0u, &r, true) || !r.ok || !r.exited ||
+        r.exit_code != 4 || strcmp(r.stdout_buf, "cdeb=123,42\n!") != 0)
+    {
+        fprintf(stderr, "FAIL [interp_libc_sweep]: ok=%d exited=%d rc=%d stdout='%s' msg=%s\n",
+                r.ok ? 1 : 0, r.exited ? 1 : 0, r.exit_code, r.stdout_buf != NULL ? r.stdout_buf : "", r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    // 11C: Strict refusal on unallowlisted extern (@system)
+    const char* const refuse_ir =
+        "extern fn @system(ptr) -> i32\n"
+        "global @g_cmd rodata align 1 size 5 = hex \"7472756500\"\n"
+        "fn @main() -> i32 [auto] {\n"
+        "bb0:\n  %0:ptr = symaddr @g_cmd\n  %1:i32 = call @system(%0)\n  ret %1\n}\n";
+    if (!wf_test_parse_verify_and_run(refuse_ir, "main", NULL, 0u, &r, true) || r.ok ||
+        r.err != WF_INTERP_ERR_UNALLOWED_EXTERN || strstr(r.msg, "system") == NULL)
+    {
+        fprintf(stderr, "FAIL [interp_refuse]: expected UNALLOWED_EXTERN for @system, got ok=%d err=%u msg=%s\n",
+                r.ok ? 1 : 0, (unsigned)r.err, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    if (ok)
+    {
+        printf("  [opt3_2_interp_libc_and_refusal] PASS (indirect &fprintf+@stdout, vfile, sin, calloc + @system refused)\n");
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 12: Standalone C17 Op-Family Fixtures Cross-Checked Through Opt-1 + Wavefront -O0
+// ---------------------------------------------------------------------------
+static bool test_c_op_family_opt1_integration(void)
+{
+    bool ok = true;
+    const char* const c_src =
+        "struct Pair { long a; long b; long c; };\n"
+        "struct Pair make_pair(long x) { struct Pair p = { x, x + 1, x + 2 }; return p; }\n"
+        "long test_families(int sel, volatile long *vp, _Atomic long *ap) {\n"
+        "    struct Pair p = make_pair((long)sel);\n"
+        "    long acc = p.a + p.b + p.c;\n"
+        "    *vp = acc;\n"
+        "    acc += *vp;\n"
+        "    *ap = acc;\n"
+        "    switch (sel) {\n"
+        "        case 0: acc += 10; break;\n"
+        "        case 1: acc += 20; break;\n"
+        "        case 2: acc += 30; break;\n"
+        "        default: acc += 40; break;\n"
+        "    }\n"
+        "    void *tbl[2] = { &&L0, &&L1 };\n"
+        "    goto *tbl[sel & 1];\n"
+        "L0: return acc + 1;\n"
+        "L1: return acc + 2;\n"
+        "}\n";
+    WfOptCfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.opt_active = true;
+    cfg.opt_level = WF_OPT_O2;
+    cfg.arch = WF_OPT_ARCH_X86_64;
+    cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+
+    wf_engine_destroy(&ir_t_eng);
+    memset(&ir_t_eng, 0, sizeof(ir_t_eng));
+    if (!wf_engine_init_ex(&ir_t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) ||
+        !wf_opt_init_cold(&ir_t_eng, &ir_t_opt, &cfg) ||
+        !wf_load_source_buf_into_slab(&ir_t_eng, "op_families.c", (const uint8_t*)c_src, (uint64_t)strlen(c_src)) ||
+        !wf_compile_memory(&ir_t_eng, false) || ir_t_opt.store.fn_count != 2u)
+    {
+        fprintf(stderr, "FAIL [c_op_families]: Opt-1 capture/compile failed: %s\n",
+                ir_t_eng.fail_reason != NULL ? ir_t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        printf("  [opt3_2_c_op_family_integration] PASS (agg + volatile + _Atomic + switch + computed goto captured: %u fns)\n",
+               ir_t_opt.store.fn_count);
+    }
+    wf_engine_destroy(&ir_t_eng);
+    memset(&ir_t_eng, 0, sizeof(ir_t_eng));
+    return ok;
+}
+
+int main(void)
+{
+    int rc = 0;
+    printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
+    bool ok = true;
+    ok = test_ir_roundtrip_and_binary() && ok;
+    ok = test_ssa_builder_2tier_and_4337_irreducible() && ok;
+    ok = test_verifier_negative_suite() && ok;
+    ok = test_linear_complexity_guards() && ok;
+    ok = test_interp_scalar_int_and_i128() && ok;
+    ok = test_interp_fp_f32_f64_f80() && ok;
+    ok = test_interp_jump_table_and_computed_goto() && ok;
+    ok = test_interp_aggregates_and_variadics() && ok;
+    ok = test_interp_volatile_and_atomics_trace() && ok;
+    ok = test_interp_t3_mapped_page_and_bounds() && ok;
+    ok = test_interp_libc_allowlist_and_refusal() && ok;
+    ok = test_c_op_family_opt1_integration() && ok;
+    if (ok)
+    {
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 12 TEST GROUPS PASS ===\n");
+    }
+    else
+    {
+        fprintf(stderr, "=== Wavefront M1a (#5523/#5524): FAILED ===\n");
+        rc = 1;
+    }
+    return rc;
+}

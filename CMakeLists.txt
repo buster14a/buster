@@ -515,11 +515,11 @@ foreach(index IN LISTS order)
     endif()
     buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
 endforeach()
-# The wavefront engine's drivers, each a unity build of the engine with its own main (docs/commands/wavefront.md),
-# checked one at a time against the engine's own allowlist (#5365, #5522).
+# The wavefront engine's drivers & IR stack, each checked one at a time against the engine's own allowlist (#5365, #5522, #5523, #5524).
 foreach(driver wf_cc wf_opt_cc wf_driver)
     buster_capture(tools/wavefront/${driver}.c "${call_graph}/wavefront/${driver}.ll")
 endforeach()
+buster_capture(tools/wavefront/wf_opt_ir_test.c "${call_graph}/wavefront/wf_opt_ir_test.ll" -Wno-unused-function)
 # buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
 buster_capture(src/buster/compiler/buster_ld.c "${call_graph}/buster-ld/buster_ld.ll")
 add_custom_target(call-graph-ir DEPENDS ${captures})

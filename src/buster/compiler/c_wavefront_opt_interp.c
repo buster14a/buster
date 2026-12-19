@@ -1,0 +1,3048 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Wavefront optimizing path standalone M1a IR interpreter (#5520, #5524 Opt-3.2):
+//   - 100% iterative explicit call-frame stack (zero recursion, bounded steps & call depth).
+//   - Simultaneous parallel phi evaluation on CFG edge transfer.
+//   - 4 KiB page-mapped, guard-page-separated synthetic address space:
+//       * Strict object bounds on all ordinary loads/stores/aggregates/atomics (traps OOB/UAF/NULL/RO).
+//       * T3 aligned page-safe block loads (#4969/#5524): allows same-page bytes in suppressed lanes
+//         while trapping immediately on unmapped guard pages, unaligned addresses, or OOB active lanes.
+//   - Deterministic observable trace of volatile, _Atomic, fence & extern-call events.
+//   - Explicit host libc forwarding allowlist (mechanically verified against all 220 c-testsuite files
+//     at 5c7275656d751de0e68b2d340a95b5681858ed07) with virtual in-memory FILE* table & strict refusal.
+// Standalone test/oracle tool: NOT linked into lean static buster-wf-cc or buster-wf-opt.
+#pragma once
+
+#include <math.h>
+#include <stdlib.h>
+#include <buster/compiler/c_wavefront_opt_verify.c>
+
+#define BUSTER_WF_INTERP_VA_OBJ_BASE UINT64_C(0x0010000000000000)
+#define BUSTER_WF_INTERP_TAG_MASK UINT64_C(0xFFFF000000000000)
+#define BUSTER_WF_INTERP_TAG_FN UINT64_C(0x0001000000000000)
+#define BUSTER_WF_INTERP_TAG_EXTFN UINT64_C(0x0002000000000000)
+#define BUSTER_WF_INTERP_TAG_BLOCK UINT64_C(0x0003000000000000)
+#define BUSTER_WF_INTERP_TAG_FILE UINT64_C(0x0004000000000000)
+#define BUSTER_WF_INTERP_PAGE_SIZE UINT64_C(4096)
+
+#define BUSTER_WF_INTERP_MAX_DEPTH 512u
+#define BUSTER_WF_INTERP_MAX_OBJS 8192u
+#define BUSTER_WF_INTERP_MAX_VFILES 32u
+#define BUSTER_WF_INTERP_MAX_FHANDLES 64u
+#define BUSTER_WF_INTERP_OUT_CAP 262144u
+#define BUSTER_WF_INTERP_TRACE_CAP 65536u
+#define BUSTER_WF_INTERP_VAL_STACK_CAP 131072u
+#define BUSTER_WF_INTERP_ARG_STACK_CAP 16384u
+#define BUSTER_WF_INTERP_AGG_CAP 262144u
+
+typedef struct WfInterpVal WfInterpVal;
+struct WfInterpVal
+{
+    uint8_t ty;
+    uint8_t is_undef;
+    uint16_t agg_size;
+    uint32_t agg_off;
+    union
+    {
+        uint64_t u64;
+        uint64_t u128[2];
+        float f32;
+        double f64;
+        long double f80;
+        uint8_t bytes[64];
+    } v;
+};
+
+typedef struct WfInterpObj WfInterpObj;
+struct WfInterpObj
+{
+    uint64_t page_base;
+    uint64_t base;
+    uint32_t size;
+    uint32_t mapped_bytes;
+    uint8_t* data;
+    uint8_t kind;
+    uint8_t readonly;
+    uint8_t freed;
+    uint8_t pad0;
+};
+
+enum WfInterpObjKind
+{
+    WF_IOBJ_GLOBAL = 1,
+    WF_IOBJ_STACK = 2,
+    WF_IOBJ_HEAP = 3,
+};
+
+typedef struct WfInterpVFile WfInterpVFile;
+struct WfInterpVFile
+{
+    char name[128];
+    uint8_t* data;
+    uint32_t len;
+    uint32_t cap;
+    bool in_use;
+};
+
+typedef struct WfInterpFHandle WfInterpFHandle;
+struct WfInterpFHandle
+{
+    uint32_t vfile_idx;
+    uint32_t pos;
+    uint8_t mode; // 1 = read, 2 = write, 3 = rw
+    bool open;
+};
+
+typedef struct WfInterpFrame WfInterpFrame;
+struct WfInterpFrame
+{
+    uint32_t func_idx;
+    uint32_t cur_bb;
+    uint32_t pc;
+    uint32_t val_base;
+    uint32_t arg_base;
+    uint32_t arg_count;
+    uint32_t obj_mark;
+    uint32_t ret_dest_inst;
+};
+
+typedef struct WfInterpVaState WfInterpVaState;
+struct WfInterpVaState
+{
+    uint32_t magic;
+    uint32_t frame_idx;
+    uint32_t next_arg;
+    uint32_t active;
+};
+
+#define BUSTER_WF_INTERP_VA_MAGIC UINT32_C(0x56414C53)
+
+typedef struct WfInterpState WfInterpState;
+struct WfInterpState
+{
+    const WfOptModule* mod;
+    uint64_t max_steps;
+    uint64_t steps;
+    uint64_t next_page_va;
+
+    WfInterpObj* objs;
+    uint32_t obj_count;
+    uint32_t obj_cap;
+
+    uint64_t* sym_addr;
+    uint32_t sym_cap;
+
+    WfInterpFrame* frames;
+    uint32_t depth;
+
+    WfInterpVal* val_stack;
+    uint32_t val_used;
+    WfInterpVal* arg_stack;
+    uint32_t arg_used;
+
+    uint8_t* agg_buf;
+    uint32_t agg_used;
+    uint32_t agg_cap;
+
+    WfInterpVal* phi_tmp;
+    uint32_t phi_tmp_cap;
+
+    WfInterpVFile vfiles[BUSTER_WF_INTERP_MAX_VFILES];
+    WfInterpFHandle fhandles[BUSTER_WF_INTERP_MAX_FHANDLES];
+
+    WfOptInterpResult* res;
+};
+
+// ---------------------------------------------------------------------------
+// 1. Error, Trace & Output Helpers
+// ---------------------------------------------------------------------------
+
+static void wf_interp_fail(WfInterpState* st, uint8_t err, const char* msg)
+{
+    if (st->res->ok)
+    {
+        st->res->ok = false;
+        st->res->err = err;
+        (void)snprintf(st->res->msg, sizeof(st->res->msg), "%s", msg);
+    }
+}
+
+static void wf_interp_trace_push(WfInterpState* st, uint8_t kind, uint8_t mo, uint16_t sz,
+                                 uint32_t sym_id, uint64_t addr, uint64_t v0, uint64_t v1)
+{
+    if (st->res->trace != NULL && st->res->trace_count < BUSTER_WF_INTERP_TRACE_CAP)
+    {
+        WfOptTraceEvent* const ev = &st->res->trace[st->res->trace_count++];
+        ev->kind = kind;
+        ev->mem_order = mo;
+        ev->size_or_subop = sz;
+        ev->sym_id = sym_id;
+        ev->addr = addr;
+        ev->val0 = v0;
+        ev->val1 = v1;
+    }
+}
+
+static void wf_interp_out_append(WfInterpState* st, bool is_err, const char* s, size_t n)
+{
+    char* const dst = is_err ? st->res->stderr_buf : st->res->stdout_buf;
+    uint32_t* const lenp = is_err ? &st->res->stderr_len : &st->res->stdout_len;
+    if (dst != NULL && n != 0u)
+    {
+        const uint32_t cur = *lenp;
+        size_t copy = n;
+        if (cur + 1u >= BUSTER_WF_INTERP_OUT_CAP)
+        {
+            copy = 0u;
+        }
+        else if (cur + copy >= BUSTER_WF_INTERP_OUT_CAP)
+        {
+            copy = (size_t)(BUSTER_WF_INTERP_OUT_CAP - 1u - cur);
+        }
+        if (copy != 0u)
+        {
+            memcpy(dst + cur, s, copy);
+            *lenp = cur + (uint32_t)copy;
+            dst[*lenp] = '\0';
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Page-Mapped Guard-Page Memory Model (#4969 / #5524)
+// ---------------------------------------------------------------------------
+
+static uint64_t wf_interp_alloc_obj(WfInterpState* st, uint32_t size, uint8_t kind, bool readonly, bool page_end_guard)
+{
+    uint64_t out = 0u;
+    if (st->obj_count < st->obj_cap)
+    {
+        const uint32_t alloc_sz = size == 0u ? 1u : size;
+        const uint32_t mapped = (alloc_sz + 4095u) & ~4095u;
+        uint8_t* const data = (uint8_t*)calloc(1u, (size_t)mapped);
+        if (data != NULL)
+        {
+            const uint64_t pbase = st->next_page_va;
+            // Advance by mapped + one unmapped 4 KiB guard page!
+            st->next_page_va += (uint64_t)mapped + BUSTER_WF_INTERP_PAGE_SIZE;
+            const uint32_t off_in_page = (page_end_guard && size <= mapped) ? (mapped - size) : 0u;
+            // Fill same-page padding bytes outside the live object with deterministic 0xA5 sentinel.
+            if (off_in_page > 0u)
+            {
+                memset(data, 0xA5, (size_t)off_in_page);
+            }
+            if (off_in_page + size < mapped)
+            {
+                memset(data + off_in_page + size, 0xA5, (size_t)(mapped - (off_in_page + size)));
+            }
+            WfInterpObj* const o = &st->objs[st->obj_count++];
+            o->page_base = pbase;
+            o->base = pbase + (uint64_t)off_in_page;
+            o->size = size;
+            o->mapped_bytes = mapped;
+            o->data = data;
+            o->kind = kind;
+            o->readonly = readonly ? 1u : 0u;
+            o->freed = 0u;
+            o->pad0 = 0u;
+            out = o->base;
+        }
+        else
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOM, "interpreter object backing allocation failed");
+        }
+    }
+    else
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_OOM, "interpreter object table full");
+    }
+    return out;
+}
+
+// Binary search over monotonically increasing page_base[] in O(log N).
+static WfInterpObj* wf_interp_find_obj_by_page(WfInterpState* st, uint64_t addr)
+{
+    WfInterpObj* found = NULL;
+    uint32_t lo = 0u;
+    uint32_t hi = st->obj_count;
+    while (lo < hi)
+    {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        const WfInterpObj* const o = &st->objs[mid];
+        if (addr < o->page_base)
+        {
+            hi = mid;
+        }
+        else if (addr >= o->page_base + (uint64_t)o->mapped_bytes)
+        {
+            lo = mid + 1u;
+        }
+        else
+        {
+            found = &st->objs[mid];
+            break;
+        }
+    }
+    return found;
+}
+
+static bool wf_interp_mem_read(WfInterpState* st, uint64_t addr, uint8_t* dst, uint32_t n)
+{
+    bool ok = false;
+    if (n == 0u)
+    {
+        ok = true;
+    }
+    else if (addr == 0u)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_NULL_DEREF, "null pointer read");
+    }
+    else
+    {
+        WfInterpObj* const o = wf_interp_find_obj_by_page(st, addr);
+        if (o == NULL)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOB, "read from unmapped/out-of-bounds address");
+        }
+        else if (o->freed != 0u)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_UAF, "use-after-free / dangling stack read");
+        }
+        else if (addr < o->base || addr - o->base > (uint64_t)o->size || n > o->size - (uint32_t)(addr - o->base))
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOB, "ordinary read out of allocation bounds");
+        }
+        else
+        {
+            memcpy(dst, o->data + (size_t)(addr - o->page_base), (size_t)n);
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+static bool wf_interp_mem_write(WfInterpState* st, uint64_t addr, const uint8_t* src, uint32_t n)
+{
+    bool ok = false;
+    if (n == 0u)
+    {
+        ok = true;
+    }
+    else if (addr == 0u)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_NULL_DEREF, "null pointer write");
+    }
+    else
+    {
+        WfInterpObj* const o = wf_interp_find_obj_by_page(st, addr);
+        if (o == NULL)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOB, "write to unmapped/out-of-bounds address");
+        }
+        else if (o->freed != 0u)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_UAF, "use-after-free / dangling stack write");
+        }
+        else if (o->readonly != 0u)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_RO_WRITE, "write to read-only global (.rodata)");
+        }
+        else if (addr < o->base || addr - o->base > (uint64_t)o->size || n > o->size - (uint32_t)(addr - o->base))
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOB, "ordinary write out of allocation bounds");
+        }
+        else
+        {
+            memcpy(o->data + (size_t)(addr - o->page_base), src, (size_t)n);
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+static bool wf_interp_mem_read_cstr(WfInterpState* st, uint64_t addr, char* dst, size_t dst_cap, size_t* out_len)
+{
+    bool ok = false;
+    size_t len = 0u;
+    if (addr == 0u)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_NULL_DEREF, "null C-string pointer");
+    }
+    else
+    {
+        WfInterpObj* const o = wf_interp_find_obj_by_page(st, addr);
+        if (o == NULL || o->freed != 0u || addr < o->base || addr >= o->base + (uint64_t)o->size)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOB, "C-string pointer out of bounds or freed");
+        }
+        else
+        {
+            const uint32_t avail = o->size - (uint32_t)(addr - o->base);
+            const uint8_t* const p = o->data + (size_t)(addr - o->page_base);
+            bool found_nul = false;
+            for (uint32_t i = 0u; i < avail && i + 1u < dst_cap; i += 1u)
+            {
+                dst[i] = (char)p[i];
+                if (p[i] == 0u)
+                {
+                    len = i;
+                    found_nul = true;
+                    break;
+                }
+            }
+            if (found_nul)
+            {
+                ok = true;
+            }
+            else
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_OOB, "unterminated C-string read past allocation bounds");
+            }
+        }
+    }
+    if (out_len != NULL)
+    {
+        *out_len = len;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Value Masking & Typed Scalar Helpers
+// ---------------------------------------------------------------------------
+
+static uint64_t wf_interp_mask_u64(uint8_t ty, uint64_t v)
+{
+    uint64_t out = v;
+    switch (ty)
+    {
+        case WF_IR_TY_I1: out = v & 1u; break;
+        case WF_IR_TY_I8:
+        case WF_IR_TY_K8: out = v & UINT64_C(0xFF); break;
+        case WF_IR_TY_I16:
+        case WF_IR_TY_K16: out = v & UINT64_C(0xFFFF); break;
+        case WF_IR_TY_I32:
+        case WF_IR_TY_K32: out = v & UINT64_C(0xFFFFFFFF); break;
+        default: out = v; break;
+    }
+    return out;
+}
+
+static int64_t wf_interp_sext_i64(uint8_t ty, uint64_t v)
+{
+    int64_t out = (int64_t)v;
+    switch (ty)
+    {
+        case WF_IR_TY_I1: out = (v & 1u) != 0u ? -1 : 0; break;
+        case WF_IR_TY_I8: out = (int64_t)(int8_t)(v & 0xFFu); break;
+        case WF_IR_TY_I16: out = (int64_t)(int16_t)(v & 0xFFFFu); break;
+        case WF_IR_TY_I32: out = (int64_t)(int32_t)(v & 0xFFFFFFFFu); break;
+        default: out = (int64_t)v; break;
+    }
+    return out;
+}
+
+static __uint128_t wf_interp_to_u128(const WfInterpVal* x)
+{
+    return ((__uint128_t)x->v.u128[1] << 64) | (__uint128_t)x->v.u128[0];
+}
+
+static void wf_interp_from_u128(WfInterpVal* dst, __uint128_t val)
+{
+    memset(dst, 0, sizeof(*dst));
+    dst->ty = WF_IR_TY_I128;
+    dst->v.u128[0] = (uint64_t)val;
+    dst->v.u128[1] = (uint64_t)(val >> 64);
+}
+
+static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* val, uint8_t* dst, uint32_t* out_n)
+{
+    bool ok = true;
+    uint32_t n = 0u;
+    if (val->ty == WF_IR_TY_AGG)
+    {
+        n = val->agg_size;
+        if (n <= 64u)
+        {
+            memcpy(dst, val->v.bytes, n);
+        }
+        else if (val->agg_off + n <= st->agg_used)
+        {
+            memcpy(dst, st->agg_buf + val->agg_off, n);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else
+    {
+        n = wf_ir_type_bytes(val->ty);
+        if (val->ty == WF_IR_TY_F32)
+        {
+            memcpy(dst, &val->v.f32, 4u);
+        }
+        else if (val->ty == WF_IR_TY_F64)
+        {
+            memcpy(dst, &val->v.f64, 8u);
+        }
+        else if (val->ty == WF_IR_TY_F80)
+        {
+            memcpy(dst, &val->v.f80, 16u);
+        }
+        else if (val->ty == WF_IR_TY_I128)
+        {
+            memcpy(dst, val->v.u128, 16u);
+        }
+        else if (wf_ir_type_is_vec(val->ty))
+        {
+            memcpy(dst, val->v.bytes, n);
+        }
+        else if (n != 0u && n <= 8u)
+        {
+            const uint64_t m = wf_interp_mask_u64(val->ty, val->v.u64);
+            memcpy(dst, &m, n);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    if (out_n != NULL)
+    {
+        *out_n = n;
+    }
+    return ok;
+}
+
+static bool wf_interp_bytes_to_val(WfInterpState* st, uint8_t ty, const uint8_t* src, uint32_t n, WfInterpVal* out)
+{
+    bool ok = true;
+    memset(out, 0, sizeof(*out));
+    out->ty = ty;
+    if (ty == WF_IR_TY_AGG)
+    {
+        out->agg_size = (uint16_t)n;
+        if (n <= 64u)
+        {
+            memcpy(out->v.bytes, src, n);
+        }
+        else if (st->agg_used + n <= st->agg_cap)
+        {
+            out->agg_off = st->agg_used;
+            memcpy(st->agg_buf + out->agg_off, src, n);
+            st->agg_used += n;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (ty == WF_IR_TY_F32 && n == 4u)
+    {
+        memcpy(&out->v.f32, src, 4u);
+    }
+    else if (ty == WF_IR_TY_F64 && n == 8u)
+    {
+        memcpy(&out->v.f64, src, 8u);
+    }
+    else if (ty == WF_IR_TY_F80 && n == 16u)
+    {
+        memcpy(&out->v.f80, src, 16u);
+    }
+    else if (ty == WF_IR_TY_I128 && n == 16u)
+    {
+        memcpy(out->v.u128, src, 16u);
+    }
+    else if (wf_ir_type_is_vec(ty) && n == wf_ir_type_bytes(ty))
+    {
+        memcpy(out->v.bytes, src, n);
+    }
+    else if (n != 0u && n <= 8u && n == wf_ir_type_bytes(ty))
+    {
+        uint64_t u = 0u;
+        memcpy(&u, src, n);
+        out->v.u64 = wf_interp_mask_u64(ty, u);
+    }
+    else
+    {
+        ok = false;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Safe C17 Printf Formatter Over Interpreter Values & Bounds-Checked Memory
+// ---------------------------------------------------------------------------
+
+static bool wf_interp_format_printf(WfInterpState* st, uint64_t fmt_addr, const WfInterpVal* args, uint32_t arg_cnt,
+                                    char* dst_buf, size_t dst_cap, size_t* out_len)
+{
+    bool ok = true;
+    size_t pos = 0u;
+    char fmt[4096];
+    size_t fmt_len = 0u;
+    if (!wf_interp_mem_read_cstr(st, fmt_addr, fmt, sizeof(fmt), &fmt_len))
+    {
+        ok = false;
+    }
+    uint32_t ai = 0u;
+    size_t i = 0u;
+    while (ok && i < fmt_len)
+    {
+        if (fmt[i] != '%')
+        {
+            if (pos + 1u < dst_cap)
+            {
+                dst_buf[pos++] = fmt[i];
+            }
+            i += 1u;
+            continue;
+        }
+        if (i + 1u < fmt_len && fmt[i + 1u] == '%')
+        {
+            if (pos + 1u < dst_cap)
+            {
+                dst_buf[pos++] = '%';
+            }
+            i += 2u;
+            continue;
+        }
+        // Build single conversion specifier spec[]
+        char spec[64];
+        size_t sp = 0u;
+        spec[sp++] = fmt[i++];
+        // Flags
+        while (i < fmt_len && (fmt[i] == '-' || fmt[i] == '+' || fmt[i] == ' ' || fmt[i] == '#' || fmt[i] == '0'))
+        {
+            if (sp + 2u < sizeof(spec))
+            {
+                spec[sp++] = fmt[i];
+            }
+            i += 1u;
+        }
+        // Width
+        if (i < fmt_len && fmt[i] == '*')
+        {
+            i += 1u;
+            if (ai >= arg_cnt)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, "printf '*' width missing argument");
+                ok = false;
+                break;
+            }
+            const int w = (int)wf_interp_sext_i64(args[ai].ty, args[ai].v.u64);
+            ai += 1u;
+            const int wn = snprintf(spec + sp, sizeof(spec) - sp, "%d", w);
+            if (wn > 0 && sp + (size_t)wn < sizeof(spec))
+            {
+                sp += (size_t)wn;
+            }
+        }
+        else
+        {
+            while (i < fmt_len && fmt[i] >= '0' && fmt[i] <= '9')
+            {
+                if (sp + 2u < sizeof(spec))
+                {
+                    spec[sp++] = fmt[i];
+                }
+                i += 1u;
+            }
+        }
+        // Precision
+        int prec_val = -1;
+        if (i < fmt_len && fmt[i] == '.')
+        {
+            if (sp + 2u < sizeof(spec))
+            {
+                spec[sp++] = fmt[i];
+            }
+            i += 1u;
+            if (i < fmt_len && fmt[i] == '*')
+            {
+                i += 1u;
+                if (ai >= arg_cnt)
+                {
+                    wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, "printf '.*' precision missing argument");
+                    ok = false;
+                    break;
+                }
+                prec_val = (int)wf_interp_sext_i64(args[ai].ty, args[ai].v.u64);
+                ai += 1u;
+                const int pn = snprintf(spec + sp, sizeof(spec) - sp, "%d", prec_val);
+                if (pn > 0 && sp + (size_t)pn < sizeof(spec))
+                {
+                    sp += (size_t)pn;
+                }
+            }
+            else
+            {
+                prec_val = 0;
+                while (i < fmt_len && fmt[i] >= '0' && fmt[i] <= '9')
+                {
+                    prec_val = prec_val * 10 + (fmt[i] - '0');
+                    if (sp + 2u < sizeof(spec))
+                    {
+                        spec[sp++] = fmt[i];
+                    }
+                    i += 1u;
+                }
+            }
+        }
+        // Length modifier
+        uint8_t len_mod = 0u; // 1=h, 2=hh, 3=l, 4=ll, 5=L, 6=z
+        if (i < fmt_len)
+        {
+            if (fmt[i] == 'l')
+            {
+                if (sp + 2u < sizeof(spec))
+                {
+                    spec[sp++] = 'l';
+                }
+                i += 1u;
+                len_mod = 3u;
+                if (i < fmt_len && fmt[i] == 'l')
+                {
+                    if (sp + 2u < sizeof(spec))
+                    {
+                        spec[sp++] = 'l';
+                    }
+                    i += 1u;
+                    len_mod = 4u;
+                }
+            }
+            else if (fmt[i] == 'h')
+            {
+                if (sp + 2u < sizeof(spec))
+                {
+                    spec[sp++] = 'h';
+                }
+                i += 1u;
+                len_mod = 1u;
+                if (i < fmt_len && fmt[i] == 'h')
+                {
+                    if (sp + 2u < sizeof(spec))
+                    {
+                        spec[sp++] = 'h';
+                    }
+                    i += 1u;
+                    len_mod = 2u;
+                }
+            }
+            else if (fmt[i] == 'L')
+            {
+                if (sp + 2u < sizeof(spec))
+                {
+                    spec[sp++] = 'L';
+                }
+                i += 1u;
+                len_mod = 5u;
+            }
+            else if (fmt[i] == 'z' || fmt[i] == 't' || fmt[i] == 'j')
+            {
+                if (sp + 2u < sizeof(spec))
+                {
+                    spec[sp++] = fmt[i];
+                }
+                i += 1u;
+                len_mod = 6u;
+            }
+        }
+        if (i >= fmt_len || sp + 2u >= sizeof(spec))
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, "malformed printf format specifier");
+            ok = false;
+            break;
+        }
+        const char conv = fmt[i++];
+        spec[sp++] = conv;
+        spec[sp] = '\0';
+
+        if (ai >= arg_cnt)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, "printf format has fewer arguments than specifiers");
+            ok = false;
+            break;
+        }
+        const WfInterpVal* const a = &args[ai++];
+        char piece[512];
+        int pn = -1;
+
+        if (conv == 'd' || conv == 'i')
+        {
+            if (len_mod == 4u || len_mod == 6u)
+            {
+                pn = snprintf(piece, sizeof(piece), spec, (long long)wf_interp_sext_i64(a->ty, a->v.u64));
+            }
+            else if (len_mod == 3u)
+            {
+                pn = snprintf(piece, sizeof(piece), spec, (long)wf_interp_sext_i64(a->ty, a->v.u64));
+            }
+            else
+            {
+                pn = snprintf(piece, sizeof(piece), spec, (int)wf_interp_sext_i64(a->ty, a->v.u64));
+            }
+        }
+        else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o')
+        {
+            const uint64_t u = wf_interp_mask_u64(a->ty, a->v.u64);
+            if (len_mod == 4u || len_mod == 6u)
+            {
+                pn = snprintf(piece, sizeof(piece), spec, (unsigned long long)u);
+            }
+            else if (len_mod == 3u)
+            {
+                pn = snprintf(piece, sizeof(piece), spec, (unsigned long)u);
+            }
+            else
+            {
+                pn = snprintf(piece, sizeof(piece), spec, (unsigned int)u);
+            }
+        }
+        else if (conv == 'c')
+        {
+            pn = snprintf(piece, sizeof(piece), spec, (int)(a->v.u64 & 0xFFu));
+        }
+        else if (conv == 'p')
+        {
+            pn = snprintf(piece, sizeof(piece), spec, (void*)(uintptr_t)a->v.u64);
+        }
+        else if (conv == 's')
+        {
+            char sbuf[4096];
+            if (a->v.u64 == 0u)
+            {
+                pn = snprintf(piece, sizeof(piece), spec, "(null)");
+            }
+            else if (prec_val >= 0)
+            {
+                // Precision-bounded %.Ns may point to a non-NUL-terminated char[N] array (e.g. 00204.c)!
+                WfInterpObj* const o = wf_interp_find_obj_by_page(st, a->v.u64);
+                if (o == NULL || o->freed != 0u || a->v.u64 < o->base || a->v.u64 >= o->base + (uint64_t)o->size)
+                {
+                    wf_interp_fail(st, WF_INTERP_ERR_OOB, "printf %s pointer out of bounds");
+                    ok = false;
+                    break;
+                }
+                const uint32_t avail = o->size - (uint32_t)(a->v.u64 - o->base);
+                const uint32_t limit = (uint32_t)prec_val < avail ? (uint32_t)prec_val : avail;
+                const uint32_t copy = limit < sizeof(sbuf) - 1u ? limit : (uint32_t)(sizeof(sbuf) - 1u);
+                const uint8_t* const p = o->data + (size_t)(a->v.u64 - o->page_base);
+                uint32_t actual = 0u;
+                while (actual < copy && p[actual] != 0u)
+                {
+                    sbuf[actual] = (char)p[actual];
+                    actual += 1u;
+                }
+                sbuf[actual] = '\0';
+                pn = snprintf(piece, sizeof(piece), spec, sbuf);
+            }
+            else
+            {
+                if (!wf_interp_mem_read_cstr(st, a->v.u64, sbuf, sizeof(sbuf), NULL))
+                {
+                    ok = false;
+                    break;
+                }
+                pn = snprintf(piece, sizeof(piece), spec, sbuf);
+            }
+        }
+        else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' ||
+                 conv == 'g' || conv == 'G' || conv == 'a' || conv == 'A')
+        {
+            if (len_mod == 5u || a->ty == WF_IR_TY_F80)
+            {
+                const long double ld = a->ty == WF_IR_TY_F80 ? a->v.f80 :
+                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : (long double)a->v.f32);
+                pn = snprintf(piece, sizeof(piece), spec, ld);
+            }
+            else
+            {
+                const double dv = a->ty == WF_IR_TY_F64 ? a->v.f64 :
+                                  (a->ty == WF_IR_TY_F32 ? (double)a->v.f32 : (double)a->v.f80);
+                pn = snprintf(piece, sizeof(piece), spec, dv);
+            }
+        }
+        else
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, "unsupported printf conversion specifier");
+            ok = false;
+            break;
+        }
+        if (pn < 0)
+        {
+            ok = false;
+            break;
+        }
+        const size_t use_n = (size_t)pn < sizeof(piece) ? (size_t)pn : sizeof(piece) - 1u;
+        for (size_t k = 0u; k < use_n; k += 1u)
+        {
+            if (pos + 1u < dst_cap)
+            {
+                dst_buf[pos++] = piece[k];
+            }
+        }
+    }
+    if (dst_cap != 0u)
+    {
+        dst_buf[pos < dst_cap ? pos : dst_cap - 1u] = '\0';
+    }
+    if (out_len != NULL)
+    {
+        *out_len = pos;
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Virtual In-Memory File Table (supports c-testsuite 00187.c with zero disk I/O)
+// ---------------------------------------------------------------------------
+
+static uint64_t wf_interp_vfile_open(WfInterpState* st, const char* path, const char* mode)
+{
+    uint64_t handle = 0u;
+    const bool is_write = (mode[0] == 'w');
+    const bool is_append = (mode[0] == 'a');
+    const bool is_read = (mode[0] == 'r');
+    if (is_write || is_append || is_read)
+    {
+        uint32_t vfi = UINT32_MAX;
+        for (uint32_t i = 0u; i < BUSTER_WF_INTERP_MAX_VFILES; i += 1u)
+        {
+            if (st->vfiles[i].in_use && strcmp(st->vfiles[i].name, path) == 0)
+            {
+                vfi = i;
+                break;
+            }
+        }
+        if (vfi == UINT32_MAX && (is_write || is_append))
+        {
+            for (uint32_t i = 0u; i < BUSTER_WF_INTERP_MAX_VFILES; i += 1u)
+            {
+                if (!st->vfiles[i].in_use)
+                {
+                    vfi = i;
+                    st->vfiles[i].in_use = true;
+                    (void)snprintf(st->vfiles[i].name, sizeof(st->vfiles[i].name), "%s", path);
+                    st->vfiles[i].len = 0u;
+                    break;
+                }
+            }
+        }
+        if (vfi != UINT32_MAX)
+        {
+            if (is_write)
+            {
+                st->vfiles[vfi].len = 0u;
+            }
+            for (uint32_t fh = 4u; fh < BUSTER_WF_INTERP_MAX_FHANDLES; fh += 1u)
+            {
+                if (!st->fhandles[fh].open)
+                {
+                    st->fhandles[fh].open = true;
+                    st->fhandles[fh].vfile_idx = vfi;
+                    st->fhandles[fh].pos = is_append ? st->vfiles[vfi].len : 0u;
+                    st->fhandles[fh].mode = is_read ? 1u : 2u;
+                    handle = BUSTER_WF_INTERP_TAG_FILE | (uint64_t)fh;
+                    break;
+                }
+            }
+        }
+    }
+    return handle;
+}
+
+static bool wf_interp_vfile_write(WfInterpState* st, uint32_t fh_id, const uint8_t* src, uint32_t n)
+{
+    bool ok = false;
+    if (fh_id == 1u || fh_id == 2u)
+    {
+        wf_interp_out_append(st, fh_id == 2u, (const char*)src, n);
+        ok = true;
+    }
+    else if (fh_id < BUSTER_WF_INTERP_MAX_FHANDLES && st->fhandles[fh_id].open)
+    {
+        WfInterpFHandle* const fh = &st->fhandles[fh_id];
+        WfInterpVFile* const vf = &st->vfiles[fh->vfile_idx];
+        const uint32_t need = fh->pos + n;
+        if (need > vf->cap)
+        {
+            uint32_t ncap = vf->cap == 0u ? 4096u : vf->cap * 2u;
+            while (ncap < need)
+            {
+                ncap *= 2u;
+            }
+            uint8_t* const nd = (uint8_t*)realloc(vf->data, (size_t)ncap);
+            if (nd != NULL)
+            {
+                vf->data = nd;
+                vf->cap = ncap;
+            }
+        }
+        if (need <= vf->cap && vf->data != NULL)
+        {
+            if (n != 0u)
+            {
+                memcpy(vf->data + fh->pos, src, n);
+            }
+            fh->pos += n;
+            if (fh->pos > vf->len)
+            {
+                vf->len = fh->pos;
+            }
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 6. Explicit Host Libc Forwarding Allowlist (Strict Refusal Outside Allowlist)
+// ---------------------------------------------------------------------------
+
+// Mechanically verified against all 220 c-testsuite programs (5c727565) + #5524 Opt-3.2 allowlist.
+static bool wf_opt_interp_is_allowlisted_extern(const char* name)
+{
+    static const char* const allowlist[] = {
+        // Stdio
+        "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vsprintf", "vsnprintf",
+        "puts", "putchar", "fputs", "fflush",
+        "fopen", "fclose", "fread", "fwrite", "fgetc", "getc", "fgets",
+        // Memory & string
+        "memcpy", "memmove", "memset", "memcmp",
+        "strlen", "strcmp", "strncmp", "strcpy", "strncpy", "strcat", "strchr", "strrchr", "strstr",
+        // Interpreter-tracked heap
+        "malloc", "calloc", "realloc", "free",
+        // Control / conversions / math
+        "exit", "_Exit", "abort", "atoi", "strtol", "sin",
+    };
+    bool found = false;
+    const size_t n = sizeof(allowlist) / sizeof(allowlist[0]);
+    for (size_t i = 0u; i < n; i += 1u)
+    {
+        if (strcmp(name, allowlist[i]) == 0)
+        {
+            found = true;
+            break;
+        }
+    }
+    return found;
+}
+
+static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t ret_ty,
+                                  const WfInterpVal* args, uint32_t argc, WfInterpVal* out_ret)
+{
+    bool ok = true;
+    memset(out_ret, 0, sizeof(*out_ret));
+    out_ret->ty = ret_ty;
+    const char* const name = wf_opt_mod_sym_name(st->mod, sym_id);
+
+    if (!wf_opt_interp_is_allowlisted_extern(name))
+    {
+        char emsg[256];
+        (void)snprintf(emsg, sizeof(emsg), "strict refusal: unallowlisted external call @%s", name);
+        wf_interp_fail(st, WF_INTERP_ERR_UNALLOWED_EXTERN, emsg);
+        ok = false;
+    }
+    else if (strcmp(name, "printf") == 0)
+    {
+        char buf[16384];
+        size_t n = 0u;
+        if (argc >= 1u && wf_interp_format_printf(st, args[0].v.u64, args + 1, argc - 1u, buf, sizeof(buf), &n))
+        {
+            wf_interp_out_append(st, false, buf, n);
+            out_ret->v.u64 = (uint64_t)n;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "fprintf") == 0)
+    {
+        char buf[16384];
+        size_t n = 0u;
+        if (argc < 2u || (args[0].v.u64 & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_FILE)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fprintf called with invalid FILE* handle");
+            ok = false;
+        }
+        else if (wf_interp_format_printf(st, args[1].v.u64, args + 2, argc - 2u, buf, sizeof(buf), &n))
+        {
+            const uint32_t fid = (uint32_t)(args[0].v.u64 & 0xFFFFFFFFu);
+            ok = wf_interp_vfile_write(st, fid, (const uint8_t*)buf, (uint32_t)n);
+            if (!ok)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fprintf write to closed/invalid FILE*");
+            }
+            out_ret->v.u64 = (uint64_t)n;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "sprintf") == 0 || strcmp(name, "snprintf") == 0)
+    {
+        const bool is_sn = (name[1] == 'n');
+        const uint32_t fmt_i = is_sn ? 2u : 1u;
+        char buf[16384];
+        size_t n = 0u;
+        if (argc <= fmt_i || !wf_interp_format_printf(st, args[fmt_i].v.u64, args + fmt_i + 1u,
+                                                      argc - fmt_i - 1u, buf, sizeof(buf), &n))
+        {
+            ok = false;
+        }
+        else
+        {
+            size_t write_n = n + 1u;
+            if (is_sn)
+            {
+                const uint64_t cap = args[1].v.u64;
+                if (cap == 0u)
+                {
+                    write_n = 0u;
+                }
+                else if (write_n > cap)
+                {
+                    buf[cap - 1u] = '\0';
+                    write_n = (size_t)cap;
+                }
+            }
+            if (write_n != 0u)
+            {
+                ok = wf_interp_mem_write(st, args[0].v.u64, (const uint8_t*)buf, (uint32_t)write_n);
+            }
+            out_ret->v.u64 = (uint64_t)n;
+        }
+    }
+    else if (strcmp(name, "vprintf") == 0 || strcmp(name, "vsprintf") == 0 || strcmp(name, "vsnprintf") == 0)
+    {
+        const bool is_vprintf = (name[1] == 'p');
+        const bool is_vsn = (name[2] == 'n');
+        const uint32_t fmt_i = is_vprintf ? 0u : (is_vsn ? 2u : 1u);
+        const uint32_t va_i = fmt_i + 1u;
+        WfInterpVaState vs;
+        memset(&vs, 0, sizeof(vs));
+        if (argc <= va_i || !wf_interp_mem_read(st, args[va_i].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)) ||
+            vs.magic != BUSTER_WF_INTERP_VA_MAGIC || vs.active == 0u || vs.frame_idx >= st->depth)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, "v*printf called with invalid va_list");
+            ok = false;
+        }
+        else
+        {
+            const WfInterpFrame* const vfr = &st->frames[vs.frame_idx];
+            const uint32_t rem = vs.next_arg <= vfr->arg_count ? (vfr->arg_count - vs.next_arg) : 0u;
+            char buf[16384];
+            size_t n = 0u;
+            if (!wf_interp_format_printf(st, args[fmt_i].v.u64, st->arg_stack + vfr->arg_base + vs.next_arg, rem,
+                                         buf, sizeof(buf), &n))
+            {
+                ok = false;
+            }
+            else if (is_vprintf)
+            {
+                wf_interp_out_append(st, false, buf, n);
+                out_ret->v.u64 = (uint64_t)n;
+            }
+            else
+            {
+                size_t wn = n + 1u;
+                if (is_vsn)
+                {
+                    const uint64_t cap = args[1].v.u64;
+                    if (cap == 0u)
+                    {
+                        wn = 0u;
+                    }
+                    else if (wn > cap)
+                    {
+                        buf[cap - 1u] = '\0';
+                        wn = (size_t)cap;
+                    }
+                }
+                if (wn != 0u)
+                {
+                    ok = wf_interp_mem_write(st, args[0].v.u64, (const uint8_t*)buf, (uint32_t)wn);
+                }
+                out_ret->v.u64 = (uint64_t)n;
+            }
+        }
+    }
+    else if (strcmp(name, "putchar") == 0)
+    {
+        if (argc >= 1u)
+        {
+            const char ch = (char)(args[0].v.u64 & 0xFFu);
+            wf_interp_out_append(st, false, &ch, 1u);
+            out_ret->v.u64 = (uint64_t)(uint8_t)ch;
+        }
+    }
+    else if (strcmp(name, "puts") == 0)
+    {
+        char sbuf[4096];
+        size_t slen = 0u;
+        if (argc >= 1u && wf_interp_mem_read_cstr(st, args[0].v.u64, sbuf, sizeof(sbuf), &slen))
+        {
+            wf_interp_out_append(st, false, sbuf, slen);
+            wf_interp_out_append(st, false, "\n", 1u);
+            out_ret->v.u64 = (uint64_t)(slen + 1u);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "fputs") == 0)
+    {
+        char sbuf[4096];
+        size_t slen = 0u;
+        if (argc < 2u || (args[1].v.u64 & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_FILE)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fputs called with invalid FILE*");
+            ok = false;
+        }
+        else if (wf_interp_mem_read_cstr(st, args[0].v.u64, sbuf, sizeof(sbuf), &slen))
+        {
+            const uint32_t fid = (uint32_t)(args[1].v.u64 & 0xFFFFFFFFu);
+            ok = wf_interp_vfile_write(st, fid, (const uint8_t*)sbuf, (uint32_t)slen);
+            out_ret->v.u64 = ok ? 0u : UINT64_MAX;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "fflush") == 0)
+    {
+        out_ret->v.u64 = 0u;
+    }
+    else if (strcmp(name, "fopen") == 0)
+    {
+        char pbuf[128];
+        char mbuf[16];
+        if (argc >= 2u && wf_interp_mem_read_cstr(st, args[0].v.u64, pbuf, sizeof(pbuf), NULL) &&
+            wf_interp_mem_read_cstr(st, args[1].v.u64, mbuf, sizeof(mbuf), NULL))
+        {
+            out_ret->v.u64 = wf_interp_vfile_open(st, pbuf, mbuf);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "fclose") == 0)
+    {
+        if (argc >= 1u && (args[0].v.u64 & BUSTER_WF_INTERP_TAG_MASK) == BUSTER_WF_INTERP_TAG_FILE)
+        {
+            const uint32_t fid = (uint32_t)(args[0].v.u64 & 0xFFFFFFFFu);
+            if (fid >= 4u && fid < BUSTER_WF_INTERP_MAX_FHANDLES && st->fhandles[fid].open)
+            {
+                st->fhandles[fid].open = false;
+                out_ret->v.u64 = 0u;
+            }
+            else
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fclose on invalid/already-closed FILE*");
+                ok = false;
+            }
+        }
+        else
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fclose on non-FILE* handle");
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "fwrite") == 0)
+    {
+        if (argc < 4u || (args[3].v.u64 & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_FILE)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fwrite invalid FILE*");
+            ok = false;
+        }
+        else
+        {
+            const uint32_t esz = (uint32_t)args[1].v.u64;
+            const uint32_t cnt = (uint32_t)args[2].v.u64;
+            const uint32_t total = esz * cnt;
+            uint8_t* const tmp = total != 0u ? (uint8_t*)malloc((size_t)total) : NULL;
+            if (total != 0u && tmp == NULL)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_OOM, "fwrite temp buffer alloc failed");
+                ok = false;
+            }
+            else
+            {
+                if (total == 0u || wf_interp_mem_read(st, args[0].v.u64, tmp, total))
+                {
+                    const uint32_t fid = (uint32_t)(args[3].v.u64 & 0xFFFFFFFFu);
+                    if (wf_interp_vfile_write(st, fid, tmp, total))
+                    {
+                        out_ret->v.u64 = cnt;
+                    }
+                    else
+                    {
+                        wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fwrite to invalid FILE*");
+                        ok = false;
+                    }
+                }
+                else
+                {
+                    ok = false;
+                }
+                free(tmp);
+            }
+        }
+    }
+    else if (strcmp(name, "fread") == 0)
+    {
+        if (argc < 4u || (args[3].v.u64 & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_FILE)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fread invalid FILE*");
+            ok = false;
+        }
+        else
+        {
+            const uint32_t fid = (uint32_t)(args[3].v.u64 & 0xFFFFFFFFu);
+            const uint32_t esz = (uint32_t)args[1].v.u64;
+            const uint32_t cnt = (uint32_t)args[2].v.u64;
+            if (fid < 4u || fid >= BUSTER_WF_INTERP_MAX_FHANDLES || !st->fhandles[fid].open)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fread from closed/invalid FILE*");
+                ok = false;
+            }
+            else if (esz == 0u || cnt == 0u)
+            {
+                out_ret->v.u64 = 0u;
+            }
+            else
+            {
+                WfInterpFHandle* const fh = &st->fhandles[fid];
+                const WfInterpVFile* const vf = &st->vfiles[fh->vfile_idx];
+                const uint32_t avail = fh->pos < vf->len ? (vf->len - fh->pos) : 0u;
+                const uint32_t want = esz * cnt;
+                const uint32_t got = avail < want ? avail : want;
+                if (got != 0u)
+                {
+                    ok = wf_interp_mem_write(st, args[0].v.u64, vf->data + fh->pos, got);
+                    fh->pos += got;
+                }
+                out_ret->v.u64 = got / esz;
+            }
+        }
+    }
+    else if (strcmp(name, "fgetc") == 0 || strcmp(name, "getc") == 0)
+    {
+        if (argc < 1u || (args[0].v.u64 & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_FILE)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fgetc/getc invalid FILE*");
+            ok = false;
+        }
+        else
+        {
+            const uint32_t fid = (uint32_t)(args[0].v.u64 & 0xFFFFFFFFu);
+            if (fid < 4u || fid >= BUSTER_WF_INTERP_MAX_FHANDLES || !st->fhandles[fid].open)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fgetc/getc on closed FILE*");
+                ok = false;
+            }
+            else
+            {
+                WfInterpFHandle* const fh = &st->fhandles[fid];
+                const WfInterpVFile* const vf = &st->vfiles[fh->vfile_idx];
+                if (fh->pos < vf->len)
+                {
+                    out_ret->v.u64 = (uint64_t)vf->data[fh->pos++];
+                }
+                else
+                {
+                    out_ret->v.u64 = (uint64_t)(int64_t)(-1);
+                }
+            }
+        }
+    }
+    else if (strcmp(name, "fgets") == 0)
+    {
+        if (argc < 3u || (args[2].v.u64 & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_FILE)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fgets invalid FILE*");
+            ok = false;
+        }
+        else
+        {
+            const uint32_t fid = (uint32_t)(args[2].v.u64 & 0xFFFFFFFFu);
+            const int maxn = (int)wf_interp_sext_i64(args[1].ty, args[1].v.u64);
+            if (fid < 4u || fid >= BUSTER_WF_INTERP_MAX_FHANDLES || !st->fhandles[fid].open)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "fgets on closed FILE*");
+                ok = false;
+            }
+            else
+            {
+                WfInterpFHandle* const fh = &st->fhandles[fid];
+                const WfInterpVFile* const vf = &st->vfiles[fh->vfile_idx];
+                if (maxn <= 1 || fh->pos >= vf->len)
+                {
+                    out_ret->v.u64 = 0u;
+                }
+                else
+                {
+                    uint8_t line[4096];
+                    uint32_t cap = (uint32_t)(maxn - 1);
+                    if (cap >= sizeof(line) - 1u)
+                    {
+                        cap = (uint32_t)(sizeof(line) - 1u);
+                    }
+                    uint32_t n = 0u;
+                    while (n < cap && fh->pos < vf->len)
+                    {
+                        const uint8_t ch = vf->data[fh->pos++];
+                        line[n++] = ch;
+                        if (ch == '\n')
+                        {
+                            break;
+                        }
+                    }
+                    line[n] = 0u;
+                    ok = wf_interp_mem_write(st, args[0].v.u64, line, n + 1u);
+                    out_ret->v.u64 = args[0].v.u64;
+                }
+            }
+        }
+    }
+    else if (strcmp(name, "memcpy") == 0 || strcmp(name, "memmove") == 0)
+    {
+        if (argc >= 3u)
+        {
+            const uint32_t n = (uint32_t)args[2].v.u64;
+            uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
+            if (n != 0u && tmp == NULL)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_OOM, "memcpy/memmove scratch alloc failed");
+                ok = false;
+            }
+            else
+            {
+                ok = wf_interp_mem_read(st, args[1].v.u64, tmp, n) && wf_interp_mem_write(st, args[0].v.u64, tmp, n);
+                free(tmp);
+                out_ret->v.u64 = args[0].v.u64;
+            }
+        }
+    }
+    else if (strcmp(name, "memset") == 0)
+    {
+        if (argc >= 3u)
+        {
+            const uint32_t n = (uint32_t)args[2].v.u64;
+            const uint8_t b = (uint8_t)(args[1].v.u64 & 0xFFu);
+            uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
+            if (n != 0u && tmp == NULL)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_OOM, "memset scratch alloc failed");
+                ok = false;
+            }
+            else
+            {
+                if (n != 0u)
+                {
+                    memset(tmp, (int)b, (size_t)n);
+                    ok = wf_interp_mem_write(st, args[0].v.u64, tmp, n);
+                }
+                free(tmp);
+                out_ret->v.u64 = args[0].v.u64;
+            }
+        }
+    }
+    else if (strcmp(name, "memcmp") == 0)
+    {
+        if (argc >= 3u)
+        {
+            const uint32_t n = (uint32_t)args[2].v.u64;
+            uint8_t* const b0 = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
+            uint8_t* const b1 = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
+            if (n != 0u && (b0 == NULL || b1 == NULL))
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_OOM, "memcmp scratch alloc failed");
+                ok = false;
+            }
+            else
+            {
+                ok = wf_interp_mem_read(st, args[0].v.u64, b0, n) && wf_interp_mem_read(st, args[1].v.u64, b1, n);
+                if (ok)
+                {
+                    out_ret->v.u64 = (uint64_t)(int64_t)(n == 0u ? 0 : memcmp(b0, b1, n));
+                }
+            }
+            free(b0);
+            free(b1);
+        }
+    }
+    else if (strcmp(name, "strlen") == 0)
+    {
+        char sbuf[4096];
+        size_t slen = 0u;
+        if (argc >= 1u && wf_interp_mem_read_cstr(st, args[0].v.u64, sbuf, sizeof(sbuf), &slen))
+        {
+            out_ret->v.u64 = (uint64_t)slen;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "strcmp") == 0 || strcmp(name, "strncmp") == 0)
+    {
+        char s0[4096];
+        char s1[4096];
+        if (argc >= 2u && wf_interp_mem_read_cstr(st, args[0].v.u64, s0, sizeof(s0), NULL) &&
+            wf_interp_mem_read_cstr(st, args[1].v.u64, s1, sizeof(s1), NULL))
+        {
+            const int cmp = (name[3] == 'n' && argc >= 3u) ? strncmp(s0, s1, (size_t)args[2].v.u64) : strcmp(s0, s1);
+            out_ret->v.u64 = (uint64_t)(int64_t)cmp;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "strcpy") == 0 || strcmp(name, "strncpy") == 0 || strcmp(name, "strcat") == 0)
+    {
+        char src[4096];
+        size_t slen = 0u;
+        if (argc >= 2u && wf_interp_mem_read_cstr(st, args[1].v.u64, src, sizeof(src), &slen))
+        {
+            if (strcmp(name, "strcpy") == 0)
+            {
+                ok = wf_interp_mem_write(st, args[0].v.u64, (const uint8_t*)src, (uint32_t)(slen + 1u));
+            }
+            else if (strcmp(name, "strncpy") == 0 && argc >= 3u)
+            {
+                const uint32_t n = (uint32_t)args[2].v.u64;
+                char pad[4096];
+                const uint32_t capped = n < sizeof(pad) ? n : (uint32_t)sizeof(pad);
+                memset(pad, 0, capped);
+                const uint32_t cpy = (uint32_t)slen < capped ? (uint32_t)slen : capped;
+                memcpy(pad, src, cpy);
+                ok = wf_interp_mem_write(st, args[0].v.u64, (const uint8_t*)pad, capped);
+            }
+            else
+            {
+                char dst[4096];
+                size_t dlen = 0u;
+                ok = wf_interp_mem_read_cstr(st, args[0].v.u64, dst, sizeof(dst), &dlen) &&
+                     wf_interp_mem_write(st, args[0].v.u64 + (uint64_t)dlen, (const uint8_t*)src, (uint32_t)(slen + 1u));
+            }
+            out_ret->v.u64 = args[0].v.u64;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "strchr") == 0 || strcmp(name, "strrchr") == 0 || strcmp(name, "strstr") == 0)
+    {
+        char hay[4096];
+        if (argc >= 2u && wf_interp_mem_read_cstr(st, args[0].v.u64, hay, sizeof(hay), NULL))
+        {
+            const char* p = NULL;
+            if (strcmp(name, "strchr") == 0)
+            {
+                p = strchr(hay, (int)(args[1].v.u64 & 0xFFu));
+            }
+            else if (strcmp(name, "strrchr") == 0)
+            {
+                p = strrchr(hay, (int)(args[1].v.u64 & 0xFFu));
+            }
+            else
+            {
+                char needle[4096];
+                if (wf_interp_mem_read_cstr(st, args[1].v.u64, needle, sizeof(needle), NULL))
+                {
+                    p = strstr(hay, needle);
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+            out_ret->v.u64 = p != NULL ? (args[0].v.u64 + (uint64_t)(p - hay)) : 0u;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "malloc") == 0)
+    {
+        if (argc >= 1u)
+        {
+            out_ret->v.u64 = wf_interp_alloc_obj(st, (uint32_t)args[0].v.u64, WF_IOBJ_HEAP, false, false);
+            ok = st->res->ok;
+        }
+    }
+    else if (strcmp(name, "calloc") == 0)
+    {
+        if (argc >= 2u)
+        {
+            const uint64_t total = args[0].v.u64 * args[1].v.u64;
+            out_ret->v.u64 = wf_interp_alloc_obj(st, (uint32_t)total, WF_IOBJ_HEAP, false, false);
+            ok = st->res->ok;
+        }
+    }
+    else if (strcmp(name, "realloc") == 0)
+    {
+        if (argc >= 2u)
+        {
+            const uint64_t old_p = args[0].v.u64;
+            const uint32_t new_sz = (uint32_t)args[1].v.u64;
+            const uint64_t np = wf_interp_alloc_obj(st, new_sz, WF_IOBJ_HEAP, false, false);
+            ok = st->res->ok;
+            if (ok && old_p != 0u)
+            {
+                WfInterpObj* const oo = wf_interp_find_obj_by_page(st, old_p);
+                if (oo == NULL || oo->freed != 0u || oo->kind != WF_IOBJ_HEAP || oo->base != old_p)
+                {
+                    wf_interp_fail(st, WF_INTERP_ERR_UAF, "realloc on invalid or freed heap pointer");
+                    ok = false;
+                }
+                else
+                {
+                    const uint32_t cpy = oo->size < new_sz ? oo->size : new_sz;
+                    WfInterpObj* const no = wf_interp_find_obj_by_page(st, np);
+                    if (no != NULL && cpy != 0u)
+                    {
+                        memcpy(no->data + (size_t)(no->base - no->page_base),
+                               oo->data + (size_t)(oo->base - oo->page_base), cpy);
+                    }
+                    oo->freed = 1u;
+                }
+            }
+            out_ret->v.u64 = np;
+        }
+    }
+    else if (strcmp(name, "free") == 0)
+    {
+        if (argc >= 1u && args[0].v.u64 != 0u)
+        {
+            WfInterpObj* const o = wf_interp_find_obj_by_page(st, args[0].v.u64);
+            if (o == NULL || o->freed != 0u || o->kind != WF_IOBJ_HEAP || o->base != args[0].v.u64)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_UAF, "free on invalid, non-heap, or already-freed pointer");
+                ok = false;
+            }
+            else
+            {
+                o->freed = 1u;
+            }
+        }
+    }
+    else if (strcmp(name, "exit") == 0 || strcmp(name, "_Exit") == 0)
+    {
+        st->res->exited = true;
+        st->res->exit_code = argc >= 1u ? (int32_t)wf_interp_sext_i64(args[0].ty, args[0].v.u64) : 0;
+    }
+    else if (strcmp(name, "abort") == 0)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_ABORT, "program called abort()");
+        ok = false;
+    }
+    else if (strcmp(name, "atoi") == 0 || strcmp(name, "strtol") == 0)
+    {
+        char sbuf[128];
+        if (argc >= 1u && wf_interp_mem_read_cstr(st, args[0].v.u64, sbuf, sizeof(sbuf), NULL))
+        {
+            char* endp = NULL;
+            const int base = (name[0] == 's' && argc >= 3u) ? (int)args[2].v.u64 : 10;
+            const long v = strtol(sbuf, &endp, base);
+            if (name[0] == 's' && argc >= 2u && args[1].v.u64 != 0u)
+            {
+                const uint64_t eaddr = args[0].v.u64 + (uint64_t)(endp - sbuf);
+                ok = wf_interp_mem_write(st, args[1].v.u64, (const uint8_t*)&eaddr, 8u);
+            }
+            out_ret->v.u64 = (uint64_t)(int64_t)v;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else if (strcmp(name, "sin") == 0)
+    {
+        if (argc >= 1u)
+        {
+            const double x = args[0].ty == WF_IR_TY_F64 ? args[0].v.f64 : (double)args[0].v.f32;
+            out_ret->ty = WF_IR_TY_F64;
+            out_ret->v.f64 = sin(x);
+        }
+    }
+
+    if (ok)
+    {
+        wf_interp_trace_push(st, WF_TRACE_EXTERN_CALL, 0u, (uint16_t)argc, sym_id,
+                             argc >= 1u ? args[0].v.u64 : 0u, out_ret->v.u64, 0u);
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Simultaneous Parallel Phi Edge Transfer & Call Push
+// ---------------------------------------------------------------------------
+
+static bool wf_interp_edge_transfer(WfInterpState* st, WfInterpFrame* fr, const WfOptFunc* fn,
+                                    uint32_t next_bb, uint32_t edge_ord)
+{
+    bool ok = false;
+    if (next_bb < fn->block_count)
+    {
+        const WfOptBlock* const nb = &fn->blocks[next_bb];
+        if (nb->phi_count <= st->phi_tmp_cap)
+        {
+            WfInterpVal* const vals = st->val_stack + fr->val_base;
+            ok = true;
+            for (uint32_t k = 0u; k < nb->phi_count; k += 1u)
+            {
+                const uint32_t pid = nb->inst_off + k;
+                const WfOptInst* const pi = &fn->insts[pid];
+                uint32_t src_val = BUSTER_WF_IR_VAL_NONE;
+                if (pi->op == WF_IR_OP_PHI2)
+                {
+                    src_val = edge_ord == 0u ? pi->op0 : pi->op1;
+                }
+                else
+                {
+                    const uint32_t off = wf_ir_aux_lo(fn->aux[pid].imm_u64);
+                    const uint32_t cnt = wf_ir_aux_hi(fn->aux[pid].imm_u64);
+                    if (edge_ord < cnt && off + edge_ord < fn->phi_arg_count)
+                    {
+                        src_val = fn->phi_args[off + edge_ord];
+                    }
+                }
+                if (src_val < fn->inst_count)
+                {
+                    st->phi_tmp[k] = vals[src_val];
+                }
+                else
+                {
+                    wf_interp_fail(st, WF_INTERP_ERR_INVALID_IR, "phi edge transfer invalid incoming value");
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+            {
+                for (uint32_t k = 0u; k < nb->phi_count; k += 1u)
+                {
+                    vals[nb->inst_off + k] = st->phi_tmp[k];
+                }
+                fr->cur_bb = next_bb;
+                fr->pc = nb->inst_off + nb->phi_count;
+            }
+        }
+        else
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOM, "phi_tmp buffer overflow");
+        }
+    }
+    else
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_INVALID_IR, "branch target BB out of range");
+    }
+    return ok;
+}
+
+static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInterpVal* args,
+                                 uint32_t argc, uint32_t ret_dest_inst)
+{
+    bool ok = false;
+    if (st->depth >= BUSTER_WF_INTERP_MAX_DEPTH)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_CALL_DEPTH, "interpreter call stack depth exceeded");
+    }
+    else if (fn_idx >= st->mod->func_count)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_BAD_FN_PTR, "invalid callee function index");
+    }
+    else
+    {
+        const WfOptFunc* const fn = &st->mod->funcs[fn_idx];
+        if (st->val_used + fn->inst_count > BUSTER_WF_INTERP_VAL_STACK_CAP ||
+            st->arg_used + argc > BUSTER_WF_INTERP_ARG_STACK_CAP)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOM, "interpreter value/arg stack exhausted");
+        }
+        else
+        {
+            WfInterpFrame* const fr = &st->frames[st->depth++];
+            fr->func_idx = fn_idx;
+            fr->cur_bb = 0u;
+            fr->pc = fn->blocks[0].inst_off;
+            fr->val_base = st->val_used;
+            fr->arg_base = st->arg_used;
+            fr->arg_count = argc;
+            fr->obj_mark = st->obj_count;
+            fr->ret_dest_inst = ret_dest_inst;
+            memset(st->val_stack + fr->val_base, 0, (size_t)fn->inst_count * sizeof(WfInterpVal));
+            if (argc != 0u && args != NULL)
+            {
+                memcpy(st->arg_stack + fr->arg_base, args, (size_t)argc * sizeof(WfInterpVal));
+            }
+            st->val_used += fn->inst_count;
+            st->arg_used += argc;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Main Iterative Execution Loop (wf_opt_interp_run)
+// ---------------------------------------------------------------------------
+
+static void wf_opt_interp_result_destroy(WfOptInterpResult* res)
+{
+    free(res->stdout_buf);
+    free(res->stderr_buf);
+    free(res->trace);
+    memset(res, 0, sizeof(*res));
+}
+
+static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, const WfInterpVal* entry_args,
+                              uint32_t entry_argc, uint64_t max_steps, WfOptInterpResult* out_res)
+{
+    memset(out_res, 0, sizeof(*out_res));
+    out_res->ok = true;
+    out_res->stdout_buf = (char*)calloc(1u, BUSTER_WF_INTERP_OUT_CAP);
+    out_res->stderr_buf = (char*)calloc(1u, BUSTER_WF_INTERP_OUT_CAP);
+    out_res->trace = (WfOptTraceEvent*)calloc(BUSTER_WF_INTERP_TRACE_CAP, sizeof(WfOptTraceEvent));
+
+    WfInterpState st;
+    memset(&st, 0, sizeof(st));
+    st.mod = mod;
+    st.max_steps = max_steps == 0u ? UINT64_C(10000000) : max_steps;
+    st.next_page_va = BUSTER_WF_INTERP_VA_OBJ_BASE;
+    st.res = out_res;
+    st.obj_cap = BUSTER_WF_INTERP_MAX_OBJS;
+    st.sym_cap = mod->sym_count == 0u ? 1u : mod->sym_count;
+    st.agg_cap = BUSTER_WF_INTERP_AGG_CAP;
+    st.phi_tmp_cap = 1024u;
+
+    st.objs = (WfInterpObj*)calloc(st.obj_cap, sizeof(WfInterpObj));
+    st.sym_addr = (uint64_t*)calloc(st.sym_cap, sizeof(uint64_t));
+    st.frames = (WfInterpFrame*)calloc(BUSTER_WF_INTERP_MAX_DEPTH, sizeof(WfInterpFrame));
+    st.val_stack = (WfInterpVal*)calloc(BUSTER_WF_INTERP_VAL_STACK_CAP, sizeof(WfInterpVal));
+    st.arg_stack = (WfInterpVal*)calloc(BUSTER_WF_INTERP_ARG_STACK_CAP, sizeof(WfInterpVal));
+    st.agg_buf = (uint8_t*)calloc(1u, st.agg_cap);
+    st.phi_tmp = (WfInterpVal*)calloc(st.phi_tmp_cap, sizeof(WfInterpVal));
+
+    if (out_res->stdout_buf == NULL || out_res->stderr_buf == NULL || out_res->trace == NULL ||
+        st.objs == NULL || st.sym_addr == NULL || st.frames == NULL || st.val_stack == NULL ||
+        st.arg_stack == NULL || st.agg_buf == NULL || st.phi_tmp == NULL)
+    {
+        wf_interp_fail(&st, WF_INTERP_ERR_OOM, "failed to allocate interpreter state");
+    }
+
+    // 1. Initialize global objects, extern FILE* globals (stdout/stderr/stdin), and function handles.
+    for (uint32_t si = 0u; si < mod->sym_count && out_res->ok; si += 1u)
+    {
+        const WfOptSymbol* const s = &mod->syms[si];
+        if (s->kind == WF_IR_SYM_FUNC_DEF)
+        {
+            st.sym_addr[si] = BUSTER_WF_INTERP_TAG_FN | (uint64_t)s->func_idx;
+        }
+        else if (s->kind == WF_IR_SYM_FUNC_EXTERN)
+        {
+            st.sym_addr[si] = BUSTER_WF_INTERP_TAG_EXTFN | (uint64_t)si;
+        }
+        else if (s->kind == WF_IR_SYM_GLOBAL_EXTERN)
+        {
+            const char* const gname = wf_opt_mod_sym_name(mod, si);
+            uint64_t fhandle = 0u;
+            if (strcmp(gname, "stdout") == 0)
+            {
+                fhandle = BUSTER_WF_INTERP_TAG_FILE | 1u;
+            }
+            else if (strcmp(gname, "stderr") == 0)
+            {
+                fhandle = BUSTER_WF_INTERP_TAG_FILE | 2u;
+            }
+            else if (strcmp(gname, "stdin") == 0)
+            {
+                fhandle = BUSTER_WF_INTERP_TAG_FILE | 3u;
+            }
+            if (fhandle != 0u)
+            {
+                const uint64_t addr = wf_interp_alloc_obj(&st, 8u, WF_IOBJ_GLOBAL, true, false);
+                if (out_res->ok)
+                {
+                    WfInterpObj* const o = wf_interp_find_obj_by_page(&st, addr);
+                    memcpy(o->data + (size_t)(o->base - o->page_base), &fhandle, 8u);
+                    st.sym_addr[si] = addr;
+                }
+            }
+        }
+        else if (s->kind == WF_IR_SYM_GLOBAL_DATA || s->kind == WF_IR_SYM_GLOBAL_RODATA || s->kind == WF_IR_SYM_GLOBAL_BSS)
+        {
+            const bool ro = (s->kind == WF_IR_SYM_GLOBAL_RODATA);
+            const bool pg_end = (s->flags & BUSTER_WF_IR_SYM_PAGE_END_GUARD) != 0u;
+            const uint64_t addr = wf_interp_alloc_obj(&st, s->data_size, WF_IOBJ_GLOBAL, ro, pg_end);
+            if (out_res->ok)
+            {
+                st.sym_addr[si] = addr;
+                if (s->data_off != UINT32_MAX && s->data_size != 0u && s->data_off + s->data_size <= mod->data_used)
+                {
+                    WfInterpObj* const o = wf_interp_find_obj_by_page(&st, addr);
+                    memcpy(o->data + (size_t)(o->base - o->page_base), mod->data_pool + s->data_off, s->data_size);
+                }
+            }
+        }
+    }
+
+    // Apply global pointer relocations (e.g. `int (*fprintfptr)(...) = &fprintf;` in 00189.c!).
+    for (uint32_t si = 0u; si < mod->sym_count && out_res->ok; si += 1u)
+    {
+        const WfOptSymbol* const s = &mod->syms[si];
+        if (s->reloc_count != 0u && st.sym_addr[si] != 0u)
+        {
+            WfInterpObj* const o = wf_interp_find_obj_by_page(&st, st.sym_addr[si]);
+            for (uint32_t r = 0u; r < s->reloc_count && o != NULL; r += 1u)
+            {
+                const WfOptGlobalReloc* const gr = &mod->relocs[s->reloc_off + r];
+                if (gr->target_sym < mod->sym_count && gr->byte_off + 8u <= o->size)
+                {
+                    const uint64_t val = st.sym_addr[gr->target_sym] + (uint64_t)gr->addend;
+                    memcpy(o->data + (size_t)(o->base - o->page_base) + gr->byte_off, &val, 8u);
+                }
+            }
+        }
+    }
+
+    // 2. Locate entry function and push frame 0.
+    if (out_res->ok)
+    {
+        const uint32_t esym = wf_opt_mod_find_sym(mod, entry_name, (uint32_t)strlen(entry_name));
+        if (esym == BUSTER_WF_IR_SYM_NONE || mod->syms[esym].kind != WF_IR_SYM_FUNC_DEF)
+        {
+            wf_interp_fail(&st, WF_INTERP_ERR_NO_ENTRY, "entry function not found in module");
+        }
+        else
+        {
+            (void)wf_interp_push_frame(&st, mod->syms[esym].func_idx, entry_args, entry_argc, BUSTER_WF_IR_VAL_NONE);
+        }
+    }
+
+    // 3. Main iterative execution loop!
+    while (out_res->ok && !out_res->exited && st.depth != 0u)
+    {
+        if (st.steps >= st.max_steps)
+        {
+            wf_interp_fail(&st, WF_INTERP_ERR_STEP_LIMIT, "interpreter step limit exceeded");
+            break;
+        }
+        st.steps += 1u;
+
+        WfInterpFrame* const fr = &st.frames[st.depth - 1u];
+        const WfOptFunc* const fn = &mod->funcs[fr->func_idx];
+        const uint32_t iid = fr->pc;
+        const WfOptInst* const inst = &fn->insts[iid];
+        const WfOptInstAux* const aux = &fn->aux[iid];
+        WfInterpVal* const vals = st.val_stack + fr->val_base;
+        WfInterpVal* const dst = &vals[iid];
+        const uint8_t op = inst->op;
+        const uint8_t ty = inst->ty;
+        bool advance_pc = true;
+
+        switch (op)
+        {
+            case WF_IR_OP_NOP:
+                break;
+            case WF_IR_OP_PARAM:
+            {
+                const uint32_t pidx = wf_ir_aux_lo(aux->imm_u64);
+                if (pidx < fr->arg_count)
+                {
+                    *dst = st.arg_stack[fr->arg_base + pidx];
+                    dst->ty = ty;
+                }
+                else
+                {
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = ty;
+                }
+                break;
+            }
+            case WF_IR_OP_ICONST:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                dst->v.u64 = wf_interp_mask_u64(ty, aux->imm_u64);
+                break;
+            case WF_IR_OP_FCONST:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                if (ty == WF_IR_TY_F32)
+                {
+                    const uint32_t bits = (uint32_t)aux->imm_u64;
+                    memcpy(&dst->v.f32, &bits, 4u);
+                }
+                else if (ty == WF_IR_TY_F64)
+                {
+                    memcpy(&dst->v.f64, &aux->imm_u64, 8u);
+                }
+                else if (ty == WF_IR_TY_F80)
+                {
+                    const uint32_t cidx = wf_ir_aux_lo(aux->imm_u64);
+                    uint64_t words[2] = { fn->const_pool[cidx].lo, fn->const_pool[cidx].hi };
+                    memcpy(&dst->v.f80, words, 16u);
+                }
+                break;
+            case WF_IR_OP_SYMADDR:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_PTR;
+                dst->v.u64 = st.sym_addr[wf_ir_aux_lo(aux->imm_u64)];
+                break;
+            case WF_IR_OP_BLOCKADDR:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_PTR;
+                dst->v.u64 = BUSTER_WF_INTERP_TAG_BLOCK | ((uint64_t)fr->func_idx << 24) | (uint64_t)wf_ir_aux_lo(aux->imm_u64);
+                break;
+            case WF_IR_OP_ALLOCA:
+            {
+                const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+                const bool pg_end = wf_ir_meta_hi(aux->meta) != 0u;
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_PTR;
+                dst->v.u64 = wf_interp_alloc_obj(&st, sz, WF_IOBJ_STACK, false, pg_end);
+                break;
+            }
+            case WF_IR_OP_UNDEF:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                dst->is_undef = 1u;
+                break;
+            case WF_IR_OP_ADD:
+            case WF_IR_OP_SUB:
+            case WF_IR_OP_MUL:
+            case WF_IR_OP_SDIV:
+            case WF_IR_OP_UDIV:
+            case WF_IR_OP_SREM:
+            case WF_IR_OP_UREM:
+            case WF_IR_OP_AND:
+            case WF_IR_OP_OR:
+            case WF_IR_OP_XOR:
+            case WF_IR_OP_SHL:
+            case WF_IR_OP_LSHR:
+            case WF_IR_OP_ASHR:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                const WfInterpVal* const b = &vals[inst->op1];
+                if (ty == WF_IR_TY_I128)
+                {
+                    const __uint128_t ua = wf_interp_to_u128(a);
+                    const __uint128_t ub = wf_interp_to_u128(b);
+                    const __int128_t sa = (__int128_t)ua;
+                    const __int128_t sb = (__int128_t)ub;
+                    __uint128_t r = 0u;
+                    if (op == WF_IR_OP_ADD)
+                    {
+                        r = ua + ub;
+                    }
+                    else if (op == WF_IR_OP_SUB)
+                    {
+                        r = ua - ub;
+                    }
+                    else if (op == WF_IR_OP_MUL)
+                    {
+                        r = ua * ub;
+                    }
+                    else if (op == WF_IR_OP_AND)
+                    {
+                        r = ua & ub;
+                    }
+                    else if (op == WF_IR_OP_OR)
+                    {
+                        r = ua | ub;
+                    }
+                    else if (op == WF_IR_OP_XOR)
+                    {
+                        r = ua ^ ub;
+                    }
+                    else if (op == WF_IR_OP_SHL)
+                    {
+                        r = ua << (unsigned)(ub & 127u);
+                    }
+                    else if (op == WF_IR_OP_LSHR)
+                    {
+                        r = ua >> (unsigned)(ub & 127u);
+                    }
+                    else if (op == WF_IR_OP_ASHR)
+                    {
+                        r = (__uint128_t)(sa >> (unsigned)(ub & 127u));
+                    }
+                    else if (ub == 0u)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_DIV_ZERO, "128-bit division/remainder by zero");
+                    }
+                    else if (op == WF_IR_OP_UDIV)
+                    {
+                        r = ua / ub;
+                    }
+                    else if (op == WF_IR_OP_UREM)
+                    {
+                        r = ua % ub;
+                    }
+                    else
+                    {
+                        const __uint128_t smin128 = (__uint128_t)1u << 127;
+                        if (ua == smin128 && sb == -1)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_SIGNED_OVERFLOW, "signed i128 MIN / -1 overflow");
+                        }
+                        else
+                        {
+                            r = (__uint128_t)(op == WF_IR_OP_SDIV ? (sa / sb) : (sa % sb));
+                        }
+                    }
+                    wf_interp_from_u128(dst, r);
+                }
+                else
+                {
+                    const uint64_t ua = wf_interp_mask_u64(ty, a->v.u64);
+                    const uint64_t ub = wf_interp_mask_u64(ty, b->v.u64);
+                    const int64_t sa = wf_interp_sext_i64(ty, ua);
+                    const int64_t sb = wf_interp_sext_i64(ty, ub);
+                    const uint32_t bits = wf_ir_type_bits(ty);
+                    const uint32_t sh = (uint32_t)(ub & (bits > 0u ? (bits - 1u) : 63u));
+                    uint64_t r = 0u;
+                    if (op == WF_IR_OP_ADD)
+                    {
+                        r = ua + ub;
+                    }
+                    else if (op == WF_IR_OP_SUB)
+                    {
+                        r = ua - ub;
+                    }
+                    else if (op == WF_IR_OP_MUL)
+                    {
+                        r = ua * ub;
+                    }
+                    else if (op == WF_IR_OP_AND)
+                    {
+                        r = ua & ub;
+                    }
+                    else if (op == WF_IR_OP_OR)
+                    {
+                        r = ua | ub;
+                    }
+                    else if (op == WF_IR_OP_XOR)
+                    {
+                        r = ua ^ ub;
+                    }
+                    else if (op == WF_IR_OP_SHL)
+                    {
+                        r = ua << sh;
+                    }
+                    else if (op == WF_IR_OP_LSHR)
+                    {
+                        r = ua >> sh;
+                    }
+                    else if (op == WF_IR_OP_ASHR)
+                    {
+                        r = (uint64_t)(sa >> sh);
+                    }
+                    else if (ub == 0u)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_DIV_ZERO, "integer division/remainder by zero");
+                    }
+                    else if (op == WF_IR_OP_UDIV)
+                    {
+                        r = ua / ub;
+                    }
+                    else if (op == WF_IR_OP_UREM)
+                    {
+                        r = ua % ub;
+                    }
+                    else
+                    {
+                        const int64_t smin = (bits == 64u) ? INT64_MIN : (-(INT64_C(1) << (bits - 1u)));
+                        if (sa == smin && sb == -1)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_SIGNED_OVERFLOW, "signed INT_MIN / -1 overflow");
+                        }
+                        else
+                        {
+                            r = (uint64_t)(op == WF_IR_OP_SDIV ? (sa / sb) : (sa % sb));
+                        }
+                    }
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = ty;
+                    dst->v.u64 = wf_interp_mask_u64(ty, r);
+                }
+                break;
+            }
+            case WF_IR_OP_NEG:
+            case WF_IR_OP_NOT:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                if (ty == WF_IR_TY_I128)
+                {
+                    const __uint128_t ua = wf_interp_to_u128(a);
+                    wf_interp_from_u128(dst, op == WF_IR_OP_NEG ? (0u - ua) : ~ua);
+                }
+                else
+                {
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = ty;
+                    dst->v.u64 = wf_interp_mask_u64(ty, op == WF_IR_OP_NEG ? (0u - a->v.u64) : ~a->v.u64);
+                }
+                break;
+            }
+            case WF_IR_OP_I128_MAKE:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_I128;
+                dst->v.u128[0] = vals[inst->op0].v.u64;
+                dst->v.u128[1] = vals[inst->op1].v.u64;
+                break;
+            case WF_IR_OP_I128_LO:
+            case WF_IR_OP_I128_HI:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_I64;
+                dst->v.u64 = op == WF_IR_OP_I128_LO ? vals[inst->op0].v.u128[0] : vals[inst->op0].v.u128[1];
+                break;
+            case WF_IR_OP_FADD:
+            case WF_IR_OP_FSUB:
+            case WF_IR_OP_FMUL:
+            case WF_IR_OP_FDIV:
+            case WF_IR_OP_FNEG:
+            case WF_IR_OP_FMA:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                if (ty == WF_IR_TY_F32)
+                {
+                    const float fa = a->v.f32;
+                    const float fb = op == WF_IR_OP_FNEG ? 0.0f : vals[inst->op1].v.f32;
+                    if (op == WF_IR_OP_FADD)
+                    {
+                        dst->v.f32 = fa + fb;
+                    }
+                    else if (op == WF_IR_OP_FSUB)
+                    {
+                        dst->v.f32 = fa - fb;
+                    }
+                    else if (op == WF_IR_OP_FMUL)
+                    {
+                        dst->v.f32 = fa * fb;
+                    }
+                    else if (op == WF_IR_OP_FDIV)
+                    {
+                        dst->v.f32 = fa / fb;
+                    }
+                    else if (op == WF_IR_OP_FNEG)
+                    {
+                        dst->v.f32 = -fa;
+                    }
+                    else
+                    {
+                        dst->v.f32 = fmaf(fa, fb, vals[inst->op2].v.f32);
+                    }
+                }
+                else if (ty == WF_IR_TY_F64)
+                {
+                    const double fa = a->v.f64;
+                    const double fb = op == WF_IR_OP_FNEG ? 0.0 : vals[inst->op1].v.f64;
+                    if (op == WF_IR_OP_FADD)
+                    {
+                        dst->v.f64 = fa + fb;
+                    }
+                    else if (op == WF_IR_OP_FSUB)
+                    {
+                        dst->v.f64 = fa - fb;
+                    }
+                    else if (op == WF_IR_OP_FMUL)
+                    {
+                        dst->v.f64 = fa * fb;
+                    }
+                    else if (op == WF_IR_OP_FDIV)
+                    {
+                        dst->v.f64 = fa / fb;
+                    }
+                    else if (op == WF_IR_OP_FNEG)
+                    {
+                        dst->v.f64 = -fa;
+                    }
+                    else
+                    {
+                        dst->v.f64 = fma(fa, fb, vals[inst->op2].v.f64);
+                    }
+                }
+                else
+                {
+                    const long double fa = a->v.f80;
+                    const long double fb = op == WF_IR_OP_FNEG ? 0.0L : vals[inst->op1].v.f80;
+                    if (op == WF_IR_OP_FADD)
+                    {
+                        dst->v.f80 = fa + fb;
+                    }
+                    else if (op == WF_IR_OP_FSUB)
+                    {
+                        dst->v.f80 = fa - fb;
+                    }
+                    else if (op == WF_IR_OP_FMUL)
+                    {
+                        dst->v.f80 = fa * fb;
+                    }
+                    else if (op == WF_IR_OP_FDIV)
+                    {
+                        dst->v.f80 = fa / fb;
+                    }
+                    else if (op == WF_IR_OP_FNEG)
+                    {
+                        dst->v.f80 = -fa;
+                    }
+                    else
+                    {
+                        dst->v.f80 = fmal(fa, fb, vals[inst->op2].v.f80);
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_ICMP:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                const WfInterpVal* const b = &vals[inst->op1];
+                const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
+                bool r = false;
+                if (a->ty == WF_IR_TY_I128)
+                {
+                    const __uint128_t ua = wf_interp_to_u128(a);
+                    const __uint128_t ub = wf_interp_to_u128(b);
+                    const __int128_t sa = (__int128_t)ua;
+                    const __int128_t sb = (__int128_t)ub;
+                    switch (pred)
+                    {
+                        case WF_IR_ICMP_EQ: r = ua == ub; break;
+                        case WF_IR_ICMP_NE: r = ua != ub; break;
+                        case WF_IR_ICMP_SLT: r = sa < sb; break;
+                        case WF_IR_ICMP_SLE: r = sa <= sb; break;
+                        case WF_IR_ICMP_SGT: r = sa > sb; break;
+                        case WF_IR_ICMP_SGE: r = sa >= sb; break;
+                        case WF_IR_ICMP_ULT: r = ua < ub; break;
+                        case WF_IR_ICMP_ULE: r = ua <= ub; break;
+                        case WF_IR_ICMP_UGT: r = ua > ub; break;
+                        case WF_IR_ICMP_UGE: r = ua >= ub; break;
+                        default: break;
+                    }
+                }
+                else
+                {
+                    const uint64_t ua = wf_interp_mask_u64(a->ty, a->v.u64);
+                    const uint64_t ub = wf_interp_mask_u64(b->ty, b->v.u64);
+                    const int64_t sa = wf_interp_sext_i64(a->ty, ua);
+                    const int64_t sb = wf_interp_sext_i64(b->ty, ub);
+                    switch (pred)
+                    {
+                        case WF_IR_ICMP_EQ: r = ua == ub; break;
+                        case WF_IR_ICMP_NE: r = ua != ub; break;
+                        case WF_IR_ICMP_SLT: r = sa < sb; break;
+                        case WF_IR_ICMP_SLE: r = sa <= sb; break;
+                        case WF_IR_ICMP_SGT: r = sa > sb; break;
+                        case WF_IR_ICMP_SGE: r = sa >= sb; break;
+                        case WF_IR_ICMP_ULT: r = ua < ub; break;
+                        case WF_IR_ICMP_ULE: r = ua <= ub; break;
+                        case WF_IR_ICMP_UGT: r = ua > ub; break;
+                        case WF_IR_ICMP_UGE: r = ua >= ub; break;
+                        default: break;
+                    }
+                }
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_I1;
+                dst->v.u64 = r ? 1u : 0u;
+                break;
+            }
+            case WF_IR_OP_FCMP:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                const WfInterpVal* const b = &vals[inst->op1];
+                const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
+                const long double fa = a->ty == WF_IR_TY_F32 ? (long double)a->v.f32 :
+                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : a->v.f80);
+                const long double fb = b->ty == WF_IR_TY_F32 ? (long double)b->v.f32 :
+                                       (b->ty == WF_IR_TY_F64 ? (long double)b->v.f64 : b->v.f80);
+                const bool uno = isnan(fa) || isnan(fb);
+                bool r = false;
+                switch (pred)
+                {
+                    case WF_IR_FCMP_OEQ: r = !uno && (fa == fb); break;
+                    case WF_IR_FCMP_ONE: r = !uno && (fa != fb); break;
+                    case WF_IR_FCMP_OLT: r = !uno && (fa < fb); break;
+                    case WF_IR_FCMP_OLE: r = !uno && (fa <= fb); break;
+                    case WF_IR_FCMP_OGT: r = !uno && (fa > fb); break;
+                    case WF_IR_FCMP_OGE: r = !uno && (fa >= fb); break;
+                    case WF_IR_FCMP_ORD: r = !uno; break;
+                    case WF_IR_FCMP_UNO: r = uno; break;
+                    case WF_IR_FCMP_UEQ: r = uno || (fa == fb); break;
+                    case WF_IR_FCMP_UNE: r = uno || (fa != fb); break;
+                    case WF_IR_FCMP_ULT: r = uno || (fa < fb); break;
+                    case WF_IR_FCMP_ULE: r = uno || (fa <= fb); break;
+                    case WF_IR_FCMP_UGT: r = uno || (fa > fb); break;
+                    case WF_IR_FCMP_UGE: r = uno || (fa >= fb); break;
+                    default: break;
+                }
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_I1;
+                dst->v.u64 = r ? 1u : 0u;
+                break;
+            }
+            case WF_IR_OP_SELECT:
+                *dst = (vals[inst->op0].v.u64 & 1u) != 0u ? vals[inst->op1] : vals[inst->op2];
+                dst->ty = ty;
+                break;
+            case WF_IR_OP_TRUNC:
+            case WF_IR_OP_ZEXT:
+            case WF_IR_OP_SEXT:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                if (ty == WF_IR_TY_I128)
+                {
+                    if (op == WF_IR_OP_SEXT)
+                    {
+                        wf_interp_from_u128(dst, (__uint128_t)(__int128_t)wf_interp_sext_i64(a->ty, a->v.u64));
+                    }
+                    else
+                    {
+                        wf_interp_from_u128(dst, (__uint128_t)wf_interp_mask_u64(a->ty, a->v.u64));
+                    }
+                }
+                else if (a->ty == WF_IR_TY_I128)
+                {
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = ty;
+                    dst->v.u64 = wf_interp_mask_u64(ty, a->v.u128[0]);
+                }
+                else
+                {
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = ty;
+                    if (op == WF_IR_OP_SEXT)
+                    {
+                        dst->v.u64 = wf_interp_mask_u64(ty, (uint64_t)wf_interp_sext_i64(a->ty, a->v.u64));
+                    }
+                    else
+                    {
+                        dst->v.u64 = wf_interp_mask_u64(ty, wf_interp_mask_u64(a->ty, a->v.u64));
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_FPTRUNC:
+            case WF_IR_OP_FPEXT:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                const long double ld = a->ty == WF_IR_TY_F32 ? (long double)a->v.f32 :
+                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : a->v.f80);
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                if (ty == WF_IR_TY_F32)
+                {
+                    dst->v.f32 = (float)ld;
+                }
+                else if (ty == WF_IR_TY_F64)
+                {
+                    dst->v.f64 = (double)ld;
+                }
+                else
+                {
+                    dst->v.f80 = ld;
+                }
+                break;
+            }
+            case WF_IR_OP_SITOFP:
+            case WF_IR_OP_UITOFP:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                long double ld = 0.0L;
+                if (a->ty == WF_IR_TY_I128)
+                {
+                    const __uint128_t ua = wf_interp_to_u128(a);
+                    ld = op == WF_IR_OP_SITOFP ? (long double)(__int128_t)ua : (long double)ua;
+                }
+                else
+                {
+                    ld = op == WF_IR_OP_SITOFP ? (long double)wf_interp_sext_i64(a->ty, a->v.u64)
+                                               : (long double)wf_interp_mask_u64(a->ty, a->v.u64);
+                }
+                if (ty == WF_IR_TY_F32)
+                {
+                    dst->v.f32 = (float)ld;
+                }
+                else if (ty == WF_IR_TY_F64)
+                {
+                    dst->v.f64 = (double)ld;
+                }
+                else
+                {
+                    dst->v.f80 = ld;
+                }
+                break;
+            }
+            case WF_IR_OP_FPTOSI:
+            case WF_IR_OP_FPTOUI:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                const long double ld = a->ty == WF_IR_TY_F32 ? (long double)a->v.f32 :
+                                       (a->ty == WF_IR_TY_F64 ? (long double)a->v.f64 : a->v.f80);
+                if (ty == WF_IR_TY_I128)
+                {
+                    wf_interp_from_u128(dst, op == WF_IR_OP_FPTOSI ? (__uint128_t)(__int128_t)ld : (__uint128_t)ld);
+                }
+                else
+                {
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = ty;
+                    const uint64_t u = op == WF_IR_OP_FPTOSI ? (uint64_t)(int64_t)ld : (uint64_t)ld;
+                    dst->v.u64 = wf_interp_mask_u64(ty, u);
+                }
+                break;
+            }
+            case WF_IR_OP_PTRTOINT:
+            case WF_IR_OP_INTTOPTR:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                dst->v.u64 = wf_interp_mask_u64(ty, vals[inst->op0].v.u64);
+                break;
+            case WF_IR_OP_BITCAST:
+            {
+                uint8_t raw[64];
+                uint32_t n = 0u;
+                if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, &n))
+                {
+                    (void)wf_interp_bytes_to_val(&st, ty, raw, n, dst);
+                }
+                break;
+            }
+            case WF_IR_OP_PTRADD:
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = WF_IR_TY_PTR;
+                dst->v.u64 = vals[inst->op0].v.u64 + (uint64_t)wf_interp_sext_i64(vals[inst->op1].ty, vals[inst->op1].v.u64);
+                break;
+            case WF_IR_OP_LOAD:
+            case WF_IR_OP_ATOMIC_LOAD:
+            {
+                const uint64_t addr = vals[inst->op0].v.u64;
+                const uint32_t nb = wf_ir_type_bytes(ty);
+                uint8_t raw[64];
+                if (wf_interp_mem_read(&st, addr, raw, nb) && wf_interp_bytes_to_val(&st, ty, raw, nb, dst))
+                {
+                    if (op == WF_IR_OP_ATOMIC_LOAD)
+                    {
+                        wf_interp_trace_push(&st, WF_TRACE_ATOMIC_LOAD, wf_ir_get_mo(inst->flags),
+                                             (uint16_t)nb, 0u, addr, dst->v.u64, 0u);
+                    }
+                    else if ((inst->flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
+                    {
+                        wf_interp_trace_push(&st, WF_TRACE_VOLATILE_LOAD, 0u, (uint16_t)nb, 0u, addr, dst->v.u64, 0u);
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_STORE:
+            case WF_IR_OP_ATOMIC_STORE:
+            {
+                const uint64_t addr = vals[inst->op0].v.u64;
+                uint8_t raw[64];
+                uint32_t nb = 0u;
+                if (wf_interp_val_to_bytes(&st, &vals[inst->op1], raw, &nb) && wf_interp_mem_write(&st, addr, raw, nb))
+                {
+                    if (op == WF_IR_OP_ATOMIC_STORE)
+                    {
+                        wf_interp_trace_push(&st, WF_TRACE_ATOMIC_STORE, wf_ir_get_mo(inst->flags),
+                                             (uint16_t)nb, 0u, addr, vals[inst->op1].v.u64, 0u);
+                    }
+                    else if ((inst->flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
+                    {
+                        wf_interp_trace_push(&st, WF_TRACE_VOLATILE_STORE, 0u, (uint16_t)nb, 0u,
+                                             addr, vals[inst->op1].v.u64, 0u);
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_MEMCPY:
+            case WF_IR_OP_MEMMOVE:
+            {
+                const uint32_t n = (uint32_t)vals[inst->op2].v.u64;
+                uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
+                if (n != 0u && tmp == NULL)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "memcpy ir op temp alloc failed");
+                }
+                else
+                {
+                    (void)(wf_interp_mem_read(&st, vals[inst->op1].v.u64, tmp, n) &&
+                           wf_interp_mem_write(&st, vals[inst->op0].v.u64, tmp, n));
+                    free(tmp);
+                }
+                break;
+            }
+            case WF_IR_OP_MEMSET:
+            {
+                const uint32_t n = (uint32_t)vals[inst->op2].v.u64;
+                const uint8_t b = (uint8_t)(vals[inst->op1].v.u64 & 0xFFu);
+                uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
+                if (n != 0u && tmp == NULL)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "memset ir op temp alloc failed");
+                }
+                else
+                {
+                    if (n != 0u)
+                    {
+                        memset(tmp, (int)b, (size_t)n);
+                        (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, tmp, n);
+                    }
+                    free(tmp);
+                }
+                break;
+            }
+            case WF_IR_OP_AGG_LOAD:
+            {
+                const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+                uint8_t* const tmp = (uint8_t*)malloc((size_t)sz);
+                if (tmp == NULL)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "agg.load temp alloc failed");
+                }
+                else
+                {
+                    if (wf_interp_mem_read(&st, vals[inst->op0].v.u64, tmp, sz))
+                    {
+                        if (!wf_interp_bytes_to_val(&st, WF_IR_TY_AGG, tmp, sz, dst))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_OOM, "agg buffer exhausted");
+                        }
+                    }
+                    free(tmp);
+                }
+                break;
+            }
+            case WF_IR_OP_AGG_STORE:
+            {
+                const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+                uint8_t* const tmp = (uint8_t*)malloc((size_t)sz);
+                if (tmp == NULL)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "agg.store temp alloc failed");
+                }
+                else
+                {
+                    uint32_t got = 0u;
+                    if (wf_interp_val_to_bytes(&st, &vals[inst->op1], tmp, &got) && got == sz)
+                    {
+                        (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, tmp, sz);
+                    }
+                    else
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "agg.store size mismatch");
+                    }
+                    free(tmp);
+                }
+                break;
+            }
+            case WF_IR_OP_ATOMIC_RMW:
+            {
+                const uint64_t addr = vals[inst->op0].v.u64;
+                const uint32_t nb = wf_ir_type_bytes(ty);
+                const uint32_t sub = wf_ir_aux_lo(aux->imm_u64);
+                uint8_t raw[8];
+                if (wf_interp_mem_read(&st, addr, raw, nb))
+                {
+                    uint64_t old_v = 0u;
+                    memcpy(&old_v, raw, nb);
+                    old_v = wf_interp_mask_u64(ty, old_v);
+                    const uint64_t arg_v = wf_interp_mask_u64(ty, vals[inst->op1].v.u64);
+                    uint64_t new_v = old_v;
+                    switch (sub)
+                    {
+                        case WF_IR_RMW_XCHG: new_v = arg_v; break;
+                        case WF_IR_RMW_ADD: new_v = old_v + arg_v; break;
+                        case WF_IR_RMW_SUB: new_v = old_v - arg_v; break;
+                        case WF_IR_RMW_AND: new_v = old_v & arg_v; break;
+                        case WF_IR_RMW_OR: new_v = old_v | arg_v; break;
+                        case WF_IR_RMW_XOR: new_v = old_v ^ arg_v; break;
+                        case WF_IR_RMW_NAND: new_v = ~(old_v & arg_v); break;
+                        default: break;
+                    }
+                    new_v = wf_interp_mask_u64(ty, new_v);
+                    memcpy(raw, &new_v, nb);
+                    if (wf_interp_mem_write(&st, addr, raw, nb))
+                    {
+                        memset(dst, 0, sizeof(*dst));
+                        dst->ty = ty;
+                        dst->v.u64 = old_v;
+                        wf_interp_trace_push(&st, WF_TRACE_ATOMIC_RMW, wf_ir_get_mo(inst->flags),
+                                             (uint16_t)sub, 0u, addr, old_v, new_v);
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_ATOMIC_CAS:
+            {
+                const uint64_t addr = vals[inst->op0].v.u64;
+                const uint32_t nb = wf_ir_type_bytes(ty);
+                uint8_t raw[8];
+                if (wf_interp_mem_read(&st, addr, raw, nb))
+                {
+                    uint64_t old_v = 0u;
+                    memcpy(&old_v, raw, nb);
+                    old_v = wf_interp_mask_u64(ty, old_v);
+                    const uint64_t exp_v = wf_interp_mask_u64(ty, vals[inst->op1].v.u64);
+                    const uint64_t des_v = wf_interp_mask_u64(ty, vals[inst->op2].v.u64);
+                    if (old_v == exp_v)
+                    {
+                        memcpy(raw, &des_v, nb);
+                        (void)wf_interp_mem_write(&st, addr, raw, nb);
+                    }
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = ty;
+                    dst->v.u64 = old_v;
+                    wf_interp_trace_push(&st, WF_TRACE_ATOMIC_CAS, wf_ir_get_mo(inst->flags),
+                                         (uint16_t)(old_v == exp_v ? 1u : 0u), 0u, addr, old_v, des_v);
+                }
+                break;
+            }
+            case WF_IR_OP_FENCE:
+                wf_interp_trace_push(&st, WF_TRACE_FENCE, wf_ir_get_mo(inst->flags), 0u, 0u, 0u, 0u, 0u);
+                break;
+            case WF_IR_OP_LOAD_ALIGNED_PAGE:
+            {
+                // T3 mapped 4 KiB page + suppressed-lane semantics (#4969 / #5524)!
+                const uint64_t addr = vals[inst->op0].v.u64;
+                const uint64_t mask = vals[inst->op1].v.u64;
+                const WfInterpVal* const pass = &vals[inst->op2];
+                const uint32_t blk_b = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t elem_b = wf_ir_aux_hi(aux->imm_u64);
+                if (addr == 0u)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_NULL_DEREF, "load.aligned_page null address");
+                }
+                else if ((addr & (uint64_t)(blk_b - 1u)) != 0u)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_UNALIGNED, "load.aligned_page address is not block-aligned");
+                }
+                else
+                {
+                    WfInterpObj* const o = wf_interp_find_obj_by_page(&st, addr);
+                    if (o == NULL || addr + (uint64_t)blk_b > o->page_base + (uint64_t)o->mapped_bytes)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_GUARD_PAGE,
+                                       "load.aligned_page crossed into unmapped 4 KiB guard page");
+                    }
+                    else if (o->freed != 0u)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_UAF, "load.aligned_page on freed object");
+                    }
+                    else
+                    {
+                        memset(dst, 0, sizeof(*dst));
+                        dst->ty = ty;
+                        memcpy(dst->v.bytes, pass->v.bytes, blk_b);
+                        const uint32_t lanes = blk_b / elem_b;
+                        for (uint32_t l = 0u; l < lanes; l += 1u)
+                        {
+                            const bool active = ((mask >> l) & 1u) != 0u;
+                            if (active)
+                            {
+                                const uint64_t la = addr + (uint64_t)l * (uint64_t)elem_b;
+                                if (la < o->base || la + (uint64_t)elem_b > o->base + (uint64_t)o->size)
+                                {
+                                    wf_interp_fail(&st, WF_INTERP_ERR_OOB,
+                                                   "load.aligned_page active (unmasked) lane reads out of object bounds");
+                                    break;
+                                }
+                                memcpy(dst->v.bytes + l * elem_b, o->data + (size_t)(la - o->page_base), elem_b);
+                            }
+                            // Suppressed lane (mask bit == 0): same-page bytes past object end are safe & discarded!
+                        }
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_VBROADCAST:
+            {
+                uint8_t raw[64];
+                uint32_t eb = 0u;
+                const uint32_t vb = wf_ir_type_bytes(ty);
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, &eb) && eb != 0u)
+                {
+                    for (uint32_t off = 0u; off + eb <= vb; off += eb)
+                    {
+                        memcpy(dst->v.bytes + off, raw, eb);
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_VEXTRACT_LANE:
+            {
+                const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t elem = wf_ir_aux_hi(aux->imm_u64);
+                (void)wf_interp_bytes_to_val(&st, ty, vals[inst->op0].v.bytes + lane * elem, elem, dst);
+                break;
+            }
+            case WF_IR_OP_VINSERT_LANE:
+            {
+                const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t elem = wf_ir_aux_hi(aux->imm_u64);
+                uint8_t raw[64];
+                uint32_t got = 0u;
+                *dst = vals[inst->op0];
+                if (wf_interp_val_to_bytes(&st, &vals[inst->op1], raw, &got) && got == elem)
+                {
+                    memcpy(dst->v.bytes + lane * elem, raw, elem);
+                }
+                break;
+            }
+            case WF_IR_OP_CALL:
+            case WF_IR_OP_CALL_HELPER:
+            case WF_IR_OP_CALL_IND:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                WfInterpVal cargs[64];
+                if (cnt > 64u)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "call exceeds 64-argument interpreter limit");
+                    break;
+                }
+                for (uint32_t k = 0u; k < cnt; k += 1u)
+                {
+                    cargs[k] = vals[fn->call_args[off + k]];
+                }
+                uint64_t target_addr = 0u;
+                if (op == WF_IR_OP_CALL_IND)
+                {
+                    target_addr = vals[inst->op0].v.u64;
+                }
+                else
+                {
+                    target_addr = st.sym_addr[aux->alias_id];
+                }
+                const uint64_t tag = target_addr & BUSTER_WF_INTERP_TAG_MASK;
+                if (tag == BUSTER_WF_INTERP_TAG_FN)
+                {
+                    const uint32_t callee_fi = (uint32_t)(target_addr & 0xFFFFFFFFu);
+                    fr->pc += 1u;
+                    advance_pc = false;
+                    (void)wf_interp_push_frame(&st, callee_fi, cargs, cnt, ty == WF_IR_TY_VOID ? BUSTER_WF_IR_VAL_NONE : iid);
+                }
+                else if (tag == BUSTER_WF_INTERP_TAG_EXTFN)
+                {
+                    const uint32_t ext_sym = (uint32_t)(target_addr & 0xFFFFFFFFu);
+                    WfInterpVal eret;
+                    if (wf_interp_call_extern(&st, ext_sym, ty, cargs, cnt, &eret) && ty != WF_IR_TY_VOID)
+                    {
+                        *dst = eret;
+                    }
+                }
+                else
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_BAD_FN_PTR, "call through invalid/null function pointer");
+                }
+                break;
+            }
+            case WF_IR_OP_INLINE_ASM:
+                wf_interp_fail(&st, WF_INTERP_ERR_UNALLOWED_EXTERN, "inline_asm cannot be executed in scalar IR interpreter");
+                break;
+            case WF_IR_OP_VA_START:
+            {
+                WfInterpVaState vs;
+                vs.magic = BUSTER_WF_INTERP_VA_MAGIC;
+                vs.frame_idx = st.depth - 1u;
+                vs.next_arg = fn->param_count;
+                vs.active = 1u;
+                (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
+                break;
+            }
+            case WF_IR_OP_VA_COPY:
+            {
+                WfInterpVaState vs;
+                if (wf_interp_mem_read(&st, vals[inst->op1].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
+                {
+                    (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
+                }
+                break;
+            }
+            case WF_IR_OP_VA_END:
+            {
+                WfInterpVaState vs;
+                if (wf_interp_mem_read(&st, vals[inst->op0].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
+                {
+                    vs.active = 0u;
+                    (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
+                }
+                break;
+            }
+            case WF_IR_OP_VA_ARG:
+            {
+                WfInterpVaState vs;
+                if (wf_interp_mem_read(&st, vals[inst->op0].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
+                {
+                    if (vs.magic != BUSTER_WF_INTERP_VA_MAGIC || vs.active == 0u || vs.frame_idx >= st.depth ||
+                        vs.next_arg >= st.frames[vs.frame_idx].arg_count)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_BAD_VA, "va_arg on inactive or exhausted va_list");
+                    }
+                    else
+                    {
+                        *dst = st.arg_stack[st.frames[vs.frame_idx].arg_base + vs.next_arg];
+                        dst->ty = ty;
+                        vs.next_arg += 1u;
+                        (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_BR:
+                advance_pc = false;
+                (void)wf_interp_edge_transfer(&st, fr, fn, wf_ir_aux_lo(aux->imm_u64), wf_ir_aux_hi(aux->imm_u64));
+                break;
+            case WF_IR_OP_COND_BR:
+            {
+                advance_pc = false;
+                const bool taken = (vals[inst->op0].v.u64 & 1u) != 0u;
+                const uint32_t tbb = taken ? inst->op1 : inst->op2;
+                const uint32_t ord = taken ? wf_ir_aux_lo(aux->imm_u64) : wf_ir_aux_hi(aux->imm_u64);
+                (void)wf_interp_edge_transfer(&st, fr, fn, tbb, ord);
+                break;
+            }
+            case WF_IR_OP_BR_TABLE:
+            {
+                advance_pc = false;
+                const int64_t idx = wf_interp_sext_i64(vals[inst->op0].ty, vals[inst->op0].v.u64);
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                uint32_t tbb = inst->op1;
+                uint32_t ord = inst->op2;
+                for (uint32_t k = 0u; k < cnt; k += 1u)
+                {
+                    if (fn->switch_cases[off + k].value == idx)
+                    {
+                        tbb = fn->switch_cases[off + k].target_bb;
+                        ord = fn->switch_cases[off + k].edge_ord;
+                        break;
+                    }
+                }
+                (void)wf_interp_edge_transfer(&st, fr, fn, tbb, ord);
+                break;
+            }
+            case WF_IR_OP_INDIRECT_BR:
+            {
+                advance_pc = false;
+                const uint64_t baddr = vals[inst->op0].v.u64;
+                if ((baddr & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_BLOCK ||
+                    (uint32_t)((baddr >> 24) & 0xFFFFFFu) != fr->func_idx)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_BAD_BLOCKADDR, "indirect_br with invalid or foreign blockaddr");
+                }
+                else
+                {
+                    const uint32_t tbb = (uint32_t)(baddr & 0xFFFFFFu);
+                    const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                    const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                    uint32_t ord = UINT32_MAX;
+                    for (uint32_t k = 0u; k < cnt; k += 1u)
+                    {
+                        if (fn->ind_targets[off + k].target_bb == tbb)
+                        {
+                            ord = fn->ind_targets[off + k].edge_ord;
+                            break;
+                        }
+                    }
+                    if (ord == UINT32_MAX)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_BAD_BLOCKADDR, "indirect_br target not in target list");
+                    }
+                    else
+                    {
+                        (void)wf_interp_edge_transfer(&st, fr, fn, tbb, ord);
+                    }
+                }
+                break;
+            }
+            case WF_IR_OP_RET:
+            {
+                advance_pc = false;
+                WfInterpVal rval;
+                memset(&rval, 0, sizeof(rval));
+                if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
+                {
+                    rval = vals[inst->op0];
+                }
+                // Mark this frame's stack ALLOCA objects freed so dangling stack pointers trap immediately!
+                for (uint32_t oi = fr->obj_mark; oi < st.obj_count; oi += 1u)
+                {
+                    if (st.objs[oi].kind == WF_IOBJ_STACK)
+                    {
+                        st.objs[oi].freed = 1u;
+                    }
+                }
+                const uint32_t ret_dest = fr->ret_dest_inst;
+                st.val_used = fr->val_base;
+                st.arg_used = fr->arg_base;
+                st.depth -= 1u;
+                if (st.depth == 0u)
+                {
+                    out_res->ret_u64 = rval.ty == WF_IR_TY_I128 ? rval.v.u128[0] : rval.v.u64;
+                    out_res->ret_hi64 = rval.ty == WF_IR_TY_I128 ? rval.v.u128[1] : 0u;
+                    out_res->ret_f64 = rval.ty == WF_IR_TY_F64 ? rval.v.f64 :
+                                       (rval.ty == WF_IR_TY_F32 ? (double)rval.v.f32 : (double)rval.v.f80);
+                    out_res->exit_code = (int32_t)wf_interp_sext_i64(rval.ty, rval.v.u64);
+                }
+                else if (ret_dest != BUSTER_WF_IR_VAL_NONE)
+                {
+                    WfInterpFrame* const caller = &st.frames[st.depth - 1u];
+                    st.val_stack[caller->val_base + ret_dest] = rval;
+                }
+                break;
+            }
+            case WF_IR_OP_UNREACHABLE:
+                wf_interp_fail(&st, WF_INTERP_ERR_UNREACHABLE, "executed unreachable instruction");
+                break;
+            default:
+                wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "unhandled opcode in interpreter");
+                break;
+        }
+
+        if (advance_pc && out_res->ok && !out_res->exited)
+        {
+            fr->pc += 1u;
+        }
+    }
+
+    out_res->steps = st.steps;
+
+    // Clean up all heap allocations inside interpreter state (LSan clean!).
+    if (st.objs != NULL)
+    {
+        for (uint32_t i = 0u; i < st.obj_count; i += 1u)
+        {
+            free(st.objs[i].data);
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_INTERP_MAX_VFILES; i += 1u)
+    {
+        free(st.vfiles[i].data);
+    }
+    free(st.objs);
+    free(st.sym_addr);
+    free(st.frames);
+    free(st.val_stack);
+    free(st.arg_stack);
+    free(st.agg_buf);
+    free(st.phi_tmp);
+    return out_res->ok;
+}
