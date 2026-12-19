@@ -728,7 +728,10 @@ if ! "$clang" -O0 -w -c "$out/t1m_grow/main.c" -o "$out/t1m_grow/main.o" || \
     bad=$((bad + 1))
 elif ! timeout 30 "$cc" -c -w -I"$out/t1m_grow" "$out/t1m_grow/unity_grow.c" -o "$out/t1m_grow/u-wf.o" 2> "$out/t1m_grow/wf.txt" || \
      ! "$clang" -no-pie "$out/t1m_grow/u-wf.o" "$out/t1m_grow/main.o" -o "$out/t1m_grow/run-wf" || \
-     [ "$("$out/t1m_grow/run-wf")" != "$("$out/t1m_grow/run-clang")" ]; then
+     ! "$out/t1m_grow/run-clang" > "$out/t1m_grow/out-clang.txt" || \
+     ! "$out/t1m_grow/run-wf" > "$out/t1m_grow/out-wf.txt" || \
+     ! cmp -s "$out/t1m_grow/out-wf.txt" "$out/t1m_grow/out-clang.txt" || \
+     [ "$(cat "$out/t1m_grow/out-wf.txt")" != "212996" ]; then
     echo "t1m_grow: >50K medium-ident unity T1M grow check failed ($(head -1 "$out/t1m_grow/wf.txt"))"
     bad=$((bad + 1))
 fi
