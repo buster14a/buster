@@ -697,16 +697,19 @@ compiled them all.
     exact spelling (plain, escaped, `L`/`u`/`U`, multi-character, inside larger operands, in a replacement list and
     through nested expanded operands), not its value. In an argument the stringizer reads the constant from the
     current file right after the punctuator before it (`wf_pp_spell_char_src_cold`) and keeps it when its value
-    matches. A character constant in a macro body is a `WF_TOK_INT64` pool entry holding its value, type and source
-    spelling (`eng->i64_src`), at every macro level; a plain int entry carries `BUSTER_WF_I64_SPELL_MARK` in
-    `i64_is_ll`, and `wf_restore_spelled_ints` puts the tile token back to `WF_TOK_INT` before lowering so it takes
-    the unchanged INT path.
+    matches. A plain or `L` character constant in a macro body is a `WF_TOK_SPELL` token whose data is the source
+    offset of its spelling; a `u` or `U` constant stays a `WF_TOK_INT64` pool entry for its type, with the spelling
+    in `eng->i64_src`. `wf_restore_spelled_ints` decodes a `WF_TOK_SPELL` token to `WF_TOK_INT` with its value before
+    lowering so it takes the unchanged INT path and uses no i64 pool entry.
   - `str_int.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a hex, octal or binary constant
     written in an argument right after a punctuator keeps its spelling: `wf_pp_spell_int_src_cold` reads it from the
     source when its value matches the token's, which holds only the value. A hex, octal or binary constant in a macro
-    body or directive buffer is put in the i64 pool with its source spelling by `wf_pp_parse_num_tok_cold` and
-    restored to `WF_TOK_INT` before lowering, also through nested expanded operands. The fast `#define` classifiers
-    send a multi-byte leading-zero value to the lazy body parser (`BUSTER_WF_DEF_KIND_LAZY`) so that spelling stays.
+    body or directive buffer becomes a `WF_TOK_SPELL` token naming its source offset (`wf_pp_parse_num_tok_cold`) and
+    is restored to `WF_TOK_INT` before lowering, also through nested expanded operands. The fast `#define` classifiers
+    send a multi-byte leading-zero value to the lazy body parser (`BUSTER_WF_DEF_KIND_LAZY`) so that spelling stays,
+    and ordinary 32-bit macro-body literals never consume the fixed i64 pool; the generated non-stringizing
+    138,240-literal case checks that. Batch macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name
+    one unit's source, and header recording restores them before copying tokens.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
     integer or character constant from a replacement list) keeps its exact spelling at every macro level. The pool

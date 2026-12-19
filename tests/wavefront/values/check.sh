@@ -38,7 +38,8 @@
 # spelling at every macro level (#5448).
 # str_lit.c stringizes literals the engine keeps in its pools (suffixed and wide integers, floating constants, u, U and
 # negative character constants, and plain integers and character constants in a replacement list), which keep their
-# exact spelling at every macro level (#5448).
+# exact spelling at every macro level (#5448); check.sh also generates a non-stringizing 138,240-literal TU to check
+# that ordinary 32-bit macro-body literals do not consume the fixed i64 pool.
 # str_prefix.c stringizes string literals, which keep their encoding prefix and spacing, in arguments and replacement
 # lists (#5448).
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
@@ -694,6 +695,16 @@ status=0
 "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
 if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
     echo "stray: a non-ASCII identifier was not refused with the engine's diagnostic (exit $status)"
+    bad=$((bad + 1))
+fi
+# A leading-zero or character literal in a macro body must keep its spelling without charging the fixed i64 pool
+# when no `#` ever stringizes it (#5448 review): 1,080 function-like macros x 128 `0x1` tokens = 138,240 > the pool.
+awk 'BEGIN { for (i = 0; i < 1080; i++) { e = "0x1"; for (j = 1; j < 128; j++) e = e " + 0x1"; print "#define H" i "() (" e ")"; print "#if H" i "() != 128"; print "#error bad"; print "#endif" } print "int str_pool_main(void) { return 0; }" }' > "$out/str_pool.c"
+if ! "$clang" -nostdinc -w -c "$out/str_pool.c" -o "$out/str_pool-clang.o"; then
+    echo "str_pool: clang refuses the generated non-stringizing hex macros"
+    bad=$((bad + 1))
+elif ! timeout 30 "$cc" -nostdinc -w -c "$out/str_pool.c" -o "$out/str_pool-wf.o" 2> "$out/str_pool.txt"; then
+    echo "str_pool: a non-stringizing hex macro charged the i64 literal pool ($(head -1 "$out/str_pool.txt"))"
     bad=$((bad + 1))
 fi
 refuse_bad=0
