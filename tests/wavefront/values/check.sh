@@ -71,6 +71,8 @@
 # UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
 # uint_fold.c folds unsigned and 64-bit integer constant expressions in static initializers, case labels, enumerators
 # and array sizes with C's types, and matches case values outside int32_t in a long switch (#5495).
+# array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
+# creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -78,6 +80,7 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
 anon_member
+array_param
 brace_depth
 call_abi
 callee_save
@@ -136,6 +139,7 @@ wide
 zero_fill
 "
 tiled="
+array_param
 brace_depth
 call_abi
 callee_save

@@ -388,6 +388,13 @@ compiled them all.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
+  - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
+    qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
+    `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
+    pointer-to-array brackets, and `[*]` / `[const *]` VLA prototypes. `wf_parse_param_array_extent_cold` consumes
+    leading qualifiers and `*` and advances to the matching `]`, so each array parameter stays one decayed pointer
+    and later scalar, SSE and stack-passed parameters keep their SysV AMD64 registers and slots. Verified against
+    clang at every tile target from 16 to 80 and under ASan+UBSan in `san`.
   - `narrow_cast.c` ([#5449](https://github.com/buster14a/buster/issues/5449)): casts to integer types narrower
     than 64 bits in constant expressions, in `long`, `long long`, `unsigned long`, `short` and `int` arrays
     (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand
