@@ -348,21 +348,42 @@ static const uint8_t wf_inv_cc_lut[2][6] = {
 // unsigned minimum (one masked vpminub per word, no branch) and test it once at the end. The lazy slices
 // (wf_lazy_prepare_tile_slice_cold) copy token ranges these scans already checked and start at depth 0, so a slice
 // cannot wrap where the tile did not. A `)` with no open `(` leaves the byte at 255 instead; that is an unmatched
-// closer, not a depth limit, and gets its own diagnostic unless a real opening overflow is also present. The lowerer
-// would misread either wrapped depth, so the failure also empties the tile as the brace check does.
+// closer, not a depth limit, and gets its own diagnostic. When both wrapped states appear in one scan, the first fault
+// in token order decides the diagnostic. The lowerer would misread either wrapped depth, so the failure also empties
+// the tile as the brace check does.
 BUSTER_WF_COLD
-static void wf_paren_depth_fail_cold(WfEngine* eng, bool unmatched)
+static bool wf_paren_limit_first_cold(const WfTile* tile, uint32_t end)
 {
+    bool result = true;
+    bool found = false;
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t* const pdepth = tile->paren_depth;
+    for (uint32_t p = 0u; p < end && !found; p += 1u)
+    {
+        if ((kinds[p] == WF_TOK_LPAREN && pdepth[p] == 0u) || (kinds[p] == WF_TOK_RPAREN && pdepth[p] == 0xffu))
+        {
+            result = kinds[p] == WF_TOK_LPAREN;
+            found = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static void wf_paren_depth_fail_cold(WfEngine* eng, bool limit, bool underflow, uint32_t end)
+{
+    const bool unmatched = underflow && (!limit || !wf_paren_limit_first_cold(eng->tile, end));
     wf_fail_cold(eng, unmatched ? "unmatched closing ')'" : "parentheses nested 256 or more levels deep");
     eng->tile->count = 0u;
 }
 
-static inline __attribute__((always_inline)) void wf_paren_depth_check(WfEngine* eng, __m512i lp_min, uint64_t rp_underflow)
+static inline __attribute__((always_inline)) void wf_paren_depth_check(WfEngine* eng, __m512i lp_min, uint64_t rp_underflow, uint32_t end)
 {
     const bool limit = _mm512_testn_epi8_mask(lp_min, lp_min) != 0u;
-    if (__builtin_expect(limit || rp_underflow != 0u, 0))
+    const bool underflow = rp_underflow != 0u;
+    if (__builtin_expect(limit || underflow, 0))
     {
-        wf_paren_depth_fail_cold(eng, !limit && rp_underflow != 0u);
+        wf_paren_depth_fail_cold(eng, limit, underflow, end);
     }
 }
 
@@ -372,22 +393,43 @@ static inline __attribute__((always_inline)) void wf_paren_depth_check(WfEngine*
 // when some `{` holds the byte 255 (254 compound statements inside a function body). wf_structure_tile and its tail
 // fold their `{` bytes into a running unsigned maximum (one masked vpmaxub per word, no branch) and test it once at
 // the end, as the paren check does. A `}` with no open `{` leaves the byte at 255 too; detect it on the closing token
-// and report it as an unmatched closer instead of the nesting limit, unless a real opening overflow is also present.
-// The lowerer would misread the tile's wrapped depths (a hang or a crash), so the failure also empties the tile: the
-// stage that called the scan lowers nothing and stops at its next failure test.
+// and report it as an unmatched closer instead of the nesting limit. When both wrapped states appear in one scan, the
+// first fault in token order decides the diagnostic. The lowerer would misread the tile's wrapped depths (a hang or a
+// crash), so the failure also empties the tile: the stage that called the scan lowers nothing and stops at its next
+// failure test.
 BUSTER_WF_COLD
-static void wf_brace_depth_fail_cold(WfEngine* eng, bool unmatched)
+static bool wf_brace_limit_first_cold(const WfTile* tile, uint32_t end)
 {
+    bool result = true;
+    bool found = false;
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t* const bdepth = tile->brace_depth;
+    for (uint32_t p = 0u; p < end && !found; p += 1u)
+    {
+        if ((kinds[p] == WF_TOK_LBRACE || kinds[p] == WF_TOK_RBRACE) && bdepth[p] == 0xffu)
+        {
+            result = kinds[p] == WF_TOK_LBRACE;
+            found = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static void wf_brace_depth_fail_cold(WfEngine* eng, bool limit, bool underflow, uint32_t end)
+{
+    const bool unmatched = underflow && (!limit || !wf_brace_limit_first_cold(eng->tile, end));
     wf_fail_cold(eng, unmatched ? "unmatched closing '}'" : "braces nested 255 or more levels deep");
     eng->tile->count = 0u;
 }
 
-static inline __attribute__((always_inline)) void wf_brace_depth_check(WfEngine* eng, __m512i lb_max, uint64_t rb_underflow)
+static inline __attribute__((always_inline)) void wf_brace_depth_check(WfEngine* eng, __m512i lb_max, uint64_t rb_underflow, uint32_t end)
 {
     const bool limit = _mm512_cmpeq_epi8_mask(lb_max, _mm512_set1_epi8(-1)) != 0u;
-    if (__builtin_expect(limit || rb_underflow != 0u, 0))
+    const bool underflow = rb_underflow != 0u;
+    if (__builtin_expect(limit || underflow, 0))
     {
-        wf_brace_depth_fail_cold(eng, !limit && rb_underflow != 0u);
+        wf_brace_depth_fail_cold(eng, limit, underflow, end);
     }
 }
 
@@ -447,8 +489,8 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const __m512i v_all_ones = _mm512_set1_epi8(-1);
     const uint64_t rp_underflow = (uint64_t)mp_r & (uint64_t)_mm512_cmpeq_epi8_mask(fp, v_all_ones) & (uint64_t)vmask;
     const uint64_t rb_underflow = (uint64_t)mb_r & (uint64_t)_mm512_cmpeq_epi8_mask(fb, v_all_ones) & (uint64_t)vmask;
-    wf_paren_depth_check(eng, _mm512_mask_min_epu8(v_all_ones, (__mmask64)((uint64_t)mp_l & vmask), v_all_ones, fp), rp_underflow);
-    wf_brace_depth_check(eng, _mm512_maskz_mov_epi8((__mmask64)((uint64_t)mb_l & vmask), fb), rb_underflow);
+    wf_paren_depth_check(eng, _mm512_mask_min_epu8(v_all_ones, (__mmask64)((uint64_t)mp_l & vmask), v_all_ones, fp), rp_underflow, count);
+    wf_brace_depth_check(eng, _mm512_maskz_mov_epi8((__mmask64)((uint64_t)mb_l & vmask), fb), rb_underflow, count);
 
     const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
     const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -583,8 +625,8 @@ static void wf_structure_tile(WfEngine* eng)
     }
     eng->carry_brace = cb;
     eng->carry_paren = cp;
-    wf_paren_depth_check(eng, lp_min, rp_underflow);
-    wf_brace_depth_check(eng, lb_max, rb_underflow);
+    wf_paren_depth_check(eng, lp_min, rp_underflow, i);
+    wf_brace_depth_check(eng, lb_max, rb_underflow, i);
     if (i < count)
     {
         amp_any |= wf_structure_tail_cold(eng, i, count, cb, cp, prev_val);
