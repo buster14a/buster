@@ -1797,6 +1797,13 @@ static void wf_print_census_report(const WfCensus* c)
            (unsigned long long)c->idiom_vec, (unsigned long long)c->idiom_static_local,
            (unsigned long long)c->idiom_local_type, (unsigned long long)c->idiom_atomic,
            (unsigned long long)c->idiom_bf_assign);
+    printf("10. cfg/leaf (#5521 M0.3): funcs=%llu mops=%llu struct_loop=%llu fwd_goto=%llu bwd_goto=%llu (no_struct=%llu) comp_goto=%llu irred=%llu acyclic=%llu leaf_true=%llu (exp_only_imp=%llu) acyclic_leaf=%llu\n",
+           (unsigned long long)c->funcs_total, (unsigned long long)c->fn_total_mops,
+           (unsigned long long)c->fn_with_struct_loop, (unsigned long long)c->fn_with_fwd_goto,
+           (unsigned long long)c->fn_with_bwd_goto, (unsigned long long)c->fn_bwd_goto_no_struct_loop,
+           (unsigned long long)c->fn_with_computed_goto, (unsigned long long)c->fn_irreducible_goto_duff,
+           (unsigned long long)c->fn_acyclic, (unsigned long long)c->fn_leaf_true,
+           (unsigned long long)c->fn_leaf_explicit_only, (unsigned long long)c->fn_acyclic_leaf);
 }
 
 static bool wf_write_census_json(const WfCensus* c, const char* path)
@@ -1909,7 +1916,7 @@ static bool wf_write_census_json(const WfCensus* c, const char* path)
                 (unsigned long long)c->fn_locals_hist[2], (unsigned long long)c->fn_locals_hist[3],
                 (unsigned long long)c->fn_locals_hist[4], (unsigned long long)c->fn_locals_hist[5],
                 (unsigned long long)c->fn_locals_hist[6], (unsigned long long)c->fn_locals_hist[7]);
-        fprintf(fp, "  \"idioms\": {\"stmt_expr\":%llu,\"comp_lit\":%llu,\"switch\":%llu,\"case_range\":%llu,\"goto\":%llu,\"comp_goto\":%llu,\"asm\":%llu,\"va_arg\":%llu,\"i128\":%llu,\"ldouble\":%llu,\"vec\":%llu,\"static_local\":%llu,\"local_type\":%llu,\"atomic\":%llu,\"bf_assign\":%llu}\n",
+        fprintf(fp, "  \"idioms\": {\"stmt_expr\":%llu,\"comp_lit\":%llu,\"switch\":%llu,\"case_range\":%llu,\"goto\":%llu,\"comp_goto\":%llu,\"asm\":%llu,\"va_arg\":%llu,\"i128\":%llu,\"ldouble\":%llu,\"vec\":%llu,\"static_local\":%llu,\"local_type\":%llu,\"atomic\":%llu,\"bf_assign\":%llu},\n",
                 (unsigned long long)c->idiom_stmt_expr, (unsigned long long)c->idiom_comp_lit,
                 (unsigned long long)c->idiom_switch, (unsigned long long)c->idiom_case_range,
                 (unsigned long long)c->idiom_goto, (unsigned long long)c->idiom_computed_goto,
@@ -1918,6 +1925,13 @@ static bool wf_write_census_json(const WfCensus* c, const char* path)
                 (unsigned long long)c->idiom_vec, (unsigned long long)c->idiom_static_local,
                 (unsigned long long)c->idiom_local_type, (unsigned long long)c->idiom_atomic,
                 (unsigned long long)c->idiom_bf_assign);
+        fprintf(fp, "  \"cfg_leaf\": {\"mops\":%llu,\"struct_loop\":%llu,\"fwd_goto\":%llu,\"bwd_goto\":%llu,\"bwd_goto_no_struct_loop\":%llu,\"computed_goto\":%llu,\"irreducible_goto_duff\":%llu,\"acyclic\":%llu,\"leaf_true\":%llu,\"leaf_explicit_only_with_implicit\":%llu,\"acyclic_leaf\":%llu}\n",
+                (unsigned long long)c->fn_total_mops, (unsigned long long)c->fn_with_struct_loop,
+                (unsigned long long)c->fn_with_fwd_goto, (unsigned long long)c->fn_with_bwd_goto,
+                (unsigned long long)c->fn_bwd_goto_no_struct_loop, (unsigned long long)c->fn_with_computed_goto,
+                (unsigned long long)c->fn_irreducible_goto_duff, (unsigned long long)c->fn_acyclic,
+                (unsigned long long)c->fn_leaf_true, (unsigned long long)c->fn_leaf_explicit_only,
+                (unsigned long long)c->fn_acyclic_leaf);
         fprintf(fp, "}\n");
         fclose(fp);
         result = true;
@@ -3426,6 +3440,7 @@ int main(int argc, char** argv)
                                                         bool preamble_pool = true;
                                                         bool preamble_stats = false;
                                                         const char* census_json_path = NULL;
+                                                        const char* census_fns_path = NULL;
                                                         const char* record_path = NULL;
                                                         cli->tool = "buster-wf";
                                                         for (int i = 1; i < argc; i += 1)
@@ -3447,6 +3462,11 @@ int main(int argc, char** argv)
                                                             {
                                                                 do_census = true;
                                                                 census_json_path = argv[++i];
+                                                            }
+                                                            else if (strcmp(a, "--census-fns") == 0 && i + 1 < argc)
+                                                            {
+                                                                do_census = true;
+                                                                census_fns_path = argv[++i];
                                                             }
                                                             else if (strcmp(a, "--record") == 0 && i + 1 < argc)
                                                             {
@@ -3500,6 +3520,21 @@ int main(int argc, char** argv)
                                                             if (do_census)
                                                             {
                                                                 memset(&g_census, 0, sizeof(g_census));
+                                                                if (census_fns_path != NULL)
+                                                                {
+                                                                    FILE* const tsv_fp = fopen(census_fns_path, "wb");
+                                                                    if (tsv_fp == NULL)
+                                                                    {
+                                                                        fprintf(stderr, "fatal error: failed to open census fns %s\n", census_fns_path);
+                                                                        result = 1;
+                                                                        done = true;
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        fprintf(tsv_fp, "unit\tfunc\tbody_toks\tnparams\tnlocals\tmops\tstruct_loops\tfwd_gotos\tbwd_gotos\tcomputed_gotos\tirreducible\tis_acyclic\texplicit_calls\timplicit_calls\tis_leaf\n");
+                                                                        g_census.fn_tsv_fp = tsv_fp;
+                                                                    }
+                                                                }
                                                                 eng.census = &g_census;
                                                             }
                                                             if (record_path != NULL)
@@ -3509,11 +3544,15 @@ int main(int argc, char** argv)
                                                             }
 
                                                             char obuf[1024];
-                                                            for (uint32_t fi = 0u; fi < in_count; fi += 1u)
+                                                            for (uint32_t fi = 0u; fi < in_count && !done; fi += 1u)
                                                             {
                                                                 if (fi != 0u)
                                                                 {
                                                                     wf_engine_reset_warm(&eng);
+                                                                }
+                                                                if (do_census)
+                                                                {
+                                                                    g_census.cur_unit_name = in_files[fi];
                                                                 }
                                                                 const char* dst_o = out_path;
                                                                 if (dst_o == NULL && !no_write)
@@ -3544,6 +3583,11 @@ int main(int argc, char** argv)
                                                                     {
                                                                         wf_cli_remove_failed_input(cli, in_files[fi], dst_o);
                                                                     }
+                                                                    if (g_census.fn_tsv_fp != NULL)
+                                                                    {
+                                                                        fclose((FILE*)g_census.fn_tsv_fp);
+                                                                        g_census.fn_tsv_fp = NULL;
+                                                                    }
                                                                     fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                                                                             eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
                                                                     wf_rec_destroy_cold(&g_rec);
@@ -3560,6 +3604,11 @@ int main(int argc, char** argv)
                                                                 }
                                                                 if (do_census)
                                                                 {
+                                                                    if (g_census.fn_tsv_fp != NULL)
+                                                                    {
+                                                                        fclose((FILE*)g_census.fn_tsv_fp);
+                                                                        g_census.fn_tsv_fp = NULL;
+                                                                    }
                                                                     wf_print_census_report(&g_census);
                                                                     if (census_json_path != NULL && !wf_write_census_json(&g_census, census_json_path))
                                                                     {

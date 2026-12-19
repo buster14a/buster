@@ -3824,6 +3824,23 @@ struct WfCensus
     uint64_t idiom_local_type;
     uint64_t idiom_atomic;
     uint64_t idiom_bf_assign;
+
+    // #5521 M0.3 CFG acyclicity, irreducibility, backward-goto & true-leaf census (trace-only; zero buster-wf-cc cost).
+    uint64_t fn_with_struct_loop;
+    uint64_t fn_with_fwd_goto;
+    uint64_t fn_with_bwd_goto;
+    uint64_t fn_bwd_goto_no_struct_loop;
+    uint64_t fn_with_computed_goto;
+    uint64_t fn_irreducible_goto_duff;
+    uint64_t fn_acyclic;
+    uint64_t fn_leaf_true;
+    uint64_t fn_leaf_explicit_only;
+    uint64_t fn_acyclic_leaf;
+    uint64_t fn_total_mops;
+    uint64_t cur_fn_explicit_calls;
+    uint64_t cur_fn_implicit_calls;
+    const char* cur_unit_name;
+    void* fn_tsv_fp;
 };
 
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
@@ -3988,10 +4005,29 @@ BUSTER_WF_PRESERVE_COLD static void wf_rec_func_begin_cold(
     uint32_t nparams, const uint32_t* param_ids, const uint32_t* param_tys, bool is_var, bool is_sret);
 BUSTER_WF_PRESERVE_COLD static void wf_rec_func_end_cold(WfEngine* eng, uint32_t nlocals, uint32_t frame_size, uint32_t mop_delta);
 BUSTER_WF_PRESERVE_COLD static void wf_census_func_scan_cold(
-    WfEngine* eng, uint32_t body_start, uint32_t body_end, uint32_t nlocals, uint32_t nparams);
+    WfEngine* eng, uint32_t fn_id, uint32_t body_start, uint32_t body_end,
+    uint32_t nlocals, uint32_t nparams, uint32_t mop_delta);
 BUSTER_WF_PRESERVE_COLD static void wf_census_call_args_cold(
     WfEngine* eng, const uint32_t* arg_s, const uint32_t* arg_e, uint32_t nargs);
 BUSTER_WF_PRESERVE_COLD static void wf_census_bind_local_cold(WfEngine* eng, uint64_t prev, uint64_t nb);
+
+static inline void wf_census_note_call(WfEngine* eng, bool is_implicit)
+{
+    if (BUSTER_UNLIKELY(eng->census != NULL))
+    {
+        if (is_implicit)
+        {
+            eng->census->cur_fn_implicit_calls += 1u;
+        }
+        else
+        {
+            eng->census->cur_fn_explicit_calls += 1u;
+        }
+    }
+}
+#define BUSTER_WF_CENSUS_NOTE_CALL(eng, is_implicit) wf_census_note_call((eng), (is_implicit))
+#else
+#define BUSTER_WF_CENSUS_NOTE_CALL(eng, is_implicit) ((void)0)
 #endif
 
 static inline bool wf_trace_active(const WfEngine* eng)
