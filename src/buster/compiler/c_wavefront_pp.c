@@ -379,21 +379,20 @@ static int32_t wf_pp_line_at_off_cold(WfEngine* eng, uint32_t off)
     {
         off = fr->src_end;
     }
+    // Keep the logical line wide and unclamped (#5527): a clamped cache would lose how far a forward lookup moved
+    // past INT32_MAX, making a later backward lookup depend on lookup order. Only the returned __LINE__ value is
+    // clamped, to [1, INT32_MAX].
     if (off >= fr->line_off)
     {
-        // A #line number can already be INT32_MAX (#5448); moving across newlines saturates instead of overflowing
-        // (#5527).
-        const int64_t next = (int64_t)fr->line_num + (int64_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off);
-        fr->line_num = next > INT32_MAX ? INT32_MAX : (int32_t)next;
-        fr->line_off = off;
+        fr->line_num += (int64_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off);
     }
     else
     {
-        const int64_t next = (int64_t)fr->line_num - (int64_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off);
-        fr->line_num = next < INT32_MIN ? INT32_MIN : (int32_t)next;
-        fr->line_off = off;
+        fr->line_num -= (int64_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off);
     }
-    return fr->line_num > 0 ? fr->line_num : 1;
+    fr->line_off = off;
+    const int32_t line = fr->line_num > INT32_MAX ? INT32_MAX : (fr->line_num > 0 ? (int32_t)fr->line_num : 1);
+    return line;
 }
 
 // ---------------------------------------------------------------------------

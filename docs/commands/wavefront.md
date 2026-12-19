@@ -348,7 +348,7 @@ compiled them all.
   for them. The clang -O0 reference executables (SQLite, Lua, musl's run set, RAD) and Lua's first link order still
   link with `clang -no-pie`, so the oracle doesn't depend on `buster-ld` and an external linker keeps taking the
   engine's objects. With `--only GATE` after a `build`, the gate reuses the tree's `buster-ld` from `--tmp`.
-- **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
+- **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling and cache-order `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
   ```sh
   ./build/buster-wf --test
   ```
@@ -744,8 +744,10 @@ compiled them all.
     are parsed as decimal digit sequences from their full expanded spelling, so leading-zero spellings (`0007`,
     `0010`, `0009`, and a 70-zero operand) set lines 7, 10 and 9 rather than octal values or pp-numbers, matching
     clang. `line_sat.c` ([#5527](https://github.com/buster14a/buster/issues/5527)): a huge `#line` operand clamps to
-    `INT32_MAX`, and moving across later newlines saturates there instead of overflowing signed `int32_t`
-    `line_num`; subtraction clamps at `INT32_MIN`.
+    `INT32_MAX`, and moving across later newlines returns `INT32_MAX` instead of overflowing. The cached logical
+    line stays wide and is clamped only when `__LINE__` is returned, so forward saturation followed by a backward
+    lookup agrees with a fresh lookup, as `--test` checks together with restoring that wide line from a saved
+    include-point anchor.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
     integer or character constant from a replacement list) keeps its exact spelling at every macro level. The pool

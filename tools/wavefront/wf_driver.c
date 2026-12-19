@@ -182,6 +182,55 @@ static int wf_generate_corpus(const char* out_path, uint64_t target_bytes)
     return result;
 }
 
+// Verify that the #line cache keeps its logical line wide and unclamped, so forward saturation followed by a
+// backward lookup gives the same answer as a fresh lookup, and that saved include-point state restores the wide
+// anchor (#5527).
+static bool wf_test_line_cache_order(void)
+{
+    bool ok = false;
+    if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        const char* const nl_src = "\n\n\n\n\n\n\n\n";
+        const uint32_t n = (uint32_t)strlen(nl_src);
+        memcpy(eng.src_arena, nl_src, n);
+        memset(eng.src_arena + n, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = n;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)((((uint64_t)n + 4095u) & ~UINT64_C(4095)) + 4096u);
+        wf_init_src_frame_0(&eng, "<line_cache_order>", n);
+        WfIncFrame* const fr = &eng.inc_stack[eng.inc_depth];
+        // Forward over four newlines from INT32_MAX-1 saturates the returned line but keeps the exact logical line.
+        fr->line_off = 0u;
+        fr->line_num = (int64_t)INT32_MAX - 1;
+        const int32_t fwd = wf_pp_line_at_off_cold(&eng, 4u);
+        const int32_t back = wf_pp_line_at_off_cold(&eng, 1u);
+        const int32_t fwd_again = wf_pp_line_at_off_cold(&eng, 4u);
+        // The compositional replay's saved include point must carry that wide line across a fallback restore.
+        WfHdrIncPoint saved;
+        memset(&saved, 0, sizeof(saved));
+        saved.line_off = fr->line_off;
+        saved.line_num = fr->line_num;
+        fr->line_off = 0u;
+        fr->line_num = 1;
+        fr->line_off = saved.line_off;
+        fr->line_num = saved.line_num;
+        const int32_t restored = wf_pp_line_at_off_cold(&eng, 1u);
+        if (fwd == INT32_MAX && back == INT32_MAX && fwd_again == INT32_MAX && restored == INT32_MAX)
+        {
+            printf("wf_test_line_cache_order: fwd=%d back=%d fwd_again=%d restored=%d\n", fwd, back, fwd_again, restored);
+            ok = true;
+        }
+        else
+        {
+            fprintf(stderr, "FAIL: #line cache order dependence: fwd=%d back=%d fwd_again=%d restored=%d\n",
+                    fwd, back, fwd_again, restored);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 // Verify unity T1M heap growth (wf_t1_grow_cold): exceed initial t1_grow_limit with distinct 15 B identifiers (#5371).
 static bool wf_test_unity_t1m_grow(void)
 {
@@ -749,6 +798,14 @@ static int wf_run_oracle_test(void)
                                                         }
                                                     }
                                                 }
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_line_cache_order())
+                                            {
+                                                result = 1;
+                                                done = true;
                                             }
                                         }
                                         if (!done)
