@@ -153,6 +153,22 @@ int main(void)
             "grep -qxF '      - name: Run the wavefront gates' .github/workflows/drawn.yml && "
             "grep -qxF \"      - name: Preserve the failed wavefront gates' logs and reproducers\" .github/workflows/drawn.yml") == 0,
           "drawn workflow holds the wavefront steps");
+    check(sh("printf '%%s\\n' \"Build the wavefront gates' runner\" "
+            "'Report sanitizer host kernel, CPU, seccomp and ptrace state of the wavefront item' "
+            "\"Set fatal sanitizer policy and verify the wavefront item's detector\" "
+            "'Run the wavefront gates under MemorySanitizer' "
+            "'Run the wavefront gates under ThreadSanitizer on the two-thread pipeline' "
+            "'Reject every unexpected sanitizer diagnostic of the wavefront gates' | "
+            "'%s' --classify > '%s'", timings, wavefront_phases) == 0, "classify wavefront sanitizer steps");
+    check(sh("cut -f 1 '%s' > '%s' && printf 'setup\\nsetup\\nsetup\\ncorrectness\\ncorrectness\\ncorrectness\\n' | cmp - '%s'",
+            wavefront_phases, wavefront_cut, wavefront_cut) == 0, "wavefront sanitizer step phases");
+    check(sh("grep -qxF \"      - name: Build the wavefront gates' runner\" .github/workflows/drawn.yml && "
+            "grep -qxF '      - name: Report sanitizer host kernel, CPU, seccomp and ptrace state of the wavefront item' .github/workflows/drawn.yml && "
+            "grep -qxF \"      - name: Set fatal sanitizer policy and verify the wavefront item's detector\" .github/workflows/drawn.yml && "
+            "grep -qxF '      - name: Run the wavefront gates under MemorySanitizer' .github/workflows/drawn.yml && "
+            "grep -qxF '      - name: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline' .github/workflows/drawn.yml && "
+            "grep -qxF '      - name: Reject every unexpected sanitizer diagnostic of the wavefront gates' .github/workflows/drawn.yml") == 0,
+          "drawn workflow holds the wavefront sanitizer steps");
     check(sh("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o '%s'", worker_tool) == 0, "compile timings-worker");
     check(sh("jq -n -f tests/ci/timings-fixtures.jq > '%s'", api) == 0, "generate API fixture");
     check(sh("mkdir -p '%s'", bin) == 0, "create bin directory");

@@ -2529,6 +2529,7 @@ static void test_job_draws(void)
 static void test_wavefront_draw(void)
 {
     set_value("BUSTER_DRAW_ROW", "wavefront");
+    set_value("BUSTER_DRAW_CONFIGURATIONS", "wavefront");
     set_value("GITHUB_RUN_ATTEMPT", "1");
     set_value("BUSTER_VECTOR_CONFIGURATIONS", "none");
     const char* probes[] = {
@@ -2567,6 +2568,60 @@ static void test_wavefront_draw(void)
     {
         fail("the wavefront item's line");
     }
+    // On runs that run the sanitizer configurations, the wavefront row holds w1, m1 and t1 (#5467).
+    set_value("BUSTER_DRAW_CONFIGURATIONS", "wavefront memory thread");
+    const char* san_probes[] = {
+        "wavefront-1-probe-1-1-yes", "wavefront-1-probe-1-2-no", "wavefront-1-probe-1-4-yes",
+        "wavefront-1-probe-1-7-yes", "wavefront-1-probe-1-9-yes", "fuzz-1-probe-1-3-yes"
+    };
+    set_artifacts(6, san_probes);
+    set_jobs(1, 0, NULL);
+    reset_output();
+    if (draw_command(NULL, "assign 1 9 4") != 0)
+    {
+        fail("the wavefront sanitizer collector");
+    }
+    expect_output("name", "wavefront-1-assign-1-w1x1-m1x4-t1x7", "the wavefront sanitizer assignment");
+    expect_output("count", "0", "the wavefront sanitizer assignment count");
+    if (draw_command(NULL, "assign 1 8 4") == 0)
+    {
+        fail("a first draw of the three wavefront items with 8 candidates");
+    }
+    if (!file_contains(log_path, "at least 3 per item (w1 m1 t1)"))
+    {
+        fail("the wavefront sanitizer refused draw unexplained");
+    }
+    const char* san_assign[] = { "wavefront-1-assign-1-w1x1-m1x4-t1x7" };
+    set_artifacts(1, san_assign);
+    if (fixture_take("1", "4", "qualified") != 0)
+    {
+        fail("the wavefront MSan candidate that takes m1");
+    }
+    expect_setting("BUSTER_VECTOR_ITEM", "m1", "the wavefront MSan item");
+    expect_setting("BUSTER_SHARD", "1", "the wavefront MSan item shard");
+    expect_setting("BUSTER_VECTOR_SHARDS", "1", "the wavefront MSan item shards");
+    expect_setting("BUSTER_VECTOR_BUILDER", "0", "the wavefront MSan item builder");
+    expect_setting("BUSTER_DRAW_CONFIGURATION", "memory", "the wavefront MSan item's configuration");
+    if (!file_contains(log_path, "Vector item m1: memory, shard 1 of 1"))
+    {
+        fail("the wavefront MSan item's line");
+    }
+    if (fixture_take("1", "7", "qualified") != 0)
+    {
+        fail("the wavefront TSan candidate that takes t1");
+    }
+    expect_setting("BUSTER_VECTOR_ITEM", "t1", "the wavefront TSan item");
+    expect_setting("BUSTER_DRAW_CONFIGURATION", "thread", "the wavefront TSan item's configuration");
+    if (!file_contains(log_path, "Vector item t1: thread, shard 1 of 1"))
+    {
+        fail("the wavefront TSan item's line");
+    }
+    set_value("BUSTER_DRAW_CONFIGURATIONS", "wavefront address");
+    if (draw_command(NULL, "assign 1 3 4") == 0)
+    {
+        fail("an unknown wavefront configuration list was accepted");
+    }
+    unset_value("BUSTER_DRAW_CONFIGURATIONS");
     unset_value("BUSTER_DRAW_ROW");
     pass();
 }

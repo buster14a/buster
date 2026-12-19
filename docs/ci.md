@@ -2091,9 +2091,17 @@ on those runs before hardware qualification can start.
 
 The wavefront compiler's nine gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
-9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose one item, `w1`,
+9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose item `w1`
 draws an AVX-512 runner as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws two
-items, `n1` and `w1`, 3 candidates each. The item builds `wf_gates` with the pinned Clang and runs it whole:
+items, `n1` and `w1`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
+and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
+(#5467): `w1` (the nine gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan`, MemorySanitizer
+with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1` (`wf_gates --only tsan`,
+ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
+against `buster-wf-cc`). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 7 items
+(21 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
+`tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report auditing
+apply as on the linker sanitizer items. The `w1` item builds `wf_gates` with the pinned Clang and runs it whole:
 
 ```sh
 bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
@@ -2117,8 +2125,9 @@ daily run of the preparation seeds its two caches. The item reads it with `BUSTE
 input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's
 mirrors, Lua's host and GitHub's sources down, and prepares the bundle warm with every source down.
 
-A failed run keeps `/dev/shm/wf_gates` (every gate's log, the executables it built and the objects it compared) and the
-gates' output as the `wavefront-gates-ATTEMPT` artifact. The aggregate counts the job with the rows: both pass or both
+A failed run keeps `/dev/shm/wf_gates` (every gate's log, the executables it built and the objects it compared), the
+gates' output and any sanitizer reports/probes as the `wavefront-gates-ITEM-ATTEMPT` artifact. The aggregate counts
+the job with the rows: both pass or both
 are skipped (`tools/ci/qualification.c`'s `qualification_tests`); a candidate's coverage requires its one verdict,
 `Wavefront gates / Vector row verdict (wavefront)` (`tools/ci/nightly.c`), and `stop-wavefront` cancels a failing
 candidate's run. `tools/ci/changes.c` pins the job, its preparation and its steps.

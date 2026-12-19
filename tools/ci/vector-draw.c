@@ -3932,10 +3932,28 @@ static void init_configuration(void)
         }
         else if (strcmp(draw_row, "wavefront") == 0)
         {
-            configurations[0] = format_alloc("%s", "wavefront");
-            configuration_count = 1;
+            const char* draw_configurations = getenv("BUSTER_DRAW_CONFIGURATIONS");
+            if (draw_configurations == NULL || draw_configurations[0] == 0 || strcmp(draw_configurations, "wavefront") == 0)
+            {
+                configurations[0] = format_alloc("%s", "wavefront");
+                configuration_count = 1;
+            }
+            else if (strcmp(draw_configurations, "wavefront memory thread") == 0)
+            {
+                configurations[0] = format_alloc("%s", "wavefront");
+                configurations[1] = format_alloc("%s", "memory");
+                configurations[2] = format_alloc("%s", "thread");
+                configuration_count = 3;
+            }
+            else
+            {
+                fprintf(stderr, "vector-draw: the wavefront row has no configurations %s\n", draw_configurations);
+                exit(1);
+            }
             every_items[0] = format_alloc("%s", "w1");
-            every_count = 1;
+            every_items[1] = format_alloc("%s", "m1");
+            every_items[2] = format_alloc("%s", "t1");
+            every_count = 3;
         }
         else
         {

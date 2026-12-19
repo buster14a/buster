@@ -753,10 +753,13 @@ jobs:
 
   # The wavefront gates (#5466): tools/wavefront/wf_gates.c's nine gates (build, self, tile, ctest, sqlite, lua, musl,
   # rad, san) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
-  # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, one item, w1, which holds the steps). Its corpora
+  # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, whose item w1 runs them). Its corpora
   # and the RAD Debugger's build packages are the preparation's wavefront bundle, read with no network. It runs wherever
   # the hosted rows run, pull requests included, beside them; the aggregate counts it as one of them
   # (tools/ci/qualification.c's qualification_tests) and a candidate's coverage requires its verdict (tools/ci/nightly.c).
+  # Where the test job runs the sanitizer configurations (merge-queue candidates and the full scope), the row has two
+  # more items, drawn beside w1 (#5467): m1, the MemorySanitizer gate, and t1, the ThreadSanitizer gate on the
+  # two-thread pipeline; a pull request's and the `plain` scope's row is w1 alone.
   wavefront:
     name: Wavefront gates
     needs: [changes, evidence, policy, prepare-hosted-tools]
@@ -769,6 +772,7 @@ jobs:
       row: wavefront
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
       wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
+      configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}
 
   # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
   # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.
