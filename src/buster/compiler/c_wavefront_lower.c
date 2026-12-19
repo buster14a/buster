@@ -6729,7 +6729,7 @@ static bool wf_fn_sig_build_plan_cold(WfEngine* eng, uint32_t sig_idx, WfFnSig* 
                     break;
                 }
                 const uint32_t ssz = wf_type_byte_size_fast(eng, pty);
-                sig->plan_arg[i] = wf_sig_plan_pack(scls, gp0, fp0, ssz);
+                sig->plan_arg[i] = wf_sig_plan_pack(scls, wf_sysv_need_gp[scls] != 0u ? gp0 : 0u, wf_sysv_need_fp[scls] != 0u ? fp0 : 0u, ssz);
             }
             else if (wf_ty_is_float(pty))
             {
@@ -7003,8 +7003,7 @@ static uint32_t wf_call_reg_eval_nl_cold(
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t pk = pa & 15u;
     const uint32_t before = q;
-    const uint8_t gp_reg = wf_arg_regs[(pa >> 4) & 7u];
-    const uint8_t eval_dst = (!*io_multi_nl && pk == 13u) ? gp_reg : WF_REG_RAX;
+    const uint8_t eval_dst = (pk == 13u && !*io_multi_nl) ? wf_arg_regs[(pa >> 4) & 7u] : WF_REG_RAX;
     const WfExprOut ar = wf_eval_expr(eng, q, (uint32_t)eval_dst << 8);
     q = ar.next_p;
     const bool at_rparen = (q < end && kinds[q] == WF_TOK_RPAREN);
@@ -7036,6 +7035,7 @@ static uint32_t wf_call_reg_eval_nl_cold(
         }
         else if (at_rparen)
         {
+            const uint8_t gp_reg = wf_arg_regs[(pa >> 4) & 7u];
             if (eval_dst != gp_reg)
             {
                 wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), gp_reg, eval_dst);

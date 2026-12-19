@@ -263,6 +263,17 @@ double cl_sat_6gp_8xmm(
     float f5,
     double d6,
     float f7);
+double cl_sat_6gp_then_sse_agg(
+    int64_t a,
+    int64_t b,
+    int64_t c,
+    int64_t d,
+    int64_t e,
+    int64_t f,
+    F64x2 p,
+    F32x3 q,
+    PadEb0Sse r,
+    Empty emp);
 int64_t cl_overflow_7gp(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g);
 double cl_overflow_9xmm(double a, double b, double c, double d, double e, double f, double g, double h, double i);
 uint64_t cl_nonsplit_gp(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, String8 s, int64_t r9_val);
@@ -340,6 +351,17 @@ double wf_sat_6gp_8xmm(
     float f5,
     double d6,
     float f7);
+double wf_sat_6gp_then_sse_agg(
+    int64_t a,
+    int64_t b,
+    int64_t c,
+    int64_t d,
+    int64_t e,
+    int64_t f,
+    F64x2 p,
+    F32x3 q,
+    PadEb0Sse r,
+    Empty emp);
 int64_t wf_overflow_7gp(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g);
 double wf_overflow_9xmm(double a, double b, double c, double d, double e, double f, double g, double h, double i);
 uint64_t wf_nonsplit_gp(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, String8 s, int64_t r9_val);
