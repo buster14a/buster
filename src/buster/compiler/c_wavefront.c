@@ -7042,7 +7042,10 @@ static void wf_pre_pool_clear_cold(WfPrePool* pool)
         pool->entry_count = 0u;
         pool->generation += 1u;
         pool->store_used = 0u;
+        pool->batch_first_sight = 0u;
+        pool->batch_restored = 0u;
         pool->any_hoisted = false;
+        pool->breaker_tripped = false;
         memset(pool->slots, 0, sizeof(pool->slots));
         memset(pool->hdr_tested_bloom, 0, sizeof(pool->hdr_tested_bloom));
     }
@@ -7073,7 +7076,8 @@ static inline uint32_t wf_pre_find_slot(const WfPrePool* pool, const uint8_t* ca
 BUSTER_WF_COLD
 static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
 {
-    if (eng->deferred_warm_reset && (eng->failed || !eng->batch_mode || eng->pre_pool_off || eng->cli_include_count != 0u))
+    const bool pool_active = wf_pre_pool_active(eng);
+    if (eng->deferred_warm_reset && (eng->failed || !pool_active || eng->cli_include_count != 0u))
     {
         wf_engine_reset_warm(eng);
     }
@@ -7091,7 +7095,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
     {
         eng->stats.io_read_ns += read_ns;
     }
-    WfPrePool* const pool = (ok && eng->batch_mode && !eng->pre_pool_off && eng->cli_include_count == 0u) ? wf_pre_pool_get_cold(eng) : NULL;
+    WfPrePool* const pool = (ok && pool_active && eng->cli_include_count == 0u) ? wf_pre_pool_get_cold(eng) : NULL;
     if (pool != NULL)
     {
         wf_pp_init_sys_dirs_cold(eng);
@@ -7236,6 +7240,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                     if (full_missing && added_full)
                     {
                         pool->first_sight += 1u;
+                        pool->batch_first_sight += 1u;
                     }
                 }
                 else
@@ -7512,6 +7517,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         eng->pre_skip = skip;
                         ent->hits += 1u;
                         pool->restored += 1u;
+                        pool->batch_restored += 1u;
                         action = sticky_ok ? "sticky" : (ent->block_len < blen ? "prefix" : "restored");
                     }
                 }
@@ -7550,10 +7556,13 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             eng->pre_inl_emitted_dirty = false;
             eng->pre_sticky_tainted = false;
         }
-        if (eng->batch_rem_plus1 != 0u && eng->batch_rem_plus1 <= 24u && pool->first_sight >= 16u && pool->restored == 0u)
+        if (eng->batch_rem_plus1 != 0u && eng->batch_rem_plus1 <= 24u && pool->batch_first_sight >= 16u && pool->batch_restored == 0u)
         {
-            // Small batch with 16+ consecutive unique preambles and <24 units remaining cannot amortize capture + scratch startup.
-            eng->pre_pool_off = true;
+            // Small batch with 16+ cumulative unseen full preambles, 0 restores so far, and <=24 units remaining:
+            // trip the per-batch breaker (separate from CLI pre_pool_off and reset on wf_pre_pool_clear_cold).
+            // This trades off any late repeated tail to avoid zero-reuse capture/scan cost on unique-header batches.
+            pool->breaker_tripped = true;
+            pool->breaker_trips += 1u;
         }
         if (eng->pre_trace)
         {
@@ -7603,9 +7612,9 @@ static void wf_pre_pool_report(const WfEngine* eng, FILE* out)
     if (pool != NULL)
     {
         fprintf(out,
-                "preamble pool: restored=%u sticky=%u captured=%u refused=%u first_sight=%u no_block=%u full=%u stale=%u far_source=%u entries=%u store=%llu bytes\n",
+                "preamble pool: restored=%u sticky=%u captured=%u refused=%u first_sight=%u no_block=%u full=%u stale=%u far_source=%u breaker_trips=%u entries=%u store=%llu bytes\n",
                 pool->restored, pool->sticky_hits, pool->captured, pool->refused, pool->first_sight, pool->no_block, pool->full, pool->stale, pool->far_source,
-                pool->entry_count, (unsigned long long)pool->store_used);
+                pool->breaker_trips, pool->entry_count, (unsigned long long)pool->store_used);
         for (uint32_t i = 0u; i < pool->reason_count; i += 1u)
         {
             fprintf(out, "  refused %u: %s\n", pool->reason_hits[i], pool->reasons[i]);
