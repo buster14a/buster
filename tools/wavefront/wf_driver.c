@@ -182,6 +182,94 @@ static int wf_generate_corpus(const char* out_path, uint64_t target_bytes)
     return result;
 }
 
+// Verify unity T1M heap growth (wf_t1_grow_cold): exceed initial t1_grow_limit with distinct 15 B identifiers (#5371).
+static bool wf_test_unity_t1m_grow(void)
+{
+    bool ok = false;
+    if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_UNITY))
+    {
+        const uint32_t init_shift = eng.t1_shift;
+        const uint32_t init_limit = eng.t1_grow_limit;
+        const uint32_t n_idents = init_limit + 2048u;
+        if (init_shift == BUSTER_WF_T1_UNITY_SHIFT && !eng.t1_heap && n_idents + 256u < BUSTER_WF_MAX_IDENTS)
+        {
+            char* const dst = (char*)eng.src_arena;
+            uint64_t pos = 0u;
+            const uint64_t cap = BUSTER_WF_SRC_ARENA_BYTES - 4096u;
+            bool buf_ok = true;
+            for (uint32_t i = 0u; i < n_idents; i += 1u)
+            {
+                if (pos + 64u >= cap)
+                {
+                    buf_ok = false;
+                    break;
+                }
+                const int n = (i < 16u || i + 16u >= n_idents)
+                                  ? snprintf(dst + pos, 64u, "static int med_ident_%05u = %u;\n", i, i)
+                                  : snprintf(dst + pos, 64u, "typedef int med_ident_%05u;\n", i);
+                if (n <= 0)
+                {
+                    buf_ok = false;
+                    break;
+                }
+                pos += (uint64_t)n;
+            }
+            if (buf_ok && pos + 256u < cap)
+            {
+                const int tail = snprintf(
+                    dst + pos,
+                    256u,
+                    "int t1m_grow_fn(void) { return med_ident_00000 + med_ident_00001 + med_ident_%05u + med_ident_%05u; }\n",
+                    n_idents - 2u,
+                    n_idents - 1u);
+                if (tail > 0)
+                {
+                    pos += (uint64_t)tail;
+                    memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+                    eng.src = eng.src_arena;
+                    eng.src_len = pos;
+                    eng.src_mapped_len = 0u;
+                    eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+                    wf_init_src_frame_0(&eng, "<t1m_grow>", pos);
+                    if (wf_compile_memory(&eng, false) &&
+                        eng.t1_heap &&
+                        eng.t1_shift == init_shift + 1u &&
+                        eng.t1_used > init_limit &&
+                        eng.elf_out_size > 0u)
+                    {
+                        printf("wf_test_unity_t1m_grow: t1_heap=%u t1_shift=%u->%u t1_used=%u limit=%u\n",
+                               (unsigned)eng.t1_heap,
+                               init_shift,
+                               eng.t1_shift,
+                               eng.t1_used,
+                               init_limit);
+                        ok = true;
+                    }
+                    else
+                    {
+                        fprintf(stderr,
+                                "FAIL: unity T1M grow invariant (ok_reason=%s t1_heap=%u t1_shift=%u->%u t1_used=%u limit=%u elf=%u)\n",
+                                eng.fail_reason != NULL ? eng.fail_reason : "none",
+                                (unsigned)eng.t1_heap,
+                                init_shift,
+                                eng.t1_shift,
+                                eng.t1_used,
+                                init_limit,
+                                eng.elf_out_size);
+                    }
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL: unexpected unity T1M initial state (t1_shift=%u t1_heap=%u limit=%u)\n",
+                    init_shift, (unsigned)eng.t1_heap, init_limit);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 static int wf_run_oracle_test(void)
 {
     int result;
@@ -661,6 +749,14 @@ static int wf_run_oracle_test(void)
                                                         }
                                                     }
                                                 }
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_unity_t1m_grow())
+                                            {
+                                                result = 1;
+                                                done = true;
                                             }
                                         }
                                         if (!done)
