@@ -153,6 +153,12 @@ nothing, since the queue tested it before it landed.
   coverage step. Its mutants include a path filter, another branch or type, a
   shared slot, a skipped selector or coverage step, an auxiliary workflow never
   called or not awaited, and its list unchecked.
+- **Campaign shell resolution.** The hosted policy job builds
+  `tools/ci/campaign-step.c` into `$RUNNER_TEMP/campaign-step-bin`, appends that
+  directory to `$GITHUB_PATH`, and invokes a step through
+  `shell: campaign-step {0}`. The preparation and measurement jobs install and
+  use the same shell from PATH, which the runner resolves before launching a
+  step.
 
 - **One return per function.** The policy job's `Check one return per
   function` builds `tools/ci/single_return.c` with `clang` and runs `check`

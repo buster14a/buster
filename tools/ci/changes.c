@@ -2898,7 +2898,9 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     bool valid = prepare.length != 0 && blocks.length != 0 && aggregate.length != 0;
     valid = valid && strstr(preparation, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
     valid = valid && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" prepare-tree\n") != NULL && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" save\n") != NULL;
-    valid = valid && strstr(preparation, "clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o tools/ci/campaign-step\n") != NULL;
+    valid = valid && strstr(preparation, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
+            strstr(preparation, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
+            strstr(preparation, "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_REQUEST: ${{ inputs.campaign_request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_NIGHTLY_REQUEST: ${{ inputs.request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n") != NULL;
@@ -2912,7 +2914,9 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(execution, "          BOUND=$((JOB_MINUTES + 5))\n") != NULL;
     valid = valid && strstr(execution, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
     valid = valid && strstr(execution, "          \"$RUNNER_TEMP/campaign-worker\" begin \"$BUSTER_CAMPAIGN_BLOCK\"\n") != NULL;
-    valid = valid && strstr(execution, "clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o tools/ci/campaign-step\n") != NULL;
+    valid = valid && strstr(execution, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
+            strstr(execution, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
+            strstr(execution, "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n") != NULL;
     valid = valid && strstr(execution, "        id: campaign_finish\n        if: always()\n") != NULL;
     valid = valid && strstr(execution, "              \"$RUNNER_TEMP/campaign-worker\" finish \"$BUSTER_CAMPAIGN_BLOCK\" \"$BUSTER_CAMPAIGN_OUTCOMES\"\n") != NULL;
     valid = valid && strstr(execution, "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n") != NULL;
@@ -2949,9 +2953,9 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(install_body, "              \"$RUNNER_TEMP/zen5-bundle\" install-runtime \"${arguments[@]}\" \"$BUSTER_CAMPAIGN_TREE\" \"$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime\"\n") != NULL;
     valid = valid && strstr(install_body, "              \"$RUNNER_TEMP/zen5-bundle\" install \"${arguments[@]}\"\n") != NULL;
     valid = valid && strstr(install_body, "continue-on-error:") == NULL;
-    valid = valid && strstr(install_body, "tools/ci/campaign-step") == NULL;
+    valid = valid && strstr(install_body, "campaign-step") == NULL;
     valid = valid && strstr(capture_body, "        if: needs.evidence.outputs.bundle == 'qualify'\n") != NULL;
-    valid = valid && strstr(capture_body, "        shell: ./tools/ci/campaign-step {0}\n") != NULL;
+    valid = valid && strstr(capture_body, "        shell: campaign-step {0}\n") != NULL;
     valid = valid && strstr(capture_body, "          BUNDLE: ${{ steps.zen5_install.outputs.installed }}\n") != NULL;
     valid = valid && strstr(capture_body, "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n") != NULL;
     valid = valid && strstr(capture_body, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c -o \"$RUNNER_TEMP/zen5-qualify\"\n") != NULL;
@@ -2961,6 +2965,18 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(cleanup_body, "        run: rm -rf -- \"$RUNNER_TEMP/zen5-installed\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
     valid = valid && strstr(bundle_report, "    needs: [benchmark-prepare, prepare-zen5]\n") != NULL;
     valid = valid && strstr(bundle_report, "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n") != NULL;
+    const Text policy_job = changes_campaign_job(workflow, "policy");
+    const char* smoke = text_terminated(policy_job);
+    valid = valid && policy_job.length != 0 &&
+            strstr(smoke, "      - name: Build the campaign step supervisor for PATH resolution\n") != NULL &&
+            strstr(smoke, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
+            strstr(smoke, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
+            strstr(smoke, "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n") != NULL &&
+            strstr(smoke, "      - name: Exercise the campaign step supervisor through a workflow shell\n") != NULL &&
+            strstr(smoke, "        shell: campaign-step {0}\n") != NULL &&
+            strstr(smoke, "          BUSTER_CAMPAIGN_TREE: ${{ github.workspace }}\n") != NULL &&
+            strstr(smoke, "          BUSTER_CAMPAIGN_DIRECTORY: ${{ runner.temp }}/campaign-step-smoke\n") != NULL;
+    valid = valid && strstr(text_terminated(workflow), "shell: ./tools/ci/campaign-step") == NULL;
     TextList early = { 0 };
     changes_step_commands(prepare, &early);
     valid = valid && early.count == 0;
@@ -3006,7 +3022,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
             const char* case_at = strstr(body, identity);
             valid = valid && step != NULL && case_at != NULL && strstr(case_at + strlen(identity), identity) == NULL;
             valid = valid && strstr(body, id) != NULL && strstr(body, guard) != NULL;
-            valid = valid && strstr(body, "        shell: ./tools/ci/campaign-step {0}\n") != NULL;
+            valid = valid && strstr(body, "        shell: campaign-step {0}\n") != NULL;
             valid = valid && strstr(body, "        continue-on-error:") == NULL;
         }
     }
@@ -3040,7 +3056,7 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "matrix.block == 'machine'" },
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
         { "        id: c013\n", "        id: c013\n        continue-on-error: true\n" },
-        { "        shell: ./tools/ci/campaign-step {0}\n        run: |\n          cpu=\"$(awk", "        shell: bash\n        run: |\n          cpu=\"$(awk" },
+        { "        shell: campaign-step {0}\n        run: |\n          cpu=\"$(awk", "        shell: bash\n        run: |\n          cpu=\"$(awk" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
         { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [changes, evidence, benchmark-prepare]\n" },
@@ -3052,21 +3068,37 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n", "          ARTIFACT: other-run\n" },
         { "          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}\n", "          IDENTITY_DIGEST: other-run\n" },
         { "              \"$RUNNER_TEMP/zen5-bundle\" install-runtime", "              \"$RUNNER_TEMP/zen5-bundle\" install" },
-        { "              \"$RUNNER_TEMP/zen5-bundle\" install-runtime", "        shell: ./tools/ci/campaign-step {0}\n              \"$RUNNER_TEMP/zen5-bundle\" install-runtime" },
+        { "              \"$RUNNER_TEMP/zen5-bundle\" install-runtime", "        shell: campaign-step {0}\n              \"$RUNNER_TEMP/zen5-bundle\" install-runtime" },
         { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
-        { "        shell: ./tools/ci/campaign-step {0}\n        run: |\n          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c", "        shell: bash\n        run: |\n          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c" },
+        { "        shell: campaign-step {0}\n        run: |\n          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c", "        shell: bash\n        run: |\n          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c" },
         { "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n", "          CAPTURE: ${{ runner.temp }}/campaign-capture\n" },
         { "          \"$RUNNER_TEMP/zen5-qualify\" capture \"$BUNDLE\" \"$CAPTURE\"\n", "          \"$RUNNER_TEMP/zen5-qualify\" capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
         { "          path: ${{ runner.temp }}/zen5-qualification-record/\n", "          path: ${{ runner.temp }}/campaign-capture/\n" },
         { "      - name: Remove this job's installed measurement bundle\n", "      - name: Removed bundle cleanup\n" },
         { "    needs: [benchmark-prepare, prepare-zen5]\n", "    needs: [benchmarks, prepare-zen5]\n" },
         { "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n", "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmarks.outputs.bundle_capture_digest }}\n" },
+        { "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n", "          true\n" },
+        { "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n", "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o tools/ci/campaign-step\n" },
     };
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
     {
         bool found = false;
         const Text changed = changes_mutant(workflow, "\n  benchmark-prepare:\n", mutants[i].before, mutants[i].after, &found);
         changes_expect(test, found && !changes_campaign_policy(changed, inventory), "campaign policy rejects incomplete, unbounded or unverified execution", text_c(mutants[i].before));
+    }
+    static const struct
+    {
+        const char* before;
+        const char* after;
+    } smoke_mutants[] = {
+        { "        shell: campaign-step {0}\n", "        shell: bash\n" },
+        { "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n", "          true\n" },
+    };
+    for (uint32_t i = 0; i < sizeof(smoke_mutants) / sizeof(smoke_mutants[0]); i += 1)
+    {
+        bool found = false;
+        const Text changed = changes_mutant(workflow, "\n  policy:\n", smoke_mutants[i].before, smoke_mutants[i].after, &found);
+        changes_expect(test, found && !changes_campaign_policy(changed, inventory), "campaign policy rejects an unexercised campaign shell smoke", text_c(smoke_mutants[i].before));
     }
 }
 

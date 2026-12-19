@@ -1012,7 +1012,10 @@ jobs:
           persist-credentials: false
 
       - name: Build the campaign step supervisor
-        run: clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o tools/ci/campaign-step
+        run: |
+          mkdir -p "$RUNNER_TEMP/campaign-step-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
 
 
       - name: Open or resume the immutable campaign preparation
@@ -1024,7 +1027,7 @@ jobs:
           "$RUNNER_TEMP/campaign-worker" prepare-tree
 
       - name: Stage official Clang 23.1.4 in the private runner cache
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-benchpress.c -o "$RUNNER_TEMP/setup-benchpress"
           "$RUNNER_TEMP/setup-benchpress"
@@ -1060,7 +1063,7 @@ jobs:
           fi
 
       - name: Require the complete native vector feature set
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           # host_isa.h refuses a target without every feature its predicate names (#2924).
           if ! clang -march="$BUSTER_HOST_ARCH" -Isrc -E -include src/buster/compiler/host_isa.h -x c /dev/null -o /dev/null; then
@@ -1074,7 +1077,7 @@ jobs:
         id: compiler_builds
         # Under the physical-core budget's supervisor, which finishes every process before measurements. See
         # docs/ci-builds.md.
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/build-benchmarks.c -o "$RUNNER_TEMP/build-benchmarks"
           "$RUNNER_TEMP/build-benchmarks"
@@ -1088,7 +1091,7 @@ jobs:
           BUSTER_REFERENCE_PREPARATION_SECONDS: ${{ steps.compiler_builds.outputs.preparation_seconds }}
         # Compare against the campaign's source and binaries, including a resumed preparation. The artifact stays
         # in this job's temporary directory; campaign-step gives the capture its own persistent scratch directory.
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify"
           "$RUNNER_TEMP/zen5-qualify" capture "$BUNDLE" "$CAPTURE"
@@ -1109,7 +1112,7 @@ jobs:
         # Backlog states with exact full vector evidence run the measured binary's smoke. All other admitted
         # states run the complete inventory. Both must pass before any measurement.
         if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           # The record tells a correctness failure here (started, never passed) from a measurement's after it.
           printf 'native=started\n' >> "$GITHUB_OUTPUT"
@@ -1351,7 +1354,10 @@ jobs:
           persist-credentials: false
 
       - name: Build the campaign step supervisor
-        run: clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o tools/ci/campaign-step
+        run: |
+          mkdir -p "$RUNNER_TEMP/campaign-step-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
 
 
       - name: Use the runner's verified input cache for this block
@@ -1376,7 +1382,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c013
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: ./build/compiler benchmark-lanes
 
       - name: Benchmark the import path
@@ -1384,7 +1390,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',import,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c020
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-import
@@ -1394,7 +1400,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',executable,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c022
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-executable
@@ -1406,7 +1412,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.foreign != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c024
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign --linkers
@@ -1417,7 +1423,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.foreign == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c025
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign
@@ -1427,7 +1433,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign-strings,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c026
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign-strings --counts 64,4096 --runs 3
@@ -1441,7 +1447,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c027
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-link --cpus "$cpu" --no-linker-fork
@@ -1453,7 +1459,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c028
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-link --cpus "$cpu" --linkers link-foreign
@@ -1465,7 +1471,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c029
-        shell: ./tools/ci/campaign-step {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-floors --cpu "$cpu"
@@ -1615,6 +1621,27 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
           persist-credentials: false
+
+      # A custom workflow shell is resolved from PATH, not the checkout directory. Build the campaign's supervisor
+      # into a directory added to GITHUB_PATH and exercise it through an actual shell: field on this hosted runner,
+      # as the campaign preparation and measurement jobs do.
+      - name: Build the campaign step supervisor for PATH resolution
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/campaign-step-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
+
+      - name: Exercise the campaign step supervisor through a workflow shell
+        shell: campaign-step {0}
+        env:
+          BUSTER_CAMPAIGN_TREE: ${{ github.workspace }}
+          BUSTER_CAMPAIGN_DIRECTORY: ${{ runner.temp }}/campaign-step-smoke
+        run: |
+          test "$PWD" = "$BUSTER_CAMPAIGN_TREE"
+          test "$RUNNER_TEMP" = "$BUSTER_CAMPAIGN_DIRECTORY/prepare-tmp"
+          mkdir -p "$RUNNER_TEMP"
+          printf 'campaign-step shell smoke\n' > "$RUNNER_TEMP/smoke.txt"
 
       - name: Keep measurement evidence in buster-performance
         shell: bash
