@@ -9522,8 +9522,7 @@ static WfVal wf_expr_tern_reduce_cold(WfEngine* eng, uint64_t saved, WfVal vtop)
 
 // A push of one value and of the pending operator: false, with the compile failed, when either stack is full.
 // osp is a 6-bit field of d_osp, so an unchecked push past 63 used to carry into the flags above it (#5437).
-BUSTER_WF_PRESERVE_COLD_OZ
-static bool wf_expr_push_room_cold(WfEngine* eng, uint32_t vsp, uint32_t d_osp)
+static inline __attribute__((always_inline)) bool wf_expr_push_room(WfEngine* eng, uint32_t vsp, uint32_t d_osp)
 {
     const bool room = eng->expr_stk_top + vsp + 1u < BUSTER_WF_EXPR_STACK_CAP && (d_osp & 0x3fu) < BUSTER_WF_EXPR_OSP_LIMIT;
     if (BUSTER_UNLIKELY(!room))
@@ -9554,7 +9553,7 @@ static bool wf_expr_tern_push_cold(WfEngine* eng)
     const uint32_t sc_kind = push_op & 7u;
     if (sc_kind == 3u)
     {
-        if (!wf_expr_push_room_cold(eng, vsp, d_osp))
+        if (!wf_expr_push_room(eng, vsp, d_osp))
         {
             pushed = false;
         }
@@ -9759,7 +9758,7 @@ static bool wf_expr_sc_push_io_cold(WfEngine* eng)
         const WfVal vtop = eng->expr_io[4];
         const uint8_t treg = wf_sreg[((d_osp >> 16) & 7u) + vsp];
         const bool chain = vsp > 0u && otop == (push_op & ~UINT32_C(0x8000));
-        if (!chain && !wf_expr_push_room_cold(eng, vsp, d_osp))
+        if (!chain && !wf_expr_push_room(eng, vsp, d_osp))
         {
             pushed = false;
         }
