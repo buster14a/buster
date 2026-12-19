@@ -5,7 +5,14 @@
 // global initializer and in a function. A decimal constant and 0 itself keep theirs too.
 #define STR(a) #a
 #define XSTR(a) STR(a)
+#define ID(a) a
 #define STR2(a, b) #a "|" #b
+#define RH 0x10
+#define RO 07
+#define RB 0b101
+#define RZ 00
+#define RUC 0XfF
+#define RHX (0x20 + 1)
 
 const char* si_strs[] = {
     STR(0x10),
@@ -23,6 +30,14 @@ const char* si_strs[] = {
     XSTR(0x20),
     STR(97),
     STR(0.5),
+    XSTR(RH),
+    XSTR(RO),
+    XSTR(RB),
+    XSTR(RZ),
+    XSTR(RUC),
+    XSTR(RHX),
+    XSTR(ID(RH)),
+    XSTR(ID(ID(RB))),
 };
 unsigned long si_count = sizeof(si_strs) / sizeof(si_strs[0]);
 

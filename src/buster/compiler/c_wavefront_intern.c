@@ -2746,8 +2746,9 @@ static void wf_tile_record_dyn_line_cold(WfEngine* eng, uint32_t full_idx, uint3
     }
 }
 
-// 24-entry prefetch mini-batch matches Zen 5's L1D line-fill buffer capacity and fits in a 32-bit miss mask.
+// 24-entry prefetch mini-batch for T1M macro-tagged mode and 64-entry rolling chunk for the hot T1M path.
 #define BUSTER_WF_T1_MINI 24u
+#define BUSTER_WF_T1M_CHUNK 64u
 
 static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
     WfEngine* restrict eng, uint32_t seg_base, uint32_t idx, uint32_t src_off, uint64_t k, uint32_t sidx)
@@ -3028,201 +3029,335 @@ static __attribute__((noinline)) void wf_intern_batch_t1s_4w_mac(
     ctx.eng->stats.l1_hits += (ctx.count - ctx.total_misses);
 }
 
-static inline __attribute__((always_inline)) void wf_intern_t1_miss_body(
-    WfEngine* restrict eng, uint32_t seg_base, uint32_t idx, uint32_t src_off, __m256i vk_g, uint32_t sidx)
+// Cold key-rebuilding T1M miss resolver: rebuilds the 24B key and hash from saved source offsets only on
+// miss, avoiding hot-path key/bucket scratch arrays and stack-canary overhead. Preserves caller GPRs
+// (preserve_most) so the hot rolling pipeline does not spill across the cold call.
+BUSTER_WF_PRESERVE_WARM_FE
+static void wf_intern_resolve_t1_mask_cold(
+    WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs_chunk,
+    const uint32_t* restrict off_chunk, uint64_t miss_mask, bool tag_mac)
 {
     WfTile* const restrict tile = eng->tile;
     uint8_t* const restrict kinds = tile->kind + seg_base;
     const uint8_t* const restrict lens = tile->tok_len + seg_base;
     uint32_t* const restrict datas = tile->data + seg_base;
-    const uint32_t l = lens[idx];
+    const uint8_t* const restrict src = eng->src;
+    const uint64_t* const restrict mac_bits = eng->is_macro_bits;
     const uint16_t t1_gen = eng->t1_gen;
-    const __m256i vmask24 = _mm256_setr_epi64x(-1LL, -1LL, -1LL, 0LL);
+    const __m256i vgen = _mm256_setr_epi64x(0LL, 0LL, 0LL, (long long)((uint64_t)t1_gen << 48));
     const __m512i vmask24_gen15 = _mm512_setr_epi64(
         -1LL, -1LL, -1LL, (long long)UINT64_C(0x7fff000000000000),
         -1LL, -1LL, -1LL, (long long)UINT64_C(0x7fff000000000000));
-    const __m512i vk2 = _mm512_broadcast_i64x4(vk_g);
     WfT1Set* sets = eng->t1_sets;
     uint32_t mask = eng->t1_mask;
+    eng->stats.l1_hits -= (uint64_t)__builtin_popcountll(miss_mask);
 
-    for (;;)
+    while (miss_mask != 0u && !eng->failed)
     {
-        const uint32_t home_sidx = sidx;
-        WfT1Entry* hit = NULL;
-        WfT1Entry* empty_slot = NULL;
-        for (uint32_t probe = 0u; probe <= mask; probe += 1u)
+        const uint32_t jq = (uint32_t)__builtin_ctzll(miss_mask);
+        miss_mask &= miss_mask - 1u;
+        const uint32_t idx = idxs_chunk[jq];
+        const uint32_t src_off = off_chunk[jq];
+        const uint32_t l = lens[idx];
+        const __m256i vk = wf_load_key24_src(src + src_off, l);
+        const uint64_t h64 = wf_t1_hash24_ymm(vk);
+        const __m256i vk_g = _mm256_or_si256(vk, vgen);
+        const __m512i vk2 = _mm512_broadcast_i64x4(vk_g);
+        uint32_t sidx = (uint32_t)h64 & mask;
+
+        for (;;)
         {
-            WfT1Set* const st = sets + sidx;
-            const __m512i vset = _mm512_load_si512((const void*)st);
-            const uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_xor_si512(vset, vk2), vmask24_gen15);
-            const uint32_t m0 = m & 0x0fu;
-            const uint32_t m1 = m >> 4;
-            if (BUSTER_LIKELY(((m0 - 1u) >= 7u) || ((m1 - 1u) >= 7u)))
+            const uint32_t home_sidx = sidx;
+            WfT1Entry* hit = NULL;
+            WfT1Entry* empty_slot = NULL;
+            for (uint32_t probe = 0u; probe <= mask; probe += 1u)
             {
-                if ((m0 & 8u) != 0u)
+                WfT1Set* const st = sets + sidx;
+                const __m512i vset = _mm512_load_si512((const void*)st);
+                const uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512_xor_si512(vset, vk2), vmask24_gen15);
+                const uint32_t m0 = m & 0x0fu;
+                const uint32_t m1 = m >> 4;
+                if (BUSTER_LIKELY(((m0 - 1u) >= 7u) || ((m1 - 1u) >= 7u)))
                 {
-                    empty_slot = &st->w[0];
+                    const uint32_t use_w1 = (uint32_t)((m0 - 1u) < 7u);
+                    WfT1Entry* const slot = &st->w[use_w1];
+                    const uint32_t mw = use_w1 ? m1 : m0;
+                    if (BUSTER_UNLIKELY(mw == 0u))
+                    {
+                        hit = slot;
+                    }
+                    else
+                    {
+                        empty_slot = slot;
+                    }
+                    break;
                 }
-                else if (m0 == 0u)
+                sidx = (sidx + 1u) & mask;
+            }
+            if (hit != NULL)
+            {
+                const uint32_t id = hit->data;
+                uint8_t k = hit->kind;
+                if (BUSTER_UNLIKELY(tag_mac))
                 {
-                    hit = &st->w[0];
+                    k = wf_batch_tag_macro_kind(mac_bits, id, k);
                 }
-                else if ((m1 & 8u) != 0u)
+                datas[idx] = id;
+                kinds[idx] = k;
+                if (BUSTER_UNLIKELY((hit->gen & 0x8000u) != 0u))
                 {
-                    empty_slot = &st->w[1];
+                    wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
                 }
-                else
+                else if (BUSTER_LIKELY(sidx != home_sidx))
                 {
-                    hit = &st->w[1];
+                    WfT1Set* const home_st = sets + home_sidx;
+                    const __m256i v_hit = _mm256_load_si256((const __m256i*)hit);
+                    const __m256i v_w0 = _mm256_load_si256((const __m256i*)&home_st->w[0]);
+                    const __m256i v_w1 = _mm256_load_si256((const __m256i*)&home_st->w[1]);
+                    _mm256_store_si256((__m256i*)&home_st->w[0], v_hit);
+                    _mm256_store_si256((__m256i*)&home_st->w[1], v_w0);
+                    _mm256_store_si256((__m256i*)hit, v_w1);
                 }
                 break;
             }
-            sidx = (sidx + 1u) & mask;
-        }
-        if (hit != NULL)
-        {
-            datas[idx] = hit->data;
-            kinds[idx] = hit->kind;
-            if (BUSTER_UNLIKELY((hit->gen & 0x8000u) != 0u))
+            if (BUSTER_UNLIKELY(empty_slot == NULL || eng->t1_used >= eng->t1_grow_limit))
             {
-                wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
+                wf_t1_grow_cold(eng);
+                if (eng->failed)
+                {
+                    break;
+                }
+                sets = eng->t1_sets;
+                mask = eng->t1_mask;
+                sidx = (uint32_t)h64 & mask;
+                continue;
             }
-            else if (BUSTER_LIKELY(sidx != home_sidx))
+            uint32_t id = 0u;
+            if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
             {
-                WfT1Set* const home_st = sets + home_sidx;
-                const __m256i v_hit = _mm256_load_si256((const __m256i*)hit);
-                const __m256i v_w0 = _mm256_load_si256((const __m256i*)&home_st->w[0]);
-                const __m256i v_w1 = _mm256_load_si256((const __m256i*)&home_st->w[1]);
-                _mm256_store_si256((__m256i*)&home_st->w[0], v_hit);
-                _mm256_store_si256((__m256i*)&home_st->w[1], v_w0);
-                _mm256_store_si256((__m256i*)hit, v_w1);
+                id = wf_lazy_id_lookup_cold(eng, src + src_off, l, (uint32_t)h64);
             }
-            break;
-        }
-        if (BUSTER_UNLIKELY(empty_slot == NULL || eng->t1_used >= eng->t1_grow_limit))
-        {
-            wf_t1_grow_cold(eng);
-            if (eng->failed)
+            uint8_t k = WF_TOK_IDENT;
+            uint16_t egen = t1_gen;
+            if (BUSTER_UNLIKELY(id != 0u))
             {
-                break;
-            }
-            sets = eng->t1_sets;
-            mask = eng->t1_mask;
-            sidx = (uint32_t)wf_t1_hash24_ymm(_mm256_and_si256(vk_g, vmask24)) & mask;
-            continue;
-        }
-        uint32_t id = 0u;
-        if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
-        {
-            const __m256i vk_clean = _mm256_and_si256(vk_g, vmask24);
-            uint8_t kbuf[32] __attribute__((aligned(32)));
-            _mm256_store_si256((__m256i*)kbuf, vk_clean);
-            id = wf_lazy_id_lookup_cold(eng, kbuf, l, (uint32_t)wf_t1_hash24_ymm(vk_clean));
-        }
-        uint8_t k = WF_TOK_IDENT;
-        uint16_t egen = t1_gen;
-        if (BUSTER_UNLIKELY(id != 0u))
-        {
-            (void)wf_bake_ident(eng, id, &k);
-            if (BUSTER_UNLIKELY(wf_id_needs_dyn_line(eng, id, k)))
-            {
-                egen = (uint16_t)(t1_gen | 0x8000u);
-            }
-        }
-        else
-        {
-            const uint32_t new_id = eng->ident_count + 1u;
-            const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
-            if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
-            {
-                (void)wf_grow_ident_tables_cold(eng);
-            }
-            if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
-            {
-                (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
-            }
-            if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
-            {
-                wf_fail_cold(eng, "ident table exhausted");
-                break;
-            }
-            if (BUSTER_LIKELY(zc_src))
-            {
-                eng->ident_str_off[new_id] = BUSTER_WF_IDENT_SRC_BIT | src_off;
+                (void)wf_bake_ident(eng, id, &k);
+                if (BUSTER_UNLIKELY(wf_id_needs_dyn_line(eng, id, k)))
+                {
+                    egen = (uint16_t)(t1_gen | 0x8000u);
+                }
             }
             else
             {
-                const uint32_t soff = eng->str_pool_used;
-                uint8_t* const pool = eng->str_pool;
-                _mm256_storeu_si256((__m256i*)(pool + soff), vk_g);
-                pool[soff + l] = 0;
-                eng->str_pool_used = soff + l + 1u;
-                eng->ident_str_off[new_id] = soff;
+                const uint32_t new_id = eng->ident_count + 1u;
+                const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
+                if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
+                {
+                    (void)wf_grow_ident_tables_cold(eng);
+                }
+                if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
+                {
+                    (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
+                }
+                if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
+                {
+                    wf_fail_cold(eng, "ident table exhausted");
+                    break;
+                }
+                if (BUSTER_LIKELY(zc_src))
+                {
+                    eng->ident_str_off[new_id] = BUSTER_WF_IDENT_SRC_BIT | src_off;
+                }
+                else
+                {
+                    const uint32_t soff = eng->str_pool_used;
+                    uint8_t* const pool = eng->str_pool;
+                    _mm256_storeu_si256((__m256i*)(pool + soff), vk);
+                    pool[soff + l] = 0;
+                    eng->str_pool_used = soff + l + 1u;
+                    eng->ident_str_off[new_id] = soff;
+                }
+                eng->ident_count = new_id;
+                eng->ident_str_len[new_id] = (uint16_t)l;
+                id = new_id;
+                if (BUSTER_UNLIKELY(id <= BUSTER_WF_KW_COUNT))
+                {
+                    k = wf_kw_tok_kind[id];
+                }
             }
-            eng->ident_count = new_id;
-            eng->ident_str_len[new_id] = (uint16_t)l;
-            id = new_id;
-            if (BUSTER_UNLIKELY(id <= BUSTER_WF_KW_COUNT))
+            const uint8_t sk = wf_t1_store_kind(eng, id, k);
+            const uint64_t dk = (uint64_t)id | ((uint64_t)sk << 32) | ((uint64_t)l << 40) | ((uint64_t)egen << 48);
+            _mm256_store_si256((__m256i*)empty_slot, _mm256_insert_epi64(vk, (long long)dk, 3));
+            eng->t1_used += 1u;
+            datas[idx] = id;
+            kinds[idx] = BUSTER_UNLIKELY(tag_mac) ? wf_batch_tag_macro_kind(mac_bits, id, k) : k;
+            if (BUSTER_UNLIKELY((egen & 0x8000u) != 0u))
             {
-                k = wf_kw_tok_kind[id];
+                wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
             }
+            break;
         }
-        const uint8_t sk = wf_t1_store_kind(eng, id, k);
-        const uint64_t dk = (uint64_t)id | ((uint64_t)sk << 32) | ((uint64_t)l << 40) | ((uint64_t)egen << 48);
-        _mm256_store_si256((__m256i*)empty_slot, _mm256_insert_epi64(vk_g, (long long)dk, 3));
-        eng->t1_used += 1u;
-        datas[idx] = id;
-        kinds[idx] = k;
-        if (BUSTER_UNLIKELY((egen & 0x8000u) != 0u))
-        {
-            wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
-        }
-        break;
     }
 }
 
-
-typedef struct WfT1BatchMissCtx WfT1BatchMissCtx;
-struct WfT1BatchMissCtx
+// Loads 4 9..24B source keys into two ZMMs via bzhi + zero-masking (no mask-table loads), hashes all 4
+// with 512-bit VAESENC, prefetches their 64B T1M sets, and returns the 4 packed byte offsets in an XMM.
+static inline __attribute__((always_inline)) __m128i wf_t1m_hash4(
+    const uint8_t* restrict src, const uint32_t* restrict datas, const uint8_t* restrict lens,
+    const uint16_t* restrict ic, uint32_t* restrict save_off, const uint8_t* restrict t1_bytes,
+    __m512i vseed512, __m512i vidx048c, __m128i vmask128,
+    __m512i* restrict out_z01, __m512i* restrict out_z23)
 {
-    WfEngine* eng;
-    uint32_t seg_base;
-    uint32_t total_misses;
-    const __m256i* b_vk;
-    const uint32_t* b_off;
-    const uint32_t* b_boff;
-};
+    const uint32_t i0 = ic[0];
+    const uint32_t i1 = ic[1];
+    const uint32_t o0 = datas[i0];
+    const uint32_t o1 = datas[i1];
+    save_off[0] = o0;
+    save_off[1] = o1;
+    const __m512i raw01 = _mm512_inserti64x4(
+        _mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)(src + o0))),
+        _mm256_loadu_si256((const __m256i*)(src + o1)), 1);
+    const uint64_t km01 = (uint64_t)_bzhi_u32(~0u, lens[i0]) | ((uint64_t)_bzhi_u32(~0u, lens[i1]) << 32);
+    const __m512i z01 = _mm512_maskz_mov_epi8((__mmask64)km01, raw01);
 
-BUSTER_WF_WARM_FE
-static void wf_intern_resolve_t1_mask_cold(
-    WfT1BatchMissCtx* restrict mctx, const uint16_t* restrict idxs_chunk, uint32_t miss_mask)
-{
-    WfEngine* const restrict eng = mctx->eng;
-    const uint32_t seg_base = mctx->seg_base;
-    const __m256i* const restrict b_vk = mctx->b_vk;
-    const uint32_t* const restrict b_off = mctx->b_off;
-    const uint32_t* const restrict b_boff = mctx->b_boff;
-    const WfT1Set* const orig_sets = eng->t1_sets;
-    const __m256i vmask24 = _mm256_setr_epi64x(-1LL, -1LL, -1LL, 0LL);
-    mctx->total_misses += (uint32_t)__builtin_popcount(miss_mask);
-    while (miss_mask != 0u && !eng->failed)
-    {
-        const uint32_t jq = (uint32_t)__builtin_ctz(miss_mask);
-        miss_mask &= miss_mask - 1u;
-        const uint32_t idx = idxs_chunk[jq];
-        const __m256i vk_g = b_vk[jq];
-        const uint32_t sidx = BUSTER_LIKELY(eng->t1_sets == orig_sets)
-                                  ? (b_boff[jq] >> 6)
-                                  : ((uint32_t)wf_t1_hash24_ymm(_mm256_and_si256(vk_g, vmask24)) & eng->t1_mask);
-        wf_intern_t1_miss_body(eng, seg_base, idx, b_off[jq], vk_g, sidx);
-    }
+    const uint32_t i2 = ic[2];
+    const uint32_t i3 = ic[3];
+    const uint32_t o2 = datas[i2];
+    const uint32_t o3 = datas[i3];
+    save_off[2] = o2;
+    save_off[3] = o3;
+    const __m512i raw23 = _mm512_inserti64x4(
+        _mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)(src + o2))),
+        _mm256_loadu_si256((const __m256i*)(src + o3)), 1);
+    const uint64_t km23 = (uint64_t)_bzhi_u32(~0u, lens[i2]) | ((uint64_t)_bzhi_u32(~0u, lens[i3]) << 32);
+    const __m512i z23 = _mm512_maskz_mov_epi8((__mmask64)km23, raw23);
+
+    *out_z01 = z01;
+    *out_z23 = z23;
+    const __m512i v_lo = _mm512_shuffle_i64x2(z01, z23, 0x88);
+    const __m512i v_hi = _mm512_shuffle_i64x2(z01, z23, 0xdd);
+    const __m512i v_h1 = _mm512_aesenc_epi128(_mm512_add_epi64(v_lo, v_hi), v_hi);
+    const __m512i v_h2 = _mm512_aesenc_epi128(v_h1, vseed512);
+    const __m128i v_h4 = _mm512_castsi512_si128(_mm512_permutexvar_epi32(vidx048c, v_h2));
+    __m128i v_b4 = _mm_slli_epi32(_mm_and_si128(v_h4, vmask128), 6);
+    const uint64_t b01 = (uint64_t)_mm_cvtsi128_si64(v_b4);
+    uint64_t b23 = (uint64_t)_mm_extract_epi64(v_b4, 1);
+    __asm__("" : "+r"(b23));
+    __builtin_prefetch(t1_bytes + (uint32_t)b01, 0, 3);
+    __builtin_prefetch(t1_bytes + (uint32_t)(b01 >> 32), 0, 3);
+    __builtin_prefetch(t1_bytes + (uint32_t)b23, 0, 3);
+    __builtin_prefetch(t1_bytes + (uint32_t)(b23 >> 32), 0, 3);
+    __asm__("" : "+x"(v_b4));
+    return v_b4;
 }
 
-// 2-way T1M interner for 9..24B identifiers (4-wide 512-bit VAESENC hashing + 24-entry MAB-matched prefetch).
+static inline __attribute__((always_inline)) uint32_t wf_t1m_probe1(
+    const uint8_t* restrict t1_bytes, uint32_t boff, __m512i vk2,
+    __m512i vgen512, __m512i vmask24_gen,
+    uint32_t* restrict datas, uint8_t* restrict kinds, uint32_t idx)
+{
+    const WfT1Set* const st = (const WfT1Set*)(t1_bytes + boff);
+    const __m512i vx = _mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st), vk2, vgen512, 0x96);
+    const uint32_t d = (uint32_t)_mm512_test_epi64_mask(vx, vmask24_gen);
+    const uint32_t w0_miss = (d & 0x0fu) != 0u;
+    const uint32_t miss = (uint32_t)((d & (0u - w0_miss)) >= 16u);
+    uint64_t dk = 0u;
+    memcpy(&dk, &st->w[w0_miss].data, sizeof(dk));
+    datas[idx] = (uint32_t)dk;
+    kinds[idx] = (uint8_t)(dk >> 32);
+    return miss;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_t1m_probe1_mac(
+    const uint8_t* restrict t1_bytes, uint32_t boff, __m512i vk2,
+    __m512i vgen512, __m512i vmask24_gen,
+    uint32_t* restrict datas, uint8_t* restrict kinds, const uint64_t* restrict mac_bits, uint32_t idx)
+{
+    const WfT1Set* const st = (const WfT1Set*)(t1_bytes + boff);
+    const __m512i vx = _mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st), vk2, vgen512, 0x96);
+    const uint32_t d = (uint32_t)_mm512_test_epi64_mask(vx, vmask24_gen);
+    const uint32_t w0_miss = (d & 0x0fu) != 0u;
+    const uint32_t miss = (uint32_t)((d & (0u - w0_miss)) >= 16u);
+    uint64_t dk = 0u;
+    memcpy(&dk, &st->w[w0_miss].data, sizeof(dk));
+    const uint32_t id = (uint32_t)dk;
+    datas[idx] = id;
+    kinds[idx] = wf_batch_tag_macro_kind(mac_bits, id, (uint8_t)(dk >> 32));
+    return miss;
+}
+
+// Probes 4 T1M sets using folded vpternlogq(mem) + kunpckbw/kunpckwd into ONE kmovd (4x fewer FP2
+// domain crossings on Zen 5) and SWAR nibble decoding for branchless way-0/way-1 selection. Direct-ID
+// extraction from vset via vpermq/vpextrq loses on Zen 5 because it saturates the single FP2 port;
+// loading dk from the already-L1D-resident set keeps FP2 free for kmovd and hash extraction.
+static inline __attribute__((always_inline)) uint32_t wf_t1m_probe4_both(
+    const uint8_t* restrict t1_bytes, __m128i v_b4, __m512i z01, __m512i z23,
+    __m512i vgen512, __m512i vmask24_gen,
+    uint32_t* restrict datas, uint8_t* restrict kinds, const uint16_t* restrict ic)
+{
+    _Static_assert(sizeof(WfT1Entry) == 32u && offsetof(WfT1Entry, data) == 24u && offsetof(WfT1Entry, kind) == 28u,
+                   "WfT1Entry layout mismatch for SWAR way offset");
+    const uint64_t b01 = (uint64_t)_mm_cvtsi128_si64(v_b4);
+    uint64_t b23 = (uint64_t)_mm_extract_epi64(v_b4, 1);
+    __asm__("" : "+r"(b23));
+
+    const uint8_t* const st0 = t1_bytes + (uint32_t)b01;
+    const uint8_t* const st1 = t1_bytes + (uint32_t)(b01 >> 32);
+    const uint8_t* const st2 = t1_bytes + (uint32_t)b23;
+    const uint8_t* const st3 = t1_bytes + (uint32_t)(b23 >> 32);
+
+    const __m512i vk0 = _mm512_shuffle_i64x2(z01, z01, 0x44);
+    const __m512i vk1 = _mm512_shuffle_i64x2(z01, z01, 0xee);
+    const __m512i vk2 = _mm512_shuffle_i64x2(z23, z23, 0x44);
+    const __m512i vk3 = _mm512_shuffle_i64x2(z23, z23, 0xee);
+
+    const __mmask8 k0 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st0), vk0, vgen512, 0x96), vmask24_gen);
+    const __mmask8 k1 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st1), vk1, vgen512, 0x96), vmask24_gen);
+    const __mmask8 k2 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st2), vk2, vgen512, 0x96), vmask24_gen);
+    const __mmask8 k3 = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)st3), vk3, vgen512, 0x96), vmask24_gen);
+
+    const __mmask16 k01 = _mm512_kunpackb((__mmask16)k1, (__mmask16)k0);
+    const __mmask16 k23 = _mm512_kunpackb((__mmask16)k3, (__mmask16)k2);
+    const uint32_t p = (uint32_t)_mm512_kunpackw((__mmask32)k23, (__mmask32)k01);
+
+    const uint32_t lo_nz = (p & 0x0f0f0f0fu) + 0x0f0f0f0fu;
+    const uint32_t hi_nz = ((p >> 4) & 0x0f0f0f0fu) + 0x0f0f0f0fu;
+    uint32_t both = lo_nz & hi_nz & 0x10101010u;
+    __asm__("" : "+r"(both));
+    const uint32_t w0 = (lo_nz & 0x10101010u) << 1;
+
+    uint64_t dk = 0u;
+    memcpy(&dk, st0 + (uint32_t)(uint8_t)w0 + 24u, sizeof(dk));
+    const uint32_t i0 = ic[0];
+    datas[i0] = (uint32_t)dk;
+    kinds[i0] = (uint8_t)(dk >> 32);
+
+    memcpy(&dk, st1 + (uint32_t)(uint8_t)(w0 >> 8) + 24u, sizeof(dk));
+    const uint32_t i1 = ic[1];
+    datas[i1] = (uint32_t)dk;
+    kinds[i1] = (uint8_t)(dk >> 32);
+
+    memcpy(&dk, st2 + (uint32_t)(uint8_t)(w0 >> 16) + 24u, sizeof(dk));
+    const uint32_t i2 = ic[2];
+    datas[i2] = (uint32_t)dk;
+    kinds[i2] = (uint8_t)(dk >> 32);
+
+    memcpy(&dk, st3 + (w0 >> 24) + 24u, sizeof(dk));
+    const uint32_t i3 = ic[3];
+    datas[i3] = (uint32_t)dk;
+    kinds[i3] = (uint8_t)(dk >> 32);
+    return both;
+}
+
+// 2-way T1M interner for 9..24B identifiers: register-resident rolling depth-16 pipeline over
+// 64-item chunks (single 64-bit GPR miss mask, zero key/bucket scratch arrays or stack canary,
+// ~2.4 KiB body to stay well under Zen 5's 4 KiB L1I way budget while keeping missed sets warm in L1D).
 BUSTER_WF_HOT_FE
 static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
 {
     WfTile* const restrict tile = eng->tile;
+    _Static_assert(sizeof(tile->intern_m_key) >= BUSTER_WF_T1M_CHUNK * sizeof(uint32_t),
+                   "intern_m_key too small for T1M save_off");
     uint8_t* const restrict kinds = tile->kind + seg_base;
     const uint8_t* const restrict lens = tile->tok_len + seg_base;
     uint32_t* const restrict datas = tile->data + seg_base;
@@ -3231,7 +3366,6 @@ static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, con
     const __m512i vmask24_gen = _mm512_setr_epi64(
         -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000),
         -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
-    const __m256i vgen = _mm256_setr_epi64x(0LL, 0LL, 0LL, (long long)gen_hi);
     const __m512i vgen512 = _mm512_setr_epi64(
         0LL, 0LL, 0LL, (long long)gen_hi,
         0LL, 0LL, 0LL, (long long)gen_hi);
@@ -3242,98 +3376,121 @@ static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, con
     const uint8_t* t1_bytes = (const uint8_t*)eng->t1_sets;
     uint32_t t1_mask = eng->t1_mask;
     __m128i vmask128 = _mm_set1_epi32((int)t1_mask);
-    __m256i b_vk[BUSTER_WF_T1_MINI] __attribute__((aligned(64)));
-    uint32_t b_boff[BUSTER_WF_T1_MINI] __attribute__((aligned(64)));
-    uint32_t b_off[BUSTER_WF_T1_MINI] __attribute__((aligned(64)));
-    _Static_assert(BUSTER_WF_T1_MINI <= 32u, "miss_mask requires MINI <= 32");
-    WfT1BatchMissCtx mctx = { eng, seg_base, 0u, b_vk, b_off, b_boff };
+    uint32_t* const restrict save_off = (uint32_t*)tile->intern_m_key;
+    eng->stats.l1_hits += count;
 
-    for (uint32_t base = 0u; base < count; base += BUSTER_WF_T1_MINI)
+    for (uint32_t base = 0u; base < count; base += BUSTER_WF_T1M_CHUNK)
     {
-        const uint32_t n = (count - base) < BUSTER_WF_T1_MINI ? (count - base) : BUSTER_WF_T1_MINI;
+        const uint32_t n = (count - base) < BUSTER_WF_T1M_CHUNK ? (count - base) : BUSTER_WF_T1M_CHUNK;
         const uint16_t* const restrict ic = idxs + base;
-
         uint32_t j = 0u;
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (; j + 4u <= n; j += 4u)
+        uint64_t m64 = 0u;
+
+        if (BUSTER_LIKELY(n >= 16u))
         {
-            const uint32_t i0 = ic[j];
-            const uint32_t i1 = ic[j + 1u];
-            const uint32_t i2 = ic[j + 2u];
-            const uint32_t i3 = ic[j + 3u];
-            const uint32_t o0 = datas[i0];
-            const uint32_t o1 = datas[i1];
-            const uint32_t o2 = datas[i2];
-            const uint32_t o3 = datas[i3];
-            b_off[j] = o0;
-            b_off[j + 1u] = o1;
-            b_off[j + 2u] = o2;
-            b_off[j + 3u] = o3;
-            const __m256i vk0 = wf_load_key24_src(src + o0, lens[i0]);
-            const __m256i vk1 = wf_load_key24_src(src + o1, lens[i1]);
-            const __m256i vk2 = wf_load_key24_src(src + o2, lens[i2]);
-            const __m256i vk3 = wf_load_key24_src(src + o3, lens[i3]);
-            const __m512i z01 = _mm512_inserti64x4(_mm512_castsi256_si512(vk0), vk1, 1);
-            const __m512i z23 = _mm512_inserti64x4(_mm512_castsi256_si512(vk2), vk3, 1);
-            _mm512_store_si512((void*)(b_vk + j), _mm512_or_si512(z01, vgen512));
-            _mm512_store_si512((void*)(b_vk + j + 2u), _mm512_or_si512(z23, vgen512));
-            const __m512i v_lo = _mm512_shuffle_i64x2(z01, z23, 0x88);
-            const __m512i v_hi = _mm512_shuffle_i64x2(z01, z23, 0xdd);
-            const __m512i v_h1 = _mm512_aesenc_epi128(_mm512_add_epi64(v_lo, v_hi), v_hi);
-            const __m512i v_h2 = _mm512_aesenc_epi128(v_h1, vseed512);
-            const __m128i v_h4 = _mm512_castsi512_si128(_mm512_permutexvar_epi32(vidx048c, v_h2));
-            const __m128i v_b4 = _mm_slli_epi32(_mm_and_si128(v_h4, vmask128), 6);
-            _mm_store_si128((__m128i*)(b_boff + j), v_b4);
-            const uint64_t b01 = (uint64_t)_mm_cvtsi128_si64(v_b4);
-            const uint64_t b23 = (uint64_t)_mm_extract_epi64(v_b4, 1);
-            __builtin_prefetch(t1_bytes + (uint32_t)b01, 0, 3);
-            __builtin_prefetch(t1_bytes + (uint32_t)(b01 >> 32), 0, 3);
-            __builtin_prefetch(t1_bytes + (uint32_t)b23, 0, 3);
-            __builtin_prefetch(t1_bytes + (uint32_t)(b23 >> 32), 0, 3);
+            const uint32_t n4 = n & ~3u;
+            __m512i k0 = _mm512_setzero_si512();
+            __m512i k1 = _mm512_setzero_si512();
+            __m512i k2 = _mm512_setzero_si512();
+            __m512i k3 = _mm512_setzero_si512();
+            __m512i k4 = _mm512_setzero_si512();
+            __m512i k5 = _mm512_setzero_si512();
+            __m512i k6 = _mm512_setzero_si512();
+            __m512i k7 = _mm512_setzero_si512();
+            __m128i bo0 = _mm_setzero_si128();
+            __m128i bo1 = _mm_setzero_si128();
+            __m128i bo2 = _mm_setzero_si128();
+            __m128i bo3 = _mm_setzero_si128();
+#pragma clang loop vectorize(disable) unroll(disable)
+            for (uint32_t p = 0u; p < 16u; p += 4u)
+            {
+                __m512i nk0;
+                __m512i nk1;
+                const __m128i nbo = wf_t1m_hash4(
+                    src, datas, lens, ic + p, save_off + p, t1_bytes,
+                    vseed512, vidx048c, vmask128, &nk0, &nk1);
+                k0 = k2;
+                k1 = k3;
+                bo0 = bo1;
+                k2 = k4;
+                k3 = k5;
+                bo1 = bo2;
+                k4 = k6;
+                k5 = k7;
+                bo2 = bo3;
+                k6 = nk0;
+                k7 = nk1;
+                bo3 = nbo;
+            }
+#pragma clang loop vectorize(disable) unroll(disable)
+            for (; j + 16u < n4; j += 4u)
+            {
+                __m512i nk0;
+                __m512i nk1;
+                const __m128i nbo = wf_t1m_hash4(
+                    src, datas, lens, ic + j + 16u, save_off + j + 16u, t1_bytes,
+                    vseed512, vidx048c, vmask128, &nk0, &nk1);
+                const uint32_t both = wf_t1m_probe4_both(
+                    t1_bytes, bo0, k0, k1, vgen512, vmask24_gen, datas, kinds, ic + j);
+                const uint32_t m4 = _pext_u32(both, 0x10101010u);
+                k0 = k2;
+                k1 = k3;
+                bo0 = bo1;
+                k2 = k4;
+                k3 = k5;
+                bo1 = bo2;
+                k4 = k6;
+                k5 = k7;
+                bo2 = bo3;
+                k6 = nk0;
+                k7 = nk1;
+                bo3 = nbo;
+                m64 |= (uint64_t)m4 << j;
+            }
+#pragma clang loop vectorize(disable) unroll(disable)
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                const uint32_t both = wf_t1m_probe4_both(
+                    t1_bytes, bo0, k0, k1, vgen512, vmask24_gen, datas, kinds, ic + j);
+                const uint32_t m4 = _pext_u32(both, 0x10101010u);
+                k0 = k2;
+                k1 = k3;
+                bo0 = bo1;
+                k2 = k4;
+                k3 = k5;
+                bo1 = bo2;
+                k4 = k6;
+                k5 = k7;
+                bo2 = bo3;
+                m64 |= (uint64_t)m4 << j;
+                j += 4u;
+            }
         }
 #pragma clang loop vectorize(disable) unroll(disable)
         for (; j < n; j += 1u)
         {
             const uint32_t idx = ic[j];
             const uint32_t o = datas[idx];
+            save_off[j] = o;
             const __m256i vk = wf_load_key24_src(src + o, lens[idx]);
             const uint32_t boff = ((uint32_t)wf_t1_hash24_ymm(vk) & t1_mask) << 6;
-            __builtin_prefetch(t1_bytes + boff, 0, 3);
-            b_vk[j] = _mm256_or_si256(vk, vgen);
-            b_boff[j] = boff;
-            b_off[j] = o;
+            const uint32_t miss = wf_t1m_probe1(
+                t1_bytes, boff, _mm512_broadcast_i64x4(vk), vgen512, vmask24_gen, datas, kinds, idx);
+            m64 |= (uint64_t)miss << j;
         }
-
-        uint32_t miss_mask = 0u;
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (uint32_t k = 0u; k < n; k += 1u)
+        if (BUSTER_UNLIKELY(m64 != 0u))
         {
-            const WfT1Set* const st = (const WfT1Set*)(t1_bytes + b_boff[k]);
-            const __m512i vset = _mm512_load_si512((const void*)st);
-            const __m512i vk2 = _mm512_broadcast_i64x4(b_vk[k]);
-            const uint32_t d = (uint32_t)_mm512_test_epi64_mask(_mm512_xor_si512(vset, vk2), vmask24_gen);
-            const uint32_t w0_miss = (d & 0x0fu) != 0u;
-            const uint32_t miss = (uint32_t)((d & (0u - w0_miss)) >= 16u);
-            uint64_t dk = 0u;
-            memcpy(&dk, &st->w[w0_miss].data, sizeof(dk));
-            const uint32_t idx = ic[k];
-            datas[idx] = (uint32_t)dk;
-            kinds[idx] = (uint8_t)(dk >> 32);
-            miss_mask |= miss << k;
-        }
-
-        if (BUSTER_UNLIKELY(miss_mask != 0u))
-        {
-            wf_intern_resolve_t1_mask_cold(&mctx, ic, miss_mask);
+            wf_intern_resolve_t1_mask_cold(eng, seg_base, ic, save_off, m64, false);
             t1_bytes = (const uint8_t*)eng->t1_sets;
             t1_mask = eng->t1_mask;
             vmask128 = _mm_set1_epi32((int)t1_mask);
         }
     }
-    eng->stats.l1_hits += (count - mctx.total_misses);
 }
 
-// Batch-persist 2-way T1M interner with fused branchless is_macro_bits tagging (zero single-TU hot-FE cost).
+// Batch-persist 2-way T1M interner with fused branchless is_macro_bits tagging (~1.1 KiB). Uses hot
+// L1D stack scratch, skips 512-bit hash setup when n < 4 (62-75% of Lua/musl calls), and prefetches
+// all items before probing via folded vpternlogq(mem) + shared preserve_most miss resolver.
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_intern_batch_t1_2w_mac(
     WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
@@ -3348,117 +3505,70 @@ static __attribute__((noinline)) void wf_intern_batch_t1_2w_mac(
     const __m512i vmask24_gen = _mm512_setr_epi64(
         -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000),
         -1LL, -1LL, -1LL, (long long)UINT64_C(0xffff000000000000));
-    const __m256i vgen = _mm256_setr_epi64x(0LL, 0LL, 0LL, (long long)gen_hi);
     const __m512i vgen512 = _mm512_setr_epi64(
         0LL, 0LL, 0LL, (long long)gen_hi,
         0LL, 0LL, 0LL, (long long)gen_hi);
-    const __m512i vseed512 = _mm512_broadcast_i32x4(_mm_set_epi64x(
-        (long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0x9e3779b97f4a7c15)));
-    const __m512i vidx048c = _mm512_setr_epi32(0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-
     const uint8_t* t1_bytes = (const uint8_t*)eng->t1_sets;
     uint32_t t1_mask = eng->t1_mask;
-    __m128i vmask128 = _mm_set1_epi32((int)t1_mask);
     __m256i b_vk[BUSTER_WF_T1_MINI] __attribute__((aligned(64)));
     uint32_t b_boff[BUSTER_WF_T1_MINI] __attribute__((aligned(64)));
-    uint32_t b_off[BUSTER_WF_T1_MINI] __attribute__((aligned(64)));
-    WfT1BatchMissCtx mctx = { eng, seg_base, 0u, b_vk, b_off, b_boff };
+    uint32_t save_off[BUSTER_WF_T1_MINI] __attribute__((aligned(64)));
+    eng->stats.l1_hits += count;
 
     for (uint32_t base = 0u; base < count; base += BUSTER_WF_T1_MINI)
     {
         const uint32_t n = (count - base) < BUSTER_WF_T1_MINI ? (count - base) : BUSTER_WF_T1_MINI;
         const uint16_t* const restrict ic = idxs + base;
-
         uint32_t j = 0u;
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (; j + 4u <= n; j += 4u)
+        if (n >= 4u)
         {
-            const uint32_t i0 = ic[j];
-            const uint32_t i1 = ic[j + 1u];
-            const uint32_t i2 = ic[j + 2u];
-            const uint32_t i3 = ic[j + 3u];
-            const uint32_t o0 = datas[i0];
-            const uint32_t o1 = datas[i1];
-            const uint32_t o2 = datas[i2];
-            const uint32_t o3 = datas[i3];
-            b_off[j] = o0;
-            b_off[j + 1u] = o1;
-            b_off[j + 2u] = o2;
-            b_off[j + 3u] = o3;
-            const __m256i vk0 = wf_load_key24_src(src + o0, lens[i0]);
-            const __m256i vk1 = wf_load_key24_src(src + o1, lens[i1]);
-            const __m256i vk2 = wf_load_key24_src(src + o2, lens[i2]);
-            const __m256i vk3 = wf_load_key24_src(src + o3, lens[i3]);
-            const __m512i z01 = _mm512_inserti64x4(_mm512_castsi256_si512(vk0), vk1, 1);
-            const __m512i z23 = _mm512_inserti64x4(_mm512_castsi256_si512(vk2), vk3, 1);
-            _mm512_store_si512((void*)(b_vk + j), _mm512_or_si512(z01, vgen512));
-            _mm512_store_si512((void*)(b_vk + j + 2u), _mm512_or_si512(z23, vgen512));
-            const __m512i v_lo = _mm512_shuffle_i64x2(z01, z23, 0x88);
-            const __m512i v_hi = _mm512_shuffle_i64x2(z01, z23, 0xdd);
-            const __m512i v_h1 = _mm512_aesenc_epi128(_mm512_add_epi64(v_lo, v_hi), v_hi);
-            const __m512i v_h2 = _mm512_aesenc_epi128(v_h1, vseed512);
-            const __m128i v_h4 = _mm512_castsi512_si128(_mm512_permutexvar_epi32(vidx048c, v_h2));
-            const __m128i v_b4 = _mm_slli_epi32(_mm_and_si128(v_h4, vmask128), 6);
-            _mm_store_si128((__m128i*)(b_boff + j), v_b4);
-            const uint64_t b01 = (uint64_t)_mm_cvtsi128_si64(v_b4);
-            const uint64_t b23 = (uint64_t)_mm_extract_epi64(v_b4, 1);
-            __builtin_prefetch(t1_bytes + (uint32_t)b01, 0, 3);
-            __builtin_prefetch(t1_bytes + (uint32_t)(b01 >> 32), 0, 3);
-            __builtin_prefetch(t1_bytes + (uint32_t)b23, 0, 3);
-            __builtin_prefetch(t1_bytes + (uint32_t)(b23 >> 32), 0, 3);
+            const __m512i vseed512 = _mm512_broadcast_i32x4(_mm_set_epi64x(
+                (long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0x9e3779b97f4a7c15)));
+            const __m512i vidx048c = _mm512_setr_epi32(0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            const __m128i vmask128 = _mm_set1_epi32((int)t1_mask);
+            __m512i* const restrict b_vk512 = (__m512i*)b_vk;
+            __m128i* const restrict b_bo128 = (__m128i*)b_boff;
+#pragma clang loop vectorize(disable) unroll(disable)
+            for (; j + 4u <= n; j += 4u)
+            {
+                __m512i z01;
+                __m512i z23;
+                const __m128i v_b4 = wf_t1m_hash4(
+                    src, datas, lens, ic + j, save_off + j, t1_bytes,
+                    vseed512, vidx048c, vmask128, &z01, &z23);
+                b_vk512[j >> 1] = z01;
+                b_vk512[(j >> 1) + 1u] = z23;
+                b_bo128[j >> 2] = v_b4;
+            }
         }
 #pragma clang loop vectorize(disable) unroll(disable)
         for (; j < n; j += 1u)
         {
             const uint32_t idx = ic[j];
             const uint32_t o = datas[idx];
+            save_off[j] = o;
             const __m256i vk = wf_load_key24_src(src + o, lens[idx]);
             const uint32_t boff = ((uint32_t)wf_t1_hash24_ymm(vk) & t1_mask) << 6;
             __builtin_prefetch(t1_bytes + boff, 0, 3);
-            b_vk[j] = _mm256_or_si256(vk, vgen);
+            b_vk[j] = vk;
             b_boff[j] = boff;
-            b_off[j] = o;
         }
-
         uint32_t miss_mask = 0u;
 #pragma clang loop vectorize(disable) unroll(disable)
         for (uint32_t k = 0u; k < n; k += 1u)
         {
-            const WfT1Set* const st = (const WfT1Set*)(t1_bytes + b_boff[k]);
-            const __m512i vset = _mm512_load_si512((const void*)st);
-            const __m512i vk2 = _mm512_broadcast_i64x4(b_vk[k]);
-            const uint32_t d = (uint32_t)_mm512_test_epi64_mask(_mm512_xor_si512(vset, vk2), vmask24_gen);
-            const uint32_t w0_miss = (d & 0x0fu) != 0u;
-            const uint32_t miss = (uint32_t)((d & (0u - w0_miss)) >= 16u);
-            uint64_t dk = 0u;
-            memcpy(&dk, &st->w[w0_miss].data, sizeof(dk));
             const uint32_t idx = ic[k];
-            const uint32_t id = (uint32_t)dk;
-            datas[idx] = id;
-            kinds[idx] = wf_batch_tag_macro_kind(mac_bits, id, (uint8_t)(dk >> 32));
+            const uint32_t miss = wf_t1m_probe1_mac(
+                t1_bytes, b_boff[k], _mm512_broadcast_i64x4(b_vk[k]), vgen512, vmask24_gen, datas, kinds, mac_bits, idx);
             miss_mask |= miss << k;
         }
-
         if (BUSTER_UNLIKELY(miss_mask != 0u))
         {
-            wf_intern_resolve_t1_mask_cold(&mctx, ic, miss_mask);
-            if (BUSTER_LIKELY(!eng->failed))
-            {
-                uint32_t rm = miss_mask;
-                while (rm != 0u)
-                {
-                    const uint32_t bit = (uint32_t)__builtin_ctz(rm);
-                    rm &= rm - 1u;
-                    const uint32_t idx = ic[bit];
-                    kinds[idx] = wf_batch_tag_macro_kind(mac_bits, datas[idx], kinds[idx]);
-                }
-            }
+            wf_intern_resolve_t1_mask_cold(eng, seg_base, ic, save_off, (uint64_t)miss_mask, true);
             t1_bytes = (const uint8_t*)eng->t1_sets;
             t1_mask = eng->t1_mask;
-            vmask128 = _mm_set1_epi32((int)t1_mask);
         }
     }
-    eng->stats.l1_hits += (count - mctx.total_misses);
 }
 
 // Dedicated 512-bit ZMM Tier-1L batch interner for >24B identifiers (zero T1 pollution!).

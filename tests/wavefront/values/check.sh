@@ -33,11 +33,18 @@
 # sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
-# str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
-# str_int.c stringizes hex, octal and binary constants written in an argument, which keep their spelling (#5448).
+# line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007, 0010, 0009 and a
+# 70-zero spelling) against clang (#5448).
+# str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
+# arguments and replacement lists and through nested expanded operands (#5448).
+# str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
+# spelling at every macro level (#5448).
 # str_lit.c stringizes literals the engine keeps in its pools (suffixed and wide integers, floating constants, u, U and
-# negative character constants), which keep their exact spelling at every macro level (#5448).
-# str_prefix.c stringizes string literals, which keep their encoding prefix and spacing (#5448).
+# negative character constants, and plain integers and character constants in a replacement list), which keep their
+# exact spelling at every macro level (#5448); check.sh also generates a non-stringizing 138,240-literal TU to check
+# that ordinary 32-bit macro-body literals do not consume the fixed i64 pool.
+# str_prefix.c stringizes string literals, which keep their encoding prefix and spacing, in arguments and replacement
+# lists (#5448).
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
 # ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
@@ -91,6 +98,7 @@ fold_reloc
 hide_chain
 holes
 if_depth
+line
 lit_prefix
 literals
 local_init
@@ -144,6 +152,7 @@ expr_depth
 fold64
 fold_reloc
 hide_chain
+line
 lit_prefix
 local_init
 macro_nest
@@ -691,6 +700,16 @@ status=0
 "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
 if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
     echo "stray: a non-ASCII identifier was not refused with the engine's diagnostic (exit $status)"
+    bad=$((bad + 1))
+fi
+# A leading-zero or character literal in a macro body must keep its spelling without charging the fixed i64 pool
+# when no `#` ever stringizes it (#5448 review): 1,080 function-like macros x 128 `0x1` tokens = 138,240 > the pool.
+awk 'BEGIN { for (i = 0; i < 1080; i++) { e = "0x1"; for (j = 1; j < 128; j++) e = e " + 0x1"; print "#define H" i "() (" e ")"; print "#if H" i "() != 128"; print "#error bad"; print "#endif" } print "int str_pool_main(void) { return 0; }" }' > "$out/str_pool.c"
+if ! "$clang" -nostdinc -w -c "$out/str_pool.c" -o "$out/str_pool-clang.o"; then
+    echo "str_pool: clang refuses the generated non-stringizing hex macros"
+    bad=$((bad + 1))
+elif ! timeout 30 "$cc" -nostdinc -w -c "$out/str_pool.c" -o "$out/str_pool-wf.o" 2> "$out/str_pool.txt"; then
+    echo "str_pool: a non-stringizing hex macro charged the i64 literal pool ($(head -1 "$out/str_pool.txt"))"
     bad=$((bad + 1))
 fi
 refuse_bad=0

@@ -155,6 +155,7 @@ enum WfTokKind
     WF_TOK_CHAR = 4,
     WF_TOK_INT64 = 5,
     WF_TOK_FLOAT = 6,
+    WF_TOK_SPELL = 7,
 
     WF_TOK_LPAREN = 16,
     WF_TOK_RPAREN = 17,

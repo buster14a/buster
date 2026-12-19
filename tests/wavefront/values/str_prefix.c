@@ -7,6 +7,9 @@
 #define XSTR(a) STR(a)
 #define ID(a) a
 #define WIDE L"w"
+#define U8STR u8"y"
+#define USTR u"x"
+#define USTR2 U"z"
 #define CALL STR(L"c")
 
 const char* sp_strs[] = {
@@ -26,6 +29,10 @@ const char* sp_strs[] = {
     XSTR(ID(u"k")),
     XSTR(u8"q"),
     CALL,
+    XSTR(U8STR),
+    XSTR(USTR),
+    XSTR(USTR2),
+    XSTR(ID(U8STR)),
 };
 unsigned long sp_count = sizeof(sp_strs) / sizeof(sp_strs[0]);
 
