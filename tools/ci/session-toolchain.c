@@ -488,6 +488,10 @@ static void select_bootstrap_compiler(void)
         {
             die("can't find a bootstrap C compiler (cc or clang)");
         }
+        if (setenv("BUSTER_BOOTSTRAP_COMPILER", bootstrap_compiler, 1) != 0)
+        {
+            die("can't export BUSTER_BOOTSTRAP_COMPILER");
+        }
     }
 }
 

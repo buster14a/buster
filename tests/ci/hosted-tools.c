@@ -1301,6 +1301,55 @@ int main(void)
     {
         fail("a clang outside the hosted toolchain was taken for it");
     }
+    char* gcc_path = capture("command -v gcc");
+    if (gcc_path == NULL || gcc_path[0] == 0)
+    {
+        fail("the GCC-only nested helper fixture needs gcc on PATH");
+    }
+    char bootstrap_source[PATH_MAX];
+    char bootstrap_tools[PATH_MAX];
+    char bootstrap_bin[PATH_MAX];
+    char bootstrap_clang[PATH_MAX];
+    char bootstrap_installer[PATH_MAX];
+    char bootstrap_installed[PATH_MAX];
+    char bootstrap_log[PATH_MAX];
+    char clang_marker[PATH_MAX];
+    char clang_script[PATH_MAX + 128];
+    snprintf(bootstrap_source, sizeof(bootstrap_source), "%s/bootstrap-source", work);
+    snprintf(bootstrap_tools, sizeof(bootstrap_tools), "%s/bootstrap-tools", work);
+    snprintf(bootstrap_bin, sizeof(bootstrap_bin), "%s/bootstrap-bin", work);
+    snprintf(bootstrap_clang, sizeof(bootstrap_clang), "%s/clang", bootstrap_bin);
+    snprintf(bootstrap_installer, sizeof(bootstrap_installer), "%s/install-hosted-tools", bootstrap_tools);
+    snprintf(bootstrap_installed, sizeof(bootstrap_installed), "%s/bootstrap-installed", work);
+    snprintf(bootstrap_log, sizeof(bootstrap_log), "%s/bootstrap-install.log", work);
+    snprintf(clang_marker, sizeof(clang_marker), "%s/clang-invoked", work);
+    snprintf(clang_script, sizeof(clang_script), "#!/bin/sh\necho invoked >> '%s'\nexit 99\n", clang_marker);
+    if (run("mkdir -p '%s/tools/ci' '%s/tools/performance' '%s' '%s'", bootstrap_source, bootstrap_source, bootstrap_tools, bootstrap_bin) != 0 ||
+        run("cp '%s' '%s/tools/ci/hosted-tools.lock' && cp 'tools/ci/hosted-release.c' '%s/tools/ci/hosted-release.c' && "
+            "cp 'tools/performance/core.c' '%s/tools/performance/core.c' && "
+            "cp 'tools/ci/setup-build-tools.c' '%s/tools/ci/setup-build-tools.c' && "
+            "cp 'tools/ci/install-hosted-tools.c' '%s/tools/ci/install-hosted-tools.c'",
+            lock_path, bootstrap_source, bootstrap_source, bootstrap_source, bootstrap_source, bootstrap_source) != 0 ||
+        !write_executable(bootstrap_clang, clang_script) ||
+        run("'%s' -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o '%s'",
+            gcc_path, bootstrap_installer) != 0)
+    {
+        fail("cannot prepare the GCC-only nested helper fixture");
+    }
+    if (run("BUSTER_SOURCE_ROOT='%s' BUSTER_BOOTSTRAP_COMPILER='%s' BUSTER_HOSTED_RELEASES='%s' PATH='%s:%s' '%s' '%s' > '%s' 2>&1",
+            bootstrap_source, gcc_path, real_inputs, bootstrap_bin, old_path != NULL ? old_path : "/usr/bin:/bin",
+            bootstrap_installer, bootstrap_installed, bootstrap_log) != 0 ||
+        !directory_exists(bootstrap_installed) || path_exists(clang_marker))
+    {
+        char* log = slurp(bootstrap_log);
+        if (log != NULL)
+        {
+            fputs(log, stderr);
+            free(log);
+        }
+        fail("GCC-only nested helper discovery invoked Clang or failed");
+    }
+    free(gcc_path);
     char runtime_archive[PATH_MAX];
     snprintf(runtime_archive, sizeof(runtime_archive), "%s/lib/clang/23/lib/test/libclang_rt.fuzzer_no_main.a", llvm);
     (void)unlink(runtime_archive);
@@ -1322,7 +1371,7 @@ int main(void)
     {
         fail("incomplete install was accepted or published");
     }
-    printf("hosted-tools: extraction, relocation, runtime probes, the toolchain identity and incomplete-publication fixtures passed\n");
+    printf("hosted-tools: extraction, relocation, runtime probes, GCC-only nested helper discovery, the toolchain identity and incomplete-publication fixtures passed\n");
     free(pin);
     free(llvm_digest);
     free(wild_digest);

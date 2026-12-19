@@ -330,6 +330,12 @@ static bool resolve_tools(void)
     return found;
 }
 
+static void bootstrap_compiler(char* out, size_t capacity)
+{
+    const char* configured = getenv("BUSTER_BOOTSTRAP_COMPILER");
+    format_text(out, capacity, "%s", configured != NULL && configured[0] != 0 ? configured : "clang");
+}
+
 static bool resolve_release_tool(void)
 {
     bool ok = true;
@@ -351,8 +357,10 @@ static bool resolve_release_tool(void)
         {
             close(descriptor);
             (void)unlink(template);
+            char compiler[PATH_MAX];
+            bootstrap_compiler(compiler, sizeof(compiler));
             char* arguments[] = {
-                "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
+                compiler, "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
                 source, "-o", template, NULL
             };
             int status = run_command(arguments, -1);
@@ -420,8 +428,10 @@ static void run_setup_build_tools(const char* parent)
         }
         close(descriptor);
         (void)unlink(temporary);
+        char compiler[PATH_MAX];
+        bootstrap_compiler(compiler, sizeof(compiler));
         char* compile_arguments[] = {
-            "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
+            compiler, "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
             source, "-o", temporary, NULL
         };
         int status = run_command(compile_arguments, -1);
