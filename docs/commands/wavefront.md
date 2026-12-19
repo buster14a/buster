@@ -604,9 +604,12 @@ compiled them all.
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
     name cut before `(`, `#if`/`#ifdef`/`#elif`/`#undef` lines, spliced `#endif`/`#else`/`#elif` in skipped
-    groups, splices between tokens and in strings, `__LINE__` on and after each kind, and 64 records of each of
-    four kinds whose splices reach every lane of a 64-byte block. `check.sh` also builds `splice_token_crlf`, a CRLF
-    copy it writes, with the same harness; both run at every tile target from 16 to 80.
+    groups, comments between `#` and a directive name (active and skipped, including one across lines and one
+    around a spliced name), splices between tokens and in strings, `__LINE__` on and after each kind, and 64 records
+    of each of four kinds whose splices reach every lane of a 64-byte block. `check.sh` also builds
+    `splice_token_crlf`, a CRLF copy it writes, with the same harness; both run at every tile target from 16 to 80.
+    Its `splice_5308` cases compile with the wavefront driver, clang and gcc and compare exit status and global symbol
+    sets (#5308).
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -972,6 +975,11 @@ a token moves to that token's end, and one between a directive's `#` and the end
 keeps the physical line clang gives `__LINE__`, and every handler sees an unbroken `#name`. A read-only mapped
 source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303), a splice inside `*/`
 that no rewrite reaches, and #5293's continuation lines in skipped groups are not covered.
+
+Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
+tab), splices and block comments (whose newlines phase 3 replaces with a space). `wf_skip_hash_gap_cold` skips those
+out of line, on a skipped group's candidate or a slow active directive that has one of the rare bytes after its `#`.
+`wf_splice_rewrite_cold` uses the same gap before moving a name splice in front of the `#` (#5308).
 
 The lexer round's end also stops a round that gave back every token it lexed (`wf_lex_tile`, as at a directive):
 before #5312's fix a round with one slot left that held only `10` of `10\⏎;` or `7` of `7 /` gave it back forever.

@@ -74,6 +74,8 @@
 # array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
 # creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
+# The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
+# exit status and global symbols with clang's and gcc's, LF and CRLF.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -235,6 +237,70 @@ for unit in $units; do
     cat "$out/$unit.msg"
     if [ -e "$out/$unit.bad" ]; then bad=$((bad + 1)); fi
 done
+# #5308: directive names after phase-2 splices and after phase-3 whitespace or comments between '#' and the name, in
+# skipped and active groups, LF and CRLF. Compiling with the wavefront driver must match clang and gcc in both exit
+# status and global symbol set.
+if command -v gcc > /dev/null 2>&1 && command -v nm > /dev/null 2>&1; then
+    splice_dir="$out/splice_5308"
+    mkdir -p "$splice_dir"
+    splice_check()
+    {
+        name=$1
+        text=$2
+        printf '%b' "$text" > "$splice_dir/$name.c"
+        crlf "$splice_dir/$name.c" "$splice_dir/${name}_crlf.c"
+        for variant in "$name" "${name}_crlf"; do
+            for tool in wf clang gcc; do
+                case "$tool" in
+                    wf) exe="$cc" ;;
+                    clang) exe="$clang" ;;
+                    gcc) exe=gcc ;;
+                esac
+                rc=0
+                "$exe" -std=c17 -w -c "$splice_dir/$variant.c" -o "$splice_dir/$variant.$tool.o" > "$splice_dir/$variant.$tool.log" 2>&1 || rc=$?
+                printf '%s\n' "$rc" > "$splice_dir/$variant.$tool.rc"
+                if [ "$rc" -eq 0 ]; then
+                    nm -g --defined-only "$splice_dir/$variant.$tool.o" | awk '{print $NF}' | LC_ALL=C sort > "$splice_dir/$variant.$tool.syms"
+                else
+                    : > "$splice_dir/$variant.$tool.syms"
+                fi
+            done
+            if ! cmp -s "$splice_dir/$variant.wf.rc" "$splice_dir/$variant.clang.rc" ||
+               ! cmp -s "$splice_dir/$variant.wf.syms" "$splice_dir/$variant.clang.syms" ||
+               ! cmp -s "$splice_dir/$variant.wf.rc" "$splice_dir/$variant.gcc.rc" ||
+               ! cmp -s "$splice_dir/$variant.wf.syms" "$splice_dir/$variant.gcc.syms"; then
+                echo "splice_5308 $variant: exit status or defined symbols differ from clang/gcc"
+                echo "  statuses: wavefront $(cat "$splice_dir/$variant.wf.rc") clang $(cat "$splice_dir/$variant.clang.rc") gcc $(cat "$splice_dir/$variant.gcc.rc")"
+                echo "  symbols: wavefront [$(tr '\n' ' ' < "$splice_dir/$variant.wf.syms")] clang [$(tr '\n' ' ' < "$splice_dir/$variant.clang.syms")] gcc [$(tr '\n' ' ' < "$splice_dir/$variant.gcc.syms")]"
+                bad=$((bad + 1))
+            fi
+        done
+    }
+    splice_check split '#if 0\n#endi\\\nf\nint good;\n'
+    splice_check split_hash '#if 0\n#\\\nendif\nint good;\n'
+    splice_check split_else '#if 0\nint bad;\n#el\\\nse\nint good;\n#endif\n'
+    splice_check split_elif '#if 0\nint bad;\n#e\\\nlif 1\nint good;\n#endif\n'
+    splice_check split_nested '#if 0\n#if 1\nint bad;\n#endi\\\nf\nint bad2;\n#el\\\nse\nint good;\n#endif\n'
+    splice_check split_double '#if 0\n#en\\\n\\\ndif\nint good;\n'
+    splice_check split_double_hash '#if 0\n#\\\n\\\nendif\nint good;\n'
+    splice_check split_spaced '#if 0\n  #  endi\\\nf\nint good;\n'
+    splice_check split_ifdef '#if 0\n#ifd\\\nef X\nint bad;\n#endif\nint good;\n'
+    splice_check split_boundary '#if 0\n/*.....................................................*/\n#endi\\\nf\nint good;\n'
+    splice_check split_boundary_hash '#if 0\n/*..........................................................*/\n#endi\\\nf\nint good;\n'
+    splice_check negative_5293 '#if 0\n#define X 1 \\\n#endif\nint bad;\n#endif\nint good;\n'
+    splice_check positive_5293 '#if 0\n  /* c */ \\\n  #endif\nint good;\n'
+    splice_check gap_ff '#if 0\n#\fendif\nint good;\n'
+    splice_check gap_vt '#if 0\n#\vendif\nint good;\n'
+    splice_check gap_comment '#if 0\n#/* c */endif\nint good;\n'
+    splice_check gap_comment_ml '#if 0\n#/* c\nd */endif\nint good;\n'
+    splice_check gap_comment_else '#if 0\nint bad;\n#\f/* c */el\\\nif 1\nint good;\n#endif\n'
+    splice_check gap_comment_nested '#if 0\n#/* c */if 1\nint bad;\n#/* c */endi\\\nf\nint bad2;\n#/* c */el\\\nse\nint good;\n#endif\n'
+    splice_check gap_comment_splice '#if 0\n#/\\\n*c*/endif\nint good;\n'
+    splice_check gap_line_comment '#if 0\n#// endif\n#endif\nint good;\n'
+    splice_check active_comment_if '#/* c */if 1\nint good;\n#\f/* c */endif\n'
+    splice_check active_comment_define '#/* c */define X 1\nint good = X;\n'
+    splice_check active_split_comment '#/* c */def\\\nine X 1\nint good = X;\n'
+fi
 if command -v nm > /dev/null 2>&1; then
     for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do
         if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept must be STB_LOCAL in the object"; bad=$((bad + 1)); fi

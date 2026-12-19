@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Backslash-newline splices that fall inside a token, a comment opener or a directive name (C17 5.1.1.2 phase 2,
-// #5312, #5308). Each one must join what it cuts, as clang does, and __LINE__ must read clang's line on
-// and after the spliced line. Splices between tokens and inside string literals keep their meaning. check.sh also
-// builds a CRLF copy of this file and compares both with clang at every tile target from 16 to 80.
+// #5312, #5308), and comments or horizontal whitespace between '#' and a directive name (phase 3). Each one must
+// join what it cuts, as clang does, and __LINE__ must read clang's line on and after the spliced line. Splices
+// between tokens and inside string literals keep their meaning. check.sh also builds a CRLF copy of this file and
+// compares both with clang at every tile target from 16 to 80.
 // splice_token_main.c prints every function's value. #5293's splices in skipped groups are splice_skip.c's.
 
 #include <stdd\
@@ -198,6 +199,38 @@ int tk_skip_ifdef(void) { return 0; }
 #else
 int tk_skip_ifdef(void) { return 1; }
 #endif
+
+// Comments between a skipped group's '#' and directive name, and comments around a splice in the name (#5308).
+#if 0
+#/* c */endif
+int tk_gap_comment(void) { return 1; }
+#if 0
+int tk_gap_else(void) { return 0; }
+#/* c */el\
+se
+int tk_gap_else(void) { return 1; }
+#endif
+#if 0
+int tk_gap_nested(void) { return 0; }
+#/* multi
+line */if 1
+int tk_gap_nested(void) { return 0; }
+#/* c */en\
+dif
+int tk_gap_nested(void) { return 0; }
+#/* c */el\
+se
+int tk_gap_nested(void) { return 1; }
+#endif
+// Comments between '#' and a directive name in active text.
+#/*c*/if 1
+int tk_gap_active(void) { return 1; }
+#/*c*/else
+int tk_gap_active(void) { return 0; }
+#/*c*/endif
+#/*c*/def\
+ine TK_GAP_DEF 7
+int tk_gap_define(void) { return TK_GAP_DEF; }
 
 // Splices between tokens and inside string literals keep their meaning.
 int tk_between(void) { int a = 2; return a + \
