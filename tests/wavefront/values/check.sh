@@ -31,6 +31,7 @@
 # brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
 # and beyond, with and without a local per level, where the tile's byte brace depth reaches the control stack's 255
 # sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
+# An unmatched ')' or '}' is refused as an unmatched closing delimiter, not as a nesting-depth limit (#5468).
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007, 0010, 0009 and a
@@ -802,6 +803,23 @@ for depth in 254 255 256 257 300 511 512 1000; do
         fi
     done
 done
+closer_bad=0
+printf 'int f(void) { return 1); }\n' > "$out/unmatched_paren.c"
+if ! "$clang" -w -c "$out/unmatched_paren.c" -o "$out/unmatched_paren.o" 2> /dev/null; then :; else echo "unmatched closer: clang accepts unmatched ')'"; closer_bad=$((closer_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/unmatched_paren.c" -o "$out/unmatched_paren.o" 2> "$out/unmatched_paren.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -qF "unmatched closing ')'" "$out/unmatched_paren.txt" || grep -qF "parentheses nested" "$out/unmatched_paren.txt"; then
+    echo "unmatched closer: ')' was not refused with its own diagnostic (exit $status)"
+    closer_bad=$((closer_bad + 1))
+fi
+printf 'int f(void) { return 1; } }\n' > "$out/unmatched_brace.c"
+if ! "$clang" -w -c "$out/unmatched_brace.c" -o "$out/unmatched_brace.o" 2> /dev/null; then :; else echo "unmatched closer: clang accepts unmatched '}'"; closer_bad=$((closer_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/unmatched_brace.c" -o "$out/unmatched_brace.o" 2> "$out/unmatched_brace.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -qF "unmatched closing '}'" "$out/unmatched_brace.txt" || grep -qF "braces nested" "$out/unmatched_brace.txt"; then
+    echo "unmatched closer: '}' was not refused with its own diagnostic (exit $status)"
+    closer_bad=$((closer_bad + 1))
+fi
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do
     (
@@ -828,5 +846,5 @@ while [ "$t" -le 80 ]; do
     if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $expr_bad expression depth cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$targets" -eq 0 ]
