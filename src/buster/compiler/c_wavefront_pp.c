@@ -98,19 +98,82 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
     }
     if (q < lim && src[q] == '\'')
     {
-        const WfCharConst cc = wf_char_const_cold(eng, src, q, lim);
-        result = (int64_t)(int32_t)cc.value;
+        // Fast path for the common one-character and simple-two-byte escapes. Multi-character, wide
+        // UTF-8 and long escapes still go through wf_char_const_cold.
+        if (q + 2u < lim && src[q + 1u] != '\\' && src[q + 2u] == '\'')
+        {
+            const uint32_t v = (uint32_t)src[q + 1u];
+            result = (int64_t)(q != off ? v : (int32_t)(int8_t)v);
+        }
+        else if (q + 3u < lim && src[q + 1u] == '\\' && src[q + 3u] == '\'')
+        {
+            const uint8_t e = src[q + 2u];
+            uint32_t v = 0u;
+            bool simple = true;
+            switch (e)
+            {
+                case 'n': v = '\n'; break;
+                case 't': v = '\t'; break;
+                case 'r': v = '\r'; break;
+                case 'a': v = '\a'; break;
+                case 'b': v = '\b'; break;
+                case 'f': v = '\f'; break;
+                case 'v': v = '\v'; break;
+                case '\\': v = '\\'; break;
+                case '\'': v = '\''; break;
+                case '"': v = '"'; break;
+                case '?': v = '?'; break;
+                case '0':
+                case '1':
+                case '2':
+                case '3':
+                case '4':
+                case '5':
+                case '6':
+                case '7': v = (uint32_t)(e - '0'); break;
+                default: simple = false; break;
+            }
+            result = simple ? (int64_t)(int32_t)v : (int64_t)(int32_t)wf_char_const_cold(eng, src, q, lim).value;
+        }
+        else
+        {
+            const WfCharConst cc = wf_char_const_cold(eng, src, q, lim);
+            result = (int64_t)(int32_t)cc.value;
+        }
     }
     else
     {
+        // A SPELL integer is a suffixless leading-zero decimal, hex, octal or binary constant: its spelling is
+        // identifier characters only (no exponent sign or dot).
         uint64_t end = off;
-        while (end < lim && (wf_ident_char_lut[src[end]] != 0u || src[end] == '.' ||
-                             ((src[end] == '+' || src[end] == '-') && end > off &&
-                              (src[end - 1u] == 'e' || src[end - 1u] == 'E' || src[end - 1u] == 'p' || src[end - 1u] == 'P'))))
+        while (end < lim && wf_ident_char_lut[src[end]] != 0u)
         {
             end += 1u;
         }
-        result = (int64_t)(int32_t)wf_parse_int_slow(src + off, (uint32_t)(end - off));
+        const uint32_t n = (uint32_t)(end - off);
+        uint32_t fast = 0u;
+        bool have = false;
+        if (n == 2u && src[off] == '0' && src[off + 1u] >= '0' && src[off + 1u] <= '7')
+        {
+            fast = (uint32_t)(src[off + 1u] - '0');
+            have = true;
+        }
+        else if (n >= 3u && n <= 10u && src[off] == '0' && (src[off + 1u] | 0x20u) == 'x')
+        {
+            uint32_t v = 0u;
+            uint32_t i = 2u;
+            while (i < n && wf_hex_lut[src[off + i]] != 0u)
+            {
+                v = (v << 4) | (uint32_t)(wf_hex_lut[src[off + i]] - 1u);
+                i += 1u;
+            }
+            if (i == n && (v & UINT32_C(0x80000000)) == 0u)
+            {
+                fast = v;
+                have = true;
+            }
+        }
+        result = (int64_t)(int32_t)(have ? fast : wf_parse_int_slow(src + off, n));
     }
     return result;
 }
@@ -7171,6 +7234,28 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
                 eng->i64_type[idx] = ty;
                 eng->i64_is_ll[idx] = (l_cnt >= 2u) ? 1u : 0u;
                 eng->i64_src[idx] = 0u;
+                // Keep the pasted spelling for `#` (#5448): the decimal lhs plus the suffix text.
+                uint8_t sbuf[32];
+                uint32_t sw = 0u;
+                uint8_t dig[12];
+                uint32_t nd = 0u;
+                uint32_t sv = cd;
+                do
+                {
+                    dig[nd++] = (uint8_t)('0' + (sv % 10u));
+                    sv /= 10u;
+                } while (sv != 0u);
+                for (uint32_t j = 0u; j < nd; j += 1u)
+                {
+                    sbuf[sw++] = dig[nd - 1u - j];
+                }
+                memcpy(sbuf + sw, sp, l2);
+                sw += l2;
+                const uint32_t loff = wf_src_arena_copy_literal_cold(eng, sbuf, sw, 0u);
+                if (!eng->failed)
+                {
+                    wf_lit_src_put(eng, eng->i64_src, idx, loff);
+                }
                 *out_k = WF_TOK_INT64;
                 *out_l = (uint8_t)(cl + l2);
                 *out_d = idx;

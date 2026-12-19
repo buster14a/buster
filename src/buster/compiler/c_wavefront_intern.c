@@ -3685,258 +3685,60 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
     }
 }
 
-static const uint8_t wf_hex_nib_lo[64] __attribute__((aligned(64))) = {
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-};
-static const uint8_t wf_hex_nib_hi[64] __attribute__((aligned(64))) = {
-    0x80, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-};
-
-// Isolated 2-ZMM-load 16-wide AVX-512 0xHH hex burst decoder across 128B using vpermi2b.
+// Marks a run of 4-byte 0xHH hex literals as WF_TOK_SPELL, keeping their source offset in data so `#` spells them
+// as written and `wf_restore_spelled_ints` decodes their value later (#5448); invalid hex falls back per token.
 BUSTER_WF_WARM_FE
 static uint32_t wf_parse_hex16_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
-                                     uint32_t* restrict datas, const uint16_t* restrict idxs,
-                                     uint32_t k4, uint32_t nint4p)
+                                     uint8_t* restrict kinds, const uint32_t* restrict datas,
+                                     const uint16_t* restrict idxs, uint32_t k4, uint32_t nint4p)
 {
-    const __m512i hlo = _mm512_load_si512((const void*)wf_hex_nib_lo);
-    const __m512i hhi = _mm512_load_si512((const void*)wf_hex_nib_hi);
-    const __m512i v_80 = _mm512_set1_epi8((char)0x80);
-    const __m512i v_0x_mask = _mm512_set1_epi32(0x0000dfff);
-    const __m512i v_0x_val = _mm512_set1_epi32(0x00005830);
-    const __m512i v_f0 = _mm512_set1_epi32(0x000000f0);
-    const __m512i v_dup4 = _mm512_setr_epi32(
-        0x00000000, 0x01010101, 0x02020202, 0x03030303,
-        0x04040404, 0x05050505, 0x06060606, 0x07070707,
-        0x08080808, 0x09090909, 0x0a0a0a0a, 0x0b0b0b0b,
-        0x0c0c0c0c, 0x0d0d0d0d, 0x0e0e0e0e, 0x0f0f0f0f);
-    const __m512i v_add0123 = _mm512_set1_epi32(0x03020100);
     while (k4 + 15u < nint4p)
     {
-        const uint32_t i0 = idxs[k4], i1 = idxs[k4 + 1u], i2 = idxs[k4 + 2u], i3 = idxs[k4 + 3u];
-        const uint32_t i4 = idxs[k4 + 4u], i5 = idxs[k4 + 5u], i6 = idxs[k4 + 6u], i7 = idxs[k4 + 7u];
-        const uint32_t i8 = idxs[k4 + 8u], i9 = idxs[k4 + 9u], i10 = idxs[k4 + 10u], i11 = idxs[k4 + 11u];
-        const uint32_t i12 = idxs[k4 + 12u], i13 = idxs[k4 + 13u], i14 = idxs[k4 + 14u], i15 = idxs[k4 + 15u];
-        if (((lens[i0] ^ 4u) | (lens[i1] ^ 4u) | (lens[i2] ^ 4u) | (lens[i3] ^ 4u) |
-                (lens[i4] ^ 4u) | (lens[i5] ^ 4u) | (lens[i6] ^ 4u) | (lens[i7] ^ 4u) |
-                (lens[i8] ^ 4u) | (lens[i9] ^ 4u) | (lens[i10] ^ 4u) | (lens[i11] ^ 4u) |
-                (lens[i12] ^ 4u) | (lens[i13] ^ 4u) | (lens[i14] ^ 4u) | (lens[i15] ^ 4u)) != 0u)
+        bool ok = true;
+        for (uint32_t j = 0u; j < 16u && ok; j += 1u)
+        {
+            const uint32_t idx = idxs[k4 + j];
+            const uint8_t* const p = src + datas[idx];
+            ok = lens[idx] == 4u && p[0] == '0' && (p[1] | 0x20u) == 'x' &&
+                 wf_hex_lut[p[2]] != 0u && wf_hex_lut[p[3]] != 0u;
+        }
+        if (!ok)
         {
             break;
         }
-        const uint32_t o0 = datas[i0];
-        const uint32_t d1 = datas[i1] - o0, d2 = datas[i2] - o0, d3 = datas[i3] - o0;
-        const uint32_t d4 = datas[i4] - o0, d5 = datas[i5] - o0, d6 = datas[i6] - o0, d7 = datas[i7] - o0;
-        const uint32_t d8 = datas[i8] - o0, d9 = datas[i9] - o0, d10 = datas[i10] - o0, d11 = datas[i11] - o0;
-        const uint32_t d12 = datas[i12] - o0, d13 = datas[i13] - o0, d14 = datas[i14] - o0, d15 = datas[i15] - o0;
-        uint32_t mx = d15;
-        if (d1 > mx)
+        for (uint32_t j = 0u; j < 16u; j += 1u)
         {
-            mx = d1;
+            kinds[idxs[k4 + j]] = WF_TOK_SPELL;
         }
-        if (d2 > mx)
-        {
-            mx = d2;
-        }
-        if (d3 > mx)
-        {
-            mx = d3;
-        }
-        if (d4 > mx)
-        {
-            mx = d4;
-        }
-        if (d5 > mx)
-        {
-            mx = d5;
-        }
-        if (d6 > mx)
-        {
-            mx = d6;
-        }
-        if (d7 > mx)
-        {
-            mx = d7;
-        }
-        if (d8 > mx)
-        {
-            mx = d8;
-        }
-        if (d9 > mx)
-        {
-            mx = d9;
-        }
-        if (d10 > mx)
-        {
-            mx = d10;
-        }
-        if (d11 > mx)
-        {
-            mx = d11;
-        }
-        if (d12 > mx)
-        {
-            mx = d12;
-        }
-        if (d13 > mx)
-        {
-            mx = d13;
-        }
-        if (d14 > mx)
-        {
-            mx = d14;
-        }
-        if (BUSTER_UNLIKELY(mx > 124u))
-        {
-            break;
-        }
-
-        const uint32_t p0 = (d1 << 8) | (d2 << 16) | (d3 << 24);
-        const uint32_t p1 = d4 | (d5 << 8) | (d6 << 16) | (d7 << 24);
-        const uint32_t p2 = d8 | (d9 << 8) | (d10 << 16) | (d11 << 24);
-        const uint32_t p3 = d12 | (d13 << 8) | (d14 << 16) | (d15 << 24);
-        const __m512i base512 = _mm512_castsi128_si512(_mm_setr_epi32((int)p0, (int)p1, (int)p2, (int)p3));
-        const __m512i perm512 = _mm512_add_epi8(_mm512_permutexvar_epi8(v_dup4, base512), v_add0123);
-        const __m512i src0 = _mm512_loadu_si512((const void*)(src + o0));
-        const __m512i src1 = _mm512_loadu_si512((const void*)(src + o0 + 64u));
-        const __m512i raw16 = _mm512_permutex2var_epi8(src0, perm512, src1);
-        if (BUSTER_UNLIKELY(_mm512_cmpeq_epi32_mask(_mm512_and_si512(raw16, v_0x_mask), v_0x_val) != 0xffffu))
-        {
-            break;
-        }
-        const __m512i nibs = _mm512_or_si512(_mm512_permutex2var_epi8(hlo, raw16, hhi), _mm512_and_si512(raw16, v_80));
-        if (BUSTER_UNLIKELY((_mm512_movepi8_mask(nibs) & UINT64_C(0xcccccccccccccccc)) != 0u))
-        {
-            break;
-        }
-        const __m512i vals = _mm512_or_si512(_mm512_and_si512(_mm512_srli_epi32(nibs, 12), v_f0), _mm512_srli_epi32(nibs, 24));
-        uint32_t out[16] __attribute__((aligned(64)));
-        _mm512_store_si512((void*)out, vals);
-        datas[i0] = out[0];
-        datas[i1] = out[1];
-        datas[i2] = out[2];
-        datas[i3] = out[3];
-        datas[i4] = out[4];
-        datas[i5] = out[5];
-        datas[i6] = out[6];
-        datas[i7] = out[7];
-        datas[i8] = out[8];
-        datas[i9] = out[9];
-        datas[i10] = out[10];
-        datas[i11] = out[11];
-        datas[i12] = out[12];
-        datas[i13] = out[13];
-        datas[i14] = out[14];
-        datas[i15] = out[15];
         k4 += 16u;
     }
     return k4;
 }
 
-// Isolated 1-ZMM-load 8-wide AVX-512 0xHH hex burst decoder (0 ZMM regs live in scalar wf_parse_ints_batch!).
+// 8-token form of wf_parse_hex16_burst for shorter hex runs.
 BUSTER_WF_WARM_FE
 static uint32_t wf_parse_hex8_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
-                                    uint32_t* restrict datas, const uint16_t* restrict idxs,
-                                    uint32_t k4, uint32_t nint4p)
+                                    uint8_t* restrict kinds, const uint32_t* restrict datas,
+                                    const uint16_t* restrict idxs, uint32_t k4, uint32_t nint4p)
 {
-    const __m512i hlo = _mm512_load_si512((const void*)wf_hex_nib_lo);
-    const __m512i hhi = _mm512_load_si512((const void*)wf_hex_nib_hi);
-    const __m512i v_80 = _mm512_set1_epi8((char)0x80);
-    const __m256i v_0x_mask = _mm256_set1_epi32(0x0000dfff);
-    const __m256i v_0x_val = _mm256_set1_epi32(0x00005830);
-    const __m256i v_f0 = _mm256_set1_epi32(0x000000f0);
-    const __m256i v_add0123 = _mm256_setr_epi8(
-        0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3,
-        0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3);
-    const __m256i v_dup4 = _mm256_setr_epi8(
-        0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
-        0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
     while (k4 + 7u < nint4p)
     {
-        const uint32_t i0 = idxs[k4];
-        const uint32_t i1 = idxs[k4 + 1u];
-        const uint32_t i2 = idxs[k4 + 2u];
-        const uint32_t i3 = idxs[k4 + 3u];
-        const uint32_t i4 = idxs[k4 + 4u];
-        const uint32_t i5 = idxs[k4 + 5u];
-        const uint32_t i6 = idxs[k4 + 6u];
-        const uint32_t i7 = idxs[k4 + 7u];
-        if (((lens[i0] ^ 4u) | (lens[i1] ^ 4u) | (lens[i2] ^ 4u) | (lens[i3] ^ 4u) |
-                (lens[i4] ^ 4u) | (lens[i5] ^ 4u) | (lens[i6] ^ 4u) | (lens[i7] ^ 4u)) != 0u)
+        bool ok = true;
+        for (uint32_t j = 0u; j < 8u && ok; j += 1u)
+        {
+            const uint32_t idx = idxs[k4 + j];
+            const uint8_t* const p = src + datas[idx];
+            ok = lens[idx] == 4u && p[0] == '0' && (p[1] | 0x20u) == 'x' &&
+                 wf_hex_lut[p[2]] != 0u && wf_hex_lut[p[3]] != 0u;
+        }
+        if (!ok)
         {
             break;
         }
-        const uint32_t o0 = datas[i0];
-        const uint32_t d1 = datas[i1] - o0;
-        const uint32_t d2 = datas[i2] - o0;
-        const uint32_t d3 = datas[i3] - o0;
-        const uint32_t d4 = datas[i4] - o0;
-        const uint32_t d5 = datas[i5] - o0;
-        const uint32_t d6 = datas[i6] - o0;
-        const uint32_t d7 = datas[i7] - o0;
-        uint32_t mx = d1;
-        if (d2 > mx)
+        for (uint32_t j = 0u; j < 8u; j += 1u)
         {
-            mx = d2;
+            kinds[idxs[k4 + j]] = WF_TOK_SPELL;
         }
-        if (d3 > mx)
-        {
-            mx = d3;
-        }
-        if (d4 > mx)
-        {
-            mx = d4;
-        }
-        if (d5 > mx)
-        {
-            mx = d5;
-        }
-        if (d6 > mx)
-        {
-            mx = d6;
-        }
-        if (d7 > mx)
-        {
-            mx = d7;
-        }
-        if (BUSTER_UNLIKELY(mx > 60u))
-        {
-            break;
-        }
-
-        const uint32_t p_lo = (d1 << 8) | (d2 << 16) | (d3 << 24);
-        const uint32_t p_hi = d4 | (d5 << 8) | (d6 << 16) | (d7 << 24);
-        const __m256i base256 = _mm256_setr_epi32((int)p_lo, 0, 0, 0, (int)p_hi, 0, 0, 0);
-        const __m256i perm256 = _mm256_add_epi8(_mm256_shuffle_epi8(base256, v_dup4), v_add0123);
-        const __m512i src64 = _mm512_loadu_si512((const void*)(src + o0));
-        const __m512i gathered = _mm512_permutexvar_epi8(_mm512_castsi256_si512(perm256), src64);
-        const __m256i raw8 = _mm512_castsi512_si256(gathered);
-        if (BUSTER_UNLIKELY(_mm256_cmpeq_epi32_mask(_mm256_and_si256(raw8, v_0x_mask), v_0x_val) != 0xffu))
-        {
-            break;
-        }
-        const __m512i nibs = _mm512_or_si512(_mm512_permutex2var_epi8(hlo, gathered, hhi), _mm512_and_si512(gathered, v_80));
-        if (BUSTER_UNLIKELY((_mm512_movepi8_mask(nibs) & UINT64_C(0x00000000cccccccc)) != 0u))
-        {
-            break;
-        }
-        const __m256i n256 = _mm512_castsi512_si256(nibs);
-        const __m256i vals = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi32(n256, 12), v_f0), _mm256_srli_epi32(n256, 24));
-        uint32_t out[8] __attribute__((aligned(32)));
-        _mm256_store_si256((__m256i*)out, vals);
-        datas[i0] = out[0];
-        datas[i1] = out[1];
-        datas[i2] = out[2];
-        datas[i3] = out[3];
-        datas[i4] = out[4];
-        datas[i5] = out[5];
-        datas[i6] = out[6];
-        datas[i7] = out[7];
         k4 += 8u;
     }
     return k4;
@@ -3997,11 +3799,36 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         const uint64_t d = w - UINT64_C(0x3030303030303030);
         if (BUSTER_LIKELY(((d | (d + UINT64_C(0x7676767676767676))) & UINT64_C(0x8080808080808080)) == 0u))
         {
-            const uint64_t v = (d & UINT64_C(0x00ff00ff00ff00ff)) * 10u + ((d >> 8) & UINT64_C(0x00ff00ff00ff00ff));
-            datas[idx0] = (uint32_t)(uint8_t)v;
-            datas[idx1] = (uint32_t)(uint8_t)(v >> 16);
-            datas[idx2] = (uint32_t)(uint8_t)(v >> 32);
-            datas[idx3] = (uint32_t)(uint8_t)(v >> 48);
+            const uint64_t first = w & UINT64_C(0x000f000f000f000f);
+            if (BUSTER_LIKELY(((first + UINT64_C(0x000f000f000f000f)) & UINT64_C(0x0010001000100010)) ==
+                              UINT64_C(0x0010001000100010)))
+            {
+                const uint64_t v = (d & UINT64_C(0x00ff00ff00ff00ff)) * 10u + ((d >> 8) & UINT64_C(0x00ff00ff00ff00ff));
+                datas[idx0] = (uint32_t)(uint8_t)v;
+                datas[idx1] = (uint32_t)(uint8_t)(v >> 16);
+                datas[idx2] = (uint32_t)(uint8_t)(v >> 32);
+                datas[idx3] = (uint32_t)(uint8_t)(v >> 48);
+            }
+            else
+            {
+                for (uint32_t j = 0u; j < 4u; j += 1u)
+                {
+                    const uint32_t idx = int2_idxs[k2 + j];
+                    const uint8_t* const p = src + datas[idx];
+                    uint16_t raw2;
+                    memcpy(&raw2, p, 2u);
+                    const uint32_t d0 = (uint32_t)(raw2 & 0xffu) - '0';
+                    const uint32_t d1 = (uint32_t)(raw2 >> 8) - '0';
+                    if (d0 != 0u && d1 <= 9u)
+                    {
+                        datas[idx] = d0 * 10u + d1;
+                    }
+                    else
+                    {
+                        wf_parse_int_slow_ext(eng, tile, seg_base + idx, p, 2u);
+                    }
+                }
+            }
         }
         else
         {
@@ -4011,10 +3838,11 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
                 const uint8_t* const p = src + datas[idx];
                 uint16_t raw2;
                 memcpy(&raw2, p, 2u);
+                const uint32_t d0 = (uint32_t)(raw2 & 0xffu) - '0';
                 const uint32_t d1 = (uint32_t)(raw2 >> 8) - '0';
-                if (d1 <= 9u)
+                if (d0 != 0u && d1 <= 9u)
                 {
-                    datas[idx] = ((uint32_t)(raw2 & 0xffu) - '0') * 10u + d1;
+                    datas[idx] = d0 * 10u + d1;
                 }
                 else
                 {
@@ -4032,7 +3860,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         memcpy(&raw2, p, 2u);
         const uint32_t d0 = (uint32_t)(raw2 & 0xffu) - '0';
         const uint32_t d1 = (uint32_t)(raw2 >> 8) - '0';
-        if (BUSTER_LIKELY(d1 <= 9u))
+        if (BUSTER_LIKELY(d0 != 0u && d1 <= 9u))
         {
             datas[idx] = d0 * 10u + d1;
         }
@@ -4123,7 +3951,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
             if (k4 + 15u < nint4p && lens[int4p_idxs[k4 + 15u]] == 4u &&
                 (uint32_t)(datas[int4p_idxs[k4 + 15u]] - datas[idx]) <= 124u)
             {
-                const uint32_t next_k4 = wf_parse_hex16_burst(src, lens, datas, int4p_idxs, k4, nint4p);
+                const uint32_t next_k4 = wf_parse_hex16_burst(src, lens, tile->kind + seg_base, datas, int4p_idxs, k4, nint4p);
                 if (next_k4 > k4)
                 {
                     k4 = next_k4;
@@ -4133,7 +3961,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
             if (k4 + 7u < nint4p && lens[int4p_idxs[k4 + 7u]] == 4u &&
                 (uint32_t)(datas[int4p_idxs[k4 + 7u]] - datas[idx]) <= 60u)
             {
-                const uint32_t next_k4 = wf_parse_hex8_burst(src, lens, datas, int4p_idxs, k4, nint4p);
+                const uint32_t next_k4 = wf_parse_hex8_burst(src, lens, tile->kind + seg_base, datas, int4p_idxs, k4, nint4p);
                 if (next_k4 > k4)
                 {
                     k4 = next_k4;
@@ -4162,14 +3990,10 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
                     if (BUSTER_LIKELY((h8 & UINT64_C(0x8080808080808080)) == 0u &&
                                          ((is_d | is_a) & UINT64_C(0x8080808080808080)) == UINT64_C(0x8080808080808080)))
                     {
-                        const uint64_t nib = (h8 & UINT64_C(0x0f0f0f0f0f0f0f0f)) +
-                                             (((h8 & UINT64_C(0x4040404040404040)) >> 6) * 9u);
-                        const uint64_t v = ((nib & UINT64_C(0x00ff00ff00ff00ff)) << 4) |
-                                           ((nib >> 8) & UINT64_C(0x00ff00ff00ff00ff));
-                        datas[idx] = (uint32_t)(uint8_t)v;
-                        datas[idx1] = (uint32_t)(uint8_t)(v >> 16);
-                        datas[idx2] = (uint32_t)(uint8_t)(v >> 32);
-                        datas[idx3] = (uint32_t)(uint8_t)(v >> 48);
+                        tile->kind[seg_base + idx] = WF_TOK_SPELL;
+                        tile->kind[seg_base + idx1] = WF_TOK_SPELL;
+                        tile->kind[seg_base + idx2] = WF_TOK_SPELL;
+                        tile->kind[seg_base + idx3] = WF_TOK_SPELL;
                         k4 += 4u;
                         continue;
                     }
@@ -4178,7 +4002,7 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
         }
         const uint8_t* const p = src + datas[idx];
         uint32_t v = 0u;
-        if (BUSTER_LIKELY(wf_parse_int_3p_fast(p, tlen, &v)))
+        if (BUSTER_LIKELY(p[0] != '0' && wf_parse_int_3p_fast(p, tlen, &v)))
         {
             datas[idx] = v;
         }
