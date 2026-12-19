@@ -2898,10 +2898,12 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                             // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
                             // values (#5422), char_const.c's and char_residual.c's character constants (#5419,
                             // #5451), def_burst.c's #define burst prefetching and interning (#5271), uint_fold.c's
-                            // typed constant expressions (#5495) and line_sat.c's #line saturation (#5527).
+                            // typed constant expressions (#5495), line_sat.c's #line saturation (#5527) and
+                            // array_param.c's C17 array parameter qualifiers (#5531).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
+                                "array_param",
                                 "brace_depth",
                                 "call_abi",
                                 "callee_save",

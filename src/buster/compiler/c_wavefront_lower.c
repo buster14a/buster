@@ -23280,6 +23280,66 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
     return result;
 }
 
+BUSTER_WF_COLD
+static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t p = *pos_io;
+    while (p < count && (kinds[p] == WF_TOK_KW_STATIC || kinds[p] == WF_TOK_KW_CONST ||
+                         kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE))
+    {
+        p += 1u;
+    }
+    int64_t dv = 0;
+    if (p < count && kinds[p] == WF_TOK_STAR)
+    {
+        p += 1u;
+    }
+    else if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN && kinds[p] != WF_TOK_COMMA)
+    {
+        dv = wf_eval_const_expr_cold(eng, p, count, &p);
+    }
+    bool closed = (p < count && kinds[p] == WF_TOK_RBRACKET);
+    if (closed)
+    {
+        p += 1u;
+    }
+    else if (p < count)
+    {
+        uint32_t depth = 1u;
+        while (p < count && depth != 0u)
+        {
+            const uint8_t k = kinds[p];
+            if (k == WF_TOK_COMMA || k == WF_TOK_RPAREN || k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE)
+            {
+                depth = 0u;
+            }
+            else
+            {
+                if (k == WF_TOK_LBRACKET)
+                {
+                    depth += 1u;
+                }
+                else if (k == WF_TOK_RBRACKET)
+                {
+                    depth -= 1u;
+                    if (depth == 0u)
+                    {
+                        closed = true;
+                    }
+                }
+                p += 1u;
+            }
+        }
+    }
+    if (!closed)
+    {
+        wf_fail_cold(eng, "array parameter has no closing ']'");
+    }
+    *pos_io = p;
+    return dv > 0 ? wf_array_dim(eng, dv) : 0u;
+}
+
 BUSTER_WF_COLD_OZ
 static uint32_t wf_parse_fn_param_slow_cold(
     WfEngine* eng, uint32_t p, uint32_t count,
@@ -23335,18 +23395,10 @@ static uint32_t wf_parse_fn_param_slow_cold(
                 while (p < count && kinds[p] == WF_TOK_LBRACKET)
                 {
                     p += 1u;
-                    uint32_t d = 1u;
-                    if (p < count && kinds[p] != WF_TOK_RBRACKET)
+                    uint32_t d = wf_parse_param_array_extent_cold(eng, &p, count);
+                    if (d == 0u)
                     {
-                        const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                        if (dv > 0)
-                        {
-                            d = wf_array_dim(eng, dv);
-                        }
-                    }
-                    if (p < count && kinds[p] == WF_TOK_RBRACKET)
-                    {
-                        p += 1u;
+                        d = 1u;
                     }
                     if (nd < 8u)
                     {
@@ -23388,19 +23440,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
             while (p < count && kinds[p] == WF_TOK_LBRACKET)
             {
                 p += 1u;
-                uint32_t d = 0u;
-                if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN)
-                {
-                    const int64_t dv = wf_eval_const_expr_cold(eng, p, count, &p);
-                    if (dv > 0)
-                    {
-                        d = wf_array_dim(eng, dv);
-                    }
-                }
-                if (p < count && kinds[p] == WF_TOK_RBRACKET)
-                {
-                    p += 1u;
-                }
+                const uint32_t d = wf_parse_param_array_extent_cold(eng, &p, count);
                 if (nd < 8u)
                 {
                     dims[nd++] = d;
