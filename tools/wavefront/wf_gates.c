@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,6 +37,20 @@ struct WfGateCfg
     char ld_bin[PATH_MAX];
     bool ld_build;
     bool ld_clang;
+    // The host target the drivers and buster-ld build for (#5466): -march=znver5 by default (the 9700X's), --arch NAME
+    // for build.sh's print-host-flags with BUSTER_HOST_ARCH=NAME (vector on CI's drawn AVX-512 runners), or --host-flags.
+    char host_flag_text[1024];
+    char* host_flags[32];
+    uint32_t host_flag_count;
+    // The RAD Debugger's tree, the directory holding src/ (rad_root's raddebugger/ on the 9700X, rad_root itself for
+    // fetch-raddebugger.sh's checkout), and its include options: the 9700X's frozen headers under rad_root/headers, or
+    // with --rad-system-headers (taken when rad_root/headers/gui is absent) this host's, as on a hosted Ubuntu runner.
+    char rad_tree[PATH_MAX];
+    char rad_build[PATH_MAX];
+    char rad_inc_text[2048];
+    char* rad_inc[24];
+    uint32_t rad_inc_count;
+    bool rad_system_headers;
     const char* only;
     bool keep_tmp;
 };
@@ -609,47 +624,314 @@ static bool wf_link(const WfGateCfg* cfg, char* const* args, bool external, cons
     return result;
 }
 
+// Whether --only names the gate: absent, `all`, or a comma-separated list of gates that holds it.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
-    return cfg->only == NULL || strcmp(cfg->only, "all") == 0 || strcmp(cfg->only, name) == 0;
+    bool found = cfg->only == NULL || strcmp(cfg->only, "all") == 0;
+    const size_t name_len = strlen(name);
+    const char* p = cfg->only;
+    while (!found && p != NULL && *p != '\0')
+    {
+        const char* const comma = strchr(p, ',');
+        const size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
+        found = len == name_len && memcmp(p, name, len) == 0;
+        p = comma != NULL ? comma + 1 : NULL;
+    }
+    return found;
+}
+
+// Splits TEXT in place at spaces into at most MAX words of OUT; returns the count, or MAX + 1 when more remain.
+static uint32_t wf_split_words(char* text, char** out, uint32_t max)
+{
+    uint32_t count = 0u;
+    char* save = NULL;
+    for (char* word = strtok_r(text, " \t\n", &save); word != NULL; word = strtok_r(NULL, " \t\n", &save))
+    {
+        if (count < max)
+        {
+            out[count] = word;
+        }
+        count += 1u;
+    }
+    return count <= max ? count : max + 1u;
+}
+
+// Runs ARGV and puts its standard output, newlines as spaces, NULs as spaces, in OUT. False when it fails or prints
+// more than OUT holds.
+static bool wf_capture(const WfGateCfg* cfg, char* const* argv, const char* const* env_kv, uint32_t env_cnt, char* out, size_t capacity)
+{
+    bool result = false;
+    char path[PATH_MAX + 32];
+    snprintf(path, sizeof(path), "%s/capture.txt", cfg->tmp_dir);
+    if (wf_run_proc(argv, cfg->repo, "/dev/null", path, NULL, env_kv, env_cnt, 300u) == 0)
+    {
+        FILE* const fp = fopen(path, "rb");
+        if (fp != NULL)
+        {
+            const size_t n = fread(out, 1u, capacity, fp);
+            if (n < capacity)
+            {
+                for (size_t i = 0u; i < n; i += 1u)
+                {
+                    out[i] = out[i] == '\0' || out[i] == '\n' ? ' ' : out[i];
+                }
+                out[n] = '\0';
+                result = true;
+            }
+            fclose(fp);
+        }
+    }
+    return result;
+}
+
+// Appends the host target's flags to AV at K; returns the new count.
+static uint32_t wf_host_args(const WfGateCfg* cfg, char** av, uint32_t k)
+{
+    for (uint32_t i = 0u; i < cfg->host_flag_count; i += 1u)
+    {
+        av[k++] = cfg->host_flags[i];
+    }
+    return k;
+}
+
+// A RAD Debugger unit's compile line after its compiler and leading options, from AV's K on: the Linux build's
+// defines, the include options of cfg's layout, the unit (relative to the tree's build directory, the compiles'
+// working directory) and its object, then NULL. Returns the count without the NULL.
+static uint32_t wf_rad_args(const WfGateCfg* cfg, char** av, uint32_t k, const char* unit, const char* out)
+{
+    static const char* const defines[8] = {
+        "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES", "-Dstrdup=_strdup", "-Dgnu_printf=printf",
+        "-DLNX_WM_ICON=1", "-DBUILD_GIT_HASH=\"5b0d5f6\"", "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103",
+    };
+    for (uint32_t i = 0u; i < 8u; i += 1u)
+    {
+        av[k++] = (char*)defines[i];
+    }
+    for (uint32_t i = 0u; i < cfg->rad_inc_count; i += 1u)
+    {
+        av[k++] = cfg->rad_inc[i];
+    }
+    av[k++] = (char*)unit;
+    av[k++] = "-o";
+    av[k++] = (char*)out;
+    av[k] = NULL;
+    return k;
+}
+
+// The RAD Debugger's layout under rad_root (#5466): its tree, the build directory the compiles run in (created in a
+// checkout that lacks one), and the include options. The 9700X's frozen headers are -nostdinc and its own directories;
+// a host's system headers are -nostdinc too, with the same directories named explicitly for wavefront and clang alike:
+// pkg-config's FreeType options, clang's resource directory, then glibc's multiarch and common directories, so that
+// both compilers read the same headers whatever their default search.
+static bool wf_rad_layout(WfGateCfg* cfg, bool force_system)
+{
+    bool result = true;
+    char probe[PATH_MAX + 32];
+    snprintf(probe, sizeof(probe), "%s/raddebugger/src", cfg->rad_root);
+    if (wf_path_exists(probe))
+    {
+        snprintf(cfg->rad_tree, sizeof(cfg->rad_tree), "%s/raddebugger", cfg->rad_root);
+    }
+    else
+    {
+        snprintf(cfg->rad_tree, sizeof(cfg->rad_tree), "%s", cfg->rad_root);
+    }
+    snprintf(cfg->rad_build, sizeof(cfg->rad_build), "%s/build", cfg->rad_tree);
+    snprintf(probe, sizeof(probe), "%s/headers/gui", cfg->rad_root);
+    cfg->rad_system_headers = force_system || !wf_path_exists(probe);
+    if (!cfg->rad_system_headers)
+    {
+        snprintf(cfg->rad_inc_text, sizeof(cfg->rad_inc_text),
+                 "-nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 "
+                 "-isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system");
+    }
+    else
+    {
+        char freetype[512];
+        char resource[PATH_MAX];
+        char* av_pc[] = { "pkg-config", "--cflags", "freetype2", NULL };
+        char* av_rd[] = { (char*)cfg->clang_bin, "-print-resource-dir", NULL };
+        if (!wf_capture(cfg, av_pc, NULL, 0u, freetype, sizeof(freetype)))
+        {
+            fprintf(stderr, "fatal: the RAD Debugger's system headers need pkg-config's freetype2 (pkg-config, libfreetype-dev)\n");
+            result = false;
+        }
+        else if (!wf_capture(cfg, av_rd, NULL, 0u, resource, sizeof(resource)))
+        {
+            fprintf(stderr, "fatal: %s -print-resource-dir failed\n", cfg->clang_bin);
+            result = false;
+        }
+        else
+        {
+            char* const end = resource + strlen(resource);
+            char* trim = end;
+            while (trim > resource && trim[-1] == ' ')
+            {
+                trim -= 1;
+            }
+            *trim = '\0';
+            snprintf(cfg->rad_inc_text, sizeof(cfg->rad_inc_text),
+                     "-nostdinc -I../src -I../local %s -isystem %s/include -isystem /usr/include/x86_64-linux-gnu -isystem /usr/include",
+                     freetype, resource);
+        }
+    }
+    if (result)
+    {
+        cfg->rad_inc_count = wf_split_words(cfg->rad_inc_text, cfg->rad_inc, 24u);
+        if (cfg->rad_inc_count > 24u)
+        {
+            fprintf(stderr, "fatal: more than 24 RAD include options: %s\n", cfg->rad_inc_text);
+            result = false;
+        }
+    }
+    return result;
 }
 
 // ---------------------------------------------------------------------------
 // Gate 1: Build Release buster-wf, static buster-wf-cc (no -lm), ASan+UBSan
 // ---------------------------------------------------------------------------
-static bool wf_gate_build_wf(const WfGateCfg* cfg)
+// The ASan+UBSan driver's compile, the build's longest (49 s of a 4-CPU container's 52, #5466), which only the san gate
+// runs: with the san gate selected the build gate leaves it running and the san gate waits for it, so that it overlaps
+// the gates in between. Its log is build_san.log; main stops it if the run ends first.
+static pid_t wf_san_build_pid = -1;
+
+// Waits for the ASan+UBSan driver's compile, if one is pending; false, after its log's tail, when it failed.
+static bool wf_san_build_wait(const WfGateCfg* cfg)
 {
-    bool result;
+    bool result = true;
+    if (wf_san_build_pid >= 0)
+    {
+        const pid_t pid = wf_san_build_pid;
+        wf_san_build_pid = -1;
+        if (wf_wait_proc(pid) != 0)
+        {
+            char log[PATH_MAX + 32];
+            snprintf(log, sizeof(log), "%s/build_san.log", cfg->tmp_dir);
+            fprintf(stderr, "[build] FAIL: ASan+UBSan buster-wf-san build failed:\n");
+            wf_print_file_tail(log, 4096u);
+            result = false;
+        }
+    }
+    return result;
+}
+
+static bool wf_gate_build(const WfGateCfg* cfg)
+{
+    bool result = true;
     char src_inc[PATH_MAX + 8];
     char drv_c[PATH_MAX];
     char cc_c[PATH_MAX];
-    char log[PATH_MAX];
+    char ld_c[PATH_MAX + 64];
+    char cc_obj[PATH_MAX];
+    char cc_undef[PATH_MAX];
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
     snprintf(drv_c, sizeof(drv_c), "%s/tools/wavefront/wf_driver.c", cfg->repo);
     snprintf(cc_c, sizeof(cc_c), "%s/tools/wavefront/wf_cc.c", cfg->repo);
-    snprintf(log, sizeof(log), "%s/build.log", cfg->tmp_dir);
+    snprintf(ld_c, sizeof(ld_c), "%s/src/buster/compiler/buster_ld.c", cfg->repo);
+    snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
+    snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
 
-    char* argv_wf[] = {
-        (char*)cfg->clang_bin, "-O3", "-g", "-march=znver5", "-fno-strict-aliasing",
-        "-Wall", "-Wextra", "-Werror", src_inc, drv_c, "-o", (char*)cfg->wf_bin, "-lm", NULL,
-    };
-    if (wf_run_proc(argv_wf, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
+    // The four compiles are independent, so they run at once (#5466): buster-wf, buster-wf-cc's object (the guide's one
+    // command as compile and link, so that the object can be looked at in between), the ASan+UBSan driver, whose
+    // build also fails any compile with a branch to a label that is never placed (#4961), and buster-ld, from this
+    // tree with the build's production semantics (-fwrapv, unsigned char, no strict aliasing) so that it is never
+    // stale (#5398). Each has its own log.
+    static const char* const names[4] = { "buster-wf", "static buster-wf-cc (no -lm)", "ASan+UBSan buster-wf-san", "buster-ld" };
+    static const char* const logs[4] = { "build_wf.log", "build_cc.log", "build_san.log", "build_ld.log" };
+    char* av[4][64];
+    uint32_t k = 0u;
+    av[0][k++] = (char*)cfg->clang_bin;
+    av[0][k++] = "-O3";
+    av[0][k++] = "-g";
+    k = wf_host_args(cfg, av[0], k);
+    av[0][k++] = "-fno-strict-aliasing";
+    av[0][k++] = "-Wall";
+    av[0][k++] = "-Wextra";
+    av[0][k++] = "-Werror";
+    av[0][k++] = src_inc;
+    av[0][k++] = drv_c;
+    av[0][k++] = "-o";
+    av[0][k++] = (char*)cfg->wf_bin;
+    av[0][k++] = "-lm";
+    av[0][k] = NULL;
+    k = 0u;
+    av[1][k++] = (char*)cfg->clang_bin;
+    av[1][k++] = "-O3";
+    k = wf_host_args(cfg, av[1], k);
+    av[1][k++] = "-fno-strict-aliasing";
+    av[1][k++] = "-Wall";
+    av[1][k++] = "-Wextra";
+    av[1][k++] = "-Werror";
+    av[1][k++] = src_inc;
+    av[1][k++] = "-c";
+    av[1][k++] = cc_c;
+    av[1][k++] = "-o";
+    av[1][k++] = cc_obj;
+    av[1][k] = NULL;
+    k = 0u;
+    av[2][k++] = (char*)cfg->clang_bin;
+    av[2][k++] = "-O1";
+    av[2][k++] = "-g";
+    k = wf_host_args(cfg, av[2], k);
+    av[2][k++] = "-fno-strict-aliasing";
+    av[2][k++] = "-fsanitize=address,undefined";
+    av[2][k++] = "-fno-omit-frame-pointer";
+    av[2][k++] = "-DBUSTER_WF_CHECK_LABELS=1";
+    av[2][k++] = "-Wall";
+    av[2][k++] = "-Wextra";
+    av[2][k++] = "-Werror";
+    av[2][k++] = src_inc;
+    av[2][k++] = drv_c;
+    av[2][k++] = "-o";
+    av[2][k++] = (char*)cfg->wf_san_bin;
+    av[2][k++] = "-lm";
+    av[2][k] = NULL;
+    k = 0u;
+    av[3][k++] = (char*)cfg->clang_bin;
+    av[3][k++] = "-O3";
+    k = wf_host_args(cfg, av[3], k);
+    av[3][k++] = "-fwrapv";
+    av[3][k++] = "-funsigned-char";
+    av[3][k++] = "-fno-strict-aliasing";
+    av[3][k++] = "-fno-stack-protector";
+    av[3][k++] = "-Wall";
+    av[3][k++] = "-Werror";
+    av[3][k++] = src_inc;
+    av[3][k++] = ld_c;
+    av[3][k++] = "-o";
+    av[3][k++] = (char*)cfg->ld_bin;
+    av[3][k++] = "-lm";
+    av[3][k++] = "-ldl";
+    av[3][k] = NULL;
+
+    const uint32_t count = cfg->ld_build ? 4u : 3u;
+    char log[4][PATH_MAX + 32];
+    pid_t pid[4];
+    for (uint32_t i = 0u; i < count; i += 1u)
     {
-        fprintf(stderr, "[build] FAIL: buster-wf build failed:\n");
-        wf_print_file_tail(log, 4096u);
-        result = false;
+        snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, logs[i]);
+        pid[i] = wf_spawn_proc(av[i], cfg->repo, NULL, log[i], log[i], NULL, 0u, 600u);
     }
-    else
+    wf_san_build_pid = pid[2];
+    for (uint32_t i = 0u; i < count; i += 1u)
     {
-        // The guide's one command, as compile and link, so that the object can be looked at in between.
-        char cc_obj[PATH_MAX];
-        char cc_undef[PATH_MAX];
-        snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
-        snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
-        char* argv_cc[] = {
-            (char*)cfg->clang_bin, "-O3", "-march=znver5", "-fno-strict-aliasing",
-            "-Wall", "-Wextra", "-Werror", src_inc, "-c", cc_c, "-o", cc_obj, NULL,
-        };
+        if (i == 2u)
+        {
+            // Waited for by the san gate when it runs, or here.
+            if (!wf_gate_selected(cfg, "san") && !wf_san_build_wait(cfg))
+            {
+                result = false;
+            }
+        }
+        else if (wf_wait_proc(pid[i]) != 0)
+        {
+            fprintf(stderr, "[build] FAIL: %s build failed:\n", names[i]);
+            wf_print_file_tail(log[i], 4096u);
+            result = false;
+        }
+    }
+    if (result)
+    {
         // buster-wf-cc compiles before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for
         // the functions c_wavefront_sys.h gates, which tools/wavefront/wf_cc_glibc.allow lists (the analyze job reads
         // it too, #5465). A call added without a gate fails here, not in someone's compile.
@@ -663,75 +945,19 @@ static bool wf_gate_build_wf(const WfGateCfg* cfg)
             (char*)cfg->clang_bin, "-static", "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info",
             "-Wl,-e,wf_cc_start", cc_obj, "-o", (char*)cfg->wf_cc_bin, NULL,
         };
-        if (wf_run_proc(argv_cc, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
-        {
-            fprintf(stderr, "[build] FAIL: static buster-wf-cc (no -lm) build failed:\n");
-            wf_print_file_tail(log, 4096u);
-            result = false;
-        }
-        else if (wf_run_proc(argv_undef, cfg->repo, NULL, log, log, NULL, 0u, 60u) != 0)
+        if (wf_run_proc(argv_undef, cfg->repo, NULL, log[1], log[1], NULL, 0u, 60u) != 0)
         {
             fprintf(stderr, "[build] FAIL: buster-wf-cc asks glibc for functions that c_wavefront_sys.h does not gate:\n");
             wf_print_file_tail(cc_undef, 4096u);
             result = false;
         }
-        else if (wf_run_proc(argv_link, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
+        else if (wf_run_proc(argv_link, cfg->repo, NULL, log[1], log[1], NULL, 0u, 180u) != 0)
         {
             fprintf(stderr, "[build] FAIL: static buster-wf-cc (no -lm) link failed:\n");
-            wf_print_file_tail(log, 4096u);
+            wf_print_file_tail(log[1], 4096u);
             result = false;
         }
-        else
-        {
-            // The sanitizer build also fails any compile with a branch to a label that is never placed (#4961).
-            char* argv_san[] = {
-                (char*)cfg->clang_bin, "-O1", "-g", "-march=znver5", "-fno-strict-aliasing",
-                "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-DBUSTER_WF_CHECK_LABELS=1",
-                "-Wall", "-Wextra", "-Werror", src_inc, drv_c, "-o", (char*)cfg->wf_san_bin, "-lm", NULL,
-            };
-            if (wf_run_proc(argv_san, cfg->repo, NULL, log, log, NULL, 0u, 180u) != 0)
-            {
-                fprintf(stderr, "[build] FAIL: ASan+UBSan buster-wf-san build failed:\n");
-                wf_print_file_tail(log, 4096u);
-                result = false;
-            }
-            else
-            {
-                result = true;
-            }
-        }
     }
-    return result;
-}
-
-// buster-ld builds from this tree beside the wavefront drivers, with the build's production semantics (-fwrapv,
-// unsigned char, no strict aliasing), so that its build adds little to the gate's time and it is never stale (#5398).
-static bool wf_gate_build(const WfGateCfg* cfg)
-{
-    bool result;
-    pid_t ld_pid = -1;
-    char ld_log[PATH_MAX + 16];
-    snprintf(ld_log, sizeof(ld_log), "%s/build_ld.log", cfg->tmp_dir);
-    if (cfg->ld_build)
-    {
-        char src_inc[PATH_MAX + 8];
-        char ld_c[PATH_MAX + 64];
-        snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
-        snprintf(ld_c, sizeof(ld_c), "%s/src/buster/compiler/buster_ld.c", cfg->repo);
-        char* argv_ld[] = {
-            (char*)cfg->clang_bin, "-O3", "-march=znver5", "-fwrapv", "-funsigned-char", "-fno-strict-aliasing",
-            "-fno-stack-protector", "-Wall", "-Werror", src_inc, ld_c, "-o", (char*)cfg->ld_bin, "-lm", "-ldl", NULL,
-        };
-        ld_pid = wf_spawn_proc(argv_ld, cfg->repo, NULL, ld_log, ld_log, NULL, 0u, 300u);
-    }
-    const bool wf_ok = wf_gate_build_wf(cfg);
-    const bool ld_ok = !cfg->ld_build || wf_wait_proc(ld_pid) == 0;
-    if (!ld_ok)
-    {
-        fprintf(stderr, "[build] FAIL: buster-ld build failed:\n");
-        wf_print_file_tail(ld_log, 4096u);
-    }
-    result = wf_ok && ld_ok;
     return result;
 }
 
@@ -908,125 +1134,84 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
 
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
-    char log[PATH_MAX];
-    snprintf(log, sizeof(log), "%s/self.log", cfg->tmp_dir);
-    char* argv[] = { (char*)cfg->wf_bin, "--test", NULL };
-    const int rc = wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u);
-    bool ok = rc == 0;
-    if (!ok)
+    // --test and the fixture scripts are independent (each script works in its own mktemp -d directory), so they run at
+    // once and are reported in this order (#5466): about 34 s one after another in a 4-CPU container.
+    static const struct
     {
-        fprintf(stderr, "[self] FAIL: --test exited %d:\n", rc);
-        wf_print_file_tail(log, 4096u);
-    }
-    if (ok)
+        const char* script;
+        const char* log;
+        uint32_t timeout;
+        const char* pass;
+    } steps[6] = {
+        { NULL, "self.log", 120u, NULL },
+        { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
+        { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
+        { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
+        { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak against clang's symbols; visibility, redefine_extname and others refused)" },
+        { "driver", "self-driver.log", 300u, "driver options (rejected, ignored, include order, depfiles, ninja) PASS against clang" },
+    };
+    char script[6][PATH_MAX];
+    char log[6][PATH_MAX];
+    pid_t pid[6];
+    for (uint32_t i = 0u; i < 6u; i += 1u)
     {
-        // The batch preamble pool's fixtures: counts asserted, pooled batches against plain ones, and each unit alone.
-        char script[PATH_MAX];
-        char plog[PATH_MAX];
-        snprintf(script, sizeof(script), "%s/tests/wavefront/preamble/check.sh", cfg->repo);
-        snprintf(plog, sizeof(plog), "%s/self-preamble.log", cfg->tmp_dir);
-        char* pargv[] = { "/bin/sh", script, (char*)cfg->wf_bin, (char*)cfg->wf_cc_bin, NULL };
-        const int prc = wf_run_proc(pargv, cfg->tmp_dir, NULL, plog, plog, NULL, 0u, 120u);
-        ok = prc == 0;
-        if (ok)
+        snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
+        char* av[8];
+        uint32_t k = 0u;
+        if (steps[i].script == NULL)
         {
-            printf("  [self] --test, and the preamble pool's fixtures (counts, three orders, each unit alone) PASS\n");
+            av[k++] = (char*)cfg->wf_bin;
+            av[k++] = "--test";
         }
         else
         {
-            fprintf(stderr, "[self] FAIL: tests/wavefront/preamble/check.sh exited %d:\n", prc);
-            wf_print_file_tail(plog, 4096u);
+            // The preamble and driver checks take both drivers; the others, buster-wf-cc and clang.
+            snprintf(script[i], sizeof(script[i]), "%s/tests/wavefront/%s/check.sh", cfg->repo, steps[i].script);
+            const bool both = strcmp(steps[i].script, "preamble") == 0 || strcmp(steps[i].script, "driver") == 0;
+            av[k++] = "/bin/sh";
+            av[k++] = script[i];
+            if (both)
+            {
+                av[k++] = (char*)cfg->wf_bin;
+            }
+            av[k++] = (char*)cfg->wf_cc_bin;
+            if (strcmp(steps[i].script, "preamble") != 0)
+            {
+                av[k++] = (char*)cfg->clang_bin;
+            }
         }
+        av[k] = NULL;
+        pid[i] = wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
     }
-    if (ok)
+    // The include fixtures run in this process meanwhile.
+    const bool include_ok = wf_gate_self_include(cfg);
+    bool ok = true;
+    for (uint32_t i = 0u; i < 6u; i += 1u)
     {
-        // Check literals, conditional conversions, dense initializers and calls against clang.
-        char script[PATH_MAX];
-        char vlog[PATH_MAX];
-        snprintf(script, sizeof(script), "%s/tests/wavefront/values/check.sh", cfg->repo);
-        snprintf(vlog, sizeof(vlog), "%s/self-values.log", cfg->tmp_dir);
-        char* vargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
-        const int vrc = wf_run_proc(vargv, cfg->tmp_dir, NULL, vlog, vlog, NULL, 0u, 120u);
-        ok = vrc == 0;
-        if (ok)
+        const int rc = wf_wait_proc(pid[i]);
+        if (rc != 0)
         {
-            printf("  [self] value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang\n");
+            if (steps[i].script == NULL)
+            {
+                fprintf(stderr, "[self] FAIL: --test exited %d:\n", rc);
+            }
+            else
+            {
+                fprintf(stderr, "[self] FAIL: tests/wavefront/%s/check.sh exited %d:\n", steps[i].script, rc);
+            }
+            wf_print_file_tail(log[i], 4096u);
+            ok = false;
         }
-        else
+        else if (steps[i].pass != NULL)
         {
-            fprintf(stderr, "[self] FAIL: tests/wavefront/values/check.sh exited %d:\n", vrc);
-            wf_print_file_tail(vlog, 4096u);
+            printf("  [self] %s%s\n", steps[i].pass, strstr(steps[i].pass, "PASS") != NULL ? "" : " PASS");
         }
-    }
-    if (ok)
-    {
-        // Conditional-inclusion structure per physical file (#5294): malformed units fail as under clang.
-        char script[PATH_MAX];
-        char clog[PATH_MAX];
-        snprintf(script, sizeof(script), "%s/tests/wavefront/cond/check.sh", cfg->repo);
-        snprintf(clog, sizeof(clog), "%s/self-cond.log", cfg->tmp_dir);
-        char* cargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
-        const int crc = wf_run_proc(cargv, cfg->tmp_dir, NULL, clog, clog, NULL, 0u, 120u);
-        ok = crc == 0;
-        if (ok)
-        {
-            printf("  [self] conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang\n");
-        }
-        else
-        {
-            fprintf(stderr, "[self] FAIL: tests/wavefront/cond/check.sh exited %d:\n", crc);
-            wf_print_file_tail(clog, 4096u);
-        }
-    }
-    if (ok)
-    {
-        // Pragmas that change the object (#5303): #pragma weak against clang's symbols, the rest refused.
-        char script[PATH_MAX];
-        char wlog[PATH_MAX];
-        snprintf(script, sizeof(script), "%s/tests/wavefront/pragma/check.sh", cfg->repo);
-        snprintf(wlog, sizeof(wlog), "%s/self-pragma.log", cfg->tmp_dir);
-        char* wargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
-        const int wrc = wf_run_proc(wargv, cfg->tmp_dir, NULL, wlog, wlog, NULL, 0u, 120u);
-        ok = wrc == 0;
-        if (ok)
-        {
-            printf("  [self] pragma fixtures (#pragma weak against clang's symbols; visibility, redefine_extname and others refused) PASS\n");
-        }
-        else
-        {
-            fprintf(stderr, "[self] FAIL: tests/wavefront/pragma/check.sh exited %d:\n", wrc);
-            wf_print_file_tail(wlog, 4096u);
-        }
-    }
-    if (ok)
-    {
-        ok = wf_gate_self_include(cfg);
-        if (ok)
+        if (i == 4u && include_ok)
         {
             printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; an operand that is not a header name fails as under clang; found, computed, __has_include and skipped unchanged) PASS\n");
         }
     }
-    if (ok)
-    {
-        // The drivers' options against clang: rejected and ignored options, include order, depfiles (#5301).
-        char script[PATH_MAX];
-        char dlog[PATH_MAX];
-        snprintf(script, sizeof(script), "%s/tests/wavefront/driver/check.sh", cfg->repo);
-        snprintf(dlog, sizeof(dlog), "%s/self-driver.log", cfg->tmp_dir);
-        char* dargv[] = { "/bin/sh", script, (char*)cfg->wf_bin, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
-        const int drc = wf_run_proc(dargv, cfg->tmp_dir, NULL, dlog, dlog, NULL, 0u, 300u);
-        ok = drc == 0;
-        if (ok)
-        {
-            printf("  [self] driver options (rejected, ignored, include order, depfiles, ninja) PASS against clang\n");
-        }
-        else
-        {
-            fprintf(stderr, "[self] FAIL: tests/wavefront/driver/check.sh exited %d:\n", drc);
-            wf_print_file_tail(dlog, 4096u);
-        }
-    }
-    return ok;
+    return ok && include_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,10 +1357,8 @@ static bool wf_gate_tile(const WfGateCfg* cfg)
                                 free(lua_files[i]);
                             }
 
-                            // 3c. RAD raddbg_main.c across 4096 / 24576 / 49152 (retry once if __TIME__ ticked across second boundary)
-                            char rad_build[PATH_MAX];
-                            snprintf(rad_build, sizeof(rad_build), "%s/raddebugger/build", cfg->rad_root);
-                            if (wf_path_exists(rad_build))
+                            // 3c. RAD raddbg_main.c across 4096 / 24576 / 49152 (retry once if __TIME__ ticked across second boundary).
+                            // A missing tree fails the gate (main checks it), never skips the unit (#5466).
                             {
                                 bool rad_eq = false;
                                 for (uint32_t attempt = 0u; !done && attempt < 2u && !rad_eq; attempt += 1u)
@@ -1184,19 +1367,12 @@ static bool wf_gate_tile(const WfGateCfg* cfg)
                                     for (uint32_t ti = 0u; ti < 3u; ti += 1u)
                                     {
                                         snprintf(rad_o[ti], sizeof(rad_o[ti]), "%s/tile_rad_%s.o", cfg->tmp_dir, targets[ti]);
-                                        char* argv[] = {
+                                        char* argv[64] = {
                                             (char*)cfg->wf_bin, "--tile-target", (char*)targets[ti],
                                             "-c", "-w", "-O0", "-mcx16",
-                                            "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES",
-                                            "-Dstrdup=_strdup", "-Dgnu_printf=printf", "-DLNX_WM_ICON=1",
-                                            "-DBUILD_GIT_HASH=\"5b0d5f6\"",
-                                            "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103",
-                                            "-nostdinc", "-I../src", "-I../local",
-                                            "-I../../headers/gui/freetype2", "-I../../headers/gui/libpng16",
-                                            "-isystem", "../../headers/gui", "-isystem", "../../headers/clang", "-isystem", "../../headers/system",
-                                            "../src/raddbg/raddbg_main.c", "-o", rad_o[ti], NULL,
                                         };
-                                        if (wf_run_proc(argv, rad_build, NULL, log, log, NULL, 0u, 120u) != 0)
+                                        (void)wf_rad_args(cfg, argv, 7u, "../src/raddbg/raddbg_main.c", rad_o[ti]);
+                                        if (wf_run_proc(argv, cfg->rad_build, NULL, log, log, NULL, 0u, 120u) != 0)
                                         {
                                             fprintf(stderr, "[tile] FAIL: raddbg_main.c failed at %s\n", targets[ti]);
                                             wf_print_file_tail(log, 2048u);
@@ -1352,7 +1528,7 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
                         ok = false;
                         break;
                     }
-                    if (wf_path_exists(exp) && !wf_files_equal(out, exp))
+                    if (!wf_files_equal(out, exp))
                     {
                         fprintf(stderr, "[ctest] FAIL: output mismatch on %s\n", base);
                         ok = false;
@@ -1688,7 +1864,10 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                         snprintf(sp, sizeof(sp), "%s/%s.lua", cfg->lua_scripts, scripts[s]);
                         if (!wf_path_exists(sp))
                         {
-                            continue;
+                            // Every script runs, or the gate fails: a missing one is never skipped (#5466).
+                            fprintf(stderr, "[lua] FAIL: missing script %s\n", sp);
+                            ok = false;
+                            break;
                         }
                         snprintf(oc, sizeof(oc), "%s/lua_%s_c0.out", cfg->tmp_dir, scripts[s]);
                         char* av_c[] = { exe_c0, sp, NULL };
@@ -2009,12 +2188,12 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
 {
     bool result;
     bool done = false;
-    char rad_build[PATH_MAX], log[PATH_MAX];
-    snprintf(rad_build, sizeof(rad_build), "%s/raddebugger/build", cfg->rad_root);
+    bool assets = false;
+    char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/rad.log", cfg->tmp_dir);
-    if (!wf_path_exists(rad_build))
+    if (!wf_path_exists(cfg->rad_build))
     {
-        fprintf(stderr, "[rad] FAIL: RAD tree not found at %s\n", rad_build);
+        fprintf(stderr, "[rad] FAIL: RAD tree not found at %s\n", cfg->rad_build);
         result = false;
     }
     else
@@ -2030,7 +2209,7 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[PATH_MAX];
-            snprintf(src, sizeof(src), "%s/raddebugger/src/third_party/blake3/blake3_%s_x86-64_unix.S", cfg->rad_root, b3_names[i]);
+            snprintf(src, sizeof(src), "%s/src/third_party/blake3/blake3_%s_x86-64_unix.S", cfg->rad_tree, b3_names[i]);
             snprintf(b3_o[i], sizeof(b3_o[i]), "%s/b3_%s.o", cfg->tmp_dir, b3_names[i]);
             char* av[] = { (char*)cfg->clang_bin, "-c", src, "-o", b3_o[i], NULL };
             if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
@@ -2055,19 +2234,12 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
 
                 for (uint32_t who = 0u; who < 2u; who += 1u)
                 {
-                    char* av[] = {
+                    char* av[64] = {
                         who == 0u ? (char*)cfg->wf_cc_bin : (char*)cfg->clang_bin,
                         "-c", "-w", "-O0", "-g", "-mcx16",
-                        "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES",
-                        "-Dstrdup=_strdup", "-Dgnu_printf=printf", "-DLNX_WM_ICON=1",
-                        "-DBUILD_GIT_HASH=\"5b0d5f6\"",
-                        "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103",
-                        "-nostdinc", "-I../src", "-I../local",
-                        "-I../../headers/gui/freetype2", "-I../../headers/gui/libpng16",
-                        "-isystem", "../../headers/gui", "-isystem", "../../headers/clang", "-isystem", "../../headers/system",
-                        rel_src, "-o", who == 0u ? o_wf : o_c0, NULL,
                     };
-                    if (wf_run_proc(av, rad_build, NULL, log, log, NULL, 0u, 120u) != 0)
+                    (void)wf_rad_args(cfg, av, 6u, rel_src, who == 0u ? o_wf : o_c0);
+                    if (wf_run_proc(av, cfg->rad_build, NULL, log, log, NULL, 0u, 240u) != 0)
                     {
                         fprintf(stderr, "[rad] FAIL: compile %s (%s)\n", names[u], who == 0u ? "wf" : "clang0");
                         wf_print_file_tail(log, 2048u);
@@ -2118,7 +2290,9 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                 char assets_c[PATH_MAX], assets_o[PATH_MAX];
                 snprintf(assets_c, sizeof(assets_c), "%s/raddbg-assets.c", cfg->rad_root);
                 snprintf(assets_o, sizeof(assets_o), "%s/raddbg_assets_wf.o", cfg->tmp_dir);
-                if (wf_path_exists(assets_c))
+                // The 9700X's tree carries the assets unit beside its headers; a pinned checkout has none.
+                assets = wf_path_exists(assets_c);
+                if (assets)
                 {
                     char* av[] = { (char*)cfg->wf_cc_bin, "-c", "-w", assets_c, "-o", assets_o, NULL };
                     if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
@@ -2147,10 +2321,10 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                         {
                             const char* dst = who == 0u ? mg_c : mg_w;
                             snprintf(cmd, sizeof(cmd),
-                                     "rm -rf '%s' && mkdir -p '%s/build' && cp -a '%s/raddebugger/src' '%s/src' && "
+                                     "rm -rf '%s' && mkdir -p '%s/build' && cp -a '%s/src' '%s/src' && "
                                      "find '%s/src' -type d -name generated -exec rm -rf {} + && "
                                      "cp '%s' '%s/build/metagen' && (cd '%s/build' && HOME='%s' ./metagen >/dev/null 2>&1) && rm -f '%s/build/metagen'",
-                                     dst, dst, cfg->rad_root, dst, dst,
+                                     dst, dst, cfg->rad_tree, dst, dst,
                                      who == 0u ? exe_c0[0] : exe_wf[0], dst, dst, dst, dst);
                             char* sh[] = { "bash", "-c", cmd, NULL };
                             if (wf_run_proc(sh, cfg->tmp_dir, "/dev/null", log, log, NULL, 0u, 60u) != 0)
@@ -2373,7 +2547,7 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                             }
                             if (!done)
                             {
-                                printf("  [rad] 5/5 unity builds + raddbg-assets + 8/8 official RAD tests PASS byte-equal\n");
+                                printf("  [rad] 5/5 unity builds%s + 8/8 official RAD tests PASS byte-equal\n", assets ? " + raddbg-assets" : "");
                                 result = true;
                             }
                         }
@@ -2399,7 +2573,14 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/san.log", cfg->tmp_dir);
 
+    // The driver the build gate left compiling, when it did.
+    if (!wf_san_build_wait(cfg))
+    {
+        result = false;
+        done = true;
+    }
     // 9a. --test under ASan+UBSan
+    if (!done)
     {
         char* av[] = { (char*)cfg->wf_san_bin, "--test", NULL };
         if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 180u) != 0)
@@ -2485,23 +2666,14 @@ static bool wf_gate_san(const WfGateCfg* cfg)
             {
                 // 9d. RAD raddbg_main.c under ASan+UBSan
                 {
-                    char rad_build[PATH_MAX], out_o[PATH_MAX];
-                    snprintf(rad_build, sizeof(rad_build), "%s/raddebugger/build", cfg->rad_root);
+                    char out_o[PATH_MAX];
                     snprintf(out_o, sizeof(out_o), "%s/san_rad.o", cfg->tmp_dir);
-                    if (wf_path_exists(rad_build))
                     {
-                        char* av[] = {
+                        char* av[64] = {
                             (char*)cfg->wf_san_bin, "-c", "-w", "-O0", "-mcx16",
-                            "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-D_USE_MATH_DEFINES",
-                            "-Dstrdup=_strdup", "-Dgnu_printf=printf", "-DLNX_WM_ICON=1",
-                            "-DBUILD_GIT_HASH=\"5b0d5f6\"",
-                            "-DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103",
-                            "-nostdinc", "-I../src", "-I../local",
-                            "-I../../headers/gui/freetype2", "-I../../headers/gui/libpng16",
-                            "-isystem", "../../headers/gui", "-isystem", "../../headers/clang", "-isystem", "../../headers/system",
-                            "../src/raddbg/raddbg_main.c", "-o", out_o, NULL,
                         };
-                        if (wf_run_proc(av, rad_build, NULL, log, log, san_env, 2u, 180u) != 0)
+                        (void)wf_rad_args(cfg, av, 5u, "../src/raddbg/raddbg_main.c", out_o);
+                        if (wf_run_proc(av, cfg->rad_build, NULL, log, log, san_env, 2u, 300u) != 0)
                         {
                             fprintf(stderr, "[san] FAIL: RAD raddbg_main.c under ASan+UBSan:\n");
                             wf_print_file_tail(log, 4096u);
@@ -2695,6 +2867,109 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     return result;
 }
 
+// The host target's flags (#5466): --host-flags as given, --arch NAME as build.sh's print-host-flags gives
+// BUSTER_HOST_ARCH=NAME (vector: x86-64-v4 and the extensions host_isa.h's predicate names, which every drawn AVX-512
+// runner has), or the 9700X's -march=znver5 by default, without build.sh.
+static bool wf_host_target(WfGateCfg* cfg, const char* arch, const char* flags)
+{
+    bool result = true;
+    if (flags != NULL)
+    {
+        snprintf(cfg->host_flag_text, sizeof(cfg->host_flag_text), "%s", flags);
+    }
+    else if (arch != NULL)
+    {
+        char env_arch[128];
+        char build_sh[PATH_MAX + 16];
+        snprintf(env_arch, sizeof(env_arch), "BUSTER_HOST_ARCH=%s", arch);
+        snprintf(build_sh, sizeof(build_sh), "%s/build.sh", cfg->repo);
+        const char* env_kv[1] = { env_arch };
+        char* av[] = { "bash", build_sh, "print-host-flags", NULL };
+        if (!wf_capture(cfg, av, env_kv, 1u, cfg->host_flag_text, sizeof(cfg->host_flag_text)))
+        {
+            fprintf(stderr, "fatal: BUSTER_HOST_ARCH=%s %s print-host-flags failed\n", arch, build_sh);
+            result = false;
+        }
+    }
+    else
+    {
+        snprintf(cfg->host_flag_text, sizeof(cfg->host_flag_text), "-march=znver5");
+    }
+    if (result)
+    {
+        cfg->host_flag_count = wf_split_words(cfg->host_flag_text, cfg->host_flags, 32u);
+        if (cfg->host_flag_count == 0u || cfg->host_flag_count > 32u)
+        {
+            fprintf(stderr, "fatal: the host target needs 1 to 32 flags\n");
+            result = false;
+        }
+    }
+    return result;
+}
+
+// Every input a selected gate reads, before any gate runs (#5466): a missing corpus, script or tree fails the run
+// naming it, never skips the gate or a unit of it. Also sets up the RAD Debugger's layout and build directory.
+static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
+{
+    bool result = true;
+    const bool tile = wf_gate_selected(cfg, "tile");
+    const bool san = wf_gate_selected(cfg, "san");
+    const bool rad = wf_gate_selected(cfg, "rad") || tile || san;
+    char path[PATH_MAX + 64];
+    static const char* const scripts[5] = { "arithmetic", "calls", "closures", "strings", "tables" };
+    struct
+    {
+        bool needed;
+        const char* what;
+        const char* dir;
+        const char* file;
+    } need[6] = {
+        { tile || san || wf_gate_selected(cfg, "sqlite"), "SQLite (--corpus)", cfg->corpus, "sqlite/sqlite3.c" },
+        { san || wf_gate_selected(cfg, "musl"), "musl (--corpus)", cfg->corpus, "libc/musl/src/string/strverscmp.c" },
+        { san || wf_gate_selected(cfg, "ctest"), "c-testsuite (--ctest)", cfg->ctest, "00001.c" },
+        { tile || san || wf_gate_selected(cfg, "lua"), "Lua (--lua)", cfg->lua_src, "lua.c" },
+        { wf_gate_selected(cfg, "lua"), "the Lua scripts (--lua-scripts)", cfg->lua_scripts, NULL },
+        { rad, "the RAD Debugger (--rad)", cfg->rad_root, NULL },
+    };
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        if (need[i].needed)
+        {
+            snprintf(path, sizeof(path), "%s/%s", need[i].dir, need[i].file != NULL ? need[i].file : ".");
+            if (!wf_path_exists(path))
+            {
+                fprintf(stderr, "fatal: missing input, %s: no %s\n", need[i].what, path);
+                result = false;
+            }
+        }
+    }
+    for (uint32_t s = 0u; result && wf_gate_selected(cfg, "lua") && s < 5u; s += 1u)
+    {
+        snprintf(path, sizeof(path), "%s/%s.lua", cfg->lua_scripts, scripts[s]);
+        if (!wf_path_exists(path))
+        {
+            fprintf(stderr, "fatal: the Lua script %s is missing\n", path);
+            result = false;
+        }
+    }
+    if (result && rad)
+    {
+        result = wf_rad_layout(cfg, rad_system);
+        snprintf(path, sizeof(path), "%s/src/raddbg/raddbg_main.c", cfg->rad_tree);
+        if (result && !wf_path_exists(path))
+        {
+            fprintf(stderr, "fatal: the RAD Debugger is missing: no %s\n", path);
+            result = false;
+        }
+        if (result && !wf_mkdir_p(cfg->rad_build))
+        {
+            fprintf(stderr, "fatal: cannot create %s\n", cfg->rad_build);
+            result = false;
+        }
+    }
+    return result;
+}
+
 int main(int argc, char** argv)
 {
     int result;
@@ -2712,7 +2987,6 @@ int main(int argc, char** argv)
     }
     snprintf(cfg.ctest, sizeof(cfg.ctest), "%s/buster-fast-bench/wf-c-testsuite/tests/single-exec", home);
     snprintf(cfg.lua_src, sizeof(cfg.lua_src), "%s/buster-fast-bench/wf-m1/corpora/lua-5.4.8/src", home);
-    snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s/buster-fast-bench/wf-m1/lua", home);
     snprintf(cfg.rad_root, sizeof(cfg.rad_root), "%s/buster-fast-bench/wf-vs-tape-agy/rad/raddebugger-tape-5b0d5f6", home);
     snprintf(cfg.clang_bin, sizeof(cfg.clang_bin),
              "%s/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang", home);
@@ -2722,10 +2996,35 @@ int main(int argc, char** argv)
     }
     snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "/dev/shm/wf_gates_%d", (int)getpid());
     const char* linker = "built";
+    const char* arch = NULL;
+    const char* host_flags = NULL;
+    bool rad_system = false;
+    bool usage = false;
 
-    for (int i = 1; i < argc; i += 1)
+    for (int i = 1; i < argc && !usage; i += 1)
     {
-        if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "--inputs") == 0 && i + 1 < argc)
+        {
+            // tools/ci/fetch-wavefront.sh's layout (#5466): every corpus under one directory.
+            const char* const root = argv[++i];
+            snprintf(cfg.corpus, sizeof(cfg.corpus), "%s/corpus", root);
+            snprintf(cfg.ctest, sizeof(cfg.ctest), "%s/c-testsuite/tests/single-exec", root);
+            snprintf(cfg.lua_src, sizeof(cfg.lua_src), "%s/lua/src", root);
+            snprintf(cfg.rad_root, sizeof(cfg.rad_root), "%s/raddebugger", root);
+        }
+        else if (strcmp(argv[i], "--arch") == 0 && i + 1 < argc)
+        {
+            arch = argv[++i];
+        }
+        else if (strcmp(argv[i], "--host-flags") == 0 && i + 1 < argc)
+        {
+            host_flags = argv[++i];
+        }
+        else if (strcmp(argv[i], "--rad-system-headers") == 0)
+        {
+            rad_system = true;
+        }
+        else if (strcmp(argv[i], "--repo") == 0 && i + 1 < argc)
         {
             snprintf(cfg.repo, sizeof(cfg.repo), "%s", argv[++i]);
         }
@@ -2769,6 +3068,34 @@ int main(int argc, char** argv)
         {
             cfg.keep_tmp = true;
         }
+        else
+        {
+            // An option it doesn't know, or one without its operand, fails: a misspelt input never runs the defaults.
+            fprintf(stderr, "fatal: unknown option or missing operand: %s\n", argv[i]);
+            usage = true;
+        }
+    }
+    // Each name --only lists is a gate's or `all`: a misspelt one would otherwise run nothing and pass.
+    static const char* const gate_names[10] = { "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "san" };
+    for (const char* p = cfg.only; !usage && p != NULL && *p != '\0';)
+    {
+        const char* const comma = strchr(p, ',');
+        const size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
+        bool known = false;
+        for (uint32_t g = 0u; g < 10u && !known; g += 1u)
+        {
+            known = strlen(gate_names[g]) == len && memcmp(gate_names[g], p, len) == 0;
+        }
+        if (!known)
+        {
+            fprintf(stderr, "fatal: --only names no gate: %.*s\n", (int)len, p);
+            usage = true;
+        }
+        p = comma != NULL ? comma + 1 : NULL;
+    }
+    if (cfg.lua_scripts[0] == '\0')
+    {
+        snprintf(cfg.lua_scripts, sizeof(cfg.lua_scripts), "%s/tests/wavefront/lua", cfg.repo);
     }
 
     cfg.ld_clang = strcmp(linker, "clang") == 0;
@@ -2782,9 +3109,24 @@ int main(int argc, char** argv)
         cfg.ld_bin[0] = '\0';
     }
 
-    if (!wf_mkdir_p(cfg.tmp_dir))
+    if (usage)
+    {
+        fprintf(stderr, "usage: wf_gates [--only GATE[,GATE...]] [--inputs DIR] [--corpus DIR] [--ctest DIR] [--lua DIR] "
+                        "[--lua-scripts DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] "
+                        "[--linker built|clang|PATH] [--repo DIR] [--tmp DIR] [--keep-tmp]\n");
+        result = 2;
+    }
+    else if (!wf_mkdir_p(cfg.tmp_dir))
     {
         fprintf(stderr, "fatal: cannot create %s\n", cfg.tmp_dir);
+        result = 1;
+    }
+    else if (!wf_host_target(&cfg, arch, host_flags))
+    {
+        result = 1;
+    }
+    else if (!wf_inputs_present(&cfg, rad_system))
+    {
         result = 1;
     }
     else if (!cfg.ld_clang && cfg.ld_bin[0] == '\0')
@@ -2795,6 +3137,12 @@ int main(int argc, char** argv)
     else
     {
         printf("linker: %s\n", cfg.ld_clang ? "clang -no-pie" : cfg.ld_bin);
+        printf("host target:");
+        for (uint32_t i = 0u; i < cfg.host_flag_count; i += 1u)
+        {
+            printf(" %s", cfg.host_flags[i]);
+        }
+        printf("\nRAD headers: %s\n", cfg.rad_system_headers ? "this host's (--rad-system-headers)" : "rad_root/headers");
         snprintf(cfg.wf_bin, sizeof(cfg.wf_bin), "%s/buster-wf", cfg.tmp_dir);
         snprintf(cfg.wf_cc_bin, sizeof(cfg.wf_cc_bin), "%s/buster-wf-cc", cfg.tmp_dir);
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
@@ -2823,7 +3171,7 @@ int main(int argc, char** argv)
             {
                 continue;
             }
-            if (g == 0u && cfg.only != NULL && strcmp(cfg.only, "all") != 0 && strcmp(cfg.only, "build") != 0 &&
+            if (g == 0u && !wf_gate_selected(&cfg, "build") &&
                 wf_path_exists(cfg.wf_bin) && wf_path_exists(cfg.wf_cc_bin) && wf_path_exists(cfg.wf_san_bin) &&
                 (!cfg.ld_build || wf_path_exists(cfg.ld_bin)))
             {
@@ -2842,6 +3190,13 @@ int main(int argc, char** argv)
             }
         }
 
+        if (wf_san_build_pid >= 0)
+        {
+            // An earlier gate failed before the san gate waited for its driver.
+            kill(wf_san_build_pid, SIGKILL);
+            (void)wf_wait_proc(wf_san_build_pid);
+            wf_san_build_pid = -1;
+        }
         if (!cfg.keep_tmp && all_ok)
         {
             char rm_cmd[PATH_MAX + 32];
