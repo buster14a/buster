@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the performance readers' one job, the two fuzz items `fl1` and `fw1`, and each auxiliary workflow its change touches (see "The
+row, #5464), the Wavefront gates' items (`w1` on pull requests and plain scopes; `w1`, `m1` and `t1` on candidates and full runs, #5466, #5467), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -280,8 +280,8 @@ checks for every event, selection and result). The performance readers' job
 (`performance`) is read the same way: passed where `performance` selected it,
 skipped where the selector left it out.
 
-A pull request's run stops at its first failure. Its two test rows' shards fail
-fast, and its tests wait for the policy job (`Measurement storage policy`: the
+A pull request's run stops at its first failure. Its test row and Wavefront
+gates fail fast, and its tests wait for the policy job (`Measurement storage policy`: the
 measurement storage, agent-guide size and DCO/hook checks in one job, #2334), which
 uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook
 and tailnet-hook fixtures in parallel while scheduled and dispatched runs
@@ -519,29 +519,35 @@ for its runner's CPU, or runs code built for it, draws its runner the same way,
 through one reusable workflow, `.github/workflows/drawn.yml`, whose `row` input
 names the job: `regressions` (`build.yml`'s build regressions, which run the
 compiler; three items, `r1` to `r3`, each running its shard of
-`build_regression.c`'s checks, #4618) and `fuzz` (`9700x.yml`'s two fuzzer items:
+`build_regression.c`'s checks, #4618), `fuzz` (`9700x.yml`'s two fuzzer items:
 `fl1`, the expanded linker entry with its override and crash-replay proof in one
 compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
 the explicit vector target; both have planted crash-replay proofs; see
-"In-process coverage-guided fuzzing").
+"In-process coverage-guided fuzzing"), and `wavefront` (`9700x.yml`'s Wavefront
+gate items, #5466, #5467: `w1`, which runs `wf_gates`' nine gates, and `m1` and
+`t1`, its MemorySanitizer and ThreadSanitizer gates where the caller's
+`configurations` adds them; see "Wavefront gates on hosted runners").
 The `bootstrap`, `tier1-problem` and `sqlite-full` rows went with the C compile
 path (#5156). The row is a
 row of `vector-draw.c`'s table (`BUSTER_DRAW_ROW`), which gives its
 configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
 meet a hosted row's or another job's. The draws are the rows': 3 candidates per
-item first (the regressions' 9, the fuzz row's 6 for its two items, every other
-job's 3 for its one item), then 4, 5 and 5 per item while one is missing, a
-collector each, and a verdict, `Vector row verdict (ROW)`, which is the job's
-credit. Each job's own settings (the fuzz items' `address` for the explicit
-vector target and optimization 3, each linker campaign's entry its build
-step's) are set once the item is taken, its steps run only for the candidate
-that holds it, and its evidence is the probe's CPU and its steps' pass, with no
-product or kernels' run. A job without a qualifying CPU after the last draw fails as incomplete,
-where before #2924 the self-host bootstrap skipped itself on such a runner and
-passed. The fuzz items never run on a pull request, so their draws first
-run in a merge-queue candidate or the nightly; the build regressions run on the
-pull requests whose paths their workflow lists, which include
+item first (the regressions' 9 for its three items, the fuzz row's 6 for its
+two, the wavefront row's 9 for its three on sanitizer runs or 3 for `w1` alone
+on a pull request or the plain scope, every other job's 3 for its one item),
+then 4, 5 and 5 per item while one is missing, a collector each, and a verdict,
+`Vector row verdict (ROW)`, which is the job's credit. Each job's own settings
+(the fuzz items' `address` for the explicit vector target and optimization 3,
+each linker campaign's entry its build step's) are set once the item is taken,
+its steps run only for the candidate that holds it, and its evidence is the
+probe's CPU and its steps' pass, with no product or kernels' run. A job without
+a qualifying CPU after the last draw fails as incomplete, where before #2924
+the self-host bootstrap skipped itself on such a runner and passed. The fuzz
+items never run on a pull request, so their draws first run in a merge-queue
+candidate or the nightly; the wavefront row runs `w1` on a pull request and the
+whole row on a merge-queue candidate and the full scope; the build regressions
+run on the pull requests whose paths their workflow lists, which include
 `drawn.yml`, the draw's script and its probe.
 
 **The target.** `BUSTER_HOST_ARCH=vector` builds `-march=x86-64-v4 -maes
@@ -733,21 +739,23 @@ Thirty such PR attempts per hour use at most **480** requests. Against the
 conservative 1,000-request hourly budget in #2309, that leaves 520 for other
 workflows; a token with a larger live limit has more room. This is the vector
 row's bound, not a promise about unrelated workflows' consumption.
-The daily/full pool's twelve product consumers raise its first-attempt bound
-to 34. Since #5464 every configuration's one item is its own builder, so no
-item consumes another's product and the bounds above are the 4-item design's
-upper limits. The native row (#2924), which ran outside pull requests, had no product
-consumers: its four collectors and two quota samples make at most 10, under its
-16-request bound (the formula's, which counts three product consumers). A drawn
-AVX-512 job (`drawn.yml`) has none either: at most 10 for one item, 12 for the
-fuzz row's two items `fl1` and `fw1` (#5468; one item was 10, #4616), and 14
-for three, the build regressions' since their shards (#4618). So a pull request
-that runs the build regressions beside its vector row adds at most 14, and a
-merge-queue candidate that calls them and runs the fuzz items beside its two
-rows uses at most 70 requests for the draws (34 + 12 + 10 + 14).
+Since #5464 every configuration's one item is its own builder, so no item
+consumes another's product: the vector pool's first-attempt bound is 10 (34 was
+the sixteen-item design's, and the bounds above are its upper limits). The
+native row (#2924), which ran outside pull requests, had no product consumers:
+its four collectors and two quota samples make at most 10. A drawn AVX-512 job
+(`drawn.yml`) has none either: at most 10 for a job with one item or for the
+wavefront row's items, one per configuration, 12 for the fuzz row's two items
+`fl1` and `fw1` (#5468; one item was 10, #4616), and 14 for three, the build
+regressions' three shards (#4618). So a pull request that runs the wavefront row
+and the build regressions beside its vector row adds at most 24 (10 + 14), and
+a merge-queue candidate runs at most 10 for the vector pool, 10 for the
+wavefront row, 12 for the fuzz row and 14 for the build regressions: 46
+requests for the draws (70 with the sixteen-item pool's 34 as an upper bound:
+34 + 10 + 12 + 14).
 The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
-to 79. Preparation looks up one completed queue run and up to four named row artifacts. Each of the four
-eligible builders downloads one archive at most. A pull request's adds three: one queue run, the plain row's
+to 55 (79 with that pool bound). Preparation looks up one completed queue run and up to four named row artifacts. Each eligible
+builder (the four vector configurations and the `fl1` fuzz item) downloads one archive at most. A pull request's adds three: one queue run, the plain row's
 artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
 
@@ -1112,9 +1120,13 @@ on 2026-11-10). It works like this:
   - the vector pool's 4 items, one per configuration (16 until #5464, beside
     the `native` plain row, which #5464 dropped; the `x86-64` rows are gone,
     #2924);
+  - the Wavefront gates' items `w1`, `m1` and `t1` in the drawn `wavefront` row
+    (#5466, #5467);
   - the performance readers' one job (#5464; before, each row's item 1);
   - the CI glue fixtures;
-  - the two fuzz items `fl1` and `fw1` in the drawn `fuzz` row (#5468).
+  - the two fuzz items `fl1` and `fw1` in the drawn `fuzz` row (#5468);
+  - the Clang Static Analyzer job, which also analyzes `buster-ld` and the
+    Wavefront drivers and checks `wf_cc.o`'s glibc references (#5465).
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   and the frozen SQLite object guard went with the C compile path (#5156).
@@ -1131,7 +1143,8 @@ on 2026-11-10). It works like this:
 - **Failing fast.** A candidate stops at its first failure, as a pull request
   does (the owner's choice on 2026-11-12). A failing candidate then leaves the
   queue sooner and holds fewer runners.
-  - Its tests and fuzz items don't start when the policy job fails.
+  - Its tests, fuzz items and Wavefront gates don't start when the policy job
+    fails.
   - Its first failing row cancels the other rows, and within a row its first
     failing shard or vector draw cancels the rest.
   - Each fuzz item stops at its first failed step; the `fuzz` row's two items
@@ -1140,13 +1153,15 @@ on 2026-11-10). It works like this:
   - Within a shard, its first failing command stops the shard (`parallel
     --fail-fast`, #2703): nothing more starts, and the commands beside it are
     killed.
-  - Once its test rows or its fuzz items have failed, `stop-tests` or
-    `stop-fuzz` cancels its run (#2703). GitHub's fail-fast works within one
-    matrix only, so the aggregate used to wait for the other matrix, the glue
-    fixtures and the auxiliary workflows: the three sequential fuzz campaigns
-    alone took about 21 minutes (`frontend`). Its `Integration qualification`
-    still runs (`always()`) and fails, as in the 68 runs `stale` had cancelled
-    by 14 November, and GitHub rebuilds the entries behind it at once.
+  - Once its test rows, its fuzz items or its Wavefront gates have failed,
+    `stop-tests`, `stop-fuzz` or `stop-wavefront` cancels its run, and
+    `stop-analyze` does so for a failed analyzer job (#2703, #5466). GitHub's
+    fail-fast works within one matrix only, so the aggregate used to wait for
+    the other matrix, the glue fixtures and the auxiliary workflows: the three
+    sequential fuzz campaigns alone took about 21 minutes (`frontend`). Its
+    `Integration qualification` still runs (`always()`) and fails, as in the 68
+    runs `stale` had cancelled by 14 November, and GitHub rebuilds the entries
+    behind it at once.
 
   Before #2703, a failing candidate's first failed job ended 22.5 minutes in,
   on average, over 15 failures (13–14 November), though its failing command
@@ -1186,7 +1201,8 @@ on 2026-11-10). It works like this:
   (#4537). The job never gates, a read that fails cancels nothing, and neither
   does a merged run, which may still be uploading its record.
 - **Aggregate.** `Integration qualification` runs for a candidate.
-  It passes only when the hosted rows, the fuzz items, the policy job and
+  It passes only when the hosted rows (including the Wavefront gates), the
+  analyzer job, the performance readers, the fuzz items, the policy job and
   the coverage step all succeeded and the 9700X was skipped. There is no
   documentation exemption.
   - The coverage step (`nightly-worker.c coverage`, `nightly coverage`) reads the
@@ -1198,7 +1214,9 @@ on 2026-11-10). It works like this:
     readers`, #5464), exactly one, successful. A native verdict (the `native`
     plain row's until #5464) or a sharded row (a `native` sanitizer row, an
     `x86-64` row, a native row's shard) counts for nothing either way (#2032,
-    #2924, #5464). It also requires the vector pool's verdict and the fuzz items' verdict (`libFuzzer (ASan +
+    #2924, #5464). It also requires the vector pool's verdict, the Wavefront
+    gates' verdict (`Wavefront gates / Vector row verdict (wavefront)`, #5466)
+    and the fuzz items' verdict (`libFuzzer (ASan +
     UBSan + leaks) / Vector row verdict (fuzz)`, which requires both `fl1` and `fw1` to
     have a passing qualified execution) to have completed successfully, each exactly once.
   - Each auxiliary workflow the selector named must have run at least one job,
@@ -1401,8 +1419,9 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
    at dispatch, which may have moved on. The worker checks the state's
    first-parent ancestry against the pin and records it.
 3. **Prepare.** Before the window, the coordinator dispatches the snapshot's
-   deferred run: every hosted row and the 100,000-input fuzz items, the
-   daily diagnostics the old schedule ran. It also dispatches the plain rows of
+   deferred run: every hosted row, the Wavefront gates' items and the
+   100,000-input fuzz items, the daily diagnostics the old schedule ran. It
+   also dispatches the plain rows of
    the oldest states that have none, three at a time and forty a cycle. A
    prepare job that waits for the window plans again every five minutes until
    it opens, so each completed preparation frees its slot for the next. It

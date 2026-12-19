@@ -242,6 +242,20 @@ int main(void)
     check(sh("CI_TIMINGS_ATTEMPT_LIMIT=1 CI_TIMINGS_REPLAY='%s' '%s' '%s/attempt-bound' > /dev/null", replayed, worker_tool, base) == 0, "attempt bound replay");
     check(sh("awk -F '\\t' '$1==\"run\"&&$2==1&&$3==2&&$15==0 {found=1} END {exit !found}' '%s/attempt-bound/facts.tsv'", base) == 0, "truncated attempt incomplete");
     check(sh("CI_TIMINGS_HOSTED_CAPACITY=500 CI_TIMINGS_CAPACITY_SOURCE=- '%s' '%s/no-source' > /dev/null 2>&1", worker_tool, base) != 0, "unverified capacity refused");
+    // No split is the all cohort, not an invented after window (#5470's fixed local receipt).
+    unsetenv("CI_TIMINGS_SPLIT_AT");
+    char no_split[512];
+    char no_split_calls[512];
+    char no_split_state[512];
+    snprintf(no_split, sizeof(no_split), "%s/no-split", base);
+    snprintf(no_split_calls, sizeof(no_split_calls), "%s/calls-no-split", base);
+    snprintf(no_split_state, sizeof(no_split_state), "%s/no-split-state", base);
+    check(sh("mkdir -p '%s'", no_split_state) == 0, "create no-split fixture state");
+    setenv("TIMINGS_FIXTURE_CALLS", no_split_calls, 1);
+    setenv("TIMINGS_FIXTURE_STATE", no_split_state, 1);
+    check(sh("'%s' '%s' > /dev/null", worker_tool, no_split) == 0, "no-split collection");
+    check(sh("grep -Fq 'No before/after split was supplied' '%s/summary.md'", no_split) == 0, "no-split summary");
+    check(sh("awk -F '\\t' '$1==\"run\"&&$2==1&&$6==\"all\" {found=1} END {exit !found}' '%s/facts.tsv'", no_split) == 0, "no-split all cohort");
     check(sh("'%s' < /dev/null > '%s/empty-legacy.md'", timings, base) == 0, "empty legacy report");
     check(sh("printf 'invalid\\n' | '%s' --accounting > '%s/invalid.md' 2> /dev/null", timings, base) != 0, "invalid facts refused");
     check(sh("test ! -s '%s/invalid.md'", base) == 0, "invalid facts output empty");

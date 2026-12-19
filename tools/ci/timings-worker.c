@@ -765,7 +765,16 @@ static void worker_collect(const char* split_at, const char* since, const char* 
                         {
                             fclose(log_file);
                         }
-                        worker_system("jq -nr --slurpfile run '%s' --slurpfile jobs '%s' --slurpfile evidence '%s' --argjson attempt '%ld' --arg workflow '%s' --argjson split '%ld' --arg fate '%s' --argjson complete '%d' -f tools/ci/timings-facts.jq >> '%s'", attempt_path, jobs_file_path, worker.evidence, attempt, workflow, split, fate, complete, worker.facts);
+                        char split_json[64];
+                        if (split != 0)
+                        {
+                            snprintf(split_json, sizeof(split_json), "%ld", split);
+                        }
+                        else
+                        {
+                            snprintf(split_json, sizeof(split_json), "%s", "null");
+                        }
+                        worker_system("jq -nr --slurpfile run '%s' --slurpfile jobs '%s' --slurpfile evidence '%s' --argjson attempt '%ld' --arg workflow '%s' --argjson split '%s' --arg fate '%s' --argjson complete '%d' -f tools/ci/timings-facts.jq >> '%s'", attempt_path, jobs_file_path, worker.evidence, attempt, workflow, split_json, fate, complete, worker.facts);
                         worker.normalized_runs += 1;
                         worker.normalized_jobs += unique;
                         worker_system("printf '%%s\\t%%s\\t%%s\\t%%s\\n' '%s' '%ld' '%s' 'https://github.com/buster14a/buster/actions/runs/%s/attempts/%ld' >> '%s'", run, attempt, workflow, run, attempt, worker.links);
