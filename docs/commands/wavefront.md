@@ -374,6 +374,19 @@ compiled them all.
     `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
     helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
     on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
+  - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
+    unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
+    `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
+    `sizeof`, `_Alignof` and `offsetof` unsigned long, a cast its type), and is kept as its type holds it: an unsigned
+    int zero-extended. An operator on two ints runs as before; any other goes to `wf_const_binop_typed_cold`, which
+    applies the usual arithmetic conversions (long holds every unsigned int), wraps an unsigned int to 32 bits, makes
+    `/ % >>` and the relations unsigned for an unsigned type and gives a shift its left operand's type: `97u - 98` and
+    `~0u` are 4294967295, `0xffffffffu + 1u` is 0, `(1u - 2) > 0` is 1. A cast to an integer type is one typed unary
+    conversion, which replaced `wf_const_cast_push_cold`'s three operators (#5449), so `(unsigned long)-1 / 2` is
+    unsigned too. `cmp`'s imm32 is sign-extended, so a case value outside `int32_t` (`case 97u - 98:`, `case
+    4294967200:`) sets its switch's bit in `switch_wide` and the dispatch of a 64-bit switch loads such values into
+    r11 (`wf_emit_switch_wide_cases_cold`); a negated `INT64` element (`-97u`) wraps in its type
+    (`wf_const_neg_i64_cold`). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part
@@ -485,6 +498,16 @@ compiled them all.
     tile so nothing lowers it. `check.sh` requires that diagnostic at 254 to 257, 300, 511, 512 and 1000 nested
     statements, where clang compiles and runs the unit. The executed cost is one instruction a full word plus 1, 5
     and 8 a scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
+  - `expr_depth.c` ([#5437](https://github.com/buster14a/buster/issues/5437)): conditional operators, GNU `?:`,
+    nested `&&` and `||`, assignments and unary operators 63 deep, and casts 15 deep. `wf_eval_expr` packs its
+    operator stack depth into 6 bits of `d_osp`; the binary push checked it, but the pushes of `?`, `?:`, `&&`, `||`,
+    unary operators and casts did not, and a 16th pending cast was dropped. Past 63 the depth carried into the flags
+    and the paren depth above it, and a `?:` chain of 968 terms spun forever. The value stack indexes the scratch
+    registers (`wf_sreg`), which had 32 entries, so a `?:` or assignment chain of 33 terms already compiled to the
+    wrong registers. Each push now fails the compile with `expression stack capacity exceeded` where the binary push
+    does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
+    that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
+    968- and 2000-term `?:` chains, all of which clang compiles.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
@@ -669,6 +692,9 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `str_int.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a hex, octal or binary constant
+    written in an argument right after a punctuator keeps its spelling: `wf_pp_spell_int_src_cold` reads it from the
+    source when its value matches the token's, which holds only the value.
   - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
     `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
     so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
