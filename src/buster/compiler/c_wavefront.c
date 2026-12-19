@@ -2148,6 +2148,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->carry_paren = 0u;
     eng->failed = false;
     eng->fail_reason = NULL;
+    eng->saw_stray = false;
     memset(&eng->stats, 0, sizeof(eng->stats));
 
     eng->pp_hs_used = 0u;
@@ -3292,6 +3293,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
     eng->pp_pragma_pending = false;
+    eng->saw_stray = false;
     eng->pragma_weak_count = 0u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
@@ -3818,6 +3820,10 @@ static void* wf_pipe_fe_thread(void* arg)
         const bool has_defer = !fe->failed && fe->pp_deferred_macro && fe->pp_deferred_pos < fill;
         const uint32_t lower_end = has_defer ? fe->pp_deferred_pos : fill;
         const uint32_t defer_n = fill - lower_end;
+        if (BUSTER_UNLIKELY(fe->saw_stray && lower_end > 0u))
+        {
+            wf_reject_stray_tile_cold(fe, tile, lower_end);
+        }
 
         if (!fe->failed && fill > 0u && lower_end == 0u && !true_eof)
         {
@@ -5699,6 +5705,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     else if (eng->pp_dyn_unit_bound)
     {
         why = "the preamble expanded __DATE__, __TIME__ or __BASE_FILE__";
+    }
+    else if (eng->saw_stray)
+    {
+        why = "the preamble materialized a stray byte token";
     }
     else if (!eng->batch_ident_persist || eng->memb_dirty_count > 2048u || eng->sym_dirty_count > 2048u || eng->tag_dirty_count > 1024u)
     {

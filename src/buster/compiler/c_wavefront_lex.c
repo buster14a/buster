@@ -4897,12 +4897,13 @@ static bool wf_lex_in_macro_args_cold(WfEngine* eng)
 }
 
 // A byte that begins no C token in active code (#5450): '@', '`', a '\' that splices nothing, or a non-ASCII byte.
-// A '\' followed by blanks and a newline is a splice to clang, and a stray byte in a macro invocation's arguments
-// may be discarded or spelled by '#'; both are skipped as before. Anything else fails the compile. The caller skips the
-// byte either way.
+// A '\' followed by blanks and a newline is a splice to clang. A stray byte in a macro invocation's arguments is kept
+// as a WF_TOK_STRAY token so the preprocessor can discard it, spell it in '#', or let it reach the cold rejection;
+// anything else fails here at once. The caller skips the byte either way.
 BUSTER_WF_PRESERVE_COLD
 static void wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
 {
+    WfTile* const tile = eng->tile;
     const uint8_t* const src = eng->src;
     const uint8_t c0 = src[pos];
     uint64_t q = pos + 1u;
@@ -4911,22 +4912,21 @@ static void wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
         q += 1u;
     }
     const bool blank_splice = c0 == '\\' && (src[q] == '\n' || (src[q] == '\r' && src[q + 1u] == '\n'));
-    if (!blank_splice && !wf_lex_in_macro_args_cold(eng))
+    if (!blank_splice)
     {
-        const char* reason = "non-ASCII character outside a literal or comment is not supported";
-        if (c0 == '@')
+        if (wf_lex_in_macro_args_cold(eng))
         {
-            reason = "stray '@' in program";
+            const uint32_t idx = tile->count;
+            tile->kind[idx] = WF_TOK_STRAY;
+            tile->tok_len[idx] = 1u;
+            tile->data[idx] = (uint32_t)pos;
+            tile->count = idx + 1u;
+            eng->saw_stray = true;
         }
-        else if (c0 == '`')
+        else
         {
-            reason = "stray '`' in program";
+            wf_fail_cold(eng, wf_stray_reason(c0));
         }
-        else if (c0 == '\\')
-        {
-            reason = "stray '\\' in program";
-        }
-        wf_fail_cold(eng, reason);
     }
 }
 
