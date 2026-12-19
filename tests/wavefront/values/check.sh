@@ -36,7 +36,8 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007, 0010, 0009 and a
-# 70-zero spelling) against clang (#5448).
+# 70-zero spelling) against clang (#5448). line_sat.c checks that huge and maximum #line operands saturate at
+# INT32_MAX instead of overflowing when lines move on (#5527).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
 # arguments and replacement lists and through nested expanded operands (#5448).
 # str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
@@ -735,6 +736,29 @@ elif ! timeout 30 "$cc" -c -w -I"$out/t1m_grow" "$out/t1m_grow/unity_grow.c" -o 
     echo "t1m_grow: >50K medium-ident unity T1M grow check failed ($(head -1 "$out/t1m_grow/wf.txt"))"
     bad=$((bad + 1))
 fi
+# #line line-number arithmetic saturates at INT32_MAX instead of signed overflow (#5527). clang extends past
+# INT32_MAX, so this unit checks the engine's documented saturation rather than a clang differential.
+line_sat_bad=0
+cat > "$out/line_sat_main.c" <<'EOF'
+#include <stdio.h>
+int line_sat_huge_first(void);
+int line_sat_huge_next(void);
+int line_sat_max_first(void);
+int line_sat_max_next(void);
+int main(void)
+{
+    printf("%d %d %d %d\n", line_sat_huge_first(), line_sat_huge_next(), line_sat_max_first(), line_sat_max_next());
+    return 0;
+}
+EOF
+if ! "$cc" -c -w "$here/line_sat.c" -o "$out/line_sat-wf.o" ||
+   ! "$clang" -w -c "$out/line_sat_main.c" -o "$out/line_sat-main.o" ||
+   ! "$clang" -pthread "$out/line_sat-main.o" "$out/line_sat-wf.o" -o "$out/line_sat" ||
+   ! "$out/line_sat" > "$out/line_sat.txt" ||
+   [ "$(cat "$out/line_sat.txt")" != "2147483647 2147483647 2147483647 2147483647" ]; then
+    echo "line_sat: #line saturation check failed"
+    line_sat_bad=$((line_sat_bad + 1))
+fi
 refuse_bad=0
 refuse_cases=9
 case_n=1
@@ -895,5 +919,5 @@ while [ "$t" -le 80 ]; do
     if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$targets" -eq 0 ]

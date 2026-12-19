@@ -1225,7 +1225,7 @@ struct WfIncFrame
     uint32_t src_end;
     uint32_t saved_pos;
     uint32_t line_off;
-    int32_t line_num;
+    int64_t line_num; // exact logical line; clamped only when __LINE__ is returned (#5527)
     uint32_t dir_idx;
     uint32_t file_path_off;
     uint32_t file_path_len;
@@ -2777,7 +2777,7 @@ struct WfHdrIncPoint
     uint32_t q;        // the directive's argument and the end of its line, in the shared source arena
     uint32_t next;
     uint32_t line_off; // the frame's line anchor at the directive, for resuming the header from source
-    int32_t line_num;
+    int64_t line_num;
     uint32_t tok_end;  // the recording's counts before the include: its segment's ends
     uint32_t mac_end;
     uint32_t dep_end;

@@ -2897,8 +2897,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
                             // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
                             // values (#5422), char_const.c's and char_residual.c's character constants (#5419,
-                            // #5451), def_burst.c's #define burst prefetching and interning (#5271) and uint_fold.c's
-                            // typed constant expressions (#5495).
+                            // #5451), def_burst.c's #define burst prefetching and interning (#5271), uint_fold.c's
+                            // typed constant expressions (#5495) and line_sat.c's #line saturation (#5527).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
@@ -2917,6 +2917,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "fold_reloc",
                                 "hide_chain",
                                 "holes",
+                                "line_sat",
                                 "literals",
                                 "local_init",
                                 "macro_nest",
