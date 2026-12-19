@@ -253,8 +253,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects"
-          "$RUNNER_TEMP/parent-objects" setup
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-bin"
+          "$RUNNER_TEMP/parent-objects-bin" setup
 
       # A vector configuration's product (#2032): its item 1's holder builds it, on a CPU whose probe qualified (the
       # build runs the executable), and publishes it in this run alone, by a name that holds its attempt and its
@@ -354,8 +354,8 @@ jobs:
         continue-on-error: true
         if: github.event_name == 'merge_group' && env.BUSTER_PARENT_OBJECT_CACHE != '' && env.BUSTER_VECTOR_BUILDER == '1'
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects"
-          "$RUNNER_TEMP/parent-objects" publish
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-bin"
+          "$RUNNER_TEMP/parent-objects-bin" publish
 
       - name: Publish compiler objects for the next queue candidate
         continue-on-error: true
