@@ -1,18 +1,19 @@
 # Evidence-job fixture latency
 
-`tests/ci/nightly.sh`, `tests/ci/caches.sh` and
-`tests/ci/build-benchmarks.sh` remain the public commands used by `9700x.yml`.
-Their suite bodies are the sibling `*-fixtures.sh` files. The entry points use
-`evidence-fixtures.sh` for selection and start/completion logging, and print the
+`tests/ci/evidence-fixtures.c` remains the public fixture runner used by `9700x.yml` with the `nightly`, `caches`
+and `build-benchmarks` suite arguments.
+The suite bodies are the sibling C fixtures (`tests/ci/nightly-fixtures.c`, `tests/ci/caches-fixtures.c` and
+`tests/ci/build-benchmarks-fixtures.c`). The runner selects and logs start/completion,
+and prints the
 runner's CPU model and count first, so that a suite's time compares between runs
-on the same model. The elapsed time includes the child script's EXIT cleanup.
+on the same model. The elapsed time includes the child fixture's cleanup.
 Failures retain their original exit status and stop the workflow step before
 admission; neither cleanup nor coverage assertions are removed.
 
 ## Selection boundary
 
 Direct/local invocations run full fixtures. `--all` also forces the full suite
-inside Actions, for example `bash tests/ci/nightly.sh --all`.
+inside Actions, for example `tests/ci/evidence-fixtures nightly --all`.
 
 Only `GITHUB_ACTIONS=true` and `GITHUB_EVENT_NAME=pull_request` may skip work.
 The event must contain valid base/head commit IDs, checkout HEAD must match
@@ -38,7 +39,7 @@ runs, dirty checkouts, Git failure, infrastructure renames, NUL-delimited names,
 unknown paths and failure/cleanup reporting.
 
 This selects **infrastructure regression fixtures only**. The actual
-`tools/ci/nightly.sh evidence` command remains unconditional in the workflow.
+`tools/ci/nightly-worker.c evidence` command remains unconditional in the workflow.
 Hosted compiler correctness, sanitizer scope, hardware admission, required
 aggregate checks, host locks and nightly windows are unchanged. No main-push
 path filter or prior-run success cache is introduced.
@@ -50,9 +51,9 @@ The nightly suite took 382 s in hosted run
 and 402 s on a 4-CPU cloud machine, almost all of it one CPU's (#3873). A
 timestamped trace of its top-level lines and a timing stand-in for `cc` put 357 s
 of that machine's 405 s in compiling `tools/ci/nightly.c` at `-O2`, once in each
-of its 126 calls of `tools/ci/nightly.sh`. Now the first call builds the tool
+of its 126 calls of `tools/ci/nightly-worker.c`. Now the first call builds the tool
 with the script's own command, as every job does, and the later calls copy that
-build (`NIGHTLY_TEST_TOOL`), as `tests/ci/nightly-observe.sh`'s cases already
+build (`NIGHTLY_TEST_TOOL`), as `tests/ci/nightly-observe.c`'s cases already
 reused one (`NIGHTLY_OBSERVE_TEST_TOOL`). A broken compile line still fails the
 suite at its first call.
 
@@ -65,7 +66,7 @@ second try through a `sleep` on its PATH, instead of waiting it, and checks
 that each failed first try pauses and that a successful collection doesn't.
 The production pause is unchanged.
 
-On that machine `bash tests/ci/nightly.sh --all` went from 419 s (nightly 402 s,
+On that machine `tests/ci/evidence-fixtures nightly --all` went from 419 s (nightly 402 s,
 observer 16 s) to 55 s (40 s and 14 s). On a hosted AMD EPYC 9V45 runner the
 fixtures took 33 s and 10 s, where main's latest 15 runs took 232-382 s and
 12-16 s. What remains is real work: the `-O2` build and its checks (6 s), the
@@ -84,7 +85,7 @@ file URLs now fail immediately; HTTP/HTTPS and other remote protocols retain
 `--retry 8 --retry-all-errors --retry-max-time 240`. SHA-256 checks, lock-held
 publication and temporary-file cleanup are unchanged.
 
-`tests/ci/cached-download-retry.sh` inspects the production command through a
+`tests/ci/cached-download-retry.c` inspects the production command through a
 stand-in transport before the real cache suite runs. It checks local and remote
 arguments, partial-transfer rejection, digest rejection, temporary cleanup,
 recovery and cache reuse without network access or real retry sleeps. The

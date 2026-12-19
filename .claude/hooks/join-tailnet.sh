@@ -35,7 +35,7 @@
 # the test does.
 #
 # BUSTER_TAILNET_PROC, BUSTER_TAILNET_SOCKET and BUSTER_TAILNET_LOG stand for /proc, the default socket and the log for
-# .claude/hooks/test-join-tailnet.sh, which runs this with stand-ins for the daemon and its tools.
+# .claude/hooks/test-join-tailnet.c, which runs this with stand-ins for the daemon and its tools.
 
 if [ "${BUSTER_TAILNET_FOREGROUND:-}" != 1 ]; then
     BUSTER_TAILNET_FOREGROUND=1 setsid -f bash "$0" > /dev/null 2>&1 < /dev/null

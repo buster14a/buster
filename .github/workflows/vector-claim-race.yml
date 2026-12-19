@@ -2,7 +2,7 @@ name: Vector claim race fixture
 
 # The race fixture of the vector row's claims (#2033; docs/ci.md, "The vector row"). The row's draws start candidates at
 # once, and each item must go to exactly one of the qualifying ones. 16 racers, each a job of its own on its own runner,
-# act as one draw's candidates at the same instant, through the row's own script (tools/ci/vector-draw.sh): each
+# act as one draw's candidates at the same instant, through the row's own script (tools/ci/vector-draw.c): each
 # publishes a verdict (about half qualify, by a hash of the racer and the run), and the draw's collector, one job,
 # assigns the 4 items by rank, which the racers take. The judge requires that each assigned item went to exactly the one
 # racer the assignment names, that only qualifying racers took one, that nobody took two, and that the assignment
@@ -20,8 +20,8 @@ on:
       - .github/workflows/hosted-correctness.yml
       - .github/workflows/vector-claim-race.yml
       - .github/actions/vector-runtime/**
-      - tools/ci/vector-draw.sh
-      - tests/ci/vector-draw.sh
+      - tools/ci/vector-draw.c
+      - tests/ci/vector-draw.c
       - tests/ci/vector-runtime.cjs
   workflow_dispatch:
 
@@ -125,7 +125,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
@@ -137,8 +137,8 @@ jobs:
           CONTROL: ${{ steps.control.outcome }}
         with:
           script: |
-            cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
-            GITHUB_ENV="$RUNNER_TEMP/race/env" bash "$RUNNER_TEMP/vector-draw.sh" take 1 "$RACER" "$VERDICT" "$RUNNER_TEMP/race/record"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw"
+            GITHUB_ENV="$RUNNER_TEMP/race/env" "$RUNNER_TEMP/vector-draw" take 1 "$RACER" "$VERDICT" "$RUNNER_TEMP/race/record"
             {
                 printf 'control\t%s\n' "$CONTROL"
                 printf 'took\t%s\n' "$(sed -n 's/^BUSTER_VECTOR_ITEM=//p' "$RUNNER_TEMP/race/env" 2> /dev/null)"
@@ -185,7 +185,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
@@ -196,8 +196,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
-            bash "$RUNNER_TEMP/vector-draw.sh" assign 1 16 4
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw"
+            "$RUNNER_TEMP/vector-draw" assign 1 16 4
             cat "$RUNNER_TEMP/vector-assignment"
 
       - name: Publish the assignment

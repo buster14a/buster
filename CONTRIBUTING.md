@@ -302,7 +302,7 @@ The pull request workflow's `Measurement storage policy` job, which holds the
 repository's policy checks, publishes the head-pinned audit report in its
 summary. The audit is informational: its step can't fail the job, and no
 required check depends on it. The isolated fixtures for the hooks and the tool
-(`sh .githooks/test-sign-off.sh`, which builds the tool with `cc`) run in the
+(`.githooks/test-sign-off.c`, built and run as in [the DCO guide](docs/commands/dco.md), which builds the tool with `cc`) run in the
 same required job; they exercise only disposable repositories and change no
 branch protection.
 

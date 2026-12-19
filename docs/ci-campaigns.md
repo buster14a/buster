@@ -232,8 +232,8 @@ reservation, request budget and retry decisions remain in charge.
 
 ## Offline replay and validation
 
-The command is C; shell provides Git, environment and artifact transport.
-It reuses the performance tools' JSON and SHA-256 implementation.
+The command and its Git, environment and artifact transport are C: `tools/ci/campaign-worker.c` compiles `tools/ci/campaign.c` with `cc`.
+The command reuses the performance tools' JSON and SHA-256 implementation.
 
 ```sh
 cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread \
@@ -244,12 +244,12 @@ build/campaign step CONTRACT STATE BLOCK ATTEMPT CASE -- COMMAND ARG...
 build/campaign finish CONTRACT STATE BLOCK ATTEMPT OUTCOMES_JSON
 build/campaign report CONTRACT STATE
 
-bash tests/ci/campaign.sh
-bash tests/ci/campaign-transport.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-run.c -o /tmp/campaign-fixtures && /tmp/campaign-fixtures
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-transport.c -o /tmp/campaign-transport-test && /tmp/campaign-transport-test
 cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/changes.c -o build/changes
 build/changes --self-test
-bash tests/ci/nightly.sh
-bash tests/ci/nightly-observe.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures && /tmp/evidence-fixtures nightly
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/nightly-observe.c -o /tmp/nightly-observe-fixtures && /tmp/nightly-observe-fixtures
 ```
 
 The campaign tests cover process cancellation, escaped descendants, parent

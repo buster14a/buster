@@ -76,7 +76,7 @@
 #define BUSTER_CHANGES_HOST_ISA "src/buster/compiler/host_isa.h"
 #define BUSTER_CHANGES_SETTINGS "cmake/BusterSettings.cmake"
 #define BUSTER_CHANGES_PROBE "tools/ci/vector-probe.c"
-#define BUSTER_CHANGES_DRAW_SCRIPT "tools/ci/vector-draw.sh"
+#define BUSTER_CHANGES_DRAW_SCRIPT "tools/ci/vector-draw.c"
 
 typedef struct Text Text;
 struct Text
@@ -2815,7 +2815,9 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     const char* execution = text_terminated(blocks);
     const char* coverage = text_terminated(aggregate);
     bool valid = prepare.length != 0 && blocks.length != 0 && aggregate.length != 0;
-    valid = valid && strstr(preparation, "run: bash tools/ci/campaign.sh prepare-tree\n") != NULL && strstr(preparation, "run: bash tools/ci/campaign.sh save\n") != NULL;
+    valid = valid && strstr(preparation, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
+    valid = valid && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" prepare-tree\n") != NULL && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" save\n") != NULL;
+    valid = valid && strstr(preparation, "clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o tools/ci/campaign-step\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_REQUEST: ${{ inputs.campaign_request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_NIGHTLY_REQUEST: ${{ inputs.request }}\n") != NULL;
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n") != NULL;
@@ -2827,14 +2829,17 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(execution, "    timeout-minutes: ${{ matrix.minutes }}\n") != NULL;
     valid = valid && strstr(execution, "          JOB_MINUTES: ${{ matrix.minutes }}\n") != NULL;
     valid = valid && strstr(execution, "          BOUND=$((JOB_MINUTES + 5))\n") != NULL;
-    valid = valid && strstr(execution, "        run: bash tools/ci/campaign.sh begin \"$BUSTER_CAMPAIGN_BLOCK\"\n") != NULL;
+    valid = valid && strstr(execution, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
+    valid = valid && strstr(execution, "          \"$RUNNER_TEMP/campaign-worker\" begin \"$BUSTER_CAMPAIGN_BLOCK\"\n") != NULL;
+    valid = valid && strstr(execution, "clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o tools/ci/campaign-step\n") != NULL;
     valid = valid && strstr(execution, "        id: campaign_finish\n        if: always()\n") != NULL;
-    valid = valid && strstr(execution, "              bash tools/ci/campaign.sh finish \"$BUSTER_CAMPAIGN_BLOCK\" \"$BUSTER_CAMPAIGN_OUTCOMES\"\n") != NULL;
+    valid = valid && strstr(execution, "              \"$RUNNER_TEMP/campaign-worker\" finish \"$BUSTER_CAMPAIGN_BLOCK\" \"$BUSTER_CAMPAIGN_OUTCOMES\"\n") != NULL;
     valid = valid && strstr(execution, "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n") != NULL;
     valid = valid && strstr(coverage, "    runs-on: ubuntu-26.04\n") != NULL;
     valid = valid && strstr(coverage, "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n") != NULL;
     valid = valid && strstr(coverage, "          pattern: campaign-*\n") != NULL;
-    valid = valid && strstr(coverage, "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n") != NULL;
+    valid = valid && strstr(coverage, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
+    valid = valid && strstr(coverage, "          \"$RUNNER_TEMP/campaign-worker\" collect \"$RUNNER_TEMP/campaign-evidence\"\n") != NULL;
     valid = valid && strstr(text_terminated(workflow), "          RECORD_HARDWARE_PROTOCOL: campaign\n") != NULL;
     // Qualification compares the persisted campaign's binaries even when preparation is reused. Its artifacts
     // stay in this job's temporary directory, outside the scratch directory campaign-step gives the command.
@@ -2853,20 +2858,23 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(preparation, "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n") != NULL;
     valid = valid && strstr(download_body, "        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n        timeout-minutes: 4\n") != NULL;
     valid = valid && strstr(download_body, "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n") != NULL;
-    valid = valid && strstr(download_body, "        run: bash tools/ci/zen5-bundle.sh download \"$ARTIFACT\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
+    valid = valid && strstr(download_body, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o \"$RUNNER_TEMP/zen5-bundle\"\n") != NULL;
+    valid = valid && strstr(download_body, "          \"$RUNNER_TEMP/zen5-bundle\" download \"$ARTIFACT\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
     valid = valid && strstr(download_body, "continue-on-error:") == NULL;
     valid = valid && download != NULL && install != NULL && download < install;
     valid = valid && strstr(install_body, "          DIGEST: ${{ needs.prepare-zen5.outputs.digest }}\n          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}\n") != NULL;
     valid = valid && strstr(install_body, "          BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare-zen5.outputs.producer_attempt }}\n") != NULL;
-    valid = valid && strstr(install_body, "              bash tools/ci/zen5-bundle.sh install-runtime \"${arguments[@]}\" \"$BUSTER_CAMPAIGN_TREE\" \"$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime\"\n") != NULL;
-    valid = valid && strstr(install_body, "              bash tools/ci/zen5-bundle.sh install \"${arguments[@]}\"\n") != NULL;
+    valid = valid && strstr(install_body, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o \"$RUNNER_TEMP/zen5-bundle\"\n") != NULL;
+    valid = valid && strstr(install_body, "              \"$RUNNER_TEMP/zen5-bundle\" install-runtime \"${arguments[@]}\" \"$BUSTER_CAMPAIGN_TREE\" \"$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime\"\n") != NULL;
+    valid = valid && strstr(install_body, "              \"$RUNNER_TEMP/zen5-bundle\" install \"${arguments[@]}\"\n") != NULL;
     valid = valid && strstr(install_body, "continue-on-error:") == NULL;
-    valid = valid && strstr(install_body, "tools/ci/campaign-step.sh") == NULL;
+    valid = valid && strstr(install_body, "tools/ci/campaign-step") == NULL;
     valid = valid && strstr(capture_body, "        if: needs.evidence.outputs.bundle == 'qualify'\n") != NULL;
-    valid = valid && strstr(capture_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
+    valid = valid && strstr(capture_body, "        shell: ./tools/ci/campaign-step {0}\n") != NULL;
     valid = valid && strstr(capture_body, "          BUNDLE: ${{ steps.zen5_install.outputs.installed }}\n") != NULL;
     valid = valid && strstr(capture_body, "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n") != NULL;
-    valid = valid && strstr(capture_body, "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n") != NULL;
+    valid = valid && strstr(capture_body, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c -o \"$RUNNER_TEMP/zen5-qualify\"\n") != NULL;
+    valid = valid && strstr(capture_body, "          \"$RUNNER_TEMP/zen5-qualify\" capture \"$BUNDLE\" \"$CAPTURE\"\n") != NULL;
     valid = valid && strstr(upload_body, "          path: ${{ runner.temp }}/zen5-qualification-record/\n") != NULL;
     valid = valid && strstr(cleanup_body, "        if: ${{ always() && needs.evidence.outputs.bundle != 'host' }}\n") != NULL;
     valid = valid && strstr(cleanup_body, "        run: rm -rf -- \"$RUNNER_TEMP/zen5-installed\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
@@ -2917,7 +2925,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
             const char* case_at = strstr(body, identity);
             valid = valid && step != NULL && case_at != NULL && strstr(case_at + strlen(identity), identity) == NULL;
             valid = valid && strstr(body, id) != NULL && strstr(body, guard) != NULL;
-            valid = valid && strstr(body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
+            valid = valid && strstr(body, "        shell: ./tools/ci/campaign-step {0}\n") != NULL;
             valid = valid && strstr(body, "        continue-on-error:") == NULL;
         }
     }
@@ -2951,23 +2959,23 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "matrix.block == 'machine'" },
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
         { "        id: c013\n", "        id: c013\n        continue-on-error: true\n" },
-        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: |\n          cpu=\"$(awk", "        shell: bash\n        run: |\n          cpu=\"$(awk" },
+        { "        shell: ./tools/ci/campaign-step {0}\n        run: |\n          cpu=\"$(awk", "        shell: bash\n        run: |\n          cpu=\"$(awk" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
         { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [changes, evidence, benchmark-prepare]\n" },
         { "          pattern: campaign-*\n", "          pattern: campaign-*-${{ github.run_attempt }}\n" },
-        { "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n", "        run: true\n" },
+        { "          \"$RUNNER_TEMP/campaign-worker\" collect \"$RUNNER_TEMP/campaign-evidence\"\n", "          true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },
         { "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n", "" },
         { "      - name: Download the successfully prepared measurement bundle\n        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n        timeout-minutes: 4\n", "      - name: Download the successfully prepared measurement bundle\n        if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')\n" },
         { "          ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}\n", "          ARTIFACT: other-run\n" },
         { "          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}\n", "          IDENTITY_DIGEST: other-run\n" },
-        { "              bash tools/ci/zen5-bundle.sh install-runtime", "              bash tools/ci/zen5-bundle.sh install" },
-        { "              bash tools/ci/zen5-bundle.sh install-runtime", "        shell: bash tools/ci/campaign-step.sh {0}\n              bash tools/ci/zen5-bundle.sh install-runtime" },
+        { "              \"$RUNNER_TEMP/zen5-bundle\" install-runtime", "              \"$RUNNER_TEMP/zen5-bundle\" install" },
+        { "              \"$RUNNER_TEMP/zen5-bundle\" install-runtime", "        shell: ./tools/ci/campaign-step {0}\n              \"$RUNNER_TEMP/zen5-bundle\" install-runtime" },
         { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: needs.evidence.outputs.bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
-        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-qualify.sh capture", "        shell: bash\n        run: bash tools/ci/zen5-qualify.sh capture" },
+        { "        shell: ./tools/ci/campaign-step {0}\n        run: |\n          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c", "        shell: bash\n        run: |\n          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c" },
         { "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n", "          CAPTURE: ${{ runner.temp }}/campaign-capture\n" },
-        { "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n", "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
+        { "          \"$RUNNER_TEMP/zen5-qualify\" capture \"$BUNDLE\" \"$CAPTURE\"\n", "          \"$RUNNER_TEMP/zen5-qualify\" capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
         { "          path: ${{ runner.temp }}/zen5-qualification-record/\n", "          path: ${{ runner.temp }}/campaign-capture/\n" },
         { "      - name: Remove this job's installed measurement bundle\n", "      - name: Removed bundle cleanup\n" },
         { "    needs: [benchmark-prepare, prepare-zen5]\n", "    needs: [benchmarks, prepare-zen5]\n" },
@@ -3006,7 +3014,8 @@ static bool changes_main_policy(Text workflow)
         { 6, "    name: Integration qualification" },
         { 6, "      actions: read" },
         { 6, "        if: github.event_name == 'merge_group'" },
-        { 6, "        run: bash tools/ci/nightly.sh coverage \"$RUNNER_TEMP/coverage\"" },
+        { 6, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o \"$RUNNER_TEMP/nightly-worker\"" },
+        { 6, "          \"$RUNNER_TEMP/nightly-worker\" coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
         { 6, "    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build]" },
@@ -3305,7 +3314,7 @@ static const char changes_vector_product_download[] =
 // hosted inputs. A native row's shards build their own compiler (the x86-64 rows, whose portable compiler one job built
 // for their shards, are gone with the scalar host, #2924). A vector configuration's item 1 builds,
 // checks ownership, packs and publishes its product under a name with the attempt and the SHA-256, and its other items
-// wait for it (`vector-draw.sh product`), download it by name and verify its SHA-256 before installation
+// wait for it (`vector-draw.c product`), download it by name and verify its SHA-256 before installation
 // (#2033). Nothing comes from a cache or another run. This pins the repository's YAML spelling, as the other policies
 // do; it is not a general YAML evaluator.
 static bool changes_row_policy(Text row)
@@ -3324,15 +3333,18 @@ static bool changes_row_policy(Text row)
         { 2, "          ref: ${{ github.sha }}" },
         { 2, "          artifact-name: ${{ inputs.hosted-tools }}" },
         { 2, "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')" },
-        { 2, "        run: bash tools/ci/feedback.sh build \"$RUNNER_TEMP/feedback-build\"" },
+        { 2, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/feedback.c -o \"$RUNNER_TEMP/feedback\"" },
+        { 2, "          \"$RUNNER_TEMP/feedback\" build \"$RUNNER_TEMP/feedback-build\"" },
         { 2, "        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'" },
-        { 2, "          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"" },
+        { 2, "            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"" },
+        { 2, "            \"$RUNNER_TEMP/vector-draw\" product \"$BUSTER_SANITIZER\"" },
         { 2, "          name: ${{ steps.product.outputs.name }}" },
         { 2, "          DIGEST: ${{ steps.product.outputs.digest }}" },
-        { 2, "        run: bash tools/ci/hosted-product.sh install \"$RUNNER_TEMP/vector-product-download\" \"$DIGEST\"" },
+        { 2, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-product.c -o \"$RUNNER_TEMP/hosted-product\"" },
+        { 2, "          \"$RUNNER_TEMP/hosted-product\" install \"$RUNNER_TEMP/vector-product-download\" \"$DIGEST\"" },
         { 2, "        if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1'" },
-        { 2, "        run: bash tools/ci/hosted-product.sh ownership" },
-        { 2, "        run: bash tools/ci/hosted-product.sh pack \"$RUNNER_TEMP/vector-product\"" },
+        { 2, "          \"$RUNNER_TEMP/hosted-product\" ownership" },
+        { 2, "          \"$RUNNER_TEMP/hosted-product\" pack \"$RUNNER_TEMP/vector-product\"" },
         { 2, "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}-${{ steps.pack.outputs.digest }}" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
@@ -3380,14 +3392,14 @@ static void changes_test_row_policy(ChangesTest* test, Text row)
         { "  draw-1:", "    if: ${{ !cancelled() }}", "    if: ${{ always() }}", "draws after a cancellation" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: false", "native rows unbuilt" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: env.BUSTER_SHARD != '' && inputs.host_arch != 'x86-64'", "every vector item builds its own" },
-        { "  draw-1:", "          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"", "          script: 'true'", "a vector item that doesn't wait for its product" },
+        { "  draw-1:", "          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n            \"$RUNNER_TEMP/vector-draw\" product \"$BUSTER_SANITIZER\"\n", "          script: |\n            true\n", "a vector item that doesn't wait for its product" },
         { "  draw-1:", "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a vector product wait without the artifact runtime" },
         { "  draw-1:", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/download-artifact-retry\n", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "an unretried vector product download" },
         { "  draw-1:", "          DIGEST: ${{ steps.product.outputs.digest }}", "          DIGEST: ''", "an unchecked vector digest" },
         { "  draw-1:", "          name: ${{ steps.product.outputs.name }}", "          name: ${{ steps.product.outputs.name }}\n          run-id: 1", "another run's vector product" },
         { "  draw-1:", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}-${{ steps.pack.outputs.digest }}", "          name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}", "a vector product named without its SHA-256" },
-        { "  draw-1:", "        run: bash tools/ci/hosted-product.sh pack \"$RUNNER_TEMP/vector-product\"", "        run: 'true'", "an unpacked vector product" },
-        { "  draw-1:", "        run: bash tools/ci/hosted-product.sh ownership", "        run: 'true'", "no ownership check on the vector build's tree" },
+        { "  draw-1:", "          \"$RUNNER_TEMP/hosted-product\" pack \"$RUNNER_TEMP/vector-product\"", "          true", "an unpacked vector product" },
+        { "  draw-1:", "          \"$RUNNER_TEMP/hosted-product\" ownership", "          true", "no ownership check on the vector build's tree" },
         { "env:", "  BUSTER_SANITIZER: ${{ inputs.sanitizer }}", "  BUSTER_SANITIZER: none", "a row's settings not the workflow's" },
         { "jobs:", "  draw-1:", "  draw-1:\n    steps:\n      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4", "a cached product" },
     };
@@ -3582,13 +3594,13 @@ static uint32_t changes_count(const char* text, const char* needle)
     return count;
 }
 
-// A drawn workflow's draws (tools/ci/vector-draw.sh; docs/ci.md, "The vector row"): the hosted correctness rows'
+// A drawn workflow's draws (tools/ci/vector-draw.c; docs/ci.md, "The vector row"): the hosted correctness rows'
 // (hosted-correctness.yml) and the AVX-512 jobs' (drawn.yml, #2924) alike. Its candidates fetch the draw's script and
-// probe from this commit first, then probe (`vector-draw.sh probe`), publish the verdict, take only what their draw's
+// probe from this commit first, then probe (`vector-draw.c probe`), publish the verdict, take only what their draw's
 // collector assigns, which one job publishes once; the draws' records are this run attempt's and never overwrite one
 // another; the first draw holds the candidates' steps (ANCHOR), the other three reuse them, and each of the 4 draws has
 // its collector, whose steps the first's are; the verdict waits for every draw and collector, even after a failure, and
-// reads every attempt's records (PATTERN), once the run's listing names the ledgers it requires (`vector-draw.sh
+// reads every attempt's records (PATTERN), once the run's listing names the ledgers it requires (`vector-draw.c
 // settle`, before its download). Polling steps run inside the runtime action (#2309), and every candidate and
 // collector publishes its REST ledger (named by LEDGER, this attempt's) even after a failure; artifact polling never
 // falls back to the repository REST API.
@@ -3596,20 +3608,20 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
 {
     static const char* const required[] = {
         "\n      - name: Fetch the vector draw's script from this commit\n        uses: actions/checkout@",
-        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: bash .vector-draw-script/tools/ci/vector-draw.sh probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
+        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: |\n          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n          \"$RUNNER_TEMP/vector-draw\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-probe-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}\n",
         "\n      - name: Take the vector item the draw assigns, or end as a redraw\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n",
-        "\n            bash \"$RUNNER_TEMP/vector-draw.sh\" take \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\" \"$VERDICT\" \"$RUNNER_TEMP/vector-draw/record\"\n",
+        "\n            \"$RUNNER_TEMP/vector-draw\" take \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\" \"$VERDICT\" \"$RUNNER_TEMP/vector-draw/record\"\n",
         "\n      - name: Assign the draw's vector items to its qualifying candidates by rank\n        id: assign\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n",
-        "\n            bash \"$RUNNER_TEMP/vector-draw.sh\" assign \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATES\" \"$BUSTER_DRAW_NEXT\"\n",
+        "\n            \"$RUNNER_TEMP/vector-draw\" assign \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATES\" \"$BUSTER_DRAW_NEXT\"\n",
         "\n          name: ${{ steps.assign.outputs.name }}\n          path: ${{ runner.temp }}/vector-assignment\n          overwrite: false\n",
         "\n      - name: Record the vector candidate's REST requests\n        if: ${{ always() }}\n",
         "\n      - name: Record the vector collector's REST requests\n        if: always()\n",
-        "\n          bash \"$RUNNER_TEMP/vector-draw.sh\" verdict \"$RUNNER_TEMP/vector-records\"\n",
+        "\n          \"$RUNNER_TEMP/vector-draw\" verdict \"$RUNNER_TEMP/vector-records\"\n",
         "\n    steps: &collect-steps\n",
         "\n    needs: [draw-1, collect-1, draw-2, collect-2, draw-3, collect-3, draw-4, collect-4]\n    if: ${{ !cancelled() }}\n",
         "\n      BUSTER_DRAW_NEXT: '0'\n    steps: *collect-steps\n",
-        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle\n",
+        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n            \"$RUNNER_TEMP/vector-draw\" settle\n",
     };
     bool valid = true;
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -3625,8 +3637,8 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
     valid = valid && strstr(text, line) != NULL;
     // The candidates' checkout holds the probe, the collectors' and the verdict's don't need it, and the helper stays for
     // the whole polling step; no workflow may restore REST artifact polls.
-    valid = valid && changes_count(text, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            tools/ci/vector-probe.c\n            .github/actions/vector-runtime\n") == 1;
-    valid = valid && changes_count(text, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n") == 1;
+    valid = valid && changes_count(text, "\n          sparse-checkout: |\n            tools/ci/vector-draw.c\n            tools/ci/vector-probe.c\n            .github/actions/vector-runtime\n") == 1;
+    valid = valid && changes_count(text, "\n          sparse-checkout: |\n            tools/ci/vector-draw.c\n            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n") == 1;
     valid = valid && strstr(text, "/artifacts?") == NULL && strstr(text, "application/vnd.github.raw") == NULL;
     valid = valid && strstr(text, "\n            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"") == NULL;
     // The probe before the verdict's publication, which is before the take.
@@ -3640,8 +3652,8 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
     const char* verdict_job = strstr(text, "\n  verdict:\n");
     const char* settle = verdict_job != NULL ? strstr(verdict_job, "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n") : NULL;
     const char* download = verdict_job != NULL ? strstr(verdict_job, "\n      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n") : NULL;
-    const char* verdict = verdict_job != NULL ? strstr(verdict_job, "\n          bash \"$RUNNER_TEMP/vector-draw.sh\" verdict \"$RUNNER_TEMP/vector-records\"\n") : NULL;
-    const char* runtime = verdict_job != NULL ? strstr(verdict_job, "\n          sparse-checkout: |\n            tools/ci/vector-draw.sh\n            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n") : NULL;
+    const char* verdict = verdict_job != NULL ? strstr(verdict_job, "\n          \"$RUNNER_TEMP/vector-draw\" verdict \"$RUNNER_TEMP/vector-records\"\n") : NULL;
+    const char* runtime = verdict_job != NULL ? strstr(verdict_job, "\n          sparse-checkout: |\n            tools/ci/vector-draw.c\n            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n") : NULL;
     valid = valid && settle != NULL && download != NULL && verdict != NULL && runtime != NULL && runtime < settle && settle < download && download < verdict;
     snprintf(line, sizeof(line), "\n    steps: &%s\n", anchor);
     const uint32_t first = changes_count(text, line);
@@ -3662,12 +3674,12 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
 // The vector row (#2033; docs/ci.md, "The vector row"). Its probe (tools/ci/vector-probe.c) and the build's explicit
 // vector target must be host_isa.h's predicate: the probe's #if names the predicate's macros, in its order; it asks
 // __builtin_cpu_supports for x86-64-v4 and then each macro's feature, in that order, each on a line that prints the name
-// it asks for; and the draw's script (tools/ci/vector-draw.sh) builds it with the flags that cmake/BusterSettings.cmake
+// it asks for; and the draw's script (tools/ci/vector-draw.c) builds it with the flags that cmake/BusterSettings.cmake
 // gives BUSTER_HOST_ARCH=vector, character for character, and names its records by the row and this run attempt. A
 // feature added to the predicate without the probe, or flags changed in one place alone, fail here, before a runner
 // could pass a CPU the build's code doesn't run on. The row's draws are changes_draw_scaffold's; an item's configuration
 // is checked after the take set it; builders publish their terminal marker after the product step.
-// This pins the repository's spelling, as the other policies do; tests/ci/vector-draw.sh tests the script.
+// This pins the repository's spelling, as the other policies do; tests/ci/vector-draw.c tests the script.
 static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text probe_source, Text script)
 {
     const TextList predicate = changes_predicate_macros(host_isa, "#if ");
@@ -3706,18 +3718,38 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
     valid = valid && end != NULL && end < newline && strncmp(flags + sizeof(test) - 1, "-march=x86-64-v4 ", 17) == 0;
     if (valid)
     {
-        const int length = (int)(end - (flags + sizeof(test) - 1));
-        char build[1024];
-        snprintf(build, sizeof(build), "\n    cc -std=c17 -O2 -Wall -Wextra -Werror %.*s \"$source\" -o \"$draw/probe\"\n",
-                 length, flags + sizeof(test) - 1);
-        valid = changes_count(script_text, build) == 1 && changes_count(script_text, "\n    cc ") == 1;
+        char build[2048];
+        int offset = snprintf(build, sizeof(build), "\n        \"cc\", \"-std=c17\", \"-O2\", \"-Wall\", \"-Wextra\", \"-Werror\",");
+        const char* token = flags + sizeof(test) - 1;
+        while (valid && token < end)
+        {
+            while (token < end && *token == ' ')
+            {
+                token += 1;
+            }
+            const char* token_end = token;
+            while (token_end < end && *token_end != ' ')
+            {
+                token_end += 1;
+            }
+            if (token_end > token)
+            {
+                offset += snprintf(build + offset, sizeof(build) - (size_t)offset, " \"%.*s\",", (int)(token_end - token), token);
+                valid = offset > 0 && (size_t)offset < sizeof(build);
+                token = token_end;
+            }
+        }
+        if (valid)
+        {
+            snprintf(build + offset, sizeof(build) - (size_t)offset, " source, \"-o\", probe_path, NULL\n");
+            valid = changes_count(script_text, build) == 1 && changes_count(script_text, "\n    char* compile_arguments[] = {\n") == 1;
+        }
     }
-    // The script's records: the row's or the job's, and this attempt's.
+    // The tool's records: the row's or the job's, and this attempt's.
     static const char* const named[] = {
-        "\n    prefix=\"$row_arch-O$optimization\"\n",
-        "\n    prefix=$draw_row\n",
-        "\n        printf 'prefix=%s-%s\\n' \"$prefix\" \"$attempt\"\n",
-        "\n        printf 'product=%s-%s\\n' \"$product_prefix\" \"$attempt\"\n",
+        "\n        format_text(prefix_text, sizeof(prefix_text), \"%s-O%s\", row_arch, optimization_text);\n",
+        "\n        format_text(prefix_text, sizeof(prefix_text), \"%s\", draw_row);\n",
+        "\n    char* output_text = format_alloc(\"verdict=%s\\nspeed=%s\\nprefix=%s-%s\\nproduct=%s-%s\\n\",\n",
     };
     for (uint32_t i = 0; i < sizeof(named) / sizeof(named[0]); i += 1)
     {
@@ -3728,12 +3760,12 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
         "\n          case \" $BUSTER_VECTOR_CONFIGURATIONS \" in\n              *\" $BUSTER_SANITIZER \"*) ;;\n",
         "\n          test \"${BUSTER_VECTOR_ITEM:0:1}\" = \"${BUSTER_SANITIZER:0:1}\"\n          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n",
         changes_vector_product_wait,
-        "\n          script: bash tools/ci/vector-draw.sh product \"$BUSTER_SANITIZER\"\n",
+        "\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n            \"$RUNNER_TEMP/vector-draw\" product \"$BUSTER_SANITIZER\"\n",
         "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
         "\n          if [ \"$path\" != vector ]; then\n",
-        "\n        run: bash tools/ci/vector-kernels.sh \"$RUNNER_TEMP/vector-draw\"\n",
-        "\n        if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'\n        run: bash tests/ci/vector-seeds.sh\n",
+        "\n        run: clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-kernels.c -o \"$RUNNER_TEMP/vector-kernels\" && \"$RUNNER_TEMP/vector-kernels\" \"$RUNNER_TEMP/vector-draw\"\n",
+        "\n        if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'\n        run: |\n          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/vector-seeds.c -o \"$RUNNER_TEMP/vector-seeds\"\n          \"$RUNNER_TEMP/vector-seeds\"\n",
     };
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
     {
@@ -3775,25 +3807,25 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 3, "probe_feature(\"vaes\", __builtin_cpu_supports(\"vaes\"))", "probe_feature(\"vaes\", __builtin_cpu_supports(\"aes\"))", "a probe that asks for another feature than it prints" },
         { 3, "probe_feature(\"sse4.1\", __builtin_cpu_supports(\"sse4.1\"))", "probe_feature(\"sse4.2\", __builtin_cpu_supports(\"sse4.2\"))", "a probe that asks for a feature the predicate doesn't name" },
         { 2, "-mavx512bitalg -mavx512vnni)", "-mavx512bitalg -mavx512vnni -mavx512ifma)", "build flags the probe isn't built with" },
-        { 4, "-mavx512bitalg -mavx512vnni \"$source\"", "-mavx512bitalg \"$source\"", "a probe built without a flag of the build's" },
-        { 4, "    cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64-v4 ", "    cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64-v4 -mno-avx512f -march=x86-64-v4 ", "a probe built with flags beside the build's" },
+        { 4, "\"-mavx512bitalg\", \"-mavx512vnni\", source", "\"-mavx512bitalg\", source", "a probe built without a flag of the build's" },
+        { 4, "        \"cc\", \"-std=c17\", \"-O2\", \"-Wall\", \"-Wextra\", \"-Werror\", \"-march=x86-64-v4\",", "        \"cc\", \"-std=c17\", \"-O2\", \"-Wall\", \"-Wextra\", \"-Werror\", \"-march=x86-64-v4\", \"-mno-avx512f\",", "a probe built with flags beside the build's" },
         { 2, "set(host_flags -march=x86-64-v4 ", "set(host_flags -march=znver5 ", "a vector target of one CPU model" },
-        { 4, "        printf 'prefix=%s-%s\\n' \"$prefix\" \"$attempt\"\n", "        printf 'prefix=%s-1\\n' \"$prefix\"\n", "records shared between attempts" },
-        { 4, "    prefix=\"$row_arch-O$optimization\"\n", "    prefix=\"vector-O$optimization\"\n", "rows sharing their records" },
-        { 4, "    prefix=$draw_row\n", "    prefix=vector-O3\n", "jobs sharing a row's records" },
-        { 4, "        printf 'product=%s-%s\\n' \"$product_prefix\" \"$attempt\"\n", "        printf 'product=%s-1\\n' \"$product_prefix\"\n", "products shared between attempts" },
+        { 4, "prefix=%s-%s\\nproduct=%s-%s\\n", "prefix=%s-1\\nproduct=%s-%s\\n", "records shared between attempts" },
+        { 4, "        format_text(prefix_text, sizeof(prefix_text), \"%s-O%s\", row_arch, optimization_text);\n", "        format_text(prefix_text, sizeof(prefix_text), \"%s-O%s\", \"vector\", optimization_text);\n", "rows sharing their records" },
+        { 4, "        format_text(prefix_text, sizeof(prefix_text), \"%s\", draw_row);\n", "        format_text(prefix_text, sizeof(prefix_text), \"%s\", \"vector-O3\");\n", "jobs sharing a row's records" },
+        { 4, "prefix=%s-%s\\nproduct=%s-%s\\n", "prefix=%s-%s\\nproduct=%s-1\\n", "products shared between attempts" },
         { 0, "-${{ steps.pack.outputs.digest }}\n          path: ${{ runner.temp }}/vector-product/product.tar.zst\n          compression-level: 0\n          overwrite: false", "-${{ steps.pack.outputs.digest }}\n          path: ${{ runner.temp }}/vector-product/product.tar.zst\n          compression-level: 0\n          overwrite: true", "a product that overwrites another" },
         { 0, "          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n", "", "an item's shard unchecked" },
         { 0, "      BUSTER_DRAW_NEXT: '0'\n    steps: *collect-steps\n", "      BUSTER_DRAW_NEXT: '0'\n    steps: []\n", "a last draw without its collector" },
         { 0, "-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}", "-yes", "a verdict published as qualified whatever the probe found" },
-        { 0, "        run: bash .vector-draw-script/tools/ci/vector-draw.sh probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "        run: echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a candidate that doesn't probe" },
-        { 0, "            tools/ci/vector-draw.sh\n            tools/ci/vector-probe.c\n", "            tools/ci/vector-draw.sh\n", "a candidate's checkout without the probe" },
-        { 0, "            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "            true ", "candidates that take an item without an assignment" },
+        { 0, "          \"$RUNNER_TEMP/vector-draw\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "          echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a candidate that doesn't probe" },
+        { 0, "            tools/ci/vector-draw.c\n            tools/ci/vector-probe.c\n", "            tools/ci/vector-draw.c\n", "a candidate's checkout without the probe" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw\" take ", "            true ", "candidates that take an item without an assignment" },
         { 0, "        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        uses: ./unrelated-action", "a candidate without runtime artifact polling" },
         { 0, "        id: assign\n        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        id: assign\n        uses: ./unrelated-action", "a collector without runtime artifact polling" },
         { 0, "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a product wait without runtime artifact polling" },
         { 0, "            .github/actions/vector-runtime\n", "", "a sparse checkout without the artifact runtime" },
-        { 0, "            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"\n            bash \"$RUNNER_TEMP/vector-draw.sh\" take ", "a polling step that removes its runtime helper" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw\" take ", "            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"\n            \"$RUNNER_TEMP/vector-draw\" take ", "a polling step that removes its runtime helper" },
         { 0, "            cat \"$RUNNER_TEMP/vector-assignment\"", "            gh api repos/owner/repo/actions/runs/1/artifacts?per_page=100\n            cat \"$RUNNER_TEMP/vector-assignment\"", "REST artifact polling restored in the collector" },
         { 0, "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}", "        if: env.BUSTER_VECTOR_BUILDER == '1'", "a builder failure without its terminal marker" },
         { 0, "-builder-${{ env.BUSTER_SANITIZER }}-ended", "-builder-ended", "a terminal marker without its configuration" },
@@ -3810,7 +3842,7 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 0, "    if: ${{ !cancelled() }}\n    runs-on: ubuntu-26.04\n    timeout-minutes: 10", "    if: success()\n    runs-on: ubuntu-26.04\n    timeout-minutes: 10", "a verdict skipped after a failure" },
         { 0, "          pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-*", "          pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-*", "a verdict blind to the attempt a rerun keeps" },
         { 0, "          if [ \"$path\" != vector ]; then", "          if false; then", "a drawn row on the scalar path" },
-        { 0, "          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle\n", "          script: true\n", "a verdict that downloads before the listing names its ledgers" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw\" settle\n", "            true\n", "a verdict that downloads before the listing names its ledgers" },
         { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a verdict's checkout without the runtime its wait runs in" },
         { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a verdict's checkout without the download retry action" },
         { 0, "      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n", "      - name: Download the vector row's draws, assignments and evidence\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "a verdict without download retries" },
@@ -3847,7 +3879,7 @@ static const char* changes_step_holding(const char* after, const char* name, con
 }
 
 // The AVX-512 jobs' draws (.github/workflows/drawn.yml, #2924): its draws are changes_draw_scaffold's; its first draw
-// has 3 candidates per item, which tools/ci/vector-draw.sh's table names: a job's one (the fuzz campaigns' one item
+// has 3 candidates per item, which tools/ci/vector-draw.c's table names: a job's one (the fuzz campaigns' one item
 // since #4616), and the build's regressions' three, each running its shard of build_regression.c's checks by the
 // take's count (#4618); and every draw and collector of a job fails fast where its job's workflow did; each job's own steps,
 // between the draw's record and the item's evidence, run only for a candidate that took an item; and its ledgers and
@@ -3878,11 +3910,29 @@ static bool changes_drawn_policy(Text drawn, Text script)
         valid = valid && strstr(text, required[i]) != NULL;
     }
     valid = valid && changes_count(text, "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n") == 4;
-    valid = valid && strstr(text_terminated(script), "\n        fuzz) configurations=(fuzz) every_item=(f1) ;;\n") != NULL;
-    valid = valid && strstr(text_terminated(script), "\n        regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;\n") != NULL;
+    const char* script_text = text_terminated(script);
+    static const char fuzz_table[] =
+        "\n        else if (strcmp(draw_row, \"fuzz\") == 0)\n"
+        "        {\n"
+        "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n"
+        "            configuration_count = 1;\n"
+        "            every_items[0] = format_alloc(\"%s\", \"f1\");\n"
+        "            every_count = 1;\n"
+        "        }\n";
+    static const char regressions_table[] =
+        "\n        if (strcmp(draw_row, \"regressions\") == 0)\n"
+        "        {\n"
+        "            configurations[0] = format_alloc(\"%s\", \"regressions\");\n"
+        "            configuration_count = 1;\n"
+        "            every_items[0] = format_alloc(\"%s\", \"r1\");\n"
+        "            every_items[1] = format_alloc(\"%s\", \"r2\");\n"
+        "            every_items[2] = format_alloc(\"%s\", \"r3\");\n"
+        "            every_count = 3;\n"
+        "        }\n";
+    valid = valid && strstr(script_text, fuzz_table) != NULL && strstr(script_text, regressions_table) != NULL;
     // The fuzz campaigns, in their order: each step holds what it must.
-    static const char* const policy[] = { "\n          bash tools/ci/sanitizers.sh configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
-                                          "\n          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
+    static const char* const policy[] = { "\n          \"$RUNNER_TEMP/sanitizers\" configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
+                                          "\n          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
     static const char* const import_build[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n",
         "\n          BUSTER_FUZZ_CAMPAIGN: elf-import\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
@@ -3932,7 +3982,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         NULL,
     };
     static const char* const audit[] = { "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}\n",
-                                         "\n        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", NULL };
+                                         "\n          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", NULL };
     static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            ${{ runner.temp }}/fuzz-elf-import\n",
                                            "\n            ${{ runner.temp }}/fuzz-elf-override\n", "\n            ${{ runner.temp }}/fuzz-crash-replay-proof\n",
                                            "\n            !${{ runner.temp }}/fuzz-*/compiler\n", "\n            ${{ runner.temp }}/sanitizer-reports\n",
@@ -3981,8 +4031,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "'[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "'[1, 2, 3, 4, 5, 6, 7, 8]'", "a draw of fewer than 3 candidates per regressions item" },
         { 0, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'regressions' && '9' || '3' }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
         { 0, "inputs.row == 'regressions' && '9' || '3'", "inputs.row == 'regressions' && '9' || '2'", "a job's collector waiting for fewer candidates than the draw's" },
-        { 1, "fuzz) configurations=(fuzz) every_item=(f1) ;;", "fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;", "the fuzz campaigns drawn as items of their own again" },
-        { 1, "regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;", "regressions) configurations=(regressions) every_item=(r1) ;;", "the build's regressions drawn as one item again" },
+        { 1, "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"f1\");\n            every_count = 1;\n", "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"f1\");\n            every_items[1] = format_alloc(\"%s\", \"f2\");\n            every_count = 1;\n", "the fuzz campaigns drawn as items of their own again" },
+        { 1, "            every_items[0] = format_alloc(\"%s\", \"r1\");\n            every_items[1] = format_alloc(\"%s\", \"r2\");\n            every_items[2] = format_alloc(\"%s\", \"r3\");\n", "            every_items[0] = format_alloc(\"%s\", \"r1\");\n", "the build's regressions drawn as one item again" },
         { 0, "\"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n", "\"$RUNNER_TEMP/build-regression\"\n", "every regressions item running every check" },
         { 0, "--shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"", "--shard \"$BUSTER_SHARD/3\"", "a regressions shard count of the step's own" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address", "settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address", "the fuzz campaigns on the native target" },
@@ -4001,8 +4051,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "steps.fuzz-build-elf-import.outcome == 'success' && (success()", "steps.fuzz-build-elf-import.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
         { 0, "(success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "(success() || github.event_name != 'schedule') }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "a merge-queue candidate's campaign after an earlier one's failure" },
         { 0, "steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "steps.fuzz-build-elf-import.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
-        { 0, "          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the campaigns without their detectors' proofs" },
-        { 0, "        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "        run: true\n", "the campaigns without their reports' audit" },
+        { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the campaigns without their detectors' proofs" },
+        { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "          true\n", "the campaigns without their reports' audit" },
         { 0, "            ${{ runner.temp }}/sanitizer-probes\n            LICENSE\n", "            ${{ runner.temp }}/sanitizer-probes\n            build/compiler\n            LICENSE\n", "the executable uploaded by every run" },
         { 0, "        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "the executables uploaded by a passing run" },
         { 0, "            build/compiler\n            build/compile_commands.json\n", "            build/compile_commands.json\n", "a failed run's executable lost" },
@@ -4014,9 +4064,9 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "      BUSTER_DRAW_LEVEL: '4'\n      BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}\n    steps: *job-steps\n", "      BUSTER_DRAW_LEVEL: '4'\n      BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}\n    steps: []\n", "a draw without the job's steps" },
         { 0, "          name: ${{ inputs.row }}-${{ github.run_attempt }}-rest-draw-", "          name: vector-O3-${{ github.run_attempt }}-rest-draw-", "a job's ledgers in a row's records" },
         { 0, "          pattern: ${{ inputs.row }}-*", "          pattern: ${{ inputs.row }}-${{ github.run_attempt }}-*", "a job's verdict blind to the attempt a rerun keeps" },
-        { 0, "        run: bash .vector-draw-script/tools/ci/vector-draw.sh probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "        run: echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a job's candidate that doesn't probe" },
+        { 0, "          \"$RUNNER_TEMP/vector-draw\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "          echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a job's candidate that doesn't probe" },
         { 0, "  BUSTER_DRAW_ROW: ${{ inputs.row }}\n", "  BUSTER_DRAW_ROW: fuzz\n", "every job drawn as the fuzz campaigns" },
-        { 0, "          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle\n", "          script: true\n", "a job's verdict that downloads before the listing names its ledgers" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw\" settle\n", "            true\n", "a job's verdict that downloads before the listing names its ledgers" },
         { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a job's verdict checkout without the download retry action" },
         { 0, "      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n", "      - name: Download the vector row's draws, assignments and evidence\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "a job's verdict without download retries" },
     };

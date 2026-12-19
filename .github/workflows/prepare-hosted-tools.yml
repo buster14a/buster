@@ -48,8 +48,10 @@ jobs:
         if: inputs.fixtures
         shell: bash
         run: |
-          bash tests/ci/hosted-tools.sh
-          bash tests/ci/hosted-offline.sh
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures"
+          "$RUNNER_TEMP/hosted-tools-fixtures"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-fixtures"
+          "$RUNNER_TEMP/hosted-offline-fixtures"
       - name: Restore pinned release inputs
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -64,7 +66,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if bash tools/ci/hosted-release.sh verify "$RUNNER_TEMP/hosted-release-inputs" 2> /dev/null; then
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          if "$RUNNER_TEMP/hosted-release" verify "$RUNNER_TEMP/hosted-release-inputs" 2> /dev/null; then
               echo 'usable=true' >> "$GITHUB_OUTPUT"
           else
               echo 'usable=false' >> "$GITHUB_OUTPUT"
@@ -75,13 +78,17 @@ jobs:
         # Every miss or damaged hit still stages and verifies a complete replacement before publication.
         if: steps.cache.outputs.cache-hit != 'true' || steps.cached.outputs.usable != 'true'
         shell: bash
-        run: bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/hosted-release-inputs"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/hosted-release-inputs"
       # The jobs' other external inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the apt closure of
-      # setup-hosted.sh's packages, which is this runner image's, keyed by the image and the package list.
+      # setup-hosted.c's packages, which is this runner image's, keyed by the image and the package list.
       - name: Name the offline inputs' cache
         id: offline
         shell: bash
-        run: bash tools/ci/hosted-offline.sh keys >> "$GITHUB_OUTPUT"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
+          "$RUNNER_TEMP/hosted-offline" keys >> "$GITHUB_OUTPUT"
       - name: Restore the apt closure resolved on this runner image
         id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -93,7 +100,9 @@ jobs:
       # retries, and checks that it installs from the bundle alone, as its consumers will install it.
       - name: Acquire missing offline inputs once and check each as the jobs read it
         shell: bash
-        run: bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/hosted-offline"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
+          "$RUNNER_TEMP/hosted-offline" prepare "$RUNNER_TEMP/hosted-offline"
       # Only when the cache didn't verify: the consumers read the cache first, and on a verified hit the 1.27 GB every
       # run used to upload, uncompressed, was never read (#2372). Kept a day: the run and its reruns read it, and #2276's
       # setup re-run comes within minutes; a later rerun reruns the workflow (docs/hosted-toolchain.md).
@@ -111,7 +120,9 @@ jobs:
         if: inputs.parent-objects && (github.event_name == 'merge_group' || github.event_name == 'pull_request')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci/parent-objects.sh prepare "$RUNNER_TEMP/hosted-offline/parent-objects"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects"
+          "$RUNNER_TEMP/parent-objects" prepare "$RUNNER_TEMP/hosted-offline/parent-objects"
 
       - name: Publish this attempt's offline inputs beside it
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

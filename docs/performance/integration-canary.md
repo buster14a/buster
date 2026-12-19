@@ -49,7 +49,7 @@ resource verification and [profiling methodology](../commands/profiling.md).
 capture service, storage system, scheduler or CI dispatch.
 
 ```sh
-bash tools/performance/build.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o /tmp/buster-performance-build && /tmp/buster-performance-build
 build/performance/paired --self-test
 build/performance/paired canary EXPERIMENT.json CAMPAIGN.json \
     --evidence-root /path/to/frozen-performance-checkout > report.json

@@ -22,9 +22,9 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
 | hooks of sessions started beside the checkout | `.claude/hooks/parent-folder.sh` | [llm-memory](llm-memory.md#sessions-that-start-beside-the-checkout) |
 | `correctness.tests, costs / CI selection` | `tools/ci/correctness.tests`, `tools/ci/costs.c` | [ci](ci.md) |
-| `campaign / bounded native measurements` | `tools/ci/campaign.c`, `tools/ci/campaign.sh` | [ci](ci.md#campaigns-and-requested-benchmarks), [campaigns](../ci-campaigns.md) |
-| `feedback / hosted records and reproductions` | `tools/ci/feedback.sh` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
-| `rerun / setup failures re-run once` | `tools/ci/rerun.c`, `tools/ci/rerun.sh` | [ci](ci.md#setup-failures-re-run-once) |
+| `campaign / bounded native measurements` | `tools/ci/campaign.c`, `tools/ci/campaign-worker.c` | [ci](ci.md#campaigns-and-requested-benchmarks), [campaigns](../ci-campaigns.md) |
+| `feedback / hosted records and reproductions` | `tools/ci/feedback.c` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
+| `rerun / setup failures re-run once` | `tools/ci/rerun.c` | [ci](ci.md#setup-failures-re-run-once) |
 | `dco status, audit, compose` | `tools/dco/dco.c` | [dco](dco.md) |
 | `single_return list, check` (one return per function) | `tools/ci/single_return.c` | [ci](ci.md) |
 | `build/compiler COMMAND`, the usage message, `buster-ld`'s response files | `main.c`, `main_response.c` | [driver](driver.md) |
@@ -43,7 +43,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
-| `dev.sh build, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
+| `dev.c build, asm` | `tools/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | `test-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |

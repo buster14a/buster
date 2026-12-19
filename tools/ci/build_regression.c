@@ -150,6 +150,7 @@ static char release[BUSTER_REGRESSION_PATH];
 static char debug[BUSTER_REGRESSION_PATH];
 static char develop[BUSTER_REGRESSION_PATH];
 static char ninja_log[PATH_MAX];
+static char session_toolchain_tool[PATH_MAX];
 // The source a check edits, a unit of its own that Develop builds too, and its copy, which is put back however the
 // program ends.
 static const char* const edited_unit = "src/buster/compiler/floors_benchmark.c";
@@ -2213,12 +2214,34 @@ static void capture_last_line(char* const* argv, char* line, size_t size)
 // CI's toolchain, which build.sh builds with unless BUSTER_TOOLCHAIN=path (docs/commands/build.md, "The toolchain"),
 // first on this program's PATH too, so that the trees it configures itself (the flags' fresh trees, the presets) use
 // the clang build.sh's do: a preset configured with another would start build.sh's tree afresh.
+static void ensure_session_toolchain(void)
+{
+    if (session_toolchain_tool[0] == 0)
+    {
+        snprintf(session_toolchain_tool, sizeof(session_toolchain_tool), "%s/session-toolchain", work);
+        char log[PATH_MAX];
+        snprintf(log, sizeof(log), "%s/session-toolchain-build.log", work);
+        char* compile[] = {
+            "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
+            "tools/ci/session-toolchain.c", "-o", session_toolchain_tool, 0
+        };
+        if (run(log, 0, compile) != 0)
+        {
+            fputs(read_file(log).data, stderr);
+            fail("can't compile tools/ci/session-toolchain.c");
+        }
+    }
+}
+
 static void align_toolchain(void)
 {
     const char* setting = getenv("BUSTER_TOOLCHAIN");
     if (setting == 0 || setting[0] == 0 || strcmp(setting, "ci") == 0)
     {
-        char* identity_argv[] = { "bash", "tools/ci/session-toolchain.sh", "identity", 0 };
+        ensure_session_toolchain();
+        char source_env[PATH_MAX + 32];
+        snprintf(source_env, sizeof(source_env), "BUSTER_SOURCE_ROOT=%s", root);
+        char* identity_argv[] = { "env", source_env, session_toolchain_tool, "identity", 0 };
         char* version_argv[] = { "sh", "-c", "clang --version 2> /dev/null | head -n 1", 0 };
         char identity[512];
         char version[512];
@@ -2226,7 +2249,7 @@ static void align_toolchain(void)
         capture_line(version_argv, version, sizeof(version));
         if (strcmp(identity, version) != 0)
         {
-            char* stage_argv[] = { "bash", "tools/ci/session-toolchain.sh", "stage", 0 };
+            char* stage_argv[] = { "env", source_env, session_toolchain_tool, "stage", 0 };
             char directories[4 * PATH_MAX];
             capture_last_line(stage_argv, directories, sizeof(directories));
             const char* path = getenv("PATH");
@@ -2268,8 +2291,11 @@ static void check_toolchain(void)
         fail("BUSTER_TOOLCHAIN=bogus wasn't refused");
     }
 
+    ensure_session_toolchain();
+    char source_env[PATH_MAX + 32];
+    snprintf(source_env, sizeof(source_env), "BUSTER_SOURCE_ROOT=%s", root);
     char identity[512];
-    char* identity_argv[] = { "bash", "tools/ci/session-toolchain.sh", "identity", 0 };
+    char* identity_argv[] = { "env", source_env, session_toolchain_tool, "identity", 0 };
     capture_line(identity_argv, identity, sizeof(identity));
     char real_clang[PATH_MAX];
     char real_cmake[PATH_MAX];
@@ -2305,12 +2331,12 @@ static void check_toolchain(void)
     // linkers').
     char staged_home[PATH_MAX + 32];
     snprintf(staged_home, sizeof(staged_home), "XDG_CACHE_HOME=%s", staged_cache);
-    const char* const staged_environment[] = { staged_home, 0 };
-    char* layout_argv[] = { "bash", "tools/ci/session-toolchain.sh", "layout", 0 };
+    const char* const staged_environment[] = { staged_home, source_env, 0 };
+    char* layout_argv[] = { session_toolchain_tool, "layout", 0 };
     if (run(log, staged_environment, layout_argv) != 0)
     {
         fputs(read_file(log).data, stderr);
-        fail("session-toolchain.sh layout failed");
+        fail("session-toolchain layout failed");
     }
     Text layout = read_file(log);
     char* root = layout.data;
@@ -2319,7 +2345,7 @@ static void check_toolchain(void)
     char* end = directories != 0 ? strchr(directories + 1, '\n') : 0;
     if (end == 0)
     {
-        fail("session-toolchain.sh layout didn't print a root, a key and directories: %s", layout.data);
+        fail("session-toolchain layout didn't print a root, a key and directories: %s", layout.data);
     }
     *key++ = 0;
     *directories++ = 0;
@@ -2329,7 +2355,7 @@ static void check_toolchain(void)
     char* linkers = llvm != 0 ? strchr(llvm + 1, ':') : 0;
     if (linkers == 0)
     {
-        fail("session-toolchain.sh layout's directories aren't three: %s", directories);
+        fail("session-toolchain layout's directories aren't three: %s", directories);
     }
     *llvm++ = 0;
     *linkers++ = 0;
@@ -2374,7 +2400,7 @@ static void check_toolchain(void)
         fputs(read_file(log).data, stderr);
         fail("build.sh didn't take PATH's release clang as it was");
     }
-    char* staged_anything[] = { "find", empty_cache, "-mindepth", "1", "-print", "-quit", 0 };
+    char* staged_anything[] = { "find", empty_cache, "-mindepth", "1", "!", "-path", "*/ci-tools/*", "!", "-type", "d", "-print", "-quit", 0 };
     Text left = capture(staged_anything);
     if (left.length != 0)
     {
@@ -3968,7 +3994,7 @@ static void build_release(void)
 }
 
 // The full run, in its order, and the item of build.yml's regressions row (drawn.yml's r1 to r3,
-// tools/ci/vector-draw.sh) that runs each step under --shard K/3: 0 for every item. An item runs its own steps in this
+// tools/ci/vector-draw.c) that runs each step under --shard K/3: 0 for every item. An item runs its own steps in this
 // order, so every check runs once over the three, and a step that one before it set up keeps its item (#4618). In
 // merge-queue run 49324264206, before #5156 deleted the C compile path's units and the self-built checks, the full run
 // took 1,624 s on one runner: the fixtures 24 s; the fresh tree, clean --all, the incremental checks (a fresh Release

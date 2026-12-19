@@ -467,7 +467,7 @@ static bool bench_step_parse(const ChangesStep* source, const BenchSelection* se
                     valid = campaign_id.data[i] >= '0' && campaign_id.data[i] <= '9';
                 }
             }
-            else if (text_equal_c(key, "shell: bash tools/ci/campaign-step.sh {0}"))
+            else if (text_equal_c(key, "shell: ./tools/ci/campaign-step {0}"))
             {
                 valid = !campaign_shell;
                 campaign_shell = true;
@@ -948,8 +948,8 @@ static int bench_self_test(const char* root)
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c013\n          BUSTER_CAMPAIGN_CASE: c013\n" },
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c013\n          UNTRUSTED: value\n" },
-        { "        shell: bash tools/ci/campaign-step.sh {0}\n", "        shell: bash\n" },
-        { "        shell: bash tools/ci/campaign-step.sh {0}\n", "" },
+        { "        shell: ./tools/ci/campaign-step {0}\n", "        shell: bash\n" },
+        { "        shell: ./tools/ci/campaign-step {0}\n", "" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run != 'true' && matrix.block == 'machine'" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "steps.campaign_begin.outputs.run == 'true' || matrix.block == 'machine'" },
         { "matrix.block == 'machine'", "matrix.block == 'unknown'" },

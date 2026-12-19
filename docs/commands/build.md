@@ -19,7 +19,7 @@ Prerequisites: Linux/x86-64, Clang, CMake 3.25 or later (the presets' schema 6
 and `find_program(NO_CACHE)`), Ninja 1.10 or later (Ninja Multi-Config; 1.12
 and later start the longest compiles first from their log), Bash, `flock` and
 the binutils `nm` and `readelf`. CI stages the official Clang 23.1.4, CMake
-4.4.3 and Ninja 1.13.2 (`tools/ci/setup-build-tools.sh`, by SHA-256).
+4.4.3 and Ninja 1.13.2 (`tools/ci/setup-build-tools.c`, by SHA-256).
 
 ## Commands
 
@@ -181,14 +181,14 @@ took 54.9 s with the release's clang on the 9700X, and 69.5 s with the host's
 
 - **Where `PATH`'s clang is the release's** (its `--version` names the
   release's commit), `build.sh` builds with `PATH`'s tools as they are: CI's
-  setup steps (`setup-hosted.sh`, `setup-benchpress.sh`) put them first.
-- **Elsewhere `tools/ci/session-toolchain.sh stage`** finds or stages them under
+  setup steps (`setup-hosted.c`, `setup-benchpress.c`) put them first.
+- **Elsewhere `session-toolchain stage`** (compiled from `tools/ci/session-toolchain.c`) finds or stages them under
   `${XDG_CACHE_HOME:-~/.cache}/buster`, and `build.sh` puts its directories
   first on `PATH` for its own commands. On the 9700X that is the job's own tree,
   `benchpress-clang/DIGEST` with `build-tools/`, and the host's linkers, as the
   9700X job builds. Elsewhere it is the hosted rows' layout, `toolchain/KEY`
-  (`install-hosted-tools.sh`: clang and LLVM's tools, CMake, Ninja, mold and
-  wild), staged once from the verified inputs (`hosted-release.sh prepare`:
+  (`install-hosted-tools.c`: clang and LLVM's tools, CMake, Ninja, mold and
+  wild), staged once from the verified inputs (`hosted-release.c prepare`:
   the pinned GHCR mirror, then upstream, each file checked against the lock's
   SHA-256): 1.27 GB to download, 1.9 GB staged, 91 s in a cloud container.
   Staging needs `curl`, `zstd`, `tar`, `sha256sum` and `flock`, and the network
@@ -200,8 +200,8 @@ took 54.9 s with the release's clang on the 9700X, and 69.5 s with the host's
 The configure step names the toolchain it configures with, CI's or `PATH`'s,
 and a tree configured with another clang starts afresh, as below: the first
 build after the switch rebuilds the tree. The tools a session runs itself
-(`clang` oracles, `llvm-*`) are still `PATH`'s; `PATH="$(bash
-tools/ci/session-toolchain.sh stage):$PATH"` gives a shell CI's, and so
+(`clang` oracles, `llvm-*`) are still `PATH`'s; `PATH="$("${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain" stage):$PATH"`
+gives a shell CI's (after `build.sh` compiled `tools/ci/session-toolchain.c` there), and so
 the presets ([Presets and CTest](#presets-and-ctest)), which configure with
 `PATH`'s clang: with another first, they and `build.sh` start each other's
 tree afresh. `build-regression` puts CI's first on its own `PATH` for that
@@ -280,7 +280,7 @@ ordinary host flags. CMake's root-specific compiler probes compile and archive
 without needing a dynamic runtime. An unbaked
 product still needs its bounded bake and sanity checks on a qualified CPU
 before it is measured; it is not equivalent to a baked production executable.
-`bash tests/ci/zen5-sysroot.sh` checks the root contract with a tiny real ELF and
+`clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-sysroot.c -o /tmp/zen5-sysroot-test && /tmp/zen5-sysroot-test` checks the root contract with a tiny real ELF and
 the generated build graph, without running a target executable. On the hosted
 Debian/Ubuntu producer, add `--packages` to also snapshot its package-owned
 headers and archives, check a real static libc/libm/libgcc link for host fallback,
@@ -541,7 +541,7 @@ own compiler, including on source-only PRs that do not trigger the separate
 build-regression workflow. Representative edit-plan checks remain in the full
 build regression to verify Ninja's actual invalidation behavior.
 
-`tools/ci/hosted-product.sh ownership` runs the inventory's read-only ownership
+`tools/ci/hosted-product.c ownership` runs the inventory's read-only ownership
 heading on the build's tree, before `pack` or any parallel correctness suites,
 and the product's ownership record holds that heading's pass. A failed check
 removes any earlier pass, so that product cannot be packed.
@@ -1534,7 +1534,7 @@ overhead; no-op timing thresholds would be sensitive to runner load.
 
 ### Versioned build scenarios
 
-`tools/ci/build-scenarios.sh stage NEW_DIRECTORY` stages the exact reviewed
+`tools/ci/build-scenarios.c stage NEW_DIRECTORY` stages the exact reviewed
 [version 2 harness](https://github.com/buster14a/buster-performance/tree/ae8d331e8a2cbc3e6cd8f512b736d981d08d358b/docs/measurements/build-scenarios-2040).
 The hosted policy job qualifies its Ninja observer and all nine scenarios
 against a small real CMake/Ninja graph, including stale-output rejection and

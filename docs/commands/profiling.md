@@ -25,7 +25,7 @@ requirements. [Command index](README.md).
 
 ## Measuring a hand edit
 
-`tools/performance/dev.sh` measures builds (`build`) and disassembles a
+`tools/performance/dev.c` measures builds (`build`) and disassembles a
 function with its instruction costs (`asm`); its `paths` command, which
 compared the C compile paths' objects and programs, went with that path
 (#5156). Each command prints its results directory under `build/perf-runs/`.
@@ -34,7 +34,8 @@ point clangd at the compilation database published by `./build.sh` with
 `clangd --compile-commands-dir=build`.
 
 ```sh
-p=tools/performance/dev.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/dev.c -o /tmp/buster-performance-dev
+p=/tmp/buster-performance-dev
 $p build
 ```
 
@@ -74,10 +75,13 @@ $p asm build/mix.o mix --mca znver4 --mca znver5
 $p asm build/mix.o mix --uops "$HOME/.cache/buster/uops/instructions.xml"
 ```
 
-Plain disassembly needs Python 3 and GNU binutils. It prints Intel syntax, raw
-bytes and relocations for one sized ELF function. Use `nm -nS` to find its
-emitted name. For duplicate local names, select the defining object. An inlined
-function may have code only in its callers.
+Plain disassembly needs GNU binutils. `tools/performance/function.c` is a
+standalone C tool; `dev.c` builds it into `build/performance/function` when it
+is missing or stale, and `tools/performance/build.c` builds it with the other
+readers. It prints Intel syntax, raw bytes and relocations for one sized ELF
+function. Use `nm -nS` to find its emitted name. For duplicate local names,
+select the defining object. An inlined function may have code only in its
+callers.
 
 `--mca` uses `llvm-mc` to decode the bytes and `llvm-mca` to print each
 instruction's modeled µops, latency, reciprocal throughput and resource
@@ -87,8 +91,10 @@ estimates, not measurements of the executed paths and loop counts.
 
 For uops.info, build the XED-to-XML Python extension once and download the
 measurement XML. The example pins the decoder and its build helper used for
-qualification. The extension build needs a C toolchain, Python development
-headers and setuptools. Use the same Python interpreter to build and run it.
+qualification. This optional mode still needs Python 3 for that external
+binding; the C tool invokes it only for `--uops`. The extension build needs a
+C toolchain, Python development headers and setuptools. Use the same Python
+interpreter to build and run it.
 
 ```sh
 uops_dir=$HOME/.cache/buster/uops

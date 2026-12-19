@@ -8,7 +8,7 @@ on:
     branches: [main]
     paths:
       - tools/ci/hosted-tools.lock
-      - tools/ci/hosted-release.sh
+      - tools/ci/hosted-release.c
       - .github/workflows/publish-hosted-inputs.yml
   workflow_dispatch:
 
@@ -39,7 +39,9 @@ jobs:
           persist-credentials: false
 
       - name: Check acquisition, mirror and installation fixtures
-        run: bash tests/ci/hosted-tools.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures"
+          "$RUNNER_TEMP/hosted-tools-fixtures"
 
       - name: Restore pinned release inputs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -52,7 +54,9 @@ jobs:
       - name: Acquire and verify the original inputs
         env:
           BUSTER_HOSTED_MIRROR: 'off'
-        run: bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/hosted-release-inputs"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/hosted-release-inputs"
 
       - name: Publish blobs and manifest; read the manifest back by digest
         id: publish
@@ -60,7 +64,7 @@ jobs:
           BUSTER_MIRROR_PUSH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          pin=$(bash tools/ci/hosted-release.sh publish "$RUNNER_TEMP/hosted-release-inputs")
+          pin=$("$RUNNER_TEMP/hosted-release" publish "$RUNNER_TEMP/hosted-release-inputs")
           printf 'pin=%s\n' "$pin" >> "$GITHUB_OUTPUT"
           {
               printf '## Hosted release-input mirror\n\n'
@@ -76,7 +80,8 @@ jobs:
         run: |
           set -euo pipefail
           sed "s|^mirror .*|$PIN|" tools/ci/hosted-tools.lock > "$RUNNER_TEMP/public.lock"
-          BUSTER_HOSTED_LOCK="$RUNNER_TEMP/public.lock" bash tools/ci/hosted-release.sh get llvm-license "$RUNNER_TEMP/public-read/llvm-license" 2> "$RUNNER_TEMP/public-read.log"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          BUSTER_HOSTED_LOCK="$RUNNER_TEMP/public.lock" "$RUNNER_TEMP/hosted-release" get llvm-license "$RUNNER_TEMP/public-read/llvm-license" 2> "$RUNNER_TEMP/public-read.log"
           cat "$RUNNER_TEMP/public-read.log"
           if grep -q 'component=llvm-license source=mirror verified=true' "$RUNNER_TEMP/public-read.log"; then
               printf 'Anonymous read: **public**.\n' >> "$GITHUB_STEP_SUMMARY"

@@ -10,7 +10,7 @@ readers used as qualification oracles remain outside the project.
 ## Collection and exact identity
 
 ```sh
-bash tools/performance/build.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o /tmp/buster-performance-build && /tmp/buster-performance-build
 build/performance/capture NEW_CAPTURE_DIR 2 1000000 -- /absolute/buster benchmark-import
 build/performance/capture --no-sampling NEW_CONTROL_DIR 2 1000000 -- /absolute/buster benchmark-import
 build/performance/profile NEW_CAPTURE_DIR /absolute/buster NEW_CAPTURE_DIR/capture.pftrace

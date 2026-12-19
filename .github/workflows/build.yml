@@ -16,17 +16,17 @@ on:
       - 'tools/ci/codegen_fixture/**'
       - 'tools/codegen/**'
       - 'tools/ci/build_ownership*.h'
-      - tools/ci/session-toolchain.sh
-      - tools/ci/setup-build-tools.sh
-      - tools/ci/setup-hosted.sh
-      - tools/ci/hosted-offline.sh
-      - tools/ci/hosted-release.sh
+      - tools/ci/session-toolchain.c
+      - tools/ci/setup-build-tools.c
+      - tools/ci/setup-hosted.c
+      - tools/ci/hosted-offline.c
+      - tools/ci/hosted-release.c
       - tools/ci/hosted-tools.lock
-      - tools/ci/install-hosted-tools.sh
+      - tools/ci/install-hosted-tools.c
       - .github/actions/hosted-tools/action.yml
       - .github/workflows/build.yml
       - .github/workflows/drawn.yml
-      - tools/ci/vector-draw.sh
+      - tools/ci/vector-draw.c
       - tools/ci/vector-probe.c
       - '.github/actions/vector-runtime/**'
       - '.github/actions/download-artifact-retry/**'

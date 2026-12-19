@@ -13,14 +13,15 @@ runs:
       with:
         path: ${{ runner.temp }}/hosted-release-inputs
         key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
-    # verify-once leaves a receipt of the files it verified beside the directory, by which setup-hosted.sh and
-    # install-hosted-tools.sh skip hashing the same 1.27 GB twice more on this runner (#4617).
+    # verify-once leaves a receipt of the files it verified beside the directory, by which setup-hosted.c and
+    # install-hosted-tools.c skip hashing the same 1.27 GB twice more on this runner (#4617).
     - name: Verify cached inputs
       id: verify
       shell: bash
       run: |
         set -euo pipefail
-        if bash tools/ci/hosted-release.sh verify-once "$RUNNER_TEMP/hosted-release-inputs"; then
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+        if "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-inputs"; then
             echo 'ready=true' >> "$GITHUB_OUTPUT"
         else
             rm -rf -- "$RUNNER_TEMP/hosted-release-inputs"
@@ -37,7 +38,9 @@ runs:
     - name: Acquire missing inputs once for this single-job workflow (mirror, then upstream)
       if: steps.verify.outputs.ready != 'true' && inputs.artifact-name == ''
       shell: bash
-      run: bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/hosted-release-inputs"
+      run: |
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+        "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/hosted-release-inputs"
     - name: Verify handoff before any tool is extracted or executed
       shell: bash
       env:
@@ -45,8 +48,9 @@ runs:
       run: |
         set -euo pipefail
         # The two recovery steps are skipped on a verified hit. Check the replacement bytes when either one ran.
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
         if [[ "$CACHE_VERIFIED" != true ]]; then
-            bash tools/ci/hosted-release.sh verify-once "$RUNNER_TEMP/hosted-release-inputs"
+            "$RUNNER_TEMP/hosted-release" verify-once "$RUNNER_TEMP/hosted-release-inputs"
         fi
         printf 'BUSTER_HOSTED_RELEASES=%s\n' "$RUNNER_TEMP/hosted-release-inputs" >> "$GITHUB_ENV"
     # The run's offline inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the preparation job's companion
@@ -56,7 +60,9 @@ runs:
       id: offline
       if: inputs.artifact-name == ''
       shell: bash
-      run: bash tools/ci/hosted-offline.sh keys >> "$GITHUB_OUTPUT"
+      run: |
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
+        "$RUNNER_TEMP/hosted-offline" keys >> "$GITHUB_OUTPUT"
     - name: Restore the apt closure resolved on this runner image
       if: inputs.artifact-name == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -67,18 +73,21 @@ runs:
     - name: Acquire missing offline inputs once for this single-job workflow
       if: inputs.artifact-name == ''
       shell: bash
-      run: bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/hosted-offline"
+      run: |
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
+        "$RUNNER_TEMP/hosted-offline" prepare "$RUNNER_TEMP/hosted-offline"
     - name: Restore this run's offline inputs
       if: inputs.artifact-name != ''
       uses: ./.github/actions/download-artifact-retry
       with:
         name: ${{ inputs.artifact-name }}-offline
         path: ${{ runner.temp }}/hosted-offline
-    # From here on, setup-hosted.sh installs the apt closure with no download: a missing or altered .deb fails, and is
+    # From here on, setup-hosted.c installs the apt closure with no download: a missing or altered .deb fails, and is
     # never fetched again.
     - name: Verify the offline inputs before anything installs them
       shell: bash
       run: |
         set -euo pipefail
-        bash tools/ci/hosted-offline.sh verify "$RUNNER_TEMP/hosted-offline"
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
+        "$RUNNER_TEMP/hosted-offline" verify "$RUNNER_TEMP/hosted-offline"
         printf 'BUSTER_HOSTED_OFFLINE=%s\n' "$RUNNER_TEMP/hosted-offline" >> "$GITHUB_ENV"

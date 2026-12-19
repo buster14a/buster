@@ -21,8 +21,8 @@ on:
       - '.github/workflows/nightly-observe.yml'
       - 'tools/ci/nightly.c'
       - 'tools/ci/nightly_observe*.c'
-      - 'tools/ci/nightly-observe.sh'
-      - 'tests/ci/nightly-observe.sh'
+      - 'tools/ci/nightly-observe.c'
+      - 'tests/ci/nightly-observe.c'
 
 permissions:
   contents: read
@@ -42,7 +42,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test calendar decisions and bounded read-only collection
-        run: bash tests/ci/nightly-observe.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/nightly-observe.c -o "$RUNNER_TEMP/nightly-observe-fixtures"
+          "$RUNNER_TEMP/nightly-observe-fixtures"
 
   report:
     name: Observe every expected closed calendar cycle
@@ -61,7 +63,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_OBSERVE_SINCE: ${{ inputs.since || '2026-11-07' }}
-        run: bash tools/ci/nightly-observe.sh "$RUNNER_TEMP/nightly-observe"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-observe.c -o "$RUNNER_TEMP/nightly-observe"
+          "$RUNNER_TEMP/nightly-observe" "$RUNNER_TEMP/nightly-observe"
       - name: Publish independent cycle verdicts
         if: always()
         run: |

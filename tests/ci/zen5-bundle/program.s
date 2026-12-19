@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-# The measurement bundle's qualification program (tools/ci/zen5-qualify.sh): clang assembles it once, the reference and
+# The measurement bundle's qualification program (tools/ci/zen5-qualify.c): clang assembles it once, the reference and
 # the prepared compiler each link the object (link-foreign), and the executable is run. _start sums 1 to 10 and exits
 # with status 0 when the sum is 55.
 .intel_syntax noprefix

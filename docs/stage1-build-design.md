@@ -558,7 +558,7 @@ own units would mean building LLVM on the host, which is the owner's call.
   of `c_check_input.c` 87.8 s: 28 s longer than the same clang takes with the
   parts. This was measured with CI's environment (the staged tree first on
   `PATH`, its resource directory and library path), not read from a CI job's
-  log. `tools/ci/setup-benchpress.sh` now stages the two tools, not the
+  log. `tools/ci/setup-benchpress.c` now stages the two tools, not the
   libraries; the hosted install stages `libLLVM*.a`.
 
 **What it costs.** Nothing is fetched: CI's job already builds with it, so a
