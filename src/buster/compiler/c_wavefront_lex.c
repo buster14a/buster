@@ -769,10 +769,15 @@ static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t
 BUSTER_WF_COLD static bool wf_dep_operand_may_probe_cold(WfEngine* eng, const uint8_t* s, uint32_t a, uint32_t b);
 static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
+#define BUSTER_WF_DEF_KIND_EMPTY 0u
+#define BUSTER_WF_DEF_KIND_INT 1u
+#define BUSTER_WF_DEF_KIND_LAZY 2u
+#define BUSTER_WF_DEF_KIND_FULL 3u
+#define BUSTER_WF_DEF_BATCH_MAX 8u
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
-#define BUSTER_WF_DEF_BATCH_MAX 16u
-BUSTER_WF_WARM_FE static uint32_t wf_prefetch_define_burst_leaf(const WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
+static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count);
+BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
@@ -1145,6 +1150,91 @@ static uint64_t wf_warp_directive_line(const uint8_t* src, uint64_t pos, uint64_
             pos = q < len ? q : len;
         }
     }
+    return result;
+}
+
+// Single-pass >64B directive-line end scanner + ws/comment tail prover (#5490 M2):
+// avoids scanning long trailing /* ... */ comments twice (once in wf_warp_directive_line and once in wf_pp_tail_is_ws_or_comment).
+BUSTER_WF_WARM_FE
+static uint64_t wf_warp_directive_line_tail(const uint8_t* src, uint64_t pos, uint64_t len, bool* out_tail_ok)
+{
+    const __m512i vsp = _mm512_set1_epi8(' ');
+    const __m512i vtb = _mm512_set1_epi8('\t');
+    const __m512i vcr = _mm512_set1_epi8('\r');
+    const __m512i vst = _mm512_set1_epi8('*');
+    const __m512i vsl = _mm512_set1_epi8('/');
+    uint64_t p = pos;
+    uint64_t result = len;
+    bool tail_ok = true;
+
+    while (p < len)
+    {
+        const __m512i wv = _mm512_loadu_si512((const void*)(src + p));
+        const uint64_t non_ws = ~(uint64_t)(_mm512_cmpeq_epi8_mask(wv, vsp) |
+                                            _mm512_cmpeq_epi8_mask(wv, vtb) |
+                                            _mm512_cmpeq_epi8_mask(wv, vcr));
+        if (non_ws == 0u)
+        {
+            p += 64u;
+            continue;
+        }
+        p += (uint64_t)__builtin_ctzll(non_ws);
+        if (p >= len)
+        {
+            result = len;
+            break;
+        }
+        const uint8_t c = src[p];
+        if (c == '\n')
+        {
+            result = p + 1u < len ? p + 1u : len;
+            break;
+        }
+        if (c == '/' && p + 1u < len)
+        {
+            if (src[p + 1u] == '*')
+            {
+                uint64_t q = p + 2u;
+                bool closed = false;
+                while (q + 1u < len)
+                {
+                    const uint64_t rem = (len - 1u) - q;
+                    const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+                    const __m512i cv = _mm512_loadu_si512((const void*)(src + q));
+                    const uint64_t ms = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vst) & valid;
+                    if (ms != 0u)
+                    {
+                        const uint64_t ml = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vsl);
+                        const uint64_t endm = ms & ((ml >> 1) | ((uint64_t)(q + 64u < len && src[q + 64u] == '/') << 63));
+                        if (endm != 0u)
+                        {
+                            const uint64_t ep = q + (uint64_t)__builtin_ctzll(endm) + 2u;
+                            p = ep < len ? ep : len;
+                            closed = true;
+                            break;
+                        }
+                    }
+                    q += 64u;
+                }
+                if (!closed)
+                {
+                    tail_ok = false;
+                    result = len;
+                    break;
+                }
+                continue;
+            }
+            if (src[p + 1u] == '/')
+            {
+                result = wf_warp_directive_line(src, p, len);
+                break;
+            }
+        }
+        tail_ok = false;
+        result = wf_warp_directive_line(src, p, len);
+        break;
+    }
+    *out_tail_ok = tail_ok;
     return result;
 }
 
@@ -2433,50 +2523,72 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
     return result;
 }
 
-static inline bool wf_pp_tail_is_ws_or_comment(const uint8_t* src, uint64_t p, uint64_t line_end)
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static bool wf_pp_tail_is_ws_or_comment(const uint8_t* src, uint64_t p, uint64_t line_end)
 {
-    bool result;
-    bool done = false;
+    bool result = true;
+    const __m512i vsp = _mm512_set1_epi8(' ');
+    const __m512i vtb = _mm512_set1_epi8('\t');
+    const __m512i vcr = _mm512_set1_epi8('\r');
+    const __m512i vst = _mm512_set1_epi8('*');
+    const __m512i vsl = _mm512_set1_epi8('/');
     while (p < line_end)
     {
-        const uint8_t c = src[p];
-        if (c == ' ' || c == '\t' || c == '\r')
+        const uint64_t rem_ws = line_end - p;
+        const __m512i wv = _mm512_loadu_si512((const void*)(src + p));
+        const uint64_t non_ws = ~(uint64_t)(_mm512_cmpeq_epi8_mask(wv, vsp) |
+                                            _mm512_cmpeq_epi8_mask(wv, vtb) |
+                                            _mm512_cmpeq_epi8_mask(wv, vcr));
+        const uint64_t ws_lim = rem_ws < 64u ? rem_ws : 64u;
+        const uint64_t ws_valid = ws_lim == 64u ? ~UINT64_C(0) : ((UINT64_C(1) << ws_lim) - 1u);
+        const uint64_t nw_hit = non_ws & ws_valid;
+        if (nw_hit == 0u)
         {
-            p += 1u;
+            p += ws_lim;
             continue;
         }
+        p += (uint64_t)__builtin_ctzll(nw_hit);
+        const uint8_t c = src[p];
         if (c == '/' && p + 1u < line_end)
         {
             if (src[p + 1u] == '/')
             {
-                result = true;
-                done = true;
                 break;
             }
             if (src[p + 1u] == '*')
             {
+                // Vectorized 64B AVX-512 /* ... */ closer scan (#5490 M2).
                 p += 2u;
-                while (p + 1u < line_end && !(src[p] == '*' && src[p + 1u] == '/'))
+                bool closed = false;
+                while (p + 1u < line_end)
                 {
-                    p += 1u;
+                    const uint64_t rem = (line_end - 1u) - p;
+                    const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+                    const __m512i cv = _mm512_loadu_si512((const void*)(src + p));
+                    const uint64_t ms = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vst) & valid;
+                    if (ms != 0u)
+                    {
+                        const uint64_t ml = (uint64_t)_mm512_cmpeq_epi8_mask(cv, vsl);
+                        const uint64_t endm = ms & ((ml >> 1) | ((uint64_t)(p + 64u < line_end && src[p + 64u] == '/') << 63));
+                        if (endm != 0u)
+                        {
+                            p += (uint64_t)__builtin_ctzll(endm) + 2u;
+                            closed = true;
+                            break;
+                        }
+                    }
+                    p += 64u;
                 }
-                if (p + 1u >= line_end)
+                if (!closed)
                 {
                     result = false;
-                    done = true;
                     break;
                 }
-                p += 2u;
                 continue;
             }
         }
         result = false;
-        done = true;
         break;
-    }
-    if (!done)
-    {
-        result = true;
     }
     return result;
 }
@@ -3372,77 +3484,199 @@ static inline __attribute__((always_inline)) bool wf_line_has_unclosed_bc(__m512
     return result;
 }
 
+// Out-of-line slash-comment tail validator for <=64B directive lines (#5490 M1/M3): keeps hot inline tail check tiny.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static bool wf_tail_mask_slash_slow(
+    const uint8_t* p, __m512i v, uint64_t m_ws, uint64_t m_sl, uint32_t first_nw, uint32_t nl_off)
+{
+    bool result = false;
+    bool done = false;
+    if (first_nw + 1u < nl_off)
+    {
+        if (p[first_nw + 1u] == '/')
+        {
+            result = true;
+            done = true;
+        }
+        else if (p[first_nw + 1u] == '*')
+        {
+            const uint64_t m_st = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
+            const uint64_t cl_after = ((m_st << 1) & m_sl) & ((first_nw <= 60u) ? (~UINT64_C(0) << (first_nw + 3u)) : 0u);
+            if (cl_after != 0u)
+            {
+                const uint32_t eb = (uint32_t)__builtin_ctzll(cl_after) + 1u;
+                if (eb <= nl_off)
+                {
+                    if (eb >= nl_off || (eb + (uint32_t)_tzcnt_u64((~m_ws) >> eb)) >= nl_off)
+                    {
+                        result = true;
+                        done = true;
+                    }
+                }
+            }
+            if (!done)
+            {
+                result = wf_pp_tail_is_ws_or_comment(p, first_nw, nl_off);
+            }
+        }
+    }
+    return result;
+}
+
 // Branchless bitmask check: are bytes [off .. nl_off) in loaded 64B chunk `v` only horizontal ws / comment?
 static inline __attribute__((always_inline)) bool wf_tail_mask_ws_or_cmt(
     const uint8_t* p, __m512i v, uint64_t m_ws, uint64_t m_sl, uint32_t off, uint32_t nl_off)
 {
     bool result;
-    bool done = false;
     if (BUSTER_LIKELY(off >= nl_off))
     {
         result = true;
     }
     else
     {
-        const uint64_t non_ws = (~m_ws) >> off;
-        const uint32_t first_nw = off + (uint32_t)_tzcnt_u64(non_ws);
+        const uint32_t first_nw = off + (uint32_t)_tzcnt_u64((~m_ws) >> off);
         if (BUSTER_LIKELY(first_nw >= nl_off))
         {
             result = true;
         }
+        else if (BUSTER_LIKELY(p[first_nw] != '/'))
+        {
+            result = false;
+        }
         else
         {
-            if (p[first_nw] != '/' || first_nw + 1u >= nl_off)
+            result = wf_tail_mask_slash_slow(p, v, m_ws, m_sl, first_nw, nl_off);
+        }
+    }
+    return result;
+}
+
+// Branchless 16B SSE2 skip over 1..16 horizontal spaces/tabs (#5490 M1): out-of-line, called only when src[p] <= ' '.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static uint64_t wf_skip_htab_simd16(const uint8_t* src, uint64_t p, uint64_t len)
+{
+    const __m128i vsp = _mm_set1_epi8(' ');
+    const __m128i vtb = _mm_set1_epi8('\t');
+    while (p < len)
+    {
+        const __m128i vw = _mm_loadu_si128((const __m128i*)(src + p));
+        const uint32_t m = (uint32_t)_mm_movemask_epi8(
+            _mm_or_si128(_mm_cmpeq_epi8(vw, vsp), _mm_cmpeq_epi8(vw, vtb)));
+        const uint32_t non_ws = (~m) & 0xffffu;
+        if (BUSTER_LIKELY(non_ws != 0u))
+        {
+            p += (uint64_t)_tzcnt_u32(non_ws);
+            break;
+        }
+        p += 16u;
+    }
+    return p < len ? p : len;
+}
+
+// Out-of-line classifier for non-HAS_INT >=3-char numeric literals (U/u suffix, >10 core digits, etc.) (#5490 M3a).
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static bool wf_num_is_lazy_non_int_slow(const uint8_t* vp, uint32_t vlen)
+{
+    uint32_t dlen = vlen;
+    while (dlen > 1u && (vp[dlen - 1u] == 'L' || vp[dlen - 1u] == 'l'))
+    {
+        dlen -= 1u;
+    }
+    const bool has_u = (dlen > 1u && (vp[dlen - 1u] == 'U' || vp[dlen - 1u] == 'u'));
+    return has_u || dlen > 10u || (dlen == vlen && !(vlen >= 9u && vlen <= 10u && vp[0] != '0'));
+}
+
+// Fast classifier for <=64B clean #define lines (#5490 M3a/M3b): classifies empty, plain 31-bit int,
+// 1-token ident alias (!= __LINE__), and 1-token U/wide numeric literal (proven not HAS_INT) directly from ZMM `v`.
+static inline __attribute__((always_inline)) bool wf_classify_define_le64(
+    const uint8_t* line, __m512i v, uint64_t stop, uint64_t m_sl, uint64_t is_ident_start,
+    uint32_t nlen, uint32_t nl_off, uint64_t q, uint32_t* out_kind, uint32_t* out_a, uint32_t* out_b)
+{
+    bool ok = false;
+    if (nlen == nl_off)
+    {
+        *out_kind = BUSTER_WF_DEF_KIND_EMPTY;
+        *out_a = 0u;
+        *out_b = 0u;
+        ok = true;
+    }
+    else if (line[nlen] == ' ' || line[nlen] == '\t')
+    {
+        const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
+                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
+                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
+        const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
+        if (vp_off >= nl_off || (line[vp_off] == '/' && wf_tail_mask_ws_or_cmt(line, v, m_ws, m_sl, vp_off, nl_off)))
+        {
+            *out_kind = BUSTER_WF_DEF_KIND_EMPTY;
+            *out_a = 0u;
+            *out_b = 0u;
+            ok = true;
+        }
+        else if ((uint8_t)(line[vp_off] - '0') <= 9u)
+        {
+            const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
+            if (wf_tail_mask_ws_or_cmt(line, v, m_ws, m_sl, vp_off + vlen, nl_off))
             {
-                result = false;
-            }
-            else
-            {
-                if (p[first_nw + 1u] == '/')
+                const uint8_t* const vp = line + vp_off;
+                if (vlen == 1u)
                 {
-                    result = true;
+                    *out_kind = BUSTER_WF_DEF_KIND_INT;
+                    *out_a = (uint32_t)(vp[0] - '0');
+                    *out_b = 0u;
+                    ok = true;
+                }
+                else if (vlen == 2u)
+                {
+                    if (vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
+                    {
+                        *out_kind = BUSTER_WF_DEF_KIND_INT;
+                        *out_a = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
+                        *out_b = 0u;
+                        ok = true;
+                    }
+                    else if (vp[1] == 'U' || vp[1] == 'u')
+                    {
+                        *out_kind = BUSTER_WF_DEF_KIND_LAZY;
+                        *out_a = (uint32_t)(q + nlen);
+                        *out_b = nl_off + 1u - nlen;
+                        ok = true;
+                    }
                 }
                 else
                 {
-                    if (p[first_nw + 1u] == '*')
+                    uint32_t val = 0u;
+                    if (wf_parse_int_3p_fast(vp, vlen, &val))
                     {
-                        const uint64_t m_st = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
-                        const uint64_t cl_after = ((m_st << 1) & m_sl) & ((first_nw <= 60u) ? (~UINT64_C(0) << (first_nw + 3u)) : 0u);
-                        if (cl_after != 0u)
-                        {
-                            const uint32_t eb = (uint32_t)__builtin_ctzll(cl_after) + 1u;
-                            if (eb <= nl_off)
-                            {
-                                if (eb >= nl_off)
-                                {
-                                    result = true;
-                                    done = true;
-                                }
-                                else
-                                {
-                                    const uint32_t nw2 = eb + (uint32_t)_tzcnt_u64((~m_ws) >> eb);
-                                    if (nw2 >= nl_off)
-                                    {
-                                        result = true;
-                                        done = true;
-                                    }
-                                }
-                            }
-                        }
-                        if (!done)
-                        {
-                            result = wf_pp_tail_is_ws_or_comment(p, first_nw, nl_off);
-                        }
+                        *out_kind = BUSTER_WF_DEF_KIND_INT;
+                        *out_a = val;
+                        *out_b = 0u;
+                        ok = true;
                     }
-                    else
+                    else if (wf_num_is_lazy_non_int_slow(vp, vlen))
                     {
-                        result = false;
+                        *out_kind = BUSTER_WF_DEF_KIND_LAZY;
+                        *out_a = (uint32_t)(q + nlen);
+                        *out_b = nl_off + 1u - nlen;
+                        ok = true;
                     }
                 }
             }
         }
+        else if (((is_ident_start >> vp_off) & 1u) != 0u)
+        {
+            const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
+            if (wf_tail_mask_ws_or_cmt(line, v, m_ws, m_sl, vp_off + vlen, nl_off) &&
+                (vlen != 8u || memcmp(line + vp_off, "__LINE__", 8u) != 0))
+            {
+                *out_kind = BUSTER_WF_DEF_KIND_LAZY;
+                *out_a = (uint32_t)(q + nlen);
+                *out_b = nl_off + 1u - nlen;
+                ok = true;
+            }
+        }
     }
-    return result;
+    return ok;
 }
 
 BUSTER_WF_PRESERVE_WARM_FE
@@ -3457,21 +3691,16 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     const uint8_t* const src = eng->src;
     bool running = true;
     uint32_t def_streak = 0u;
-    uint32_t def_pf_rem = 0u;
     while (running)
     {
         bool handled = false;
         bool stop_lex = false;
         uint32_t next_def_streak = 0u;
-        uint32_t next_def_pf_rem = 0u;
         const uint64_t len = (uint64_t)eng->cur_src_end;
         uint64_t hp = pos + 1u;
-        if (BUSTER_UNLIKELY(hp < len && (src[hp] == ' ' || src[hp] == '\t')))
+        if (BUSTER_UNLIKELY(hp < len && src[hp] <= ' '))
         {
-            while (hp < len && (src[hp] == ' ' || src[hp] == '\t'))
-            {
-                hp += 1u;
-            }
+            hp = wf_skip_htab_simd16(src, hp, len);
         }
 #if BUSTER_WF_ENABLE_TRACE
         if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -3544,163 +3773,154 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         }
                         else
                         {
-                            next_def_streak = def_streak + 1u;
-                            if (BUSTER_UNLIKELY(def_streak >= 3u && def_pf_rem == 0u))
+                            // #5490 M3b: fused 8-wide batched #define streak (fixes #5271 batch_ident_persist bypass).
+                            bool batched = false;
+                            if (BUSTER_UNLIKELY(def_streak >= 3u))
                             {
-                                if (!eng->batch_ident_persist || eng->hdr_rec_active)
+#if BUSTER_WF_ENABLE_TRACE
+                                if (eng->census == NULL)
+#endif
                                 {
-                                    def_pf_rem = wf_prefetch_define_burst_leaf(eng, pos, hp);
-                                    if (def_pf_rem <= 1u)
+                                    const uint64_t new_pos = wf_define_streak_batch(eng, pos, hp);
+                                    if (new_pos != pos)
                                     {
+                                        pos = new_pos;
                                         next_def_streak = 0u;
-                                    }
-                                }
-                                else
-                                {
-                                    def_pf_rem = BUSTER_WF_DEF_BATCH_MAX;
-                                }
-                            }
-                            next_def_pf_rem = def_pf_rem > 0u ? (def_pf_rem - 1u) : 0u;
-                            uint64_t q = hp + 7u;
-                            if (BUSTER_UNLIKELY(q < len && (src[q] == ' ' || src[q] == '\t')))
-                            {
-                                while (q < len && (src[q] == ' ' || src[q] == '\t'))
-                                {
-                                    q += 1u;
-                                }
-                            }
-                            const __m512i v = _mm512_loadu_si512((const void*)(src + q));
-                            const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
-                            const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-                            const __mmask64 is_a = _mm512_cmplt_epu8_mask(
-                                _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
-                                _mm512_set1_epi8(26));
-                            const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
-                            const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
-                            const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
-                            const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
-                            if (BUSTER_LIKELY(m_nl != 0u && (m_bs == 0u || (m_nl & (0u - m_nl)) < (m_bs & (0u - m_bs)))))
-                            {
-                                const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
-                                if (BUSTER_LIKELY(q + nl_off < len && nlen > 0u))
-                                {
-                                    const uint64_t next = q + nl_off + 1u;
-                                    const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
-                                    const bool line_ok = !wf_line_has_unclosed_bc(v, m_nl, m_sl);
-                                    if (nlen == nl_off)
-                                    {
-                                        wf_register_define_empty(eng, src + q, nlen);
-                                        pos = next;
+                                        stop_lex = eng->failed;
                                         handled = true;
+                                        batched = true;
                                     }
-                                    else if (src[q + nlen] == ' ' || src[q + nlen] == '\t')
+                                }
+                            }
+                            if (!batched)
+                            {
+                                uint64_t q = hp + 7u;
+                                if (BUSTER_UNLIKELY(q < len && (src[q] == ' ' || src[q] == '\t')))
+                                {
+                                    while (q < len && (src[q] == ' ' || src[q] == '\t'))
                                     {
-                                        const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
-                                                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
-                                                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
-                                        const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
-                                        if (vp_off >= nl_off || (src[q + vp_off] == '/' && wf_tail_mask_ws_or_cmt(src + q, v, m_ws, m_sl, vp_off, nl_off)))
+                                        q += 1u;
+                                    }
+                                }
+                                const __m512i v = _mm512_loadu_si512((const void*)(src + q));
+                                const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                                const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+                                const __mmask64 is_a = _mm512_cmplt_epu8_mask(
+                                    _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
+                                    _mm512_set1_epi8(26));
+                                const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+                                const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
+                                const uint64_t is_id_start = (uint64_t)(is_a | is_u);
+                                const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
+                                const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
+                                if (BUSTER_LIKELY(m_nl != 0u && (m_bs == 0u || (m_nl & (0u - m_nl)) < (m_bs & (0u - m_bs)))))
+                                {
+                                    const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
+                                    if (BUSTER_LIKELY(q + nl_off < len && nlen > 0u))
+                                    {
+                                        const uint64_t next = q + nl_off + 1u;
+                                        const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
+                                        const bool line_ok = !wf_line_has_unclosed_bc(v, m_nl, m_sl);
+                                        uint32_t dkind = 0u;
+                                        uint32_t dva = 0u;
+                                        uint32_t dvb = 0u;
+                                        if (BUSTER_LIKELY(line_ok) &&
+                                            wf_classify_define_le64(src + q, v, stop, m_sl, is_id_start, nlen, nl_off, q, &dkind, &dva, &dvb))
                                         {
-                                            wf_register_define_empty(eng, src + q, nlen);
+                                            if (dkind == BUSTER_WF_DEF_KIND_INT)
+                                            {
+                                                wf_register_define(eng, src + q, nlen, WF_TOK_INT, dva);
+                                            }
+                                            else if (dkind == BUSTER_WF_DEF_KIND_EMPTY)
+                                            {
+                                                wf_register_define_empty(eng, src + q, nlen);
+                                            }
+                                            else
+                                            {
+                                                wf_register_define_lazy(eng, src + q, nlen, dva, dvb);
+                                            }
                                             pos = next;
+                                            next_def_streak = def_streak + 1u;
                                             handled = true;
                                         }
-                                        else if ((uint8_t)(src[q + vp_off] - '0') <= 9u)
+                                        else if (BUSTER_LIKELY(line_ok))
                                         {
-                                            const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
-                                            if (wf_tail_mask_ws_or_cmt(src + q, v, m_ws, m_sl, vp_off + vlen, nl_off))
+                                            wf_pp_define_full_cold(eng, q, nlen, q + nlen, next);
+                                            pos = next;
+                                            next_def_streak = def_streak + 1u;
+                                            handled = true;
+                                        }
+                                    }
+                                }
+                                else if (BUSTER_LIKELY(nlen > 0u && nlen < 63u))
+                                {
+                                    // >64B #define (e.g. trailing comment or multi-line): single-pass tail scan avoids double /* */ scan (#5490 M2)!
+                                    handled = src[q + nlen] == '\\' && wf_splice_line_cold(eng, pos, true);
+                                    if (!handled)
+                                    {
+                                        uint64_t next = 0u;
+                                        bool have_next = false;
+                                        if (src[q + nlen] == ' ' || src[q + nlen] == '\t')
+                                        {
+                                            const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
+                                                                             _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
+                                                                             _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
+                                            const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
+                                            if (vp_off < 62u && (uint8_t)(src[q + vp_off] - '0') <= 9u)
                                             {
-                                                const uint8_t* const vp = src + q + vp_off;
-                                                uint32_t val = 0u;
-                                                bool fast_ok = false;
-                                                if (vlen == 1u)
+                                                const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
+                                                if (vp_off + vlen < 64u)
                                                 {
-                                                    val = (uint32_t)(vp[0] - '0');
-                                                    fast_ok = true;
-                                                }
-                                                else if (vlen == 2u && vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
-                                                {
-                                                    val = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
-                                                    fast_ok = true;
-                                                }
-                                                else if (vlen >= 3u)
-                                                {
-                                                    fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
-                                                }
-                                                if (fast_ok)
-                                                {
-                                                    wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
-                                                    pos = next;
-                                                    handled = true;
+                                                    bool tail_ok = false;
+                                                    next = wf_warp_directive_line_tail(src, q + vp_off + vlen, len, &tail_ok);
+                                                    have_next = true;
+                                                    if (tail_ok)
+                                                    {
+                                                        const uint8_t* const vp = src + q + vp_off;
+                                                        uint32_t val = 0u;
+                                                        bool fast_ok = false;
+                                                        if (vlen == 1u)
+                                                        {
+                                                            val = (uint32_t)(vp[0] - '0');
+                                                            fast_ok = true;
+                                                        }
+                                                        else if (vlen == 2u && vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
+                                                        {
+                                                            val = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
+                                                            fast_ok = true;
+                                                        }
+                                                        else if (vlen >= 3u)
+                                                        {
+                                                            fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
+                                                        }
+                                                        if (fast_ok)
+                                                        {
+                                                            wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
+                                                            pos = next;
+                                                            handled = true;
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    if (!handled && BUSTER_LIKELY(line_ok))
-                                    {
-                                        wf_pp_define_full_cold(eng, q, nlen, q + nlen, next);
-                                        pos = next;
-                                        handled = true;
-                                    }
-                                }
-                            }
-                            else if (BUSTER_LIKELY(nlen > 0u && nlen < 63u))
-                            {
-                                // >64B #define (e.g. trailing comment or multi-line): avoid slow_cold bounce!
-                                const uint64_t next = wf_warp_directive_line(src, q + nlen, len);
-                                // A splice right after the name may join it (#5312: FO\⏎O, F\⏎(x)): the line is
-                                // rewritten and read again from pos. wf_pp_define_full_cold removes the body's splices.
-                                handled = src[q + nlen] == '\\' && wf_splice_line_cold(eng, pos, true);
-                                if (!handled && (src[q + nlen] == ' ' || src[q + nlen] == '\t'))
-                                {
-                                    const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
-                                                                     _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
-                                                                     _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
-                                    const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
-                                    if (vp_off < 62u && (uint8_t)(src[q + vp_off] - '0') <= 9u)
-                                    {
-                                        const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
-                                        const uint64_t line_end_no_nl = (next > q && src[next - 1u] == '\n') ? (next - 1u) : next;
-                                        if (vp_off + vlen < 64u && wf_pp_tail_is_ws_or_comment(src, q + vp_off + vlen, line_end_no_nl))
+                                        if (!handled)
                                         {
-                                            const uint8_t* const vp = src + q + vp_off;
-                                            uint32_t val = 0u;
-                                            bool fast_ok = false;
-                                            if (vlen == 1u)
+                                            if (!have_next)
                                             {
-                                                val = (uint32_t)(vp[0] - '0');
-                                                fast_ok = true;
+                                                next = wf_warp_directive_line(src, q + nlen, len);
                                             }
-                                            else if (vlen == 2u && vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
-                                            {
-                                                val = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
-                                                fast_ok = true;
-                                            }
-                                            else if (vlen >= 3u)
-                                            {
-                                                fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
-                                            }
-                                            if (fast_ok)
-                                            {
-                                                wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
-                                                pos = next;
-                                                handled = true;
-                                            }
+                                            wf_pp_define_full_cold(eng, q, nlen, q + nlen, next);
+                                            pos = next;
+                                            handled = true;
                                         }
                                     }
                                 }
                                 if (!handled)
                                 {
-                                    wf_pp_define_full_cold(eng, q, nlen, q + nlen, next);
-                                    pos = next;
+                                    pos = wf_handle_directive_slow_cold(eng, pos, q, 0u, 1u);
+                                    stop_lex = eng->lex_stopped_at_dir || eng->failed;
                                     handled = true;
                                 }
-                            }
-                            if (!handled)
-                            {
-                                pos = wf_handle_directive_slow_cold(eng, pos, q, 0u, 1u);
-                                stop_lex = eng->lex_stopped_at_dir || eng->failed;
-                                handled = true;
                             }
                         }
                     }
@@ -3898,52 +4118,48 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
             stop_lex = eng->lex_stopped_at_dir || eng->failed;
         }
         const uint64_t clen = (uint64_t)eng->cur_src_end;
-        if (stop_lex || pos >= clen)
+        if (BUSTER_UNLIKELY(stop_lex || pos >= clen))
         {
             running = false;
+        }
+        else if (BUSTER_LIKELY(src[pos] == '#'))
+        {
+            running = true;
         }
         else if (src[pos] == '\n' && pos + 1u < clen && src[pos + 1u] == '#')
         {
             pos += 1u;
+            running = true;
         }
         else if (src[pos] <= ' ')
         {
+            // #5490 M1: single unified 64B ws-skip for '\n#', '\n\n#', '  #', and trailing ws before code.
             const __m512i vsp = _mm512_set1_epi8(' ');
             const __m512i vtb = _mm512_set1_epi8('\t');
             const __m512i vnl = _mm512_set1_epi8('\n');
             const __m512i vcr = _mm512_set1_epi8('\r');
             uint64_t p2 = pos;
-            bool scanning = true;
-            running = false;
-            while (scanning && p2 < clen)
+            while (p2 < clen)
             {
                 const __m512i wv = _mm512_loadu_si512((const void*)(src + p2));
                 const uint64_t non_ws = ~(uint64_t)(
                     _mm512_cmpeq_epi8_mask(wv, vsp) | _mm512_cmpeq_epi8_mask(wv, vtb) |
                     _mm512_cmpeq_epi8_mask(wv, vnl) | _mm512_cmpeq_epi8_mask(wv, vcr));
-                if (non_ws != 0u)
+                if (BUSTER_LIKELY(non_ws != 0u))
                 {
                     p2 += (uint64_t)__builtin_ctzll(non_ws);
-                    running = p2 < clen && src[p2] == '#';
-                    pos = p2 < clen ? p2 : clen;
-                    scanning = false;
+                    break;
                 }
-                else
-                {
-                    p2 += 64u;
-                }
+                p2 += 64u;
             }
-            if (scanning)
-            {
-                pos = clen;
-            }
+            pos = p2 < clen ? p2 : clen;
+            running = (pos < clen && src[pos] == '#');
         }
         else
         {
-            running = src[pos] == '#';
+            running = false;
         }
         def_streak = next_def_streak;
-        def_pf_rem = next_def_pf_rem;
     }
     return pos;
 }
