@@ -430,13 +430,103 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
         wf_opt_mod_destroy(&lm);
     }
 
+    // 2C: Dense vars x joins (32 live SSA locals updated on one arm of 32 consecutive diamonds = 1,024 phis in 97 blocks).
+    if (ok)
+    {
+        const uint32_t sym_dense = wf_opt_mod_add_sym(&mod, "dense_32x32", WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+        if (!wf_opt_ssa_begin_func(&ssa, 128u, 4096u, 40u))
+        {
+            ok = false;
+        }
+        else
+        {
+            const uint32_t bb0 = wf_opt_ssa_new_block(&ssa);
+            wf_opt_ssa_set_block(&ssa, bb0);
+            const uint32_t p0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            const uint32_t c0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            const uint32_t c1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 1u, 0u, 0u);
+            const uint32_t cond = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u, p0, c0, BUSTER_WF_IR_VAL_NONE,
+                                                  wf_ir_aux_pack(WF_IR_ICMP_NE, 0u), 0u, 0u);
+            uint32_t vars[32];
+            for (uint32_t v = 0u; v < 32u; v += 1u)
+            {
+                vars[v] = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, false, false, 8u, 8u);
+                (void)wf_opt_ssa_write_var(&ssa, vars[v], c0, 0u, 0u);
+            }
+            uint32_t cur = bb0;
+            for (uint32_t d = 0u; d < 32u; d += 1u)
+            {
+                const uint32_t arm = wf_opt_ssa_new_block(&ssa);
+                const uint32_t join = wf_opt_ssa_new_block(&ssa);
+                wf_opt_ssa_set_block(&ssa, cur);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cond, arm, join, 0u, 0u, 0u);
+                wf_opt_ssa_set_block(&ssa, arm);
+                for (uint32_t v = 0u; v < 32u; v += 1u)
+                {
+                    const uint32_t rv = wf_opt_ssa_read_var(&ssa, vars[v], 0u, 0u);
+                    const uint32_t nv = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP,
+                                                        rv, c1, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                    (void)wf_opt_ssa_write_var(&ssa, vars[v], nv, 0u, 0u);
+                }
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(join, 0u), 0u, 0u);
+                cur = join;
+            }
+            wf_opt_ssa_set_block(&ssa, cur);
+            uint32_t total = c0;
+            for (uint32_t v = 0u; v < 32u; v += 1u)
+            {
+                const uint32_t rv = wf_opt_ssa_read_var(&ssa, vars[v], 0u, 0u);
+                total = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP,
+                                        total, rv, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            }
+            (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, total, BUSTER_WF_IR_VAL_NONE,
+                                  BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            uint32_t dfi = 0u;
+            if (!wf_opt_ssa_finalize(&ssa, &mod, sym_dense, WF_IR_TY_I64, 0u, 0u, ptys, NULL, 1u, &dfi))
+            {
+                fprintf(stderr, "FAIL [ssa_dense_32x32]: finalize rejected 32x32 (1024 phis)\n");
+                ok = false;
+            }
+            else
+            {
+                const WfOptVerifyResult vr = wf_opt_verify_func(&vs, &mod, dfi);
+                uint32_t total_phis = 0u;
+                for (uint32_t b = 0u; b < mod.funcs[dfi].block_count; b += 1u)
+                {
+                    total_phis += mod.funcs[dfi].blocks[b].phi_count;
+                }
+                WfInterpVal da;
+                memset(&da, 0, sizeof(da));
+                da.ty = WF_IR_TY_I64;
+                da.v.u64 = 1u;
+                WfOptInterpResult dr1;
+                WfOptInterpResult dr0;
+                (void)wf_opt_interp_run(&mod, "dense_32x32", &da, 1u, 200000u, &dr1);
+                da.v.u64 = 0u;
+                (void)wf_opt_interp_run(&mod, "dense_32x32", &da, 1u, 200000u, &dr0);
+                if (!vr.ok || total_phis != 1024u || !dr1.ok || dr1.ret_u64 != 1024u || !dr0.ok || dr0.ret_u64 != 0u)
+                {
+                    fprintf(stderr, "FAIL [ssa_dense_32x32]: vr=%d phis=%u r1=%llu r0=%llu\n",
+                            vr.ok ? 1 : 0, total_phis, (unsigned long long)dr1.ret_u64, (unsigned long long)dr0.ret_u64);
+                    ok = false;
+                }
+                wf_opt_interp_result_destroy(&dr1);
+                wf_opt_interp_result_destroy(&dr0);
+            }
+        }
+    }
+
         wf_opt_ir_arena_destroy(&vs);
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
     }
     if (ok)
     {
-        printf("  [opt2_1_ssa_2tier_4337_and_fastpath] PASS (irreducible 2-entry SSA + 6 leaf/acyclic contracts)\n");
+        printf("  [opt2_1_ssa_2tier_4337_and_fastpath] PASS (irreducible 2-entry SSA + 32x32 1024-phi web + 6 leaf/acyclic contracts)\n");
     }
     return ok;
 }
@@ -864,9 +954,151 @@ static bool test_interp_scalar_int_and_i128(void)
     }
     wf_opt_interp_result_destroy(&r);
 
+    // Paired flagged (nsw/nuw/exact) vs. unflagged/wrap arithmetic checks!
+    static const struct
+    {
+        const char* name;
+        const char* ir_plain;
+        uint64_t plain_ret;
+        const char* ir_flagged;
+        uint8_t flagged_err;
+    } flag_pairs[] = {
+        {
+            "add_nsw_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x7fffffff\n  %1:i32 = iconst 1\n  %2:i32 = add.wrap %0, %1\n  ret %2\n}\n",
+            0x80000000u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x7fffffff\n  %1:i32 = iconst 1\n  %2:i32 = add.nsw %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_NSW_OVERFLOW,
+        },
+        {
+            "add_nuw_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0xffffffff\n  %1:i32 = iconst 1\n  %2:i32 = add.wrap %0, %1\n  ret %2\n}\n",
+            0u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0xffffffff\n  %1:i32 = iconst 1\n  %2:i32 = add.nuw %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_NUW_OVERFLOW,
+        },
+        {
+            "sub_nuw_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0\n  %1:i32 = iconst 1\n  %2:i32 = sub.wrap %0, %1\n  ret %2\n}\n",
+            0xffffffffu,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0\n  %1:i32 = iconst 1\n  %2:i32 = sub.nuw %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_NUW_OVERFLOW,
+        },
+        {
+            "mul_nsw_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 100000\n  %1:i32 = mul.wrap %0, %0\n  ret %1\n}\n",
+            1410065408u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 100000\n  %1:i32 = mul.nsw %0, %0\n  ret %1\n}\n",
+            WF_INTERP_ERR_NSW_OVERFLOW,
+        },
+        {
+            "shl_nsw_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x40000000\n  %1:i32 = iconst 1\n  %2:i32 = shl.wrap %0, %1\n  ret %2\n}\n",
+            0x80000000u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x40000000\n  %1:i32 = iconst 1\n  %2:i32 = shl.nsw %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_NSW_OVERFLOW,
+        },
+        {
+            "shl_nuw_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x80000000\n  %1:i32 = iconst 1\n  %2:i32 = shl.wrap %0, %1\n  ret %2\n}\n",
+            0u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x80000000\n  %1:i32 = iconst 1\n  %2:i32 = shl.nuw %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_NUW_OVERFLOW,
+        },
+        {
+            "neg_nsw_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x80000000\n  %1:i32 = neg.wrap %0\n  ret %1\n}\n",
+            0x80000000u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 0x80000000\n  %1:i32 = neg.nsw %0\n  ret %1\n}\n",
+            WF_INTERP_ERR_NSW_OVERFLOW,
+        },
+        {
+            "lshr_exact_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 3\n  %1:i32 = iconst 1\n  %2:i32 = lshr %0, %1\n  ret %2\n}\n",
+            1u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 3\n  %1:i32 = iconst 1\n  %2:i32 = lshr.exact %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_EXACT_LOSS,
+        },
+        {
+            "ashr_exact_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst -3\n  %1:i32 = iconst 1\n  %2:i32 = ashr %0, %1\n  ret %2\n}\n",
+            0xfffffffeu,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst -3\n  %1:i32 = iconst 1\n  %2:i32 = ashr.exact %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_EXACT_LOSS,
+        },
+        {
+            "sdiv_exact_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 7\n  %1:i32 = iconst 2\n  %2:i32 = sdiv %0, %1\n  ret %2\n}\n",
+            3u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 7\n  %1:i32 = iconst 2\n  %2:i32 = sdiv.exact %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_EXACT_LOSS,
+        },
+        {
+            "udiv_exact_i32",
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 7\n  %1:i32 = iconst 2\n  %2:i32 = udiv %0, %1\n  ret %2\n}\n",
+            3u,
+            "fn @f() -> i32 [auto] {\nbb0:\n  %0:i32 = iconst 7\n  %1:i32 = iconst 2\n  %2:i32 = udiv.exact %0, %1\n  ret %2\n}\n",
+            WF_INTERP_ERR_EXACT_LOSS,
+        },
+        {
+            "add_nsw_i128",
+            "fn @f() -> i64 [auto] {\nbb0:\n  %0:i64 = iconst 0xffffffffffffffff\n  %1:i64 = iconst 0x7fffffffffffffff\n  %2:i128 = i128.make %0, %1\n  %3:i64 = iconst 1\n  %4:i128 = zext %3\n  %5:i128 = add.wrap %2, %4\n  %6:i64 = i128.hi %5\n  ret %6\n}\n",
+            UINT64_C(0x8000000000000000),
+            "fn @f() -> i64 [auto] {\nbb0:\n  %0:i64 = iconst 0xffffffffffffffff\n  %1:i64 = iconst 0x7fffffffffffffff\n  %2:i128 = i128.make %0, %1\n  %3:i64 = iconst 1\n  %4:i128 = zext %3\n  %5:i128 = add.nsw %2, %4\n  %6:i64 = i128.hi %5\n  ret %6\n}\n",
+            WF_INTERP_ERR_NSW_OVERFLOW,
+        },
+        {
+            "lshr_exact_i128",
+            "fn @f() -> i64 [auto] {\nbb0:\n  %0:i64 = iconst 3\n  %1:i128 = zext %0\n  %2:i64 = iconst 1\n  %3:i128 = zext %2\n  %4:i128 = lshr %1, %3\n  %5:i64 = i128.lo %4\n  ret %5\n}\n",
+            1u,
+            "fn @f() -> i64 [auto] {\nbb0:\n  %0:i64 = iconst 3\n  %1:i128 = zext %0\n  %2:i64 = iconst 1\n  %3:i128 = zext %2\n  %4:i128 = lshr.exact %1, %3\n  %5:i64 = i128.lo %4\n  ret %5\n}\n",
+            WF_INTERP_ERR_EXACT_LOSS,
+        },
+    };
+    const size_t npairs = sizeof(flag_pairs) / sizeof(flag_pairs[0]);
+    for (size_t i = 0u; i < npairs; i += 1u)
+    {
+        WfOptInterpResult rp;
+        WfOptInterpResult rf;
+        const bool ok_p = wf_test_parse_verify_and_run(flag_pairs[i].ir_plain, "f", NULL, 0u, &rp, true);
+        const bool ok_f = wf_test_parse_verify_and_run(flag_pairs[i].ir_flagged, "f", NULL, 0u, &rf, true);
+        if (!ok_p || !rp.ok || rp.ret_u64 != flag_pairs[i].plain_ret || !ok_f || rf.ok || rf.err != flag_pairs[i].flagged_err)
+        {
+            fprintf(stderr, "FAIL [interp_flag_pair/%s]: plain(ok=%d ret=0x%llx exp=0x%llx) flagged(ok=%d err=%u exp=%u)\n",
+                    flag_pairs[i].name, rp.ok ? 1 : 0, (unsigned long long)rp.ret_u64,
+                    (unsigned long long)flag_pairs[i].plain_ret, rf.ok ? 1 : 0,
+                    (unsigned)rf.err, (unsigned)flag_pairs[i].flagged_err);
+            ok = false;
+        }
+        wf_opt_interp_result_destroy(&rp);
+        wf_opt_interp_result_destroy(&rf);
+    }
+
+    // Valid (non-overflowing / exact-divisible) flagged ops MUST still pass!
+    const char* const valid_flagged_ir =
+        "fn @ok_flags() -> i32 [auto] {\n"
+        "bb0:\n"
+        "  %0:i32 = iconst 100\n"
+        "  %1:i32 = iconst 20\n"
+        "  %2:i32 = add.nsw.nuw %0, %1\n"
+        "  %3:i32 = iconst 2\n"
+        "  %4:i32 = lshr.exact %2, %3\n"
+        "  %5:i32 = iconst 3\n"
+        "  %6:i32 = sdiv.exact %4, %5\n"
+        "  ret %6\n"
+        "}\n";
+    // (100 + 20) >> 2 = 30; 30 / 3 = 10!
+    if (!wf_test_parse_verify_and_run(valid_flagged_ir, "ok_flags", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 10u)
+    {
+        fprintf(stderr, "FAIL [interp_int]: valid nsw/nuw/exact failed (ok=%d ret=%llu msg=%s)\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
     if (ok)
     {
-        printf("  [opt3_2_interp_int_i128_phi] PASS (parallel phi2 swap + i128 udiv + div0 trap)\n");
+        printf("  [opt3_2_interp_int_i128_phi] PASS (parallel phi2 + i128 + div0 + 13 paired nsw/nuw/exact checks)\n");
     }
     return ok;
 }

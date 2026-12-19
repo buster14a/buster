@@ -1486,8 +1486,31 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
             b->draft[tail].aux = skel.aux[bb];
         }
 
-        // Step 2: Compute Dominance Frontiers DF[] via Cooper-Harvey-Kennedy join-point walk (O(V + E)).
-        const uint32_t max_df_edges = (skel.pred_count + nb) * 4u + 64u;
+        // Step 2: Compute Dominance Frontiers DF[] and size tables against exact (vars x joins) & scratch budget.
+        uint32_t join_blocks = 0u;
+        for (uint32_t bb = 0u; bb < nb; bb += 1u)
+        {
+            if (dt.rpo_num[bb] != UINT32_MAX && skel.blocks[bb].pred_count >= 2u)
+            {
+                join_blocks += 1u;
+            }
+        }
+        uint32_t active_ssa_vars = 0u;
+        for (uint32_t v = 0u; v < b->var_count; v += 1u)
+        {
+            if (b->vars[v].is_stack_homed == 0u && b->vars[v].def_count != 0u)
+            {
+                active_ssa_vars += 1u;
+            }
+        }
+        const uint64_t df_upper = (uint64_t)join_blocks * (uint64_t)nb + (uint64_t)skel.pred_count + 64u;
+        const size_t scratch_rem = b->scratch.cap > b->scratch.used ? (b->scratch.cap - b->scratch.used) : 0u;
+        const uint64_t df_budget = (uint64_t)(scratch_rem / 4u) / sizeof(WfOptDfNode);
+        uint32_t max_df_edges = (uint32_t)(df_upper < df_budget ? df_upper : df_budget);
+        if (max_df_edges < 64u)
+        {
+            max_df_edges = 64u;
+        }
         uint32_t* const df_head = (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)nb * sizeof(uint32_t), 64u);
         WfOptDfNode* const df_nodes =
             (WfOptDfNode*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)max_df_edges * sizeof(WfOptDfNode), 64u);
@@ -1495,8 +1518,15 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
         uint32_t df_used = 0u;
         uint32_t df_gen = 0u;
 
-        // Phi draft storage
-        const uint32_t max_phis = (b->var_count + 1u) * 8u + nb * 4u + 64u;
+        // Phi draft storage: exact worst-case bound is active_ssa_vars * join_blocks, bounded by remaining scratch arena.
+        const uint64_t phi_upper = (uint64_t)active_ssa_vars * (uint64_t)join_blocks + 64u;
+        const size_t scratch_rem2 = b->scratch.cap > b->scratch.used ? (b->scratch.cap - b->scratch.used) : 0u;
+        const uint64_t phi_budget = (uint64_t)(scratch_rem2 / 2u) / sizeof(WfOptPhiDraft);
+        uint32_t max_phis = (uint32_t)(phi_upper < phi_budget ? phi_upper : phi_budget);
+        if (max_phis < 64u)
+        {
+            max_phis = 64u;
+        }
         WfOptPhiDraft* const phis =
             (WfOptPhiDraft*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)max_phis * sizeof(WfOptPhiDraft), 64u);
         uint32_t* const bb_phi_head = (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)nb * sizeof(uint32_t), 64u);

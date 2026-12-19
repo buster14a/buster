@@ -2036,23 +2036,56 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             {
                 const WfInterpVal* const a = &vals[inst->op0];
                 const WfInterpVal* const b = &vals[inst->op1];
+                const bool chk_nsw = (inst->flags & BUSTER_WF_IR_F_NSW) != 0u;
+                const bool chk_nuw = (inst->flags & BUSTER_WF_IR_F_NUW) != 0u;
+                const bool chk_exact = (inst->flags & BUSTER_WF_IR_F_EXACT) != 0u;
                 if (ty == WF_IR_TY_I128)
                 {
                     const __uint128_t ua = wf_interp_to_u128(a);
                     const __uint128_t ub = wf_interp_to_u128(b);
                     const __int128_t sa = (__int128_t)ua;
                     const __int128_t sb = (__int128_t)ub;
+                    const unsigned sh128 = (unsigned)(ub & 127u);
                     __uint128_t r = 0u;
                     if (op == WF_IR_OP_ADD)
                     {
+                        __int128_t sr = 0;
+                        __uint128_t ur = 0u;
+                        if (chk_nsw && __builtin_add_overflow(sa, sb, &sr))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "i128 add.nsw signed overflow");
+                        }
+                        if (chk_nuw && __builtin_add_overflow(ua, ub, &ur))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "i128 add.nuw unsigned overflow");
+                        }
                         r = ua + ub;
                     }
                     else if (op == WF_IR_OP_SUB)
                     {
+                        __int128_t sr = 0;
+                        if (chk_nsw && __builtin_sub_overflow(sa, sb, &sr))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "i128 sub.nsw signed overflow");
+                        }
+                        if (chk_nuw && ua < ub)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "i128 sub.nuw unsigned underflow");
+                        }
                         r = ua - ub;
                     }
                     else if (op == WF_IR_OP_MUL)
                     {
+                        __int128_t sr = 0;
+                        __uint128_t ur = 0u;
+                        if (chk_nsw && __builtin_mul_overflow(sa, sb, &sr))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "i128 mul.nsw signed overflow");
+                        }
+                        if (chk_nuw && __builtin_mul_overflow(ua, ub, &ur))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "i128 mul.nuw unsigned overflow");
+                        }
                         r = ua * ub;
                     }
                     else if (op == WF_IR_OP_AND)
@@ -2069,15 +2102,31 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     }
                     else if (op == WF_IR_OP_SHL)
                     {
-                        r = ua << (unsigned)(ub & 127u);
+                        r = ua << sh128;
+                        if (chk_nsw && (ub >= 128u || (((__int128_t)r) >> sh128) != sa))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "i128 shl.nsw signed overflow");
+                        }
+                        if (chk_nuw && (ub >= 128u || (r >> sh128) != ua))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "i128 shl.nuw unsigned overflow");
+                        }
                     }
                     else if (op == WF_IR_OP_LSHR)
                     {
-                        r = ua >> (unsigned)(ub & 127u);
+                        if (chk_exact && (ub >= 128u || (sh128 != 0u && (ua & (((__uint128_t)1u << sh128) - 1u)) != 0u)))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "i128 lshr.exact discarded nonzero bit");
+                        }
+                        r = ua >> sh128;
                     }
                     else if (op == WF_IR_OP_ASHR)
                     {
-                        r = (__uint128_t)(sa >> (unsigned)(ub & 127u));
+                        if (chk_exact && (ub >= 128u || (sh128 != 0u && (ua & (((__uint128_t)1u << sh128) - 1u)) != 0u)))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "i128 ashr.exact discarded nonzero bit");
+                        }
+                        r = (__uint128_t)(sa >> sh128);
                     }
                     else if (ub == 0u)
                     {
@@ -2085,6 +2134,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     }
                     else if (op == WF_IR_OP_UDIV)
                     {
+                        if (chk_exact && (ua % ub) != 0u)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "i128 udiv.exact non-zero remainder");
+                        }
                         r = ua / ub;
                     }
                     else if (op == WF_IR_OP_UREM)
@@ -2100,6 +2153,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                         }
                         else
                         {
+                            if (op == WF_IR_OP_SDIV && chk_exact && (sa % sb) != 0)
+                            {
+                                wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "i128 sdiv.exact non-zero remainder");
+                            }
                             r = (__uint128_t)(op == WF_IR_OP_SDIV ? (sa / sb) : (sa % sb));
                         }
                     }
@@ -2112,18 +2169,57 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     const int64_t sa = wf_interp_sext_i64(ty, ua);
                     const int64_t sb = wf_interp_sext_i64(ty, ub);
                     const uint32_t bits = wf_ir_type_bits(ty);
+                    const uint64_t umax = bits == 64u ? UINT64_MAX : ((UINT64_C(1) << bits) - 1u);
+                    const int64_t smin = bits == 64u ? INT64_MIN : (-(INT64_C(1) << (bits - 1u)));
+                    const int64_t smax = bits == 64u ? INT64_MAX : ((INT64_C(1) << (bits - 1u)) - 1);
                     const uint32_t sh = (uint32_t)(ub & (bits > 0u ? (bits - 1u) : 63u));
                     uint64_t r = 0u;
                     if (op == WF_IR_OP_ADD)
                     {
+                        if (chk_nsw)
+                        {
+                            const __int128_t ssum = (__int128_t)sa + (__int128_t)sb;
+                            if (ssum < (__int128_t)smin || ssum > (__int128_t)smax)
+                            {
+                                wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "add.nsw signed overflow");
+                            }
+                        }
+                        if (chk_nuw && ((__uint128_t)ua + (__uint128_t)ub) > (__uint128_t)umax)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "add.nuw unsigned overflow");
+                        }
                         r = ua + ub;
                     }
                     else if (op == WF_IR_OP_SUB)
                     {
+                        if (chk_nsw)
+                        {
+                            const __int128_t sdiff = (__int128_t)sa - (__int128_t)sb;
+                            if (sdiff < (__int128_t)smin || sdiff > (__int128_t)smax)
+                            {
+                                wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "sub.nsw signed overflow");
+                            }
+                        }
+                        if (chk_nuw && ua < ub)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "sub.nuw unsigned underflow");
+                        }
                         r = ua - ub;
                     }
                     else if (op == WF_IR_OP_MUL)
                     {
+                        if (chk_nsw)
+                        {
+                            const __int128_t sprod = (__int128_t)sa * (__int128_t)sb;
+                            if (sprod < (__int128_t)smin || sprod > (__int128_t)smax)
+                            {
+                                wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "mul.nsw signed overflow");
+                            }
+                        }
+                        if (chk_nuw && ((__uint128_t)ua * (__uint128_t)ub) > (__uint128_t)umax)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "mul.nuw unsigned overflow");
+                        }
                         r = ua * ub;
                     }
                     else if (op == WF_IR_OP_AND)
@@ -2140,14 +2236,30 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     }
                     else if (op == WF_IR_OP_SHL)
                     {
-                        r = ua << sh;
+                        r = wf_interp_mask_u64(ty, ua << sh);
+                        if (chk_nsw && (ub >= bits || (wf_interp_sext_i64(ty, r) >> sh) != sa))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "shl.nsw signed overflow");
+                        }
+                        if (chk_nuw && (ub >= bits || (r >> sh) != ua))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "shl.nuw unsigned overflow");
+                        }
                     }
                     else if (op == WF_IR_OP_LSHR)
                     {
+                        if (chk_exact && (ub >= bits || (sh != 0u && (ua & ((UINT64_C(1) << sh) - 1u)) != 0u)))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "lshr.exact discarded nonzero bit");
+                        }
                         r = ua >> sh;
                     }
                     else if (op == WF_IR_OP_ASHR)
                     {
+                        if (chk_exact && (ub >= bits || (sh != 0u && (ua & ((UINT64_C(1) << sh) - 1u)) != 0u)))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "ashr.exact discarded nonzero bit");
+                        }
                         r = (uint64_t)(sa >> sh);
                     }
                     else if (ub == 0u)
@@ -2156,6 +2268,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     }
                     else if (op == WF_IR_OP_UDIV)
                     {
+                        if (chk_exact && (ua % ub) != 0u)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "udiv.exact non-zero remainder");
+                        }
                         r = ua / ub;
                     }
                     else if (op == WF_IR_OP_UREM)
@@ -2164,13 +2280,16 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     }
                     else
                     {
-                        const int64_t smin = (bits == 64u) ? INT64_MIN : (-(INT64_C(1) << (bits - 1u)));
                         if (sa == smin && sb == -1)
                         {
                             wf_interp_fail(&st, WF_INTERP_ERR_SIGNED_OVERFLOW, "signed INT_MIN / -1 overflow");
                         }
                         else
                         {
+                            if (op == WF_IR_OP_SDIV && chk_exact && (sa % sb) != 0)
+                            {
+                                wf_interp_fail(&st, WF_INTERP_ERR_EXACT_LOSS, "sdiv.exact non-zero remainder");
+                            }
                             r = (uint64_t)(op == WF_IR_OP_SDIV ? (sa / sb) : (sa % sb));
                         }
                     }
@@ -2184,16 +2303,43 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_NOT:
             {
                 const WfInterpVal* const a = &vals[inst->op0];
+                const bool chk_nsw = (inst->flags & BUSTER_WF_IR_F_NSW) != 0u;
+                const bool chk_nuw = (inst->flags & BUSTER_WF_IR_F_NUW) != 0u;
                 if (ty == WF_IR_TY_I128)
                 {
                     const __uint128_t ua = wf_interp_to_u128(a);
+                    if (op == WF_IR_OP_NEG)
+                    {
+                        if (chk_nsw && ua == ((__uint128_t)1u << 127))
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "i128 neg.nsw signed overflow");
+                        }
+                        if (chk_nuw && ua != 0u)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "i128 neg.nuw unsigned overflow");
+                        }
+                    }
                     wf_interp_from_u128(dst, op == WF_IR_OP_NEG ? (0u - ua) : ~ua);
                 }
                 else
                 {
+                    const uint64_t ua = wf_interp_mask_u64(ty, a->v.u64);
+                    const uint32_t bits = wf_ir_type_bits(ty);
+                    const int64_t smin = bits == 64u ? INT64_MIN : (-(INT64_C(1) << (bits - 1u)));
+                    if (op == WF_IR_OP_NEG)
+                    {
+                        if (chk_nsw && wf_interp_sext_i64(ty, ua) == smin)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NSW_OVERFLOW, "neg.nsw signed overflow");
+                        }
+                        if (chk_nuw && ua != 0u)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_NUW_OVERFLOW, "neg.nuw unsigned overflow");
+                        }
+                    }
                     memset(dst, 0, sizeof(*dst));
                     dst->ty = ty;
-                    dst->v.u64 = wf_interp_mask_u64(ty, op == WF_IR_OP_NEG ? (0u - a->v.u64) : ~a->v.u64);
+                    dst->v.u64 = wf_interp_mask_u64(ty, op == WF_IR_OP_NEG ? (0u - ua) : ~ua);
                 }
                 break;
             }
