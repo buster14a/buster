@@ -350,6 +350,19 @@ compiled them all.
     `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
     helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
     on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
+  - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
+    unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
+    `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
+    `sizeof`, `_Alignof` and `offsetof` unsigned long, a cast its type), and is kept as its type holds it: an unsigned
+    int zero-extended. An operator on two ints runs as before; any other goes to `wf_const_binop_typed_cold`, which
+    applies the usual arithmetic conversions (long holds every unsigned int), wraps an unsigned int to 32 bits, makes
+    `/ % >>` and the relations unsigned for an unsigned type and gives a shift its left operand's type: `97u - 98` and
+    `~0u` are 4294967295, `0xffffffffu + 1u` is 0, `(1u - 2) > 0` is 1. A cast to an integer type is one typed unary
+    conversion, which replaced `wf_const_cast_push_cold`'s three operators (#5449), so `(unsigned long)-1 / 2` is
+    unsigned too. `cmp`'s imm32 is sign-extended, so a case value outside `int32_t` (`case 97u - 98:`, `case
+    4294967200:`) sets its switch's bit in `switch_wide` and the dispatch of a 64-bit switch loads such values into
+    r11 (`wf_emit_switch_wide_cases_cold`); a negated `INT64` element (`-97u`) wraps in its type
+    (`wf_const_neg_i64_cold`). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part

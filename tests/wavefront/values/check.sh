@@ -51,6 +51,8 @@
 # char_residual.c (#5451), checked at every tile target too, holds u'a' and U'a' where the lexer's 3-byte path read
 # them, and negative constants of macro bodies in long arrays and #if; prefixed constants holding one byte that is not
 # UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
+# uint_fold.c folds unsigned and 64-bit integer constant expressions in static initializers, case labels, enumerators
+# and array sizes with C's types, and matches case values outside int32_t in a long switch (#5495).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -106,6 +108,7 @@ t1l_pp
 tiles
 two_phase
 ucn
+uint_fold
 unity
 wide
 zero_fill
