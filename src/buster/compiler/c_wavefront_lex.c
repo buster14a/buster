@@ -3490,13 +3490,11 @@ static bool wf_tail_mask_slash_slow(
     const uint8_t* p, __m512i v, uint64_t m_ws, uint64_t m_sl, uint32_t first_nw, uint32_t nl_off)
 {
     bool result = false;
-    bool done = false;
     if (first_nw + 1u < nl_off)
     {
         if (p[first_nw + 1u] == '/')
         {
             result = true;
-            done = true;
         }
         else if (p[first_nw + 1u] == '*')
         {
@@ -3505,16 +3503,12 @@ static bool wf_tail_mask_slash_slow(
             if (cl_after != 0u)
             {
                 const uint32_t eb = (uint32_t)__builtin_ctzll(cl_after) + 1u;
-                if (eb <= nl_off)
+                if (eb <= nl_off && (eb >= nl_off || (eb + (uint32_t)_tzcnt_u64((~m_ws) >> eb)) >= nl_off))
                 {
-                    if (eb >= nl_off || (eb + (uint32_t)_tzcnt_u64((~m_ws) >> eb)) >= nl_off)
-                    {
-                        result = true;
-                        done = true;
-                    }
+                    result = true;
                 }
             }
-            if (!done)
+            if (!result)
             {
                 result = wf_pp_tail_is_ws_or_comment(p, first_nw, nl_off);
             }
