@@ -508,11 +508,43 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     return amp_w;
 }
 
+// Refuses any stray byte token that survived macro argument processing into the expanded tile (#5450), with the
+// diagnostic for the byte stored at the token's arena/source offset. Clears the tile so lowering sees nothing.
+BUSTER_WF_COLD
+static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t count)
+{
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const __m512i vstray = _mm512_set1_epi8((char)WF_TOK_STRAY);
+    uint32_t found = UINT32_MAX;
+    for (uint32_t i = 0u; i < count && found == UINT32_MAX; i += 64u)
+    {
+        const uint32_t rem = count - i;
+        const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
+        const uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, _mm512_loadu_si512((const void*)(kinds + i)), vstray);
+        if (m != 0u)
+        {
+            found = i + (uint32_t)_tzcnt_u64(m);
+        }
+    }
+    if (found != UINT32_MAX)
+    {
+        const uint32_t off = datas[found];
+        const uint8_t c = off < eng->src_arena_used ? eng->src[off] : (uint8_t)'?';
+        wf_fail_cold(eng, wf_stray_reason(c));
+        tile->count = 0u;
+    }
+}
+
 // Stage 3A: 64-wide AVX-512 structural depth scan + exact unary_amp_mask (zero stack spills, cold tail!).
 BUSTER_WF_HOT_FE
 static void wf_structure_tile(WfEngine* eng)
 {
     WfTile* const tile = eng->tile;
+    if (BUSTER_UNLIKELY(eng->saw_stray))
+    {
+        wf_reject_stray_tile_cold(eng, tile, tile->count);
+    }
     if (tile->count != 0u)
     {
         wf_restore_spelled_ints(eng);

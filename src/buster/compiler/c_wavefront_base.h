@@ -301,9 +301,29 @@ enum WfTokKind
     WF_TOK_PRAGMA_PACK = 149,
     WF_TOK_RAW_BYTES = 150,
     WF_TOK_PRAGMA_OP = 151, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 152, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
+
+// The diagnostic for a stray byte that begins no C token (#5450).
+static inline const char* wf_stray_reason(uint8_t c)
+{
+    const char* reason = "non-ASCII character outside a literal or comment is not supported";
+    if (c == '@')
+    {
+        reason = "stray '@' in program";
+    }
+    else if (c == '`')
+    {
+        reason = "stray '`' in program";
+    }
+    else if (c == '\\')
+    {
+        reason = "stray '\\' in program";
+    }
+    return reason;
+}
 
 #define BUSTER_WF_KW_COUNT 93u
 
@@ -2159,6 +2179,9 @@ struct WfEngine
     bool pre_mac_cache_dirty;
     bool pre_sticky_tainted;
     bool pre_inl_emitted_dirty;
+    // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
+    // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
+    bool saw_stray;
 };
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).

@@ -48,9 +48,11 @@
 # that ordinary 32-bit macro-body literals do not consume the fixed i64 pool.
 # str_prefix.c stringizes string literals, which keep their encoding prefix and spacing, in arguments and replacement
 # lists (#5448).
-# stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
-# ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
-# stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
+# stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them, including discarded, stringized and
+# expanded macro arguments and a '\' in a replacement list; each stray refusal row (printf %b, so \\n ends a line) puts
+# one in active code, a used macro's body, a macro argument that survives, or a #if line, clang refuses it, and the
+# engine must fail with its stray diagnostic; a non-ASCII byte in an identifier or a used macro argument must fail with
+# the engine's own (#5450).
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
@@ -701,6 +703,14 @@ int f(int a) { return (a @ 1); }
 #define A 1 @ 2\n#if A\n#endif
 #define E(x)\nint x = E(1) @;
 int x = 1;\n\\ int y;
+#define ID(x) x\nint f(void) { return ID(1 @ 2); }
+#define ID(x) x\nint f(void) { return ID(1 ` 2); }
+#define ID(x) x\nint f(void) { return ID(1 \\ 2); }
+#define P(x) x\n#define O P(@)\nint x = O;
+#if 1 @ 2\n#endif
+#define ID(x) x\n#if ID(1 @ 2)\n#endif
+#define C(a,b) a##b\nint x = C(1, @);
+#line 1 @\nint x;
 UNITS
 if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
 printf 'int caf\303\251 = 1;\n' > "$out/stray.c"
@@ -708,6 +718,13 @@ status=0
 "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
 if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
     echo "stray: a non-ASCII identifier was not refused with the engine's diagnostic (exit $status)"
+    bad=$((bad + 1))
+fi
+printf '#define ID(x) x\nint x = ID(\303\251);\n' > "$out/stray.c"
+status=0
+"$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
+    echo "stray: a non-ASCII macro argument was not refused with the engine's diagnostic (exit $status)"
     bad=$((bad + 1))
 fi
 # A leading-zero or character literal in a macro body must keep its spelling without charging the fixed i64 pool
