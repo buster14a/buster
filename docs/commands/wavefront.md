@@ -710,6 +710,9 @@ compiled them all.
     and ordinary 32-bit macro-body literals never consume the fixed i64 pool; the generated non-stringizing
     138,240-literal case checks that. Batch macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name
     one unit's source, and header recording restores them before copying tokens.
+  - `line.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): direct and macro-expanded `#line` operands
+    are parsed as decimal digit sequences from their expanded spelling, so leading-zero spellings (`0007`, `0010`)
+    set lines 7 and 10 rather than octal values, matching clang.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
     integer or character constant from a replacement list) keeps its exact spelling at every macro level. The pool

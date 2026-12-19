@@ -13772,6 +13772,27 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
     }
 }
 
+// The decimal line number at eng->src[off]: a C #line operand is a digit sequence, not a C integer constant, so a
+// leading-zero spelling such as 0010 is decimal ten, not octal eight (#5448).
+BUSTER_WF_COLD
+static int32_t wf_pp_line_number_decimal_cold(const WfEngine* eng, uint32_t off)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t lim = eng->src_arena_cap;
+    uint64_t p = off;
+    uint64_t val = 0u;
+    while (p < lim && (uint8_t)(src[p] - '0') <= 9u)
+    {
+        val = val * 10u + (uint64_t)(src[p] - '0');
+        if (val > (uint64_t)INT32_MAX)
+        {
+            val = (uint64_t)INT32_MAX;
+        }
+        p += 1u;
+    }
+    return (int32_t)val;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 {
@@ -13797,6 +13818,11 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             fr->line_off = (uint32_t)next;
             fr->line_num = (int32_t)eng->i64_pool[exp[0].data];
+        }
+        else if (exp[0].kind == WF_TOK_SPELL)
+        {
+            fr->line_off = (uint32_t)next;
+            fr->line_num = wf_pp_line_number_decimal_cold(eng, exp[0].data);
         }
         if (ne >= 2u && exp[1].kind == WF_TOK_STR)
         {
