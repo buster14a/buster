@@ -20,15 +20,21 @@ mkdir -p "$llvm"
 # The selected release files, through the large-window decoder: the tools, Clang's resource directory and sanitizer
 # runtimes, and LLVM's headers and static libraries, which the codegen tools link (cmake/BusterCodegen.cmake). Clang's
 # own libraries (libclang*.a, libclang-cpp) were the clang server's and the pragma oracle's, gone with the C tests
-# (#5156).
+# (#5156). BUSTER_HOSTED_LLVM_LIBRARIES=0 leaves out the static libraries, which only the compiler's build links: the
+# wavefront gates' item builds with clang alone (#5466).
+libraries=("$archive/lib/libLLVM*.a" "$archive/lib/libPolly*.a")
+case "${BUSTER_HOSTED_LLVM_LIBRARIES:-1}" in
+    1) ;;
+    0) libraries=() ;;
+    *) echo 'install-hosted-tools.sh: BUSTER_HOSTED_LLVM_LIBRARIES must be 0 or 1' >&2; exit 2 ;;
+esac
 tar -I 'zstd -d --long=30' --extract --file "$BUSTER_HOSTED_RELEASES/llvm" \
     --directory "$llvm" --strip-components=1 --no-same-owner --wildcards \
     "$archive/bin/clang" "$archive/bin/clang-23" "$archive/bin/clang++" \
     "$archive/bin/lld" "$archive/bin/ld.lld" "$archive/bin/llvm-config" \
     "$archive/bin/llvm-dwarfdump" "$archive/bin/llvm-readobj" "$archive/bin/llvm-symbolizer" \
     "$archive/bin/llvm-split" "$archive/bin/llvm-nm" "$archive/bin/llvm-objcopy" \
-    "$archive/include/*" "$archive/lib/clang/23/*" \
-    "$archive/lib/libLLVM*.a" "$archive/lib/libPolly*.a"
+    "$archive/include/*" "$archive/lib/clang/23/*" "${libraries[@]}"
 cp -- "$BUSTER_HOSTED_RELEASES/llvm-license" "$llvm/LICENSE.TXT"
 test "$("$llvm/bin/clang" -dumpversion)" = "$version"
 test "$("$llvm/bin/llvm-config" --version)" = "$version"

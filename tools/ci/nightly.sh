@@ -332,7 +332,7 @@ coverage()
     } | summary
     cat "$work/coverage.tsv"
     if [ "$verdict" -ne 0 ]; then
-        printf '::error title=Merge-queue coverage::the candidate'"'"'s hosted rows, vector verdict, fuzz campaigns or auxiliary workflows are incomplete (above)\n'
+        printf '::error title=Merge-queue coverage::the candidate'"'"'s hosted rows, vector verdict, fuzz campaigns, wavefront gates or auxiliary workflows are incomplete (above)\n'
     fi
     return "$verdict"
 }

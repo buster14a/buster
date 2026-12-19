@@ -917,6 +917,26 @@ if verdict; then fail "a job's item whose steps failed passes"; fi
 unset BUSTER_DRAW_ROW
 p=$saved_prefix
 pass
+# The wavefront gates, one item, w1 (#5466): a job of its own, beside the fuzz campaigns' and the rows', whose records
+# and assignments are its own; its item sets no sanitizer and builds no product.
+export BUSTER_DRAW_ROW=wavefront GITHUB_RUN_ATTEMPT=1
+saved_prefix=$p
+p=wavefront
+: > "$GITHUB_OUTPUT"
+artifacts "$p-1-probe-1-1-yes" "$p-1-probe-1-2-no" "$p-1-probe-1-3-yes" "fuzz-1-probe-1-2-yes" "vector-O3-1-probe-1-2-yes"
+jobs 1
+bash "$draw_script" assign 1 3 4 > "$work/log" 2>&1 || { cat "$work/log"; fail "the wavefront gates' collector"; }
+[ "$(output name)" = "$p-1-assign-1-w1x1" ] && [ "$(output count)" = 0 ] || fail "the wavefront gates' assignment: $(output name), $(output count)"
+if bash "$draw_script" assign 1 2 4 > "$work/log" 2>&1; then fail "a first draw of the wavefront item with 2 candidates"; fi
+artifacts "$p-1-assign-1-w1x1" "fuzz-1-assign-1-f1x1"
+take 1 1 qualified || { cat "$work/log"; fail "the wavefront candidate that takes its item"; }
+[ "$(setting BUSTER_VECTOR_ITEM)" = w1 ] && [ "$(setting BUSTER_SHARD)" = 1 ] && [ "$(setting BUSTER_VECTOR_SHARDS)" = 1 ] || fail "the wavefront item"
+[ "$(setting BUSTER_VECTOR_BUILDER)" = 0 ] && ! grep -q '^BUSTER_SANITIZER=' "$GITHUB_ENV" || fail "the wavefront item sets a sanitizer or builds a product"
+[ "$(setting BUSTER_DRAW_CONFIGURATION)" = wavefront ] || fail "the wavefront item's configuration, which its evidence names"
+grep -qx 'Vector item w1: wavefront, shard 1 of 1' "$work/log" || fail "the wavefront item's line"
+unset BUSTER_DRAW_ROW
+p=$saved_prefix
+pass
 # The build's regressions, three items, each a shard of build_regression.c's checks (#4618): 9 candidates in the first
 # draw, 3 per item, and each item's take names its shard of the 3, which build-regression's --shard reads.
 export BUSTER_DRAW_ROW=regressions

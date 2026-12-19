@@ -552,7 +552,8 @@ rm -f "$fixtures/jobs-811.json.partial" "$fixtures/runs-head-$docs.json"
 # --- The aggregate's coverage check for a merge-queue candidate (#1430), against this run's jobs ---
 
 # A full run's jobs as the API names them: each row's shards under its caller's name, the rows' builds, skipped jobs'
-# unexpanded names, the vector pool's verdict and the fuzz campaigns. ODD names a job to drop or to conclude otherwise.
+# unexpanded names, the vector pool's verdict, the fuzz campaigns and the wavefront gates. ODD names a job to drop or to
+# conclude otherwise.
 full_jobs()
 {
     local odd=${1:-} conclusion=${2:-success} arch sanitizer shards shard name
@@ -574,6 +575,13 @@ full_jobs()
     if [ "$odd" != fuzz ]; then
         printf '{"name":"libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)","status":"completed","conclusion":"success"},'
     fi
+    # The wavefront gates draw one too (#5466).
+    printf '{"name":"Wavefront gates / Vector draw 1, candidate 2 (wavefront)","status":"completed","conclusion":"success"},'
+    case "$odd" in
+        wavefront) ;;
+        wavefront-failed) printf '{"name":"Wavefront gates / Vector row verdict (wavefront)","status":"completed","conclusion":"failure"},' ;;
+        *) printf '{"name":"Wavefront gates / Vector row verdict (wavefront)","status":"completed","conclusion":"success"},' ;;
+    esac
     printf '{"name":"Native tests and benchmarks on Benchpress (Ryzen 7 9700X)","status":"completed","conclusion":"skipped"},'
     # The auxiliary workflow: build.yml called (its jobs, its drawn regressions' included), or skipped (ODD no-auxiliary).
     if [ "$odd" = no-auxiliary ]; then
@@ -599,6 +607,7 @@ full_jobs | jobs_response 9100 > "$fixtures/jobs-9100.json"
 coverage_case 9100 0
 expect_line "$work/coverage.log" $'coverage\tcomplete' 'a full candidate'"'"'s coverage is complete'
 expect_line "$work/coverage.log" $'performance\tFirst-party performance readers\tok' 'the performance readers, by their job'
+expect_line "$work/coverage.log" $'wavefront\twf_gates\tok' 'the wavefront gates, by their verdict'
 ! grep -q $'^native\t' "$work/coverage.log" || fail 'no native plain row is the contract'"'"'s since #5464'
 ! grep -q $'^row\t' "$work/coverage.log" || fail 'no sharded row is the contract'"'"'s since #2924'
 ! grep -q $'^row\tnative memory' "$work/coverage.log" || fail 'a retired native sanitizer row is no row of the contract'
@@ -611,7 +620,7 @@ coverage_case 9100 0
 expect_match "$GITHUB_STEP_SUMMARY" 'Merge-queue coverage' 'and the summary says so'
 test "$(grep -c 'actions/runs/9100/jobs' "$fixtures/calls.log")" -eq 1 || fail 'a complete set is read once'
 # Each way a candidate's coverage falls short fails it, after asking again.
-for odd in 'performance:' 'performance-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'build-failed:'; do
+for odd in 'performance:' 'performance-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'wavefront:' 'wavefront-failed:' 'build-failed:'; do
     full_jobs "${odd%%:*}" "${odd#*:}" | jobs_response 9101 > "$fixtures/jobs-9101.json"
     coverage_case 9101 1
     expect_line "$work/coverage.log" $'coverage\tincomplete' "a candidate with $odd is incomplete"

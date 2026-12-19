@@ -213,6 +213,7 @@ resolve Ubuntu's mirrors failed every hosted job of four main runs in setup.
 | Input | Acquired by | Pinned by |
 | --- | --- | --- |
 | apt closure of `setup-hosted.sh`'s packages, and the image's packages it pins exactly or needs above the release's versions | `apt-get install --download-only` and `apt-get download` on the preparation's runner | the package list (in `hosted-offline.sh`) and the runner image |
+| The wavefront bundle (#5466, `BUSTER_HOSTED_SET=wavefront`, its own artifact and job): the same closure with the RAD Debugger's build packages added, and `fetch-wavefront.sh`'s corpora in `ci/` | the same, and `fetch-wavefront.sh` allowed to fetch, on the `prepare-wavefront` job's runner | the longer list and the image; the fetch scripts' URLs, commits and SHA-256 digests (`ci-key`) |
 
 The optional ccache 4.14.4 for merge groups' object handoff is not in the
 bundle: `parent-objects.sh prepare` downloads it through `cached-download.sh`,

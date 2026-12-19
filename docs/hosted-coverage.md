@@ -52,6 +52,13 @@ compiler whose `test-link` passes, then reports a difference and fails,
 then crashes. Only the passing run may record the item's kernels and pass the
 verdict.
 
+The wavefront gates' item, `w1` (#5466; [CI guide](ci.md#wavefront-gates-on-hosted-runners)), is drawn the
+same way and has its own evidence: its `buster-wf`, built for the vector target, runs `--test` on that CPU (the
+`self` gate: the engine's own oracle checks, the `>32,768` floating-point cap and the `__LINE__` tile straddle), and
+then the other eight gates, which compare its objects across tile sizes and drivers, and its programs' outputs with
+clang -O0's, on c-testsuite, SQLite, Lua, musl and the RAD Debugger, the ASan+UBSan driver included. As with
+`test-link`, this is direct execution evidence for the engine's kernels on that CPU, not a per-kernel counter.
+
 The full suites use the same inventory, sharded by row-specific costs: four
 items a configuration.
 The following are useful entry points into that inventory, not an exhaustive
@@ -60,6 +67,7 @@ claim about every kernel or input:
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
 | Linkers and executable writer (`link.c`, `link_program.c`, `foreign*.c`, `executable*.c`) | `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
+| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector` (the `w1` item, #5466) | `buster-wf --test`; byte-identical objects across tile sizes, drivers and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan and the label check over every corpus. |
 
 There is no scalar host build to fall back to: a host without the predicate
 can't build the compiler. Conversely, `-march=znver5`, `--simd`, and vector

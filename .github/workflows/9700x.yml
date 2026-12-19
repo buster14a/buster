@@ -672,6 +672,8 @@ jobs:
       fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
       # A pull request's plain builder reads the passing queue runs' compiler objects too, and publishes none (#4617).
       parent-objects: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
+      # The wavefront gates' own bundle (#5466), which the wavefront job reads: it runs wherever this preparation does.
+      wavefront: true
 
   test:
     name: Tests on Ubuntu 26.04 (${{ matrix.host_arch }}, ${{ matrix.sanitizer }}, O${{ matrix.optimization }})
@@ -739,6 +741,25 @@ jobs:
     with:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
+
+  # The wavefront gates (#5466): tools/wavefront/wf_gates.c's nine gates (build, self, tile, ctest, sqlite, lua, musl,
+  # rad, san) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
+  # AVX-512 runner drawn as the rows' are (drawn.yml's `wavefront` row, one item, w1, which holds the steps). Its corpora
+  # and the RAD Debugger's build packages are the preparation's wavefront bundle, read with no network. It runs wherever
+  # the hosted rows run, pull requests included, beside them; the aggregate counts it as one of them
+  # (tools/ci/qualification.c's qualification_tests) and a candidate's coverage requires its verdict (tools/ci/nightly.c).
+  wavefront:
+    name: Wavefront gates
+    needs: [changes, evidence, policy, prepare-hosted-tools]
+    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/drawn.yml
+    with:
+      row: wavefront
+      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
+      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
 
   # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
   # Explicit pilots and eligible nightly dispatches use the bundle mode selected by evidence.
@@ -1770,8 +1791,8 @@ jobs:
   # A merge-queue candidate stops at its first failure (#1430, the owner's choice on 2026-11-12), but GitHub's fail-fast
   # works within one matrix alone: after a row failed, the aggregate still waited for the fuzz campaigns (about 21
   # minutes), the glue fixtures and the auxiliary workflows, so a failure that took seconds to show held the candidate,
-  # its runners and the queue's entries behind it until then (#2703: 22.5 minutes on average). Once a test row, fuzz campaign or
-  # the analyzer job fails, these cancel the candidate's run. Its `Integration qualification` still runs (always())
+  # its runners and the queue's entries behind it until then (#2703: 22.5 minutes on average). Once a test row, fuzz campaign,
+  # the wavefront gates or the analyzer job fails, these cancel the candidate's run. Its `Integration qualification` still runs (always())
   # and fails at once, as it does in the runs `stale` cancels, and GitHub rebuilds the entries behind. A candidate's
   # run alone: a pull request's tests are its last jobs, and the other runs report every row (#1195's reasons).
   stop-tests:
@@ -1793,6 +1814,22 @@ jobs:
   stop-fuzz:
     name: Stop a failing merge-queue candidate (fuzz)
     needs: [fuzz]
+    if: ${{ failure() && github.event_name == 'merge_group' && github.repository_id == '1421805693' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this candidate's run
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
+
+  stop-wavefront:
+    name: Stop a failing merge-queue candidate (wavefront gates)
+    needs: [wavefront]
     if: ${{ failure() && github.event_name == 'merge_group' && github.repository_id == '1421805693' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -1859,7 +1896,7 @@ jobs:
     # waiting for its own rows (hotfix.yml reports the context when the label is added); its candidate runs this job in
     # full, since a merge_group event has no pull request labels.
     name: Integration qualification
-    needs: [changes, evidence, glue, analyze, performance, policy, test, fuzz, benchmarks, auxiliary-build]
+    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, fuzz, benchmarks, auxiliary-build]
     if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -1874,8 +1911,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       # A merge-queue candidate's expected coverage, from this run's own jobs (tools/ci/nightly.c's `coverage`): the
-      # vector pool's verdict (its plain and sanitizer configurations), each fuzz campaign, the performance readers'
-      # job and every job of each auxiliary workflow the selector named, all completed and successful, and no
+      # vector pool's verdict (its plain and sanitizer configurations), each fuzz campaign, the wavefront gates'
+      # verdict, the performance readers' job and every job of each auxiliary workflow the selector named, all completed and successful, and no
       # job of an auxiliary workflow it didn't name. A job missing, skipped, cancelled, failed or timed out, or a row
       # whose shards disagree, fails it; so does an API failure. The predicate below reads its outcome, so that a test
       # job's result alone, which a skipped shard leaves green, can't pass a candidate.
@@ -1904,6 +1941,7 @@ jobs:
           HARDWARE: ${{ needs.evidence.outputs.hardware }}
           HARDWARE_REASON: ${{ needs.evidence.outputs.hardware_reason }}
           TEST_RESULT: ${{ needs.test.result }}
+          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}
           FUZZ_RESULT: ${{ needs.fuzz.result }}
           BENCHMARK_RESULT: ${{ needs.benchmarks.result }}
           COVERAGE_RESULT: ${{ steps.coverage.outcome }}

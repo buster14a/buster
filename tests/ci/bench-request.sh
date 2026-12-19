@@ -797,15 +797,24 @@ for event in pull_request merge_group; do
     EVENT_NAME="$event" PR_DRAFT=false CODE_CHANGED=true PURPOSE='' HARDWARE=skip CHANGES_RESULT=success \
         SIZE_RESULT=success DCO_RESULT=success EVIDENCE_RESULT=success GLUE_RESULT=success GLUE_SELECTED=true ANALYZER_RESULT=success \
         PERFORMANCE_RESULT=success PERFORMANCE_SELECTED=true \
-        TEST_RESULT=success FUZZ_RESULT="$fuzz" BENCHMARK_RESULT=skipped COVERAGE_RESULT="$coverage" \
+        TEST_RESULT=success WAVEFRONT_RESULT=success FUZZ_RESULT="$fuzz" BENCHMARK_RESULT=skipped COVERAGE_RESULT="$coverage" \
         "$work/qualification" > "$work/qualification.log" 2>&1 || fail "$event: hosted correctness unexpectedly required hardware"
     checked
     if EVENT_NAME="$event" PR_DRAFT=false CODE_CHANGED=true PURPOSE='' HARDWARE=skip CHANGES_RESULT=success \
         SIZE_RESULT=success DCO_RESULT=success EVIDENCE_RESULT=success GLUE_RESULT=success GLUE_SELECTED=true ANALYZER_RESULT=success \
         PERFORMANCE_RESULT=success PERFORMANCE_SELECTED=true \
-        TEST_RESULT=failure FUZZ_RESULT="$fuzz" BENCHMARK_RESULT=skipped COVERAGE_RESULT="$coverage" \
+        TEST_RESULT=failure WAVEFRONT_RESULT=success FUZZ_RESULT="$fuzz" BENCHMARK_RESULT=skipped COVERAGE_RESULT="$coverage" \
         "$work/qualification" > "$work/qualification.log" 2>&1; then fail "$event: failed hosted tests were excused"; fi
     checked
+    # The wavefront gates count with the rows (#5466): failed or skipped beside passing rows, they fail it too.
+    for wavefront in failure skipped; do
+        if EVENT_NAME="$event" PR_DRAFT=false CODE_CHANGED=true PURPOSE='' HARDWARE=skip CHANGES_RESULT=success \
+            SIZE_RESULT=success DCO_RESULT=success EVIDENCE_RESULT=success GLUE_RESULT=success GLUE_SELECTED=true ANALYZER_RESULT=success \
+            PERFORMANCE_RESULT=success PERFORMANCE_SELECTED=true \
+            TEST_RESULT=success WAVEFRONT_RESULT="$wavefront" FUZZ_RESULT="$fuzz" BENCHMARK_RESULT=skipped COVERAGE_RESULT="$coverage" \
+            "$work/qualification" > "$work/qualification.log" 2>&1; then fail "$event: wavefront gates $wavefront were excused"; fi
+        checked
+    done
 done
 
 printf 'bench-request fixtures: %s independent policy and request-boundary checks passed\n' "$checks"
