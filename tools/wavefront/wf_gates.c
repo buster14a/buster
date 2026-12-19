@@ -2615,7 +2615,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
                             // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
                             // values (#5422), char_const.c's and char_residual.c's character constants (#5419,
-                            // #5451) and def_burst.c's #define burst prefetching and interning (#5271).
+                            // #5451), def_burst.c's #define burst prefetching and interning (#5271) and uint_fold.c's
+                            // typed constant expressions (#5495).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
@@ -2650,6 +2651,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 "t1l_pp",
                                 "tiles",
                                 "two_phase",
+                                "uint_fold",
                                 "unity",
                                 "wide",
                                 "zero_fill",

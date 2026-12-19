@@ -2119,6 +2119,9 @@ struct WfEngine
 #define BUSTER_WF_PRAGMA_WEAK_BIT 0x80000000u
     uint32_t pragma_weak_count;
     uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
+    // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
+    // (#5495). At the end, so that no other member moves.
+    uint16_t switch_wide;
 };
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
