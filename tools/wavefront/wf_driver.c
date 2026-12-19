@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <buster/compiler/c_wavefront.c>
 #include "wf_cli.c"
+#include <limits.h>
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -450,9 +451,16 @@ static int wf_run_oracle_test(void)
         "int wf_test_main(void);\n"
         "int main(void) { printf(\"%d\\n\", wf_test_main()); return 0; }\n";
 
-    FILE* f = fopen("/tmp/wf_test_unit.c", "wb");
+    // Every --test run uses its own directory under TMPDIR (or /tmp), so stale files from another user in /tmp (#5470)
+    // or concurrent runs cannot collide with the oracle's intermediates.
+    char work[PATH_MAX];
+    const char* const tmp = getenv("TMPDIR");
+    snprintf(work, sizeof(work), "%s/wf_test.XXXXXX", tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp");
+    const bool work_ok = mkdtemp(work) != NULL && chdir(work) == 0;
+    FILE* f = work_ok ? fopen("wf_test_unit.c", "wb") : NULL;
     if (f == NULL)
     {
+        fprintf(stderr, "FAIL: cannot create %s/wf_test_unit.c\n", work);
         result = 1;
     }
     else
@@ -460,7 +468,7 @@ static int wf_run_oracle_test(void)
         fwrite(test_src, 1u, sizeof(test_src) - 1u, f);
         fclose(f);
 
-        f = fopen("/tmp/wf_test_harness.c", "wb");
+        f = fopen("wf_test_harness.c", "wb");
         if (f == NULL)
         {
             result = 1;
@@ -477,9 +485,9 @@ static int wf_run_oracle_test(void)
             }
             else
             {
-                if (!wf_read_source_into_slab(&eng, "/tmp/wf_test_unit.c") ||
+                if (!wf_read_source_into_slab(&eng, "wf_test_unit.c") ||
                     !wf_compile_memory(&eng, true) ||
-                    !wf_write_elf_file(&eng, "/tmp/wf_test_unit.o"))
+                    !wf_write_elf_file(&eng, "wf_test_unit.o"))
                 {
                     fprintf(stderr, "wavefront compile failed: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "unknown");
                     wf_engine_destroy(&eng);
@@ -534,9 +542,9 @@ static int wf_run_oracle_test(void)
                             wf_engine_destroy(&eng);
 
                             const int rc = system(
-                                "clang -O2 /tmp/wf_test_unit.c /tmp/wf_test_harness.c -o /tmp/wf_ref && "
-                                "clang -O2 /tmp/wf_test_unit.o /tmp/wf_test_harness.c -o /tmp/wf_got && "
-                                "r1=$(/tmp/wf_ref) && r2=$(/tmp/wf_got) && "
+                                "clang -O2 wf_test_unit.c wf_test_harness.c -o wf_ref && "
+                                "clang -O2 wf_test_unit.o wf_test_harness.c -o wf_got && "
+                                "r1=$(./wf_ref) && r2=$(./wf_got) && "
                                 "echo \"wf_test_main: clang=$r1 wavefront=$r2\" && test \"$r1\" = \"$r2\"");
                             if (rc != 0)
                             {
@@ -546,7 +554,7 @@ static int wf_run_oracle_test(void)
                             {
                                 // M0 Test 2: > 32,768 floating-point literals must fail explicitly with eng.fail_reason (never silently drop).
                                 {
-                                    FILE* const ff = fopen("/tmp/wf_test_fp33k.c", "wb");
+                                    FILE* const ff = fopen("wf_test_fp33k.c", "wb");
                                     if (ff == NULL)
                                     {
                                         result = 1;
@@ -569,7 +577,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         else
                                         {
-                                            const bool rd = wf_read_source_into_slab(&eng, "/tmp/wf_test_fp33k.c");
+                                            const bool rd = wf_read_source_into_slab(&eng, "wf_test_fp33k.c");
                                             const bool ok = rd && wf_compile_memory(&eng, false);
                                             const bool failed_cleanly = !ok && eng.failed && eng.fail_reason != NULL && eng.fail_reason[0] != '\0';
                                             printf("wf_test_fp33k_cap: ok=%d failed=%d reason=\"%s\"\n",
@@ -589,7 +597,7 @@ static int wf_run_oracle_test(void)
                                     // M0 Test 3: Tile-straddling __LINE__ inside macros must produce bit-identical .o across
                                     // base_target 4,096 / 24,576 / 49,152 and match clang -O2 execution exactly!
                                     {
-                                        FILE* const lf = fopen("/tmp/wf_test_tile_line.c", "wb");
+                                        FILE* const lf = fopen("wf_test_tile_line.c", "wb");
                                         if (lf == NULL)
                                         {
                                             result = 1;
@@ -629,7 +637,7 @@ static int wf_run_oracle_test(void)
                                             fputs("    return s;\n}\n", lf);
                                             fclose(lf);
 
-                                            FILE* const lh = fopen("/tmp/wf_test_tile_line_harness.c", "wb");
+                                            FILE* const lh = fopen("wf_test_tile_line_harness.c", "wb");
                                             if (lh == NULL)
                                             {
                                                 result = 1;
@@ -644,9 +652,9 @@ static int wf_run_oracle_test(void)
 
                                                 static const uint32_t targets[3] = { 4096u, 24576u, 49152u };
                                                 static const char* const opaths[3] = {
-                                                    "/tmp/wf_test_tile_line_4k.o",
-                                                    "/tmp/wf_test_tile_line_24k.o",
-                                                    "/tmp/wf_test_tile_line_48k.o",
+                                                    "wf_test_tile_line_4k.o",
+                                                    "wf_test_tile_line_24k.o",
+                                                    "wf_test_tile_line_48k.o",
                                                 };
                                                 for (uint32_t ti = 0u; ti < 3u; ti += 1u)
                                                 {
@@ -657,7 +665,7 @@ static int wf_run_oracle_test(void)
                                                         break;
                                                     }
                                                     eng.tile_target = targets[ti];
-                                                    if (!wf_read_source_into_slab(&eng, "/tmp/wf_test_tile_line.c") ||
+                                                    if (!wf_read_source_into_slab(&eng, "wf_test_tile_line.c") ||
                                                         !wf_compile_memory(&eng, false) ||
                                                         !wf_write_elf_file(&eng, opaths[ti]))
                                                     {
@@ -673,11 +681,11 @@ static int wf_run_oracle_test(void)
                                                 if (!done)
                                                 {
                                                     const int lrc = system(
-                                                        "cmp /tmp/wf_test_tile_line_4k.o /tmp/wf_test_tile_line_24k.o && "
-                                                        "cmp /tmp/wf_test_tile_line_24k.o /tmp/wf_test_tile_line_48k.o && "
-                                                        "clang -O2 /tmp/wf_test_tile_line.c /tmp/wf_test_tile_line_harness.c -o /tmp/wf_line_ref && "
-                                                        "clang -O2 /tmp/wf_test_tile_line_4k.o /tmp/wf_test_tile_line_harness.c -o /tmp/wf_line_got && "
-                                                        "r1=$(/tmp/wf_line_ref) && r2=$(/tmp/wf_line_got) && "
+                                                        "cmp wf_test_tile_line_4k.o wf_test_tile_line_24k.o && "
+                                                        "cmp wf_test_tile_line_24k.o wf_test_tile_line_48k.o && "
+                                                        "clang -O2 wf_test_tile_line.c wf_test_tile_line_harness.c -o wf_line_ref && "
+                                                        "clang -O2 wf_test_tile_line_4k.o wf_test_tile_line_harness.c -o wf_line_got && "
+                                                        "r1=$(./wf_line_ref) && r2=$(./wf_line_got) && "
                                                         "echo \"wf_tile_line_main: clang=$r1 wavefront=$r2 (4k==24k==48k bit-identical)\" && test \"$r1\" = \"$r2\"");
                                                     if (lrc != 0)
                                                     {
@@ -743,7 +751,7 @@ static int wf_run_oracle_test(void)
                                                 "    printf(\"\\n\");\n"
                                                 "    return 0;\n"
                                                 "}\n";
-                                            FILE* ff = fopen("/tmp/wf_test_floats.c", "wb");
+                                            FILE* ff = fopen("wf_test_floats.c", "wb");
                                             if (ff == NULL)
                                             {
                                                 result = 1;
@@ -753,7 +761,7 @@ static int wf_run_oracle_test(void)
                                             {
                                                 fwrite(fl_src, 1u, sizeof(fl_src) - 1u, ff);
                                                 fclose(ff);
-                                                ff = fopen("/tmp/wf_test_floats_harness.c", "wb");
+                                                ff = fopen("wf_test_floats_harness.c", "wb");
                                                 if (ff == NULL)
                                                 {
                                                     result = 1;
@@ -771,9 +779,9 @@ static int wf_run_oracle_test(void)
                                                     }
                                                     else
                                                     {
-                                                        if (!wf_read_source_into_slab(&eng, "/tmp/wf_test_floats.c") ||
+                                                        if (!wf_read_source_into_slab(&eng, "wf_test_floats.c") ||
                                                             !wf_compile_memory(&eng, false) ||
-                                                            !wf_write_elf_file(&eng, "/tmp/wf_test_floats.o"))
+                                                            !wf_write_elf_file(&eng, "wf_test_floats.o"))
                                                         {
                                                             fprintf(stderr, "floats compile failed: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "io");
                                                             wf_engine_destroy(&eng);
@@ -784,10 +792,10 @@ static int wf_run_oracle_test(void)
                                                         {
                                                             wf_engine_destroy(&eng);
                                                             const int frc = system(
-                                                                "clang -O0 -c /tmp/wf_test_floats.c -o /tmp/wf_test_floats_ref.o && "
-                                                                "clang -O0 /tmp/wf_test_floats_ref.o /tmp/wf_test_floats_harness.c -o /tmp/wf_floats_ref && "
-                                                                "clang -O0 /tmp/wf_test_floats.o /tmp/wf_test_floats_harness.c -o /tmp/wf_floats_got && "
-                                                                "r1=$(/tmp/wf_floats_ref) && r2=$(/tmp/wf_floats_got) && "
+                                                                "clang -O0 -c wf_test_floats.c -o wf_test_floats_ref.o && "
+                                                                "clang -O0 wf_test_floats_ref.o wf_test_floats_harness.c -o wf_floats_ref && "
+                                                                "clang -O0 wf_test_floats.o wf_test_floats_harness.c -o wf_floats_got && "
+                                                                "r1=$(./wf_floats_ref) && r2=$(./wf_floats_got) && "
                                                                 "echo \"wf_test_floats: clang -O0=$r1\" && echo \"wf_test_floats: wavefront=$r2\" && test \"$r1\" = \"$r2\"");
                                                             if (frc != 0)
                                                             {
