@@ -5695,6 +5695,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         why = "the preamble expanded __DATE__, __TIME__ or __BASE_FILE__";
     }
+    else if (eng->saw_stray)
+    {
+        why = "the preamble materialized a stray byte token";
+    }
     else if (!eng->batch_ident_persist || eng->memb_dirty_count > 2048u || eng->sym_dirty_count > 2048u || eng->tag_dirty_count > 1024u)
     {
         why = "the engine was not in a reusable batch state";
