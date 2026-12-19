@@ -1045,14 +1045,29 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
   `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
   inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
-- **`GCC visibility`**: `push(default)` and `pop` change nothing. `push(hidden)`, `push(protected)` and `push(internal)`
-  fail, since the engine writes every symbol `STV_DEFAULT`.
+- **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
+  the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
+  unmatched `pop` fails. Clang maps `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
+  `STV_PROTECTED` and `push(default)` to `STV_DEFAULT`; `pop` restores the previous visibility. At file scope, the
+  first non-default visibility a declaration gives an identifier sticks in bits 5-6 of `ident_ty_extra` (a later
+  default declaration does not clear it and a later non-default one does not replace it, as clang keeps the first
+  explicit visibility), so a later definition or reference in another scope keeps it (`wf_note_ident_vis`,
+  `wf_ident_vis_get`). `WfObjSym.type` keeps
+  STT_* in bits 0-3 and the symbol's `STV_*` in bits 4-5; global symbols get their identifier's visibility in
+  `wf_add_sym_id` and declaration updates, aliases keep their own declaration's visibility, and `wf_build_elf` writes
+  `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
+  function body changes the visibility of the file-scope declarations that follow it, as in clang. Preamble pool
+  snapshots carry the visibility stack in `WfPreScalars`.
 - **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
 - **Fixtures:** `tests/wavefront/pragma/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate.
   - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a
     macro), give clang's `readelf -s` binding, visibility and section kind, and the program linked with `-no-pie`
     prints clang's value.
-  - 14 refused units each fail with a diagnostic and leave no object.
+  - `visibility.c`: hidden, protected and default objects and functions, nested `push`/`pop` including `push(default)`
+    inside hidden, `_Pragma` and macro forms, hidden declarations whose definition or reference comes later, tentative
+    declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding and
+    visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
+  - 12 refused units each fail with a diagnostic and leave no object.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 

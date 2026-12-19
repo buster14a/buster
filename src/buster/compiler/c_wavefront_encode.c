@@ -1244,13 +1244,14 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     {
         idx = eng->sym_count;
         const uint32_t aoff = eng->ident_asm_off[ident_id];
+        const uint8_t vis = bind == STB_LOCAL ? STV_DEFAULT : wf_ident_vis_get(eng, ident_id);
         eng->syms[idx] = (WfObjSym){
             .name_off = aoff != 0u ? aoff : (ident_id != 0u ? (BUSTER_WF_IDENT_SRC_BIT | ident_id) : 0u),
             .value = value,
             .size = size,
             .shndx = shndx,
             .bind = bind,
-            .type = type,
+            .type = wf_sym_type_vis(type, vis),
         };
         eng->sym_count = idx + 1u;
         eng->local_sym_count += (bind == STB_LOCAL) ? 1u : 0u;
@@ -1665,11 +1666,19 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 eng->syms[asym].value = ts.value;
                 eng->syms[asym].size = ts.size;
                 eng->syms[asym].bind = al.bind;
-                eng->syms[asym].type = ts.type;
+                wf_sym_set_type(&eng->syms[asym], wf_sym_type(&ts));
+                if (wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT && al.vis != STV_DEFAULT)
+                {
+                    wf_sym_set_vis(&eng->syms[asym], al.vis);
+                }
             }
             else
             {
-                asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, ts.type);
+                asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, wf_sym_type(&ts));
+                if (al.vis != STV_DEFAULT && wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT)
+                {
+                    wf_sym_set_vis(&eng->syms[asym], al.vis);
+                }
                 wf_set_ident_sym_idx(eng, al.alias_id, asym);
             }
         }
@@ -1857,8 +1866,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 }
                 esyms[dst_idx] = (Elf64_Sym){
                     .st_name = st_name,
-                    .st_info = ELF64_ST_INFO(s->bind, s->type),
-                    .st_other = STV_DEFAULT,
+                    .st_info = ELF64_ST_INFO(s->bind, wf_sym_type(s)),
+                    .st_other = wf_sym_vis(s),
                     .st_shndx = esh,
                     .st_value = s->value,
                     .st_size = s->size,

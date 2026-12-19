@@ -13558,17 +13558,17 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
 }
 
 // Pragmas that change the object (#5303), with the keyword at kw_s (kw_len bytes) and its operands from p to next.
-// `weak NAME` returns NAME's ident id for a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id, which lowering
-// takes in token order where it takes a pack. Clang's own
-// result depends on what of NAME was emitted before the pragma, so lowering takes it only before any declaration of
-// NAME and fails the compile otherwise; `weak NAME = ALIAS` fails too. `GCC visibility push(default)` and `pop` change
-// nothing; any other visibility, `redefine_extname`, `ms_struct on`, `clang section` and `clang attribute` fail the
-// compile, naming the pragma. Returns 0 for every pragma but a weak one.
+// `weak NAME` returns a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id; `GCC visibility push(v)` and `pop`
+// return BUSTER_WF_PRAGMA_VIS_BIT | op | v (op 1 push, 2 pop; v STV_DEFAULT, STV_HIDDEN or STV_PROTECTED; clang maps
+// `internal` to STV_HIDDEN). Lowering takes both in token order where it takes a pack. Clang's result for a weak NAME
+// depends on what of NAME was emitted before the pragma, so lowering takes it only before any declaration of NAME and
+// fails the compile otherwise; `weak NAME = ALIAS` fails too. `redefine_extname`, `ms_struct on`, `clang section` and
+// `clang attribute` fail the compile, naming the pragma. Returns 0 for every pragma ignored here.
 BUSTER_WF_COLD
 static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t kw_len, uint64_t p, uint64_t next)
 {
     const uint8_t* const src = eng->src;
-    uint32_t weak_id = 0u;
+    uint32_t code = 0u;
     p = wf_pp_skip_ws(src, p, next);
     const uint64_t ns = p;
     while (p < next && wf_pp_is_ident_cont(src[p]))
@@ -13594,7 +13594,7 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
                 wf_hdr_rec_abort_cold(eng);
             }
             eng->pp_dyn_unit_bound = true;
-            weak_id = wf_pp_intern_raw(eng, src + ns, nlen);
+            code = BUSTER_WF_PRAGMA_WEAK_BIT | wf_pp_intern_raw(eng, src + ns, nlen);
         }
     }
     else if (kw_len == 3u && memcmp(src + kw_s, "GCC", 3u) == 0 && nlen == 10u && memcmp(src + ns, "visibility", 10u) == 0)
@@ -13605,13 +13605,52 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
         {
             v += 1u;
         }
-        const bool push = v - vs == 4u && memcmp(src + vs, "push", 4u) == 0;
-        uint64_t a = wf_pp_skip_ws(src, v, next);
-        a = (a < next && src[a] == '(') ? wf_pp_skip_ws(src, a + 1u, next) : next;
-        const bool dflt = push && a + 7u <= next && memcmp(src + a, "default", 7u) == 0;
-        if (push && !dflt)
+        const uint32_t vlen = (uint32_t)(v - vs);
+        if (vlen == 3u && memcmp(src + vs, "pop", 3u) == 0)
         {
-            wf_fail_cold(eng, "#pragma GCC visibility push other than default is not supported");
+            code = BUSTER_WF_PRAGMA_VIS_BIT | (BUSTER_WF_PRAGMA_VIS_POP << 16);
+        }
+        else if (vlen == 4u && memcmp(src + vs, "push", 4u) == 0)
+        {
+            uint64_t a = wf_pp_skip_ws(src, v, next);
+            if (!(a < next && src[a] == '('))
+            {
+                wf_fail_cold(eng, "#pragma GCC visibility push takes a visibility");
+            }
+            a = wf_pp_skip_ws(src, a + 1u, next);
+            const uint64_t is = a;
+            while (a < next && wf_pp_is_ident_cont(src[a]))
+            {
+                a += 1u;
+            }
+            const uint32_t ilen = (uint32_t)(a - is);
+            uint8_t vis = 0u;
+            bool known = true;
+            if (ilen == 7u && memcmp(src + is, "default", 7u) == 0)
+            {
+                vis = STV_DEFAULT;
+            }
+            else if ((ilen == 6u && memcmp(src + is, "hidden", 6u) == 0) ||
+                     (ilen == 8u && memcmp(src + is, "internal", 8u) == 0))
+            {
+                vis = STV_HIDDEN;
+            }
+            else if (ilen == 9u && memcmp(src + is, "protected", 9u) == 0)
+            {
+                vis = STV_PROTECTED;
+            }
+            else
+            {
+                known = false;
+            }
+            if (known)
+            {
+                code = BUSTER_WF_PRAGMA_VIS_BIT | (BUSTER_WF_PRAGMA_VIS_PUSH << 16) | (uint32_t)vis;
+            }
+        }
+        else
+        {
+            wf_fail_cold(eng, "#pragma GCC visibility takes push or pop");
         }
     }
     else if (kw_len == 16u && memcmp(src + kw_s, "redefine_extname", 16u) == 0)
@@ -13628,7 +13667,7 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
     {
         wf_fail_cold(eng, "#pragma clang section and #pragma clang attribute are not supported");
     }
-    return weak_id;
+    return code;
 }
 
 // The _Pragma operator's operand (#5303): the string literal at src offset d is destringized (C17 6.10.9: the prefix and
@@ -13691,14 +13730,14 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
         }
         else
         {
-            const uint32_t weak_id = wf_pp_pragma_object_cold(eng, kw_s, kw_len, k, qe);
-            if (weak_id != 0u)
+            const uint32_t object_code = wf_pp_pragma_object_cold(eng, kw_s, kw_len, k, qe);
+            if (object_code != 0u)
             {
-                code = BUSTER_WF_PRAGMA_WEAK_BIT | weak_id;
+                code = object_code;
                 if (!(prev_kind == WF_TOK_SEMI || prev_kind == WF_TOK_LBRACE || prev_kind == WF_TOK_RBRACE ||
                       prev_kind == WF_TOK_PRAGMA_PACK))
                 {
-                    wf_fail_cold(eng, "_Pragma(\"weak\") inside a declaration or expression is not supported");
+                    wf_fail_cold(eng, "_Pragma pragma that changes the object inside a declaration or expression is not supported");
                 }
             }
         }
@@ -13915,19 +13954,19 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
             }
             else
             {
-                const uint32_t weak_id = wf_pp_pragma_object_cold(eng, kw_s, kw_len, p, next);
-                if (weak_id != 0u)
+                const uint32_t code = wf_pp_pragma_object_cold(eng, kw_s, kw_len, p, next);
+                if (code != 0u)
                 {
                     if (BUSTER_LIKELY(eng->tile != NULL && eng->tile->count < BUSTER_WF_TILE_MAX))
                     {
                         const uint32_t ti = eng->tile->count++;
                         eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
                         eng->tile->tok_len[ti] = 0u;
-                        eng->tile->data[ti] = BUSTER_WF_PRAGMA_WEAK_BIT | weak_id;
+                        eng->tile->data[ti] = code;
                     }
                     else if (eng->tile != NULL)
                     {
-                        wf_fail_cold(eng, "tile token capacity exceeded at pragma weak");
+                        wf_fail_cold(eng, "tile token capacity exceeded at pragma object");
                     }
                 }
             }
