@@ -9,3 +9,4 @@ object	300	c026	Benchmark foreign string pooling through executable output
 backend	420	c027	Benchmark the whole link against GNU ld, lld, mold and wild
 backend	420	c028	Benchmark the whole link by link-foreign
 object	300	c029	Benchmark the floors
+wavefront	120	c030	Benchmark Wavefront throughput

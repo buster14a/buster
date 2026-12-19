@@ -1283,7 +1283,7 @@ static bool bench_inner_sources(const char* control, const char* work, const Ben
                 memcpy(parent, builds, parent_length);
                 parent[parent_length] = 0;
                 glue_format_path(head_root, sizeof(head_root), "%s/head", parent);
-                glue_format_path(base_root, sizeof(base_root), "%s/base", parent);
+                glue_format_path(base_root, sizeof(base_root), "%s/base", builds);
                 char* builds_base = getenv("BUSTER_BENCHMARK_BUILDS");
                 if (builds_base == NULL)
                 {
@@ -1315,18 +1315,14 @@ static bool bench_inner_sources(const char* control, const char* work, const Ben
             glue_text_free(&text);
             if (result)
             {
-                /* BUSTER_BENCHMARK_BUILDS is a directory under the bundle layout. */
-                const char* base_parent = strstr(builds, "/base");
-                if (base_parent != NULL)
-                {
-                    char root_text[BUSTER_BENCH_WORKER_PATH];
-                    const size_t root_length = (size_t)(base_parent - builds);
-                    memcpy(root_text, builds, root_length);
-                    root_text[root_length] = 0;
-                    glue_format_path(base_root, sizeof(base_root), "%s/base", root_text);
-                }
+                glue_format_path(base_root, sizeof(base_root), "%s/base", builds);
             }
         }
+    }
+    if (result)
+    {
+        setenv("BENCH_HEAD_ROOT", head_root, 1);
+        setenv("BENCH_BASE_ROOT", base_root, 1);
     }
     (void)output;
     return result;
@@ -1447,19 +1443,15 @@ static bool bench_inner_measure(const char* control, const char* work, const cha
     char common[BUSTER_BENCH_WORKER_PATH];
     char head_root[BUSTER_BENCH_WORKER_PATH];
     char base_root[BUSTER_BENCH_WORKER_PATH];
-    const char* builds = getenv("BUSTER_BENCHMARK_BUILDS");
-    const char* base_parent = builds != NULL ? strstr(builds, "/base") : NULL;
-    bool result = base_parent != NULL;
     char head_real[BUSTER_BENCH_WORKER_PATH] = { 0 };
     char base_real[BUSTER_BENCH_WORKER_PATH] = { 0 };
+    const char* prepared_head = getenv("BENCH_HEAD_ROOT");
+    const char* prepared_base = getenv("BENCH_BASE_ROOT");
+    bool result = prepared_head != NULL && prepared_head[0] != 0 && prepared_base != NULL && prepared_base[0] != 0;
     if (result)
     {
-        char root[BUSTER_BENCH_WORKER_PATH];
-        const size_t root_length = (size_t)(base_parent - builds);
-        memcpy(root, builds, root_length);
-        root[root_length] = 0;
-        glue_format_path(head_root, sizeof(head_root), "%s/head", root);
-        glue_format_path(base_root, sizeof(base_root), "%s/base", root);
+        glue_format_path(head_root, sizeof(head_root), "%s", prepared_head);
+        glue_format_path(base_root, sizeof(base_root), "%s", prepared_base);
     }
     glue_format_path(common, sizeof(common), "%s/recipe", work);
     char head_binary[BUSTER_BENCH_WORKER_PATH];
@@ -1550,21 +1542,47 @@ static bool bench_inner_measure(const char* control, const char* work, const cha
             }
             setenv("BENCH_RECIPE", recipe, 1);
             setenv("BENCH_LOG_DIRECTORY", logs, 1);
+            const bool wavefront = strcmp(group, "wavefront") == 0;
             char wrapper_head[BUSTER_BENCH_WORKER_PATH];
             char wrapper_main[BUSTER_BENCH_WORKER_PATH];
             char wrapper_again[BUSTER_BENCH_WORKER_PATH];
             glue_format_path(wrapper_head, sizeof(wrapper_head), "%s/wrapper-head", work);
             glue_format_path(wrapper_main, sizeof(wrapper_main), "%s/wrapper-main", work);
             glue_format_path(wrapper_again, sizeof(wrapper_again), "%s/wrapper-main-again", work);
-            const char* sides[] = { "main", "head", "main-again" };
-            const char* wrappers[] = { wrapper_main, wrapper_head, wrapper_again };
-            for (size_t i = 0; i < 3; i += 1)
+            if (wavefront)
             {
-                GlueText script = { 0 };
-                const bool is_head = strcmp(sides[i], "head") == 0;
-                result = glue_text_append_format(&script, "#!/usr/bin/env bash\nset -euo pipefail\nbinary=${%s:?}\ncd -- \"${BENCH_COMMON_CWD:?}\"\nln -sf -- \"$binary\" build/compiler\nexport BUSTER_COMPILER=\"$binary\"\nrun_dir=$(mktemp -d \"${BENCH_LOG_DIRECTORY:?}/%s.XXXXXXXX\")\nexport RUNNER_TEMP=\"$run_dir\" GITHUB_STEP_SUMMARY=\"$run_dir/summary.md\"\nexec bash --noprofile --norc \"${BENCH_RECIPE:?}\" > \"$run_dir/stdout.txt\" 2>&1\n", is_head ? "BENCH_HEAD_BINARY" : "BENCH_BASE_BINARY", sides[i]) &&
-                         glue_write_file(wrappers[i], script.bytes, script.length, false) && chmod(wrappers[i], 0700) == 0;
-                glue_text_free(&script);
+                const char* head_root = getenv("BENCH_HEAD_ROOT");
+                const char* base_root = getenv("BENCH_BASE_ROOT");
+                char head_bench[BUSTER_BENCH_WORKER_PATH];
+                char head_cc[BUSTER_BENCH_WORKER_PATH];
+                char base_cc[BUSTER_BENCH_WORKER_PATH];
+                char link_path[BUSTER_BENCH_WORKER_PATH];
+                result = head_root != NULL && base_root != NULL &&
+                         glue_format_path(head_bench, sizeof(head_bench), "%s/build/wf_bench", head_root) &&
+                         glue_format_path(head_cc, sizeof(head_cc), "%s/build/buster-wf-cc", head_root) &&
+                         glue_format_path(base_cc, sizeof(base_cc), "%s/build/buster-wf-cc", base_root) &&
+                         glue_format_path(link_path, sizeof(link_path), "%s/build/wf_bench", common) &&
+                         access(head_bench, X_OK) == 0 && access(head_cc, X_OK) == 0 && access(base_cc, X_OK) == 0 &&
+                         (unlink(link_path) == 0 || errno == ENOENT) && symlink(head_bench, link_path) == 0;
+                if (result)
+                {
+                    setenv("BENCH_WAVEFRONT_MODE", strcmp(request->mode, "compare") == 0 ? "compare" : "pair", 1);
+                    setenv("BENCH_WAVEFRONT_REPS", "11", 1);
+                    setenv("BENCH_PLAN_DIR", plan_dir, 1);
+                }
+            }
+            else
+            {
+                const char* sides[] = { "main", "head", "main-again" };
+                const char* wrappers[] = { wrapper_main, wrapper_head, wrapper_again };
+                for (size_t i = 0; i < 3; i += 1)
+                {
+                    GlueText script = { 0 };
+                    const bool is_head = strcmp(sides[i], "head") == 0;
+                    result = glue_text_append_format(&script, "#!/usr/bin/env bash\nset -euo pipefail\nbinary=${%s:?}\ncd -- \"${BENCH_COMMON_CWD:?}\"\nln -sf -- \"$binary\" build/compiler\nexport BUSTER_COMPILER=\"$binary\"\nrun_dir=$(mktemp -d \"${BENCH_LOG_DIRECTORY:?}/%s.XXXXXXXX\")\nexport RUNNER_TEMP=\"$run_dir\" GITHUB_STEP_SUMMARY=\"$run_dir/summary.md\"\nexec bash --noprofile --norc \"${BENCH_RECIPE:?}\" > \"$run_dir/stdout.txt\" 2>&1\n", is_head ? "BENCH_HEAD_BINARY" : "BENCH_BASE_BINARY", sides[i]) &&
+                             glue_write_file(wrappers[i], script.bytes, script.length, false) && chmod(wrappers[i], 0700) == 0;
+                    glue_text_free(&script);
+                }
             }
             if (!result)
             {
@@ -1575,32 +1593,42 @@ static bool bench_inner_measure(const char* control, const char* work, const cha
             observe_args[should_count++] = observe;
             observe_args[should_count++] = stray;
             observe_args[should_count++] = "--";
-            observe_args[should_count++] = base_real;
-            observe_args[should_count++] = "time-runs";
-            observe_args[should_count++] = "--uncounted";
-            observe_args[should_count++] = "--runs";
-            observe_args[should_count++] = rounds;
-            observe_args[should_count++] = "--warmups";
-            observe_args[should_count++] = "1";
-            if (strcmp(request->mode, "compare") == 0)
+            if (wavefront)
             {
-                observe_args[should_count++] = "--build";
-                observe_args[should_count++] = "main";
-                observe_args[should_count++] = wrapper_main;
-                observe_args[should_count++] = "--build";
-                observe_args[should_count++] = "head";
-                observe_args[should_count++] = wrapper_head;
-                observe_args[should_count++] = "--build";
-                observe_args[should_count++] = "main-again";
-                observe_args[should_count++] = wrapper_again;
+                observe_args[should_count++] = "bash";
+                observe_args[should_count++] = "--noprofile";
+                observe_args[should_count++] = "--norc";
+                observe_args[should_count++] = recipe;
             }
             else
             {
-                observe_args[should_count++] = "--build";
-                observe_args[should_count++] = "head";
-                observe_args[should_count++] = wrapper_head;
+                observe_args[should_count++] = base_real;
+                observe_args[should_count++] = "time-runs";
+                observe_args[should_count++] = "--uncounted";
+                observe_args[should_count++] = "--runs";
+                observe_args[should_count++] = rounds;
+                observe_args[should_count++] = "--warmups";
+                observe_args[should_count++] = "1";
+                if (strcmp(request->mode, "compare") == 0)
+                {
+                    observe_args[should_count++] = "--build";
+                    observe_args[should_count++] = "main";
+                    observe_args[should_count++] = wrapper_main;
+                    observe_args[should_count++] = "--build";
+                    observe_args[should_count++] = "head";
+                    observe_args[should_count++] = wrapper_head;
+                    observe_args[should_count++] = "--build";
+                    observe_args[should_count++] = "main-again";
+                    observe_args[should_count++] = wrapper_again;
+                }
+                else
+                {
+                    observe_args[should_count++] = "--build";
+                    observe_args[should_count++] = "head";
+                    observe_args[should_count++] = wrapper_head;
+                }
+                observe_args[should_count++] = "--list";
             }
-            observe_args[should_count++] = "--list";
             observe_args[should_count] = NULL;
             GlueProcess observe_process = { 0 };
             const bool spawned_observe = glue_process(observe_args, common, NULL, 0, NULL, timing, &observe_process);

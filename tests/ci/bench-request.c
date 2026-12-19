@@ -1657,6 +1657,18 @@ static const char timing_fixture[] =
     "run 3 list 1: 11.000000 ms wall, 8.000 ms user, 0.000 ms system, 1 KiB wait4 peak, 0 minor faults, 0 major, 0 user cycles, 0 instructions, status 0\n"
     "time-runs: done, 0 failed processes\n";
 
+static const char wavefront_timing_fixture[] =
+    "== Benchmark-Wavefront-throughput\n"
+    "wavefront-corpus sqlite3\n"
+    "first label=main wall_ns=11000000 faults=1\n"
+    "sample round=1 slot=0 label=main prev=main state=self wall_ns=10000000 faults=1 rss_kb=1\n"
+    "sample round=1 slot=1 label=head prev=head state=self wall_ns=9000000 faults=1 rss_kb=1\n"
+    "sample round=2 slot=0 label=main prev=main state=self wall_ns=12000000 faults=1 rss_kb=1\n"
+    "sample round=2 slot=1 label=head prev=head state=self wall_ns=10000000 faults=1 rss_kb=1\n"
+    "sample round=3 slot=0 label=main prev=main state=self wall_ns=11000000 faults=1 rss_kb=1\n"
+    "sample round=3 slot=1 label=head prev=head state=self wall_ns=9500000 faults=1 rss_kb=1\n"
+    "pair | rounds=3 after warm-up round 0 | 2 runs of each arm in a row | no SMT sibling online\n";
+
 static const char record_jq_program[] =
     "\n"
     "        ($request | split(\"\\n\") | map(select(length > 0) | split(\"\\t\") | {key:.[0],value:.[1]}) | from_entries) as $r |\n"
@@ -1715,7 +1727,7 @@ static void report_case(const char* name, const char* expected)
     format_text(record_temp, sizeof(record_temp), "%s/result/record.tmp", state);
     must(sh("jq -n --arg sha \"$CONTROLLER\" '{id:701,run_attempt:1,workflow_id:1701,path:\".github/workflows/bench-run.yml\",event:\"workflow_run\",\n"
         "    head_branch:\"main\",head_sha:$sha,head_repository:{id:1421805693},repository:{id:1421805693},status:\"completed\",conclusion:\"success\",display_title:\"Bench request 700\"}' > \"%s\"", worker_path), "write worker fixture");
-    write_text(timing_path, timing_fixture);
+    write_text(timing_path, strcmp(name, "wavefront") == 0 ? wavefront_timing_fixture : timing_fixture);
     char command[16384];
     format_text(command, sizeof(command),
         "jq -n --rawfile request \"%s/payload/request.tsv\" --arg tree \"%s\" "
@@ -1724,6 +1736,18 @@ static void report_case(const char* name, const char* expected)
         "'%s' > \"%s\"",
         state, base_tree_sha, timing_path, timing_path, record_jq_program, record_path);
     must(sh("%s", command), "write record fixture");
+    if (strcmp(name, "wavefront") == 0)
+    {
+        char bench_run[4096];
+        char wavefront_metric[4096];
+        format_text(bench_run, sizeof(bench_run), "%s/bench-run-fixture", work);
+        format_text(wavefront_metric, sizeof(wavefront_metric), "%s/wavefront-metric.json", state);
+        if (!exists(bench_run))
+        {
+            must(sh("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing '%s/tools/ci/bench-run.c' -o '%s'", root, bench_run), "compile bench-run fixture");
+        }
+        must(sh("'%s' report --mode named --timing '%s' > '%s' && jq --slurpfile metric '%s' --arg sha \"$(sha256sum \"%s\" | cut -d' ' -f1)\" --argjson bytes \"$(stat -c %%s \"%s\")\" '.metrics = [($metric[0] + {group:\"import\", timing_path:\"import/timing.txt\", timing_sha256:$sha, timing_bytes:$bytes})]' '%s' > '%s.tmp' && mv '%s.tmp' '%s'", bench_run, timing_path, wavefront_metric, wavefront_metric, timing_path, timing_path, record_path, record_path, record_path, record_path), "write wavefront record fixture");
+    }
     if (strcmp(name, "hosted-runtime") == 0)
     {
         must(sh("jq '.bundle_runtime_sha256=(\"d\" * 64)' \"%s\" > \"%s\"", record_path, record_temp), "mutate hosted-runtime");
@@ -1855,6 +1879,7 @@ static void run_report_cases(void)
 {
     report_case("complete", "completed");
     report_case("hosted-runtime", "completed");
+    report_case("wavefront", "completed");
     const char* failed_names[] = {
         "absent-evidence", "invalid-runtime", "wrong-head", "wrong-tree", "malformed-metric", "false-median",
         "duplicate-metric", "failed-build", "missing-timing", "changed-timing", "worker-failure"

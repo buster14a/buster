@@ -155,7 +155,13 @@ CPU placements and benchmark selection. Native tests use eight CPUs under the
 lock, and separate `benchmark-blocks` jobs reuse that tested executable.
 Each block releases the runner-hook lock when its job ends. A native test
 failure prevents the measurement matrix from starting. The hosted `benchmarks`
-collector requires every declared block's complete evidence.
+collector requires every declared block's complete evidence. `benchmark-prepare`
+runs the full nine-gate `wf_gates` suite natively on the 9700X before sealing the
+preparation; `benchmark-blocks` includes the bounded `wavefront` block, which
+measures `wf_bench` on the pinned SQLite, Lua 33-unit, musl 1,336-unit,
+c-testsuite 220-unit and RAD `raddbg_main.c`/`radbin_main.c`/`lnk.c` corpora.
+The hosted preparation and bundle build the `znver5` Wavefront binaries and
+`buster-ld` alongside `build/compiler`.
 
 An optional `measurement_bundle=qualify` dispatch also requires successful
 hosted `prepare-zen5` preparation before `benchmark-prepare` can request the
@@ -2163,6 +2169,12 @@ are skipped (`tools/ci/qualification.c`'s `qualification_tests`); a candidate's 
 `Wavefront gates / Vector row verdict (wavefront)` (`tools/ci/nightly.c`), and `stop-wavefront` cancels a failing
 candidate's run. `tools/ci/changes.c` pins the job, its preparation and its steps.
 
+On the 9700X, `benchmark-prepare` runs the same gates natively (`./build/wf_gates`, default `znver5` target and the
+host's pinned corpora) before any benchmark can start. The `wavefront` measurement block and `wf_bench` per-corpus
+tracking use the built `buster-wf-cc` and `wf_bench` binaries, which `build-benchmarks` and the hosted Zen 5 bundle
+produce alongside `build/compiler`, `buster-ld`, `buster-wf` and `wf_gates`; `changes.c`'s `wavefront` benchmark
+selects them for Wavefront-only changes and skips linker-only changes.
+
 ## Hosted toolchain delivery
 
 See [the hosted toolchain guide](hosted-toolchain.md) for verified preparation, the digest-pinned GHCR mirror and its promotion, cache/handoff recovery and offline shard installation.
@@ -2180,7 +2192,8 @@ multiple commands is not accepted.
 | --- | --- |
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench assembler` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. |
-| `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool. |
+| `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-wf-cc` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. |
+| `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool; Wavefront recipes use paired `wf_bench` arm rounds and report their after-itself medians. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 
 ### Permission and code review

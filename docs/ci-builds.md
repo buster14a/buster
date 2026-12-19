@@ -25,14 +25,19 @@ runner-hook accounting for the new consumers.
 ### Producer and identity
 
 `.github/workflows/prepare-zen5-bundle.yml` runs entirely on Ubuntu hosted
-resources. It installs the exact releases in `hosted-tools.lock` from verified
-archives, freezes a private C sysroot before building, and uses explicit
+resources. `setup-hosted` installs the exact releases in `hosted-tools.lock` from
+verified archives once, and the producer reuses that verified installation
+instead of extracting it again. It freezes a private C sysroot before building,
+and uses explicit
 `BUSTER_HOST_ARCH=znver5`, `Release`, `BUSTER_DEBUG_INFO=0`, `BUSTER_LINKER=lld`
 and the sysroot's GCC prefix. The sysroot consists of the resolved hosted
 `libc6-dev` and `linux-libc-dev` files, GCC's startup objects, static support
 libraries and headers. Its package versions, contents and retained notices
 travel with the product. A content digest pins this resolution for both
-revisions, and preparation verifies the same digest after building.
+revisions, and preparation verifies the same digest after building. The
+producer also builds `buster-wf`, `buster-wf-cc`, `wf_gates` and `wf_bench` for
+`znver5` alongside `buster-ld` and `build/compiler`; `measurement-bundle`
+requires all six executables on each side of the bundle.
 
 A generic hosted CPU cannot safely execute `-march=znver5`, even if it passes
 the vector row's weaker probe, and the build doesn't run the compiler it links
@@ -48,7 +53,7 @@ recipe digest; and exact harness pin. The bundle contains:
 
 | Path | Contents |
 | --- | --- |
-| `head/`, optional `base/` | Each revision's complete tracked source/resources, compiler in `build/compiler` and requested placements inside `build/placements/` |
+| `head/`, optional `base/` | Each revision's complete tracked source/resources, `build/compiler`, `build/buster-ld`, `build/buster-wf`, `build/buster-wf-cc`, `build/wf_gates`, `build/wf_bench` and requested placements inside `build/placements/` |
 | `toolchain/`, `sysroot/` | Pinned compiler/resource headers/linkers/build tools and the explicit C build root |
 | `harness/` | The exact branch-sizing harness pin and its revision record |
 | `records/` | Effective configuration, compile/link commands, target probes, source identities, generated input digests, package provenance and preparation costs |

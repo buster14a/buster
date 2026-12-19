@@ -375,7 +375,9 @@ static void write_fake_build(void)
         "test \"$#\" -eq 4\n"
         "mkdir -p build\n"
         "printf '#!/bin/sh\\nexit 0\\n' > build/compiler\n"
-        "chmod +x build/compiler\n");
+        "chmod +x build/compiler\n"
+        "printf '#!/bin/sh\\nexit 0\\n' > build/buster-ld\n"
+        "chmod +x build/buster-ld\n");
     must_bash("chmod +x \"$repo/build.sh\"", "fake build executable");
 }
 
@@ -551,7 +553,11 @@ int main(void)
         }
         check_reaped("surviving nested-group process", mode_path);
     }
-    must_bash("mkdir -p \"$repo/cmake\" \"$repo/tools/ci\" \"$temporary/runner\" && cp \"$root/tools/ci/build-budget.c\" \"$repo/tools/ci/\"", "fixture repo dirs");
+    must_bash("mkdir -p \"$repo/cmake\" \"$repo/tools/ci\" \"$repo/tools/wavefront\" \"$repo/src\" \"$temporary/runner\" && cp \"$root/tools/ci/build-budget.c\" \"$repo/tools/ci/\"", "fixture repo dirs");
+    must_bash("printf 'int main(void) { return 0; }\\n' > \"$repo/tools/wavefront/wf_driver.c\" && "
+        "printf 'void wf_cc_start(void) {}\\nint main(void) { return 0; }\\n' > \"$repo/tools/wavefront/wf_cc.c\" && "
+        "printf 'int main(void) { return 0; }\\n' > \"$repo/tools/wavefront/wf_gates.c\" && "
+        "printf 'int main(void) { return 0; }\\n' > \"$repo/tools/wavefront/wf_bench.c\"", "fixture wavefront sources");
     write_fake_build();
     must_bash("git -C \"$repo\" -c init.templateDir= init -q && printf 'include(cmake/BusterCodegen.cmake)\\n' > \"$repo/CMakeLists.txt\" && printf 'set(flag -O2)\\n' > \"$repo/cmake/BusterCodegen.cmake\" && git -C \"$repo\" add . && git -C \"$repo\" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial", "fixture repo commit");
     format_text(helper_path, sizeof(helper_path), "%s/tools/ci/build-benchmarks", repo);
@@ -622,6 +628,10 @@ int main(void)
         char command[8192];
         format_text(command, sizeof(command), "grep -qx \"%s\" \"$GITHUB_ENV\"", expected_compiler);
         must_bash(command, "prepared compiler");
+        format_text(command, sizeof(command),
+            "test -x \"%s/build/buster-ld\" && test -x \"%s/build/buster-wf\" && test -x \"%s/build/buster-wf-cc\" && "
+            "test -x \"%s/build/wf_gates\" && test -x \"%s/build/wf_bench\"", repo, repo, repo, repo, repo);
+        must_bash(command, "prepared wavefront binaries");
         char* head_count = cap_bash("grep -c '^head ' \"$FIXTURE_LOG/calls\"");
         if (strcmp(head_count, "1") != 0)
         {

@@ -3851,7 +3851,7 @@ int main(void)
     const char* campaign_filter =
         ".jobs |= map(if .name == \"Native tests and benchmarks on Benchpress (Ryzen 7 9700X)\" then .conclusion=\"success\" else . end) | "
         ".jobs += [{name:\"Prepare native campaign on Benchpress (Ryzen 7 9700X)\",status:\"completed\",conclusion:\"success\"}] | "
-        ".jobs += [\"machine\",\"object\",\"backend\"] | .jobs as $mixed | "
+        ".jobs += [\"machine\",\"object\",\"backend\",\"wavefront\"] | .jobs as $mixed | "
         ".jobs=[$mixed[] | if type == \"string\" then {name:(\"Native measurement block (\"+.+\")\"),status:\"completed\",conclusion:\"success\"} else . end] | "
         ".jobs |= to_entries | .jobs |= map(.value + {id:(1000+.key),run_id:9901,run_attempt:1}) | "
         ".jobs += [.jobs[] | select(.name == \"Native measurement block (backend)\" or .name == \"Native tests and benchmarks on Benchpress (Ryzen 7 9700X)\") | .id+=1000 | .run_attempt=2] | "

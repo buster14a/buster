@@ -1487,6 +1487,15 @@ static void save_campaign(size_t extra, char** arguments)
         char tree_compiler[4096];
         format_text(tree_compiler, sizeof(tree_compiler), "%s/build/compiler", tree_path);
         files[file_count++] = tree_compiler;
+        static const char* const wavefront_binaries[] = {
+            "buster-ld", "buster-wf", "buster-wf-cc", "wf_gates", "wf_bench"
+        };
+        char tree_wavefront[sizeof(wavefront_binaries) / sizeof(wavefront_binaries[0])][4096];
+        for (size_t i = 0; i < sizeof(wavefront_binaries) / sizeof(wavefront_binaries[0]); i += 1)
+        {
+            format_text(tree_wavefront[i], sizeof(tree_wavefront[i]), "%s/build/%s", tree_path, wavefront_binaries[i]);
+            files[file_count++] = tree_wavefront[i];
+        }
         files[file_count++] = tool_path;
         files[file_count++] = source_sha;
         files[file_count++] = source_entries;

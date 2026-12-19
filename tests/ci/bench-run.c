@@ -519,6 +519,20 @@ static void test_plan(Test *test)
     snprintf(path, sizeof(path), "%s/plan.tsv", baselines);
     check(test, file_contains(path, "Benchmark-the-floors"), "baseline plan");
 
+    char wavefront_sel[TEST_PATH];
+    char wavefront[TEST_PATH];
+    snprintf(wavefront_sel, sizeof(wavefront_sel), "%s/wavefront-selection", test->work);
+    char *wf_select_args[] = { bench_tool, "select", "--mode", "named", "--selector", "wavefront", "--output", wavefront_sel, NULL };
+    check(test, proc(NULL, select_args, false, NULL, NULL) == 0, "select baselines");
+    check(test, proc(NULL, wf_select_args, false, NULL, NULL) == 0, "select wavefront");
+    snprintf(wavefront, sizeof(wavefront), "%s/wavefront", test->work);
+    char *wf_plan_args[] = { bench, "plan", "--mode", "named", "--selection", wavefront_sel, "--workflow", workflow, "--directory", wavefront, NULL };
+    check(test, proc(NULL, wf_plan_args, false, NULL, NULL) == 0, "plan wavefront");
+    snprintf(path, sizeof(path), "%s/blocks.tsv", wavefront);
+    check(test, same_text(path, "block-0\twavefront\n"), "wavefront group");
+    check(test, dir_contains(wavefront, "./build/wf_bench"), "wavefront plan runs wf_bench");
+    check(test, dir_contains(wavefront, "wavefront-corpus"), "wavefront plan reports corpus markers");
+
     snprintf(full, sizeof(full), "%s/full", test->work);
     char *full_args[] = { bench, "plan", "--mode", "full", "--selection", selection, "--workflow", workflow, "--directory", full, NULL };
     char *full_out = NULL;
@@ -527,7 +541,7 @@ static void test_plan(Test *test)
     snprintf(jq_full, sizeof(jq_full), "%s/full.json", test->work);
     check(test, full_status == 0 && full_out != NULL && write_file(jq_full, full_out, strlen(full_out)), "plan full");
     free(full_out);
-    check(test, jq_check(".include | length == 6", jq_full), "full include count");
+    check(test, jq_check(".include | length == 7", jq_full), "full include count");
     size_t lines = count_lines(full); (void)lines;
     char blocks_path[TEST_PATH], plan_path[TEST_PATH];
     snprintf(blocks_path, sizeof(blocks_path), "%s/blocks.tsv", full);
@@ -577,6 +591,28 @@ static void test_plan(Test *test)
     check(test, report_status != 0 && report_out != NULL && write_file(output, report_out, strlen(report_out)), "missing timing fails");
     check(test, report_out != NULL && jq_check(".status == \"invalid_incomplete\" and (has(\"values\") | not)", output), "missing timing status");
     free(report_out);
+    char wavefront_timing[TEST_PATH];
+    char wavefront_output[TEST_PATH];
+    snprintf(wavefront_timing, sizeof(wavefront_timing), "%s/wavefront-timing.txt", test->work);
+    snprintf(wavefront_output, sizeof(wavefront_output), "%s/wavefront-report.json", test->work);
+    const char *wavefront_text =
+        "== Benchmark-Wavefront-throughput\n"
+        "wavefront-corpus sqlite3\n"
+        "first label=main wall_ns=11000000 faults=1\n"
+        "sample round=1 slot=0 label=main prev=main state=self wall_ns=11000000 faults=1 rss_kb=1\n"
+        "sample round=1 slot=1 label=head prev=head state=self wall_ns=9000000 faults=1 rss_kb=1\n"
+        "sample round=1 slot=2 label=main-again prev=main-again state=self wall_ns=10000000 faults=1 rss_kb=1\n"
+        "sample round=2 slot=0 label=main prev=main state=self wall_ns=12000000 faults=1 rss_kb=1\n"
+        "sample round=2 slot=1 label=head prev=head state=self wall_ns=10000000 faults=1 rss_kb=1\n"
+        "sample round=2 slot=2 label=main-again prev=main-again state=self wall_ns=11000000 faults=1 rss_kb=1\n"
+        "pair | rounds=2 after warm-up round 0 | 2 runs of each arm in a row | no SMT sibling online\n";
+    check(test, write_file(wavefront_timing, wavefront_text, strlen(wavefront_text)), "write wavefront timing");
+    char *wf_report_args[] = { bench, "report", "--mode", "compare", "--timing", wavefront_timing, NULL };
+    char *wavefront_out = NULL;
+    int wavefront_status = proc(NULL, wf_report_args, true, &wavefront_out, NULL);
+    check(test, wavefront_status == 0 && wavefront_out != NULL && write_file(wavefront_output, wavefront_out, strlen(wavefront_out)), "wavefront report");
+    free(wavefront_out);
+    check(test, jq_check(".status == \"complete\" and .metric == \"wavefront paired compile time\" and .values.head.samples == 2 and .delta_percent < 0 and (.cases | length) == 1", wavefront_output), "wavefront report fields");
 }
 
 static void update_request(Test *test, const char *path, const char *source)

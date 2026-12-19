@@ -262,7 +262,8 @@ static void fixture(const char* comparison)
         "mkdir -p -- \"$bundle/$(dirname -- \"$path\")\" && printf 'resource %s\\n' \"$path\" > \"$bundle/$path\"; done; mkdir -p \"$bundle/base/build\"; fi && "
         "printf '#!/bin/sh\\necho executed >> \"${FIXTURE_EXECUTION:?}\"\\nexit 97\\n' > \"$bundle/head/build/compiler\" && "
         "chmod 0755 \"$bundle/head/build/compiler\" && "
-        "if [ \"$comparison\" != none ]; then cp -p \"$bundle/head/build/compiler\" \"$bundle/base/build/compiler\"; fi && "
+        "for name in buster-ld buster-wf buster-wf-cc wf_gates wf_bench; do cp -p \"$bundle/head/build/compiler\" \"$bundle/head/build/$name\"; done && "
+        "if [ \"$comparison\" != none ]; then for name in compiler buster-ld buster-wf buster-wf-cc wf_gates wf_bench; do cp -p \"$bundle/head/build/$name\" \"$bundle/base/build/$name\"; done; fi && "
         "find \"$bundle\" -type d -exec chmod 0755 {} + && "
         "find \"$bundle\" -type f ! -perm /111 -exec chmod 0644 {} +";
     must_cmd(command, "create fixture bundle");
@@ -422,7 +423,8 @@ static void run_seal_tests(void)
     must_cmd("test ! -e \"$bundle/files.tsv\" && test ! -e \"$bundle/identity.tsv\"", "failed seal left publication");
     pass();
     const char* resources[] = {
-        "head/build/compiler", "head/src/buster/compiler/host_isa.h", "records/head-configuration",
+        "head/build/compiler", "head/build/buster-ld", "head/build/buster-wf", "head/build/buster-wf-cc",
+        "head/build/wf_gates", "head/build/wf_bench", "head/src/buster/compiler/host_isa.h", "records/head-configuration",
         "records/head-flags", "records/head-target", "records/head-link-inputs", "toolchain/hosted-tools.lock",
         "sysroot/usr/include/stdio.h", "harness/REVISION"
     };

@@ -6,11 +6,12 @@ existing runner hooks acquire and release the shared machine lock for each
 hardware job. There is no nested machine lock or second admission queue.
 
 The campaign keeps its measurement steps' selector conditions, CPU placements
-and inner timeouts: 16 cases since #5361 deleted the DWARF emitter's (17 after
-#5156 deleted the cases that measured the C compile path, 77 before, the
-generated-program portfolio's among them). The
+and inner timeouts: ten cases across four blocks after the C compile-path cases
+and legacy blocks were deleted (#5156) and the Wavefront block was added
+(#5469). The
 whole-link case adds `--no-linker-fork` for supervised execution. Native
-correctness still qualifies the exact executable before measurements. Pull
+correctness still qualifies the exact executable before measurements, and the
+full native `wf_gates` suite runs in the same preparation before its seal. Pull
 requests and merge-queue runs continue to use their existing hosted
 correctness policy and do not queue hardware jobs.
 
@@ -39,9 +40,10 @@ The source of the inventory is
 
 | Block | Cases | Measurement bound | Hardware job timeout |
 | --- | ---: | ---: | ---: |
-| `machine` | 5 | 300 s | 17 min |
-| `object` | 10 | 300 s | 17 min |
+| `machine` | 1 | 300 s | 17 min |
+| `object` | 6 | 300 s | 17 min |
 | `backend` | 2 | 420 s | 19 min |
+| `wavefront` | 1 | 120 s | 14 min |
 
 The measurement bound starts when `campaign begin` reserves an attempt. It
 includes subsequent input verification, command execution, step sealing and
@@ -75,7 +77,7 @@ result consumes its entire reserved budget; interruption cannot reset it.
 An exhausted campaign remains incomplete. Starting a distinct request
 creates separately identified evidence and does not erase the old campaign.
 
-All three blocks are represented, including blocks whose cases the existing
+All four blocks are represented, including blocks whose cases the existing
 selector skips. A skipped case has no execution receipt. A failed or
 partially executed case cannot be relabeled as skipped. An already accepted
 block is verified and returns `run=false`; it is not measured again. Such a
@@ -212,7 +214,7 @@ Coverage records use version 3 with `hardware_protocol=campaign` and the
 measures past their band, `moves` ([CI](ci.md)); version 2 records have the
 same protocol and moved nothing. Historical version 1 records remain the
 original single-job protocol. Campaign coverage
-requires the preparation, all three distinct declared block jobs, the hosted
+requires the preparation, all four distinct declared block jobs, the hosted
 collector and the valid coverage record. Missing or extra blocks, duplicates,
 unknown protocol values and incomplete artifacts never imply completion.
 

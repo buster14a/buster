@@ -75,7 +75,14 @@ jobs:
       - name: Report hosted preparation and offline verification separately
         run: |
           test "$(head -n 1 "$RUNNER_TEMP/installed/records/head-ownership")" = passed
+          binaries='compiler buster-ld buster-wf buster-wf-cc wf_gates wf_bench'
+          for name in $binaries; do
+              test -x "$RUNNER_TEMP/installed/head/build/$name"
+          done
           if [ -d "$RUNNER_TEMP/installed/base" ]; then
               test "$(head -n 1 "$RUNNER_TEMP/installed/records/base-ownership")" = passed
+              for name in $binaries; do
+                  test -x "$RUNNER_TEMP/installed/base/build/$name"
+              done
           fi
           cat "$RUNNER_TEMP/installed/records/preparation.tsv" "$RUNNER_TEMP/installed.verification.tsv" >> "$GITHUB_STEP_SUMMARY"

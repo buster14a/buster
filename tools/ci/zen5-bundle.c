@@ -1856,12 +1856,16 @@ static void activate_verified(const char* bundle, const char* head_root, const c
         }
         char side_buster[4096];
         format_text(side_buster, sizeof(side_buster), "%s/%s/build/buster-ld", bundle, side);
-        if (is_regular_file(side_buster))
+        static const char* const side_binaries[] = {
+            "buster-ld", "buster-wf", "buster-wf-cc", "wf_gates", "wf_bench"
+        };
+        for (size_t b = 0; b < sizeof(side_binaries) / sizeof(side_binaries[0]); b += 1)
         {
-            char target_buster[4096];
-            format_text(target_buster, sizeof(target_buster), "%s/buster-ld", build_dir);
-            copy_required_file(side_buster, target_buster, false);
-            if (chmod(target_buster, 0755) != 0)
+            format_text(side_buster, sizeof(side_buster), "%s/%s/build/%s", bundle, side, side_binaries[b]);
+            char target_binary[4096];
+            format_text(target_binary, sizeof(target_binary), "%s/%s", build_dir, side_binaries[b]);
+            copy_required_file(side_buster, target_binary, false);
+            if (chmod(target_binary, 0755) != 0)
             {
                 fail_status(1);
             }
@@ -1898,30 +1902,16 @@ static void activate_verified(const char* bundle, const char* head_root, const c
     char runtime_manifest[4096];
     format_text(runtime_manifest, sizeof(runtime_manifest), "%s/runtime.sha256", work);
     char* builds_quoted = shell_quote(builds);
-    char head_compiler[4096];
-    format_text(head_compiler, sizeof(head_compiler), "%s/build/compiler", head_root);
-    char head_buster[4096];
-    format_text(head_buster, sizeof(head_buster), "%s/build/buster-ld", head_root);
-    char* compiler_quoted = shell_quote(head_compiler);
-    char written_paths[12288];
-    if (is_regular_file(head_buster))
-    {
-        char* buster_quoted = shell_quote(head_buster);
-        format_text(written_paths, sizeof(written_paths), "%s %s", compiler_quoted, buster_quoted);
-        free(buster_quoted);
-    }
-    else
-    {
-        format_text(written_paths, sizeof(written_paths), "%s", compiler_quoted);
-    }
+    char* head_root_quoted = shell_quote(head_root);
     char* manifest_quoted = shell_quote(runtime_manifest);
     char manifest_command[16384];
     format_text(manifest_command, sizeof(manifest_command),
-        "set -euo pipefail; { find %s -name .git -prune -o -type f -print0; printf '%%s\\0' %s; } | "
+        "set -euo pipefail; { find %s -name .git -prune -o -type f -print0; "
+        "for name in compiler buster-ld buster-wf buster-wf-cc wf_gates wf_bench; do printf '%%s\\0' %s/build/\"$name\"; done; } | "
         "LC_ALL=C sort -z | xargs -0 -r sha256sum -- > %s",
-        builds_quoted, written_paths, manifest_quoted);
+        builds_quoted, head_root_quoted, manifest_quoted);
     free(builds_quoted);
-    free(compiler_quoted);
+    free(head_root_quoted);
     free(manifest_quoted);
     status = bash_status(manifest_command, NULL, NULL, NULL);
     if (status != 0)
@@ -2520,10 +2510,18 @@ static void snapshot_revision(const char* source, const char* side, const char* 
     char buster_source[4096];
     char buster_destination[4096];
     dirname_of(binary, binary_directory, sizeof(binary_directory));
-    format_text(buster_source, sizeof(buster_source), "%s/buster-ld", binary_directory);
-    if (is_regular_file(buster_source))
+    static const char* const bundle_binaries[] = { "buster-ld", "buster-wf", "buster-wf-cc", "wf_gates", "wf_bench" };
+    for (size_t i = 0; i < sizeof(bundle_binaries) / sizeof(bundle_binaries[0]); i += 1)
     {
-        format_text(buster_destination, sizeof(buster_destination), "%s/buster-ld", side_build);
+        format_text(buster_source, sizeof(buster_source), "%s/%s", binary_directory, bundle_binaries[i]);
+        if (!is_regular_file(buster_source))
+        {
+            free(binary);
+            free(source_quoted);
+            free(side_quoted);
+            die("%s build has no %s", side, bundle_binaries[i]);
+        }
+        format_text(buster_destination, sizeof(buster_destination), "%s/%s", side_build, bundle_binaries[i]);
         copy_required_file(buster_source, buster_destination, false);
         if (chmod(buster_destination, 0755) != 0)
         {
@@ -2898,20 +2896,31 @@ static void prepare_campaign(const char* output, const char* base)
     }
     (void)require_env("BUSTER_HOSTED_RELEASES");
     char hosted[4096];
-    format_text(hosted, sizeof(hosted), "%s/toolchain-install", work);
-    char install_tools_tool[4096];
-    if (!build_ci_tool("install-hosted-tools", install_tools_tool, sizeof(install_tools_tool)))
+    int status = 0;
+    const char* preinstalled = getenv("BUSTER_HOSTED_TOOLS");
+    if (preinstalled != NULL && preinstalled[0] != 0 && is_directory(preinstalled))
     {
-        fail_status(1);
+        format_text(hosted, sizeof(hosted), "%s", preinstalled);
+    }
+    else
+    {
+        format_text(hosted, sizeof(hosted), "%s/toolchain-install", work);
+        char install_tools_tool[4096];
+        if (!build_ci_tool("install-hosted-tools", install_tools_tool, sizeof(install_tools_tool)))
+        {
+            fail_status(1);
+        }
+        char source_environment[4096 + 64];
+        format_text(source_environment, sizeof(source_environment), "BUSTER_SOURCE_ROOT=%s", root);
+        char* install_tools_args[] = { "env", source_environment, install_tools_tool, hosted, NULL };
+        status = run_status(install_tools_args, NULL);
+        if (status != 0)
+        {
+            fail_status(status);
+        }
     }
     char source_environment[4096 + 64];
     format_text(source_environment, sizeof(source_environment), "BUSTER_SOURCE_ROOT=%s", root);
-    char* install_tools_args[] = { "env", source_environment, install_tools_tool, hosted, NULL };
-    int status = run_status(install_tools_args, NULL);
-    if (status != 0)
-    {
-        fail_status(status);
-    }
     char toolchain[4096];
     format_text(toolchain, sizeof(toolchain), "%s/toolchain", bundle);
     normalize(hosted, toolchain);
