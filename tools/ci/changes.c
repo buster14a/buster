@@ -3149,6 +3149,8 @@ static bool changes_main_policy(Text workflow)
         { 13, "      actions: read" },
         { 13, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 13, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
+        // Its MSan and TSan items (#5467) wherever the test job runs the sanitizer configurations: the same condition.
+        { 13, "      configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}" },
         { 4, "      wavefront: true" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
@@ -3396,6 +3398,7 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "\n  wavefront:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips the wavefront gates" },
         { "\n  wavefront:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "the wavefront gates without their bundle" },
         { "\n  wavefront:\n", "      actions: read\n", "", "wavefront draws that can't read the run's jobs" },
+        { "\n  wavefront:\n", "&& 'wavefront' || 'wavefront memory thread' }}", "&& 'wavefront' || 'wavefront' }}", "a merge-queue candidate without the wavefront sanitizer items" },
         { "  prepare-hosted-tools:", "      wavefront: true", "      wavefront: false", "the preparation without the wavefront bundle" },
         { "  qualification:", "test, wavefront, fuzz", "test, fuzz", "the aggregate does not await the wavefront gates" },
         { "  qualification:", "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}\n", "", "the aggregate ignores the wavefront gates" },
@@ -3990,8 +3993,9 @@ static bool changes_drawn_policy(Text drawn, Text script)
 {
     const char* text = text_terminated(drawn);
     static const char* const required[] = {
-        "\n        candidate: ${{ fromJSON(inputs.row == 'regressions' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}\n",
-        "\n      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'regressions' && '9' || '3' }}\n",
+        "\n        candidate: ${{ fromJSON((inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}\n",
+        "\n      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '3' }}\n",
+        "\n  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n",
         "\n          TMPDIR=\"$RUNNER_TEMP\" \"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n",
         "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)\n",
         "\n  BUSTER_DRAW_ROW: ${{ inputs.row }}\n",
@@ -4005,7 +4009,10 @@ static bool changes_drawn_policy(Text drawn, Text script)
     valid = valid && changes_count(text, "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n") == 4;
     valid = valid && strstr(text_terminated(script), "\n        fuzz) configurations=(fuzz) every_item=(f1) ;;\n") != NULL;
     valid = valid && strstr(text_terminated(script), "\n        regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;\n") != NULL;
-    valid = valid && strstr(text_terminated(script), "\n        wavefront) configurations=(wavefront) every_item=(w1) ;;\n") != NULL;
+    // The wavefront row's items (#5467): w1 alone, or w1 with the MSan and TSan items m1 and t1, as its caller asks.
+    valid = valid && strstr(text_terminated(script), "\n                wavefront) configurations=(wavefront) ;;\n") != NULL;
+    valid = valid && strstr(text_terminated(script), "\n                'wavefront memory thread') configurations=(wavefront memory thread) ;;\n") != NULL;
+    valid = valid && strstr(text_terminated(script), "\n            every_item=(w1 m1 t1)\n") != NULL;
     // The wavefront gates (#5466): the explicit vector target without LLVM's static libraries, the row's own offline
     // bundle, its corpora read from it, every gate run for the vector target, and a failed run's directory kept.
     static const char* const wavefront_required[] = {
@@ -4022,17 +4029,46 @@ static bool changes_drawn_policy(Text drawn, Text script)
         NULL,
     };
     static const char* const wavefront_run[] = {
-        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'\n",
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
         "\n          \"$RUNNER_TEMP/wf_gates\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        NULL,
+    };
+    // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
+    // proof, then its one gate, MSan's or TSan's on the pipeline, and the audit of every report; a failed run keeps them.
+    static const char* const wavefront_policy[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront'\n",
+        "\n          bash tools/ci/sanitizers.sh configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
+        "\n          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n",
+        NULL,
+    };
+    static const char* const wavefront_msan[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only msan --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        NULL,
+    };
+    static const char* const wavefront_tsan[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        NULL,
+    };
+    static const char* const wavefront_audit[] = {
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront' }}\n",
+        "\n        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n",
         NULL,
     };
     static const char* const wavefront_kept[] = {
         "\n        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'wavefront'\n",
         "\n            /dev/shm/wf_gates\n",
+        "\n            ${{ runner.temp }}/sanitizer-reports\n",
         NULL,
     };
+    valid = valid && strstr(text, "\n                  if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi\n") != NULL;
     const char* gates = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", wavefront_read, NULL);
     gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, " --only ");
+    gates = changes_step_holding(gates, "Set fatal sanitizer policy and verify the wavefront item's detector", wavefront_policy, NULL);
+    gates = changes_step_holding(gates, "Run the wavefront gates under MemorySanitizer", wavefront_msan, NULL);
+    gates = changes_step_holding(gates, "Run the wavefront gates under ThreadSanitizer on the two-thread pipeline", wavefront_tsan, NULL);
+    gates = changes_step_holding(gates, "Reject every unexpected sanitizer diagnostic of the wavefront gates", wavefront_audit, NULL);
     gates = changes_step_holding(gates, "Preserve the failed wavefront gates' logs and reproducers", wavefront_kept, NULL);
     valid = valid && gates != NULL;
     // The fuzz campaigns, in their order: each step holds what it must.
@@ -4134,11 +4170,21 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     } mutants[] = {
         { 0, "|| '[1, 2, 3]') }}\n", "|| '[1, 2]') }}\n", "a draw of fewer than 3 candidates" },
         { 0, "'[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "'[1, 2, 3, 4, 5, 6, 7, 8]'", "a draw of fewer than 3 candidates per regressions item" },
-        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ inputs.row == 'regressions' && '9' || '3' }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
-        { 0, "inputs.row == 'regressions' && '9' || '3'", "inputs.row == 'regressions' && '9' || '2'", "a job's collector waiting for fewer candidates than the draw's" },
+        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '3' }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
+        { 0, "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '3'", "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '2'", "a job's collector waiting for fewer candidates than the draw's" },
         { 1, "fuzz) configurations=(fuzz) every_item=(f1) ;;", "fuzz) configurations=(fuzz) every_item=(f1 f2 f3) ;;", "the fuzz campaigns drawn as items of their own again" },
         { 1, "regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;", "regressions) configurations=(regressions) every_item=(r1) ;;", "the build's regressions drawn as one item again" },
-        { 1, "wavefront) configurations=(wavefront) every_item=(w1) ;;", "", "the wavefront gates without their row" },
+        { 1, "every_item=(w1 m1 t1)", "every_item=(w1)", "the wavefront gates without their sanitizer items" },
+        { 1, "'wavefront memory thread') configurations=(wavefront memory thread) ;;", "'wavefront memory thread') configurations=(wavefront) ;;", "the wavefront row's sanitizer configurations dropped" },
+        { 0, "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "inputs.row == 'regressions' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "a draw of fewer than 3 candidates per wavefront item" },
+        { 0, "  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n", "", "the wavefront row blind to its caller's configurations" },
+        { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build --arch vector", "the MemorySanitizer item running no MSan gate" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "the ThreadSanitizer item running no TSan gate" },
+        { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
+        { 0, "        run: bash tools/ci/sanitizers.sh audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "        run: true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
+        { 0, "          bash tools/ci/sanitizers.sh probe \"$RUNNER_TEMP/sanitizer-probes\"\n\n      # MemorySanitizer", "\n      # MemorySanitizer", "the wavefront sanitizer items without their detectors' proofs" },
+        { 0, "inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n", "inputs.row == 'wavefront'\n", "the nine gates on a sanitizer item too" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },

@@ -12,7 +12,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | --- | --- | --- |
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan sweep with the label check, value fixtures included) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 
 ## Command-line options and depfiles (#5301, #5324)
@@ -290,12 +290,27 @@ compiled them all.
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--tmp`, `--keep-tmp`. An
   unknown option or gate name fails (#5466).
 
-  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`
-  item, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `m1`
+  and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
   bash tools/ci/fetch-wavefront.sh /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only msan --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only tsan --arch vector --inputs /tmp/wf-inputs
   ```
+  The default (`all`) runs the nine gates; `--only msan` and `--only tsan` (#5467) run only when named and build only
+  their own drivers (plus `buster-wf-cc` for `tsan`'s single-threaded object oracle):
+  - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
+    `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
+  - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
+    sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
+    `tests/wavefront/preamble/check.sh`.
+  - `tsan` builds at `-O0` with `-fsanitize=thread -fno-omit-frame-pointer`, requires at least 2 CPUs in affinity so
+    the pipeline actually spawns its frontend thread, and runs `--test` plus `--wf-pipe` on SQLite (default and 4,096 /
+    24,576 / 49,152 tile targets), Lua 33u alone and RAD `raddbg_main.c`, asserting every object is byte-identical to
+    `buster-wf-cc`.
+  Both honor pre-set `MSAN_OPTIONS`/`TSAN_OPTIONS` (CI's `tools/ci/sanitizers.sh configure` fatal policy and report
+  audit).
   `--arch NAME` builds the drivers and `buster-ld` for `BUSTER_HOST_ARCH=NAME ./build.sh print-host-flags` (`vector`,
   CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither keeps the 9700X's
   `-march=znver5`. `--inputs DIR` reads `tools/ci/fetch-wavefront.sh`'s layout: `DIR/corpus` (the frozen SQLite and

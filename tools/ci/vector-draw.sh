@@ -23,7 +23,7 @@
 # for the CPU it drew, so it has no product. A job that needs an AVX-512 CPU and isn't a row (the build's regressions
 # and the fuzz campaigns; #2924) draws the same way, through .github/workflows/drawn.yml: its PREFIX is BUSTER_DRAW_ROW,
 # the job's name in the table below, and its items are the job's (one, the fuzz campaigns' too since #4616 and the
-# wavefront gates' since #5466; the build's regressions three, its shards since #4618), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
+# wavefront gates' since #5466, beside its MSan and TSan items since #5467; the build's regressions three, its shards since #4618), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
 # BUSTER_VECTOR_CONFIGURATIONS, whose initials differ): an item is a configuration's initial and one of its shards, `m2`
 # for memory's shard 2 of its items' count. BUSTER_VECTOR_ITEMS lists every item the costliest first, and the row's
 # items are those of its configurations, in that order. Artifact names are not claims: of 16 jobs that upload one name
@@ -80,7 +80,16 @@ if [ -n "$draw_row" ]; then
     case "$draw_row" in
         regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;
         fuzz) configurations=(fuzz) every_item=(f1) ;;
-        wavefront) configurations=(wavefront) every_item=(w1) ;;
+        wavefront)
+            # The wavefront gates (#5466), and on the runs that run the sanitizer rows their MemorySanitizer and
+            # ThreadSanitizer gates, items of their own (#5467): the caller's BUSTER_DRAW_CONFIGURATIONS, one of these two.
+            case "${BUSTER_DRAW_CONFIGURATIONS:-wavefront}" in
+                wavefront) configurations=(wavefront) ;;
+                'wavefront memory thread') configurations=(wavefront memory thread) ;;
+                *) printf 'vector-draw: the wavefront row has no configurations %s\n' "$BUSTER_DRAW_CONFIGURATIONS" >&2; exit 1 ;;
+            esac
+            every_item=(w1 m1 t1)
+            ;;
         *) printf 'vector-draw: BUSTER_DRAW_ROW=%s is no drawn job\n' "$draw_row" >&2; exit 1 ;;
     esac
     row_arch=job

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -32,6 +33,9 @@ struct WfGateCfg
     char wf_bin[PATH_MAX];
     char wf_cc_bin[PATH_MAX];
     char wf_san_bin[PATH_MAX];
+    // The MemorySanitizer and ThreadSanitizer drivers of the msan and tsan gates (#5467), which only --only builds.
+    char wf_msan_bin[PATH_MAX];
+    char wf_tsan_bin[PATH_MAX];
     // The linker of the wavefront executables (#5398): buster-ld, built from this tree by the build gate (ld_build)
     // or given by --linker PATH, unless --linker clang links them with clang -no-pie as before.
     char ld_bin[PATH_MAX];
@@ -631,10 +635,10 @@ static bool wf_link(const WfGateCfg* cfg, char* const* args, bool external, cons
     return result;
 }
 
-// Whether --only names the gate: absent, `all`, or a comma-separated list of gates that holds it.
-static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
+// Whether --only's comma-separated list holds the name.
+static bool wf_gate_listed(const WfGateCfg* cfg, const char* name)
 {
-    bool found = cfg->only == NULL || strcmp(cfg->only, "all") == 0;
+    bool found = false;
     const size_t name_len = strlen(name);
     const char* p = cfg->only;
     while (!found && p != NULL && *p != '\0')
@@ -645,6 +649,30 @@ static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
         p = comma != NULL ? comma + 1 : NULL;
     }
     return found;
+}
+
+// Whether the gate runs: --only absent, `all`, or a list that holds it. The msan and tsan gates (#5467) run only
+// where the list names them: `all` is the nine gates every pull request runs, and they are the merge queue's items.
+static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
+{
+    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0;
+    const bool every = cfg->only == NULL || strcmp(cfg->only, "all") == 0;
+    return (every && !explicit_only) || wf_gate_listed(cfg, name);
+}
+
+// Whether --only lists the msan or tsan gate alone, or both: their run builds only their own drivers.
+static bool wf_gate_sanitizers_only(const WfGateCfg* cfg)
+{
+    bool result = cfg->only != NULL && cfg->only[0] != '\0';
+    const char* p = cfg->only;
+    while (result && p != NULL && *p != '\0')
+    {
+        const char* const comma = strchr(p, ',');
+        const size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
+        result = len == 4u && (memcmp(p, "msan", 4u) == 0 || memcmp(p, "tsan", 4u) == 0);
+        p = comma != NULL ? comma + 1 : NULL;
+    }
+    return result;
 }
 
 // Splits TEXT in place at spaces into at most MAX words of OUT; returns the count, or MAX + 1 when more remain.
@@ -797,14 +825,18 @@ static bool wf_rad_layout(WfGateCfg* cfg, bool force_system)
 // ---------------------------------------------------------------------------
 // Gate 1: Build Release buster-wf, static buster-wf-cc (no -lm), ASan+UBSan
 // ---------------------------------------------------------------------------
-// The build gate's four compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver and buster-ld.
-static const char* const wf_build_names[4] = { "buster-wf", "static buster-wf-cc (no -lm)", "ASan+UBSan buster-wf-san", "buster-ld" };
-static const char* const wf_build_logs[4] = { "build_wf.log", "build_cc.log", "build_san.log", "build_ld.log" };
+// The build gate's compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver, buster-ld, and the MSan and
+// TSan drivers of the msan and tsan gates (#5467).
+static const char* const wf_build_names[6] = {
+    "buster-wf", "static buster-wf-cc (no -lm)", "ASan+UBSan buster-wf-san", "buster-ld", "MSan buster-wf-msan", "TSan buster-wf-tsan",
+};
+static const char* const wf_build_logs[6] = { "build_wf.log", "build_cc.log", "build_san.log", "build_ld.log", "build_msan.log", "build_tsan.log" };
 // The compiles the build gate leaves running for the gates that use them (#5466): the ASan+UBSan driver, which only the
 // san gate runs, and buster-ld (18 s in a 4-CPU container, the build's longest), which only the gates' links run, the
-// first of them in the ctest gate. Each overlaps the gates before its first use, which waits for it;
+// first of them in the ctest gate; and the MSan and TSan drivers, which only their own gates run (#5467). Each overlaps
+// the gates before its first use, which waits for it;
 // the build gate waits itself when no selected gate uses it, and main stops one still running when the run ends.
-static pid_t wf_build_pending[4] = { -1, -1, -1, -1 };
+static pid_t wf_build_pending[6] = { -1, -1, -1, -1, -1, -1 };
 
 // Waits for build I, if it is pending; false, after its log's tail, when it failed.
 static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
@@ -842,12 +874,12 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
     snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
 
-    // The four compiles are independent, so they run at once (#5466): buster-wf, buster-wf-cc's object (the guide's one
+    // The compiles are independent, so they run at once (#5466): buster-wf, buster-wf-cc's object (the guide's one
     // command as compile and link, so that the object can be looked at in between), the ASan+UBSan driver, whose
     // build also fails any compile with a branch to a label that is never placed (#4961), and buster-ld, from this
     // tree with the build's production semantics (-fwrapv, unsigned char, no strict aliasing) so that it is never
-    // stale (#5398). Each has its own log.
-    char* av[4][64];
+    // stale (#5398); and the MSan and TSan drivers when their gates run (#5467). Each has its own log.
+    char* av[6][64];
     uint32_t k = 0u;
     av[0][k++] = (char*)cfg->clang_bin;
     av[0][k++] = "-O3";
@@ -913,22 +945,63 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[3][k++] = "-lm";
     av[3][k++] = "-ldl";
     av[3][k] = NULL;
+    // The MSan and TSan drivers (#5467). MemorySanitizer's at -O1: 25 s to build and about 4 s for its gate's runs,
+    // where -O0 took 8 s and 29 s, on a Ryzen 9 7940HS. ThreadSanitizer's at -O0: 2 s to build, and its runs take about
+    // a second either way. MemorySanitizer tracks where each uninitialised value was made, through its stores too.
+    for (uint32_t i = 4u; i < 6u; i += 1u)
+    {
+        k = 0u;
+        av[i][k++] = (char*)cfg->clang_bin;
+        av[i][k++] = i == 4u ? "-O1" : "-O0";
+        av[i][k++] = "-g";
+        k = wf_host_args(cfg, av[i], k);
+        av[i][k++] = "-fno-strict-aliasing";
+        av[i][k++] = i == 4u ? "-fsanitize=memory" : "-fsanitize=thread";
+        if (i == 4u)
+        {
+            av[i][k++] = "-fsanitize-memory-track-origins=2";
+        }
+        av[i][k++] = "-fno-omit-frame-pointer";
+        av[i][k++] = "-Wall";
+        av[i][k++] = "-Wextra";
+        av[i][k++] = "-Werror";
+        av[i][k++] = src_inc;
+        av[i][k++] = drv_c;
+        av[i][k++] = "-o";
+        av[i][k++] = i == 4u ? (char*)cfg->wf_msan_bin : (char*)cfg->wf_tsan_bin;
+        av[i][k++] = "-lm";
+        av[i][k] = NULL;
+    }
 
-    const uint32_t count = cfg->ld_build ? 4u : 3u;
-    char log[4][PATH_MAX + 32];
-    pid_t pid[4];
-    for (uint32_t i = 0u; i < count; i += 1u)
+    // What the selected gates use: a run of the msan or tsan gate alone builds only its driver, and the tsan gate's
+    // references come from buster-wf-cc.
+    const bool msan = wf_gate_selected(cfg, "msan");
+    const bool tsan = wf_gate_selected(cfg, "tsan");
+    const bool plain = !wf_gate_sanitizers_only(cfg);
+    const bool want[6] = { plain, plain || tsan, plain, plain && cfg->ld_build, msan, tsan };
+    char log[6][PATH_MAX + 32];
+    pid_t pid[6];
+    for (uint32_t i = 0u; i < 6u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, wf_build_logs[i]);
-        pid[i] = wf_spawn_proc(av[i], cfg->repo, NULL, log[i], log[i], NULL, 0u, 600u);
+        pid[i] = want[i] ? wf_spawn_proc(av[i], cfg->repo, NULL, log[i], log[i], NULL, 0u, 600u) : -1;
     }
     // Which later gates use the two left running: the san gate the sanitizer driver, every linking gate buster-ld.
     const bool san_later = wf_gate_selected(cfg, "san");
     const bool ld_later = wf_gate_selected(cfg, "ctest") || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua") ||
                           wf_gate_selected(cfg, "rad") || wf_gate_selected(cfg, "san");
-    for (uint32_t i = 0u; i < count; i += 1u)
+    for (uint32_t i = 0u; i < 6u; i += 1u)
     {
-        if (i == 2u || i == 3u)
+        if (!want[i])
+        {
+            // Not built.
+        }
+        else if (i >= 4u)
+        {
+            // Its own gate, which is selected, waits for it.
+            wf_build_pending[i] = pid[i];
+        }
+        else if (i == 2u || i == 3u)
         {
             wf_build_pending[i] = pid[i];
             if (!(i == 2u ? san_later : ld_later) && !wf_build_wait(cfg, i))
@@ -943,7 +1016,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             result = false;
         }
     }
-    if (result)
+    if (result && want[1])
     {
         // buster-wf-cc compiles before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for
         // the functions c_wavefront_sys.h gates, which tools/wavefront/wf_cc_glibc.allow lists (the analyze job reads
@@ -2607,32 +2680,22 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
 }
 
 // ---------------------------------------------------------------------------
-// Gate 9: ASan + UBSan sweep across --test, SQLite0/14, Lua, RAD, musl, c-testsuite
+// Gate 9: ASan + UBSan (and leaks) sweep across --test, SQLite0/14, Lua, RAD, musl, c-testsuite
 // ---------------------------------------------------------------------------
-static bool wf_gate_san(const WfGateCfg* cfg)
+// The sanitizer sweep of the san, msan and tsan gates (#5467): BIN, a driver built with WHAT, over --test and the
+// corpora, under ENV, its log TAG.log. A failure names the unit and WHAT and prints the log's tail.
+static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what, const char* bin, const char* const* env, uint32_t env_cnt)
 {
     bool result;
     bool done = false;
-    static const char* const san_env[2] = {
-        "ASAN_OPTIONS=detect_leaks=0:halt_on_error=1",
-        "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1",
-    };
     char log[PATH_MAX];
-    snprintf(log, sizeof(log), "%s/san.log", cfg->tmp_dir);
-
-    // The driver the build gate left compiling, when it did.
-    if (!wf_build_wait(cfg, 2u))
+    snprintf(log, sizeof(log), "%s/%s.log", cfg->tmp_dir, tag);
+    // 9a. --test
     {
-        result = false;
-        done = true;
-    }
-    // 9a. --test under ASan+UBSan
-    if (!done)
-    {
-        char* av[] = { (char*)cfg->wf_san_bin, "--test", NULL };
-        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 180u) != 0)
+        char* av[] = { (char*)bin, "--test", NULL };
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u) != 0)
         {
-            fprintf(stderr, "[san] FAIL: --test under ASan+UBSan:\n");
+            fprintf(stderr, "[%s] FAIL: --test under %s:\n", tag, what);
             wf_print_file_tail(log, 4096u);
             result = false;
             done = true;
@@ -2640,21 +2703,21 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     }
     if (!done)
     {
-        // 9b. SQLite0 + SQLite14 under ASan+UBSan
+        // 9b. SQLite0 + SQLite14
         {
             char sql_inc[PATH_MAX + 32], sql_c[PATH_MAX], out_o[PATH_MAX];
             snprintf(sql_inc, sizeof(sql_inc), "-I%s/sqlite", cfg->corpus);
             snprintf(sql_c, sizeof(sql_c), "%s/sqlite/sqlite3.c", cfg->corpus);
             snprintf(out_o, sizeof(out_o), "%s/san_sql.o", cfg->tmp_dir);
             char* av[] = {
-                (char*)cfg->wf_san_bin, "-w", "-c", sql_inc,
+                (char*)bin, "-w", "-c", sql_inc,
                 "-DSQLITE_ENABLE_FTS4", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_RTREE",
                 "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_THREADSAFE=0",
                 sql_c, "-o", out_o, NULL,
             };
-            if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u) != 0)
+            if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 120u) != 0)
             {
-                fprintf(stderr, "[san] FAIL: sqlite3.c under ASan+UBSan:\n");
+                fprintf(stderr, "[%s] FAIL: sqlite3.c under %s:\n", tag, what);
                 wf_print_file_tail(log, 4096u);
                 result = false;
                 done = true;
@@ -2662,7 +2725,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
         }
         if (!done)
         {
-            // 9c. Lua 33u batch under ASan+UBSan
+            // 9c. Lua 33u batch
             {
                 char* files[128];
                 uint32_t cnt = 0u;
@@ -2684,7 +2747,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                 }
                 char* av[160];
                 uint32_t k = 0u;
-                av[k++] = (char*)cfg->wf_san_bin;
+                av[k++] = (char*)bin;
                 av[k++] = "-w";
                 av[k++] = "-std=gnu99";
                 av[k++] = "-DLUA_COMPAT_5_3";
@@ -2696,14 +2759,14 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                     av[k++] = files[i];
                 }
                 av[k] = NULL;
-                const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u);
+                const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 120u);
                 for (uint32_t i = 0u; i < cnt; i += 1u)
                 {
                     free(files[i]);
                 }
                 if (rc != 0)
                 {
-                    fprintf(stderr, "[san] FAIL: Lua batch under ASan+UBSan:\n");
+                    fprintf(stderr, "[%s] FAIL: Lua batch under %s:\n", tag, what);
                     wf_print_file_tail(log, 4096u);
                     result = false;
                     done = true;
@@ -2711,18 +2774,18 @@ static bool wf_gate_san(const WfGateCfg* cfg)
             }
             if (!done)
             {
-                // 9d. RAD raddbg_main.c under ASan+UBSan
+                // 9d. RAD raddbg_main.c
                 {
                     char out_o[PATH_MAX];
                     snprintf(out_o, sizeof(out_o), "%s/san_rad.o", cfg->tmp_dir);
                     {
                         char* av[64] = {
-                            (char*)cfg->wf_san_bin, "-c", "-w", "-O0", "-mcx16",
+                            (char*)bin, "-c", "-w", "-O0", "-mcx16",
                         };
                         (void)wf_rad_args(cfg, av, 5u, "../src/raddbg/raddbg_main.c", out_o);
-                        if (wf_run_proc(av, cfg->rad_build, NULL, log, log, san_env, 2u, 300u) != 0)
+                        if (wf_run_proc(av, cfg->rad_build, NULL, log, log, env, env_cnt, 300u) != 0)
                         {
-                            fprintf(stderr, "[san] FAIL: RAD raddbg_main.c under ASan+UBSan:\n");
+                            fprintf(stderr, "[%s] FAIL: RAD raddbg_main.c under %s:\n", tag, what);
                             wf_print_file_tail(log, 4096u);
                             result = false;
                             done = true;
@@ -2731,7 +2794,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                 }
                 if (!done)
                 {
-                    // 9e. musl 1,336u batch under ASan+UBSan
+                    // 9e. musl 1,336u batch
                     {
                         char* files[2048];
                         const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u);
@@ -2745,7 +2808,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         snprintf(i6, sizeof(i6), "-I%s/libc/musl/include", cfg->corpus);
                         char* av[2100];
                         uint32_t k = 0u;
-                        av[k++] = (char*)cfg->wf_san_bin;
+                        av[k++] = (char*)bin;
                         av[k++] = "-w";
                         av[k++] = "-std=c99";
                         av[k++] = "-nostdinc";
@@ -2765,14 +2828,14 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             av[k++] = files[i];
                         }
                         av[k] = NULL;
-                        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 180u);
+                        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u);
                         for (uint32_t i = 0u; i < cnt; i += 1u)
                         {
                             free(files[i]);
                         }
                         if (rc != 0)
                         {
-                            fprintf(stderr, "[san] FAIL: musl 1,336u batch under ASan+UBSan:\n");
+                            fprintf(stderr, "[%s] FAIL: musl 1,336u batch under %s:\n", tag, what);
                             wf_print_file_tail(log, 4096u);
                             result = false;
                             done = true;
@@ -2780,7 +2843,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                     }
                     if (!done)
                     {
-                        // 9f. c-testsuite 220 batch under ASan+UBSan
+                        // 9f. c-testsuite 220 batch
                         {
                             char* files[512];
                             uint32_t cnt = 0u;
@@ -2802,7 +2865,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             }
                             char* av[600];
                             uint32_t k = 0u;
-                            av[k++] = (char*)cfg->wf_san_bin;
+                            av[k++] = (char*)bin;
                             av[k++] = "-w";
                             av[k++] = "--no-write";
                             av[k++] = "-c";
@@ -2811,14 +2874,14 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 av[k++] = files[i];
                             }
                             av[k] = NULL;
-                            const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u);
+                            const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 120u);
                             for (uint32_t i = 0u; i < cnt; i += 1u)
                             {
                                 free(files[i]);
                             }
                             if (rc != 0)
                             {
-                                fprintf(stderr, "[san] FAIL: c-testsuite 220 batch under ASan+UBSan:\n");
+                                fprintf(stderr, "[%s] FAIL: c-testsuite 220 batch under %s:\n", tag, what);
                                 wf_print_file_tail(log, 4096u);
                                 result = false;
                                 done = true;
@@ -2826,7 +2889,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            // 9g. The value fixtures under ASan+UBSan: wide.c (#5310), zero_fill.c (#5315), splice_skip.c's
+                            // 9g. The value fixtures: wide.c (#5310), zero_fill.c (#5315), splice_skip.c's
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
                             // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
                             // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
@@ -2878,7 +2941,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
                             uint32_t k = 0u;
-                            av[k++] = (char*)cfg->wf_san_bin;
+                            av[k++] = (char*)bin;
                             av[k++] = "-w";
                             av[k++] = "--no-write";
                             av[k++] = "-c";
@@ -2890,14 +2953,14 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                                 av[k++] = vfiles[i];
                             }
                             av[k] = NULL;
-                            const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u);
+                            const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 120u);
                             for (uint32_t i = 0u; i < sizeof(vunits) / sizeof(vunits[0]); i += 1u)
                             {
                                 free(vfiles[i]);
                             }
                             if (rc != 0)
                             {
-                                fprintf(stderr, "[san] FAIL: value fixtures under ASan+UBSan:\n");
+                                fprintf(stderr, "[%s] FAIL: value fixtures under %s:\n", tag, what);
                                 wf_print_file_tail(log, 4096u);
                                 result = false;
                                 done = true;
@@ -2905,13 +2968,263 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
                             result = true;
                         }
                     }
                 }
             }
         }
+    }
+    return result;
+}
+
+static bool wf_gate_san(const WfGateCfg* cfg)
+{
+    // LeakSanitizer too (#5467): the drivers leave by exit_group, where c_wavefront_sys.h checks first under ASan, so
+    // a block the allocator handed out and nothing still reaches fails the run, as any report does.
+    static const char* const san_env[2] = {
+        "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1",
+        "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1",
+    };
+    // The driver the build gate left compiling, when it did.
+    const bool result = wf_build_wait(cfg, 2u) && wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u);
+    if (result)
+    {
+        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
+    }
+    return result;
+}
+
+// The sanitizer's options for the msan and tsan gates' drivers: the job's own when it set them (tools/ci/sanitizers.sh
+// configure's fatal policy, whose reports its audit reads), else DEFAULTS. Returns the count of ENV's entries.
+static uint32_t wf_sanitizer_env(const char* name, const char* defaults, const char** env)
+{
+    uint32_t count = 0u;
+    if (getenv(name) == NULL)
+    {
+        env[0] = defaults;
+        count = 1u;
+    }
+    return count;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 10: MemorySanitizer sweep (#5467), run only where --only names it
+// ---------------------------------------------------------------------------
+// The engine reuses its slab arenas, the preamble pool's save and restore records, the header replay's variants and
+// its fixed tables across units, where a plain or ASan build reads an uninitialised byte silently: the MSan driver,
+// with origins, over the san gate's sweep, then the preamble pool's fixtures with it as both of their drivers.
+static bool wf_gate_msan(const WfGateCfg* cfg)
+{
+    const char* env[1];
+    const uint32_t env_cnt = wf_sanitizer_env("MSAN_OPTIONS", "MSAN_OPTIONS=halt_on_error=1", env);
+    bool result = wf_build_wait(cfg, 4u) && wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt);
+    if (result)
+    {
+        char script[PATH_MAX + 64];
+        char log[PATH_MAX + 32];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/preamble/check.sh", cfg->repo);
+        snprintf(log, sizeof(log), "%s/msan-preamble.log", cfg->tmp_dir);
+        char* av[] = { "/bin/sh", script, (char*)cfg->wf_msan_bin, (char*)cfg->wf_msan_bin, NULL };
+        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 300u);
+        if (rc != 0)
+        {
+            fprintf(stderr, "[msan] FAIL: tests/wavefront/preamble/check.sh under MSan exited %d:\n", rc);
+            wf_print_file_tail(log, 4096u);
+            result = false;
+        }
+    }
+    if (result)
+    {
+        printf("  [msan] MSan (origins) clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, preamble pool fixtures\n");
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Gate 11: ThreadSanitizer on the two-thread pipeline (--wf-pipe, #5066), run only where --only names it (#5467)
+// ---------------------------------------------------------------------------
+// Lua's units, sorted, without luac.c; their count, at most MAX.
+static uint32_t wf_collect_lua_files(const WfGateCfg* cfg, char** files, uint32_t max)
+{
+    uint32_t count = 0u;
+    DIR* const d = opendir(cfg->lua_src);
+    struct dirent* de = NULL;
+    while (d != NULL && (de = readdir(d)) != NULL)
+    {
+        const size_t n = strlen(de->d_name);
+        if (n > 2u && strcmp(de->d_name + n - 2u, ".c") == 0 && strcmp(de->d_name, "luac.c") != 0 && count < max)
+        {
+            char full[PATH_MAX];
+            snprintf(full, sizeof(full), "%s/%s", cfg->lua_src, de->d_name);
+            files[count] = strdup(full);
+            count += 1u;
+        }
+    }
+    if (d != NULL)
+    {
+        closedir(d);
+    }
+    qsort(files, count, sizeof(char*), wf_cmp_strptr);
+    return count;
+}
+
+// Runs ARGV in CWD; false, naming WHAT and printing the log's tail, when it fails.
+static bool wf_tsan_run(char* const* argv, const char* cwd, const char* log, const char* const* env, uint32_t env_cnt, const char* what)
+{
+    const int rc = wf_run_proc(argv, cwd, NULL, log, log, env, env_cnt, 300u);
+    if (rc != 0)
+    {
+        fprintf(stderr, "[tsan] FAIL: %s exited %d:\n", what, rc);
+        wf_print_file_tail(log, 4096u);
+    }
+    return rc == 0;
+}
+
+// The pipeline runs a frontend thread (lexing, interning, preprocessing) ahead of the backend through a 4-slot ring,
+// for a unit of more than one tile, outside batches, on a process allowed two CPUs or more. The TSan driver with
+// --wf-pipe compiles SQLite (its own tile size and 4,096 / 24,576 / 49,152), each of Lua's 33 units alone and RAD's
+// raddbg_main.c, and every object must be buster-wf-cc's (one thread) byte for byte; --test runs under TSan first.
+static bool wf_gate_tsan(const WfGateCfg* cfg)
+{
+    bool result = true;
+    const char* env[1];
+    const uint32_t env_cnt = wf_sanitizer_env("TSAN_OPTIONS", "TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1", env);
+    char log[PATH_MAX + 32];
+    snprintf(log, sizeof(log), "%s/tsan.log", cfg->tmp_dir);
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    if (sched_getaffinity(0, sizeof(cpus), &cpus) != 0 || CPU_COUNT(&cpus) < 2)
+    {
+        // The engine compiles on one thread there, and the gate would check nothing.
+        fprintf(stderr, "[tsan] FAIL: the pipeline needs 2 CPUs or more; this process may run on %d\n", CPU_COUNT(&cpus));
+        result = false;
+    }
+    result = result && wf_build_wait(cfg, 5u);
+    if (result)
+    {
+        char* av[] = { (char*)cfg->wf_tsan_bin, "--test", NULL };
+        result = wf_tsan_run(av, cfg->tmp_dir, log, env, env_cnt, "--test under TSan");
+    }
+
+    // SQLite: buster-wf-cc's reference, then the pipeline at its own tile size and the tile gate's three.
+    char sql_inc[PATH_MAX + 32];
+    char sql_c[PATH_MAX];
+    char ref_o[PATH_MAX + 32];
+    char pipe_o[PATH_MAX + 32];
+    snprintf(sql_inc, sizeof(sql_inc), "-I%s/sqlite", cfg->corpus);
+    snprintf(sql_c, sizeof(sql_c), "%s/sqlite/sqlite3.c", cfg->corpus);
+    snprintf(ref_o, sizeof(ref_o), "%s/tsan_ref_sql.o", cfg->tmp_dir);
+    snprintf(pipe_o, sizeof(pipe_o), "%s/tsan_pipe_sql.o", cfg->tmp_dir);
+    if (result)
+    {
+        char* av[] = { (char*)cfg->wf_cc_bin, "-w", "-c", sql_inc, sql_c, "-o", ref_o, NULL };
+        result = wf_tsan_run(av, cfg->tmp_dir, log, NULL, 0u, "buster-wf-cc on sqlite3.c");
+    }
+    static const char* const targets[4] = { NULL, "4096", "24576", "49152" };
+    for (uint32_t ti = 0u; ti < 4u && result; ti += 1u)
+    {
+        char* av[16];
+        uint32_t k = 0u;
+        av[k++] = (char*)cfg->wf_tsan_bin;
+        av[k++] = "--wf-pipe";
+        if (targets[ti] != NULL)
+        {
+            av[k++] = "--tile-target";
+            av[k++] = (char*)targets[ti];
+        }
+        av[k++] = "-w";
+        av[k++] = "-c";
+        av[k++] = sql_inc;
+        av[k++] = sql_c;
+        av[k++] = "-o";
+        av[k++] = pipe_o;
+        av[k] = NULL;
+        (void)unlink(pipe_o);
+        result = wf_tsan_run(av, cfg->tmp_dir, log, env, env_cnt, "sqlite3.c --wf-pipe under TSan");
+        if (result && !wf_files_equal(ref_o, pipe_o))
+        {
+            fprintf(stderr, "[tsan] FAIL: sqlite3.c --wf-pipe%s%s differs from buster-wf-cc's object\n", targets[ti] != NULL ? " --tile-target " : "",
+                    targets[ti] != NULL ? targets[ti] : "");
+            result = false;
+        }
+    }
+
+    // Lua: buster-wf-cc's batch as the reference, each unit alone through the pipeline.
+    char* lua_files[128];
+    const uint32_t lua_cnt = result ? wf_collect_lua_files(cfg, lua_files, 128u) : 0u;
+    char ref_dir[PATH_MAX + 32];
+    char pipe_dir[PATH_MAX + 32];
+    snprintf(ref_dir, sizeof(ref_dir), "%s/tsan_ref_lua", cfg->tmp_dir);
+    snprintf(pipe_dir, sizeof(pipe_dir), "%s/tsan_pipe_lua", cfg->tmp_dir);
+    if (result && (lua_cnt < 30u || !wf_mkdir_p(ref_dir) || !wf_mkdir_p(pipe_dir)))
+    {
+        fprintf(stderr, "[tsan] FAIL: %u Lua units in %s, or no directories for their objects\n", lua_cnt, cfg->lua_src);
+        result = false;
+    }
+    if (result)
+    {
+        char* av[160];
+        uint32_t k = 0u;
+        av[k++] = (char*)cfg->wf_cc_bin;
+        av[k++] = "-w";
+        av[k++] = "-std=gnu99";
+        av[k++] = "-DLUA_COMPAT_5_3";
+        av[k++] = "-DLUA_USE_LINUX";
+        av[k++] = "-c";
+        for (uint32_t i = 0u; i < lua_cnt; i += 1u)
+        {
+            av[k++] = lua_files[i];
+        }
+        av[k] = NULL;
+        result = wf_tsan_run(av, ref_dir, log, NULL, 0u, "buster-wf-cc on Lua's batch");
+    }
+    for (uint32_t i = 0u; i < lua_cnt && result; i += 1u)
+    {
+        const char* base = strrchr(lua_files[i], '/');
+        base = base != NULL ? base + 1 : lua_files[i];
+        const int blen = (int)strlen(base) - 2;
+        char ref_unit[PATH_MAX * 2];
+        char pipe_unit[PATH_MAX * 2];
+        snprintf(ref_unit, sizeof(ref_unit), "%s/%.*s.o", ref_dir, blen, base);
+        snprintf(pipe_unit, sizeof(pipe_unit), "%s/%.*s.o", pipe_dir, blen, base);
+        char* av[] = {
+            (char*)cfg->wf_tsan_bin, "--wf-pipe", "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", "-c", lua_files[i], "-o", pipe_unit, NULL,
+        };
+        result = wf_tsan_run(av, pipe_dir, log, env, env_cnt, base);
+        if (result && !wf_files_equal(ref_unit, pipe_unit))
+        {
+            fprintf(stderr, "[tsan] FAIL: Lua %s --wf-pipe differs from buster-wf-cc's object\n", base);
+            result = false;
+        }
+    }
+    for (uint32_t i = 0u; i < lua_cnt; i += 1u)
+    {
+        free(lua_files[i]);
+    }
+
+    // RAD's raddbg_main.c, both compiles again once if __TIME__ ticked between them.
+    bool rad_equal = false;
+    snprintf(ref_o, sizeof(ref_o), "%s/tsan_ref_rad.o", cfg->tmp_dir);
+    snprintf(pipe_o, sizeof(pipe_o), "%s/tsan_pipe_rad.o", cfg->tmp_dir);
+    for (uint32_t attempt = 0u; attempt < 2u && result && !rad_equal; attempt += 1u)
+    {
+        char* av_ref[64] = { (char*)cfg->wf_cc_bin, "-c", "-w", "-O0", "-mcx16" };
+        (void)wf_rad_args(cfg, av_ref, 5u, "../src/raddbg/raddbg_main.c", ref_o);
+        char* av_pipe[64] = { (char*)cfg->wf_tsan_bin, "--wf-pipe", "-c", "-w", "-O0", "-mcx16" };
+        (void)wf_rad_args(cfg, av_pipe, 6u, "../src/raddbg/raddbg_main.c", pipe_o);
+        result = wf_tsan_run(av_ref, cfg->rad_build, log, NULL, 0u, "buster-wf-cc on raddbg_main.c") &&
+                 wf_tsan_run(av_pipe, cfg->rad_build, log, env, env_cnt, "raddbg_main.c --wf-pipe under TSan");
+        rad_equal = result && wf_files_equal(ref_o, pipe_o);
+    }
+    if (result && !rad_equal)
+    {
+        fprintf(stderr, "[tsan] FAIL: raddbg_main.c --wf-pipe differs from buster-wf-cc's object\n");
+        result = false;
+    }
+    if (result)
+    {
+        printf("  [tsan] TSan clean on --test and --wf-pipe across SQLite (4 tile sizes), Lua 33u alone and RAD raddbg_main; every object buster-wf-cc's\n");
     }
     return result;
 }
@@ -2962,8 +3275,9 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
 {
     bool result = true;
     const bool tile = wf_gate_selected(cfg, "tile");
-    const bool san = wf_gate_selected(cfg, "san");
-    const bool rad = wf_gate_selected(cfg, "rad") || tile || san;
+    const bool san = wf_gate_selected(cfg, "san") || wf_gate_selected(cfg, "msan");
+    const bool tsan = wf_gate_selected(cfg, "tsan");
+    const bool rad = wf_gate_selected(cfg, "rad") || tile || san || tsan;
     char path[PATH_MAX + 64];
     static const char* const scripts[5] = { "arithmetic", "calls", "closures", "strings", "tables" };
     struct
@@ -2973,10 +3287,10 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
         const char* dir;
         const char* file;
     } need[6] = {
-        { tile || san || wf_gate_selected(cfg, "sqlite"), "SQLite (--corpus)", cfg->corpus, "sqlite/sqlite3.c" },
+        { tile || san || tsan || wf_gate_selected(cfg, "sqlite"), "SQLite (--corpus)", cfg->corpus, "sqlite/sqlite3.c" },
         { san || wf_gate_selected(cfg, "musl"), "musl (--corpus)", cfg->corpus, "libc/musl/src/string/strverscmp.c" },
         { san || wf_gate_selected(cfg, "ctest"), "c-testsuite (--ctest)", cfg->ctest, "00001.c" },
-        { tile || san || wf_gate_selected(cfg, "lua"), "Lua (--lua)", cfg->lua_src, "lua.c" },
+        { tile || san || tsan || wf_gate_selected(cfg, "lua"), "Lua (--lua)", cfg->lua_src, "lua.c" },
         { wf_gate_selected(cfg, "lua"), "the Lua scripts (--lua-scripts)", cfg->lua_scripts, NULL },
         { rad, "the RAD Debugger (--rad)", cfg->rad_root, NULL },
     };
@@ -3125,13 +3439,13 @@ int main(int argc, char** argv)
         }
     }
     // Each name --only lists is a gate's or `all`: a misspelt one would otherwise run nothing and pass.
-    static const char* const gate_names[10] = { "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "san" };
+    static const char* const gate_names[12] = { "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "san", "msan", "tsan" };
     for (const char* p = cfg.only; !usage && p != NULL && *p != '\0';)
     {
         const char* const comma = strchr(p, ',');
         const size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
         bool known = false;
-        for (uint32_t g = 0u; g < 10u && !known; g += 1u)
+        for (uint32_t g = 0u; g < 12u && !known; g += 1u)
         {
             known = strlen(gate_names[g]) == len && memcmp(gate_names[g], p, len) == 0;
         }
@@ -3195,13 +3509,15 @@ int main(int argc, char** argv)
         snprintf(cfg.wf_bin, sizeof(cfg.wf_bin), "%s/buster-wf", cfg.tmp_dir);
         snprintf(cfg.wf_cc_bin, sizeof(cfg.wf_cc_bin), "%s/buster-wf-cc", cfg.tmp_dir);
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
+        snprintf(cfg.wf_msan_bin, sizeof(cfg.wf_msan_bin), "%s/buster-wf-msan", cfg.tmp_dir);
+        snprintf(cfg.wf_tsan_bin, sizeof(cfg.wf_tsan_bin), "%s/buster-wf-tsan", cfg.tmp_dir);
 
         const double t_start = wf_now_sec();
         static const struct
         {
             const char* name;
             bool (*fn)(const WfGateCfg*);
-        } gates[9] = {
+        } gates[11] = {
             { "build", wf_gate_build },
             { "self", wf_gate_self },
             { "tile", wf_gate_tile },
@@ -3211,10 +3527,12 @@ int main(int argc, char** argv)
             { "musl", wf_gate_musl },
             { "rad", wf_gate_rad },
             { "san", wf_gate_san },
+            { "msan", wf_gate_msan },
+            { "tsan", wf_gate_tsan },
         };
 
         bool all_ok = true;
-        for (uint32_t g = 0u; g < 9u; g += 1u)
+        for (uint32_t g = 0u; g < 11u; g += 1u)
         {
             if (g > 0u && !wf_gate_selected(&cfg, gates[g].name))
             {
@@ -3222,6 +3540,8 @@ int main(int argc, char** argv)
             }
             if (g == 0u && !wf_gate_selected(&cfg, "build") &&
                 wf_path_exists(cfg.wf_bin) && wf_path_exists(cfg.wf_cc_bin) && wf_path_exists(cfg.wf_san_bin) &&
+                (!wf_gate_selected(&cfg, "msan") || wf_path_exists(cfg.wf_msan_bin)) &&
+                (!wf_gate_selected(&cfg, "tsan") || wf_path_exists(cfg.wf_tsan_bin)) &&
                 (!cfg.ld_build || wf_path_exists(cfg.ld_bin)))
             {
                 continue;
@@ -3239,7 +3559,7 @@ int main(int argc, char** argv)
             }
         }
 
-        for (uint32_t i = 0u; i < 4u; i += 1u)
+        for (uint32_t i = 0u; i < 6u; i += 1u)
         {
             if (wf_build_pending[i] >= 0)
             {

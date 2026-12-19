@@ -35,6 +35,22 @@
 #define BUSTER_WF_LIBC_SYSCALLS 0
 #endif
 
+// The drivers leave by exit_group, past atexit, where LeakSanitizer checks a process: under ASan (or LSan alone) the
+// exit below checks first, as the end of the process would, so that `detect_leaks=1` checks the drivers at all (#5467).
+// The engine's arenas are mmap'd and LeakSanitizer tracks only the allocator's blocks.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
+#define BUSTER_WF_LEAK_CHECK 1
+#include <sanitizer/lsan_interface.h>
+#endif
+#elif defined(__SANITIZE_ADDRESS__)
+#define BUSTER_WF_LEAK_CHECK 1
+#include <sanitizer/lsan_interface.h>
+#endif
+#ifndef BUSTER_WF_LEAK_CHECK
+#define BUSTER_WF_LEAK_CHECK 0
+#endif
+
 // True while glibc has not initialised: set and cleared by the driver that owns the entry point.
 static bool wf_libc_late;
 static void (*wf_libc_late_init)(void);
@@ -325,6 +341,9 @@ static inline pid_t wf_sys_getpid(void)
 
 __attribute__((noreturn)) static inline void wf_sys_exit(int code)
 {
+#if BUSTER_WF_LEAK_CHECK
+    __lsan_do_leak_check();
+#endif
     for (;;)
     {
         (void)wf_sys_call3(SYS_exit_group, code, 0, 0);

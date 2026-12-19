@@ -56,7 +56,11 @@ The wavefront gates' item, `w1` (#5466; [CI guide](ci.md#wavefront-gates-on-host
 same way and has its own evidence: its `buster-wf`, built for the vector target, runs `--test` on that CPU (the
 `self` gate: the engine's own oracle checks, the `>32,768` floating-point cap and the `__LINE__` tile straddle), and
 then the other eight gates, which compare its objects across tile sizes and drivers, and its programs' outputs with
-clang -O0's, on c-testsuite, SQLite, Lua, musl and the RAD Debugger, the ASan+UBSan driver included. As with
+clang -O0's, on c-testsuite, SQLite, Lua, musl and the RAD Debugger, the ASan+UBSan+LSan driver included. Where the
+test job runs the sanitizer configurations (merge-queue candidates and the full scope), the `wavefront` row adds
+`m1` (MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1`
+(ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking
+bit-identical objects against `buster-wf-cc`), each with `sanitizers.sh` probe and report audit (#5467). As with
 `test-link`, this is direct execution evidence for the engine's kernels on that CPU, not a per-kernel counter.
 
 The full suites use the same inventory, sharded by row-specific costs: four
@@ -67,7 +71,7 @@ claim about every kernel or input:
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
 | Linkers and executable writer (`link.c`, `link_program.c`, `foreign*.c`, `executable*.c`) | `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
-| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector` (the `w1` item, #5466) | `buster-wf --test`; byte-identical objects across tile sizes, drivers and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan and the label check over every corpus. |
+| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector` (`w1`, #5466); `--only msan` (`m1`) and `--only tsan` (`t1`) on merge-queue and full runs (#5467) | `buster-wf --test`; byte-identical objects across tile sizes, drivers, `--wf-pipe` and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan+LSan and the label check over every corpus; MSan with origins (including preamble pool fixtures) and TSan on `--wf-pipe` with fatal symbolized probes and report audit. |
 
 There is no scalar host build to fall back to: a host without the predicate
 can't build the compiler. Conversely, `-march=znver5`, `--simd`, and vector

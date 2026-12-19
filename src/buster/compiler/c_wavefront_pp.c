@@ -8365,6 +8365,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         if (!aborted)
         {
             wlen = wf_pp_copy_spliced_cold(src, after_name, line_end, dst, work_cap);
+            // The body's scans load 64 bytes at a time up to its end (wf_scan_string): the 64 bytes after the spliced
+            // copy are zeros, not the stack's or an earlier body's bytes, which MemorySanitizer read as uninitialised
+            // (#5467). Both buffers hold them: the stack's 576 bytes for a copy of at most 510, the arena's 80 more.
+            _mm512_storeu_si512((void*)(dst + wlen), _mm512_setzero_si512());
             work = dst;
         }
     }

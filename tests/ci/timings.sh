@@ -133,6 +133,16 @@ printf 'setup\ncorrectness\nupload\nsetup\n' | cmp - <(cut -f 1 "$work/wavefront
 for name in 'Read the wavefront corpora from the offline bundle' 'Run the wavefront gates' "Preserve the failed wavefront gates' logs and reproducers"; do
     grep -qxF "      - name: $name" .github/workflows/drawn.yml
 done
+# The wavefront sanitizer items' own steps (#5467): the runner's build, the host report and the fatal policy are setup,
+# the MSan and TSan gates and the audit correctness.
+wavefront_sanitizer_steps=("Build the wavefront gates' runner" 'Report sanitizer host kernel, CPU, seccomp and ptrace state of the wavefront item'
+    "Set fatal sanitizer policy and verify the wavefront item's detector" 'Run the wavefront gates under MemorySanitizer'
+    'Run the wavefront gates under ThreadSanitizer on the two-thread pipeline' 'Reject every unexpected sanitizer diagnostic of the wavefront gates')
+printf '%s\n' "${wavefront_sanitizer_steps[@]}" | "$work/timings" --classify > "$work/wavefront-sanitizer-phases"
+printf 'setup\nsetup\nsetup\ncorrectness\ncorrectness\ncorrectness\n' | cmp - <(cut -f 1 "$work/wavefront-sanitizer-phases")
+for name in "${wavefront_sanitizer_steps[@]}"; do
+    grep -qxF "      - name: $name" .github/workflows/drawn.yml
+done
 # List, without failing, every workflow step name that no prefix classifies.
 grep -rhE '^ *- name: ' .github | sed -E "s/^ *- name: *//; s/^\"(.*)\"\$/\\1/; s/^'(.*)'\$/\\1/" | sort -u | "$work/timings" --classify > "$work/workflow-phases"
 awk -F '\t' '$1=="unclassified" {n++; names=names "\n  " $2} END {printf "timings: %d workflow step names unclassified%s\n", n, names}' "$work/workflow-phases"

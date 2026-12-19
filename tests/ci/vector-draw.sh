@@ -919,7 +919,7 @@ p=$saved_prefix
 pass
 # The wavefront gates, one item, w1 (#5466): a job of its own, beside the fuzz campaigns' and the rows', whose records
 # and assignments are its own; its item sets no sanitizer and builds no product.
-export BUSTER_DRAW_ROW=wavefront GITHUB_RUN_ATTEMPT=1
+export BUSTER_DRAW_ROW=wavefront BUSTER_DRAW_CONFIGURATIONS=wavefront GITHUB_RUN_ATTEMPT=1
 saved_prefix=$p
 p=wavefront
 : > "$GITHUB_OUTPUT"
@@ -934,7 +934,26 @@ take 1 1 qualified || { cat "$work/log"; fail "the wavefront candidate that take
 [ "$(setting BUSTER_VECTOR_BUILDER)" = 0 ] && ! grep -q '^BUSTER_SANITIZER=' "$GITHUB_ENV" || fail "the wavefront item sets a sanitizer or builds a product"
 [ "$(setting BUSTER_DRAW_CONFIGURATION)" = wavefront ] || fail "the wavefront item's configuration, which its evidence names"
 grep -qx 'Vector item w1: wavefront, shard 1 of 1' "$work/log" || fail "the wavefront item's line"
-unset BUSTER_DRAW_ROW
+# On runs that run the sanitizer configurations, the wavefront row holds w1, m1 and t1 (#5467): 9 candidates in draw 1,
+# 3 per item, and each sanitizer item names its configuration (`memory` or `thread`).
+export BUSTER_DRAW_CONFIGURATIONS='wavefront memory thread'
+: > "$GITHUB_OUTPUT"
+artifacts "$p-1-probe-1-1-yes" "$p-1-probe-1-2-no" "$p-1-probe-1-4-yes" "$p-1-probe-1-7-yes" "$p-1-probe-1-9-yes" "fuzz-1-probe-1-3-yes"
+jobs 1
+bash "$draw_script" assign 1 9 4 > "$work/log" 2>&1 || { cat "$work/log"; fail "the wavefront sanitizer collector"; }
+[ "$(output name)" = "$p-1-assign-1-w1x1-m1x4-t1x7" ] && [ "$(output count)" = 0 ] || fail "the wavefront sanitizer assignment: $(output name), $(output count)"
+if bash "$draw_script" assign 1 8 4 > "$work/log" 2>&1; then fail "a first draw of the three wavefront items with 8 candidates"; fi
+grep -q 'at least 3 per item (w1 m1 t1)' "$work/log" || fail "the wavefront sanitizer refused draw unexplained"
+artifacts "$p-1-assign-1-w1x1-m1x4-t1x7"
+take 1 4 qualified || { cat "$work/log"; fail "the wavefront MSan candidate that takes m1"; }
+[ "$(setting BUSTER_VECTOR_ITEM)" = m1 ] && [ "$(setting BUSTER_SHARD)" = 1 ] && [ "$(setting BUSTER_VECTOR_SHARDS)" = 1 ] || fail "the wavefront MSan item"
+[ "$(setting BUSTER_VECTOR_BUILDER)" = 0 ] && [ "$(setting BUSTER_DRAW_CONFIGURATION)" = memory ] || fail "the wavefront MSan item's configuration"
+grep -qx 'Vector item m1: memory, shard 1 of 1' "$work/log" || fail "the wavefront MSan item's line"
+take 1 7 qualified || { cat "$work/log"; fail "the wavefront TSan candidate that takes t1"; }
+[ "$(setting BUSTER_VECTOR_ITEM)" = t1 ] && [ "$(setting BUSTER_DRAW_CONFIGURATION)" = thread ] || fail "the wavefront TSan item's configuration"
+grep -qx 'Vector item t1: thread, shard 1 of 1' "$work/log" || fail "the wavefront TSan item's line"
+if BUSTER_DRAW_CONFIGURATIONS='wavefront address' bash "$draw_script" assign 1 3 4 > "$work/log" 2>&1; then fail "an unknown wavefront configuration list was accepted"; fi
+unset BUSTER_DRAW_ROW BUSTER_DRAW_CONFIGURATIONS
 p=$saved_prefix
 pass
 # The build's regressions, three items, each a shard of build_regression.c's checks (#4618): 9 candidates in the first
