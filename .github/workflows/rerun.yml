@@ -3,10 +3,10 @@ name: Re-run hosted setup failures
 # A run of the workflow that runs the hosted correctness rows (9700x.yml, which calls hosted-correctness.yml) that fails
 # in its first attempt only because jobs stopped in setup, before any test ran, is re-run once: its failed jobs, by
 # rerun-failed-jobs (#2276; docs/commands/ci.md, "Setup failures re-run once"). tools/ci/rerun.c decides from the run's
-# jobs and steps and an explicit allowlist of setup steps; tools/ci/rerun.sh fetches them, requests the re-run and
-# notes it in this run's summary and on the pull request or the commit. A test failure, a build failure or a timeout
-# outside setup is never re-run. A second attempt is never re-run automatically, whatever stopped it. Its --self-test
-# checks that this trigger watches every workflow that calls hosted-correctness.yml, by name.
+# jobs and steps and an explicit allowlist of setup steps; its `run` mode fetches them, requests the re-run and notes
+# it in this run's summary and on the pull request or the commit. A test failure, a build failure or a timeout outside
+# setup is never re-run. A second attempt is never re-run automatically, whatever stopped it. Its --self-test checks
+# that this trigger watches every workflow that calls hosted-correctness.yml, by name.
 #
 # workflow_run runs this file and the classifier as the default branch has them, with this repository's token, never a
 # pull request's code. Pull requests from forks and the nightly coordinator's dispatches (whose 9700X work it plans) are
@@ -55,17 +55,16 @@ jobs:
 
       - name: Build the classifier and check its allowlist against the workflows
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/rerun.c -o "$RUNNER_TEMP/rerun"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/rerun.c -o "$RUNNER_TEMP/rerun"
           "$RUNNER_TEMP/rerun" --self-test --root .
 
       - name: Re-run the failed jobs if every job that stopped did so in setup
         env:
           GH_TOKEN: ${{ github.token }}
-          RERUN_TOOL: ${{ runner.temp }}/rerun
           RERUN_RUN: ${{ github.event.workflow_run.id }}
           RERUN_EVENT: ${{ github.event.workflow_run.event }}
           RERUN_SHA: ${{ github.event.workflow_run.head_sha }}
           RERUN_URL: ${{ github.event.workflow_run.html_url }}
           RERUN_NUMBER: ${{ github.event.workflow_run.run_number }}
           RERUN_PULL_REQUEST: ${{ github.event.workflow_run.pull_requests[0].number }}
-        run: bash tools/ci/rerun.sh "$RERUN_RUN" "$RUNNER_TEMP/rerun-run"
+        run: "$RUNNER_TEMP/rerun" run "$RERUN_RUN" "$RUNNER_TEMP/rerun-run"

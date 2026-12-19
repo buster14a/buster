@@ -37,4 +37,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BENCH_REPORT_RUN: ${{ github.event.workflow_run.id }}
           BENCH_REPORT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: bash tools/ci/bench-request.sh report "$RUNNER_TEMP/bench-report" "$BENCH_REPORT_RUN" "$BENCH_REPORT_ATTEMPT"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          "$RUNNER_TEMP/bench-request" report "$RUNNER_TEMP/bench-report" "$BENCH_REPORT_RUN" "$BENCH_REPORT_ATTEMPT"

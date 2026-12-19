@@ -9,12 +9,13 @@ on:
       - '.github/workflows/zen5-bundle.yml'
       - '.github/workflows/prepare-zen5-bundle.yml'
       - 'tools/ci/zen5-*.sh'
+      - 'tools/ci/zen5-*.c'
       - 'tools/ci/measurement-bundle.c'
       - 'tools/ci/zen5-capabilities.c'
-      - 'tools/ci/build-benchmarks.sh'
+      - 'tools/ci/build-benchmarks.c'
       - 'tools/ci/hosted-tools.lock'
-      - 'tools/ci/install-hosted-tools.sh'
-      - 'tests/ci/measurement-bundle.sh'
+      - 'tools/ci/install-hosted-tools.c'
+      - 'tests/ci/measurement-bundle.c'
       - 'tests/ci/zen5-*'
       - 'tests/ci/zen5-*/**'
       - 'build.sh'
@@ -68,7 +69,9 @@ jobs:
           BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare.outputs.producer_attempt }}
           BUSTER_BUNDLE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           BUSTER_BUNDLE_BASE: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
-        run: bash tools/ci/zen5-bundle.sh install "$RUNNER_TEMP/download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/installed"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          "$RUNNER_TEMP/zen5-bundle" install "$RUNNER_TEMP/download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/installed"
       - name: Report hosted preparation and offline verification separately
         run: |
           test "$(head -n 1 "$RUNNER_TEMP/installed/records/head-ownership")" = passed

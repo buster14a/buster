@@ -19,7 +19,7 @@ successful preparation; they never independently fall back to a remote source.
 `build.yml`'s regressions, the one drawn job that holds them (`drawn.yml`'s
 `regressions` row), are their workflow's only consumer, so the `hosted-tools`
 action, given an empty `artifact-name`, runs the same preparation inside that
-job. The 9700X needs only CMake and Ninja: `setup-build-tools.sh` without `BUSTER_HOSTED_RELEASES` acquires each
+job. The 9700X needs only CMake and Ninja: `setup-build-tools.c` without `BUSTER_HOSTED_RELEASES` acquires each
 from the mirror, then upstream, with the same checks.
 
 Preparation verifies the restored cache as the consumers will. Only when it
@@ -43,9 +43,9 @@ The cache key includes the exact lock-file identity and the platform/schema,
 not the Buster revision, shard, sanitizer or optimization mode. Original input
 archives are cached; recipe changes do not make those bytes stale. Restored
 bytes are verified even on an exact key hit, once per runner: the action's
-`hosted-release.sh verify-once` leaves a receipt beside the directory (the
+`hosted-release.c verify-once` leaves a receipt beside the directory (the
 lock's SHA-256 and each input's device, inode, size and modification and change
-times, to the nanosecond), and `setup-hosted.sh` and `install-hosted-tools.sh`,
+times, to the nanosecond), and `setup-hosted.c` and `install-hosted-tools.c`,
 which used to hash the same 1.27 GB twice more, about a second each, take it
 while every input is the file it verified (#4617). Any difference, or no
 receipt (a standalone install), verifies in full again. There are no broad restore keys,
@@ -73,9 +73,9 @@ write denial or eviction does not invalidate a published artifact. If the
 artifact has expired and no valid cache remains, rerun the preparation job (or
 the workflow), not just a consumer. Never remove hash checks to recover a run.
 
-`setup-hosted.sh` installs system packages from the run's offline inputs, with
+`setup-hosted.c` installs system packages from the run's offline inputs, with
 no download ([Offline inputs](#offline-inputs-2275)), and applies the existing
-sysctl policy. `install-hosted-tools.sh` only extracts verified releases into a private
+sysctl policy. `install-hosted-tools.c` only extracts verified releases into a private
 staging tree, checks versions/runtimes and publishes the completed tree. Relative
 linker links survive relocation. A failed extraction publishes no installation.
 The selected compiler, resource directory, runtime/library path and tools remain
@@ -86,15 +86,15 @@ tools, the headers, clang's resource directory and sanitizer runtimes, and
 LLVM's static libraries, which the codegen tools link
 (`cmake/BusterCodegen.cmake`). Clang's own libraries, `libclang-cpp` (the
 pragma oracle's) and clang's static archives (the clang server's, #2071), went
-with the C compile path's tests (#5156): `tests/ci/hosted-tools.sh` checks
+with the C compile path's tests (#5156): `tests/ci/hosted-tools.c` checks
 that the installed tree has LLVM's and Polly's archives and none of clang's
-libraries, and that `hosted-product.sh toolchain-digest` hashes the tree as
+libraries, and that `hosted-product.c toolchain-digest` hashes the tree as
 installed.
 
 For standalone hosted-environment preparation, first prepare a private input
-directory with `hosted-release.sh prepare DIRECTORY` and set
+directory with `hosted-release.c prepare DIRECTORY` and set
 `BUSTER_HOSTED_RELEASES` to it. A set-but-empty or missing input directory is an
-error. The standalone/self-hosted `setup-build-tools.sh` path acquires its
+error. The standalone/self-hosted `setup-build-tools.c` path acquires its
 inputs (mirror, then upstream) when that variable is unset. The 9700X's private cache and
 admission/lock policy are unchanged.
 
@@ -132,7 +132,7 @@ that one transfer. Reduce only after measuring that transfer's cost.
 ### Publication and promotion
 
 `publish-hosted-inputs.yml` is the only writer. It runs on pushes to `main` that
-change the lock, `hosted-release.sh` or itself, and on dispatch, which publishes
+change the lock, `hosted-release.c` or itself, and on dispatch, which publishes
 nothing unless the ref is `main`. It has no `pull_request` trigger, so PR code
 never holds `packages: write`. It runs the fixtures, acquires the inputs from
 the cache or upstream with the mirror disabled, uploads only absent blobs, puts
@@ -142,7 +142,7 @@ an anonymous read and reports whether the package is public. The manifest
 depends only on the inputs, so republishing after a pin change is a no-op with
 the same digest.
 
-1. A reviewed PR changes the component pins (or `hosted-release.sh`) and merges.
+1. A reviewed PR changes the component pins (or `hosted-release.c`) and merges.
 2. The publisher runs on `main`. On the package's first publication, the owner
    sets its visibility to **public** under the organization's packages (a new
    GHCR package may start private; consumers then report `reason=denied`).
@@ -169,7 +169,7 @@ artifact services.
 
 ## Validation and limits
 
-`bash tests/ci/hosted-tools.sh` runs network-free cold/warm, corrupt/missing,
+`clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-tools.c -o /tmp/hosted-tools-fixtures && /tmp/hosted-tools-fixtures` runs network-free cold/warm, corrupt/missing,
 wrong-schema, changed-response, symlink, handoff, relocation and incomplete
 extraction fixtures. A fake registry checks publication (and that republishing
 uploads nothing and keeps the digest), pinned consumption with upstream absent,
@@ -208,15 +208,15 @@ The hosted jobs' other external inputs are acquired once per run too, by the
 same preparation job, and every job reads them with no network. Until this
 change each job fetched them itself, so on 2026-11-11 a 10-minute failure to
 resolve Ubuntu's mirrors failed every hosted job of four main runs in setup.
-`tools/ci/hosted-offline.sh` owns the bundle:
+`tools/ci/hosted-offline.c` owns the bundle:
 
 | Input | Acquired by | Pinned by |
 | --- | --- | --- |
-| apt closure of `setup-hosted.sh`'s packages, and the image's packages it pins exactly or needs above the release's versions | `apt-get install --download-only` and `apt-get download` on the preparation's runner | the package list (in `hosted-offline.sh`) and the runner image |
+| apt closure of `setup-hosted.c`'s packages, and the image's packages it pins exactly or needs above the release's versions | `apt-get install --download-only` and `apt-get download` on the preparation's runner | the package list (in `hosted-offline.c`) and the runner image |
 | The wavefront bundle (#5466, `BUSTER_HOSTED_SET=wavefront`, its own artifact and job): the same closure with the RAD Debugger's build packages added, and `fetch-wavefront.sh`'s corpora in `ci/` | the same, and `fetch-wavefront.sh` allowed to fetch, on the `prepare-wavefront` job's runner | the longer list and the image; the fetch scripts' URLs, commits and SHA-256 digests (`ci-key`) |
 
 The optional ccache 4.14.4 for merge groups' object handoff is not in the
-bundle: `parent-objects.sh prepare` downloads it through `cached-download.sh`,
+bundle: `parent-objects.c prepare` downloads it through `cached-download.c`,
 pinned by the x86-64 glibc release archive's SHA-256 digest, and a product
 builds with the normal compiler where it is unavailable.
 
@@ -227,10 +227,10 @@ records, carried packages among them), and the version of each listed package
 the image already has (`image` records).
 
 **Preparation.** `prepare-hosted-tools.yml` restores one cache,
-`hosted-apt-v3-IMAGEOS-IMAGEVERSION-LIST` (`hosted-offline.sh keys`): the apt
+`hosted-apt-v3-IMAGEOS-IMAGEVERSION-LIST` (`hosted-offline.c keys`): the apt
 closure, which is the image's, since it holds what that image lacks. Version 2
 carries pinned packages (#2974), and version 3 floors (#4650). It then runs
-`hosted-offline.sh prepare`. The closure is first read as a consumer reads it,
+`hosted-offline.c prepare`. The closure is first read as a consumer reads it,
 offline, and acquired only where that fails; the log names its source.
 
 - **Cache hit.** The closure is the cache's, and the job contacts no external
@@ -256,7 +256,7 @@ offline, and acquired only where that fails; the log names its source.
   (`carrying NAME=VERSION`) and why. Before each network attempt, an apt host the runner
   can't resolve is pinned in `/etc/hosts` to the address Cloudflare's
   DNS-over-HTTPS resolver gives it, else Google's. This is the pin
-  `setup-hosted.sh` had (eb105d93), now in the only job that still reaches the
+  `setup-hosted.c` had (eb105d93), now in the only job that still reaches the
   mirrors. It brings in nothing unverified: apt checks the archive's signed
   Release files, and every download keeps its SHA-256.
 
@@ -273,11 +273,11 @@ schedule (05:41 UTC) keeps it fresh.
 **Consumers.** The `hosted-tools` action downloads the companion artifact. It
 reads no cache: the artifact is this run's resolution, so every job of the run
 installs the same versions. It checks the manifest
-(`hosted-offline.sh verify`): the format, the package list, the release and
+(`hosted-offline.c verify`): the format, the package list, the release and
 architecture, every `.deb`'s SHA-256, and no file the manifest doesn't list.
 It then sets `BUSTER_HOSTED_OFFLINE` for every later step.
 
-- `setup-hosted.sh` runs `hosted-offline.sh apt-install`. That is
+- `setup-hosted.c` runs `hosted-offline.c apt-install`. That is
   `apt-get install --no-download --allow-downgrades --no-remove` of the
   manifest's `.debs`, but for those the image keeps newer (see Image
   rollouts), resolved against the installed packages alone: an empty
@@ -349,7 +349,7 @@ Actions caches are immutable, so delete that exact entry to stop reacquiring it
 on every run. A consumer never repairs anything: rerun the workflow, or its
 preparation job, not just a shard.
 
-**Validation.** `bash tests/ci/hosted-offline.sh` takes about 20 s and needs no
+**Validation.** `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-offline.c -o /tmp/hosted-offline-fixtures && /tmp/hosted-offline-fixtures` takes about 20 s and needs no
 network. It stands in for `apt-get`, `apt-cache`, `dpkg-query`, `sudo` and `curl`, uses real
 `.deb`s and Git upstreams, and covers:
 

@@ -5,7 +5,7 @@
 // --self-test exhausts the state space against an explicit list of green cases.
 // This administrative predicate is outside compiler/measurement hot paths.
 //
-// The `evidence` job (tools/ci/nightly.sh) must succeed in every run, and says
+// The `evidence` job (tools/ci/nightly-worker.c) must succeed in every run, and says
 // whether the 9700X job was admitted. On a pull request and a merge-queue
 // candidate, Clang Static Analyzer must pass too, and so must the CI glue
 // fixtures on a candidate and on a pull request whose change selects them;

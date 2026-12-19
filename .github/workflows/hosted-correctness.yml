@@ -33,7 +33,7 @@ permissions:
   contents: read
 
 # The build's settings, the same for the job that builds a shared product and for the shards that run it: the product's
-# identity (tools/ci/hosted-product.sh) includes build.sh's record of them, which each shard compares with its own.
+# identity (tools/ci/hosted-product.c) includes build.sh's record of them, which each shard compares with its own.
 env:
   BUSTER_HOST_ARCH: ${{ inputs.host_arch }}
   BUSTER_SANITIZER: ${{ inputs.sanitizer }}
@@ -49,9 +49,9 @@ env:
   # The prepared offline inputs' handoff, which a feedback record names so that its replay prefers them (#1427).
   BUSTER_FEEDBACK_HOSTED_TOOLS: ${{ inputs.hosted-tools }}
   # The vector row's configurations (#2033): its sanitizers, `none` on a pull request and all four on the runs that run
-  # the sanitizer rows, whose items are one pool (tools/ci/vector-draw.sh). An item is a configuration's initial and its
+  # the sanitizer rows, whose items are one pool (tools/ci/vector-draw.c). An item is a configuration's initial and its
   # shard: `m1` is memory's shard 1 of its 1. They are listed the costliest first, the order in which the collectors
-  # assign them to the fastest qualifying CPUs first (vector-draw.sh's vector_speed, #2658). Each configuration has one
+  # assign them to the fastest qualifying CPUs first (vector-draw.c's vector_speed, #2658). Each configuration has one
   # item since #5464: after #5156, #5383 and #5396 the inventory is 15 headings, about 80 s of a 4-CPU runner's CPU time
   # plain and 134-142 s under a sanitizer (merge-queue run 50355951558), so a configuration's 4 shards left items 1
   # with no command at all while the others each set up a runner for one or two. The single item builds its compiler
@@ -65,7 +65,7 @@ jobs:
   # every feature of host_isa.h's predicate run, and whose configurations' shards (4 each) are one pool of items rather
   # than jobs. A draw starts generic candidates, each of which probes its own runner's CPU and publishes its verdict.
   # The draw's collector, one job, assigns the items still missing, the costliest first across the configurations, to
-  # the qualifying candidates by rank (tools/ci/vector-draw.sh), and the next draw starts candidates for the items
+  # the qualifying candidates by rank (tools/ci/vector-draw.c), and the next draw starts candidates for the items
   # left: 3 per item in the first draw, then 4, 5 and 5 per missing item. A candidate runs the item it was assigned as
   # a shard runs, its configuration's item 1 building the product the others install; the others end within seconds,
   # successfully, as redraws. 4 draws are unrolled here, each with its collector; items without a holder after the last
@@ -104,18 +104,20 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             tools/ci/vector-probe.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
-      # Before the checkout, the probe (tools/ci/vector-probe.c, built by tools/ci/vector-draw.sh with the explicit vector
+      # Before the checkout, the probe (tools/ci/vector-probe.c, built by tools/ci/vector-draw.c with the explicit vector
       # target's flags) asks this CPU and its OS for x86-64-v4's level and every feature host_isa.h's predicate names. A
       # runner that doesn't qualify publishes its verdict and ends, successfully, as a redraw: a rerun of the failed jobs
       # reruns only real failures.
       - name: Probe this runner's CPU for the explicit vector target
         id: probe
-        run: bash .vector-draw-script/tools/ci/vector-draw.sh probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
+        run: |
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+          "$RUNNER_TEMP/vector-draw-bin" probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
 
       # The verdict's artifact, which the draw's collector counts: an artifact's name is no claim (when several jobs
       # upload one name at once, every upload succeeds: .github/workflows/vector-claim-race.yml's control), so the
@@ -131,7 +133,7 @@ jobs:
 
       # The item the draw's collector assigned this candidate gives its configuration (BUSTER_SANITIZER) and its shard
       # (BUSTER_SHARD), which the steps below run; without one, it ends here, successfully, as a redraw. In a rerun of
-      # the failed jobs, a candidate that held an item takes it again (tools/ci/vector-draw.sh, fetched from this commit
+      # the failed jobs, a candidate that held an item takes it again (tools/ci/vector-draw.c, fetched from this commit
       # by the step above).
       - name: Take the vector item the draw assigns, or end as a redraw
         uses: ./.vector-draw-script/.github/actions/vector-runtime
@@ -140,8 +142,7 @@ jobs:
           VERDICT: ${{ steps.probe.outputs.verdict }}
         with:
           script: |
-            cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
-            bash "$RUNNER_TEMP/vector-draw.sh" take "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE" "$VERDICT" "$RUNNER_TEMP/vector-draw/record"
+            "$RUNNER_TEMP/vector-draw-bin" take "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE" "$VERDICT" "$RUNNER_TEMP/vector-draw/record"
             cat "$RUNNER_TEMP/vector-draw/record"
 
       # Every candidate's record, which the verdict reports: its CPU, the probe's verdict and its decision.
@@ -191,7 +192,9 @@ jobs:
 
       - name: Install official Clang 23.1.4 and test tools
         if: env.BUSTER_SHARD != ''
-        run: bash tools/ci/setup-hosted.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
 
       # Before the build or the product's install: the kernel, CPU, seccomp, ptrace and container state that a
       # runner-side sanitizer report (#2060's LeakSanitizer ptrace warning) needs to be traced to its host. It never
@@ -199,14 +202,17 @@ jobs:
       - name: Report sanitizer host kernel, CPU, seccomp and ptrace state
         if: env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none'
         continue-on-error: true
-        run: bash tools/ci/sanitizers.sh host
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" host
 
       # On every shard, a shared row's too: the detectors are proven on the runner that runs the instrumented compiler.
       - name: Set fatal sanitizer policy and verify every enabled detector
         if: env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none'
         run: |
-          bash tools/ci/sanitizers.sh configure "$RUNNER_TEMP/sanitizer-reports"
-          bash tools/ci/sanitizers.sh probe "$RUNNER_TEMP/sanitizer-probes"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
+          "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
       - name: Report host CPU and selected compiler path
         if: env.BUSTER_SHARD != ''
@@ -241,17 +247,19 @@ jobs:
 
       # A merge group's vector configurations, the plain one's builder too (#4617), and a pull request's plain row, which
       # reads the passing queue runs' objects and publishes none. Every item sets the launcher, which the product's
-      # identity covers; item 1 of each restores (tools/ci/parent-objects.sh).
+      # identity covers; item 1 of each restores (tools/ci/parent-objects.c).
       - name: Set up verified first-parent compiler objects
         if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && env.BUSTER_SANITIZER == 'none')) && inputs.host_arch == 'vector' && env.BUSTER_SHARD != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci/parent-objects.sh setup
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-bin"
+          "$RUNNER_TEMP/parent-objects-bin" setup
 
       # A vector configuration's product (#2032): its item 1's holder builds it, on a CPU whose probe qualified (the
       # build runs the executable), and publishes it in this run alone, by a name that holds its attempt and its
       # SHA-256. Every other item waits for it here, after its own setup, and fails without it: when no candidate can
-      # hold item 1, or its holder ended without publishing (tools/ci/vector-draw.sh product). Nothing builds instead.
+      # hold item 1, or its holder ended without publishing (tools/ci/vector-draw.c product). Nothing builds instead.
       - name: Wait for the vector configuration's product
         id: product
         if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'
@@ -259,7 +267,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         with:
-          script: bash tools/ci/vector-draw.sh product "$BUSTER_SANITIZER"
+          script: |
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" product "$BUSTER_SANITIZER"
 
       # The wait returns once download-artifact's own lookup (ListArtifacts by name) serves the product, not when the
       # run's listing first names it, which was about a second earlier (#3301). download-artifact-retry retries transient
@@ -275,34 +285,44 @@ jobs:
       - name: Verify and install the vector configuration's product
         # By the SHA-256 its name holds, with this runner's probe run again: the product's identity includes the target's
         # flags and host_isa.h's macros with them, and the probe's verdict on every feature the target uses
-        # (tools/ci/hosted-product.sh install).
+        # (tools/ci/hosted-product.c install).
         if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'
         env:
           DIGEST: ${{ steps.product.outputs.digest }}
-        run: bash tools/ci/hosted-product.sh install "$RUNNER_TEMP/vector-product-download" "$DIGEST"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-product.c -o "$RUNNER_TEMP/hosted-product"
+          "$RUNNER_TEMP/hosted-product" install "$RUNNER_TEMP/vector-product-download" "$DIGEST"
 
       - name: Build the compiler
         # A native row's shard builds its own, for the CPU it runs on; so does a vector configuration's item 1, on a CPU
-        # its probe qualified, for the configuration's items, which run the executable. tools/ci/feedback.sh records its log, revision, CPU and flags, and a replay script (#1427).
+        # its probe qualified, for the configuration's items, which run the executable. tools/ci/feedback.c records its log, revision, CPU and flags, and a replay script (#1427).
         if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')
-        run: bash tools/ci/feedback.sh build "$RUNNER_TEMP/feedback-build"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/feedback.c -o "$RUNNER_TEMP/feedback"
+          "$RUNNER_TEMP/feedback" build "$RUNNER_TEMP/feedback-build"
 
-      # The vector configuration's item 1 packs its build as a portable row's build job does (tools/ci/hosted-product.sh):
+      # The vector configuration's item 1 packs its build as a portable row's build job does (tools/ci/hosted-product.c):
       # the ownership check on the build's tree, its sanitizer reports so far, then the product with its identity, which
       # it publishes before its own suite runs. Its suite, as its other items', reads the ownership check's pass from the
       # product's record (BUSTER_PRODUCT, which the pack exports): the identity's configure leaves the tree out of date.
       - name: Check unity fixture ownership on the vector build's tree
         if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1'
-        run: bash tools/ci/hosted-product.sh ownership
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-product.c -o "$RUNNER_TEMP/hosted-product"
+          "$RUNNER_TEMP/hosted-product" ownership
 
       - name: Reject sanitizer reports from the vector build and the ownership check
         if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_SANITIZER != 'none'
-        run: bash tools/ci/sanitizers.sh audit "$RUNNER_TEMP/sanitizer-reports"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" audit "$RUNNER_TEMP/sanitizer-reports"
 
       - name: Pack the vector configuration's product with its identity
         id: pack
         if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1'
-        run: bash tools/ci/hosted-product.sh pack "$RUNNER_TEMP/vector-product"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-product.c -o "$RUNNER_TEMP/hosted-product"
+          "$RUNNER_TEMP/hosted-product" pack "$RUNNER_TEMP/vector-product"
 
       - name: Publish the product to the configuration's other items
         if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1'
@@ -333,7 +353,9 @@ jobs:
         id: compiler-objects
         continue-on-error: true
         if: github.event_name == 'merge_group' && env.BUSTER_PARENT_OBJECT_CACHE != '' && env.BUSTER_VECTOR_BUILDER == '1'
-        run: bash tools/ci/parent-objects.sh publish
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-bin"
+          "$RUNNER_TEMP/parent-objects-bin" publish
 
       - name: Publish compiler objects for the next queue candidate
         continue-on-error: true
@@ -350,15 +372,17 @@ jobs:
       - name: Confirm the vector kernels run on this CPU
         # The item's evidence that its executable runs the vector path here (#2033): host_isa.h takes the build's target
         # (which configuring requires; #2924), and test-link runs the AVX-512 encoder and name hashing on this CPU against its
-        # semantic checks, which must pass (tools/ci/vector-kernels.sh).
+        # semantic checks, which must pass (tools/ci/vector-kernels.c).
         if: env.BUSTER_SHARD != ''
-        run: bash tools/ci/vector-kernels.sh "$RUNNER_TEMP/vector-draw"
+        run: clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-kernels.c -o "$RUNNER_TEMP/vector-kernels" && "$RUNNER_TEMP/vector-kernels" "$RUNNER_TEMP/vector-draw"
 
       # A stand-in compiler whose kernels' test fails or crashes must leave the item without kernels evidence, which the
-      # verdict then fails (tests/ci/vector-seeds.sh, through the real vector-kernels.sh and vector-draw.sh verdict).
+      # verdict then fails (tests/ci/vector-seeds.c, through the real vector-kernels.c and vector-draw.c verdict).
       - name: Prove that a failing or crashing kernel run rejects an assigned item
         if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'
-        run: bash tests/ci/vector-seeds.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/vector-seeds.c -o "$RUNNER_TEMP/vector-seeds"
+          "$RUNNER_TEMP/vector-seeds"
 
       - name: Check constrained arenas
         # On the plain configuration's item 1 (the vector row's `n1` since the hosted native row's removal, #5464; the
@@ -414,15 +438,16 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = merge_group ]; then
               fail_fast=(--fail-fast)
           fi
-          # The full inventory through tools/ci/feedback.sh (#1427), which runs `parallel --github` with these arguments
+          # The full inventory through tools/ci/feedback.c (#1427), which runs `parallel --github` with these arguments
           # and records the exact command, the item's CPU and flags, and its first failure, for the artifact below.
-          bash tools/ci/feedback.sh run "$RUNNER_TEMP/feedback-suite" full --jobs "$(nproc)" --timeout "$timeout" "${fail_fast[@]}" \
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/feedback.c -o "$RUNNER_TEMP/feedback"
+          "$RUNNER_TEMP/feedback" run "$RUNNER_TEMP/feedback-suite" full --jobs "$(nproc)" --timeout "$timeout" "${fail_fast[@]}" \
             --shard "$BUSTER_SHARD/$shards" \
             --costs "tools/ci/costs/$BUSTER_HOST_ARCH-$BUSTER_SANITIZER-O$BUSTER_SANITIZER_OPTIMIZATION.costs"
 
       # The item's feedback records (its build's and its suite's): each with result.tsv, which tells a
       # product failure from an infrastructure failure and an incomplete run, and reproduce.sh, which replays it from a
-      # clean checkout of its revision on a CPU that passes the vector probe (tools/ci/feedback.sh replay).
+      # clean checkout of its revision on a CPU that passes the vector probe (tools/ci/feedback.c replay).
       - name: Preserve exact feedback records and reproductions
         if: ${{ always() && env.BUSTER_SHARD != '' }}
         continue-on-error: true
@@ -437,7 +462,9 @@ jobs:
 
       - name: Reject sanitizer reports even from expected-failure subprocesses
         if: ${{ !cancelled() && env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none' }}
-        run: bash tools/ci/sanitizers.sh audit "$RUNNER_TEMP/sanitizer-reports"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" audit "$RUNNER_TEMP/sanitizer-reports"
 
       - name: Preserve sanitizer diagnostics and detector proofs
         if: ${{ always() && env.BUSTER_SHARD != '' && env.BUSTER_SANITIZER != 'none' }}
@@ -502,7 +529,7 @@ jobs:
   # candidates qualified as items are missing, or every candidate published its verdict or ended (at most 25 minutes);
   # then it assigns, by rank, and publishes the assignment as an artifact whose name holds it, which the candidates
   # wait for. It never waits for an item's tests. Its outputs size the next draw: per item still missing,
-  # BUSTER_DRAW_NEXT candidates. A collector's job name is what tools/ci/vector-draw.sh looks for in a rerun.
+  # BUSTER_DRAW_NEXT candidates. A collector's job name is what tools/ci/vector-draw.c looks for in a rerun.
   collect-1:
     name: Vector draw 1's assignment (Clang 23, ${{ inputs.sanitizer }}, O${{ inputs.optimization }})
     runs-on: ubuntu-26.04
@@ -530,7 +557,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
@@ -541,8 +568,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
-            bash "$RUNNER_TEMP/vector-draw.sh" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
             cat "$RUNNER_TEMP/vector-assignment"
 
       # One upload, by the one job that decides: its name is the assignment.
@@ -719,17 +746,19 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             .github/actions/vector-runtime
             .github/actions/download-artifact-retry
           sparse-checkout-cone-mode: false
 
       # This job starts as the last draw's job ends, sooner than the run's listing names what that job uploaded last
-      # (tools/ci/vector-draw.sh settle): the download lists the run's artifacts once.
+      # (tools/ci/vector-draw.c settle): the download lists the run's artifacts once.
       - name: Wait until the run's listing names the request ledgers the verdict requires
         uses: ./.vector-draw-script/.github/actions/vector-runtime
         with:
-          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle
+          script: |
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" settle
 
       # Every attempt's: a rerun of the failed jobs keeps its earlier attempt's assignments. Not the products
       # (vector-product-...), which only their configurations' items read.
@@ -743,6 +772,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
           rm -rf -- "$GITHUB_WORKSPACE/.vector-draw-script"
-          bash "$RUNNER_TEMP/vector-draw.sh" verdict "$RUNNER_TEMP/vector-records"
+          "$RUNNER_TEMP/vector-draw-bin" verdict "$RUNNER_TEMP/vector-records"

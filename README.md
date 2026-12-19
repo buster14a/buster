@@ -47,7 +47,7 @@ choose explicitly. The build installs nothing and propagates linker failures.
 See [AGENTS.md](AGENTS.md) for test commands and the shared 9700X host lock, and
 [the object writer and linker design](docs/object-writer-and-linker.md).
 
-For the hand-edit loop, `tools/performance/dev.sh` measures builds and
+For the hand-edit loop, `tools/performance/dev.c` measures builds and
 disassembles a function with Zen 4/5 instruction costs, locally or on
 benchpress.
 [Commands and worked example](docs/commands/profiling.md#measuring-a-hand-edit).

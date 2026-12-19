@@ -35,7 +35,9 @@ jobs:
         id: probe
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci/bench-request.sh probe "$RUNNER_TEMP/bench-probe"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          "$RUNNER_TEMP/bench-request" probe "$RUNNER_TEMP/bench-probe"
 
   request:
     needs: probe
@@ -61,7 +63,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BENCH_PROBE_PIN: ${{ needs.probe.outputs.revision_pin }}
-        run: bash tools/ci/bench-request.sh request "$RUNNER_TEMP/bench-request"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          "$RUNNER_TEMP/bench-request" request "$RUNNER_TEMP/bench-request"
       - name: Retain the immutable request data
         if: steps.request.outputs.accepted == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

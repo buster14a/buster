@@ -52,9 +52,13 @@ jobs:
         with:
           artifact-name: ${{ inputs.hosted-tools }}
       - name: Install verified hosted tools
-        run: bash tools/ci/setup-hosted.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
       - name: Prove sysroot isolation and target flag propagation
-        run: bash tests/ci/zen5-sysroot.sh --packages
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-sysroot.c -o "$RUNNER_TEMP/zen5-sysroot-fixtures"
+          "$RUNNER_TEMP/zen5-sysroot-fixtures" --packages
       # The producer installs afresh from verified archives. Do not retain an extra multi-GB fixture installation
       # beside that installation, the normalized bundle, the build outputs and the archive being packed.
       - name: Remove the completed fixture's disposable tool installation
@@ -76,7 +80,8 @@ jobs:
               source="$RUNNER_TEMP/zen5-source"
               git worktree add --detach "$source" "$BUSTER_BUNDLE_HEAD"
           fi
-          bash tools/ci/zen5-bundle.sh prepare "$RUNNER_TEMP/zen5-handoff" "$BASE" "$source"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          "$RUNNER_TEMP/zen5-bundle" prepare "$RUNNER_TEMP/zen5-handoff" "$BASE" "$source"
       # No always(): a cancelled or failed current or base build cannot publish a usable artifact.
       - name: Publish the complete immutable bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

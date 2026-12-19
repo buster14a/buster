@@ -13,7 +13,7 @@ url=${BUSTER_C_TESTSUITE_URL:-https://github.com/c-testsuite/c-testsuite}
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
 git init -q --template= "$destination"
 cache=${BUSTER_CI_CACHE:-}
-# A hosted job's BUSTER_CI_CACHE is the bundle its preparation job acquired (tools/ci/hosted-offline.sh): with
+# A hosted job's BUSTER_CI_CACHE is the bundle its preparation job acquired (tools/ci/hosted-offline.c): with
 # BUSTER_CI_OFFLINE=1 its mirror is used as it is, or this fails; it is never replaced, nor GitHub reached.
 offline=${BUSTER_CI_OFFLINE:-0}
 case "$offline" in

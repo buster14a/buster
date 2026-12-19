@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 name: Vector artifact runtime
-description: Run the vector draw's fixed shell script with this job's artifact-service credentials, without REST artifact polling.
+description: Run the vector draw's fixed commands with this job's artifact-service credentials, without REST artifact polling.
 inputs:
   script:
     description: Static workflow shell source; pass changing values through the step's environment.

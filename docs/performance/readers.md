@@ -18,7 +18,7 @@ explicitly. Original measurement bytes and receipts live in
 ## Native validation
 
 ```sh
-bash tools/performance/build.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o /tmp/buster-performance-build && /tmp/buster-performance-build
 build/performance/bmf --self-test
 build/performance/bmf validate /path/to/manifest.bmf.json \
     --evidence-root /path/to/frozen-performance-checkout
@@ -138,7 +138,7 @@ is static and does not run that server.
 
 ## Paired performance verdicts
 
-Build the first-party `paired` reader with `bash tools/performance/build.sh`.
+Build the first-party `paired` reader with the `tools/performance/build.c` command above.
 It consumes a frozen sampling plan and a v1 benchmark manifest. The plan for
 the nightly and requested SQLite checker comparison, `checker-sqlite.json`,
 went with the C compile path (#5156).

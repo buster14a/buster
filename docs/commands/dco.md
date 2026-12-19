@@ -10,7 +10,7 @@ build/dco audit --base origin/main --head HEAD
 build/dco audit --api-pull pull.json --api-commits commits.json
 build/dco compose
 build/dco uncompose
-sh .githooks/test-sign-off.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .githooks/test-sign-off.c -o /tmp/test-sign-off && /tmp/test-sign-off
 ```
 
 - `status` reports this worktree's effective opt-in, its source and scope, and
@@ -28,7 +28,7 @@ sh .githooks/test-sign-off.sh
 [CONTRIBUTING.md](../../CONTRIBUTING.md) owns the rules: "Automatic mechanics
 and revocation" (the opt-in and its worktree scope), "Existing hooks"
 (composition) and "Auditing sign-offs" (the report and its limits).
-`sh .githooks/test-sign-off.sh` runs every fixture in disposable repositories,
+`.githooks/test-sign-off.c` runs every fixture in disposable repositories,
 in the required `Measurement storage policy` job, the repository's policy
 checks (#2334). It takes a few seconds, so it needs
 no `cores` grant; on the 9700X, run it under the host lock like anything else.

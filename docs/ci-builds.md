@@ -10,11 +10,11 @@ shared host lock.
 
 ## Immutable hosted Zen 5 bundles (#2035)
 
-`tools/ci/zen5-bundle.sh` prepares a separate measurement product on a hosted
+`tools/ci/zen5-bundle.c` prepares a separate measurement product on a hosted
 runner. It retains the existing build barrier below: one current/base batch,
 one base shared by every requested comparison, and the same ordinary
 executables. It does not extend the portable vector
-correctness product's contract (`hosted-product.sh`, #2032).
+correctness product's contract (`hosted-product.c`, #2032).
 
 The [representative Benchpress capture](https://github.com/buster14a/buster-performance/tree/e6cf43e4e19a5d1d7b1f8ceea949fe32ad7b1bae/docs/measurements/zen5-bundle-2035-2026-12-02)
 verified 200 compiler cases and the oracle's version and pragma cases. It
@@ -108,7 +108,7 @@ hold the expanded bundle, runtime installation can use a private directory on
 Benchpress's executable `/tmp` tmpfs after checking its space and available RAM.
 It removes this staging directory before the native suite. The runtime consumers
 release the download and extracted bundle after activation. The sealed runtime
-stays in the job's normal campaign or request cache. `zen5-bundle.sh install` checks the
+stays in the job's normal campaign or request cache. `zen5-bundle install` checks the
 admitted repository/run/producer-attempt/head/base identity. It verifies the
 archive digest, rejects unsafe ustar entries before extraction, and checks
 every file and required resource before an atomic installation. Symlinks,
@@ -131,9 +131,9 @@ It never requests Benchpress. The existing
 3. The trusted generic `zen5-capabilities.c` probe checks the complete pinned
    Clang target's CPUID features and OS vector state before any prepared
    executable runs. It has no production bypass.
-4. `zen5-qualify.sh capture` copies the binaries under the lock, recording
+4. `zen5-qualify.c capture` copies the binaries under the lock, recording
    their identities and a first run of each. It captures the current and base binaries' behavior
-   against their host-built counterparts (`zen5-qualify.sh`'s cases):
+   against their host-built counterparts (`zen5-qualify.c`'s cases):
    `link-foreign` of a program's object and of an object it must refuse
    (`tests/ci/zen5-bundle/`, assembled by clang), and the program's run. It runs from the campaign's saved source tree and uses its verified
    host-built binaries, including when native preparation is resumed. Each
@@ -163,12 +163,13 @@ The installation supplies the admitted identity through `GITHUB_REPOSITORY_ID`,
 `GITHUB_RUN_ID`, `GITHUB_SHA`, `BUSTER_BUNDLE_ATTEMPT` and `BUSTER_BUNDLE_BASE`.
 
 ```sh
-bash tools/ci/zen5-bundle.sh prepare OUTPUT BASE_SHA_OR_none true false
-bash tools/ci/zen5-bundle.sh install DOWNLOAD ARCHIVE_SHA256 IDENTITY_SHA256 OUTPUT
-bash tests/ci/measurement-bundle.sh
-bash tests/ci/zen5-capabilities.sh
-bash tests/ci/zen5-sysroot.sh
-bash tests/ci/zen5-qualify.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o build/zen5-bundle
+build/zen5-bundle prepare OUTPUT BASE_SHA_OR_none true false
+build/zen5-bundle install DOWNLOAD ARCHIVE_SHA256 IDENTITY_SHA256 OUTPUT
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/measurement-bundle.c -o /tmp/measurement-bundle-test && /tmp/measurement-bundle-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o /tmp/zen5-capabilities-test && /tmp/zen5-capabilities-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-sysroot.c -o /tmp/zen5-sysroot-test && /tmp/zen5-sysroot-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-qualify.c -o /tmp/zen5-qualify-test && /tmp/zen5-qualify-test
 ```
 
 The manifest/transport, capability and report fixtures need no target CPU.
@@ -179,7 +180,7 @@ cancellation, descendant cleanup and base-reuse coverage.
 
 ## Selection and reuse
 
-`tools/ci/build-benchmarks.sh` builds the current revision and, where the run
+`tools/ci/build-benchmarks.c` builds the current revision and, where the run
 has a comparison base (`AB_BASE_SHA`: a pull request's, or a requested run's
 paired base for `/bench` and the measurement bundle), that base in a worktree
 pinned to it; the checker comparison (`build.sh shifts
@@ -229,7 +230,7 @@ mean a speedup must be measured; no fixed speedup is claimed here.
 
 ## Regression coverage
 
-Run `bash tests/ci/build-benchmarks.sh`. It builds the small C supervisor and
+Run `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures-test && /tmp/evidence-fixtures-test build-benchmarks`. It builds the small C supervisor and
 probe, checks plans with 1 through 16 physical cores and SMT/socket fixtures,
 proves two builds overlap using a rendezvous rather than a timing threshold,
 and checks a one-core fallback. Disposable Git repositories and toolchain

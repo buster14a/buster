@@ -50,7 +50,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
           BUSTER_ZEN5_BUNDLES: ${{ vars.BUSTER_ZEN5_BUNDLES }}
-        run: bash tools/ci/bench-request.sh admit "$RUNNER_TEMP/bench-admission" "$BENCH_SOURCE_RUN" 1
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          "$RUNNER_TEMP/bench-request" admit "$RUNNER_TEMP/bench-admission" "$BENCH_SOURCE_RUN" 1
 
   claim:
     needs: resolve
@@ -78,7 +80,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
-        run: bash tools/ci/bench-request.sh claim "$RUNNER_TEMP/bench-claim" "$BENCH_SOURCE_RUN" 1
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          "$RUNNER_TEMP/bench-request" claim "$RUNNER_TEMP/bench-claim" "$BENCH_SOURCE_RUN" 1
 
   prepare-zen5:
     needs: [resolve, claim]
@@ -120,7 +124,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
-        run: bash tools/ci/bench-request.sh preflight "$RUNNER_TEMP/bench-install" "$BENCH_SOURCE_RUN" 1
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          "$RUNNER_TEMP/bench-request" preflight "$RUNNER_TEMP/bench-install" "$BENCH_SOURCE_RUN" 1
       - name: Remove what earlier jobs left in /tmp
         # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
         # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
@@ -148,7 +154,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}
-        run: bash tools/ci/zen5-bundle.sh download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          "$RUNNER_TEMP/zen5-bundle" download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
       - name: Verify and activate the admitted runtime
         id: install
         env:
@@ -158,6 +166,7 @@ jobs:
           BUSTER_BUNDLE_HEAD: ${{ needs.resolve.outputs.head }}
           BUSTER_BUNDLE_BASE: ${{ needs.resolve.outputs.base }}
         run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
           cache="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci/requested-bundles"
           mkdir -p -m 700 "$cache"
           # A job can finish or be cancelled before it uploads observations. Bound retention even then.
@@ -168,7 +177,7 @@ jobs:
           git -C "$directory/head" remote add origin https://github.com/buster14a/buster.git
           git -C "$directory/head" fetch --no-tags --no-recurse-submodules --depth=1 origin "$BUSTER_BUNDLE_HEAD" "$BUSTER_BUNDLE_BASE"
           git -C "$directory/head" checkout --detach "$BUSTER_BUNDLE_HEAD"
-          bash tools/ci/zen5-bundle.sh install-runtime "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" \
+          "$RUNNER_TEMP/zen5-bundle" install-runtime "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" \
             "$RUNNER_TEMP/zen5-installed" "$directory/head" "$directory/runtime"
           rm -rf -- "$RUNNER_TEMP/zen5-download" "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-installed.verification.tsv"
           cp -a -- "$directory/runtime/evidence" "$RUNNER_TEMP/bench-install-evidence"
@@ -217,7 +226,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
-        run: bash tools/ci/bench-request.sh preflight "$RUNNER_TEMP/bench-native" "$BENCH_SOURCE_RUN" 1
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-request-worker.c -o "$RUNNER_TEMP/bench-request"
+          "$RUNNER_TEMP/bench-request" preflight "$RUNNER_TEMP/bench-native" "$BENCH_SOURCE_RUN" 1
       - name: Remove what earlier jobs left in /tmp
         # Agent sessions share /tmp, a 31 GB tmpfs with 1,048,576 inodes, with this runner, whose jobs' tests leave
         # their directories there (fixed /tmp/...-XXXXXX templates, not TMPDIR): 2,431 of them, about 7 GB, on
@@ -249,7 +260,10 @@ jobs:
           BUSTER_REQUEST_RUNTIME: ${{ needs.install-zen5.outputs.runtime }}
           BUSTER_REQUEST_RUNTIME_DIGEST: ${{ needs.install-zen5.outputs.runtime_digest }}
         run: |
-          bash tools/ci/bench-run.sh "$RUNNER_TEMP/bench-native/request/request.tsv" \
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-run.c -lm -o "$RUNNER_TEMP/bench-run"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench-run-worker.c -lm -o "$RUNNER_TEMP/bench-run-worker"
+          BENCH_CONTROL="$GITHUB_WORKSPACE" BENCH_PLANNER="$RUNNER_TEMP/bench-run" \
+            "$RUNNER_TEMP/bench-run-worker" run "$RUNNER_TEMP/bench-native/request/request.tsv" \
             "$RUNNER_TEMP/bench-native/request/selection.txt" "$BENCH_GROUP" "$RUNNER_TEMP/bench-output"
       - name: Retain raw observations and incomplete outcomes
         if: always()

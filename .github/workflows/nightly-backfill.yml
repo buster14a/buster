@@ -50,8 +50,9 @@ on:
     paths:
       - '.github/workflows/nightly-backfill.yml'
       - 'tools/ci/nightly.c'
-      - 'tools/ci/nightly.sh'
-      - 'tests/ci/nightly.sh'
+      - 'tools/ci/nightly-worker.c'
+      - 'tests/ci/evidence-fixtures.c'
+      - 'tests/ci/nightly-fixtures.c'
 
 permissions:
   contents: read
@@ -72,7 +73,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test the decisions, and the glue against fixtures, without network access
-        run: bash tests/ci/nightly.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures"
+          "$RUNNER_TEMP/evidence-fixtures" nightly
 
   # A pull request that changes the coordinator plans against the live repository, read-only, as a dry run.
   dry-run:
@@ -95,7 +98,9 @@ jobs:
           NIGHTLY_EPOCH_SINCE: 2 days ago
         # As of 22:10 Europe/Madrid today, after the cycle's 22:00 pin: at any hour, the plan that evening's first
         # step would make.
-        run: NIGHTLY_NOW=$(TZ=Europe/Madrid date -d '22:10' +%s) bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase prepare --mode dry-run
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          NIGHTLY_NOW=$(TZ=Europe/Madrid date -d '22:10' +%s) "$RUNNER_TEMP/nightly-worker" coordinate "$RUNNER_TEMP/nightly" --phase prepare --mode dry-run
       - name: Keep the planned ledger and report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -124,7 +129,7 @@ jobs:
     outputs:
       window: ${{ steps.coordinate.outputs.window }}
       snapshot: ${{ steps.coordinate.outputs.snapshot }}
-      # The dispatches the runs may not show yet, which the window job must not repeat (tools/ci/nightly.sh,
+      # The dispatches the runs may not show yet, which the window job must not repeat (tools/ci/nightly-worker.c,
       # pending_handoff): a job output, which reaches the window job whenever it runs, unlike an artifact.
       pending: ${{ steps.coordinate.outputs.pending }}
     steps:
@@ -140,7 +145,9 @@ jobs:
           # Creates and deletes the nightly/SHA branches alone, when the environment has it (docs/ci.md, "Refused branches").
           NIGHTLY_BRANCH_TOKEN: ${{ secrets.BUSTER_NIGHTLY_BRANCH_TOKEN }}
           MODE: ${{ (github.event_name == 'schedule' && vars.BUSTER_NIGHTLY == 'on') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'run') }}
-        run: bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase prepare --mode "$([ "$MODE" = true ] && echo run || echo dry-run)"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          "$RUNNER_TEMP/nightly-worker" coordinate "$RUNNER_TEMP/nightly" --phase prepare --mode "$([ "$MODE" = true ] && echo run || echo dry-run)"
       - name: Keep the ledger and the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -162,7 +169,7 @@ jobs:
     # GitHub's six hours, nearly: the job starts when the window opens (02:00) and ends once no backlog run could still end
     # by 08:00 (about 07:35, tools/ci/nightly.c, nightly_plan), whether or not a run is in flight, then publishes. The
     # night the clocks go back, the window is 7 hours: after 345 minutes with the window still open, the job hands over
-    # to window-continued (tools/ci/nightly.sh, NIGHTLY_JOB_LIMIT), as the prepare job hands over to this one.
+    # to window-continued (tools/ci/nightly-worker.c, NIGHTLY_JOB_LIMIT), as the prepare job hands over to this one.
     timeout-minutes: 355
     environment: nightly-ledger
     permissions:
@@ -188,7 +195,9 @@ jobs:
           NIGHTLY_SNAPSHOT: ${{ needs.prepare.outputs.snapshot }}
           # Its dispatches the runs may not show yet: without them this job plans nothing.
           NIGHTLY_PENDING: ${{ needs.prepare.outputs.pending }}
-        run: bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase window --mode run
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          "$RUNNER_TEMP/nightly-worker" coordinate "$RUNNER_TEMP/nightly" --phase window --mode run
       - name: Keep the ledger and the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -226,7 +235,9 @@ jobs:
           NIGHTLY_SNAPSHOT: ${{ needs.window.outputs.snapshot || needs.prepare.outputs.snapshot }}
           NIGHTLY_PENDING: ${{ needs.window.outputs.pending }}
           NIGHTLY_SEQUENCE: '20001'
-        run: bash tools/ci/nightly.sh coordinate "$RUNNER_TEMP/nightly" --phase window --mode run
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          "$RUNNER_TEMP/nightly-worker" coordinate "$RUNNER_TEMP/nightly" --phase window --mode run
       - name: Keep the ledger and the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

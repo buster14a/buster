@@ -392,5 +392,5 @@ index](docs/commands/README.md#detailed-sections).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
-- `dev.sh, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
+- `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf, buster-wf-cc, wf_gates, wf_bench` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).

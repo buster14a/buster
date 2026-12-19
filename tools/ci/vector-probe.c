@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The vector draws' probe (#2033, #2924; docs/ci.md, "The vector row"): whether this CPU and its OS enable everything
-// the explicit vector target uses. tools/ci/vector-draw.sh's `probe` builds it with that target's flags
+// the explicit vector target uses. tools/ci/vector-draw.c's `probe` builds it with that target's flags
 // (cmake/BusterSettings.cmake's, by the image's cc: the hosted toolchain isn't installed yet) and runs it before a
 // candidate does anything else. It asks for x86-64-v4's level and every feature host_isa.h's predicate names;
 // __builtin_cpu_supports reads what the OS enables too, so a VM that masks AVX-512 fails it, whatever its model. Its #if
