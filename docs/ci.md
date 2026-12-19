@@ -2188,11 +2188,14 @@ are skipped (`tools/ci/qualification.c`'s `qualification_tests`); a candidate's 
 `Wavefront gates / Vector row verdict (wavefront)` (`tools/ci/nightly.c`), and `stop-wavefront` cancels a failing
 candidate's run. `tools/ci/changes.c` pins the job, its preparation and its steps.
 
-On the 9700X, `benchmark-prepare` runs the same gates natively (`./build/wf_gates`, default `znver5` target and the
-host's pinned corpora) before any benchmark can start. The `wavefront` measurement block and `wf_bench` per-corpus
-tracking use the built `buster-wf-cc` and `wf_bench` binaries, which `build-benchmarks` and the hosted Zen 5 bundle
-produce alongside `build/compiler`, `buster-ld`, `buster-wf` and `wf_gates`; `changes.c`'s `wavefront` benchmark
-selects them for Wavefront-only changes and skips linker-only changes.
+On the 9700X, `benchmark-prepare` stages `fetch-wavefront.sh`'s input layout into the immutable campaign directory
+from the runner's verified cache (reusing `/var/lib/buster-9700x/corpora/preprocessor-391e729af658` as the corpus
+when present) and runs `./build/wf_gates --inputs <campaign>/wavefront-inputs` with the default `znver5` target before
+any benchmark can start. The `wavefront` measurement block reads the same staged corpora for `wf_bench` (using the
+host's system RAD headers when the staged checkout has no frozen `headers/`), with the built `buster-wf-cc` and
+`wf_bench` binaries that `build-benchmarks` and the hosted Zen 5 bundle produce alongside `build/compiler`,
+`buster-ld`, `buster-wf` and `wf_gates`; `changes.c`'s `wavefront` benchmark selects them for Wavefront-only changes
+and skips linker-only changes.
 
 ## Hosted toolchain delivery
 

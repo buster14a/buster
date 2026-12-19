@@ -1129,17 +1129,33 @@ jobs:
           taskset -c 0-7 "$BUSTER_COMPILER" parallel --github --jobs 8 --timeout 600 < "$suite"
           printf 'native=passed\n' >> "$GITHUB_OUTPUT"
 
+      - name: Stage pinned Wavefront corpora for native gates and benchmark
+        # fetch-wavefront.sh's layout: corpus, c-testsuite, lua and raddebugger under one directory. The runner's
+        # verified cache holds the archives and mirrors; reuse the 9700X's pinned corpus rather than extracting a copy,
+        # and keep the staged directory in the immutable campaign directory for the benchmark blocks.
+        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
+        shell: campaign-step {0}
+        run: |
+          inputs="$BUSTER_CAMPAIGN_DIRECTORY/wavefront-inputs"
+          rm -rf -- "$inputs"
+          if [ -d /var/lib/buster-9700x/corpora/preprocessor-391e729af658 ]; then
+              BUSTER_WAVEFRONT_CORPUS_SOURCE=/var/lib/buster-9700x/corpora/preprocessor-391e729af658 \
+                  bash tools/ci/fetch-wavefront.sh "$inputs"
+          else
+              bash tools/ci/fetch-wavefront.sh "$inputs"
+          fi
+
       - name: Run native wavefront gates before benchmarks
         id: native_wavefront
         # The Wavefront gates' nine checks run on the 9700X before any measurement: build, self, tile, ctest, sqlite,
-        # lua, musl, rad and san, with the tree's znver5 drivers and the 9700X's pinned corpora. About 15 seconds under
+        # lua, musl, rad and san, with the tree's znver5 drivers and the staged pinned corpora. About 15 seconds under
         # the lock; a failed gate blocks every benchmark block.
         if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
         shell: campaign-step {0}
         run: |
           printf 'native_wavefront=started\n' >> "$GITHUB_OUTPUT"
           if [ -n "${BUSTER_BUNDLE_RUNTIME_DIGEST:-}" ]; then export BUSTER_PRODUCT="$BUSTER_BENCHMARK_BUILDS"; fi
-          ./build/wf_gates
+          ./build/wf_gates --inputs "$BUSTER_CAMPAIGN_DIRECTORY/wavefront-inputs"
           printf 'native_wavefront=passed\n' >> "$GITHUB_OUTPUT"
 
       - name: Seal prepared executables and the complete case inventory
@@ -1504,10 +1520,11 @@ jobs:
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           tmp="$(mktemp -d /dev/shm/wavefront-bench.XXXXXX)"
           trap 'rm -rf -- "$tmp"' EXIT
-          corpus="${BUSTER_WAVEFRONT_CORPUS:-/var/lib/buster-9700x/corpora/preprocessor-391e729af658}"
-          lua_src="${BUSTER_WAVEFRONT_LUA:-$HOME/buster-fast-bench/wf-m1/corpora/lua-5.4.8/src}"
-          ctest="${BUSTER_WAVEFRONT_CTEST:-$HOME/buster-fast-bench/wf-c-testsuite/tests/single-exec}"
-          rad_root="${BUSTER_WAVEFRONT_RAD:-$HOME/buster-fast-bench/wf-vs-tape-agy/rad/raddebugger-tape-5b0d5f6}"
+          inputs="${BUSTER_CAMPAIGN_DIRECTORY:-}/wavefront-inputs"
+          corpus="${BUSTER_WAVEFRONT_CORPUS:-$inputs/corpus}"
+          lua_src="${BUSTER_WAVEFRONT_LUA:-$inputs/lua/src}"
+          ctest="${BUSTER_WAVEFRONT_CTEST:-$inputs/c-testsuite/tests/single-exec}"
+          rad_root="${BUSTER_WAVEFRONT_RAD:-$inputs}"
           reps="${BENCH_WAVEFRONT_REPS:-${BUSTER_WAVEFRONT_REPS:-11}}"
           pair_mode="${BENCH_WAVEFRONT_MODE:-}"
           head_cc="$PWD/build/buster-wf-cc"
@@ -1542,7 +1559,27 @@ jobs:
           ct_files=()
           while IFS= read -r file; do ct_files+=("$file"); done < <(find "$ctest" -maxdepth 1 -type f -name '*.c' | LC_ALL=C sort)
           [ "${#ct_files[@]}" -eq 220 ] || { echo "wavefront bench: expected 220 c-testsuite units, got ${#ct_files[@]}" >&2; exit 1; }
-          rad_flags=(-c -w -O0 -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '-DBUILD_GIT_HASH="5b0d5f6"' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system)
+          rad_tree="$rad_root/raddebugger"
+          if [ ! -d "$rad_tree" ]; then
+              rad_tree="$rad_root"
+          fi
+          rad_build="$rad_tree/build"
+          mkdir -p "$rad_build"
+          rad_inc=(-nostdinc -I../src -I../local)
+          if [ -d "$rad_root/headers/gui" ]; then
+              rad_inc+=(-I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system)
+          else
+              freetype_cflags="$(pkg-config --cflags freetype2 2>/dev/null || true)"
+              for flag in $freetype_cflags; do
+                  rad_inc+=("$flag")
+              done
+              clang_resource="${BUSTER_CLANG_RESOURCE_DIR:-$(clang -print-resource-dir 2>/dev/null || true)}"
+              if [ -n "$clang_resource" ]; then
+                  rad_inc+=(-isystem "$clang_resource/include")
+              fi
+              rad_inc+=(-isystem /usr/include/x86_64-linux-gnu -isystem /usr/include)
+          fi
+          rad_flags=(-c -w -O0 -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '-DBUILD_GIT_HASH="5b0d5f6"' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 "${rad_inc[@]}")
           run_bench() {
               local label=$1 bytes=$2 cwd=$3
               shift 3
@@ -1561,9 +1598,9 @@ jobs:
           run_bench lua33 0 "$tmp/lua" -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c "${lua_files[@]}"
           run_bench musl1336 0 "$tmp/musl" -w -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 "-I$corpus/libc/musl/arch/x86_64" "-I$corpus/libc/musl/arch/generic" "-I$corpus/musl-generated/obj/src/internal" "-I$corpus/libc/musl/src/include" "-I$corpus/libc/musl/src/internal" "-I$corpus/musl-generated/obj/include" "-I$corpus/libc/musl/include" -c "${musl_files[@]}"
           run_bench ctest220 0 "$tmp/ctest" -w -c "${ct_files[@]}"
-          run_bench raddbg 0 "$rad_root/raddebugger/build" "${rad_flags[@]}" ../src/raddbg/raddbg_main.c -o "$tmp/rad/raddbg.o"
-          run_bench radbin 0 "$rad_root/raddebugger/build" "${rad_flags[@]}" ../src/radbin/radbin_main.c -o "$tmp/rad/radbin.o"
-          run_bench lnk 0 "$rad_root/raddebugger/build" "${rad_flags[@]}" ../src/linker/lnk.c -o "$tmp/rad/lnk.o"
+          run_bench raddbg 0 "$rad_build" "${rad_flags[@]}" ../src/raddbg/raddbg_main.c -o "$tmp/rad/raddbg.o"
+          run_bench radbin 0 "$rad_build" "${rad_flags[@]}" ../src/radbin/radbin_main.c -o "$tmp/rad/radbin.o"
+          run_bench lnk 0 "$rad_build" "${rad_flags[@]}" ../src/linker/lnk.c -o "$tmp/rad/lnk.o"
 
       - name: Seal the block or retain its incomplete outcome
         id: campaign_finish

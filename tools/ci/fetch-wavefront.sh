@@ -15,7 +15,13 @@ mkdir -p -- "$destination"
 for name in corpus c-testsuite lua raddebugger; do
     [ ! -e "$destination/$name" ] || { printf 'fetch-wavefront.sh: %s already exists\n' "$destination/$name" >&2; exit 1; }
 done
-bash "$here/fetch-corpus.sh" "$destination/corpus"
+if [ -n "${BUSTER_WAVEFRONT_CORPUS_SOURCE:-}" ]; then
+    # The 9700X already has the pinned corpus; link it rather than extracting another copy into the campaign directory.
+    test -d "$BUSTER_WAVEFRONT_CORPUS_SOURCE" || { printf 'fetch-wavefront.sh: corpus source is not a directory: %s\n' "$BUSTER_WAVEFRONT_CORPUS_SOURCE" >&2; exit 1; }
+    ln -s -- "$BUSTER_WAVEFRONT_CORPUS_SOURCE" "$destination/corpus"
+else
+    bash "$here/fetch-corpus.sh" "$destination/corpus"
+fi
 bash "$here/fetch-c-testsuite.sh" "$destination/c-testsuite"
 bash "$here/fetch-raddebugger.sh" "$destination/raddebugger"
 # Lua 5.4.8, the version wf_gates' lua, tile and san gates were checked against (#4961). The archive is verified before
