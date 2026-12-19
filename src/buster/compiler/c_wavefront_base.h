@@ -2122,7 +2122,34 @@ struct WfEngine
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
     // (#5495). At the end, so that no other member moves.
     uint16_t switch_wide;
+    // Where each i64/f64 pool entry's literal is spelled in eng->src, for `#` and `##` (#5448): the offset in the low
+    // half, and in the high half warm_reset_count + 1 of the unit that wrote it, so an entry written by an earlier unit,
+    // a copy or an entry with no spelling (0) is not read. At the struct tail so hot field offsets stay unchanged.
+    uint64_t* i64_src;
+    uint64_t* f64_src;
 };
+
+// Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
+static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
+{
+    arr[id] = ((uint64_t)(eng->warm_reset_count + 1u) << 32) | (uint64_t)off;
+}
+
+// off when the n bytes at text are also the bytes at eng->src[off], which then spells that literal; else UINT32_MAX.
+// A directive's tokens may be lexed from a copy of the line (#5448).
+static inline uint32_t wf_lit_src_at(const WfEngine* eng, const uint8_t* text, uint32_t off, uint32_t n)
+{
+    const bool same = (uint64_t)off + n <= eng->src_arena_cap && memcmp(text, eng->src + off, n) == 0;
+    return same ? off : UINT32_MAX;
+}
+
+// Whether pool entry id of arr has a spelling this unit recorded; stores its offset to *off.
+static inline bool wf_lit_src_get(const WfEngine* eng, const uint64_t* arr, uint32_t id, uint32_t* off)
+{
+    const uint64_t v = arr[id];
+    *off = (uint32_t)v;
+    return (uint32_t)(v >> 32) == eng->warm_reset_count + 1u;
+}
 
 #define BUSTER_WF_PMUT_STRUCTS       (UINT32_C(1) << 0)
 #define BUSTER_WF_PMUT_LAZY_STRUCTS  (UINT32_C(1) << 1)

@@ -671,6 +671,10 @@ compiled them all.
   - `str_int.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a hex, octal or binary constant
     written in an argument right after a punctuator keeps its spelling: `wf_pp_spell_int_src_cold` reads it from the
     source when its value matches the token's, which holds only the value.
+  - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
+    pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant) keeps its exact
+    spelling at every macro level. The pool entry records where the literal is spelled (`eng->i64_src`,
+    `eng->f64_src`, tagged with the unit that wrote it), and `wf_pp_spell_tok_cold` copies it from there.
   - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
     `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
     so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
