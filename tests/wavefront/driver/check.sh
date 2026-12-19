@@ -83,6 +83,15 @@ done
 for drv in "$cc" "$wf"; do
     if "$drv" -c t.c -o 2> /dev/null; then fail "$(basename "$drv") accepted -o without its operand"; fi
 done
+for opt in -I -D -U -include -iquote -isystem -idirafter -MF -MT -MQ -x; do
+    for drv in "$cc" "$wf"; do
+        if "$drv" -c t.c "$opt" > err.txt 2>&1; then
+            fail "$(basename "$drv") accepted $opt without its operand"
+        elif ! grep -qF -- "'$opt'" err.txt; then
+            fail "$(basename "$drv") missing operand for $opt did not name it: $(head -1 err.txt)"
+        fi
+    done
+done
 
 # 2. Ignored options: the object is byte-identical. Values: clang's.
 "$cc" -c t.c -o base.o
@@ -198,6 +207,27 @@ for drv in "$cc" "$wf"; do
     [ -z "$(ls ./*.wftmp* 2> /dev/null)" ] || fail "$(basename "$drv") left a temporary depfile"
 done
 if "$cc" -c -MD -MF x.d u1.c u2.c 2> /dev/null; then fail "-MF with two inputs was accepted"; fi
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    echo stale > keep.d
+    echo old > failed.o
+    if "$drv" -c -MD -MF keep.d failing.c -o failed.o 2> /dev/null; then fail "$name compiled failing.c with -MF"; fi
+    [ ! -e keep.d ] || fail "$name left a stale -MF depfile after a failed compile"
+    [ ! -e failed.o ] || fail "$name left a stale object after a failed compile"
+    echo old > missing.o
+    echo stale > missing.d
+    if "$drv" -c -MD missing.c -o missing.o 2> /dev/null; then fail "$name compiled missing.c"; fi
+    [ ! -e missing.d ] || fail "$name left a stale depfile for a missing source"
+    [ ! -e missing.o ] || fail "$name left a stale object for a missing source"
+    echo old > unwritable.o
+    if "$drv" -c -MD -MF . t.c -o unwritable.o 2> /dev/null; then fail "$name accepted directory -MF ."; fi
+    [ ! -e unwritable.o ] || fail "$name left an object after an unwritable depfile destination"
+    mkdir -p dot
+    rm -f dot/.d
+    "$drv" -c -MD t.c -o dot/.hidden || fail "$name failed with -o dot/.hidden"
+    [ -s dot/.d ] || fail "$name -o dot/.hidden did not write dot/.d"
+    rm -rf dot
+done
 
 # 4b. Files a depfile lists that the unit never enters, and -MMD's system headers, against clang (#5301):
 #  - a header __has_include finds, even in an #if operand that is already false, and through a macro;

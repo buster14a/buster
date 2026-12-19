@@ -696,21 +696,28 @@ BUSTER_WF_COLD static void wf_cli_dep_text(WfCliDepWriter* w, const char* s, uin
     }
 }
 
-// A name as make reads it, as clang writes it: '$' doubled, '#' and blanks behind a backslash, and the backslashes
-// before a blank doubled. Returns the length written. Each 64 bytes are one masked load and four compares; a piece
-// without such a byte is one masked store, and one with them goes byte by byte.
-BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char* s, uint32_t len)
+// A name as make reads it, as clang writes it: '$' doubled, '#' and spaces behind a backslash. For a target, the
+// backslashes before a space are doubled; for a prerequisite path, '\' is written as '/'. Returns the length
+// written. Each 64 bytes are one masked load and up to five compares; a piece without such a byte is one masked
+// store, and one with them goes byte by byte.
+BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char* s, uint32_t len, bool slash_path)
 {
     uint32_t written = 0u;
+    const __m512i v_space = _mm512_set1_epi8(' ');
+    const __m512i v_tab = _mm512_set1_epi8('\t');
+    const __m512i v_hash = _mm512_set1_epi8('#');
+    const __m512i v_dollar = _mm512_set1_epi8('$');
+    const __m512i v_backslash = _mm512_set1_epi8('\\');
     for (uint32_t i = 0u; i < len; i += 64u)
     {
         const uint32_t n = len - i < 64u ? len - i : 64u;
         const __mmask64 m = n == 64u ? ~(__mmask64)0 : (((__mmask64)1 << n) - 1u);
         const __m512i v = _mm512_maskz_loadu_epi8(m, s + i);
-        const __mmask64 special = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
-                                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
-                                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#')) |
-                                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('$'))) & m;
+        const __mmask64 special = (_mm512_cmpeq_epi8_mask(v, v_space) |
+                                   (slash_path ? 0u : _mm512_cmpeq_epi8_mask(v, v_tab)) |
+                                   _mm512_cmpeq_epi8_mask(v, v_hash) |
+                                   _mm512_cmpeq_epi8_mask(v, v_dollar) |
+                                   (slash_path ? _mm512_cmpeq_epi8_mask(v, v_backslash) : 0u)) & m;
         if (special == 0u)
         {
             wf_cli_dep_reserve(w, 64u);
@@ -722,13 +729,20 @@ BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char*
         {
             for (uint32_t k = i; k < i + n; k += 1u)
             {
-                const char c = s[k];
-                if (c == ' ' || c == '\t')
+                char c = s[k];
+                if (slash_path && c == '\\')
                 {
-                    for (uint32_t j = k; j > 0u && s[j - 1u] == '\\'; j -= 1u)
+                    c = '/';
+                }
+                if (c == ' ' || (!slash_path && c == '\t'))
+                {
+                    if (!slash_path)
                     {
-                        wf_cli_dep_byte(w, '\\');
-                        written += 1u;
+                        for (uint32_t j = k; j > 0u && s[j - 1u] == '\\'; j -= 1u)
+                        {
+                            wf_cli_dep_byte(w, '\\');
+                            written += 1u;
+                        }
                     }
                     wf_cli_dep_byte(w, '\\');
                     written += 1u;
@@ -751,6 +765,32 @@ BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped(WfCliDepWriter* w, const char*
     return written;
 }
 
+// The length wf_cli_dep_escaped writes for `s`, without writing it.
+BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped_len(const char* s, uint32_t len, bool slash_path)
+{
+    uint32_t written = len;
+    for (uint32_t k = 0u; k < len; k += 1u)
+    {
+        const char c = s[k];
+        if (c == ' ' || (!slash_path && c == '\t'))
+        {
+            written += 1u;
+            if (!slash_path)
+            {
+                for (uint32_t j = k; j > 0u && s[j - 1u] == '\\'; j -= 1u)
+                {
+                    written += 1u;
+                }
+            }
+        }
+        else if (c == '#' || c == '$')
+        {
+            written += 1u;
+        }
+    }
+    return written;
+}
+
 // The depfile of a unit whose object is obj_path: -MF's, or the object's path with its suffix replaced by .d.
 BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_path, char* out, uint32_t cap)
 {
@@ -767,7 +807,7 @@ BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_pat
         {
             at -= 1u;
         }
-        if (at > 0u && obj_path[at - 1u] == '.' && at > 1u && obj_path[at - 2u] != '/')
+        if (at > 0u && obj_path[at - 1u] == '.')
         {
             stem = at - 1u;
         }
@@ -891,6 +931,16 @@ BUSTER_WF_COLD static uint32_t wf_cli_dep_mark_listed(const WfCli* cli, const Wf
     return marked;
 }
 
+// Removes a regular file (or a path that no longer exists); special files such as /dev/null are left alone.
+BUSTER_WF_COLD static void wf_cli_unlink_regular(const char* path)
+{
+    struct stat st;
+    if (path != NULL && path[0] != '\0' && (stat(path, &st) != 0 || S_ISREG(st.st_mode)))
+    {
+        (void)unlink(path);
+    }
+}
+
 // Removes the depfile of a unit that failed, so that no stale rule survives it (as gcc and clang do).
 BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* obj_path)
 {
@@ -898,8 +948,51 @@ BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* o
     {
         char path[1024];
         wf_cli_dep_path(cli, obj_path, path, (uint32_t)sizeof(path));
-        (void)unlink(path);
+        wf_cli_unlink_regular(path);
     }
+}
+
+// Removes a unit's object after a failed compile or depfile write, so no stale or partial output survives.
+BUSTER_WF_COLD static void wf_cli_remove_output(const char* obj_path)
+{
+    if (obj_path != NULL && strcmp(obj_path, "-") != 0 && strcmp(obj_path, "/dev/null") != 0)
+    {
+        wf_cli_unlink_regular(obj_path);
+    }
+}
+
+// Removes the depfile and object of a unit that failed.
+BUSTER_WF_COLD static void wf_cli_remove_failed_unit(const WfCli* cli, const char* obj_path)
+{
+    if (obj_path != NULL)
+    {
+        wf_cli_remove_depfile(cli, obj_path);
+        wf_cli_remove_output(obj_path);
+    }
+    else if (cli->dep_write && cli->dep_path != NULL)
+    {
+        wf_cli_unlink_regular(cli->dep_path);
+    }
+}
+
+// A failed single input before its output path is computed: removes its depfile and default or explicit object.
+BUSTER_WF_COLD static void wf_cli_remove_failed_input(const WfCli* cli, const char* in_file, const char* out_path)
+{
+    char buf[1024];
+    const char* dst = out_path;
+    if (dst == NULL && in_file != NULL)
+    {
+        const char* slash = strrchr(in_file, '/');
+        const char* base = slash != NULL ? slash + 1 : in_file;
+        size_t blen = strlen(base);
+        if (blen >= 2u && base[blen - 2u] == '.' && base[blen - 1u] == 'c')
+        {
+            blen -= 2u;
+        }
+        (void)wf_str_put(buf, (uint32_t)sizeof(buf), wf_str_put(buf, (uint32_t)sizeof(buf), 0u, base, (uint32_t)blen), ".o", 2u);
+        dst = buf;
+    }
+    wf_cli_remove_failed_unit(cli, dst);
 }
 
 // Writes the make rule of a unit compiled into obj_path, after its object: its targets (-MT/-MQ, or the object), then
@@ -924,28 +1017,42 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
     {
         known = known && eng->hdr_cache[hi].path_len != 0u;
     }
+    struct stat dep_st;
+    const bool dep_exists = stat(path, &dep_st) == 0;
+    const bool writable = !dep_exists || access(path, W_OK) == 0;
+    const bool direct = dep_exists && !S_ISREG(dep_st.st_mode);
     if (!known)
     {
         fprintf(stderr, "%s: error: cannot write depfile %s: a header of %s has no recorded path\n", cli->tool, path, in_file);
     }
+    else if (!writable)
+    {
+        fprintf(stderr, "%s: error: cannot write depfile %s\n", cli->tool, path);
+    }
     else
     {
         WfCliDepWriter* const w = &wf_cli_dep_writer;
-        w->fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        w->fd = open(direct ? path : tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
         w->used = 0u;
         w->ok = w->fd >= 0;
         uint32_t columns = 0u;
         if (cli->dep_target_count == 0u)
         {
-            columns = wf_cli_dep_escaped(w, obj_path, (uint32_t)strlen(obj_path));
+            columns = wf_cli_dep_escaped(w, obj_path, (uint32_t)strlen(obj_path), false);
         }
+        bool have_target = false;
         for (uint32_t t = 0u; t < cli->dep_target_count; t += 1u)
         {
             const char* const target = cli->dep_targets[t];
             const uint32_t len = (uint32_t)strlen(target);
-            if (t != 0u)
+            if (!have_target && len == 0u)
             {
-                if (columns + len + 2u > BUSTER_WF_CLI_DEP_COLUMNS)
+                continue;
+            }
+            if (have_target)
+            {
+                const uint32_t next_len = cli->dep_target_quoted[t] ? wf_cli_dep_escaped_len(target, len, false) : len;
+                if (columns + next_len + 2u > BUSTER_WF_CLI_DEP_COLUMNS)
                 {
                     wf_cli_dep_text(w, " \\\n  ", 5u);
                     columns = 2u;
@@ -958,13 +1065,14 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
             }
             if (cli->dep_target_quoted[t])
             {
-                columns += wf_cli_dep_escaped(w, target, len);
+                columns += wf_cli_dep_escaped(w, target, len, false);
             }
             else
             {
                 wf_cli_dep_text(w, target, len);
                 columns += len;
             }
+            have_target = true;
         }
         wf_cli_dep_byte(w, ':');
         columns += 1u;
@@ -989,12 +1097,12 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
                         columns = 2u;
                     }
                     wf_cli_dep_byte(w, ' ');
-                    (void)wf_cli_dep_escaped(w, fp, flen);
+                    (void)wf_cli_dep_escaped(w, fp, flen, true);
                     columns += flen + 1u;
                 }
                 else if (listed && fi != 0u && cli->dep_phony)
                 {
-                    (void)wf_cli_dep_escaped(w, fp, flen);
+                    (void)wf_cli_dep_escaped(w, fp, flen, true);
                     wf_cli_dep_text(w, ":\n", 2u);
                 }
             }
@@ -1008,10 +1116,13 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
         {
             w->ok = false;
         }
-        result = w->ok && rename(tmp, path) == 0;
+        result = w->ok && (direct || rename(tmp, path) == 0);
         if (!result)
         {
-            (void)unlink(tmp);
+            if (!direct)
+            {
+                (void)unlink(tmp);
+            }
             fprintf(stderr, "%s: error: cannot write depfile %s\n", cli->tool, path);
         }
     }
