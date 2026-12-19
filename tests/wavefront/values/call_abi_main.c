@@ -402,6 +402,23 @@ double cl_sat_6gp_8xmm(
            d4 * 4.0 + (double)f5 * 5.0 + d6 * 6.0 + (double)f7 * 7.0;
 }
 
+double cl_sat_6gp_then_sse_agg(
+    int64_t a,
+    int64_t b,
+    int64_t c,
+    int64_t d,
+    int64_t e,
+    int64_t f,
+    F64x2 p,
+    F32x3 q,
+    PadEb0Sse r,
+    Empty emp)
+{
+    (void)emp;
+    return (double)(a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6) +
+           p.a * 7.0 + p.b * 8.0 + (double)q.a * 9.0 + (double)q.b * 10.0 + (double)q.c * 11.0 + r.d * 12.0;
+}
+
 int64_t cl_overflow_7gp(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g)
 {
     return a + b * 2 + c * 3 + d * 5 + e * 7 + f * 11 + g * 13;
@@ -507,7 +524,7 @@ int main(void)
            c_empty,
            (long long)wf_take_big24(wf_make_big24(10, -20, 30), 40));
 
-    printf("c2w_sat: %lld %llu %.4f %.4f %.4f %lld %.4f %llu %.4f %d %d\n",
+    printf("c2w_sat: %lld %llu %.4f %.4f %.4f %.4f %lld %.4f %llu %.4f %d %d\n",
            (long long)wf_sat_6gp(1, -2, 3, -4, 5, -6),
            (unsigned long long)wf_sat_3s8(wf_make_s8(buf, 3u), wf_make_s8(buf + 2, 4u), wf_make_s8(buf + 4, 5u)),
            wf_sat_8xmm(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0),
@@ -523,6 +540,17 @@ int main(void)
                4.5f,
                5.5,
                6.5f),
+           wf_sat_6gp_then_sse_agg(
+               1,
+               2,
+               3,
+               4,
+               5,
+               6,
+               wf_make_f64x2(1.5, 2.5),
+               wf_make_f32x3(0.5f, 1.0f, 1.5f),
+               wf_make_pad_sse(3.5),
+               wf_make_empty(&c_empty)),
            (long long)wf_overflow_7gp(1, 2, 3, 4, 5, 6, 7),
            wf_overflow_9xmm(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0),
            (unsigned long long)wf_nonsplit_gp(1, 2, 3, 4, 5, wf_make_s8(buf, 6u), 77),

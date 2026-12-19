@@ -399,6 +399,23 @@ double wf_sat_6gp_8xmm(
            d4 * 4.0 + (double)f5 * 5.0 + d6 * 6.0 + (double)f7 * 7.0;
 }
 
+double wf_sat_6gp_then_sse_agg(
+    int64_t a,
+    int64_t b,
+    int64_t c,
+    int64_t d,
+    int64_t e,
+    int64_t f,
+    F64x2 p,
+    F32x3 q,
+    PadEb0Sse r,
+    Empty emp)
+{
+    (void)emp;
+    return (double)(a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6) +
+           p.a * 7.0 + p.b * 8.0 + (double)q.a * 9.0 + (double)q.b * 10.0 + (double)q.c * 11.0 + r.d * 12.0;
+}
+
 int64_t wf_overflow_7gp(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g)
 {
     return a + b * 2 + c * 3 + d * 5 + e * 7 + f * 11 + g * 13;
@@ -564,6 +581,31 @@ double wf_drive_saturation_and_overflow(uint8_t* buf, int32_t seed)
         5.5f,
         6.5,
         7.5f);
+    // Regression (#5515): six GP args saturate GP registers (gp0 == 6) before non-leaf SSE-only/empty aggregates.
+    int32_t emp_cnt = 0;
+    acc += cl_sat_6gp_then_sse_agg(
+        s,
+        1,
+        2,
+        3,
+        4,
+        5,
+        wf_make_f64x2(1.25, 2.5),
+        cl_make_f32x3(0.5f, 1.5f, 2.5f),
+        wf_make_pad_sse(3.75),
+        cl_make_empty(&emp_cnt));
+    acc += wf_sat_6gp_then_sse_agg(
+        wf_calc_g(seed),
+        s + 1,
+        2,
+        3,
+        4,
+        5,
+        cl_make_f64x2(2.25, 3.5),
+        wf_make_f32x3(1.5f, 2.5f, 3.5f),
+        cl_make_pad_sse(4.75),
+        wf_make_empty(&emp_cnt));
+    acc += (double)emp_cnt;
     acc += (double)cl_overflow_7gp(s + 1, s + 2, s + 3, s + 4, s + 5, s + 6, wf_calc_g(seed));
     acc += (double)wf_overflow_7gp(wf_calc_g(seed), s + 2, s + 3, s + 4, s + 5, s + 6, s + 7);
     acc += cl_overflow_9xmm(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, (double)s + 9.0);
