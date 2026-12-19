@@ -3171,8 +3171,8 @@ static bool changes_main_policy(Text workflow)
         { 1, BUSTER_CHANGES_HOST_ARCHES },
         { 1, BUSTER_CHANGES_VECTOR_ROWS },
         { 1, "        optimization: [3]" },
-        // The fuzz campaigns draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose one item runs the campaigns
-        // (changes_drawn_policy keeps them, and their fail-fast, in that file; #4616).
+        // The fuzz items draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose two items fl1 and fw1 run the
+        // linker and Wavefront fuzzers (changes_drawn_policy keeps them, and their fail-fast, in that file; #4616, #5468).
         { 2, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
         { 2, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 2, "    uses: ./.github/workflows/drawn.yml" },
@@ -4037,19 +4037,19 @@ static const char* changes_step_holding(const char* after, const char* name, con
 }
 
 // The AVX-512 jobs' draws (.github/workflows/drawn.yml, #2924): its draws are changes_draw_scaffold's; its first draw
-// has 3 candidates per item, which tools/ci/vector-draw.c's table names: a job's one (the fuzz campaigns' one item
-// since #4616), and the build's regressions' three, each running its shard of build_regression.c's checks by the
-// take's count (#4618); and every draw and collector of a job fails fast where its job's workflow did; each job's own steps,
-// between the draw's record and the item's evidence, run only for a candidate that took an item; and its ledgers and
-// verdict are the job's row's. The fuzz row's item runs the three campaigns in one tree for the explicit vector target,
-// in order, between the sanitizers' fatal policy with its detectors' proofs and the audit of every report: the
-// ELF import (fuzz.c), the ELF import's override (entry_override.c) and the crash-replay proof (entry_probe.c), each built
-// on its own entry and checked to run an ordinary command, a later one's build compiling main.c alone; the two fuzzing
-// campaigns with seed 133, the bounded inputs (100,000 on a schedule or dispatch) and the seeds; the proof with its
-// planted abort, its one crash
-// input and its exact replay; a later campaign once the tree is built, after an earlier one's failure too but in a
-// pull request's or merge-queue candidate's job, which fails fast. Every run keeps the campaigns' records, a failed one
-// alone the executables.
+// has 3 candidates per item, which tools/ci/vector-draw.c's table names: a job's one, the fuzz row's two items fl1
+// and fw1 (#5468), and the build's regressions' three, each running its shard of build_regression.c's checks by the
+// take's count (#4618); and every draw and collector of a job fails fast where its job's workflow did; each job's own
+// steps, between the draw's record and the item's evidence, run only for a candidate that took an item; and its
+// ledgers and verdict are the job's row's. The fuzz row's fl1 item runs the expanded linker fuzzer in one tree for the
+// explicit vector target, between the sanitizers' fatal policy with its detectors' proofs and the audit of every
+// report: the default entry (fuzz.c), its override (entry_override.c) and the crash-replay proof (entry_probe.c),
+// each built on its own entry and checked to run an ordinary command, a later one's build compiling main.c alone; the
+// bounded inputs (100,000 on a schedule or dispatch), seeds and the proof with its planted abort and exact replay; a
+// later campaign once the tree is built, after an earlier one's failure too on a scheduled run. The fw1 item builds
+// tools/wavefront/wf_fuzz.c with clang for the same target, seeds it from tests/wavefront, fuzzes it and proves its
+// planted crash preservation and exact replay. Every run keeps the campaigns' records, a failed one alone the
+// executables.
 // The wavefront row's item (#5466) runs wf_gates' every gate for the explicit vector target, without LLVM's static
 // libraries, from its corpora in the row's own offline bundle, and a failed run keeps its working directory.
 #define BUSTER_CHANGES_DRAWN_WORKFLOW ".github/workflows/drawn.yml"
@@ -4057,11 +4057,11 @@ static bool changes_drawn_policy(Text drawn, Text script)
 {
     const char* text = text_terminated(drawn);
     static const char* const required[] = {
-        "\n        candidate: ${{ fromJSON((inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1, 2, 3]') }}\n",
-        "\n      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '3' }}\n",
+        "\n        candidate: ${{ fromJSON((inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]')) }}\n",
+        "\n      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '3') }}\n",
         "\n  BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}\n",
         "\n          TMPDIR=\"$RUNNER_TEMP\" \"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n",
-        "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)\n",
+        "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_SANITIZER_OPTIMIZATION=3 BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)\n",
         "\n  BUSTER_DRAW_ROW: ${{ inputs.row }}\n",
         "\n          ref: ${{ github.sha }}\n          persist-credentials: false\n",
     };
@@ -4077,8 +4077,9 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "        {\n"
         "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n"
         "            configuration_count = 1;\n"
-        "            every_items[0] = format_alloc(\"%s\", \"f1\");\n"
-        "            every_count = 1;\n"
+        "            every_items[0] = format_alloc(\"%s\", \"fl1\");\n"
+        "            every_items[1] = format_alloc(\"%s\", \"fw1\");\n"
+        "            every_count = 2;\n"
         "        }\n";
     static const char regressions_table[] =
         "\n        if (strcmp(draw_row, \"regressions\") == 0)\n"
@@ -4177,48 +4178,61 @@ static bool changes_drawn_policy(Text drawn, Text script)
     gates = changes_step_holding(gates, "Reject every unexpected sanitizer diagnostic of the wavefront gates", wavefront_audit, NULL);
     gates = changes_step_holding(gates, "Preserve the failed wavefront gates' logs and reproducers", wavefront_kept, NULL);
     valid = valid && gates != NULL;
-    // The fuzz campaigns, in their order: each step holds what it must.
+    // The fuzz campaigns, in their order: each step holds what it must. Two items share the row: fl1 runs the
+    // expanded linker fuzzer (default entry, override and planted crash-replay proof) in one tree for the explicit
+    // vector target, and fw1 builds and fuzzes the Wavefront C17 target with the label check and its own planted
+    // crash-replay proof; every campaign step is gated to its item.
     static const char* const policy[] = { "\n          \"$RUNNER_TEMP/sanitizers\" configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
                                           "\n          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
+    static const char* const parent_objects[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && github.event_name == 'merge_group'\n",
+        "\n          \"$RUNNER_TEMP/parent-objects-bin\" setup\n",
+        NULL,
+    };
     static const char* const import_build[] = {
-        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n",
-        "\n          BUSTER_FUZZ_CAMPAIGN: elf-import\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1'\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: linker\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n",
         "\n        run: &fuzz-build |\n",
         "\n          \"$compiler\" --help > \"$campaign/help.txt\"\n",
-        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != elf-import ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
+        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != linker ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
         NULL,
     };
     static const char* const import_run[] = {
-        "\n          BUSTER_FUZZ_CAMPAIGN: elf-import\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: linker\n",
         "\n        run: &fuzz-run |\n",
         "\n          clang -shared -fPIC \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/shared.elf\"\n",
         "\n          clang -c -march=x86-64 \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/object.elf\"\n",
+        "\n          ar rcs \"$campaign/corpus/archive.a\" \"$campaign/seeds/seed-debug.o\"\n",
+        "\n          objcopy --dump-section .debug_info=\"$campaign/seeds/debug.info\" \"$campaign/seeds/seed-debug.o\"\n",
+        "\n          zstd -q -c -- \"$campaign/seeds/debug.info\" > \"$campaign/corpus/debug.zst\"\n",
+        "\n          printf 'SECTIONS { .text : { *(.text*) } }\\n' > \"$campaign/corpus/script.ld\"\n",
         "\n          if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then runs=100000; fi\n",
-        "\n          \"$BUSTER_COMPILER\" --fuzz -seed=133 -runs=\"$runs\" -max_len=4096 -timeout=10 -rss_limit_mb=4096 \\\n"
-        "            -artifact_prefix=\"$campaign/artifacts/\" \"$campaign/corpus\" 2>&1 | tee \"$campaign/fuzzer.log\"\n",
+        "\n          if [ \"$BUSTER_FUZZ_CAMPAIGN\" = linker-override ]; then runs=100; fi\n",
+        "\n          \"$BUSTER_COMPILER\" --fuzz -seed=133 -runs=\"$runs\" -max_len=65536 -timeout=10 -rss_limit_mb=4096 \\\n",
+        "\n            -artifact_prefix=\"$campaign/artifacts/\" \"$campaign/corpus\" 2>&1 | tee \"$campaign/fuzzer.log\"\n",
         "\n              grep -Fq 'Buster fuzz entry: ELF import' \"$campaign/fuzzer.log\"\n",
         NULL,
     };
     static const char* const override_build[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
-        "\n          BUSTER_FUZZ_CAMPAIGN: elf-override\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-linker.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: linker-override\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n",
         "\n        run: *fuzz-build\n",
         NULL,
     };
     static const char* const override_run[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-override.outcome == 'success' }}\n",
-        "\n          BUSTER_FUZZ_CAMPAIGN: elf-override\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-linker-override.outcome == 'success' }}\n",
+        "\n          BUSTER_FUZZ_CAMPAIGN: linker-override\n",
         "\n        run: *fuzz-run\n",
         NULL,
     };
     static const char* const proof_build[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-linker.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n",
         "\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n",
         "\n        run: *fuzz-build\n",
         NULL,
     };
     static const char* const proof[] = {
-        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && steps.fuzz-build-crash-replay-proof.outcome == 'success' }}\n",
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1' && steps.fuzz-build-probe.outcome == 'success' }}\n",
         "\n          printf %s BUSTER_FUZZ_ENTRY_PROBE > \"$campaign/corpus/trigger\"\n",
         "\n          planted \"$BUSTER_COMPILER\" --fuzz -seed=133 -runs=2 -artifact_prefix=\"$campaign/artifacts/\" \\\n",
         "\n          test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer.log\"\n",
@@ -4228,21 +4242,64 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "\n              grep -Fq 'in buster_fuzz_test_input' \"$report\"\n              grep -Fq 'tests/fuzz/entry_probe.c:' \"$report\"\n",
         NULL,
     };
+    static const char* const fuzz_wavefront_build[] = {
+        "\n        id: fuzz-build-wavefront\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fw1'\n",
+        "\n          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)\n",
+        "\n          clang -O0 -g \"${host_flags[@]}\" -fno-strict-aliasing -fsanitize=fuzzer,address,undefined \\\n",
+        "\n            -fno-omit-frame-pointer -DBUSTER_WF_CHECK_LABELS=1 -Wall -Wextra -Werror -Isrc \\\n",
+        "\n            tools/wavefront/wf_fuzz.c -o \"$campaign/wf_fuzz\" -lm 2>&1 | tee \"$campaign/build.log\"\n",
+        "\n          \"$campaign/wf_fuzz\" -help=1 > \"$campaign/help.txt\" 2>&1\n",
+        NULL,
+    };
+    static const char* const fuzz_wavefront_run[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fw1'\n",
+        "\n          done < <(find tests/wavefront -type f \\( -name '*.c' -o -name '*.h' \\) -print0 | sort -z)\n",
+        "\n          if [ \"$GITHUB_EVENT_NAME\" = schedule ] || [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ]; then runs=100000; fi\n",
+        "\n          \"$campaign/wf_fuzz\" -seed=133 -runs=\"$runs\" -max_len=8192 -timeout=5 -rss_limit_mb=4096 \\\n",
+        "\n            -artifact_prefix=\"$campaign/artifacts/\" \"$campaign/corpus\" 2>&1 | tee \"$campaign/fuzzer.log\"\n",
+        NULL,
+    };
+    static const char* const fuzz_wavefront_proof[] = {
+        "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fw1' && steps.fuzz-build-wavefront.outcome == 'success' }}\n",
+        "\n          planted() { env BUSTER_WF_FUZZ_PROBE=1 \\\n",
+        "\n          printf %s BUSTER_FUZZ_ENTRY_PROBE > \"$campaign/proof/corpus/trigger\"\n",
+        "\n          planted \"$campaign/wf_fuzz\" -seed=133 -runs=2 -artifact_prefix=\"$campaign/proof/artifacts/\" \\\n",
+        "\n          test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/proof/fuzzer.log\"\n",
+        "\n          test \"${#artifacts[@]}\" -eq 1\n          cmp \"$campaign/proof/corpus/trigger\" \"${artifacts[0]}\"\n",
+        "\n          test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/proof/fuzzer-replay.log\"\n",
+        "\n          test \"${#reports[@]}\" -eq 2\n",
+        "\n              grep -Fq 'in LLVMFuzzerTestOneInput' \"$report\"\n              grep -Fq 'tools/wavefront/wf_fuzz.c:' \"$report\"\n",
+        NULL,
+    };
     static const char* const audit[] = { "\n        if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}\n",
                                          "\n          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", NULL };
-    static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            ${{ runner.temp }}/fuzz-elf-import\n",
-                                           "\n            ${{ runner.temp }}/fuzz-elf-override\n", "\n            ${{ runner.temp }}/fuzz-crash-replay-proof\n",
-                                           "\n            !${{ runner.temp }}/fuzz-*/compiler\n", "\n            ${{ runner.temp }}/sanitizer-reports\n",
+    static const char* const records[] = { "\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n",
+                                           "\n          name: libfuzzer-${{ env.BUSTER_VECTOR_ITEM }}-${{ github.run_attempt }}\n",
+                                           "\n            ${{ runner.temp }}/fuzz-linker\n",
+                                           "\n            ${{ runner.temp }}/fuzz-linker-override\n",
+                                           "\n            ${{ runner.temp }}/fuzz-crash-replay-proof\n",
+                                           "\n            ${{ runner.temp }}/fuzz-wavefront\n",
+                                           "\n            !${{ runner.temp }}/fuzz-*/compiler\n",
+                                           "\n            !${{ runner.temp }}/fuzz-wavefront/wf_fuzz\n",
+                                           "\n            ${{ runner.temp }}/sanitizer-reports\n",
                                            "\n            ${{ runner.temp }}/sanitizer-probes\n", NULL };
-    static const char* const executables[] = { "\n        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "\n            build/compiler\n",
-                                               "\n            build/compile_commands.json\n", "\n            ${{ runner.temp }}/fuzz-*/compiler\n", NULL };
+    static const char* const executables[] = { "\n        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n",
+                                               "\n          name: libfuzzer-executables-${{ env.BUSTER_VECTOR_ITEM }}-${{ github.run_attempt }}\n",
+                                               "\n            build/compiler\n",
+                                               "\n            build/compile_commands.json\n",
+                                               "\n            ${{ runner.temp }}/fuzz-*/compiler\n",
+                                               "\n            ${{ runner.temp }}/fuzz-wavefront/wf_fuzz\n", NULL };
     const char* campaign = changes_step_holding(text, "Set fatal sanitizer policy and verify detectors", policy, NULL);
-    campaign = changes_step_holding(campaign, "Build the ELF import campaign's entry and check ordinary dispatch", import_build, NULL);
-    campaign = changes_step_holding(campaign, "Fuzz the ELF import with retained seeds and deterministic mutation seed", import_run, NULL);
-    campaign = changes_step_holding(campaign, "Build the ELF import's override's entry and check ordinary dispatch", override_build, NULL);
-    campaign = changes_step_holding(campaign, "Fuzz the ELF import's override with retained seeds and deterministic mutation seed", override_run, NULL);
+    campaign = changes_step_holding(campaign, "Set up verified first-parent compiler objects for the linker fuzzer", parent_objects, NULL);
+    campaign = changes_step_holding(campaign, "Build the linker fuzzer's entry and check ordinary dispatch", import_build, NULL);
+    campaign = changes_step_holding(campaign, "Fuzz the linker with retained seeds and deterministic mutation seed", import_run, NULL);
+    campaign = changes_step_holding(campaign, "Build the linker override's entry and check ordinary dispatch", override_build, NULL);
+    campaign = changes_step_holding(campaign, "Fuzz the linker override with retained seeds and deterministic mutation seed", override_run, NULL);
     campaign = changes_step_holding(campaign, "Build the crash-replay proof's planted entry and check ordinary dispatch", proof_build, NULL);
     campaign = changes_step_holding(campaign, "Prove entry override, crash preservation and exact-input replay", proof, NULL);
+    campaign = changes_step_holding(campaign, "Build the Wavefront C17 fuzzer and check its options", fuzz_wavefront_build, NULL);
+    campaign = changes_step_holding(campaign, "Seed and fuzz the Wavefront C17 compiler with deterministic mutation seed", fuzz_wavefront_run, NULL);
+    campaign = changes_step_holding(campaign, "Prove Wavefront crash preservation and exact-input replay", fuzz_wavefront_proof, NULL);
     campaign = changes_step_holding(campaign, "Reject every unexpected sanitizer diagnostic", audit, NULL);
     campaign = changes_step_holding(campaign, "Preserve every campaign's corpus, crash inputs, logs and reports", records, "\n            build/");
     campaign = changes_step_holding(campaign, "Preserve the failed run's executables and compile commands", executables, NULL);
@@ -4274,11 +4331,12 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         const char* after;
         const char* name;
     } mutants[] = {
-        { 0, "|| '[1, 2, 3]') }}\n", "|| '[1, 2]') }}\n", "a draw of fewer than 3 candidates" },
+        { 0, "|| (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]')) }}\n", "|| (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2]')) }}\n", "a draw of fewer than 3 candidates" },
         { 0, "'[1, 2, 3, 4, 5, 6, 7, 8, 9]'", "'[1, 2, 3, 4, 5, 6, 7, 8]'", "a draw of fewer than 3 candidates per regressions item" },
-        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '3' }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
-        { 0, "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '3'", "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || '2'", "a job's collector waiting for fewer candidates than the draw's" },
-        { 1, "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"f1\");\n            every_count = 1;\n", "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"f1\");\n            every_items[1] = format_alloc(\"%s\", \"f2\");\n            every_count = 1;\n", "the fuzz campaigns drawn as items of their own again" },
+        { 0, "      BUSTER_DRAW_CANDIDATES: ${{ (inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '3') }}\n", "      BUSTER_DRAW_CANDIDATES: '3'\n", "a collector waiting for other candidates than the draw's" },
+        { 0, "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '3')", "(inputs.row == 'regressions' || inputs.configurations == 'wavefront memory thread') && '9' || (inputs.row == 'fuzz' && '6' || '2')", "a job's collector waiting for fewer candidates than the draw's" },
+        { 1, "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"fl1\");\n            every_items[1] = format_alloc(\"%s\", \"fw1\");\n            every_count = 2;\n", "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"fl1\");\n            every_count = 1;\n", "the fuzz campaigns drawn as one item again" },
+        { 0, "|| (inputs.row == 'fuzz' && '[1, 2, 3, 4, 5, 6]' || '[1, 2, 3]')) }}", "|| '[1, 2, 3]') }}", "the fuzz row's two items drawn with three candidates" },
         { 1, "            every_items[0] = format_alloc(\"%s\", \"r1\");\n            every_items[1] = format_alloc(\"%s\", \"r2\");\n            every_items[2] = format_alloc(\"%s\", \"r3\");\n", "            every_items[0] = format_alloc(\"%s\", \"r1\");\n", "the build's regressions drawn as one item again" },
         { 1, "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_items[1] = format_alloc(\"%s\", \"m1\");\n            every_items[2] = format_alloc(\"%s\", \"t1\");\n            every_count = 3;\n", "            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_count = 1;\n", "the wavefront gates without their sanitizer items" },
         { 1, "            else if (strcmp(draw_configurations, \"wavefront memory thread\") == 0)\n            {\n                configurations[0] = format_alloc(\"%s\", \"wavefront\");\n                configurations[1] = format_alloc(\"%s\", \"memory\");\n                configurations[2] = format_alloc(\"%s\", \"thread\");\n                configuration_count = 3;\n            }\n", "            else if (strcmp(draw_configurations, \"wavefront memory thread\") == 0)\n            {\n                configurations[0] = format_alloc(\"%s\", \"wavefront\");\n                configuration_count = 1;\n            }\n", "the wavefront row's sanitizer configurations dropped" },
@@ -4300,11 +4358,11 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "\"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n", "\"$RUNNER_TEMP/build-regression\"\n", "every regressions item running every check" },
         { 0, "--shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"", "--shard \"$BUSTER_SHARD/3\"", "a regressions shard count of the step's own" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address", "settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address", "the fuzz campaigns on the native target" },
-        { 0, "          BUSTER_FUZZ_CAMPAIGN: elf-import\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: elf-import\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the ELF import campaign on another entry" },
-        { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "the ELF override's campaign on another entry" },
+        { 0, "          BUSTER_FUZZ_CAMPAIGN: linker\n          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "          BUSTER_FUZZ_CAMPAIGN: linker\n          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the linker campaign on another entry" },
+        { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "          BUSTER_FUZZ_ENTRY: src/buster/compiler/fuzz.c\n", "the linker override's campaign on another entry" },
         { 0, "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_probe.c\n", "          BUSTER_FUZZ_ENTRY: tests/fuzz/entry_override.c\n", "the crash-replay proof on another entry" },
-        { 0, "      - name: Fuzz the ELF import with retained seeds and deterministic mutation seed\n", "      - name: Fuzz nothing\n", "a missing ELF import campaign" },
-        { 0, "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: *fuzz-run\n", "          BUSTER_FUZZ_CAMPAIGN: elf-override\n        run: true\n", "a missing ELF override's campaign" },
+        { 0, "      - name: Fuzz the linker with retained seeds and deterministic mutation seed\n", "      - name: Fuzz nothing\n", "a missing linker campaign" },
+        { 0, "          BUSTER_FUZZ_CAMPAIGN: linker-override\n        run: *fuzz-run\n", "          BUSTER_FUZZ_CAMPAIGN: linker-override\n        run: true\n", "a missing linker override's campaign" },
         { 0, "      - name: Prove entry override, crash preservation and exact-input replay\n", "      - name: Prove nothing\n", "a missing crash-replay proof" },
         { 0, "test \"$status\" -eq 77\n          grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "grep -Fq 'libFuzzer: deadly signal' \"$campaign/fuzzer-replay.log\"", "a crash proof without its exact replay" },
         { 0, "--fuzz -seed=133 -runs=\"$runs\"", "--fuzz -runs=\"$runs\"", "a campaign without its mutation seed" },
@@ -4312,14 +4370,22 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "          clang -shared -fPIC \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/shared.elf\"\n", "", "a campaign without its shared library seed" },
         { 0, "          \"$compiler\" --help > \"$campaign/help.txt\"\n", "", "a fuzz build that runs no ordinary command" },
         { 0, "! grep -Eq '^build\\.sh: Release: 1 units compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* units compiled, '", "a later campaign that may build the whole tree again" },
-        { 0, "steps.fuzz-build-elf-import.outcome == 'success' && (success()", "steps.fuzz-build-elf-import.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
+        { 0, "steps.fuzz-build-linker.outcome == 'success' && (success()", "steps.fuzz-build-linker.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
         { 0, "(success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "(success() || github.event_name != 'schedule') }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "a merge-queue candidate's campaign after an earlier one's failure" },
-        { 0, "steps.fuzz-build-elf-import.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "steps.fuzz-build-elf-import.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: elf-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
+        { 0, "steps.fuzz-build-linker.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: linker-override", "steps.fuzz-build-linker.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: linker-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the campaigns without their detectors' proofs" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "          true\n", "the campaigns without their reports' audit" },
         { 0, "            ${{ runner.temp }}/sanitizer-probes\n            LICENSE\n", "            ${{ runner.temp }}/sanitizer-probes\n            build/compiler\n            LICENSE\n", "the executable uploaded by every run" },
         { 0, "        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'\n", "the executables uploaded by a passing run" },
         { 0, "            build/compiler\n            build/compile_commands.json\n", "            build/compile_commands.json\n", "a failed run's executable lost" },
+        { 0, "      - name: Build the Wavefront C17 fuzzer and check its options\n", "      - name: Build nothing\n", "a missing Wavefront fuzzer build" },
+        { 0, "-DBUSTER_WF_CHECK_LABELS=1 -Wall", "-DBUSTER_WF_CHECK_LABELS=0 -Wall", "a Wavefront fuzzer without the label check" },
+        { 0, "          done < <(find tests/wavefront -type f", "          done < <(find tests/other -type f", "a Wavefront fuzzer without its corpus" },
+        { 0, "BUSTER_WF_FUZZ_PROBE=1 \\", "BUSTER_WF_FUZZ_PROBE=0 \\", "a Wavefront crash proof without its planted trigger" },
+        { 0, "          ar rcs \"$campaign/corpus/archive.a\"", "          true \"$campaign/corpus/archive.a\"", "a linker campaign without its archive seed" },
+        { 0, "          zstd -q -c --", "          true --", "a linker campaign without its zstd seed" },
+        { 0, "          \"$RUNNER_TEMP/parent-objects-bin\" setup\n", "          true\n", "a linker fuzzer that never restores parent objects" },
+        { 0, "then runs=100; fi", "then runs=10000; fi", "the override campaign as long as the default" },
         { 0, "    strategy:\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}", "    strategy:\n      fail-fast: false", "a candidate's job that doesn't fail fast" },
         { 0, "      - name: Check the build's regressions\n        if: env.BUSTER_SHARD != '' && inputs.row == 'regressions'", "      - name: Check the build's regressions\n        if: inputs.row == 'regressions'", "a job's step in every redraw" },
         { 0, "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'", "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && inputs.row == 'fuzz'", "a job's upload in every redraw" },

@@ -347,16 +347,18 @@ static const uint8_t wf_inv_cc_lut[2][6] = {
 // reaches 256 exactly when some `(` holds the byte 0. wf_structure_tile and its tail fold their `(` bytes into a running
 // unsigned minimum (one masked vpminub per word, no branch) and test it once at the end. The lazy slices
 // (wf_lazy_prepare_tile_slice_cold) copy token ranges these scans already checked and start at depth 0, so a slice
-// cannot wrap where the tile did not.
+// cannot wrap where the tile did not. The lowerer would misread the tile's wrapped depths, so the failure also
+// empties the tile as the brace check does.
 BUSTER_WF_COLD
 static void wf_paren_depth_fail_cold(WfEngine* eng)
 {
     wf_fail_cold(eng, "parentheses nested 256 or more levels deep");
+    eng->tile->count = 0u;
 }
 
-static inline __attribute__((always_inline)) void wf_paren_depth_check(WfEngine* eng, __m512i lp_min)
+static inline __attribute__((always_inline)) void wf_paren_depth_check(WfEngine* eng, __m512i lp_min, uint64_t rp_max_underflow)
 {
-    if (__builtin_expect(_mm512_testn_epi8_mask(lp_min, lp_min) != 0u, 0))
+    if (__builtin_expect(_mm512_testn_epi8_mask(lp_min, lp_min) != 0u || rp_max_underflow != 0u, 0))
     {
         wf_paren_depth_fail_cold(eng);
     }
@@ -437,8 +439,10 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const __m512i fp = _mm512_add_epi8(dp, _mm512_permutexvar_epi8(v_cperm, _mm512_zextsi128_si512(pc4)));
     _mm512_store_si512((void*)(bdepth + i), fb);
     _mm512_store_si512((void*)(pdepth + i), fp);
-    wf_paren_depth_check(eng, _mm512_mask_min_epu8(_mm512_set1_epi8(-1), (__mmask64)((uint64_t)mp_l & vmask), _mm512_set1_epi8(-1), fp));
-    wf_brace_depth_check(eng, _mm512_maskz_mov_epi8((__mmask64)((uint64_t)mb_l & vmask), fb));
+    const __m512i v_all_ones = _mm512_set1_epi8(-1);
+    const uint64_t rp_underflow = (uint64_t)mp_r & (uint64_t)_mm512_cmpeq_epi8_mask(fp, v_all_ones) & (uint64_t)vmask;
+    wf_paren_depth_check(eng, _mm512_mask_min_epu8(v_all_ones, (__mmask64)((uint64_t)mp_l & vmask), v_all_ones, fp), rp_underflow);
+    wf_brace_depth_check(eng, _mm512_maskz_mov_epi8(vmask, fb));
 
     const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
     const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -495,6 +499,8 @@ static void wf_structure_tile(WfEngine* eng)
     uint64_t amp_any = 0u;
     __m512i lp_min = _mm512_set1_epi8(-1);
     __m512i lb_max = _mm512_setzero_si512();
+    uint64_t rp_underflow = 0u;
+    const __m512i v_all_ones = _mm512_set1_epi8(-1);
 
     const uint32_t full_end = count & ~63u;
     uint32_t i = 0u;
@@ -545,7 +551,8 @@ static void wf_structure_tile(WfEngine* eng)
         _mm512_store_si512((void*)(bdepth + i), fb);
         _mm512_store_si512((void*)(pdepth + i), fp);
         lp_min = _mm512_mask_min_epu8(lp_min, mp_l, lp_min, fp);
-        lb_max = _mm512_mask_max_epu8(lb_max, mb_l, lb_max, fb);
+        lb_max = _mm512_max_epu8(lb_max, fb);
+        rp_underflow |= (uint64_t)_mm512_mask_cmpeq_epi8_mask(mp_r, fp, v_all_ones);
 
         const uint64_t m_b0 = (uint64_t)_mm512_testn_epi8_mask(fb, fb);
         const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
@@ -564,7 +571,7 @@ static void wf_structure_tile(WfEngine* eng)
     }
     eng->carry_brace = cb;
     eng->carry_paren = cp;
-    wf_paren_depth_check(eng, lp_min);
+    wf_paren_depth_check(eng, lp_min, rp_underflow);
     wf_brace_depth_check(eng, lb_max);
     if (i < count)
     {
@@ -1602,6 +1609,26 @@ static int64_t wf_const_binop_typed_cold(uint8_t bk, int64_t lv0, uint32_t lty, 
     return wf_const_norm(r, rty);
 }
 
+// A floating constant converted to int64 by an integer constant expression, saturating outside int64's range
+// instead of invoking the undefined float-to-integer conversion (C17 6.3.1.4).
+static inline int64_t wf_const_float_to_i64(double value)
+{
+    int64_t result = 0;
+    if (value >= 9223372036854775808.0)
+    {
+        result = INT64_MAX;
+    }
+    else if (value < -9223372036854775808.0)
+    {
+        result = INT64_MIN;
+    }
+    else if (value == value)
+    {
+        result = (int64_t)value;
+    }
+    return result;
+}
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
 BUSTER_WF_COLD
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
@@ -1653,13 +1680,13 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                         float fv = 0.0f;
                         const uint32_t fb = (uint32_t)eng->f64_pool[fid];
                         memcpy(&fv, &fb, 4u);
-                        vtop = (int64_t)fv;
+                        vtop = wf_const_float_to_i64((double)fv);
                     }
                     else
                     {
                         double dv = 0.0;
                         memcpy(&dv, &eng->f64_pool[fid], 8u);
-                        vtop = (int64_t)dv;
+                        vtop = wf_const_float_to_i64(dv);
                     }
                 }
                 else
@@ -13574,6 +13601,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             bool first_des = true;
                             bool des_frame = true;
                             WfInitFrame* dfr = fr;
+                            const uint32_t des_start = p;
                             while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
                             {
                                 if (!first_des)
@@ -13631,7 +13659,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                         p += 1u;
                                     }
                                     const uint32_t idx_v = di >= 0 ? (uint32_t)di : 0u;
-                                    const uint32_t idx_hi = di_hi >= di ? (uint32_t)di_hi : idx_v;
+                                    const uint32_t idx_hi = (di_hi >= di && di_hi > 0) ? (uint32_t)di_hi : idx_v;
                                     const uint32_t ety = wf_ty_deref_ext(eng, target_ty);
                                     const uint32_t estr = wf_type_byte_size(eng, ety);
                                     target_off += (int32_t)(idx_v * estr);
@@ -13648,6 +13676,12 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                     break;
                                 }
                                 first_des = false;
+                            }
+                            if (p == des_start)
+                            {
+                                wf_fail_cold(eng, "invalid initializer designator");
+                                p = limit;
+                                continue;
                             }
                             if (p < limit && kinds[p] == WF_TOK_ASSIGN)
                             {
@@ -14055,7 +14089,8 @@ static double wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, uint
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    uint32_t p = *pos_io;
+    const uint32_t term_start = *pos_io;
+    uint32_t p = term_start;
     uint32_t casts[16];
     uint32_t cast_count = 0u;
     while (p + 1u < limit && kinds[p] == WF_TOK_LPAREN && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
@@ -14083,7 +14118,8 @@ static double wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, uint
     bool is_unsigned = false;
     int64_t iv = 0;
     double dv = 0.0;
-    if (p + 1u < limit && kinds[p] == WF_TOK_LPAREN && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
+    if (p > term_start && p + 1u < limit && kinds[p] == WF_TOK_LPAREN &&
+        wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
     {
         dv = wf_float_init_cast_term_cold(eng, &p, limit);
         is_int = false;
@@ -16394,6 +16430,7 @@ static uint32_t wf_init_global_step_cold(
             bool first_des = true;
             bool des_frame = true;
             WfInitFrame* dfr = fr;
+            const uint32_t des_start = p;
             while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
             {
                 if (!first_des)
@@ -16451,7 +16488,7 @@ static uint32_t wf_init_global_step_cold(
                         p += 1u;
                     }
                     const uint32_t idx_v = di >= 0 ? (uint32_t)di : 0u;
-                    const uint32_t idx_hi = di_hi >= di ? (uint32_t)di_hi : idx_v;
+                    const uint32_t idx_hi = (di_hi >= di && di_hi > 0) ? (uint32_t)di_hi : idx_v;
                     const uint32_t ety = wf_ty_deref_ext(eng, target_ty);
                     const uint32_t estr = wf_type_byte_size_fast(eng, ety);
                     target_off += idx_v * estr;
@@ -16468,6 +16505,12 @@ static uint32_t wf_init_global_step_cold(
                     break;
                 }
                 first_des = false;
+            }
+            if (p == des_start)
+            {
+                wf_fail_cold(eng, "invalid initializer designator");
+                p = stop_at;
+                continue;
             }
             if (p < limit && kinds[p] == WF_TOK_ASSIGN)
             {
@@ -16822,7 +16865,7 @@ static uint32_t wf_init_global_step_cold(
             }
         }
         const uint32_t val_p = p;
-        for (uint32_t ri = 0u; ri < range_cnt; ri += 1u)
+        for (uint32_t ri = 0u; ri < range_cnt && !eng->failed; ri += 1u)
         {
             p = val_p;
             wf_eval_global_scalar_cold(eng, target_off + ri * range_stride, target_ty, &p, limit);

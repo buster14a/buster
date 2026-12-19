@@ -509,7 +509,7 @@ static inline __attribute__((always_inline)) bool wf_parse_int_3p_fast(const uin
 {
     bool result;
     bool done = false;
-    if (BUSTER_LIKELY(p[0] != '0' && len <= 8u))
+    if (BUSTER_LIKELY(p[0] != '0' && len >= 3u && len <= 8u))
     {
         uint64_t raw;
         memcpy(&raw, p, 8u);
@@ -577,7 +577,7 @@ static inline __attribute__((always_inline)) uint32_t wf_parse_int_2p(const uint
             }
             else
             {
-                if (BUSTER_LIKELY(len <= 8u))
+                if (BUSTER_LIKELY(len >= 2u && len <= 8u))
                 {
                     uint64_t raw;
                     memcpy(&raw, p, 8u);

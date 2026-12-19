@@ -610,6 +610,21 @@ static bool all_lowercase(const char* text)
     return valid;
 }
 
+static size_t item_prefix_length(const char* item)
+{
+    size_t length = 0;
+    while (item[length] >= 'a' && item[length] <= 'z')
+    {
+        length += 1;
+    }
+    return length;
+}
+
+static const char* item_shard_text(const char* item)
+{
+    return item + item_prefix_length(item);
+}
+
 static char* item_configuration(const char* item)
 {
     char* result = format_alloc("%s", "");
@@ -627,9 +642,10 @@ static char* item_configuration(const char* item)
 static long long item_shards(const char* item)
 {
     long long count = 0;
+    const size_t prefix = item_prefix_length(item);
     for (size_t i = 0; i < item_count; i += 1)
     {
-        if (items[i][0] == item[0])
+        if (item_prefix_length(items[i]) == prefix && strncmp(items[i], item, prefix) == 0)
         {
             count += 1;
         }
@@ -1396,6 +1412,10 @@ static bool parse_assignment_suffix(const char* suffix, PairVec* pairs)
             {
                 const char* item_start = at;
                 at += 1;
+                while (*at >= 'a' && *at <= 'z')
+                {
+                    at += 1;
+                }
                 if (!isdigit((unsigned char)*at))
                 {
                     valid = false;
@@ -2364,7 +2384,7 @@ static void take_command(const char* level_text, const char* candidate_text, con
     if (item[0] != 0)
     {
         char* configuration = item_configuration(item);
-        const char* shard_text = item + 1;
+        const char* shard_text = item_shard_text(item);
         long long shards = item_shards(item);
         if (configuration[0] == 0 || !all_digits(shard_text) || strtoll(shard_text, NULL, 10) > shards)
         {
@@ -3742,7 +3762,7 @@ static bool verdict_command(const char* records)
     {
         const char* item = items[i];
         char* configuration = item_configuration(item);
-        const char* shard_text = item + 1;
+        const char* shard_text = item_shard_text(item);
         long long match_count = 0;
         char* holder_level = format_alloc("%s", "");
         char* holder_candidate = format_alloc("%s", "");
@@ -3927,8 +3947,9 @@ static void init_configuration(void)
         {
             configurations[0] = format_alloc("%s", "fuzz");
             configuration_count = 1;
-            every_items[0] = format_alloc("%s", "f1");
-            every_count = 1;
+            every_items[0] = format_alloc("%s", "fl1");
+            every_items[1] = format_alloc("%s", "fw1");
+            every_count = 2;
         }
         else if (strcmp(draw_row, "wavefront") == 0)
         {
@@ -4021,8 +4042,9 @@ static void init_configuration(void)
     for (size_t i = 0; i < every_count; i += 1)
     {
         const char* item = every_items[i];
-        bool valid = strlen(item) >= 2 && item[0] >= 'a' && item[0] <= 'z' && item[1] >= '1' && item[1] <= '9';
-        for (size_t j = 1; valid && item[j] != 0; j += 1)
+        const size_t prefix = item_prefix_length(item);
+        bool valid = prefix >= 1u && item[prefix] >= '1' && item[prefix] <= '9';
+        for (size_t j = prefix; valid && item[j] != 0; j += 1)
         {
             valid = isdigit((unsigned char)item[j]) != 0;
         }
@@ -4043,33 +4065,42 @@ static void init_configuration(void)
         char* joined_items = join_strings(every_items, every_count, " ");
         die("no item of the configurations %s in '%s'", joined_configs, joined_items);
     }
-    for (size_t i = 0; i < configuration_count; i += 1)
+    bool checked[BUSTER_DRAW_ITEMS] = { false };
+    for (size_t i = 0; i < item_count; i += 1)
     {
-        long long count = 0;
-        for (size_t j = 0; j < item_count; j += 1)
+        if (!checked[i])
         {
-            if (items[j][0] == configurations[i][0])
-            {
-                count += 1;
-            }
-        }
-        for (long long shard = 1; shard <= count; shard += 1)
-        {
-            char* wanted = format_alloc("%c%lld", configurations[i][0], shard);
-            long long matches = 0;
+            const char* item = items[i];
+            const size_t prefix = item_prefix_length(item);
+            char* configuration = item_configuration(item);
+            long long count = 0;
             for (size_t j = 0; j < item_count; j += 1)
             {
-                if (strcmp(items[j], wanted) == 0)
+                if (item_prefix_length(items[j]) == prefix && strncmp(items[j], item, prefix) == 0)
                 {
-                    matches += 1;
+                    checked[j] = true;
+                    count += 1;
                 }
             }
-            free(wanted);
-            if (matches != 1)
+            for (long long shard = 1; shard <= count; shard += 1)
             {
-                char* joined_items = join_strings(items, item_count, " ");
-                die("the items of %s aren't its shards 1 to %lld, each once: %s", configurations[i], count, joined_items);
+                char* wanted = format_alloc("%.*s%lld", (int)prefix, item, shard);
+                long long matches = 0;
+                for (size_t j = 0; j < item_count; j += 1)
+                {
+                    if (strcmp(items[j], wanted) == 0)
+                    {
+                        matches += 1;
+                    }
+                }
+                free(wanted);
+                if (matches != 1)
+                {
+                    char* joined_items = join_strings(items, item_count, " ");
+                    die("the items of %s aren't its shards 1 to %lld, each once: %s", configuration, count, joined_items);
+                }
             }
+            free(configuration);
         }
     }
 }

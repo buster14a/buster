@@ -13,7 +13,7 @@ draws and qualification rules are in [CI](ci.md#the-vector-row).
 | Run | Vector host | Other coverage |
 | --- | --- | --- |
 | Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows or libFuzzer campaigns; the performance readers and the CI glue fixtures where it changes their inputs |
-| Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The performance readers' job; the CI glue fixtures on candidates; assembler and ELF libFuzzer campaigns and a crash/replay proof |
+| Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The performance readers' job; the CI glue fixtures on candidates; the expanded linker libFuzzer item `fl1` and the Wavefront C17 libFuzzer item `fw1`, each with a planted crash/replay proof |
 | Plain-scope nightly runs | `vector`, plain, with the constrained arenas | None |
 
 Each vector configuration runs as one item since #5464 (4 before), and the
@@ -71,7 +71,7 @@ claim about every kernel or input:
 | Host implementation area | Inventory evidence | Boundary or oracle covered |
 | --- | --- | --- |
 | Linkers and executable writer (`link.c`, `link_program.c`, `foreign*.c`, `executable*.c`) | `test-link`, `test-foreign --cross-check`, `test-foreign-corpus`, `test-executable` | Byte, ELF and execution checks against GNU ld, lld and GNU as where specified. Consult each [command guide](commands/README.md); execution of every host kernel is not separately attested. |
-| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector` (`w1`, #5466); `--only msan` (`m1`) and `--only tsan` (`t1`) on merge-queue and full runs (#5467) | `buster-wf --test`; byte-identical objects across tile sizes, drivers, `--wf-pipe` and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan+LSan and the label check over every corpus; MSan with origins (including preamble pool fixtures) and TSan on `--wf-pipe` with fatal symbolized probes and report audit. |
+| Wavefront compiler (`c_wavefront*.c`, `tools/wavefront/`) | `wf_gates --arch vector` (`w1`, #5466); `--only msan` (`m1`) and `--only tsan` (`t1`) on merge-queue and full runs (#5467); `tools/wavefront/wf_fuzz.c` (`fw1`, #5468) | `buster-wf --test`; byte-identical objects across tile sizes, drivers, `--wf-pipe` and batches; program output against clang -O0 on c-testsuite (220), SQLite, Lua (5 scripts, 3 link orders), musl (1,336 units) and the RAD Debugger (5 programs, 8 tests); ASan+UBSan+LSan and the label check over every corpus; MSan with origins (including preamble pool fixtures) and TSan on `--wf-pipe` with fatal symbolized probes and report audit; `fw1` compiles arbitrary inputs in-process under ASan+UBSan+libFuzzer with the label check, seeded by the `tests/wavefront/` corpus, with crash preservation and exact replay. |
 
 There is no scalar host build to fall back to: a host without the predicate
 can't build the compiler. Conversely, `-march=znver5`, `--simd`, and vector
@@ -88,11 +88,16 @@ compiler. Those options alone do not establish host-vector execution.
   every tail, alignment and fallback boundary.
 - Pull requests have no sanitizer rows or hosted libFuzzer campaigns in their
   own run. The merge-queue candidate runs the full contract on its own
-  revision. The default entry's libFuzzer campaign (the assembler's since
-  #5156), the ELF override campaign and the crash/replay proof use
-  `native` on a drawn AVX-512 runner (`drawn.yml`'s `fuzz` row, #2924), so each
-  runs the vector host path compiled for its runner's CPU (the last two used
-  `x86-64` before #2924); none is a vector-target (`x86-64-v4`) campaign.
+  revision. The drawn `fuzz` row (#2924, #5468) runs two parallel items, both
+  built and run for the explicit vector target on a drawn AVX-512 runner:
+  `fl1` (the expanded linker libFuzzer entry, its 100-input override proof and
+  the planted crash/replay proof, with first-parent compiler-object reuse
+  where eligible) and `fw1` (the Wavefront C17 fuzzer from
+  `tools/wavefront/wf_fuzz.c`, ASan+UBSan+libFuzzer with
+  `BUSTER_WF_CHECK_LABELS=1`, seeded by `tests/wavefront/` fixtures, and its
+  own planted crash/replay proof). Their attestation covers only the inputs
+  their seeds and deterministic seed 133 reach, not per-function, feature,
+  branch, lane-mask or instruction coverage.
 - ASan combines address, undefined-behavior, bounds, leak and stack-lifetime
   checks; standalone UBSan is manual. Generated machine code and
   external tools are not instrumented by the host build. Some FS-switched

@@ -13,7 +13,7 @@ the frozen corpus, the c-testsuite, SQLite and RAD Debugger mirrors, Lua's
 archive, their fetch scripts and cache, and the code-size qualification. The
 offline bundle holds the apt closure alone.
 
-The test rows and fuzz campaigns (`9700x.yml`, whose rows' jobs are
+The test rows and fuzz items (`9700x.yml`, whose rows' jobs are
 `hosted-correctness.yml`'s and whose campaigns are `drawn.yml`'s) depend on
 successful preparation; they never independently fall back to a remote source.
 `build.yml`'s regressions, the one drawn job that holds them (`drawn.yml`'s

@@ -733,11 +733,11 @@ jobs:
       optimization: ${{ matrix.optimization }}
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks, each of the assembler, the ELF import's override and the
-  # crash-replay proof. They build the compiler for the explicit vector target and run it, so they draw an AVX-512
-  # runner, one item that runs the three in one tree, each campaign's entry recompiling main.c alone (drawn.yml's
-  # `fuzz` row, which holds their steps; #2924, #4616). Its verdict is the job the merge queue's coverage credits
-  # (tools/ci/nightly.c), and a failed campaign fails this call as its job did.
+  # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks. The drawn `fuzz` row (#2924, #5468) has two items that
+  # run in parallel on AVX-512 runners for the explicit vector target: `fl1`, the expanded linker entry with its
+  # override and crash-replay proof in one compiler tree, and `fw1`, the Wavefront C17 fuzzer built with clang and the
+  # label check. Its verdict is the job the merge queue's coverage credits (tools/ci/nightly.c), and a failed item
+  # fails this call as its job did.
   fuzz:
     name: libFuzzer (ASan + UBSan + leaks)
     needs: [changes, evidence, policy, prepare-hosted-tools]

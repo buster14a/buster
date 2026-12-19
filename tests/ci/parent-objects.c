@@ -594,6 +594,16 @@ int main(void)
     {
         fail("address-item-2 did not record its launcher");
     }
+    snprintf(launcher_line, sizeof(launcher_line), "BUSTER_CI_OBJECT_LAUNCHER=%s", tool_path);
+    if (!file_has_line(format_alloc("%s/env", runner_temp), launcher_line))
+    {
+        fail("address-item-2 did not record its compiler launcher");
+    }
+    set_env("BUSTER_VECTOR_ITEM", "fl1");
+    check_case("linker-fuzz-item", true);
+    set_env("BUSTER_VECTOR_ITEM", "fl2");
+    check_case("linker-fuzz-item-2", false);
+    set_env("BUSTER_VECTOR_ITEM", "a1");
     must_write(format_alloc("%s/fail_downloads", work), "1\n");
     check_case("retry-transient-failure", true);
     if (!file_contains(format_alloc("%s/log", runner_temp), "download attempt 1/2 failed (exit 1") ||

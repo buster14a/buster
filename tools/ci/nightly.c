@@ -1155,9 +1155,9 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 
 // --- A merge-queue candidate's coverage, job by job (#1430) ---
 
-// The fuzz campaigns' verdict (9700x.yml's fuzz job, a call of drawn.yml since #2924, whose one item runs them, #4616) and
-// the vector pool's configurations (the test job's one call of the row workflow for the vector row, where the sanitizer
-// rows run).
+// The fuzz campaigns' verdict (9700x.yml's fuzz job, a call of drawn.yml since #2924, whose items fl1 and fw1 run the
+// linker and Wavefront fuzzers, #4616, #5468) and the vector pool's configurations (the test job's one call of the row
+// workflow for the vector row, where the sanitizer rows run).
 #define BUSTER_NIGHTLY_FUZZ_VERDICT "libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)"
 // The wavefront gates' verdict (9700x.yml's wavefront job, a call of drawn.yml whose one item, w1, runs
 // tools/wavefront/wf_gates.c's nine gates, #5466).
@@ -1318,7 +1318,7 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
     fprintf(output, "vector\t%s\t%s\n", BUSTER_NIGHTLY_VECTOR_POOL, verdicts == 0 ? "missing" : verdicts != 1 ? "more than one verdict" : verdict ? "ok" : "did not succeed");
     const bool fuzzed = fuzzes == 1 && fuzz;
     complete = complete && fuzzed;
-    fprintf(output, "fuzz\tassembler elf-override crash-replay-proof\t%s\n", fuzzes == 0 ? "missing" : fuzzes != 1 ? "more than one verdict" : fuzz ? "ok" : "did not succeed");
+    fprintf(output, "fuzz\tfl1 fw1\t%s\n", fuzzes == 0 ? "missing" : fuzzes != 1 ? "more than one verdict" : fuzz ? "ok" : "did not succeed");
     const bool gated = wavefronts == 1 && wavefront;
     complete = complete && gated;
     fprintf(output, "wavefront\twf_gates\t%s\n", wavefronts == 0 ? "missing" : wavefronts != 1 ? "more than one verdict" : wavefront ? "ok" : "did not succeed");

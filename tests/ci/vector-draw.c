@@ -1550,6 +1550,16 @@ static void ledger_fixture(const char* records, const char* relative, const char
     }
 }
 
+static const char* test_item_shard(const char* item)
+{
+    const char* at = item;
+    while (*at >= 'a' && *at <= 'z')
+    {
+        at += 1;
+    }
+    return at;
+}
+
 static const char* current_row_prefix(void)
 {
     static char buffer[128];
@@ -1586,7 +1596,7 @@ static void evidence_fixture(const char* records, const char* at, const char* it
     }
     if (product == NULL)
     {
-        snprintf(chosen_product, sizeof(chosen_product), "%s %s", strcmp(item + 1, "1") == 0 ? "built" : "installed", sha_one);
+        snprintf(chosen_product, sizeof(chosen_product), "%s %s", strcmp(test_item_shard(item), "1") == 0 ? "built" : "installed", sha_one);
     }
     else
     {
@@ -1604,7 +1614,7 @@ static void evidence_fixture(const char* records, const char* at, const char* it
     char* extra = NULL;
     if (asprintf(&extra,
                  "decision\t%s\ntarget\t-march=x86-64-v4\nhost-vector\t1\nkernels\ttest-link: passed\nitem\t%s\nconfiguration\t%s\nshard\t%s\nproduct\t%s\nsuite\tpassed\n",
-                 chosen_decision, item, getenv("BUSTER_VECTOR_CONFIGURATIONS"), item + 1, chosen_product) < 0)
+                 chosen_decision, item, getenv("BUSTER_VECTOR_CONFIGURATIONS"), test_item_shard(item), chosen_product) < 0)
     {
         fail("out of memory");
     }
@@ -2388,7 +2398,7 @@ static void job_evidence_fixture(const char* records, const char* item, const ch
         fail("cannot copy the job draw record");
     }
     char* extra = NULL;
-    if (asprintf(&extra, "item\t%s\nconfiguration\tfuzz\nshard\t%s\nsuite\t%s\n", item, item + 1, suite) < 0)
+    if (asprintf(&extra, "item\t%s\nconfiguration\tfuzz\nshard\t%s\nsuite\t%s\n", item, test_item_shard(item), suite) < 0)
     {
         fail("out of memory");
     }
@@ -2411,15 +2421,15 @@ static void test_job_draws(void)
     set_artifacts(5, fuzz_probes);
     set_jobs(1, 0, NULL);
     reset_output();
-    if (draw_command(NULL, "assign 1 3 4") != 0)
+    if (draw_command(NULL, "assign 1 6 4") != 0)
     {
         fail("a job's collector");
     }
-    expect_output("name", "fuzz-1-assign-1-f1x2", "a job's assignment");
+    expect_output("name", "fuzz-1-assign-1-fl1x2-fw1x3", "a job's assignment");
     expect_output("count", "0", "a job's assignment count");
-    if (draw_command(NULL, "assign 1 2 4") == 0)
+    if (draw_command(NULL, "assign 1 5 4") == 0)
     {
-        fail("a first draw of a job's item with 2 candidates");
+        fail("a first draw of a job's two items with 5 candidates");
     }
     reset_output();
     const char* late_probes[] = {
@@ -2430,18 +2440,24 @@ static void test_job_draws(void)
     const char* other_jobs[] = { vector_draw, raw_native_draw };
     set_artifacts(3, late_probes);
     set_jobs(1, 2, other_jobs);
-    if (draw_command(NULL, "assign 1 3 4") != 0)
+    if (draw_command(NULL, "assign 1 6 4") != 0)
     {
         fail("a job's late collector");
     }
     expect_log_contains("::warning", "other rows' ended candidates decided a job's draw");
     expect_output("name", "fuzz-1-assign-1", "a job's draw without a holder");
-    expect_output("count", "4", "a job's draw without a holder count");
+    expect_output("count", "8", "a job's draw without a holder count");
     reset_output();
-    char* own_ended = fuzz_draw_spec("1", "3", "completed", "1", "failure");
-    const char* own_jobs[] = { own_ended, raw_native_draw };
-    set_jobs(1, 2, own_jobs);
-    if (draw_command(NULL, "assign 1 3 4") != 0)
+    char* own_ended[4];
+    for (int i = 0; i < 4; i += 1)
+    {
+        char candidate[16];
+        snprintf(candidate, sizeof(candidate), "%d", i + 3);
+        own_ended[i] = fuzz_draw_spec("1", candidate, "completed", "1", "failure");
+    }
+    const char* own_jobs[] = { own_ended[0], own_ended[1], own_ended[2], own_ended[3], raw_native_draw };
+    set_jobs(1, 5, own_jobs);
+    if (draw_command(NULL, "assign 1 6 4") != 0)
     {
         fail("a job's collector whose candidates all decided");
     }
@@ -2451,15 +2467,18 @@ static void test_job_draws(void)
     }
     expect_output("name", "fuzz-1-assign-1", "a job's own ended candidate decides its draw");
     free(vector_draw);
-    free(own_ended);
+    for (int i = 0; i < 4; i += 1)
+    {
+        free(own_ended[i]);
+    }
     pass();
-    const char* take_names[] = { "fuzz-1-assign-1-f1x2", "native-O3-1-assign-1-n1x2" };
+    const char* take_names[] = { "fuzz-1-assign-1-fl1x2-fw1x3", "native-O3-1-assign-1-n1x2" };
     set_artifacts(2, take_names);
     if (fixture_take("1", "2", "qualified") != 0)
     {
         fail("a job's candidate that takes its item");
     }
-    expect_setting("BUSTER_VECTOR_ITEM", "f1", "a job's item");
+    expect_setting("BUSTER_VECTOR_ITEM", "fl1", "a job's item");
     expect_setting("BUSTER_SHARD", "1", "a job's item shard");
     expect_setting("BUSTER_VECTOR_SHARDS", "1", "a job's item shards");
     expect_setting("BUSTER_VECTOR_BUILDER", "0", "a job's item builder");
@@ -2468,9 +2487,18 @@ static void test_job_draws(void)
         fail("a job's item sets a sanitizer");
     }
     expect_setting("BUSTER_DRAW_CONFIGURATION", "fuzz", "a job's item's configuration");
-    if (!file_contains(log_path, "Vector item f1: fuzz, shard 1 of 1"))
+    if (!file_contains(log_path, "Vector item fl1: fuzz, shard 1 of 1"))
     {
         fail("a job's item line");
+    }
+    if (fixture_take("1", "3", "qualified") != 0)
+    {
+        fail("a job's candidate that takes the Wavefront item");
+    }
+    expect_setting("BUSTER_VECTOR_ITEM", "fw1", "a job's Wavefront item");
+    if (!file_contains(log_path, "Vector item fw1: fuzz, shard 1 of 1"))
+    {
+        fail("a job's Wavefront item line");
     }
     set_value("GITHUB_RUN_ATTEMPT", "2");
     char* own_collector = fuzz_collector_spec("1", "completed", "1");
@@ -2481,10 +2509,10 @@ static void test_job_draws(void)
     {
         fail("a job's holder that reruns");
     }
-    expect_setting("BUSTER_VECTOR_ITEM", "f1", "a job's rerun holder item");
+    expect_setting("BUSTER_VECTOR_ITEM", "fl1", "a job's rerun holder item");
     char record_path[PATH_MAX];
     snprintf(record_path, sizeof(record_path), "%s/record", work);
-    if (!file_contains(record_path, "decision\ttook f1 again (assigned in attempt 1)"))
+    if (!file_contains(record_path, "decision\ttook fl1 again (assigned in attempt 1)"))
     {
         fail("a job's holder retakes its item in a rerun");
     }
@@ -2505,19 +2533,21 @@ static void test_job_draws(void)
     {
         fail("a job's verdict without its item");
     }
-    expect_log_contains("incomplete: no qualifying CPU drawn for item(s) f1", "a job's item without a holder");
+    expect_log_contains("incomplete: no qualifying CPU drawn for item(s) fl1 fw1", "a job's items without a holder");
     char assign_two[PATH_MAX];
-    snprintf(assign_two, sizeof(assign_two), "%s/fuzz-1-assign-2-f1x3", records);
+    snprintf(assign_two, sizeof(assign_two), "%s/fuzz-1-assign-2-fl1x3-fw1x4", records);
     make_dirs(assign_two);
     ledger_fixture(records, "fuzz-1-rest-collect-2", "assign", 0);
-    job_evidence_fixture(records, "f1", "2", "3", "passed");
+    job_evidence_fixture(records, "fl1", "2", "3", "passed");
+    job_evidence_fixture(records, "fw1", "2", "4", "passed");
     if (fixture_verdict(records) != 0)
     {
-        fail("a job whose item passed on its holder's CPU");
+        fail("a job whose items passed on their holders' CPUs");
     }
     expect_log_contains("## Vector row (fuzz), attempt 1", "a job's verdict title");
-    expect_log_contains("| f1 | fuzz | 1 | 2 | 3 | 1 | AMD EPYC 9V45 | none - | passed |", "a job's verdict table");
-    job_evidence_fixture(records, "f1", "2", "3", "failed");
+    expect_log_contains("| fl1 | fuzz | 1 | 2 | 3 | 1 | AMD EPYC 9V45 | none - | passed |", "a job's linker verdict table row");
+    expect_log_contains("| fw1 | fuzz | 1 | 2 | 4 | 1 | AMD EPYC 9V45 | none - | passed |", "a job's Wavefront verdict table row");
+    job_evidence_fixture(records, "fw1", "2", "4", "failed");
     if (fixture_verdict(records) == 0)
     {
         fail("a job's item whose steps failed passes");
@@ -2549,7 +2579,7 @@ static void test_wavefront_draw(void)
     {
         fail("a first draw of the wavefront item with 2 candidates");
     }
-    const char* assign_names[] = { "wavefront-1-assign-1-w1x1", "fuzz-1-assign-1-f1x1" };
+    const char* assign_names[] = { "wavefront-1-assign-1-w1x1", "fuzz-1-assign-1-fl1x1" };
     set_artifacts(2, assign_names);
     if (fixture_take("1", "1", "qualified") != 0)
     {
@@ -3073,12 +3103,11 @@ static void test_settle(void)
     {
         fail("out of memory");
     }
-    fuzz_names[0] = strdup("fuzz-1-assign-1-f1x1-f2x3-f3x4");
+    fuzz_names[0] = strdup("fuzz-1-assign-1-fl1x1-fw1x3");
     fuzz_names[1] = strdup("fuzz-1-rest-collect-1");
-    fuzz_names[2] = strdup("fuzz-1-evidence-f1");
-    fuzz_names[3] = strdup("fuzz-1-evidence-f2");
-    fuzz_names[4] = strdup("fuzz-1-evidence-f3");
-    int count = 5;
+    fuzz_names[2] = strdup("fuzz-1-evidence-fl1");
+    fuzz_names[3] = strdup("fuzz-1-evidence-fw1");
+    int count = 4;
     for (int candidate = 1; candidate <= 9; candidate += 1)
     {
         char* draw_name = NULL;
