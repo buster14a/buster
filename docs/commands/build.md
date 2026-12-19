@@ -198,6 +198,10 @@ took 54.9 s with the release's clang on the 9700X, and 69.5 s with the host's
   SHA-256): 1.27 GB to download, 1.9 GB staged, 91 s in a cloud container.
   Staging needs `curl`, `zstd`, `tar`, `sha256sum` and `flock`, and the network
   once; afterwards a staged tree is used by its marker, about 30 ms a command.
+  Its C helpers (`hosted-release.c`, `install-hosted-tools.c` and
+  `setup-build-tools.c`) compile with the bootstrap compiler `build.sh`
+  selected (`cc`, else `clang`), so a GCC-only host stages without a
+  preinstalled Clang.
 - **`BUSTER_TOOLCHAIN=path`** builds with `PATH`'s tools as found, as
   `build.sh` did before: for a stand-in clang, an offline host with nothing
   staged, or another compiler on purpose.

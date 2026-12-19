@@ -2292,6 +2292,37 @@ static void align_toolchain(void)
 // staging's last step. A stand-in plays the release there: a clang that reports the release's identity and runs the
 // real one, beside the real CMake and Ninja, in a cache of its own. Each run has a curl that fails, so that a wrong
 // decision to stage fails at once rather than downloading the release.
+static void format_text(char* out, size_t capacity, const char* format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(out, capacity, format, arguments);
+    va_end(arguments);
+    if (length < 0 || (size_t)length >= capacity)
+    {
+        fail("formatted path or command too long");
+    }
+}
+
+static void link_bootstrap_tool(const char* directory, const char* name, const char* command_name)
+{
+    char which_command[128];
+    format_text(which_command, sizeof(which_command), "command -v %s", command_name);
+    char* which_argv[] = { "sh", "-c", which_command, 0 };
+    char target[PATH_MAX];
+    capture_line(which_argv, target, sizeof(target));
+    if (target[0] == 0)
+    {
+        fail("the GCC bootstrap fixture needs %s on PATH", command_name);
+    }
+    char link_path[PATH_MAX + 64];
+    format_text(link_path, sizeof(link_path), "%s/%s", directory, name);
+    if (symlink(target, link_path) != 0)
+    {
+        fail("can't link %s into the GCC bootstrap fixture", command_name);
+    }
+}
+
 static void check_toolchain(void)
 {
     char log[PATH_MAX];
@@ -2446,6 +2477,53 @@ static void check_toolchain(void)
     }
     free(layout.data);
     pass("BUSTER_TOOLCHAIN refuses unknown values; CI's toolchain is PATH's release as it is, or else the staged one once marked");
+
+    // An empty cache with GCC on PATH and no Clang: build.sh selects the bootstrap compiler and passes it to every
+    // helper session-toolchain.c compiles, so staging gets through compiling hosted-release to acquisition; the failing
+    // curl stops it before any download.
+    char gcc_bin[PATH_MAX];
+    char gcc_cache[PATH_MAX];
+    format_text(gcc_bin, sizeof(gcc_bin), "%s/toolchain-gcc-bin", work);
+    format_text(gcc_cache, sizeof(gcc_cache), "%s/toolchain-gcc-cache", work);
+    if (mkdir(gcc_bin, 0755) != 0 || mkdir(gcc_cache, 0755) != 0)
+    {
+        fail("can't make the GCC bootstrap fixture's directories");
+    }
+    link_bootstrap_tool(gcc_bin, "cc", "gcc");
+    link_bootstrap_tool(gcc_bin, "gcc", "gcc");
+    static const char* const bootstrap_tools[] = {
+        "bash", "cat", "dirname", "mkdir", "mktemp", "rm", "mv", "as", "ld", "zstd", "tar", "sha256sum", "flock", "sleep"
+    };
+    for (uint32_t i = 0; i < sizeof(bootstrap_tools) / sizeof(bootstrap_tools[0]); i += 1)
+    {
+        link_bootstrap_tool(gcc_bin, bootstrap_tools[i], bootstrap_tools[i]);
+    }
+    char gcc_curl[PATH_MAX + 64];
+    format_text(gcc_curl, sizeof(gcc_curl), "%s/curl", gcc_bin);
+    write_file(gcc_curl, "#!/bin/sh\necho 'curl: the GCC bootstrap fixture downloads nothing' >&2\nexit 6\n", 0755);
+    char gcc_path[PATH_MAX + 32];
+    char gcc_home[PATH_MAX + 64];
+    format_text(gcc_path, sizeof(gcc_path), "PATH=%s", gcc_bin);
+    format_text(gcc_home, sizeof(gcc_home), "XDG_CACHE_HOME=%s", gcc_cache);
+    const char* const gcc_environment[] = { "BUSTER_TOOLCHAIN=ci", gcc_path, gcc_home, 0 };
+    char* gcc_build[] = { "./build.sh", "--config", "Release", 0 };
+    if (run(log, gcc_environment, gcc_build) == 0)
+    {
+        fputs(read_file(log).data, stderr);
+        fail("build.sh with GCC on PATH and no Clang built a compiler through a download-free fixture");
+    }
+    Text gcc_log = read_file(log);
+    char helper_path[PATH_MAX + 64];
+    format_text(helper_path, sizeof(helper_path), "%s/buster/ci-tools/hosted-release", gcc_cache);
+    if (strstr(gcc_log.data, "couldn't compile hosted-release") != 0 ||
+        strstr(gcc_log.data, "couldn't acquire the release inputs") == 0 || access(helper_path, X_OK) != 0)
+    {
+        fputs(gcc_log.data, stderr);
+        free(gcc_log.data);
+        fail("build.sh with GCC on PATH and no Clang didn't reach acquisition with a compiled hosted-release helper");
+    }
+    free(gcc_log.data);
+    pass("an empty cache with GCC on PATH and no Clang compiles the staging helpers");
 }
 
 static void check_failures(void)

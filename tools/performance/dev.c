@@ -267,13 +267,30 @@ static int run_redirect(char* const arguments[], const char* path, bool append)
 
 static int run_tee(char* const arguments[], const char* path, bool merge_stderr)
 {
+    int result = 1;
+    bool recording_ok = true;
+    char buffer[8192];
+    fflush(stdout);
+    FILE* log = fopen(path, "wb");
+    if (log == NULL)
+    {
+        die("cannot open %s", path);
+    }
+    int log_descriptor = fileno(log);
     int descriptors[2];
     if (pipe(descriptors) != 0)
     {
+        fclose(log);
         die("cannot create pipe");
     }
     pid_t child = fork();
-    int result = 1;
+    if (child < 0)
+    {
+        close(descriptors[0]);
+        close(descriptors[1]);
+        fclose(log);
+        die("cannot start timed command");
+    }
     if (child == 0)
     {
         close(descriptors[0]);
@@ -282,7 +299,15 @@ static int run_tee(char* const arguments[], const char* path, bool merge_stderr)
         {
             ok = dup2(descriptors[1], STDERR_FILENO) >= 0;
         }
-        close(descriptors[1]);
+        if (descriptors[1] != STDOUT_FILENO && descriptors[1] != STDERR_FILENO)
+        {
+            close(descriptors[1]);
+        }
+        if (log_descriptor >= 0 && log_descriptor != STDOUT_FILENO && log_descriptor != STDERR_FILENO &&
+            log_descriptor != descriptors[1])
+        {
+            close(log_descriptor);
+        }
         if (ok)
         {
             execvp(arguments[0], arguments);
@@ -290,25 +315,18 @@ static int run_tee(char* const arguments[], const char* path, bool merge_stderr)
         _exit(127);
     }
     close(descriptors[1]);
-    FILE* log = fopen(path, "wb");
-    if (child < 0 || log == NULL)
-    {
-        if (log != NULL)
-        {
-            fclose(log);
-        }
-        close(descriptors[0]);
-        die("cannot start timed command");
-    }
-    char buffer[8192];
-    bool reading = true;
-    while (reading)
+    for (;;)
     {
         ssize_t got = read(descriptors[0], buffer, sizeof(buffer));
         if (got > 0)
         {
-            (void)fwrite(buffer, 1, (size_t)got, stdout);
-            (void)fwrite(buffer, 1, (size_t)got, log);
+            size_t length = (size_t)got;
+            bool stdout_ok = fwrite(buffer, 1, length, stdout) == length;
+            bool log_ok = fwrite(buffer, 1, length, log) == length;
+            if (!stdout_ok || !log_ok)
+            {
+                recording_ok = false;
+            }
         }
         else if (got < 0 && errno == EINTR)
         {
@@ -316,13 +334,35 @@ static int run_tee(char* const arguments[], const char* path, bool merge_stderr)
         }
         else
         {
-            reading = false;
+            if (got < 0)
+            {
+                recording_ok = false;
+            }
+            break;
         }
     }
     close(descriptors[0]);
-    fflush(stdout);
-    fclose(log);
+    if (fflush(stdout) != 0)
+    {
+        recording_ok = false;
+    }
+    if (fflush(log) != 0)
+    {
+        recording_ok = false;
+    }
+    if (fclose(log) != 0)
+    {
+        recording_ok = false;
+    }
     result = wait_for_child(child);
+    if (!recording_ok && result == 0)
+    {
+        result = 1;
+    }
+    if (!recording_ok)
+    {
+        fputs("dev: failed to record command output\n", stderr);
+    }
     return result;
 }
 

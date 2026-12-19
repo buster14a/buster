@@ -50,6 +50,7 @@ static char tools_marker[BUSTER_TOOLCHAIN_MARKER_LIMIT];
 static char key[65];
 static char root_path[PATH_MAX];
 static char directories[3 * PATH_MAX + 64];
+static char bootstrap_compiler[PATH_MAX];
 
 static void format_text(char* out, size_t capacity, const char* format, ...)
 {
@@ -466,6 +467,30 @@ static bool source_newer(const char* source, const char* output)
     return newer;
 }
 
+static void select_bootstrap_compiler(void)
+{
+    if (bootstrap_compiler[0] == 0)
+    {
+        const char* configured = getenv("BUSTER_BOOTSTRAP_COMPILER");
+        if (configured != NULL && configured[0] != 0)
+        {
+            format_text(bootstrap_compiler, sizeof(bootstrap_compiler), "%s", configured);
+        }
+        else if (command_on_path("cc"))
+        {
+            format_text(bootstrap_compiler, sizeof(bootstrap_compiler), "%s", "cc");
+        }
+        else if (command_on_path("clang"))
+        {
+            format_text(bootstrap_compiler, sizeof(bootstrap_compiler), "%s", "clang");
+        }
+        else
+        {
+            die("can't find a bootstrap C compiler (cc or clang)");
+        }
+    }
+}
+
 static bool compile_tool(const char* name, char* output_path, size_t capacity)
 {
     char source[PATH_MAX];
@@ -476,6 +501,7 @@ static bool compile_tool(const char* name, char* output_path, size_t capacity)
     bool ok = true;
     if (need)
     {
+        select_bootstrap_compiler();
         char directory[PATH_MAX];
         format_text(directory, sizeof(directory), "%s/ci-tools", cache_directory);
         ok = make_directories(directory);
@@ -490,7 +516,7 @@ static bool compile_tool(const char* name, char* output_path, size_t capacity)
                 close(descriptor);
                 (void)unlink(temporary);
                 char* arguments[] = {
-                    "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
+                    bootstrap_compiler, "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
                     source, "-o", temporary, NULL
                 };
                 ok = run_command(arguments, NULL, -1, -1) == 0;

@@ -92,9 +92,11 @@ estimates, not measurements of the executed paths and loop counts.
 For uops.info, build the XED-to-XML Python extension once and download the
 measurement XML. The example pins the decoder and its build helper used for
 qualification. This optional mode still needs Python 3 for that external
-binding; the C tool invokes it only for `--uops`. The extension build needs a
-C toolchain, Python development headers and setuptools. Use the same Python
-interpreter to build and run it.
+binding; the C tool invokes it only for `--uops`. It is the intentional
+exception to #5362's C port of the performance tools; the rest of
+`function.c` is native C. The extension build needs a C toolchain, Python
+development headers and setuptools. Use the same Python interpreter to build
+and run it.
 
 ```sh
 uops_dir=$HOME/.cache/buster/uops

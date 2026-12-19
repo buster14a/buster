@@ -153,16 +153,21 @@ esac
 # The toolchain (#2628): CI's unless BUSTER_TOOLCHAIN=path, which takes PATH's as found. CI's is the official LLVM
 # release, CMake and Ninja that tools/ci/hosted-tools.lock pins: PATH's when its clang is the release's (CI's own setup
 # puts them first), or else tools/ci/session-toolchain.c's, staged once in the user's cache and put first on PATH.
+# Its C helpers compile with the bootstrap compiler selected here: cc when present, else clang.
+bootstrap_compiler="$(command -v cc || command -v clang || true)"
+if [ -n "$bootstrap_compiler" ]; then
+    export BUSTER_BOOTSTRAP_COMPILER="$bootstrap_compiler"
+fi
 session_toolchain()
 {
-    local source="$root/tools/ci/session-toolchain.c" output compiler temp
+    local source="$root/tools/ci/session-toolchain.c" output temp
     output="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain"
     if [ ! -x "$output" ] || [ "$source" -nt "$output" ]; then
-        compiler="$(command -v cc || command -v clang)" || return 1
+        [ -n "$bootstrap_compiler" ] || return 1
         mkdir -p -- "${output%/*}" || return 1
         temp="$(mktemp "${output%/*}/.session-toolchain.XXXXXXXX")" || return 1
         rm -f -- "$temp"
-        if ! "$compiler" -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$source" -o "$temp"; then
+        if ! "$bootstrap_compiler" -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$source" -o "$temp"; then
             rm -f -- "$temp"
             return 1
         fi

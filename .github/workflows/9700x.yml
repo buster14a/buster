@@ -361,6 +361,7 @@ jobs:
             'parent-objects|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-fixtures" && "$RUNNER_TEMP/parent-objects-fixtures"'
             'rerun|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/rerun.c -o "$RUNNER_TEMP/rerun-fixtures" && "$RUNNER_TEMP/rerun-fixtures"'
             'feedback|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/feedback.c -o "$RUNNER_TEMP/feedback-fixtures" && "$RUNNER_TEMP/feedback-fixtures"'
+            'performance-dev|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/performance-dev.c -o "$RUNNER_TEMP/performance-dev-fixtures" && "$RUNNER_TEMP/performance-dev-fixtures"'
             'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
             'vector-runtime|node tests/ci/vector-runtime.cjs'
