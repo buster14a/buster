@@ -6850,34 +6850,35 @@ static uint32_t wf_call_reg_eval_non_gp_cold(
 }
 
 BUSTER_WF_COLD_OZ
-static void wf_call_reg_emit_rare_arg_cold(WfEngine* eng, uint8_t mode, uint16_t pa, WfVal aval, int32_t aslot)
+static void wf_call_reg_emit_rare_arg_cold(WfEngine* eng, uint8_t mode, uint16_t pa, const WfVal* aval, const int32_t* aslot)
 {
+    // Only the value or the spill slot is initialized, depending on mode.
     const uint32_t pk = pa & 15u;
     const uint8_t fp0 = (uint8_t)((pa >> 7) & 7u);
     if (mode == 3u)
     {
-        wf_emit_str_lit_warm(eng, (uint32_t)aval, wf_arg_regs[(pa >> 4) & 7u]);
+        wf_emit_str_lit_warm(eng, (uint32_t)*aval, wf_arg_regs[(pa >> 4) & 7u]);
     }
     else if (mode == 5u)
     {
-        wf_emit_xmm_mem_cold(eng, false, pk == 15u, fp0, WF_REG_RBP, aslot);
+        wf_emit_xmm_mem_cold(eng, false, pk == 15u, fp0, WF_REG_RBP, *aslot);
     }
     else if (mode == 6u)
     {
         if (pk == 14u)
         {
-            wf_em_d(eng, WF_MOP_MOV_RI32 | (2u << 6), WF_REG_RAX, 0u, (int32_t)(uint32_t)aval);
+            wf_em_d(eng, WF_MOP_MOV_RI32 | (2u << 6), WF_REG_RAX, 0u, (int32_t)(uint32_t)*aval);
             wf_emit_xmm_mov_gp_cold(eng, true, false, fp0, WF_REG_RAX);
         }
         else
         {
-            wf_emit_movabs_i64_cold(eng, WF_REG_RAX, aval);
+            wf_emit_movabs_i64_cold(eng, WF_REG_RAX, *aval);
             wf_emit_xmm_mov_gp_cold(eng, true, true, fp0, WF_REG_RAX);
         }
     }
     else
     {
-        wf_emit_sysv_struct_arg_load_warm(eng, pk, (pa >> 10) & 31u, (uint8_t)((pa >> 4) & 7u), fp0, aslot);
+        wf_emit_sysv_struct_arg_load_warm(eng, pk, (pa >> 10) & 31u, (uint8_t)((pa >> 4) & 7u), fp0, *aslot);
     }
 }
 
@@ -7208,7 +7209,7 @@ static WfExprOut wf_eval_call_reg_warm(
                 }
                 else
                 {
-                    wf_call_reg_emit_rare_arg_cold(eng, mode, pa, a_val[a], a_slot[a]);
+                    wf_call_reg_emit_rare_arg_cold(eng, mode, pa, &a_val[a], &a_slot[a]);
                 }
             }
             if (n_fp != 0u)
