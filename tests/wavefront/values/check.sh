@@ -74,6 +74,8 @@
 # array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
 # creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
+# lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
+# member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -105,6 +107,7 @@ fold_reloc
 hide_chain
 holes
 if_depth
+lazy_member
 line
 lit_prefix
 literals
@@ -160,6 +163,7 @@ expr_depth
 fold64
 fold_reloc
 hide_chain
+lazy_member
 line
 lit_prefix
 local_init

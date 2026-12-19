@@ -109,3 +109,51 @@ static unsigned un_a_plain_size(void)
     };
     return (unsigned)sizeof(struct UnPlain) * 16u + (unsigned)offsetof(struct UnPlain, c);
 }
+
+// --- 6. Packed deferred bodies across 64-token boundaries and all payload token kinds (#5487) ---
+static uint64_t un_a_packed_payloads(int x)
+{
+    const uint64_t big = UINT64_C(0x123456789abcdef0) + (uint64_t)(unsigned)x;
+    const double d = 1.5 * (double)x + 0.25;
+    const char* const s = "wavefront-5487";
+    const int ch = 'Z' - 'A';
+    int acc = (int)s[x & 7] + ch + (int)(d * 4.0);
+    acc += (x + 1) + (x + 2) + (x + 3) + (x + 4) + (x + 5) + (x + 6) + (x + 7);
+    acc += (x ^ 3) + (x ^ 5) + (x ^ 9) + (x ^ 17);
+#pragma pack(push, 1)
+    struct UnInlPack
+    {
+        uint8_t p0;
+        uint32_t p1;
+    };
+#pragma pack(pop)
+    return big + (uint64_t)(unsigned)(acc + (int)sizeof(struct UnInlPack));
+}
+
+static int un_a_tail_61(int x)
+{
+    int a = x + 1;
+    int b = a + 2;
+    int c = b + 3;
+    int d = c + 4;
+    int e = d + 5;
+    int f = e + 6;
+    int g = f + 7;
+    int h = g + 8;
+    int i = h + 9;
+    return i + a + b;
+}
+
+static int un_a_tail_64(int x)
+{
+    int a = x + 1;
+    int b = a + 2;
+    int c = b + 3;
+    int d = c + 4;
+    int e = d + 5;
+    int f = e + 6;
+    int g = f + 7;
+    int h = g + 8;
+    int i = h + 9;
+    return i + a + b + c;
+}
