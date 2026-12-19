@@ -521,9 +521,13 @@ compiled them all.
     `{` at depth 255 read as that body (the program hung) and 256 wrapped to 0 (crashes, wrong code). The
     structure scans fold their `{` bytes into an unsigned maximum (one masked `vpmaxub` a 64-token word) and test it
     once a tile; a `{` holding 255 fails the compile with "braces nested 255 or more levels deep" and empties the
-    tile so nothing lowers it. `check.sh` requires that diagnostic at 254 to 257, 300, 511, 512 and 1000 nested
-    statements, where clang compiles and runs the unit. The executed cost is one instruction a full word plus 1, 5
-    and 8 a scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
+    tile so nothing lowers it. A closing delimiter with no matching opener is detected on that token and fails early
+    with "unmatched closing '}'" or "unmatched closing ')'" instead of either nesting-limit diagnostic. If both a
+    wrapped opener and an unmatched closer occur in one scan, the first fault in token order selects the diagnostic.
+    `check.sh` requires the nesting diagnostic at 254 to 257, 300, 511, 512 and 1000 nested statements, where clang
+    compiles and runs the unit, the unmatched-closer diagnostics for a lone `}` and `)`, and the first-fault ordering
+    with later openers after an unmatched closer. The executed cost is one instruction a full word plus 1, 5 and 8 a
+    scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
   - `expr_depth.c` ([#5437](https://github.com/buster14a/buster/issues/5437)): conditional operators, GNU `?:`,
     nested `&&` and `||`, assignments and unary operators 63 deep, and casts 15 deep. `wf_eval_expr` packs its
     operator stack depth into 6 bits of `d_osp`; the binary push checked it, but the pushes of `?`, `?:`, `&&`, `||`,
