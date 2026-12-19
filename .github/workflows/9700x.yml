@@ -1508,10 +1508,10 @@ jobs:
           lua_src="${BUSTER_WAVEFRONT_LUA:-$HOME/buster-fast-bench/wf-m1/corpora/lua-5.4.8/src}"
           ctest="${BUSTER_WAVEFRONT_CTEST:-$HOME/buster-fast-bench/wf-c-testsuite/tests/single-exec}"
           rad_root="${BUSTER_WAVEFRONT_RAD:-$HOME/buster-fast-bench/wf-vs-tape-agy/rad/raddebugger-tape-5b0d5f6}"
-          reps="${BUSTER_WAVEFRONT_REPS:-11}"
+          reps="${BENCH_WAVEFRONT_REPS:-${BUSTER_WAVEFRONT_REPS:-11}}"
           pair_mode="${BENCH_WAVEFRONT_MODE:-}"
-          head_cc=./build/buster-wf-cc
-          base_cc=./build/buster-wf-cc
+          head_cc="$PWD/build/buster-wf-cc"
+          base_cc="$PWD/build/buster-wf-cc"
           if [ -n "${BENCH_HEAD_BINARY:-}" ]; then
               head_cc="$(dirname "$BENCH_HEAD_BINARY")/buster-wf-cc"
               base_cc="$(dirname "$BENCH_BASE_BINARY")/buster-wf-cc"

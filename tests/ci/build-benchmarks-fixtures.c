@@ -363,7 +363,7 @@ static void write_fake_build(void)
     write_text(script,
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        "if [ \"${1:-}\" = print-output ]; then printf '%s/build/compiler\\n' \"$PWD\"; exit 0; fi\n"
+        "if [ \"${1:-}\" = print-output ]; then printf '%s/build/cmake/fixture/Release/compiler\\n' \"$PWD\"; exit 0; fi\n"
         "side=head\n"
         "if [ -f .git ]; then side=base; fi\n"
         "printf '%s %s\\n' \"$side\" \"$*\" >> \"$FIXTURE_LOG/calls\"\n"
@@ -373,11 +373,13 @@ static void write_fake_build(void)
         "\"$FIXTURE_PROBE\" --probe \"$FIXTURE_LOG\" \"$side\" - \"$outcome\"\n"
         "test \"$1\" = --config && test \"$2\" = Release && test \"$3\" = --jobs && test \"$4\" = \"$BUSTER_BUILD_JOBS\"\n"
         "test \"$#\" -eq 4\n"
-        "mkdir -p build\n"
-        "printf '#!/bin/sh\\nexit 0\\n' > build/compiler\n"
-        "chmod +x build/compiler\n"
-        "printf '#!/bin/sh\\nexit 0\\n' > build/buster-ld\n"
-        "chmod +x build/buster-ld\n");
+        "mkdir -p build/cmake/fixture/Release\n"
+        "printf '#!/bin/sh\\nexit 0\\n' > build/cmake/fixture/Release/compiler\n"
+        "chmod +x build/cmake/fixture/Release/compiler\n"
+        "printf '#!/bin/sh\\nexit 0\\n' > build/cmake/fixture/Release/buster-ld\n"
+        "chmod +x build/cmake/fixture/Release/buster-ld\n"
+        "ln -f build/cmake/fixture/Release/compiler build/compiler\n"
+        "ln -f build/cmake/fixture/Release/buster-ld build/buster-ld\n");
     must_bash("chmod +x \"$repo/build.sh\"", "fake build executable");
 }
 
@@ -624,14 +626,21 @@ int main(void)
         }
         export_env("directory", directory);
         char expected_compiler[4096];
-        format_text(expected_compiler, sizeof(expected_compiler), "BUSTER_COMPILER=%s/build/compiler", repo);
+        format_text(expected_compiler, sizeof(expected_compiler),
+            "BUSTER_COMPILER=%s/build/cmake/fixture/Release/compiler", repo);
         char command[8192];
         format_text(command, sizeof(command), "grep -qx \"%s\" \"$GITHUB_ENV\"", expected_compiler);
         must_bash(command, "prepared compiler");
-        format_text(command, sizeof(command),
-            "test -x \"%s/build/buster-ld\" && test -x \"%s/build/buster-wf\" && test -x \"%s/build/buster-wf-cc\" && "
-            "test -x \"%s/build/wf_gates\" && test -x \"%s/build/wf_bench\"", repo, repo, repo, repo, repo);
-        must_bash(command, "prepared wavefront binaries");
+        const char* built_binaries[] = {
+            "build/buster-ld", "build/cmake/fixture/Release/buster-wf", "build/cmake/fixture/Release/buster-wf-cc",
+            "build/cmake/fixture/Release/wf_gates", "build/cmake/fixture/Release/wf_bench", "build/buster-wf",
+            "build/buster-wf-cc", "build/wf_gates", "build/wf_bench"
+        };
+        for (size_t b = 0; b < sizeof(built_binaries) / sizeof(built_binaries[0]); b += 1)
+        {
+            format_text(command, sizeof(command), "test -x \"%s/%s\"", repo, built_binaries[b]);
+            must_bash(command, "prepared wavefront binaries");
+        }
         char* head_count = cap_bash("grep -c '^head ' \"$FIXTURE_LOG/calls\"");
         if (strcmp(head_count, "1") != 0)
         {
@@ -839,7 +848,8 @@ int main(void)
     format_text(command, sizeof(command), "test \"$(git -C \"%s/base\" rev-parse HEAD)\" = \"$base_sha\"", source_directory);
     must_bash(command, "source-root base revision");
     char expected_compiler[4096];
-    format_text(expected_compiler, sizeof(expected_compiler), "BUSTER_COMPILER=%s/build/compiler", source_repo);
+    format_text(expected_compiler, sizeof(expected_compiler),
+        "BUSTER_COMPILER=%s/build/cmake/fixture/Release/compiler", source_repo);
     format_text(command, sizeof(command), "grep -qx \"%s\" \"$GITHUB_ENV\"", expected_compiler);
     must_bash(command, "source-root compiler");
     char* source_cleanup[] = { helper_path, "--source-root", source_repo, "cleanup", source_directory, NULL };

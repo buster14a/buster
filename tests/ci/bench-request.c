@@ -584,6 +584,7 @@ static void run_policy(void)
     const struct CommandCase command_cases[] = {
         { "default", "/bench", "command", "selected", "-" },
         { "named", "/bench import", "command", "named", "import" },
+        { "wavefront", "/bench wavefront", "command", "named", "wavefront" },
         { "compare", "/bench compare", "command", "compare", "-" },
         { "full", "/bench full", "command", "full", "-" },
         { "terminal-lf", "/bench\n", "command", "selected", "-" },
@@ -1668,6 +1669,7 @@ static const char wavefront_timing_fixture[] =
     "sample round=3 slot=0 label=main prev=main state=self wall_ns=11000000 faults=1 rss_kb=1\n"
     "sample round=3 slot=1 label=head prev=head state=self wall_ns=9500000 faults=1 rss_kb=1\n"
     "pair | rounds=3 after warm-up round 0 | 2 runs of each arm in a row | no SMT sibling online\n";
+
 
 static const char record_jq_program[] =
     "\n"
