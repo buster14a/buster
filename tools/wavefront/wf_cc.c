@@ -61,9 +61,106 @@ static uint32_t wf_cc_scan_unit_hint(const uint8_t* text, uint64_t size)
     return result;
 }
 
+// Returns true iff an option consumes argv[i + 1] as a separate operand, matching wf_cc_main and wf_cli_take.
+BUSTER_WF_COLD
+static bool wf_cc_opt_takes_operand_cold(const char* a)
+{
+    static const char* const exact[] = {
+        "--hdr-cache",
+        "--tile-target",
+        "--lanes",
+        "--lane-cpus",
+        "--manifest",
+        "--manifest-report",
+        "-o",
+        "-I",
+        "-D",
+        "-U",
+        "-MF",
+        "-MT",
+        "-MQ",
+        "-iquote",
+        "-isystem",
+        "-idirafter",
+        "-include",
+        "-x",
+    };
+    bool takes = wf_cli_in_list(a, exact, (uint32_t)(sizeof(exact) / sizeof(exact[0])), false);
+    for (uint32_t i = 0u; !takes && i < (uint32_t)(sizeof(wf_cli_operand_rejected) / sizeof(wf_cli_operand_rejected[0])); i += 1u)
+    {
+        const char* const name = wf_cli_operand_rejected[i];
+        const size_t len = strlen(name);
+        if (name[len - 1u] == '=')
+        {
+            takes = strncmp(a, name, len - 1u) == 0 && a[len - 1u] == '\0';
+        }
+        else
+        {
+            takes = strcmp(a, name) == 0;
+        }
+    }
+    return takes;
+}
+
+// Walks argv matching wf_cc_main + wf_cli_take operand consumption so an operand spelled "--wf-opt" (e.g.
+// "-o --wf-opt", "-MT --wf-opt", or "--manifest --wf-opt") stays on the ordinary -O0 driver instead of dispatching.
+BUSTER_WF_COLD
+static bool wf_cc_has_parsed_opt_flag_cold(int argc, char** argv)
+{
+    bool found = false;
+    for (int i = 1; !found && i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "--wf-opt") == 0)
+        {
+            found = true;
+        }
+        else if (wf_cc_opt_takes_operand_cold(a) && i + 1 < argc)
+        {
+            i += 1;
+        }
+    }
+    return found;
+}
+
+// Option A optimizing-path dispatch (#5522 Opt-1.1): off the -O0 path (cold), resolves sibling buster-wf-opt
+// via raw readlinkat/execve syscalls (zero glibc start-up, +0 B in .text.wf_* hot/warm sections).
+BUSTER_WF_COLD
+static void wf_cc_exec_opt_cold(int argc, char** argv)
+{
+    char exe_buf[4096];
+    const long n = wf_sys_readlinkat(AT_FDCWD, "/proc/self/exe", exe_buf, sizeof(exe_buf) - 32u);
+    if (n > 0)
+    {
+        exe_buf[n] = '\0';
+        char* const slash = strrchr(exe_buf, '/');
+        if (slash != NULL)
+        {
+            const char* const name = "buster-wf-opt";
+            memcpy(slash + 1, name, strlen(name) + 1u);
+            char* empty_env[1] = { NULL };
+            char** const envp = wf_cc_entry_sp != NULL ? (char**)(wf_cc_entry_sp + 1 + argc + 1) : empty_env;
+            (void)wf_sys_execve(exe_buf, argv, envp);
+        }
+    }
+    fprintf(stderr, "buster-wf-cc: error: failed to exec sibling buster-wf-opt for '--wf-opt'\n");
+    wf_sys_exit(1);
+}
+
 // The driver: entered by wf_cc_start before glibc has initialised, or by main after it has (wf_cc_start.c).
 static int wf_cc_main(int argc, char** argv)
 {
+    for (int i = 1; i < argc; i += 1)
+    {
+        if (BUSTER_UNLIKELY(argv[i][0] == '-' && argv[i][1] == '-' && strcmp(argv[i], "--wf-opt") == 0))
+        {
+            if (wf_cc_has_parsed_opt_flag_cold(argc, argv))
+            {
+                wf_cc_exec_opt_cold(argc, argv);
+            }
+            break;
+        }
+    }
     int result;
     bool done = false;
     WfCli* const cli = &wf_cc_cli;

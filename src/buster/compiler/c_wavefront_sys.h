@@ -138,6 +138,12 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
         case SYS_getpid:
             result = getpid();
             break;
+        case SYS_readlinkat:
+            result = readlinkat((int)a0, (const char*)a1, (char*)a2, (size_t)a3);
+            break;
+        case SYS_execve:
+            result = execve((const char*)a0, (char* const*)a1, (char* const*)a2);
+            break;
         case SYS_exit_group:
             _exit((int)a0);
             break;
@@ -332,6 +338,16 @@ static inline int wf_sys_rename(const char* from, const char* to)
 static inline int wf_sys_mkdir(const char* path, mode_t mode)
 {
     return (int)wf_sys_result(wf_sys_call3(SYS_mkdir, (long)path, (long)mode, 0));
+}
+
+static inline long wf_sys_readlinkat(int dirfd, const char* path, char* buf, size_t bufsz)
+{
+    return wf_sys_call6(SYS_readlinkat, (long)dirfd, (long)path, (long)buf, (long)bufsz, 0, 0);
+}
+
+static inline long wf_sys_execve(const char* path, char* const argv[], char* const envp[])
+{
+    return wf_sys_call6(SYS_execve, (long)path, (long)argv, (long)envp, 0, 0, 0);
 }
 
 static inline pid_t wf_sys_getpid(void)

@@ -1246,4 +1246,6 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
     return wf_cli_write_depfile_ex(cli, eng, in_file, obj_path, NULL, NULL);
 }
 
+#if !BUSTER_WF_OPT
 #include "wf_manifest.c"
+#endif

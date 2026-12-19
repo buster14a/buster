@@ -515,9 +515,9 @@ foreach(index IN LISTS order)
     endif()
     buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
 endforeach()
-# The wavefront engine's two drivers, each a unity build of the engine with its own main (docs/commands/wavefront.md),
-# checked one at a time against the engine's own allowlist (#5365).
-foreach(driver wf_cc wf_driver)
+# The wavefront engine's drivers, each a unity build of the engine with its own main (docs/commands/wavefront.md),
+# checked one at a time against the engine's own allowlist (#5365, #5522).
+foreach(driver wf_cc wf_opt_cc wf_driver)
     buster_capture(tools/wavefront/${driver}.c "${call_graph}/wavefront/${driver}.ll")
 endforeach()
 # buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).

@@ -1,0 +1,1136 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Unit & negative test suite for Wavefront optimizing seam (#5520, #5522 Opt-1.1 through Opt-1.4).
+#define _GNU_SOURCE
+#define BUSTER_WF_ENABLE_TRACE 0
+#define BUSTER_WF_OPT 1
+#include <buster/compiler/c_wavefront.c>
+#include "wf_cli.c"
+#include "wf_opt_cli.c"
+
+static WfEngine t_eng;
+static WfOptCtx t_opt;
+
+static WfOptCfg wf_opt_test_default_cfg(void)
+{
+    WfOptCfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.opt_active = true;
+    cfg.opt_level = WF_OPT_O2;
+    cfg.arch = WF_OPT_ARCH_X86_64;
+    cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+    return cfg;
+}
+
+static bool wf_opt_test_compile_mem(const char* src, const WfOptCfg* cfg, uint32_t tile_target)
+{
+    bool ok = false;
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) &&
+        wf_opt_init_cold(&t_eng, &t_opt, cfg))
+    {
+        t_eng.tile_target = tile_target;
+        const size_t len = strlen(src);
+        ok = wf_load_source_buf_into_slab(&t_eng, "opt_test.c", (const uint8_t*)src, (uint64_t)len) &&
+             wf_compile_memory(&t_eng, false);
+    }
+    return ok;
+}
+
+static uint32_t wf_opt_test_find_ident(const WfEngine* eng, const char* name)
+{
+    uint32_t found = 0u;
+    const size_t nlen = strlen(name);
+    for (uint32_t id = 1u; id <= eng->ident_count; id += 1u)
+    {
+        if (eng->ident_str_len[id] == nlen && memcmp(wf_ident_ptr(eng, id), name, nlen) == 0)
+        {
+            found = id;
+            break;
+        }
+    }
+    return found;
+}
+
+static const WfOptFnDesc* wf_opt_test_find_fn(const WfEngine* eng, const char* name)
+{
+    const WfOptFnDesc* found = NULL;
+    const uint32_t nid = wf_opt_test_find_ident(eng, name);
+    if (nid != 0u && eng->opt != NULL)
+    {
+        const WfOptUnitStore* const s = &eng->opt->store;
+        for (uint32_t i = 0u; i < s->fn_count; i += 1u)
+        {
+            if (s->fns[i].name_id == nid)
+            {
+                found = &s->fns[i];
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+static const WfOptType* wf_opt_test_type_of(const WfEngine* eng, const char* name)
+{
+    const WfOptType* out = NULL;
+    const uint32_t nid = wf_opt_test_find_ident(eng, name);
+    if (nid != 0u && eng->opt != NULL && nid < eng->opt->ident_meta_cap)
+    {
+        const WfOptTypeId tid = eng->opt->ident_meta[nid].opt_ty;
+        if (tid != 0u && tid < eng->opt->type_count)
+        {
+            out = &eng->opt->types[tid];
+        }
+    }
+    return out;
+}
+
+// Test 1: Opt-1.2 persistent WfOptUnitStore capture across multi-tile boundaries, pragma pack,
+// deferred static inline, shadowing/redeclaration bind_log, and fallback ref tracking.
+static bool test_opt1_capture_store(void)
+{
+    bool ok = true;
+    const char* const src =
+        "extern int g_arr[];\n"
+        "static int dead_helper(int x) { return x * 7; }\n"
+        "static inline int used_inl(int x) { return x + 3; }\n"
+        "static inline int unused_inl(int x) { return x + 99; }\n"
+        "static int cb_target(int x) { return x + 1; }\n"
+        "#pragma pack(push, 1)\n"
+        "int f_packed(int x) {\n"
+        "    struct LP { char a; int b; };\n"
+        "    return (int)sizeof(struct LP) + used_inl(x) + g_arr[0] + __LINE__;\n"
+        "}\n"
+        "#pragma pack(pop)\n"
+        "int g_arr[4] = { 10, 20, 30, 40 };\n"
+        "int (*get_cb(void))(int) { return cb_target; }\n"
+        "int f_after(int x) { return (int)sizeof(g_arr) + dead_helper(x); }\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    // Force tiny tile target (64 tokens) to exercise tile reuse and recycling!
+    if (!wf_opt_test_compile_mem(src, &cfg, 64u))
+    {
+        fprintf(stderr, "FAIL [capture_store]: compile failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        const WfOptFnDesc* const f_pack = wf_opt_test_find_fn(&t_eng, "f_packed");
+        const WfOptFnDesc* const f_after = wf_opt_test_find_fn(&t_eng, "f_after");
+        const WfOptFnDesc* const f_getcb = wf_opt_test_find_fn(&t_eng, "get_cb");
+        const WfOptFnDesc* const f_used_inl = wf_opt_test_find_fn(&t_eng, "used_inl");
+        const WfOptFnDesc* const f_unused_inl = wf_opt_test_find_fn(&t_eng, "unused_inl");
+        const uint32_t g_arr_id = wf_opt_test_find_ident(&t_eng, "g_arr");
+        const uint32_t cb_id = wf_opt_test_find_ident(&t_eng, "cb_target");
+        const uint32_t dead_id = wf_opt_test_find_ident(&t_eng, "dead_helper");
+
+        if (f_pack == NULL || f_after == NULL || f_getcb == NULL || f_used_inl == NULL || f_unused_inl == NULL)
+        {
+            fprintf(stderr, "FAIL [capture_store]: missing captured functions\n");
+            ok = false;
+        }
+        else
+        {
+            if (f_pack->pragma_pack != 1u || f_after->pragma_pack != 0u)
+            {
+                fprintf(stderr, "FAIL [capture_store]: pragma_pack mismatch (pack=%u after=%u)\n",
+                        f_pack->pragma_pack, f_after->pragma_pack);
+                ok = false;
+            }
+            if ((f_used_inl->flags & BUSTER_WF_OPT_FN_EMITTED) == 0u ||
+                (f_unused_inl->flags & BUSTER_WF_OPT_FN_EMITTED) != 0u)
+            {
+                fprintf(stderr, "FAIL [capture_store]: deferred inline emission mismatch (used=%x unused=%x)\n",
+                        f_used_inl->flags, f_unused_inl->flags);
+                ok = false;
+            }
+            if ((f_pack->flags & BUSTER_WF_OPT_FN_FELL_BACK_O0) == 0u ||
+                (f_getcb->flags & BUSTER_WF_OPT_FN_FELL_BACK_O0) == 0u)
+            {
+                fprintf(stderr, "FAIL [capture_store]: fell_back_to_o0 flag not recorded\n");
+                ok = false;
+            }
+            // Verify point-in-time bind_log lookup distinguishes pre-definition `extern int g_arr[]` vs `int g_arr[4]`.
+            WfOptBindLog b_before;
+            WfOptBindLog b_after;
+            if (!wf_opt_bind_lookup_at(&t_eng, g_arr_id, f_pack->bind_log_mark, &b_before) ||
+                !wf_opt_bind_lookup_at(&t_eng, g_arr_id, f_after->bind_log_mark, &b_after) ||
+                b_before.opt_ty == 0u || b_after.opt_ty == 0u ||
+                t_opt.types[b_before.opt_ty].aux != 0u || t_opt.types[b_after.opt_ty].aux != 4u)
+            {
+                fprintf(stderr, "FAIL [capture_store]: bind_log point-in-time lookup failed (before_aux=%u after_aux=%u)\n",
+                        b_before.opt_ty != 0u ? t_opt.types[b_before.opt_ty].aux : 999u,
+                        b_after.opt_ty != 0u ? t_opt.types[b_after.opt_ty].aux : 999u);
+                ok = false;
+            }
+            // Verify fallback ref list contains `cb_target` for `get_cb` and `dead_helper` for `f_after`.
+            const uint32_t cb_sym = t_eng.ident_sym_idx[cb_id];
+            const uint32_t dead_sym = t_eng.ident_sym_idx[dead_id];
+            bool found_cb = false;
+            bool found_dead = false;
+            for (uint32_t i = 0u; i < f_getcb->fallback_ref_count; i += 1u)
+            {
+                if (t_opt.store.fallback_refs[f_getcb->fallback_ref_off + i] == cb_sym)
+                {
+                    found_cb = true;
+                }
+            }
+            for (uint32_t i = 0u; i < f_after->fallback_ref_count; i += 1u)
+            {
+                if (t_opt.store.fallback_refs[f_after->fallback_ref_off + i] == dead_sym)
+                {
+                    found_dead = true;
+                }
+            }
+            if (!found_cb || !found_dead)
+            {
+                fprintf(stderr, "FAIL [capture_store]: fallback_refs missing internal refs (cb=%d dead=%d)\n",
+                        found_cb ? 1 : 0, found_dead ? 1 : 0);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_capture_store] PASS (fns=%u, toks=%u, bind_log=%u, fallback_refs=%u)\n",
+               t_opt.stats.captured_fns, t_opt.stats.captured_body_toks,
+               t_opt.stats.bind_log_entries, t_opt.stats.fallback_refs_total);
+    }
+    return ok;
+}
+
+// Test 2: Opt-1.3 qualifiers at every indirection level, typedef qualifier merging, and C17 _Atomic.
+static bool test_opt1_qualifiers_and_atomic(void)
+{
+    bool ok = true;
+    const char* const src =
+        "const int * volatile * restrict p_multi;\n"
+        "_Atomic int a_qual;\n"
+        "_Atomic(unsigned long) a_spec;\n"
+        "_Atomic(const int *) a_ptr;\n"
+        "typedef int *IntPtr;\n"
+        "const IntPtr cp_td;\n"
+        "volatile const double vcd;\n"
+        "int read_a(_Atomic int *p) { return *p; }\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (!wf_opt_test_compile_mem(src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [qualifiers_atomic]: compile failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        const WfOptType* const pm = wf_opt_test_type_of(&t_eng, "p_multi");
+        if (pm == NULL || pm->kind != WF_OPT_TY_POINTER || pm->quals != BUSTER_WF_OPT_Q_RESTRICT)
+        {
+            fprintf(stderr, "FAIL [qualifiers_atomic]: p_multi outer pointer mismatch\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptType* const pm1 = &t_opt.types[pm->target];
+            const WfOptType* const pm2 = &t_opt.types[pm1->target];
+            if (pm1->kind != WF_OPT_TY_POINTER || pm1->quals != BUSTER_WF_OPT_Q_VOLATILE ||
+                pm2->kind != WF_OPT_TY_INT || pm2->quals != BUSTER_WF_OPT_Q_CONST)
+            {
+                fprintf(stderr, "FAIL [qualifiers_atomic]: p_multi inner levels mismatch\n");
+                ok = false;
+            }
+        }
+        const WfOptType* const aq = wf_opt_test_type_of(&t_eng, "a_qual");
+        const WfOptType* const as = wf_opt_test_type_of(&t_eng, "a_spec");
+        const WfOptType* const ap = wf_opt_test_type_of(&t_eng, "a_ptr");
+        const WfOptType* const cp = wf_opt_test_type_of(&t_eng, "cp_td");
+        const WfOptType* const vc = wf_opt_test_type_of(&t_eng, "vcd");
+        if (aq == NULL || aq->kind != WF_OPT_TY_INT || (aq->quals & BUSTER_WF_OPT_Q_ATOMIC) == 0u)
+        {
+            fprintf(stderr, "FAIL [qualifiers_atomic]: _Atomic int mismatch\n");
+            ok = false;
+        }
+        if (as == NULL || as->kind != WF_OPT_TY_ULONG || (as->quals & BUSTER_WF_OPT_Q_ATOMIC) == 0u)
+        {
+            fprintf(stderr, "FAIL [qualifiers_atomic]: _Atomic(unsigned long) mismatch\n");
+            ok = false;
+        }
+        if (ap == NULL || ap->kind != WF_OPT_TY_POINTER || (ap->quals & BUSTER_WF_OPT_Q_ATOMIC) == 0u ||
+            t_opt.types[ap->target].kind != WF_OPT_TY_INT || (t_opt.types[ap->target].quals & BUSTER_WF_OPT_Q_CONST) == 0u)
+        {
+            fprintf(stderr, "FAIL [qualifiers_atomic]: _Atomic(const int *) mismatch\n");
+            ok = false;
+        }
+        if (cp == NULL || cp->kind != WF_OPT_TY_POINTER || cp->quals != BUSTER_WF_OPT_Q_CONST ||
+            t_opt.types[cp->target].quals != 0u)
+        {
+            fprintf(stderr, "FAIL [qualifiers_atomic]: const typedef-ptr qualifier placement mismatch\n");
+            ok = false;
+        }
+        if (vc == NULL || vc->kind != WF_OPT_TY_DOUBLE || vc->quals != (BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE))
+        {
+            fprintf(stderr, "FAIL [qualifiers_atomic]: volatile const double mismatch\n");
+            ok = false;
+        }
+        const WfOptFnDesc* const rf = wf_opt_test_find_fn(&t_eng, "read_a");
+        if (rf == NULL || rf->nparams != 1u)
+        {
+            fprintf(stderr, "FAIL [qualifiers_atomic]: read_a param missing\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptType* const pt = &t_opt.types[t_opt.store.param_opt_tys[rf->param_off]];
+            if (pt->kind != WF_OPT_TY_POINTER || (t_opt.types[pt->target].quals & BUSTER_WF_OPT_Q_ATOMIC) == 0u)
+            {
+                fprintf(stderr, "FAIL [qualifiers_atomic]: read_a _Atomic param pointee mismatch\n");
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_qualifiers_and_atomic] PASS\n");
+    }
+    return ok;
+}
+
+// Test 3: Opt-1.3 distinct C17 types & TBAA alias classes (long vs long long, char variants, void*, enum, _Complex, may_alias).
+static bool test_opt1_distinct_types_and_tbaa(void)
+{
+    bool ok = true;
+    const char* const src =
+        "char g_c;\n"
+        "signed char g_sc;\n"
+        "unsigned char g_uc;\n"
+        "long g_l;\n"
+        "long long g_ll;\n"
+        "unsigned long g_ul;\n"
+        "unsigned long long g_ull;\n"
+        "void *g_vp;\n"
+        "char *g_cp;\n"
+        "int *g_ip;\n"
+        "enum Color { C_RED = 1, C_BLUE = 2 } g_enum;\n"
+        "_Complex double g_cd;\n"
+        "struct S1 { int a; } g_s1;\n"
+        "struct S2 { int a; } g_s2;\n"
+        "union U1 { int a; float b; } g_u1;\n"
+        "typedef int AliasInt __attribute__((may_alias));\n"
+        "AliasInt g_alias;\n"
+        "int keep(void) { return g_s1.a + g_s2.a + g_u1.a; }\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (!wf_opt_test_compile_mem(src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [distinct_types_tbaa]: compile failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        const WfOptType* const tc = wf_opt_test_type_of(&t_eng, "g_c");
+        const WfOptType* const tsc = wf_opt_test_type_of(&t_eng, "g_sc");
+        const WfOptType* const tuc = wf_opt_test_type_of(&t_eng, "g_uc");
+        const WfOptType* const tl = wf_opt_test_type_of(&t_eng, "g_l");
+        const WfOptType* const tll = wf_opt_test_type_of(&t_eng, "g_ll");
+        const WfOptType* const tul = wf_opt_test_type_of(&t_eng, "g_ul");
+        const WfOptType* const tull = wf_opt_test_type_of(&t_eng, "g_ull");
+        const WfOptType* const tvp = wf_opt_test_type_of(&t_eng, "g_vp");
+        const WfOptType* const tcp = wf_opt_test_type_of(&t_eng, "g_cp");
+        const WfOptType* const tip = wf_opt_test_type_of(&t_eng, "g_ip");
+        const WfOptType* const ten = wf_opt_test_type_of(&t_eng, "g_enum");
+        const WfOptType* const tcd = wf_opt_test_type_of(&t_eng, "g_cd");
+        const WfOptType* const ts1 = wf_opt_test_type_of(&t_eng, "g_s1");
+        const WfOptType* const ts2 = wf_opt_test_type_of(&t_eng, "g_s2");
+        const WfOptType* const tu1 = wf_opt_test_type_of(&t_eng, "g_u1");
+        const WfOptType* const tal = wf_opt_test_type_of(&t_eng, "g_alias");
+
+        if (tc == NULL || tsc == NULL || tuc == NULL || tc->kind != WF_OPT_TY_CHAR ||
+            tsc->kind != WF_OPT_TY_SCHAR || tuc->kind != WF_OPT_TY_UCHAR ||
+            tc->tbaa_class != BUSTER_WF_TBAA_UNIVERSAL || tsc->tbaa_class != BUSTER_WF_TBAA_UNIVERSAL ||
+            tuc->tbaa_class != BUSTER_WF_TBAA_UNIVERSAL)
+        {
+            fprintf(stderr, "FAIL [distinct_types_tbaa]: char/schar/uchar distinction or universal TBAA mismatch\n");
+            ok = false;
+        }
+        if (tl == NULL || tll == NULL || tul == NULL || tull == NULL ||
+            tl->kind != WF_OPT_TY_LONG || tll->kind != WF_OPT_TY_LLONG ||
+            tul->kind != WF_OPT_TY_ULONG || tull->kind != WF_OPT_TY_ULLONG ||
+            tl->tbaa_class == tll->tbaa_class)
+        {
+            fprintf(stderr, "FAIL [distinct_types_tbaa]: long vs long long distinction or TBAA mismatch\n");
+            ok = false;
+        }
+        if (tvp == NULL || tcp == NULL || tip == NULL ||
+            t_opt.types[tvp->target].kind != WF_OPT_TY_VOID ||
+            t_opt.types[tcp->target].kind != WF_OPT_TY_CHAR ||
+            t_opt.types[tip->target].kind != WF_OPT_TY_INT)
+        {
+            fprintf(stderr, "FAIL [distinct_types_tbaa]: void* vs char* vs int* mismatch\n");
+            ok = false;
+        }
+        if (ten == NULL || ten->kind != WF_OPT_TY_ENUM || tcd == NULL || tcd->kind != WF_OPT_TY_COMPLEX_DOUBLE)
+        {
+            fprintf(stderr, "FAIL [distinct_types_tbaa]: enum or _Complex double mismatch\n");
+            ok = false;
+        }
+        if (ts1 == NULL || ts2 == NULL || tu1 == NULL ||
+            ts1->kind != WF_OPT_TY_STRUCT || ts2->kind != WF_OPT_TY_STRUCT || tu1->kind != WF_OPT_TY_UNION ||
+            ts1->tbaa_class == ts2->tbaa_class || ts1->tbaa_class == tu1->tbaa_class ||
+            ts1->tbaa_class == BUSTER_WF_TBAA_UNIVERSAL)
+        {
+            fprintf(stderr, "FAIL [distinct_types_tbaa]: struct/union distinct TBAA classes mismatch\n");
+            ok = false;
+        }
+        if (tal == NULL || (tal->flags & BUSTER_WF_OPT_TF_MAY_ALIAS) == 0u || tal->tbaa_class != BUSTER_WF_TBAA_UNIVERSAL)
+        {
+            fprintf(stderr, "FAIL [distinct_types_tbaa]: may_alias universal TBAA mismatch\n");
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_distinct_types_and_tbaa] PASS\n");
+    }
+    return ok;
+}
+
+// Test 4: Opt-1.3 array extents: known-size array & T[static N] vs plain decayed T[N] / T* refusal (T4/T5 legality).
+static bool test_opt1_array_extent_t4_t5(void)
+{
+    bool ok = true;
+    const char* const src =
+        "unsigned char g_tbl[256];\n"
+        "int g_mat[4][8];\n"
+        "int f_ext(const unsigned char a[static 256],\n"
+        "          const unsigned char b[const static restrict 16],\n"
+        "          const unsigned char c[256],\n"
+        "          const unsigned char *d)\n"
+        "{\n"
+        "    return a[0] + b[0] + c[0] + d[0];\n"
+        "}\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (!wf_opt_test_compile_mem(src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [array_extent]: compile failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t tbl_id = wf_opt_test_find_ident(&t_eng, "g_tbl");
+        const uint32_t mat_id = wf_opt_test_find_ident(&t_eng, "g_mat");
+        const WfOptTypeId tbl_ty = t_opt.ident_meta[tbl_id].opt_ty;
+        const WfOptTypeId mat_ty = t_opt.ident_meta[mat_id].opt_ty;
+        if (wf_opt_proven_extent(&t_opt, tbl_ty) != 256u ||
+            wf_opt_proven_extent(&t_opt, mat_ty) != 4u ||
+            wf_opt_proven_extent(&t_opt, t_opt.types[mat_ty].target) != 8u)
+        {
+            fprintf(stderr, "FAIL [array_extent]: global array extents mismatch\n");
+            ok = false;
+        }
+        const WfOptFnDesc* const fn = wf_opt_test_find_fn(&t_eng, "f_ext");
+        if (fn == NULL || fn->nparams != 4u)
+        {
+            fprintf(stderr, "FAIL [array_extent]: f_ext missing\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptTypeId p0 = t_opt.store.param_opt_tys[fn->param_off + 0u];
+            const WfOptTypeId p1 = t_opt.store.param_opt_tys[fn->param_off + 1u];
+            const WfOptTypeId p2 = t_opt.store.param_opt_tys[fn->param_off + 2u];
+            const WfOptTypeId p3 = t_opt.store.param_opt_tys[fn->param_off + 3u];
+            if (wf_opt_proven_extent(&t_opt, p0) != 256u)
+            {
+                fprintf(stderr, "FAIL [array_extent]: a[static 256] extent=%u (want 256)\n", wf_opt_proven_extent(&t_opt, p0));
+                ok = false;
+            }
+            if (wf_opt_proven_extent(&t_opt, p1) != 16u ||
+                t_opt.types[p1].quals != (BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_RESTRICT))
+            {
+                fprintf(stderr, "FAIL [array_extent]: b[const static restrict 16] extent/quals mismatch\n");
+                ok = false;
+            }
+            // Plain decayed `c[256]` and `*d` MUST report proven_extent == 0 (refusal!).
+            if (wf_opt_proven_extent(&t_opt, p2) != 0u ||
+                (t_opt.types[p2].flags & BUSTER_WF_OPT_TF_DECAYED_PARAM) == 0u ||
+                wf_opt_proven_extent(&t_opt, p3) != 0u)
+            {
+                fprintf(stderr, "FAIL [array_extent]: plain decayed c[256] or *d must refuse extent proof\n");
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_array_extent_t4_t5] PASS\n");
+    }
+    return ok;
+}
+
+// Test 5: Opt-1.3 complete function-pointer signatures (WfOptFnSig).
+static bool test_opt1_fnptr_sigs(void)
+{
+    bool ok = true;
+    const char* const src =
+        "int (*fp1)(const double * restrict a, unsigned long n);\n"
+        "long (*fp_var)(const char *fmt, ...);\n"
+        "int (**fpp)(short s);\n"
+        "int apply(int (*cb)(double, long), double x, long y) { return cb(x, y); }\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (!wf_opt_test_compile_mem(src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [fnptr_sigs]: compile failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        const WfOptType* const t1 = wf_opt_test_type_of(&t_eng, "fp1");
+        if (t1 == NULL || t1->kind != WF_OPT_TY_POINTER || t_opt.types[t1->target].kind != WF_OPT_TY_FUNC)
+        {
+            fprintf(stderr, "FAIL [fnptr_sigs]: fp1 not pointer-to-func\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFnSig* const sig = &t_opt.fn_sigs[t_opt.types[t1->target].target];
+            const WfOptType* const p0 = sig->nparams >= 1u ? &t_opt.types[t_opt.fn_sig_params[sig->param_off + 0u]] : NULL;
+            const WfOptType* const p1 = sig->nparams >= 2u ? &t_opt.types[t_opt.fn_sig_params[sig->param_off + 1u]] : NULL;
+            if (t_opt.types[sig->ret_ty].kind != WF_OPT_TY_INT || sig->nparams != 2u || sig->is_variadic != 0u ||
+                p0 == NULL || p0->kind != WF_OPT_TY_POINTER || p0->quals != BUSTER_WF_OPT_Q_RESTRICT ||
+                t_opt.types[p0->target].kind != WF_OPT_TY_DOUBLE || t_opt.types[p0->target].quals != BUSTER_WF_OPT_Q_CONST ||
+                p1 == NULL || p1->kind != WF_OPT_TY_ULONG)
+            {
+                fprintf(stderr, "FAIL [fnptr_sigs]: fp1 signature mismatch\n");
+                ok = false;
+            }
+        }
+        const WfOptType* const tv = wf_opt_test_type_of(&t_eng, "fp_var");
+        if (tv == NULL || tv->kind != WF_OPT_TY_POINTER || t_opt.types[tv->target].kind != WF_OPT_TY_FUNC)
+        {
+            fprintf(stderr, "FAIL [fnptr_sigs]: fp_var not pointer-to-func\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFnSig* const sig = &t_opt.fn_sigs[t_opt.types[tv->target].target];
+            if (t_opt.types[sig->ret_ty].kind != WF_OPT_TY_LONG || sig->nparams != 1u || sig->is_variadic != 1u)
+            {
+                fprintf(stderr, "FAIL [fnptr_sigs]: fp_var variadic signature mismatch\n");
+                ok = false;
+            }
+        }
+        const WfOptType* const tpp = wf_opt_test_type_of(&t_eng, "fpp");
+        if (tpp == NULL || tpp->kind != WF_OPT_TY_POINTER || t_opt.types[tpp->target].kind != WF_OPT_TY_POINTER ||
+            t_opt.types[t_opt.types[tpp->target].target].kind != WF_OPT_TY_FUNC)
+        {
+            fprintf(stderr, "FAIL [fnptr_sigs]: fpp double-pointer-to-func mismatch\n");
+            ok = false;
+        }
+        const WfOptFnDesc* const af = wf_opt_test_find_fn(&t_eng, "apply");
+        if (af == NULL || af->nparams != 3u)
+        {
+            fprintf(stderr, "FAIL [fnptr_sigs]: apply missing\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptType* const cbt = &t_opt.types[t_opt.store.param_opt_tys[af->param_off]];
+            if (cbt->kind != WF_OPT_TY_POINTER || t_opt.types[cbt->target].kind != WF_OPT_TY_FUNC)
+            {
+                fprintf(stderr, "FAIL [fnptr_sigs]: apply cb param not pointer-to-func\n");
+                ok = false;
+            }
+            else
+            {
+                const WfOptFnSig* const sig = &t_opt.fn_sigs[t_opt.types[cbt->target].target];
+                if (sig->nparams != 2u ||
+                    t_opt.types[t_opt.fn_sig_params[sig->param_off + 0u]].kind != WF_OPT_TY_DOUBLE ||
+                    t_opt.types[t_opt.fn_sig_params[sig->param_off + 1u]].kind != WF_OPT_TY_LONG)
+                {
+                    fprintf(stderr, "FAIL [fnptr_sigs]: apply cb param signature mismatch\n");
+                    ok = false;
+                }
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_fnptr_sigs] PASS\n");
+    }
+    return ok;
+}
+
+// Test 6: Opt-1.3 function & struct-field attributes (noreturn, returns_twice, pure, const, always_inline,
+// noinline, cold, hot, packed, aligned, may_alias, target, section).
+static bool test_opt1_attrs_and_struct_fields(void)
+{
+    bool ok = true;
+    const char* const src =
+        "void die(void) __attribute__((noreturn, cold));\n"
+        "_Noreturn void die2(void);\n"
+        "int my_setjmp(void *buf) __attribute__((returns_twice));\n"
+        "int sq(int x) __attribute__((const, hot, always_inline));\n"
+        "int peek(const int *p) __attribute__((pure, noinline));\n"
+        "void vec_fn(void) __attribute__((target(\"avx512f,avx512vbmi\"), section(\".text.custom\"), aligned(64))) {}\n"
+        "struct __attribute__((packed)) SField {\n"
+        "    volatile unsigned char a;\n"
+        "    const int * restrict p;\n"
+        "    long __attribute__((aligned(16), may_alias)) b;\n"
+        "};\n"
+        "int use_s(struct SField *s) { return (int)s->a + *s->p + (int)s->b; }\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (!wf_opt_test_compile_mem(src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [attrs_fields]: compile failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t die_id = wf_opt_test_find_ident(&t_eng, "die");
+        const uint32_t die2_id = wf_opt_test_find_ident(&t_eng, "die2");
+        const uint32_t sj_id = wf_opt_test_find_ident(&t_eng, "my_setjmp");
+        const uint32_t sq_id = wf_opt_test_find_ident(&t_eng, "sq");
+        const uint32_t pk_id = wf_opt_test_find_ident(&t_eng, "peek");
+        const WfOptFnDesc* const vf = wf_opt_test_find_fn(&t_eng, "vec_fn");
+        if ((t_opt.ident_meta[die_id].attr_flags & (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD)) !=
+            (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD))
+        {
+            fprintf(stderr, "FAIL [attrs_fields]: die noreturn/cold missing\n");
+            ok = false;
+        }
+        if ((t_opt.ident_meta[die2_id].attr_flags & BUSTER_WF_OPT_ATTR_NORETURN) == 0u)
+        {
+            fprintf(stderr, "FAIL [attrs_fields]: die2 _Noreturn missing\n");
+            ok = false;
+        }
+        if ((t_opt.ident_meta[sj_id].attr_flags & BUSTER_WF_OPT_ATTR_RETURNS_TWICE) == 0u)
+        {
+            fprintf(stderr, "FAIL [attrs_fields]: my_setjmp returns_twice missing\n");
+            ok = false;
+        }
+        if ((t_opt.ident_meta[sq_id].attr_flags & (BUSTER_WF_OPT_ATTR_CONST | BUSTER_WF_OPT_ATTR_HOT | BUSTER_WF_OPT_ATTR_ALWAYS_INLINE)) !=
+            (BUSTER_WF_OPT_ATTR_CONST | BUSTER_WF_OPT_ATTR_HOT | BUSTER_WF_OPT_ATTR_ALWAYS_INLINE))
+        {
+            fprintf(stderr, "FAIL [attrs_fields]: sq const/hot/always_inline missing\n");
+            ok = false;
+        }
+        if ((t_opt.ident_meta[pk_id].attr_flags & (BUSTER_WF_OPT_ATTR_PURE | BUSTER_WF_OPT_ATTR_NOINLINE)) !=
+            (BUSTER_WF_OPT_ATTR_PURE | BUSTER_WF_OPT_ATTR_NOINLINE))
+        {
+            fprintf(stderr, "FAIL [attrs_fields]: peek pure/noinline missing\n");
+            ok = false;
+        }
+        if (vf == NULL || vf->attr_idx == 0u)
+        {
+            fprintf(stderr, "FAIL [attrs_fields]: vec_fn attr missing\n");
+            ok = false;
+        }
+        else
+        {
+            const WfOptDeclAttr* const da = &t_opt.attrs[vf->attr_idx];
+            if ((da->flags & (BUSTER_WF_OPT_ATTR_TARGET | BUSTER_WF_OPT_ATTR_SECTION | BUSTER_WF_OPT_ATTR_ALIGNED)) !=
+                    (BUSTER_WF_OPT_ATTR_TARGET | BUSTER_WF_OPT_ATTR_SECTION | BUSTER_WF_OPT_ATTR_ALIGNED) ||
+                da->align != 64u ||
+                strcmp(t_opt.str_pool + da->target_off, "avx512f,avx512vbmi") != 0 ||
+                strcmp(t_opt.str_pool + da->section_off, ".text.custom") != 0)
+            {
+                fprintf(stderr, "FAIL [attrs_fields]: vec_fn target/section/align mismatch\n");
+                ok = false;
+            }
+        }
+        // Check struct SField metadata & field metadata.
+        const uint32_t stag = wf_opt_test_find_ident(&t_eng, "SField");
+        const uint32_t sid = t_eng.tag_struct_id[stag];
+        if (sid == 0u || t_opt.struct_meta[sid].is_packed == 0u || t_opt.struct_meta[sid].fields_captured == 0u)
+        {
+            fprintf(stderr, "FAIL [attrs_fields]: SField struct_meta packed/captured missing\n");
+            ok = false;
+        }
+        else
+        {
+            const uint32_t fa_id = wf_opt_test_find_ident(&t_eng, "a");
+            const uint32_t fp_id = wf_opt_test_find_ident(&t_eng, "p");
+            const uint32_t fb_id = wf_opt_test_find_ident(&t_eng, "b");
+            bool got_a = false;
+            bool got_p = false;
+            bool got_b = false;
+            for (uint32_t fi = t_eng.structs[sid].first_field; fi != 0u; fi = t_eng.struct_fields[fi].next_field)
+            {
+                const uint32_t fid = t_eng.struct_fields[fi].field_id;
+                const WfOptFieldMeta* const fm = &t_opt.field_meta[fi];
+                const WfOptType* const ft = fm->opt_ty != 0u ? &t_opt.types[fm->opt_ty] : NULL;
+                if (fid == fa_id && ft != NULL && ft->kind == WF_OPT_TY_UCHAR && ft->quals == BUSTER_WF_OPT_Q_VOLATILE)
+                {
+                    got_a = true;
+                }
+                else if (fid == fp_id && ft != NULL && ft->kind == WF_OPT_TY_POINTER && ft->quals == BUSTER_WF_OPT_Q_RESTRICT &&
+                         t_opt.types[ft->target].kind == WF_OPT_TY_INT && t_opt.types[ft->target].quals == BUSTER_WF_OPT_Q_CONST)
+                {
+                    got_p = true;
+                }
+                else if (fid == fb_id && ft != NULL && ft->kind == WF_OPT_TY_LONG &&
+                         (ft->flags & BUSTER_WF_OPT_TF_MAY_ALIAS) != 0u && ft->tbaa_class == BUSTER_WF_TBAA_UNIVERSAL &&
+                         fm->align == 16u)
+                {
+                    got_b = true;
+                }
+            }
+            if (!got_a || !got_p || !got_b)
+            {
+                fprintf(stderr, "FAIL [attrs_fields]: SField field_meta mismatch (a=%d p=%d b=%d)\n",
+                        got_a ? 1 : 0, got_p ? 1 : 0, got_b ? 1 : 0);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_attrs_and_struct_fields] PASS\n");
+    }
+    return ok;
+}
+
+// Test 7: #5278 / #5412 / 49f771766 address-taken precision on captured function tokens in WfOptUnitStore.
+static bool test_opt1_addr_taken_5278(void)
+{
+    bool ok = true;
+    const char* const src =
+        "struct Pair { int f; int g; };\n"
+        "int sink(void *p);\n"
+        "int f_addr_cases(struct Pair *p_ptee, int *a_ptee, int x_paren, int y_direct, struct Pair *p_outer)\n"
+        "{\n"
+        "    struct Pair s_loc = { 1, 2 };\n"
+        "    int r = sink(&p_ptee->f) + sink(&a_ptee[2]) + sink(&((p_ptee))->g) + sink(&((a_ptee)[1]));\n"
+        "    r += sink(&((x_paren))) + sink(&y_direct) + sink(&s_loc.f) + sink((&p_outer)[0]);\n"
+        "    return r;\n"
+        "}\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (!wf_opt_test_compile_mem(src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [addr_taken_5278]: compile failed\n");
+        ok = false;
+    }
+    else
+    {
+        const WfOptFnDesc* const fn = wf_opt_test_find_fn(&t_eng, "f_addr_cases");
+        if (fn == NULL)
+        {
+            fprintf(stderr, "FAIL [addr_taken_5278]: function missing\n");
+            ok = false;
+        }
+        else
+        {
+            // Replay wf_structure_tile + wf_scan_addr_taken_cold directly on WfOptUnitStore tokens!
+            WfTile* const tile = t_eng.tile;
+            uint8_t* const okind = tile->kind;
+            uint32_t* const odata = tile->data;
+            tile->kind = t_opt.store.tok_kind + fn->tok_off;
+            tile->data = t_opt.store.tok_data + fn->data_off;
+            tile->count = fn->tok_count;
+            t_eng.carry_brace = 0u;
+            t_eng.carry_paren = 0u;
+            wf_structure_tile(&t_eng);
+            wf_scan_addr_taken_cold(&t_eng, 0u, fn->tok_count - 1u);
+            tile->kind = okind;
+            tile->data = odata;
+
+            const uint32_t id_pptee = wf_opt_test_find_ident(&t_eng, "p_ptee");
+            const uint32_t id_aptee = wf_opt_test_find_ident(&t_eng, "a_ptee");
+            const uint32_t id_xp = wf_opt_test_find_ident(&t_eng, "x_paren");
+            const uint32_t id_yd = wf_opt_test_find_ident(&t_eng, "y_direct");
+            const uint32_t id_sl = wf_opt_test_find_ident(&t_eng, "s_loc");
+            const uint32_t id_po = wf_opt_test_find_ident(&t_eng, "p_outer");
+
+            const bool at_pptee = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_pptee);
+            const bool at_aptee = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_aptee);
+            const bool at_xp = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_xp);
+            const bool at_yd = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_yd);
+            const bool at_sl = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_sl);
+            const bool at_po = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_po);
+            if (at_pptee || at_aptee || !at_xp || !at_yd || !at_sl || !at_po)
+            {
+                fprintf(stderr, "FAIL [addr_taken_5278]: p_ptee=%d a_ptee=%d x_paren=%d y_direct=%d s_loc=%d p_outer=%d\n",
+                        at_pptee ? 1 : 0, at_aptee ? 1 : 0, at_xp ? 1 : 0, at_yd ? 1 : 0, at_sl ? 1 : 0, at_po ? 1 : 0);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_addr_taken_5278] PASS\n");
+    }
+    return ok;
+}
+
+// Test 8: Opt-1.4 CLI, Clang 23.1.4 predefine matrix, --bisect-fn, --opt-strict, and incompatible-flag refusals.
+static bool test_opt1_cli_predefs_and_fallback(void)
+{
+    bool ok = true;
+    const char* const predef_probe =
+        "enum {\n"
+        "  M_OPT =\n"
+        "#ifdef __OPTIMIZE__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_OSZ =\n"
+        "#ifdef __OPTIMIZE_SIZE__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_NOINL =\n"
+        "#ifdef __NO_INLINE__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_FASTM =\n"
+        "#ifdef __FAST_MATH__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_NOERR =\n"
+        "#ifdef __NO_MATH_ERRNO__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_FINITE = __FINITE_MATH_ONLY__,\n"
+        "  M_SSE42 =\n"
+        "#ifdef __SSE4_2__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_AVX2 =\n"
+        "#ifdef __AVX2__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_AVX512F =\n"
+        "#ifdef __AVX512F__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_VBMI =\n"
+        "#ifdef __AVX512VBMI__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_VBMI2 =\n"
+        "#ifdef __AVX512VBMI2__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_VPCLMUL =\n"
+        "#ifdef __VPCLMULQDQ__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_PCLMUL =\n"
+        "#ifdef __PCLMUL__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_ZNVER5 =\n"
+        "#ifdef __znver5__\n"
+        "    1\n"
+        "#else\n"
+        "    0\n"
+        "#endif\n"
+        "};\n";
+
+    typedef struct PredefCase PredefCase;
+    struct PredefCase
+    {
+        const char* name;
+        uint8_t opt_level;
+        uint8_t arch;
+        uint64_t isa_on;
+        uint64_t isa_off;
+        bool fast_math;
+        bool no_math_errno;
+        int want_opt;
+        int want_osz;
+        int want_noinl;
+        int want_fastm;
+        int want_noerr;
+        int want_finite;
+        int want_sse42;
+        int want_avx2;
+        int want_512f;
+        int want_vbmi;
+        int want_vbmi2;
+        int want_vpclmul;
+        int want_pclmul;
+        int want_znver5;
+    };
+    static const PredefCase cases[] = {
+        { "-O0 x86-64", WF_OPT_O0, WF_OPT_ARCH_X86_64, 0u, 0u, false, false, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { "-O2 x86-64-v2", WF_OPT_O2, WF_OPT_ARCH_V2, 0u, 0u, false, false, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 },
+        { "-O3 x86-64-v3", WF_OPT_O3, WF_OPT_ARCH_V3, 0u, 0u, false, false, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0 },
+        // Generic x86-64-v4 MUST NOT define VBMI, VBMI2, VPCLMULQDQ, or PCLMUL (#5525/#5522)!
+        { "-Os x86-64-v4", WF_OPT_OS, WF_OPT_ARCH_V4, 0u, 0u, false, true, 1, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0 },
+        // Explicit -m<isa> feature flags enable those extensions on top of x86-64-v4.
+        { "-O2 v4+vbmi+vpclmul", WF_OPT_O2, WF_OPT_ARCH_V4,
+          BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_VPCLMULQDQ, 0u, false, false,
+          1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 0 },
+        { "-Oz znver5 -mno-avx512vbmi", WF_OPT_OZ, WF_OPT_ARCH_ZNVER5, 0u, BUSTER_WF_ISA_AVX512VBMI, false, false,
+          1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1 },
+        { "-O2 znver5 -mno-avx512f (reverse cascade)", WF_OPT_O2, WF_OPT_ARCH_ZNVER5, 0u, BUSTER_WF_ISA_AVX512F, false, false,
+          1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1 },
+        // Note: predef_probe has 0 functions, so -ffast-math parses predefs cleanly without hitting fallback!
+        { "-O2 -ffast-math", WF_OPT_O2, WF_OPT_ARCH_X86_64, 0u, 0u, true, true, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0 },
+    };
+
+    for (uint32_t ci = 0u; ci < (uint32_t)(sizeof(cases) / sizeof(cases[0])); ci += 1u)
+    {
+        const PredefCase* const tc = &cases[ci];
+        WfOptCfg cfg = wf_opt_test_default_cfg();
+        cfg.opt_level = tc->opt_level;
+        cfg.arch = tc->arch;
+        cfg.isa_on = tc->isa_on;
+        cfg.isa_off = tc->isa_off;
+        cfg.fast_math = tc->fast_math;
+        cfg.no_math_errno = tc->no_math_errno;
+        if (!wf_opt_test_compile_mem(predef_probe, &cfg, 0u))
+        {
+            fprintf(stderr, "FAIL [predefs %s]: compile failed: %s\n", tc->name, t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+            ok = false;
+            continue;
+        }
+        const char* const enames[14] = {
+            "M_OPT", "M_OSZ", "M_NOINL", "M_FASTM", "M_NOERR", "M_FINITE",
+            "M_SSE42", "M_AVX2", "M_AVX512F", "M_VBMI", "M_VBMI2", "M_VPCLMUL", "M_PCLMUL", "M_ZNVER5",
+        };
+        const int wants[14] = {
+            tc->want_opt, tc->want_osz, tc->want_noinl, tc->want_fastm, tc->want_noerr, tc->want_finite,
+            tc->want_sse42, tc->want_avx2, tc->want_512f, tc->want_vbmi, tc->want_vbmi2, tc->want_vpclmul, tc->want_pclmul, tc->want_znver5,
+        };
+        for (uint32_t k = 0u; k < 14u; k += 1u)
+        {
+            const uint32_t eid = wf_opt_test_find_ident(&t_eng, enames[k]);
+            const int got = eid != 0u ? wf_val_disp(t_eng.binds[eid]) : -1;
+            if (got != wants[k])
+            {
+                fprintf(stderr, "FAIL [predefs %s]: %s got %d want %d\n", tc->name, enames[k], got, wants[k]);
+                ok = false;
+            }
+        }
+    }
+
+    // Negative Fallback Compatibility Contract & --opt-strict / --bisect-fn tests:
+    const char* const two_fns = "int f0(int x) { return x + 1; }\nint f1(int x) { return x + 2; }\n";
+    typedef struct NegCase NegCase;
+    struct NegCase
+    {
+        const char* name;
+        bool opt_strict;
+        bool pic;
+        bool pie;
+        bool debug_info;
+        bool fast_math;
+        uint8_t fp_contract;
+        bool bisect_active;
+        uint32_t bisect_lo;
+        uint32_t bisect_hi;
+        bool want_fail;
+        const char* substr;
+    };
+    static const NegCase negs[] = {
+        { "--opt-strict refuses fallback", true, false, false, false, false, WF_OPT_FP_CONTRACT_ON, false, 0u, 0u, true, "--opt-strict" },
+        { "-fPIC refuses fallback", false, true, false, false, false, WF_OPT_FP_CONTRACT_ON, false, 0u, 0u, true, "-fPIC" },
+        { "-fPIE refuses fallback", false, false, true, false, false, WF_OPT_FP_CONTRACT_ON, false, 0u, 0u, true, "-fPIE" },
+        { "-g refuses fallback", false, false, false, true, false, WF_OPT_FP_CONTRACT_ON, false, 0u, 0u, true, "-g" },
+        { "-ffast-math refuses fallback", false, false, false, false, true, WF_OPT_FP_CONTRACT_ON, false, 0u, 0u, true, "-ffast-math" },
+        { "-ffp-contract=fast refuses fallback", false, false, false, false, false, WF_OPT_FP_CONTRACT_FAST, false, 0u, 0u, true, "-ffp-contract=fast" },
+        { "--bisect-fn=1..1 --opt-strict fails on fn 1", true, false, false, false, false, WF_OPT_FP_CONTRACT_ON, true, 1u, 1u, true, "--opt-strict" },
+        { "--bisect-fn=99..100 --opt-strict allows non-bisected fallback", true, false, false, false, false, WF_OPT_FP_CONTRACT_ON, true, 99u, 100u, false, NULL },
+    };
+    for (uint32_t ni = 0u; ni < (uint32_t)(sizeof(negs) / sizeof(negs[0])); ni += 1u)
+    {
+        const NegCase* const nc = &negs[ni];
+        WfOptCfg cfg = wf_opt_test_default_cfg();
+        cfg.opt_strict = nc->opt_strict;
+        cfg.pic = nc->pic;
+        cfg.pie = nc->pie;
+        cfg.debug_info = nc->debug_info;
+        cfg.fast_math = nc->fast_math;
+        cfg.fp_contract = nc->fp_contract;
+        cfg.bisect_active = nc->bisect_active;
+        cfg.bisect_lo = nc->bisect_lo;
+        cfg.bisect_hi = nc->bisect_hi;
+        const bool compiled = wf_opt_test_compile_mem(two_fns, &cfg, 0u);
+        if (nc->want_fail)
+        {
+            if (compiled || t_eng.fail_reason == NULL || strstr(t_eng.fail_reason, nc->substr) == NULL)
+            {
+                fprintf(stderr, "FAIL [neg %s]: compiled=%d reason='%s' want substr '%s'\n",
+                        nc->name, compiled ? 1 : 0, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)", nc->substr);
+                ok = false;
+            }
+        }
+        else if (!compiled)
+        {
+            fprintf(stderr, "FAIL [neg %s]: unexpectedly failed: %s\n",
+                    nc->name, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
+            ok = false;
+        }
+    }
+
+    // CLI parser unit checks: valid flags + invalid -march / --bisect-fn diagnostics.
+    WfCli cli;
+    WfOptCfg ccfg;
+    memset(&cli, 0, sizeof(cli));
+    memset(&ccfg, 0, sizeof(ccfg));
+    cli.tool = "wf_opt_test";
+    char* argv_ok[] = {
+        "buster-wf-opt", "--wf-opt", "-O3", "-march=x86-64-v4", "-mavx512vbmi", "-mvpclmulqdq",
+        "-ffp-contract=off", "-fno-math-errno", "-fno-strict-aliasing", "-fwrapv",
+        "--opt-strict", "--opt-verify", "--bisect-fn=2..7", "-c", "dummy.c", NULL,
+    };
+    for (int i = 1; argv_ok[i] != NULL; i += 1)
+    {
+        if (!wf_opt_cli_take(&cli, &ccfg, 15, argv_ok, &i))
+        {
+            wf_cli_take(&cli, 15, argv_ok, &i);
+        }
+    }
+    if (cli.error_count != 0u || ccfg.opt_level != WF_OPT_O3 || ccfg.arch != WF_OPT_ARCH_V4 ||
+        ccfg.fp_contract != WF_OPT_FP_CONTRACT_OFF || !ccfg.no_math_errno ||
+        !ccfg.strict_aliasing_explicit || ccfg.strict_aliasing || !ccfg.wrapv ||
+        !ccfg.opt_strict || !ccfg.opt_verify || !ccfg.bisect_active || ccfg.bisect_lo != 2u || ccfg.bisect_hi != 7u ||
+        (ccfg.isa_on & (BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_VPCLMULQDQ)) !=
+            (BUSTER_WF_ISA_AVX512VBMI | BUSTER_WF_ISA_VPCLMULQDQ))
+    {
+        fprintf(stderr, "FAIL [cli]: valid opt CLI parsing mismatch (errors=%u)\n", cli.error_count);
+        ok = false;
+    }
+
+    if (ok)
+    {
+        printf("  [opt1_cli_predefs_and_fallback] PASS (8 predef profiles + 8 fallback/strict/bisect + CLI)\n");
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: #pragma STDC FP_CONTRACT / FENV_ACCESS capture + Multi-Unit Warm Reset
+// ---------------------------------------------------------------------------
+static bool test_opt1_pragma_and_batch_reset(void)
+{
+    bool ok = true;
+    const char* const u1 =
+        "#pragma STDC FP_CONTRACT OFF\n"
+        "double f_off(double a, double b, double c) { return a * b + c; }\n"
+        "#pragma STDC FP_CONTRACT ON\n"
+        "#pragma STDC FENV_ACCESS ON\n"
+        "double f_on_fenv(double a, double b, double c) { return a * b + c; }\n"
+        "#pragma STDC FP_CONTRACT DEFAULT\n"
+        "#pragma STDC FENV_ACCESS OFF\n"
+        "double f_default(double a, double b, double c) { return a * b + c; }\n";
+    const char* const u2 =
+        "const volatile int g_u2 = 42;\n"
+        "int f_u2(int x) { return x + g_u2; }\n";
+
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+    if (!wf_opt_test_compile_mem(u1, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [pragma_batch]: unit 1 failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+        ok = false;
+    }
+    else
+    {
+        const WfOptFnDesc* const f0 = wf_opt_test_find_fn(&t_eng, "f_off");
+        const WfOptFnDesc* const f1 = wf_opt_test_find_fn(&t_eng, "f_on_fenv");
+        const WfOptFnDesc* const f2 = wf_opt_test_find_fn(&t_eng, "f_default");
+        if (f0 == NULL || f0->fp_contract != WF_OPT_FP_CONTRACT_OFF || f0->fenv_access != 0u)
+        {
+            fprintf(stderr, "FAIL [pragma_batch]: f_off pragma state mismatch\n");
+            ok = false;
+        }
+        if (f1 == NULL || f1->fp_contract != WF_OPT_FP_CONTRACT_ON || f1->fenv_access != 1u)
+        {
+            fprintf(stderr, "FAIL [pragma_batch]: f_on_fenv pragma state mismatch\n");
+            ok = false;
+        }
+        if (f2 == NULL || f2->fp_contract != WF_OPT_FP_CONTRACT_ON || f2->fenv_access != 0u)
+        {
+            fprintf(stderr, "FAIL [pragma_batch]: f_default pragma state mismatch\n");
+            ok = false;
+        }
+
+        // Reuse the SAME WfEngine + WfOptCtx across a warm reset (multi-unit batch path).
+        wf_engine_reset_warm(&t_eng);
+        if (!wf_load_source_buf_into_slab(&t_eng, "opt_test_u2.c", (const uint8_t*)u2, (uint64_t)strlen(u2)) ||
+            !wf_compile_memory(&t_eng, false))
+        {
+            fprintf(stderr, "FAIL [pragma_batch]: unit 2 warm reset compile failed: %s\n",
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+            ok = false;
+        }
+        else
+        {
+            if (t_opt.store.fn_count != 1u || wf_opt_test_find_fn(&t_eng, "f_u2") == NULL ||
+                wf_opt_test_find_fn(&t_eng, "f_off") != NULL)
+            {
+                fprintf(stderr, "FAIL [pragma_batch]: stale functions leaked across warm reset (fn_count=%u)\n",
+                        t_opt.store.fn_count);
+                ok = false;
+            }
+            const WfOptType* const gt = wf_opt_test_type_of(&t_eng, "g_u2");
+            if (gt == NULL || gt->kind != WF_OPT_TY_INT ||
+                gt->quals != (BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE))
+            {
+                fprintf(stderr, "FAIL [pragma_batch]: unit 2 qualifier metadata lost after warm reset\n");
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_pragma_and_batch_reset] PASS\n");
+    }
+    return ok;
+}
+
+int main(void)
+{
+    int rc = 0;
+    printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
+    bool ok = true;
+    ok = test_opt1_capture_store() && ok;
+    ok = test_opt1_qualifiers_and_atomic() && ok;
+    ok = test_opt1_distinct_types_and_tbaa() && ok;
+    ok = test_opt1_array_extent_t4_t5() && ok;
+    ok = test_opt1_fnptr_sigs() && ok;
+    ok = test_opt1_attrs_and_struct_fields() && ok;
+    ok = test_opt1_addr_taken_5278() && ok;
+    ok = test_opt1_cli_predefs_and_fallback() && ok;
+    ok = test_opt1_pragma_and_batch_reset() && ok;
+    wf_engine_destroy(&t_eng);
+    if (ok)
+    {
+        printf("=== Wavefront Opt-1 (#5522): ALL 9 TEST GROUPS PASS ===\n");
+    }
+    else
+    {
+        fprintf(stderr, "=== Wavefront Opt-1 (#5522): FAILED ===\n");
+        rc = 1;
+    }
+    return rc;
+}
