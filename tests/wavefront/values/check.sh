@@ -65,7 +65,9 @@
 # clang refuses (#5429). Each must fail with a diagnostic instead of compiling.
 # char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
 # (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
-# list compiles under clang and must compile, since a constant clang refuses in an unused macro body is never decoded.
+# list compiles under clang and must compile, since a constant clang refuses in an unused macro body or a skipped
+# #if group is never decoded. The refusal list includes an empty constant, ''', a raw newline between quotes, and
+# constants cut short at a newline.
 # char_residual.c (#5451), checked at every tile target too, holds u'a' and U'a' where the lexer's 3-byte path read
 # them, and negative constants of macro bodies in long arrays and #if; prefixed constants holding one byte that is not
 # UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
@@ -605,12 +607,21 @@ int x = u8'\x61';
 int x = u8'a';
 int x = u'\xffffa';
 int x = '\x41' + '\xff\xffa';
+int x = '';
+int x = ''';
+int x = 'a;
+int x = 'a\';
+int x = '@@';
 void f(void) { switch (0) { case L'ab': break; } }
 long x[] = { 1, u'\x12345' };
 #if u'ab'@@#endif
 #if 1 + '\x100'@@#endif
+#if '''@@#endif
+#if 'a@@#endif
 #define B u'ab'@@int x = B;
 #define B '\x1\@@00'@@int x = B;
+#define B '''@@int x = B;
+#define B 'a@@int x = B;
 UNITS
 if [ "$cc_refused" -ne "$cc_nrefuse" ]; then bad=$((bad + 1)); fi
 printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
@@ -669,7 +680,12 @@ while IFS= read -r body; do
 done <<'UNITS'
 #define B '\x100'@@int x;
 #define B u'ab'@@int y = 1;
+#define B '''@@int y = 1;
+#define B 'a@@int y = 1;
 #if 0@@int x = u'ab';@@#endif@@int y;
+#if 0@@int x = '';@@#endif@@int y;
+#if 0@@int x = ''';@@#endif@@int y;
+#if 0@@int x = 'a;@@#endif@@int y;
 UNITS
 stray_bad=0
 nstray=0
