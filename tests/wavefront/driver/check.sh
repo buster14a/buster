@@ -46,6 +46,14 @@ value()
     if "$compiler" -c "$@" -o run/v.o 2> /dev/null && "$clang" main.o run/v.o -o run/v; then ./run/v; else echo "-"; fi
 }
 
+# Sections 1 to 3 read only the fixtures above and write only their own files, so they run in a copy of them beside
+# sections 4 to 8 (#5466: about 7 s of the script's 16 in a 4-CPU container); their messages and count join at the end.
+mkdir s13
+cp -R A B Q d1 inc sys order.c quote.c after.c t.c m.h main.c main.o s13/
+mkdir s13/run
+(
+cd s13
+bad=0
 # 1. Rejected options. Operands are files that exist, so taking one for an input would compile it.
 for spec in -E -S -M -MM -MG -m32 -mx32 -mno-red-zone -funsigned-char -fno-signed-char -fshort-enums -fshort-wchar \
             -fpack-struct -fpack-struct=4 -fPIC -fpic -fcommon -ffast-math -Ofast -ansi -std=c89 -std=gnu89 -std=c2x \
@@ -117,6 +125,9 @@ for opts in "-isystem A -I B order.c" "-isystemA -IB order.c" "-I A -isystem B o
     done
 done
 rm -f order_joined.o && "$cc" -c order.c -IB -oorder_joined.o && [ -e order_joined.o ] || fail "-oFILE did not write FILE"
+echo "$bad" > ../s13.bad
+) > s13.log 2>&1 &
+s13=$!
 
 # 4. Depfiles.
 printf '#ifndef COMMON_H\n#define COMMON_H\n#include "trans.h"\nint common(void);\n#endif\n' > inc/common.h
@@ -395,5 +406,8 @@ for drv in "$cc" "$wf"; do
     done
 done
 
+wait "$s13" || true
+cat s13.log
+if [ -s s13.bad ]; then bad=$((bad + $(cat s13.bad))); else fail "sections 1 to 3 ended without their count"; fi
 echo "driver fixtures: $bad failures"
 [ "$bad" -eq 0 ]
