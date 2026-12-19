@@ -221,7 +221,7 @@ static bool foreign_order_test_compile(const char* directory, ForeignTestTally* 
             (char*)BUSTER_TEST_CC, (char*)"-O1", (char*)"-fPIC", (char*)"-fno-asynchronous-unwind-tables", (char*)"-fno-unwind-tables",
             (char*)(fixture == 3 ? "-shared" : "-c"), (char*)"-nostdlib", source, (char*)"-o", object, 0,
         };
-        const bool compiled = written && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = written && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "compile original foreign-order C fixture", source);
         result = compiled && result;
     }
@@ -253,7 +253,7 @@ static bool foreign_order_test_compile(const char* directory, ForeignTestTally* 
             written = fclose(file) == 0 && written;
         }
         char* arguments[] = { (char*)BUSTER_TEST_CC, (char*)"-c", (char*)"-Wa,-mrelax-relocations=no", source, (char*)"-o", object, 0 };
-        const bool compiled = written && object_test_run(arguments, output, errors) == 0;
+        const bool compiled = written && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, compiled, "compile original foreign-order entry fixture", source);
         result = compiled && result;
     }
@@ -342,7 +342,7 @@ static void foreign_order_test_driver(const char* directory, Arena* arena, Forei
             arguments[count++] = foreign_test_path(directory, archive == 0 ? "fo_small.a" : "fo_expanded.a", arena);
             arguments[count] = 0;
             const uint64_t iteration = arena->length;
-            const bool linked = object_test_run(arguments, output, errors) == 0;
+            const bool linked = test_run(arguments, output, errors) == 0;
             char detail[96];
             snprintf(detail, sizeof(detail), "%s archive %u path %u lanes %u", dynamic ? "PIE" : "static", archive, 1, foreign_test_lanes[l]);
             foreign_test_expect(tally, linked, "real driver publishes foreign-order fixture", detail);

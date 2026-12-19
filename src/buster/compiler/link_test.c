@@ -20,15 +20,15 @@
 //   - Rules: records each rule refuses (link.c's orientation comment), with the error each gets, and what link_check
 //     finds.
 //   - Kinds: link_test_known_fixups, instructions of every kind on the fields it can patch, with the bytes, field
-//     offsets and addends GNU as gives (binutils 2.42; its relocation's addend is the fixup's): each encoded alone, and
-//     in streams of BUSTER_LINK_TEST_STREAMS lengths with unmarked instructions between them and fields of both kinds in
-//     one instruction, so that the fixups come from x86_encode's fixup ends across its groups. Then each kind on fields
-//     it can't patch, and references that don't match the marked instructions.
+//     offsets and addends GNU as gives (binutils 2.42; its relocation's addend is the fixup's): each alone, and in
+//     streams of BUSTER_LINK_TEST_STREAMS lengths with unmarked instructions between them and fields of both kinds in
+//     one instruction, their bytes GNU as's (link_test_encode). Then each kind on fields it can't patch, and references
+//     that don't match the marked instructions.
 //   - Wide addends: addends around int32's limits, directly and through an instruction's distance to its end, to the
 //     side table exactly when they don't fit.
 //   - Programs: link_program_generate with the sets of options in link_test_program_options (the defaults, the
-//     smallest, many units, no absolute addresses, --functions workers without sizes, and two that call libc), which
-//     link_check accepts. Each is generated twice from its seed, byte for byte the same, and differently from another
+//     smallest, many units, no absolute addresses, --functions workers without sizes, and two that call libc), whose
+//     clang-assembled objects import into a link that link_check accepts. Each is generated twice from its seed, byte for byte the same, and differently from another
 //     seed; and run: laid out in memory as a static executable would be (link_test_load: atoms in class order, a GOT,
 //     the TLS segment, every fixup patched) and started in a child process, it must exit with status 0 having written
 //     LinkProgram.output. Each program runs again with its TLS segment starting half its alignment past a multiple of
@@ -38,10 +38,9 @@
 //     with two thread-locals, an init function and a fini function has every class but the C runtime's and every kind
 //     its options allow, and a copy of the defaults' program with the hexadecimal digits' fixup one byte off must
 //     write something else.
-// --print-assembly writes those programs (from the same --seed and --functions) as GNU as source instead: a directory
-// for each set of options (link_test_program_directories) with a file per unit and the expected output, for the
-// cross-check in AGENTS.md, where GNU as assembles them and GNU ld, lld, mold and wild link them (through cc, with
-// libc). The exit status is 1 if the arguments are invalid, a check fails or a file can't be written.
+// --print-assembly writes those programs (from the same --seed and --functions) as their assembly instead: a directory
+// for each set of options (link_test_program_directories) with each unit's file, as clang assembles it, and the
+// expected output, for linking them with other linkers. The exit status is 1 if the arguments are invalid, a check fails or a file can't be written.
 //
 // Layout, in this order: the tally, the hashes, the round trips, the capacity and rules checks, the known fixups and the kinds
 // checks, the wide addends, the loader and the program checks, the assembly, and run_link_tests.
@@ -66,8 +65,8 @@
 #define BUSTER_LINK_TEST_ROUND_TRIPS_STREAM 0x5851F42D4C957F2Dull
 #define BUSTER_LINK_TEST_KINDS_STREAM 0x2545F4914F6CDD1Dull
 #define BUSTER_LINK_TEST_ARENA_BYTES (1ull << 30)
-// The streams of known fixups: each length of marked instructions, around x86_encode's groups of 16 and its iterations
-// of 64.
+// The streams of known fixups: each length of marked instructions, around the encoder's groups of 16 and its
+// iterations of 64 (#5396 deleted it).
 static const uint32_t link_test_stream_lengths[] = { 0, 1, 2, 15, 16, 17, 63, 64, 65, 200, 1000 };
 #define BUSTER_LINK_TEST_STREAMS BUSTER_ARRAY_LENGTH(link_test_stream_lengths)
 // A program's run: how long it may take, and how much output is read.
@@ -1050,6 +1049,9 @@ static bool link_test_rules(void)
 // ---------------------------------------------------------------------------------------------------------------------
 // Kinds
 
+// The architectural limit on an instruction's length.
+#define BUSTER_LINK_TEST_INSTRUCTION_BYTES 15
+
 typedef struct LinkTestKnownFixup LinkTestKnownFixup;
 struct LinkTestKnownFixup
 {
@@ -1065,7 +1067,7 @@ struct LinkTestKnownFixup
     // GNU as's bytes for the instruction (with the field zero), their length, and the field's offset in them.
     uint8_t length;
     uint8_t offset;
-    uint8_t bytes[BUSTER_X86_MAX_INSTRUCTION_BYTES];
+    uint8_t bytes[BUSTER_LINK_TEST_INSTRUCTION_BYTES];
 };
 
 // Instructions with a symbolic field of every kind, and what GNU as 2.42 assembles them to; the comments are its
@@ -1391,17 +1393,7 @@ static LinkReference link_test_reference(const LinkTestKnownFixup* known, uint32
     return result;
 }
 
-// Encodes `count` instructions as an atom of `link`: their bytes in `bytes` (with room for x86_encode), their offsets
-// and the marked ones' ends. Returns the atom, or 0.
-static AtomId link_test_encode(Link* link, Arena* bytes, const X86Instruction* instructions, uint64_t count, uint32_t* offsets, uint32_t* fixup_ends)
-{
-    const uint64_t capacity = BUSTER_X86_ENCODER_CAPACITY(count);
-    uint8_t* output = arena_push(bytes, capacity, 16);
-    const int64_t length = output != 0 ? x86_encode(instructions, count, output, capacity, offsets, fixup_ends) : -1;
-    return length >= 0 ? link_add_atom(link, BUSTER_LINK_CLASS_TEXT, 4, (uint64_t)length, output, 0) : 0;
-}
-
-// The instructions that the streams put between the marked ones.
+// The instructions that the streams put between the marked ones, and GNU as's bytes for them.
 static const X86Instruction link_test_unmarked[] = {
     { .form = X86_FORM_NOP },
     { .immediate = 1, .rm = X86_REGISTER_RAX, .form = X86_FORM_ADD_RM64_IMM8 },
@@ -1409,6 +1401,89 @@ static const X86Instruction link_test_unmarked[] = {
     { .displacement = 8, .reg = X86_REGISTER_RDX, .rm = X86_REGISTER_RCX, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_LEA_R64_M },
     { .reg = 1, .rm = 3, .form = X86_FORM_VPADDD_Z_Z_ZM512, .vvvv = 2 },
 };
+static const uint8_t link_test_unmarked_lengths[] = { 1, 4, 3, 4, 6 };
+static const uint8_t link_test_unmarked_bytes[][8] = {
+    { 0x90 },
+    { 0x48, 0x83, 0xc0, 0x01 },
+    { 0x48, 0x8b, 0xca },
+    { 0x48, 0x8d, 0x51, 0x08 },
+    { 0x62, 0xf1, 0x6d, 0x48, 0xfe, 0xcb },
+};
+// mov dword ptr [rip + x], offset y: the instruction with two fields (R_X86_64_PC32 x - 8 at 2, R_X86_64_32 y at 6).
+static const X86Instruction link_test_two_fields = {
+    .mode = BUSTER_X86_MEMORY_RIP,
+    .form = X86_FORM_MOV_RM32_IMM32,
+};
+static const uint8_t link_test_two_fields_bytes[] = { 0xc7, 0x05, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+// Whether two instructions are the same but for the fixup flag.
+static bool link_test_same_instruction(const X86Instruction* a, const X86Instruction* b)
+{
+    X86Instruction left = *a;
+    X86Instruction right = *b;
+    left.form &= (uint16_t)~BUSTER_X86_FORM_FIXUP;
+    right.form &= (uint16_t)~BUSTER_X86_FORM_FIXUP;
+    return memcmp(&left, &right, sizeof(left)) == 0;
+}
+
+// GNU as's bytes for an instruction of the tables above (the known fixups', the unmarked ones' and the one with two
+// fields): their length, and *bytes. Any other instruction is one whose bytes the checks don't read (the kinds a field
+// refuses, which link_add_code_fixups turns down before it reads an end): 16 zero bytes. (#5396 deleted the encoder
+// that encoded them.)
+static uint32_t link_test_instruction_bytes(const X86Instruction* instruction, const uint8_t** bytes)
+{
+    static const uint8_t zero[16] = { 0 };
+    uint32_t result = sizeof(zero);
+    *bytes = zero;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(link_test_known_fixups); i += 1)
+    {
+        if (result == sizeof(zero) && link_test_same_instruction(instruction, &link_test_known_fixups[i].instruction))
+        {
+            *bytes = link_test_known_fixups[i].bytes;
+            result = link_test_known_fixups[i].length;
+        }
+    }
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(link_test_unmarked); i += 1)
+    {
+        if (result == sizeof(zero) && link_test_same_instruction(instruction, &link_test_unmarked[i]))
+        {
+            *bytes = link_test_unmarked_bytes[i];
+            result = link_test_unmarked_lengths[i];
+        }
+    }
+    if (result == sizeof(zero) && link_test_same_instruction(instruction, &link_test_two_fields))
+    {
+        *bytes = link_test_two_fields_bytes;
+        result = sizeof(link_test_two_fields_bytes);
+    }
+    return result;
+}
+
+// `count` instructions as an atom of `link`, GNU as's bytes for each one after another in `bytes`: each one's offset
+// (with `offsets`) and the marked ones' ends. Returns the atom, or 0.
+static AtomId link_test_encode(Link* link, Arena* bytes, const X86Instruction* instructions, uint64_t count, uint32_t* offsets, uint32_t* fixup_ends)
+{
+    uint8_t* output = arena_push(bytes, 16 * count + 16, 16);
+    uint32_t length = 0;
+    uint32_t marked = 0;
+    for (uint64_t i = 0; output != 0 && i < count; i += 1)
+    {
+        const uint8_t* encoded = 0;
+        const uint32_t size = link_test_instruction_bytes(&instructions[i], &encoded);
+        if (offsets != 0)
+        {
+            offsets[i] = length;
+        }
+        memcpy(output + length, encoded, size);
+        length += size;
+        if ((instructions[i].form & BUSTER_X86_FORM_FIXUP) != 0)
+        {
+            fixup_ends[marked] = length;
+            marked += 1;
+        }
+    }
+    return output != 0 ? link_add_atom(link, BUSTER_LINK_CLASS_TEXT, 4, length, output, 0) : 0;
+}
 
 static bool link_test_kinds(uint64_t seed)
 {
@@ -1425,7 +1500,7 @@ static bool link_test_kinds(uint64_t seed)
     X86Instruction* instructions = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, X86Instruction, most_instructions);
     LinkReference* references = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, LinkReference, 2 * most);
     uint32_t* offsets = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, most_instructions);
-    uint32_t* fixup_ends = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, BUSTER_X86_ENCODER_FIXUP_CAPACITY(most));
+    uint32_t* fixup_ends = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, most);
     // Each marked instruction's known fixup, or known_count for the instruction with two fields.
     uint32_t* chosen = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, most);
     uint32_t* indices = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, most);
@@ -1461,7 +1536,6 @@ static bool link_test_kinds(uint64_t seed)
 
     // Streams: known fixups chosen at random with unmarked instructions between them, and one in eight the instruction
     // with two fields, mov dword ptr [rip + x], offset y (R_X86_64_PC32 x - 8 at 2, and R_X86_64_32 y at 6).
-    static const uint8_t two_fields[] = { 0xc7, 0x05, 0, 0, 0, 0, 0, 0, 0, 0 };
     for (uint32_t stream = 0; ready && stream < BUSTER_LINK_TEST_STREAMS; stream += 1)
     {
         const uint32_t marked = link_test_stream_lengths[stream];
@@ -1522,7 +1596,7 @@ static bool link_test_kinds(uint64_t seed)
             {
                 const bool right = link.fixups.offset[fixup] == start + 2 && link.fixups.kind[fixup] == BUSTER_LINK_FIXUP_PC32 && link.fixups.addend[fixup] == -8 &&
                                    link.fixups.offset[fixup + 1] == start + 6 && link.fixups.kind[fixup + 1] == BUSTER_LINK_FIXUP_ABS32 &&
-                                   link.fixups.addend[fixup + 1] == 0 && memcmp(encoded, two_fields, sizeof(two_fields)) == 0;
+                                   link.fixups.addend[fixup + 1] == 0 && memcmp(encoded, link_test_two_fields_bytes, sizeof(link_test_two_fields_bytes)) == 0;
                 link_test_expect(&tally, right, "a stream's instruction with two fields", i);
                 fixup += 2;
             }
@@ -1829,7 +1903,7 @@ static bool link_test_wide(void)
             true,
         },
     };
-    uint32_t fixup_ends[BUSTER_X86_ENCODER_FIXUP_CAPACITY(1)];
+    uint32_t fixup_ends[1];
     for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(through) + 1; i += 1)
     {
         const bool movabs = i == BUSTER_ARRAY_LENGTH(through);
@@ -2550,8 +2624,8 @@ static void link_test_shared_options(LinkProgramOptions* options, uint64_t seed,
     }
 }
 #endif
-// test-link's sets, then the shared libraries', with each one's name and directory: the sets the programs check, the
-// object writer's checks and --print-assembly take.
+// test-link's sets, then the shared libraries', with each one's name and directory: the sets the programs check and
+// --print-assembly take.
 #define BUSTER_LINK_TEST_ALL_PROGRAMS (BUSTER_LINK_TEST_PROGRAMS + BUSTER_LINK_TEST_SHARED_PROGRAMS)
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static void link_test_all_options(LinkProgramOptions* options, const char** names, const char** directories, uint64_t seed, uint32_t functions)
@@ -2720,253 +2794,38 @@ static bool link_test_programs(uint64_t seed, uint32_t functions)
 // ---------------------------------------------------------------------------------------------------------------------
 // Assembly: --print-assembly
 
-// The section each class's atoms go to in an object, as GNU as's directive, and the relocation each fixup kind gets.
-static const char* const link_test_sections[BUSTER_LINK_CLASS_COUNT] = {
-    [BUSTER_LINK_CLASS_NONE] = 0,
-    [BUSTER_LINK_CLASS_RODATA] = ".section .rodata,\"a\",@progbits",
-    [BUSTER_LINK_CLASS_STRINGS] = ".section .rodata.str1.1,\"aMS\",@progbits,1",
-    [BUSTER_LINK_CLASS_EH_FRAME] = ".section .eh_frame,\"a\",@unwind",
-    [BUSTER_LINK_CLASS_TEXT] = ".section .text,\"ax\",@progbits",
-    [BUSTER_LINK_CLASS_INIT] = ".section .init,\"ax\",@progbits",
-    [BUSTER_LINK_CLASS_FINI] = ".section .fini,\"ax\",@progbits",
-    [BUSTER_LINK_CLASS_TDATA] = ".section .tdata,\"awT\",@progbits",
-    [BUSTER_LINK_CLASS_TBSS] = ".section .tbss,\"awT\",@nobits",
-    [BUSTER_LINK_CLASS_INIT_ARRAY] = ".section .init_array,\"aw\",@init_array",
-    [BUSTER_LINK_CLASS_FINI_ARRAY] = ".section .fini_array,\"aw\",@fini_array",
-    [BUSTER_LINK_CLASS_DATA_RELRO] = ".section .data.rel.ro,\"aw\",@progbits",
-    [BUSTER_LINK_CLASS_DATA] = ".section .data,\"aw\",@progbits",
-    [BUSTER_LINK_CLASS_BSS] = ".section .bss,\"aw\",@nobits",
-    [BUSTER_LINK_CLASS_EXCEPT_TABLE] = ".section .gcc_except_table,\"a\",@progbits",
-};
-static const char* const link_test_relocations[BUSTER_LINK_FIXUP_KINDS] = {
-    [BUSTER_LINK_FIXUP_NONE] = 0,
-    [BUSTER_LINK_FIXUP_CALL] = "R_X86_64_PLT32",
-    [BUSTER_LINK_FIXUP_CALL_GOT] = "R_X86_64_GOTPCRELX",
-    [BUSTER_LINK_FIXUP_LOAD_GOT] = "R_X86_64_REX_GOTPCRELX",
-    [BUSTER_LINK_FIXUP_GOTPCREL] = "R_X86_64_GOTPCREL",
-    [BUSTER_LINK_FIXUP_PC32] = "R_X86_64_PC32",
-    [BUSTER_LINK_FIXUP_TPOFF32] = "R_X86_64_TPOFF32",
-    [BUSTER_LINK_FIXUP_GOTTPOFF] = "R_X86_64_GOTTPOFF",
-    [BUSTER_LINK_FIXUP_ABS64] = "R_X86_64_64",
-    [BUSTER_LINK_FIXUP_PC64] = "R_X86_64_PC64",
-    [BUSTER_LINK_FIXUP_ABS32] = "R_X86_64_32",
-    [BUSTER_LINK_FIXUP_ABS32S] = "R_X86_64_32S",
-    [BUSTER_LINK_FIXUP_SIZE32] = "R_X86_64_SIZE32",
-    [BUSTER_LINK_FIXUP_SIZE64] = "R_X86_64_SIZE64",
-    [BUSTER_LINK_FIXUP_TLSGD] = "R_X86_64_TLSGD",
-    [BUSTER_LINK_FIXUP_TLSLD] = "R_X86_64_TLSLD",
-    [BUSTER_LINK_FIXUP_DTPOFF32] = "R_X86_64_DTPOFF32",
-    [BUSTER_LINK_FIXUP_TPOFF64] = "R_X86_64_TPOFF64",
-    [BUSTER_LINK_FIXUP_DTPOFF64] = "R_X86_64_DTPOFF64",
-    [BUSTER_LINK_FIXUP_GOTPC32] = "R_X86_64_GOTPC32",
-    [BUSTER_LINK_FIXUP_GOT64] = "R_X86_64_GOT64",
-    [BUSTER_LINK_FIXUP_GOTPC64] = "R_X86_64_GOTPC64",
-    [BUSTER_LINK_FIXUP_GOTOFF64] = "R_X86_64_GOTOFF64",
-    [BUSTER_LINK_FIXUP_PLTOFF64] = "R_X86_64_PLTOFF64",
-    [BUSTER_LINK_FIXUP_ABS8] = "R_X86_64_8",
-    [BUSTER_LINK_FIXUP_ABS16] = "R_X86_64_16",
-    [BUSTER_LINK_FIXUP_PC8] = "R_X86_64_PC8",
-    [BUSTER_LINK_FIXUP_PC16] = "R_X86_64_PC16",
-    [BUSTER_LINK_FIXUP_GOT32] = "R_X86_64_GOT32",
-    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = "R_X86_64_GOTPC32_TLSDESC",
-    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = "R_X86_64_TLSDESC_CALL",
-};
-
-// A symbol's name in the source: its own, or .Lsym_ and its id without one (a label that stays out of the object's
-// symbol table, but where GNU as keeps it for a relocation into a SHF_MERGE section).
-static void link_test_print_name(FILE* file, const Link* link, SymbolId symbol)
+// Copies the file at `from` to `to`.
+static bool link_test_copy_file(const char* from, const char* to)
 {
-    const NameId name = link->symbols.name[symbol];
-    if (name != 0)
+    FILE* input = fopen(from, "rb");
+    FILE* output = input != 0 ? fopen(to, "wb") : 0;
+    bool result = output != 0;
+    char buffer[65536];
+    size_t count = result ? fread(buffer, 1, sizeof(buffer), input) : 0;
+    while (result && count != 0)
     {
-        fprintf(file, "%.*s", (int)link->names.length[name], (const char*)link->names.bytes[name]);
+        result = fwrite(buffer, 1, count, output) == count;
+        count = fread(buffer, 1, sizeof(buffer), input);
     }
-    else
+    result = result && !ferror(input);
+    if (input != 0)
     {
-        fprintf(file, ".Lsym_%u", symbol);
+        fclose(input);
     }
-}
-
-// A named symbol's binding, visibility, type and size, as directives: all of them for a definition, and for a symbol
-// that the unit refers to without defining it, what its undefined symbol needs (a weak binding, a visibility and a TLS
-// type, which linkers check against the definition's).
-static void link_test_print_attributes(FILE* file, const Link* link, SymbolId symbol, bool defined)
-{
-    static const char* const visibilities[] = { 0, ".internal", ".hidden", ".protected" };
-    const uint8_t flags = link->symbols.flags[symbol];
-    const uint8_t binding = flags & BUSTER_LINK_SYMBOL_BINDING;
-    const uint8_t type = flags & BUSTER_LINK_SYMBOL_TYPE;
-    const char* visibility = visibilities[flags >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT];
-    const char* type_name = type == BUSTER_LINK_SYMBOL_FUNCTION ? "@function" : type == BUSTER_LINK_SYMBOL_OBJECT ? "@object" : type == BUSTER_LINK_SYMBOL_TLS ? "@tls_object" : 0;
-    const char* binding_directive = binding == BUSTER_LINK_SYMBOL_WEAK ? ".weak" : binding == BUSTER_LINK_SYMBOL_GLOBAL && defined ? ".globl" : 0;
-    if (binding_directive != 0)
-    {
-        fprintf(file, "    %s ", binding_directive);
-        link_test_print_name(file, link, symbol);
-        fprintf(file, "\n");
-    }
-    if (visibility != 0)
-    {
-        fprintf(file, "    %s ", visibility);
-        link_test_print_name(file, link, symbol);
-        fprintf(file, "\n");
-    }
-    if (type_name != 0 && (defined || type == BUSTER_LINK_SYMBOL_TLS))
-    {
-        fprintf(file, "    .type ");
-        link_test_print_name(file, link, symbol);
-        fprintf(file, ", %s\n", type_name);
-    }
-    if (defined)
-    {
-        fprintf(file, "    .size ");
-        link_test_print_name(file, link, symbol);
-        fprintf(file, ", %llu\n", (unsigned long long)link->symbols.size[symbol]);
-    }
-}
-
-// Bytes `begin` to `end` of an atom: .byte lines, or .zero for a zero-fill atom.
-void link_test_print_bytes(FILE* file, const uint8_t* bytes, uint64_t begin, uint64_t end)
-{
-    if (bytes == 0 && end > begin)
-    {
-        fprintf(file, "    .zero %llu\n", (unsigned long long)(end - begin));
-    }
-    for (uint64_t line = begin; bytes != 0 && line < end; line += 16)
-    {
-        const uint64_t line_end = end - line > 16 ? line + 16 : end;
-        fprintf(file, "    .byte 0x%02x", bytes[line]);
-        for (uint64_t i = line + 1; i < line_end; i += 1)
-        {
-            fprintf(file, ",0x%02x", bytes[i]);
-        }
-        fprintf(file, "\n");
-    }
-}
-
-// Writes one unit as GNU as source: each of its atoms in its class's section, at its alignment, as its bytes with a
-// label at each symbol defined there (`defined` holds the symbols of atom a, by value, from defined_begin[a] to
-// defined_begin[a + 1]) and a .reloc for each of its fixups; then the attributes of the named symbols it defines, and
-// of those it refers to without defining them (`declared` holds the unit + 1 that last declared each).
-static bool link_test_print_unit(const char* path, const Link* link, uint32_t unit, const SymbolId* defined, const uint32_t* defined_begin, uint32_t* declared)
-{
-    const LinkAtoms* atoms = &link->atoms;
-    const LinkSymbols* symbols = &link->symbols;
-    const LinkFixups* fixups = &link->fixups;
-    FILE* file = fopen(path, "w");
-    for (AtomId atom = 1; file != 0 && atom < atoms->count; atom += 1)
-    {
-        if (atoms->unit[atom] == unit)
-        {
-            fprintf(file, "    %s\n    .p2align %u\n.Latom_%u:\n", link_test_sections[atoms->class[atom]], atoms->alignment_log2[atom], atom);
-            uint64_t cursor = 0;
-            for (uint32_t i = defined_begin[atom]; i < defined_begin[atom + 1]; i += 1)
-            {
-                link_test_print_bytes(file, atoms->bytes[atom], cursor, symbols->value[defined[i]]);
-                cursor = symbols->value[defined[i]];
-                link_test_print_name(file, link, defined[i]);
-                fprintf(file, ":\n");
-            }
-            link_test_print_bytes(file, atoms->bytes[atom], cursor, atoms->size[atom]);
-            for (uint32_t i = 0; i < atoms->fixup_count[atom]; i += 1)
-            {
-                const FixupId fixup = atoms->fixup_begin[atom] + i;
-                fprintf(file, "    .reloc .Latom_%u+%u, %s, ", atom, fixups->offset[fixup], link_test_relocations[fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND]);
-                link_test_print_name(file, link, fixups->target[fixup]);
-                fprintf(file, "%+lld\n", (long long)link_fixup_addend(link, fixup));
-            }
-        }
-    }
-    for (SymbolId symbol = 1; file != 0 && symbol < symbols->count; symbol += 1)
-    {
-        const AtomId atom = symbols->atom[symbol];
-        if (atom != 0 && atoms->unit[atom] == unit && symbols->name[symbol] != 0)
-        {
-            link_test_print_attributes(file, link, symbol, true);
-        }
-    }
-    for (AtomId atom = 1; file != 0 && atom < atoms->count; atom += 1)
-    {
-        for (uint32_t i = 0; atoms->unit[atom] == unit && i < atoms->fixup_count[atom]; i += 1)
-        {
-            const SymbolId target = fixups->target[atoms->fixup_begin[atom] + i];
-            const AtomId target_atom = symbols->atom[target];
-            if ((target_atom == 0 || atoms->unit[target_atom] != unit) && declared[target] != unit + 1)
-            {
-                link_test_print_attributes(file, link, target, false);
-                declared[target] = unit + 1;
-            }
-        }
-    }
-    bool result = file != 0;
-    if (result)
-    {
-        fprintf(file, "    .section .note.GNU-stack,\"\",@progbits\n");
-        result = ferror(file) == 0;
-        result = fclose(file) == 0 && result;
-    }
-    if (!result)
-    {
-        fprintf(stderr, "can't write %s\n", path);
-    }
+    result = output != 0 && fclose(output) == 0 && result;
     return result;
 }
 
-// Writes a generated program to `directory`, which must exist: unit_N.s for each unit, and what it must print to
-// `expected`.
+// A program's assembly, the units' files clang assembled (link_program.c), and its expected output, in `directory`.
 static bool link_test_print_program(const LinkProgram* program, const char* directory)
 {
-    const Link* link = &program->link;
-    Scratch scratch = scratch_begin(0);
-    uint32_t* defined_begin = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, link->atoms.count + 1);
-    uint32_t* next = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, link->atoms.count);
-    SymbolId* defined = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, link->symbols.count);
-    uint32_t* declared = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, link->symbols.count);
-    bool result = defined_begin != 0 && next != 0 && defined != 0 && declared != 0;
-    if (result)
-    {
-        // The symbols by atom, counted, placed and filled, and then by value within an atom.
-        memset(defined_begin, 0, (link->atoms.count + 1) * sizeof(*defined_begin));
-        memset(declared, 0, link->symbols.count * sizeof(*declared));
-        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
-        {
-            const AtomId atom = link->symbols.atom[symbol];
-            defined_begin[atom + 1] += atom != 0 ? 1 : 0;
-        }
-        for (AtomId atom = 1; atom <= link->atoms.count; atom += 1)
-        {
-            defined_begin[atom] += defined_begin[atom - 1];
-            next[atom - 1] = defined_begin[atom - 1];
-        }
-        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
-        {
-            const AtomId atom = link->symbols.atom[symbol];
-            if (atom != 0)
-            {
-                defined[next[atom]] = symbol;
-                next[atom] += 1;
-            }
-        }
-        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
-        {
-            for (uint32_t i = defined_begin[atom] + 1; i < defined_begin[atom + 1]; i += 1)
-            {
-                const SymbolId symbol = defined[i];
-                uint32_t j = i;
-                while (j > defined_begin[atom] && link->symbols.value[defined[j - 1]] > link->symbols.value[symbol])
-                {
-                    defined[j] = defined[j - 1];
-                    j -= 1;
-                }
-                defined[j] = symbol;
-            }
-        }
-    }
     char path[4096];
+    char source[4096];
+    bool result = true;
     for (uint32_t unit = 0; result && unit < program->options.units; unit += 1)
     {
         snprintf(path, sizeof(path), "%s/unit_%u.s", directory, unit);
-        result = link_test_print_unit(path, link, unit, defined, defined_begin, declared);
+        result = link_program_object_path(program, unit, "s", source, sizeof(source)) && link_test_copy_file(source, path);
     }
     if (result)
     {
@@ -2974,12 +2833,11 @@ static bool link_test_print_program(const LinkProgram* program, const char* dire
         FILE* file = fopen(path, "w");
         result = file != 0 && fwrite(program->output, 1, BUSTER_LINK_PROGRAM_OUTPUT_BYTES, file) == BUSTER_LINK_PROGRAM_OUTPUT_BYTES;
         result = file != 0 && fclose(file) == 0 && result;
-        if (!result)
-        {
-            fprintf(stderr, "can't write %s\n", path);
-        }
     }
-    scratch_end(scratch);
+    if (!result)
+    {
+        fprintf(stderr, "can't write %s\n", path);
+    }
     return result;
 }
 
@@ -3067,10 +2925,6 @@ static int run_link_tests(int argc, char** argv)
     if (!valid)
     {
         fprintf(stderr, "usage: test-link [--seed N] [--functions N] [--print-assembly DIRECTORY]\n");
-    }
-    else if (!x86_encoder_initialized && !x86_encoder_initialize())
-    {
-        fprintf(stderr, "the encoder's templates can't be built\n");
     }
     else if (assembly != 0)
     {

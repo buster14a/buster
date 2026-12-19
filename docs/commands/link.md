@@ -7,21 +7,24 @@ requirements. [Command index](README.md).
 ## Module overview
 
 - [docs/object-writer-and-linker.md](../object-writer-and-linker.md) is the
-  design of the object writer and the linker, with the 9700X measurements of
-  mold, wild, lld and the kernel's file costs behind it. The lane base layer,
-  the encoder's fixups, the representation, the object writer, the foreign
+  design of the linker (and of the object writer, which #5396 deleted with the
+  encoder), with the 9700X measurements of mold, wild, lld and the kernel's
+  file costs behind it. The lane base layer, the representation, the foreign
   linker (`link-foreign`, `buster-ld`), and the executable writer are
   implemented, and `benchmark-link` measures `link-foreign` against the other
   linkers (#5001 retired the direct path's binding, runtime snapshot and dynamic
   inputs, and #5156 deleted the earlier C compile path).
-- `src/buster/compiler/link.c` is the representation the object writer and the
-  linker share: names, atoms, symbols and fixups in column arrays indexed by
-  32-bit ids, in arenas, and `link_add_code_fixups`, which turns the encoder's
-  marked instructions into fixups of the design's kinds. `link_program.c`
-  generates test programs in it (static ones without libc, and ones that call
-  libc, from a seed and sizes) for the object writer's and the linker's tests
-  and benchmarks. `link_test.c` holds the tests of both (`main.c` includes
-  them; `./build/compiler test-link` runs them).
+- `src/buster/compiler/link.c` is the representation the import and the linker
+  share: names, atoms, symbols and fixups in column arrays indexed by 32-bit
+  ids, in arenas, and `link_add_code_fixups`, which turns a code generator's
+  marked instructions (`x86_instruction.h`) into fixups of the design's kinds.
+  `link_program.c` generates test programs (static ones without libc, and ones
+  that call libc, from a seed and sizes) as GNU assembly, one file a unit,
+  which clang assembles; it imports the objects into the representation and
+  binds the units' references for the linker's tests and benchmarks, and
+  `link_program_write_link` writes a link a test made by hand as objects the
+  same way. `link_test.c` holds the tests (`main.c` includes them;
+  `./build/compiler test-link` runs them).
 
 When a serial link has more fixups than symbols, validation can keep each
 symbol's target facts in scratch as it checks the symbol table. Subsequent
@@ -52,7 +55,8 @@ of sqlite3.c and 2.0% on gcc's `-O2` assembly of it
 - each rule the adds and `link_check` enforce, with the error it gets;
 - every fixup kind on the instructions it can patch, with the bytes, field
   offsets and addends GNU as gives (binutils 2.42), each alone and in streams
-  of up to 1,000 marked instructions with unmarked ones between them, then
+  of up to 1,000 marked instructions with unmarked ones between them (GNU as's
+  bytes for each, `link_test_encode`), then
   every kind on fields it can't patch, and references that don't match the
   marked instructions;
 - addends around int32's limits, which go to the side table exactly when they
@@ -60,8 +64,9 @@ of sqlite3.c and 2.0% on gcc's `-O2` assembly of it
 - generated programs with seven sets of options: the defaults, the smallest,
   16 units, no absolute addresses, `--functions N` workers (2,000 by default)
   without `SIZE32` and `SIZE64`, which wild 0.10 doesn't link, and two that
-  call libc (the defaults, and 16 units without sizes). The same seed must
-  give byte-identical tables and bytes, and another seed others. Each is laid
+  call libc (the defaults, and 16 units without sizes), each assembled by clang
+  and imported. The same seed must give byte-identical tables and bytes, and
+  another seed others. Each is laid
   out in memory as a static executable at a fixed address (`link_test_load`,
   which patches every kind and is the reference for the direct path's patch
   kernel) and run in a child process. A program that calls libc gets
@@ -70,10 +75,10 @@ of sqlite3.c and 2.0% on gcc's `-O2` assembly of it
   0 having printed the output the generator's model predicts, and again with
   its TLS segment starting half its alignment past a multiple of it, as a
   linker may start `.tdata` when `.tbss` is more aligned. Each unit's
-  functions come one after another, as a compiler's object has them, with an
-  FDE each in the unit's `.eh_frame` atom: GCC's CIE, the function's range and
-  the call frame instructions its pushes and pops give, `_start`'s saying it
-  is the outermost frame. Every set with two thread-locals, an init function
+  functions come one after another, each in a section of its own, as a
+  compiler's object has them, with an FDE each in the unit's `.eh_frame` atom
+  (clang's, from the CFI its pushes and pops give, `_start`'s saying it is the
+  outermost frame). Every set with two thread-locals, an init function
   and a fini function must have every class but the C runtime's (`INIT` and
   `FINI`) and every kind its options allow, and a copy of the defaults'
   program with the hexadecimal digits' fixup one byte off must print
@@ -94,16 +99,14 @@ what scales: `--functions 1000000` builds three programs of a million workers
 each.
 
 `--print-assembly DIR` writes the same programs (for the same `--seed` and
-`--functions`) as GNU as source instead: a directory for each set, with a
-`unit_N.s` per unit and `expected`, the output. Each atom's bytes go in its
-class's section, with a label at each symbol and a `.reloc` for each fixup, so
-GNU as's object of a unit is a reference for the object writer's. To check
+`--functions`) as their assembly instead: a directory for each set, with each
+`unit_N.s` that clang assembles and `expected`, the output. To check
 the programs with real toolchains, assemble every unit, then link each
 program, run it and compare what it prints (the `static-*` directories with
 `-static -e _start`, the `libc-*` ones through `clang`, and the `shared-*` ones
 with `clang -shared`, each loaded by a program that calls its
-`buster_library_main` with `main`'s arguments, as test-object-writer's
-harness does):
+`buster_library_main` with `main`'s arguments, as `test_harness`
+(`test_process.c`) builds one):
 
 ```sh
 ./build/compiler test-link --print-assembly build/programs

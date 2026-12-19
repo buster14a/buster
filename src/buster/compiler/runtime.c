@@ -48,6 +48,7 @@
 //   - The script, the kinds and the names the linker defines.
 //   - Libraries a link names (-l).
 
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -60,7 +61,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include "buster/compiler/runtime_paths.h"
+#include <buster/compiler/runtime_paths.h>
 
 // CPU architecture dependent includes
 #include "host_isa.h"
@@ -175,22 +176,22 @@ struct Runtime
 
 // Finds the default interpreter through libc.so's script without importing CRT objects, archives or library symbols.
 // The path and probe records belong to runtime->files until runtime_release. This is path discovery, not ELF validation.
-static __attribute__((unused)) RuntimeError runtime_discover_interpreter(Runtime* runtime);
+static BUSTER_MAYBE_UNUSED RuntimeError runtime_discover_interpreter(Runtime* runtime);
 // Finds the files of a runtime of `kind` as GCC's driver does (see the orientation comment): GCC's installation, the crt
 // objects and the archives, and for a kind with libc.so its script's libc.so.6, libc_nonshared.a and loader. It reads the
 // script alone. The paths and probe records belong to runtime->files until runtime_release. The tests and benchmarks
 // of link-foreign take the system's files from it.
-static __attribute__((unused)) RuntimeError runtime_discover(Runtime* runtime, RuntimeKind kind);
-static __attribute__((unused)) bool runtime_library_identity(const char* name, uint64_t* device, uint64_t* inode);
-static __attribute__((unused)) void runtime_release(Runtime* runtime);
+static BUSTER_MAYBE_UNUSED RuntimeError runtime_discover(Runtime* runtime, RuntimeKind kind);
+static BUSTER_MAYBE_UNUSED bool runtime_library_identity(const char* name, uint64_t* device, uint64_t* inode);
+static BUSTER_MAYBE_UNUSED void runtime_release(Runtime* runtime);
 // Whether a runtime of `kind` is libc.a's, with archives and without a shared library: a static executable's or a static
 // PIE's.
-static __attribute__((unused)) bool runtime_kind_is_static(RuntimeKind kind);
-static __attribute__((unused)) bool runtime_kind_is_dynamic_executable(RuntimeKind kind);
+static BUSTER_MAYBE_UNUSED bool runtime_kind_is_static(RuntimeKind kind);
+static BUSTER_MAYBE_UNUSED bool runtime_kind_is_dynamic_executable(RuntimeKind kind);
 // The section's contents in an object, by name (Scrt1.o's .note.ABI-tag), and whether a name is one the linker of an
 // output of `kind` defines (runtime_linker_names): link-foreign's.
-static __attribute__((unused)) String8 runtime_section(String8 bytes, const char* name);
-static __attribute__((unused)) bool runtime_linker_name(RuntimeKind kind, const uint8_t* bytes, uint32_t length);
+static BUSTER_MAYBE_UNUSED String8 runtime_section(String8 bytes, const char* name);
+static BUSTER_MAYBE_UNUSED bool runtime_linker_name(RuntimeKind kind, const uint8_t* bytes, uint32_t length);
 
 // A library's exports at a version other than their name's default (name@VERSION, a .gnu.version entry with the hidden
 // bit), which import_library leaves out of its exports (ImportLibrary.hidden): their names, with the lengths and hashes
@@ -240,10 +241,10 @@ struct RuntimeLibraryVersions
 // Whether `library` satisfies a need of the version `name` with `hash`, as glibc's loader checks it (dl-version.c's
 // match_symbol): one of its version definitions has that hash and name, its own name's (VER_FLG_BASE) among them; or it
 // defines none, which the loader takes as a library without versions.
-static __attribute__((unused)) bool runtime_library_defines_version(const ImportLibrary* library, String8 name, uint32_t hash);
+static BUSTER_MAYBE_UNUSED bool runtime_library_defines_version(const ImportLibrary* library, String8 name, uint32_t hash);
 // Whether every path the search probed is as it found it: absent still, or the same file or directory, by st_dev, st_ino,
 // st_size, st_mtim and st_ctim, except the optional library's deferred probes, checked by binding only when needed.
-static __attribute__((unused)) bool runtime_probes_current(const Runtime* runtime);
+static BUSTER_MAYBE_UNUSED bool runtime_probes_current(const Runtime* runtime);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Files
@@ -931,7 +932,7 @@ static void runtime_release(Runtime* runtime)
 // Reads the names library `bytes`' DT_NEEDED entries give, before its first DT_NULL, into `versions`, the array pushed
 // from `arena`: RUNTIME_ERROR_IMPORT if they can't be read (import_library has checked its .dynamic), or
 // RUNTIME_ERROR_MEMORY. A library without .dynamic has none. A pass over a few entries per library, beside its import.
-static __attribute__((unused)) RuntimeError runtime_library_dependencies(String8 bytes, Arena* arena, RuntimeLibraryVersions* versions)
+static BUSTER_MAYBE_UNUSED RuntimeError runtime_library_dependencies(String8 bytes, Arena* arena, RuntimeLibraryVersions* versions)
 {
     ImportElf elf;
     RuntimeError result = import_elf(&elf, bytes, ET_DYN, arena).error == IMPORT_ERROR_NONE ? RUNTIME_ERROR_NONE : RUNTIME_ERROR_IMPORT;
@@ -1006,7 +1007,7 @@ static String8 runtime_library_version_name(const ImportLibrary* library, uint16
 // take the reference as unversioned; RUNTIME_ERROR_MEMORY. A walk over the library's few version needs and its
 // references' indices, beside its import, which read .dynsym: the needs by index in a table, so that each reference's
 // is one load.
-static __attribute__((unused)) RuntimeError runtime_library_versions(const ImportLibrary* library, String8 bytes, uint16_t shift, Arena* arena, RuntimeLibraryVersions* versions_out,
+static BUSTER_MAYBE_UNUSED RuntimeError runtime_library_versions(const ImportLibrary* library, String8 bytes, uint16_t shift, Arena* arena, RuntimeLibraryVersions* versions_out,
                                             ImportResult* import)
 {
     ImportElf elf;

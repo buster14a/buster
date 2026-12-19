@@ -31,6 +31,11 @@ struct WfGateCfg
     char wf_bin[PATH_MAX];
     char wf_cc_bin[PATH_MAX];
     char wf_san_bin[PATH_MAX];
+    // The linker of the wavefront executables (#5398): buster-ld, built from this tree by the build gate (ld_build)
+    // or given by --linker PATH, unless --linker clang links them with clang -no-pie as before.
+    char ld_bin[PATH_MAX];
+    bool ld_build;
+    bool ld_clang;
     const char* only;
     bool keep_tmp;
 };
@@ -139,71 +144,76 @@ static bool wf_files_equal(const char* a, const char* b)
     return eq;
 }
 
-static int wf_run_proc(
+static pid_t wf_spawn_proc(
     char* const* argv, const char* cwd, const char* stdin_path,
     const char* stdout_path, const char* stderr_path,
     const char* const* env_kv, uint32_t env_cnt, uint32_t timeout_sec)
 {
+    const pid_t pid = fork();
+    if (pid == 0)
+    {
+        if (timeout_sec > 0u)
+        {
+            alarm(timeout_sec);
+        }
+        if (cwd != NULL && chdir(cwd) != 0)
+        {
+            _exit(126);
+        }
+        for (uint32_t i = 0u; i < env_cnt; i += 1u)
+        {
+            putenv((char*)env_kv[i]);
+        }
+        if (stdin_path != NULL)
+        {
+            const int fd = open(stdin_path, O_RDONLY);
+            if (fd < 0)
+            {
+                _exit(126);
+            }
+            dup2(fd, STDIN_FILENO);
+            close(fd);
+        }
+        if (stdout_path != NULL)
+        {
+            const int fd = open(stdout_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0)
+            {
+                _exit(126);
+            }
+            dup2(fd, STDOUT_FILENO);
+            if (stderr_path != NULL && strcmp(stderr_path, stdout_path) == 0)
+            {
+                dup2(fd, STDERR_FILENO);
+            }
+            close(fd);
+        }
+        if (stderr_path != NULL && (stdout_path == NULL || strcmp(stderr_path, stdout_path) != 0))
+        {
+            const int fd = open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0)
+            {
+                _exit(126);
+            }
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    return pid;
+}
+
+static int wf_wait_proc(pid_t pid)
+{
     int result;
     bool done = false;
-    const pid_t pid = fork();
     if (pid < 0)
     {
         result = -1;
     }
     else
     {
-        if (pid == 0)
-        {
-            if (timeout_sec > 0u)
-            {
-                alarm(timeout_sec);
-            }
-            if (cwd != NULL && chdir(cwd) != 0)
-            {
-                _exit(126);
-            }
-            for (uint32_t i = 0u; i < env_cnt; i += 1u)
-            {
-                putenv((char*)env_kv[i]);
-            }
-            if (stdin_path != NULL)
-            {
-                const int fd = open(stdin_path, O_RDONLY);
-                if (fd < 0)
-                {
-                    _exit(126);
-                }
-                dup2(fd, STDIN_FILENO);
-                close(fd);
-            }
-            if (stdout_path != NULL)
-            {
-                const int fd = open(stdout_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd < 0)
-                {
-                    _exit(126);
-                }
-                dup2(fd, STDOUT_FILENO);
-                if (stderr_path != NULL && strcmp(stderr_path, stdout_path) == 0)
-                {
-                    dup2(fd, STDERR_FILENO);
-                }
-                close(fd);
-            }
-            if (stderr_path != NULL && (stdout_path == NULL || strcmp(stderr_path, stdout_path) != 0))
-            {
-                const int fd = open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd < 0)
-                {
-                    _exit(126);
-                }
-                dup2(fd, STDERR_FILENO);
-                close(fd);
-            }
-            execvp(argv[0], argv);
-            _exit(127);
-        }
         int status = 0;
         while (waitpid(pid, &status, 0) < 0)
         {
@@ -234,6 +244,14 @@ static int wf_run_proc(
         }
     }
     return result;
+}
+
+static int wf_run_proc(
+    char* const* argv, const char* cwd, const char* stdin_path,
+    const char* stdout_path, const char* stderr_path,
+    const char* const* env_kv, uint32_t env_cnt, uint32_t timeout_sec)
+{
+    return wf_wait_proc(wf_spawn_proc(argv, cwd, stdin_path, stdout_path, stderr_path, env_kv, env_cnt, timeout_sec));
 }
 
 static void wf_print_file_tail(const char* path, size_t max_bytes)
@@ -325,6 +343,272 @@ static bool wf_copy_file(const char* src, const char* dst)
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// Linking the gates' executables (#5398)
+// ---------------------------------------------------------------------------
+// The arguments a link takes are clang's link arguments without the driver and -no-pie: objects, -l and -Wl,
+// options, -o and the output. With buster-ld, clang -### -no-pie prints the GNU ld command its driver would run,
+// which buster-ld runs instead. A later link whose arguments differ only in its inputs and output (c-testsuite's 220
+// links, Lua's link orders) reuses that command with them substituted, so clang's driver runs once per link shape.
+// An external link takes clang -no-pie whatever the linker: the clang -O0 references, so that the oracle does not
+// depend on buster-ld, and the wavefront links that keep an external linker taking the engine's objects.
+typedef struct WfLdShape WfLdShape;
+struct WfLdShape
+{
+    char** args;
+    uint32_t arg_count;
+    char* line;
+    char** tokens;
+    uint32_t token_count;
+};
+
+#define BUSTER_WF_LD_SHAPES 8u
+#define BUSTER_WF_LD_MAX_ARGS 1024u
+
+static WfLdShape wf_ld_shapes[BUSTER_WF_LD_SHAPES];
+static uint32_t wf_ld_shape_next;
+
+// The one line of clang -###'s output whose first word is quoted: the link job's command (a source among the
+// inputs would add a compile job, whose temporary object the command names). Its words are split in
+// place, unquoted as clang's driver quotes them (a backslash escapes the next byte inside quotes).
+static bool wf_ld_read_command(const char* path, WfLdShape* shape)
+{
+    bool result = false;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        char* line = NULL;
+        size_t cap = 0u;
+        char* last = NULL;
+        uint32_t jobs = 0u;
+        while (getline(&line, &cap, fp) >= 0)
+        {
+            const char* q = line;
+            while (*q == ' ')
+            {
+                q += 1;
+            }
+            if (*q == '"')
+            {
+                free(last);
+                last = strdup(q);
+                jobs += 1u;
+            }
+        }
+        free(line);
+        fclose(fp);
+        if (jobs > 1u)
+        {
+            fprintf(stderr, "link: clang -### ran %u jobs: a link takes objects and libraries alone\n", jobs);
+            free(last);
+            last = NULL;
+        }
+        char** const tokens = last != NULL ? malloc(BUSTER_WF_LD_MAX_ARGS * sizeof(char*)) : NULL;
+        if (tokens != NULL)
+        {
+            uint32_t k = 0u;
+            bool ok = true;
+            char* r = last;
+            while (ok)
+            {
+                while (*r == ' ' || *r == '\t' || *r == '\n' || *r == '\r')
+                {
+                    r += 1;
+                }
+                if (*r == '\0')
+                {
+                    break;
+                }
+                char* const start = r;
+                char* w = r;
+                bool quoted = false;
+                while (*r != '\0' && (quoted || (*r != ' ' && *r != '\t' && *r != '\n' && *r != '\r')))
+                {
+                    if (*r == '"')
+                    {
+                        quoted = !quoted;
+                        r += 1;
+                    }
+                    else if (*r == '\\' && quoted && r[1] != '\0')
+                    {
+                        *w = r[1];
+                        w += 1;
+                        r += 2;
+                    }
+                    else
+                    {
+                        *w = *r;
+                        w += 1;
+                        r += 1;
+                    }
+                }
+                const bool more = *r != '\0';
+                *w = '\0';
+                if (more)
+                {
+                    r += 1;
+                }
+                if (quoted || k == BUSTER_WF_LD_MAX_ARGS)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    tokens[k] = start;
+                    k += 1u;
+                }
+            }
+            if (ok && k > 1u)
+            {
+                shape->line = last;
+                shape->tokens = tokens;
+                shape->token_count = k;
+                result = true;
+            }
+            else
+            {
+                free(tokens);
+            }
+        }
+        if (!result)
+        {
+            free(last);
+        }
+    }
+    return result;
+}
+
+// Fills argv with the shape's command for args, the inputs and output that differ substituted, if args differ from
+// the shape's only in words that are no options and that its command names.
+static bool wf_ld_shape_apply(const WfLdShape* shape, const char* ld_bin, char* const* args, uint32_t n, char** argv)
+{
+    bool result = shape->args != NULL && shape->arg_count == n;
+    uint32_t diff[BUSTER_WF_LD_MAX_ARGS];
+    uint32_t found[BUSTER_WF_LD_MAX_ARGS];
+    uint32_t diff_count = 0u;
+    for (uint32_t i = 0u; i < n && result; i += 1u)
+    {
+        if (strcmp(shape->args[i], args[i]) != 0)
+        {
+            if (shape->args[i][0] == '-' || args[i][0] == '-')
+            {
+                result = false;
+            }
+            else
+            {
+                diff[diff_count] = i;
+                found[diff_count] = 0u;
+                diff_count += 1u;
+            }
+        }
+    }
+    if (result)
+    {
+        argv[0] = (char*)ld_bin;
+        for (uint32_t t = 1u; t < shape->token_count; t += 1u)
+        {
+            argv[t] = shape->tokens[t];
+            for (uint32_t d = 0u; d < diff_count; d += 1u)
+            {
+                if (strcmp(shape->tokens[t], shape->args[diff[d]]) == 0)
+                {
+                    argv[t] = args[diff[d]];
+                    found[d] += 1u;
+                    break;
+                }
+            }
+        }
+        argv[shape->token_count] = NULL;
+        for (uint32_t d = 0u; d < diff_count; d += 1u)
+        {
+            if (found[d] == 0u)
+            {
+                result = false;
+            }
+        }
+    }
+    return result;
+}
+
+static bool wf_link(const WfGateCfg* cfg, char* const* args, bool external, const char* cwd, const char* log, uint32_t timeout_sec)
+{
+    bool result = false;
+    uint32_t n = 0u;
+    while (args[n] != NULL && n + 3u < BUSTER_WF_LD_MAX_ARGS)
+    {
+        n += 1u;
+    }
+    char* argv[BUSTER_WF_LD_MAX_ARGS + 1u];
+    if (args[n] != NULL)
+    {
+        fprintf(stderr, "link: more than %u arguments\n", BUSTER_WF_LD_MAX_ARGS - 3u);
+    }
+    else if (cfg->ld_clang || external)
+    {
+        argv[0] = (char*)cfg->clang_bin;
+        argv[1] = "-no-pie";
+        for (uint32_t i = 0u; i <= n; i += 1u)
+        {
+            argv[i + 2u] = args[i];
+        }
+        result = wf_run_proc(argv, cwd, NULL, log, log, NULL, 0u, timeout_sec) == 0;
+    }
+    else
+    {
+        bool ready = false;
+        for (uint32_t s = 0u; s < BUSTER_WF_LD_SHAPES && !ready; s += 1u)
+        {
+            ready = wf_ld_shape_apply(&wf_ld_shapes[s], cfg->ld_bin, args, n, argv);
+        }
+        if (!ready)
+        {
+            char shape_log[PATH_MAX + 16];
+            snprintf(shape_log, sizeof(shape_log), "%s/ld_shape.txt", cfg->tmp_dir);
+            argv[0] = (char*)cfg->clang_bin;
+            argv[1] = "-###";
+            argv[2] = "-no-pie";
+            for (uint32_t i = 0u; i <= n; i += 1u)
+            {
+                argv[i + 3u] = args[i];
+            }
+            WfLdShape* const shape = &wf_ld_shapes[wf_ld_shape_next % BUSTER_WF_LD_SHAPES];
+            WfLdShape fresh;
+            memset(&fresh, 0, sizeof(fresh));
+            if (wf_run_proc(argv, cwd, NULL, log, shape_log, NULL, 0u, timeout_sec) != 0 || !wf_ld_read_command(shape_log, &fresh))
+            {
+                fprintf(stderr, "link: no linker command from %s -### -no-pie (%s)\n", cfg->clang_bin, shape_log);
+            }
+            else
+            {
+                fresh.args = malloc((n + 1u) * sizeof(char*));
+                for (uint32_t i = 0u; fresh.args != NULL && i < n; i += 1u)
+                {
+                    fresh.args[i] = strdup(args[i]);
+                }
+                fresh.arg_count = n;
+                if (shape->args != NULL)
+                {
+                    for (uint32_t i = 0u; i < shape->arg_count; i += 1u)
+                    {
+                        free(shape->args[i]);
+                    }
+                    free(shape->args);
+                    free(shape->tokens);
+                    free(shape->line);
+                }
+                *shape = fresh;
+                wf_ld_shape_next += 1u;
+                ready = fresh.args != NULL && wf_ld_shape_apply(shape, cfg->ld_bin, args, n, argv);
+            }
+        }
+        if (ready)
+        {
+            result = wf_run_proc(argv, cwd, NULL, log, log, NULL, 0u, timeout_sec) == 0;
+        }
+    }
+    return result;
+}
+
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
     return cfg->only == NULL || strcmp(cfg->only, "all") == 0 || strcmp(cfg->only, name) == 0;
@@ -333,7 +617,7 @@ static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 // ---------------------------------------------------------------------------
 // Gate 1: Build Release buster-wf, static buster-wf-cc (no -lm), ASan+UBSan
 // ---------------------------------------------------------------------------
-static bool wf_gate_build(const WfGateCfg* cfg)
+static bool wf_gate_build_wf(const WfGateCfg* cfg)
 {
     bool result;
     char src_inc[PATH_MAX + 8];
@@ -367,11 +651,12 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             "-Wall", "-Wextra", "-Werror", src_inc, "-c", cc_c, "-o", cc_obj, NULL,
         };
         // buster-wf-cc compiles before glibc has initialised (wf_cc_start.c), so its object may ask glibc only for
-        // the functions c_wavefront_sys.h gates. A call added without a gate fails here, not in someone's compile.
+        // the functions c_wavefront_sys.h gates, which tools/wavefront/wf_cc_glibc.allow lists (the analyze job reads
+        // it too, #5465). A call added without a gate fails here, not in someone's compile.
         char* argv_undef[] = {
             "/bin/sh", "-c",
-            "nm -u \"$1\" | awk '{print $2}' | grep -vxE '_start|exit|stderr|snprintf|fprintf|fwrite|strtod|strtoul|time|localtime_r|"
-            "clock_gettime|malloc|realloc|free|pthread_create|pthread_join' > \"$2\"; test ! -s \"$2\"",
+            "nm -u \"$1\" | awk 'NR == FNR { if ($0 != \"\" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' "
+            "tools/wavefront/wf_cc_glibc.allow - > \"$2\"; test ! -s \"$2\"",
             "sh", cc_obj, cc_undef, NULL,
         };
         char* argv_link[] = {
@@ -419,6 +704,37 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     return result;
 }
 
+// buster-ld builds from this tree beside the wavefront drivers, with the build's production semantics (-fwrapv,
+// unsigned char, no strict aliasing), so that its build adds little to the gate's time and it is never stale (#5398).
+static bool wf_gate_build(const WfGateCfg* cfg)
+{
+    bool result;
+    pid_t ld_pid = -1;
+    char ld_log[PATH_MAX + 16];
+    snprintf(ld_log, sizeof(ld_log), "%s/build_ld.log", cfg->tmp_dir);
+    if (cfg->ld_build)
+    {
+        char src_inc[PATH_MAX + 8];
+        char ld_c[PATH_MAX + 64];
+        snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
+        snprintf(ld_c, sizeof(ld_c), "%s/src/buster/compiler/buster_ld.c", cfg->repo);
+        char* argv_ld[] = {
+            (char*)cfg->clang_bin, "-O3", "-march=znver5", "-fwrapv", "-funsigned-char", "-fno-strict-aliasing",
+            "-fno-stack-protector", "-Wall", "-Werror", src_inc, ld_c, "-o", (char*)cfg->ld_bin, "-lm", "-ldl", NULL,
+        };
+        ld_pid = wf_spawn_proc(argv_ld, cfg->repo, NULL, ld_log, ld_log, NULL, 0u, 300u);
+    }
+    const bool wf_ok = wf_gate_build_wf(cfg);
+    const bool ld_ok = !cfg->ld_build || wf_wait_proc(ld_pid) == 0;
+    if (!ld_ok)
+    {
+        fprintf(stderr, "[build] FAIL: buster-ld build failed:\n");
+        wf_print_file_tail(ld_log, 4096u);
+    }
+    result = wf_ok && ld_ok;
+    return result;
+}
+
 // ---------------------------------------------------------------------------
 // Gate 2: Self-tests (--test: oracle + >32,768 FP cap + __LINE__ tile straddle)
 // ---------------------------------------------------------------------------
@@ -447,27 +763,44 @@ struct WfIncludeCase
     const char* src;
     const char* dir_a;
     const char* dir_b;
-    const char* missing;
+    const char* error;
     const char* symbol;
     const char* absent_symbol;
+    bool vs_clang; // clang must fail too, or compile and define the symbol
 };
 
 // An active #include or #include_next that finds no header exits nonzero, names the header and leaves no object at
 // -o; a stale object there is removed or left untouched. Includes that resolve, __has_include and skipped groups
-// compile as before (#5316, tests/wavefront/include).
+// compile as before (#5316, tests/wavefront/include). An operand that is not a header name fails as under clang, and
+// computed includes that name one still compile (#5347).
 static bool wf_gate_self_include(const WfGateCfg* cfg)
 {
     static const WfIncludeCase cases[] = {
-        { "missing_angled.c", NULL, NULL, "'missing.h'", NULL, NULL },
-        { "missing_quoted.c", NULL, NULL, "'missing.h'", NULL, NULL },
-        { "config.c", NULL, NULL, "'config.h'", NULL, NULL },
-        { "config.c", "gen", NULL, NULL, "fast_path", "slow_path" },
-        { "probe.c", NULL, NULL, "'nonexistent_xyz.h'", NULL, NULL },
-        { "next.c", "next_a", NULL, "'nx.h'", NULL, NULL },
-        { "next.c", "next_a", "next_b", NULL, "second_nx", NULL },
-        { "has_include.c", NULL, NULL, NULL, "no_header", "have_header" },
-        { "skipped.c", NULL, NULL, NULL, "skipped_ok", NULL },
-        { "found.c", NULL, NULL, NULL, "found_ok", NULL },
+        { "missing_angled.c", NULL, NULL, "'missing.h' file not found", NULL, NULL, false },
+        { "missing_quoted.c", NULL, NULL, "'missing.h' file not found", NULL, NULL, false },
+        { "config.c", NULL, NULL, "'config.h' file not found", NULL, NULL, false },
+        { "config.c", "gen", NULL, NULL, "fast_path", "slow_path", false },
+        { "probe.c", NULL, NULL, "'nonexistent_xyz.h' file not found", NULL, NULL, false },
+        { "next.c", "next_a", NULL, "'nx.h' file not found", NULL, NULL, false },
+        { "next.c", "next_a", "next_b", NULL, "second_nx", NULL, false },
+        { "has_include.c", NULL, NULL, NULL, "no_header", "have_header", false },
+        { "skipped.c", NULL, NULL, NULL, "skipped_ok", NULL, false },
+        { "found.c", NULL, NULL, NULL, "found_ok", NULL, false },
+        { "operand_none.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_next_none.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_quoted_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_angled_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_bare.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_quote_open.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_angle_open.c", ".", NULL, "expected '>'", NULL, NULL, true },
+        { "operand_macro_nothing.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_macro_undefined.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_macro_number.c", NULL, NULL, "expected \"FILENAME\" or <FILENAME>", NULL, NULL, true },
+        { "operand_macro_quoted_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_macro_angled_empty.c", NULL, NULL, "empty filename", NULL, NULL, true },
+        { "operand_macro_angle_open.c", ".", NULL, "expected '>'", NULL, NULL, true },
+        { "operand_skipped.c", NULL, NULL, NULL, "operand_skipped_ok", NULL, true },
+        { "computed.c", ".", NULL, NULL, "second_nx", NULL, true },
     };
     const uint32_t case_count = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
     char dir[PATH_MAX];
@@ -488,7 +821,7 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
         snprintf(src, sizeof(src), "%s/%s", dir, c->src);
         snprintf(inc_a, sizeof(inc_a), "-I%s/%s", dir, c->dir_a != NULL ? c->dir_a : "");
         snprintf(inc_b, sizeof(inc_b), "-I%s/%s", dir, c->dir_b != NULL ? c->dir_b : "");
-        char* argv[9];
+        char* argv[10];
         uint32_t k = 0u;
         argv[k++] = (char*)cfg->wf_cc_bin;
         argv[k++] = "-c";
@@ -510,7 +843,7 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
             ok = wf_write_text(obj, "stale");
         }
         const int rc = ok ? wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) : -1;
-        if (c->missing != NULL)
+        if (c->error != NULL)
         {
             char text[4096];
             size_t n = 0u;
@@ -521,8 +854,7 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
                 fclose(fp);
             }
             text[n] = '\0';
-            char want[256];
-            snprintf(want, sizeof(want), "%s file not found", c->missing);
+            const char* const want = c->error;
             const bool named = strstr(text, want) != NULL;
             char left[8] = { 0 };
             FILE* const op = fopen(obj, "rb");
@@ -550,6 +882,22 @@ static bool wf_gate_self_include(const WfGateCfg* cfg)
             {
                 fprintf(stderr, "[self] FAIL: %s %s: exit %d, %s %s, %s\n", c->src, c->dir_b != NULL ? c->dir_b : (c->dir_a != NULL ? c->dir_a : ""),
                         rc, c->symbol, has ? "defined" : "missing", clean ? "clean" : "the other branch is defined too");
+                wf_print_file_tail(log, 4096u);
+            }
+        }
+        if (ok && c->vs_clang && !stale)
+        {
+            // The same unit under clang: it fails where buster-wf-cc must, and defines the symbol where it compiles.
+            argv[0] = (char*)cfg->clang_bin;
+            argv[2] = "-std=c17";
+            argv[k++] = src;
+            argv[k] = NULL;
+            (void)unlink(obj);
+            const int crc = wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+            ok = c->error != NULL ? crc != 0 : (crc == 0 && wf_file_has_symbol_name(obj, c->symbol));
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s: clang exit %d, where buster-wf-cc %s\n", c->src, crc, c->error != NULL ? "fails" : "compiles");
                 wf_print_file_tail(log, 4096u);
             }
         }
@@ -612,10 +960,50 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     }
     if (ok)
     {
+        // Conditional-inclusion structure per physical file (#5294): malformed units fail as under clang.
+        char script[PATH_MAX];
+        char clog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/cond/check.sh", cfg->repo);
+        snprintf(clog, sizeof(clog), "%s/self-cond.log", cfg->tmp_dir);
+        char* cargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int crc = wf_run_proc(cargv, cfg->tmp_dir, NULL, clog, clog, NULL, 0u, 120u);
+        ok = crc == 0;
+        if (ok)
+        {
+            printf("  [self] conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/cond/check.sh exited %d:\n", crc);
+            wf_print_file_tail(clog, 4096u);
+        }
+    }
+    if (ok)
+    {
+        // Pragmas that change the object (#5303): #pragma weak against clang's symbols, the rest refused.
+        char script[PATH_MAX];
+        char wlog[PATH_MAX];
+        snprintf(script, sizeof(script), "%s/tests/wavefront/pragma/check.sh", cfg->repo);
+        snprintf(wlog, sizeof(wlog), "%s/self-pragma.log", cfg->tmp_dir);
+        char* wargv[] = { "/bin/sh", script, (char*)cfg->wf_cc_bin, (char*)cfg->clang_bin, NULL };
+        const int wrc = wf_run_proc(wargv, cfg->tmp_dir, NULL, wlog, wlog, NULL, 0u, 120u);
+        ok = wrc == 0;
+        if (ok)
+        {
+            printf("  [self] pragma fixtures (#pragma weak against clang's symbols; visibility, redefine_extname and others refused) PASS\n");
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: tests/wavefront/pragma/check.sh exited %d:\n", wrc);
+            wf_print_file_tail(wlog, 4096u);
+        }
+    }
+    if (ok)
+    {
         ok = wf_gate_self_include(cfg);
         if (ok)
         {
-            printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; found, __has_include and skipped unchanged) PASS\n");
+            printf("  [self] include fixtures (a missing #include and #include_next fail naming the header, no object; an operand that is not a header name fails as under clang; found, computed, __has_include and skipped unchanged) PASS\n");
         }
     }
     if (ok)
@@ -950,8 +1338,8 @@ static bool wf_gate_ctest(const WfGateCfg* cfg)
                         ok = false;
                         break;
                     }
-                    char* av_l[] = { (char*)cfg->clang_bin, "-no-pie", os, "-lm", "-o", exe, NULL };
-                    if (wf_run_proc(av_l, dir_s, NULL, log, log, NULL, 0u, 30u) != 0)
+                    char* av_l[] = { os, "-lm", "-o", exe, NULL };
+                    if (!wf_link(cfg, av_l, false, dir_s, log, 30u))
                     {
                         fprintf(stderr, "[ctest] FAIL: link failed on %s\n", base);
                         ok = false;
@@ -1092,10 +1480,9 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
         }
         if (!done)
         {
-            char* lk_wf[] = { (char*)cfg->clang_bin, "-no-pie", o_wf, o_sh_wf, "-lm", "-ldl", "-lpthread", "-o", exe_wf, NULL };
-            char* lk_c0[] = { (char*)cfg->clang_bin, "-no-pie", o_c0, o_sh_c0, "-lm", "-ldl", "-lpthread", "-o", exe_c0, NULL };
-            if (wf_run_proc(lk_wf, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0 ||
-                wf_run_proc(lk_c0, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+            char* lk_wf[] = { o_wf, o_sh_wf, "-lm", "-ldl", "-lpthread", "-o", exe_wf, NULL };
+            char* lk_c0[] = { o_c0, o_sh_c0, "-lm", "-ldl", "-lpthread", "-o", exe_c0, NULL };
+            if (!wf_link(cfg, lk_wf, false, cfg->tmp_dir, log, 60u) || !wf_link(cfg, lk_c0, true, cfg->tmp_dir, log, 60u))
             {
                 fprintf(stderr, "[sqlite] FAIL: link failed (%s)\n", tag);
                 result = false;
@@ -1258,8 +1645,6 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                     char* argv[160];
                     char paths[128][PATH_MAX];
                     uint32_t k = 0u;
-                    argv[k++] = (char*)cfg->clang_bin;
-                    argv[k++] = "-no-pie";
                     for (uint32_t i = 0u; i < cnt; i += 1u)
                     {
                         snprintf(paths[i], sizeof(paths[i]), "%s/%s", is_c0 ? d_c0 : d_wf_b, obj_names[perm[ord][i]]);
@@ -1278,7 +1663,9 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
                         argv[k++] = exe_wf[p];
                     }
                     argv[k] = NULL;
-                    if (wf_run_proc(argv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+                    // The clang -O0 reference and the first order link with clang -no-pie: an external linker keeps
+                    // taking the engine's objects, as buster-ld takes the other two orders.
+                    if (!wf_link(cfg, argv, is_c0 || p == 0u, cfg->tmp_dir, log, 60u))
                     {
                         fprintf(stderr, "[lua] FAIL: link failed (order %u)\n", p);
                         for (uint32_t i = 0u; i < cnt; i += 1u)
@@ -1542,8 +1929,9 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
             // Musl run set: link & execute wavefront-compiled musl string/crypt/sort routines against clang -O0
             if (ok)
             {
-                char drv[PATH_MAX], exe_w[PATH_MAX], exe_c[PATH_MAX], out_w[PATH_MAX], out_c[PATH_MAX];
+                char drv[PATH_MAX], drv_o[PATH_MAX], exe_w[PATH_MAX], exe_c[PATH_MAX], out_w[PATH_MAX], out_c[PATH_MAX];
                 snprintf(drv, sizeof(drv), "%s/musl_run.c", cfg->tmp_dir);
+                snprintf(drv_o, sizeof(drv_o), "%s/musl_run.o", cfg->tmp_dir);
                 snprintf(exe_w, sizeof(exe_w), "%s/musl_run_wf", cfg->tmp_dir);
                 snprintf(exe_c, sizeof(exe_c), "%s/musl_run_c0", cfg->tmp_dir);
                 snprintf(out_w, sizeof(out_w), "%s/musl_run_wf.out", cfg->tmp_dir);
@@ -1579,15 +1967,18 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                 char* c1[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_svc, "-o", o_svc_c, NULL };
                 char* c2[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_sha, "-o", o_sha_c, NULL };
                 char* c3[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_bs, "-o", o_bs_c, NULL };
-                char* lw[] = { (char*)cfg->clang_bin, "-no-pie", drv, o_svc_w, o_sha_w, o_bs_w, "-o", exe_w, NULL };
-                char* lc[] = { (char*)cfg->clang_bin, "-no-pie", drv, o_svc_c, o_sha_c, o_bs_c, "-o", exe_c, NULL };
+                // The harness compiles once, so that both links take objects alone, as buster-ld's do.
+                char* c4[] = { (char*)cfg->clang_bin, "-w", "-c", drv, "-o", drv_o, NULL };
+                char* lw[] = { drv_o, o_svc_w, o_sha_w, o_bs_w, "-o", exe_w, NULL };
+                char* lc[] = { drv_o, o_svc_c, o_sha_c, o_bs_c, "-o", exe_c, NULL };
                 char* rw[] = { exe_w, NULL };
                 char* rc[] = { exe_c, NULL };
                 if (wf_run_proc(c1, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
                     wf_run_proc(c2, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
                     wf_run_proc(c3, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
-                    wf_run_proc(lw, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
-                    wf_run_proc(lc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
+                    wf_run_proc(c4, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
+                    !wf_link(cfg, lw, false, cfg->tmp_dir, log, 30u) ||
+                    !wf_link(cfg, lc, true, cfg->tmp_dir, log, 30u) ||
                     wf_run_proc(rw, cfg->tmp_dir, "/dev/null", out_w, log, NULL, 0u, 15u) != 0 ||
                     wf_run_proc(rc, cfg->tmp_dir, "/dev/null", out_c, log, NULL, 0u, 15u) != 0 ||
                     !wf_files_equal(out_w, out_c))
@@ -1686,8 +2077,6 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                     }
                     char* lk[32];
                     uint32_t k = 0u;
-                    lk[k++] = (char*)cfg->clang_bin;
-                    lk[k++] = "-no-pie";
                     lk[k++] = "-Wl,--start-group";
                     lk[k++] = who == 0u ? o_wf : o_c0;
                     for (uint32_t b = 0u; b < 4u; b += 1u)
@@ -1713,7 +2102,7 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                     lk[k++] = "-o";
                     lk[k++] = who == 0u ? exe_wf[u] : exe_c0[u];
                     lk[k] = NULL;
-                    if (wf_run_proc(lk, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+                    if (!wf_link(cfg, lk, who != 0u, cfg->tmp_dir, log, 60u))
                     {
                         fprintf(stderr, "[rad] FAIL: link %s (%s)\n", names[u], who == 0u ? "wf" : "clang0");
                         wf_print_file_tail(log, 2048u);
@@ -2220,14 +2609,50 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         {
                             // 9g. The value fixtures under ASan+UBSan: wide.c (#5310), zero_fill.c (#5315), splice_skip.c's
                             // logical-line checks in skipped groups and include guards (#5293), splice_token.c's
-                            // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322)
-                            // and hide_chain.c's hide-set chains (#5372).
+                            // joining splices, whose rewrite writes the source in place (#5312), t1l_pp.c (#5322),
+                            // hide_chain.c's hide-set chains (#5372), paren_depth.c's 255-deep parentheses (#5373),
+                            // macro_nest.c's macro arguments nested past the expander's stack frames (#5378),
+                            // brace_depth.c's compound statements 253 deep (#5418), cl_elide.c's unsized compound
+                            // literals of aggregates (#5421), scalar_excess.c's braced scalars with excess
+                            // values (#5422), char_const.c's and char_residual.c's character constants (#5419,
+                            // #5451) and def_burst.c's #define burst prefetching and interning (#5271).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
-                                "literals", "cond", "holes", "tiles", "dense", "pp_tmpl", "two_phase",
-                                "unity", "wide", "zero_fill", "splice_skip", "str_subscript", "splice_token", "t1l_pp",
-                                "hide_chain", "elide",
+                                "brace_depth",
+                                "call_abi",
+                                "callee_save",
+                                "char_const",
+                                "char_residual",
+                                "cl_elide",
+                                "compact_encode",
+                                "cond",
+                                "def_burst",
+                                "dense",
+                                "elide",
+                                "fold64",
+                                "fold_reloc",
+                                "hide_chain",
+                                "holes",
+                                "literals",
+                                "local_init",
+                                "macro_nest",
+                                "narrow_cast",
+                                "nested_regs",
+                                "paren_depth",
+                                "pointee_addr",
+                                "pp_tmpl",
+                                "scalar_excess",
+                                "splice_skip",
+                                "splice_token",
+                                "static_linkage",
+                                "str_subscript",
+                                "t1l_pp",
+                                "tiles",
+                                "two_phase",
+                                "unity",
+                                "wide",
+                                "zero_fill",
                             };
                             char* vfiles[sizeof(vunits) / sizeof(vunits[0])];
                             char* av[sizeof(vunits) / sizeof(vunits[0]) + 8u];
@@ -2259,7 +2684,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
                         }
                         if (!done)
                         {
-                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures 16u\n");
+                            printf("  [san] ASan+UBSan and the label check clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
                             result = true;
                         }
                     }
@@ -2296,6 +2721,7 @@ int main(int argc, char** argv)
         snprintf(cfg.clang_bin, sizeof(cfg.clang_bin), "clang");
     }
     snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "/dev/shm/wf_gates_%d", (int)getpid());
+    const char* linker = "built";
 
     for (int i = 1; i < argc; i += 1)
     {
@@ -2335,10 +2761,25 @@ int main(int argc, char** argv)
         {
             snprintf(cfg.tmp_dir, sizeof(cfg.tmp_dir), "%s", argv[++i]);
         }
+        else if (strcmp(argv[i], "--linker") == 0 && i + 1 < argc)
+        {
+            linker = argv[++i];
+        }
         else if (strcmp(argv[i], "--keep-tmp") == 0)
         {
             cfg.keep_tmp = true;
         }
+    }
+
+    cfg.ld_clang = strcmp(linker, "clang") == 0;
+    cfg.ld_build = strcmp(linker, "built") == 0;
+    if (cfg.ld_build)
+    {
+        snprintf(cfg.ld_bin, sizeof(cfg.ld_bin), "%s/buster-ld", cfg.tmp_dir);
+    }
+    else if (!cfg.ld_clang && realpath(linker, cfg.ld_bin) == NULL)
+    {
+        cfg.ld_bin[0] = '\0';
     }
 
     if (!wf_mkdir_p(cfg.tmp_dir))
@@ -2346,8 +2787,14 @@ int main(int argc, char** argv)
         fprintf(stderr, "fatal: cannot create %s\n", cfg.tmp_dir);
         result = 1;
     }
+    else if (!cfg.ld_clang && cfg.ld_bin[0] == '\0')
+    {
+        fprintf(stderr, "fatal: --linker %s: no such file (built, clang or the path of a buster-ld)\n", linker);
+        result = 1;
+    }
     else
     {
+        printf("linker: %s\n", cfg.ld_clang ? "clang -no-pie" : cfg.ld_bin);
         snprintf(cfg.wf_bin, sizeof(cfg.wf_bin), "%s/buster-wf", cfg.tmp_dir);
         snprintf(cfg.wf_cc_bin, sizeof(cfg.wf_cc_bin), "%s/buster-wf-cc", cfg.tmp_dir);
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
@@ -2377,7 +2824,8 @@ int main(int argc, char** argv)
                 continue;
             }
             if (g == 0u && cfg.only != NULL && strcmp(cfg.only, "all") != 0 && strcmp(cfg.only, "build") != 0 &&
-                wf_path_exists(cfg.wf_bin) && wf_path_exists(cfg.wf_cc_bin) && wf_path_exists(cfg.wf_san_bin))
+                wf_path_exists(cfg.wf_bin) && wf_path_exists(cfg.wf_cc_bin) && wf_path_exists(cfg.wf_san_bin) &&
+                (!cfg.ld_build || wf_path_exists(cfg.ld_bin)))
             {
                 continue;
             }

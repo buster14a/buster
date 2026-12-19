@@ -36,7 +36,7 @@
 //     producer of the representation makes one (#1849). GNU_UNIQUE symbols, other commons, and absolute TLS symbols and
 //     IFUNCs, are unsupported.
 //   - Relocations: each entry of an atom's .rela section becomes one of its fixups, of the kind its type names (the
-//     inverse of the object writer's object_relocation_types), with its target and addend, in offset order: sorted
+//     inverse of import_relocation_types), with its target and addend, in offset order: sorted
 //     if the file's aren't. Other types are unsupported.
 // Nothing is resolved: a reference to a name that another file defines stays a reference to this object's undefined
 // symbol, which the caller binds.
@@ -65,9 +65,10 @@
 // escapes inside them, as GNU ld and lld read it (#4199); quoted, it is a path, never a -l name or AS_NEEDED, as GNU ld
 // takes it. Any other command is an error.
 //
-// main.c includes this file after link.c, whose representation it fills, lane.c, whose arenas it uses, and
-// object_writer.c, whose relocation types it reads the other way. import_object takes BUSTER_LINKER_ENTRY rather than
-// static: main.c's units compile it in one unit alone (link.c). Layout, in this order:
+// main.c includes this file after link.c, whose representation it fills, and lane.c, whose arenas it uses.
+// import_relocation_types names the relocation each fixup kind is (#5396 moved it from the deleted object writer).
+// import_object takes BUSTER_LINKER_ENTRY rather than static: main.c's units compile it in one unit alone (link.c).
+// Layout, in this order:
 //   - API: ImportError, ImportResult, the readers' outputs and the entry points' prototypes.
 //   - Bytes: bounded reads, strings and the ELF header and section table (ImportElf).
 //   - Objects: import_section_class, import_fixup_kind, import_object_capacity and the passes a record at a time.
@@ -80,16 +81,55 @@
 //     import_library.
 //   - Linker scripts: import_script.
 
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 #include <elf.h>
 
-#include "buster/compiler/inflate.h"
+#include <buster/compiler/inflate.h>
 
 // SFrame's section type (binutils 2.40 and later), which older <elf.h> don't have.
 #define BUSTER_IMPORT_SHT_GNU_SFRAME 0x6ffffff4
+
+// The relocation each fixup kind names (the table in docs/object-writer-and-linker.md, "Representation").
+static const uint32_t import_relocation_types[BUSTER_LINK_FIXUP_KINDS] = {
+    [BUSTER_LINK_FIXUP_NONE] = R_X86_64_NONE,
+    [BUSTER_LINK_FIXUP_CALL] = R_X86_64_PLT32,
+    [BUSTER_LINK_FIXUP_CALL_GOT] = R_X86_64_GOTPCRELX,
+    [BUSTER_LINK_FIXUP_LOAD_GOT] = R_X86_64_REX_GOTPCRELX,
+    [BUSTER_LINK_FIXUP_GOTPCREL] = R_X86_64_GOTPCREL,
+    [BUSTER_LINK_FIXUP_PC32] = R_X86_64_PC32,
+    [BUSTER_LINK_FIXUP_TPOFF32] = R_X86_64_TPOFF32,
+    [BUSTER_LINK_FIXUP_GOTTPOFF] = R_X86_64_GOTTPOFF,
+    [BUSTER_LINK_FIXUP_ABS64] = R_X86_64_64,
+    [BUSTER_LINK_FIXUP_PC64] = R_X86_64_PC64,
+    [BUSTER_LINK_FIXUP_ABS32] = R_X86_64_32,
+    [BUSTER_LINK_FIXUP_ABS32S] = R_X86_64_32S,
+    [BUSTER_LINK_FIXUP_SIZE32] = R_X86_64_SIZE32,
+    [BUSTER_LINK_FIXUP_SIZE64] = R_X86_64_SIZE64,
+    [BUSTER_LINK_FIXUP_TLSGD] = R_X86_64_TLSGD,
+    [BUSTER_LINK_FIXUP_TLSLD] = R_X86_64_TLSLD,
+    [BUSTER_LINK_FIXUP_DTPOFF32] = R_X86_64_DTPOFF32,
+    [BUSTER_LINK_FIXUP_TPOFF64] = R_X86_64_TPOFF64,
+    [BUSTER_LINK_FIXUP_DTPOFF64] = R_X86_64_DTPOFF64,
+    [BUSTER_LINK_FIXUP_GOTPC32] = R_X86_64_GOTPC32,
+    [BUSTER_LINK_FIXUP_GOT64] = R_X86_64_GOT64,
+    [BUSTER_LINK_FIXUP_GOTPC64] = R_X86_64_GOTPC64,
+    [BUSTER_LINK_FIXUP_GOTOFF64] = R_X86_64_GOTOFF64,
+    [BUSTER_LINK_FIXUP_PLTOFF64] = R_X86_64_PLTOFF64,
+    [BUSTER_LINK_FIXUP_ABS8] = R_X86_64_8,
+    [BUSTER_LINK_FIXUP_ABS16] = R_X86_64_16,
+    [BUSTER_LINK_FIXUP_PC8] = R_X86_64_PC8,
+    [BUSTER_LINK_FIXUP_PC16] = R_X86_64_PC16,
+    [BUSTER_LINK_FIXUP_GOT32] = R_X86_64_GOT32,
+    [BUSTER_LINK_FIXUP_GOTPC32_TLSDESC] = R_X86_64_GOTPC32_TLSDESC,
+    [BUSTER_LINK_FIXUP_TLSDESC_CALL] = R_X86_64_TLSDESC_CALL,
+    // No R_X86_64_GOTOFF32 exists: 63 only round-trips the kind through an ELF32-normalized RELA stream
+    // (import's inverse reads it back); no producer generates the kind.
+    [BUSTER_LINK_FIXUP_GOTOFF32] = 63,
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // API
@@ -344,36 +384,36 @@ struct ImportScript
 };
 
 // How many records importing the object can add to each table: what a link the caller makes for it needs room for.
-static __attribute__((unused)) ImportResult import_object_capacity(String8 bytes, LinkCapacity* capacity, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_object_capacity(String8 bytes, LinkCapacity* capacity, Arena* arena);
 // Imports a relocatable object into `link` as input `unit`, its defined symbols of `source`; object->section_atoms and
 // symbols are pushed from `arena`. One reader, eight records at a time, which reads every form and reports what is
 // wrong and where: the first thing wrong in the order of the sections, then of the symbols, then of each relocation
 // section's entries by offset. On failure, what was added before it stays in the link, and the tables may hold more
 // past their counts.
-BUSTER_LINKER_ENTRY __attribute__((unused)) ImportResult import_object(Link* link, String8 bytes, uint32_t unit, uint8_t source, Arena* arena, ImportObject* object);
+BUSTER_LINKER_ENTRY BUSTER_MAYBE_UNUSED ImportResult import_object(Link* link, String8 bytes, uint32_t unit, uint8_t source, Arena* arena, ImportObject* object);
 // Reads an archive's members and symbol index; the arrays are pushed from `arena`, the names and bytes are slices of
 // the archive's. One reader, which reads every form and reports what is wrong and where; on a failure the archive has
 // no members and no symbols, and the arena may hold what was pushed.
-static __attribute__((unused)) ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_archive(ImportArchive* archive, String8 bytes, Arena* arena);
 // Reads an archive's symbol index alone (ImportArchiveIndex), without its members' headers: an archive without an index
 // has no symbols and no members in it. The indexed members are numbered in archive order, whatever the index's order.
-static __attribute__((unused)) ImportResult import_archive_lazy(ImportArchiveIndex* index, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_archive_lazy(ImportArchiveIndex* index, String8 bytes, Arena* arena);
 // The header of the indexed member of rank `rank`: its name, its bytes (empty for a thin archive's member) and offset.
 // A header that doesn't read, or a special member's, fails at its offset.
-static __attribute__((unused)) ImportResult import_archive_member(ImportMember* member, String8 bytes, const ImportArchiveIndex* index, uint32_t rank);
+static BUSTER_MAYBE_UNUSED ImportResult import_archive_member(ImportMember* member, String8 bytes, const ImportArchiveIndex* index, uint32_t rank);
 // Reads a shared library's soname, versions, exports and references, and indexes the exports by hash; the arrays are
 // pushed from `arena`, the names are slices of the library's bytes. One reader, eight entries at a time, which reports
 // what is wrong and where (#3453).
-static __attribute__((unused)) ImportResult import_library(ImportLibrary* library, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_library(ImportLibrary* library, String8 bytes, Arena* arena);
 // The index of the library's first export of that name plus 1, or 0 if it doesn't export it.
-static __attribute__((unused)) uint32_t import_library_find(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash);
+static BUSTER_MAYBE_UNUSED uint32_t import_library_find(const ImportLibrary* library, const uint8_t* name, uint64_t length, uint64_t hash);
 // Indexes `count` items by their hashes (ImportNameIndex), pushed from `arena`; false if it can't hold them.
-static __attribute__((unused)) bool import_index_build(ImportNameIndex* index, const uint64_t* hashes, uint32_t count, Arena* arena);
+static BUSTER_MAYBE_UNUSED bool import_index_build(ImportNameIndex* index, const uint64_t* hashes, uint32_t count, Arena* arena);
 // The places in index->order of the bucket of `hash`: from *begin to *end.
-static __attribute__((unused)) void import_index_bucket(const ImportNameIndex* index, uint64_t hash, uint32_t* begin, uint32_t* end);
+static BUSTER_MAYBE_UNUSED void import_index_bucket(const ImportNameIndex* index, uint64_t hash, uint32_t* begin, uint32_t* end);
 
 // Reads a linker script's inputs; the array is pushed from `arena`, the names are slices of the script's bytes.
-static __attribute__((unused)) ImportResult import_script(ImportScript* script, String8 bytes, Arena* arena);
+static BUSTER_MAYBE_UNUSED ImportResult import_script(ImportScript* script, String8 bytes, Arena* arena);
 static uint64_t import_strings_end(String8 table);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -778,7 +818,7 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
                 const int64_t addend = width < 8 && (field & (1ull << (width * 8 - 1))) != 0 ? (int64_t)(field | (~0ull << (width * 8))) : (int64_t)field;
                 Elf64_Rela converted = {
                     .r_offset = rela.r_offset,
-                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), object_relocation_types[kind]),
+                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), import_relocation_types[kind]),
                     .r_addend = addend,
                 };
                 memcpy(place + e * sizeof(Elf64_Rela), &converted, sizeof(converted));
@@ -800,7 +840,7 @@ static ImportResult import_elf32_normalize(String8 bytes, uint16_t type, Arena* 
                 }
                 Elf64_Rela converted = {
                     .r_offset = rela.r_offset,
-                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), object_relocation_types[kind]),
+                    .r_info = ELF64_R_INFO(ELF32_R_SYM(rela.r_info), import_relocation_types[kind]),
                     .r_addend = rela.r_addend,
                 };
                 memcpy(place + e * sizeof(Elf64_Rela), &converted, sizeof(converted));
@@ -1200,14 +1240,14 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     return result;
 }
 
-// The fixup kind a relocation type names (the inverse of the object writer's object_relocation_types), or
+// The fixup kind a relocation type names (the inverse of import_relocation_types), or
 // BUSTER_LINK_FIXUP_NONE for one the representation doesn't have.
 static uint8_t import_fixup_kind(uint32_t type)
 {
     uint8_t result = BUSTER_LINK_FIXUP_NONE;
     for (uint8_t kind = 1; kind < BUSTER_LINK_FIXUP_KINDS; kind += 1)
     {
-        result = object_relocation_types[kind] == type ? kind : result;
+        result = import_relocation_types[kind] == type ? kind : result;
     }
     return result;
 }
@@ -1364,7 +1404,7 @@ static bool import_section_name_is_kept(String8 name)
 // Imports the sections, one at a time, for link-foreign's exact path (#4359): an atom for each one with a class, but
 // those `discarded` marks (a byte a section, or none): a COMDAT group's copy that lost is checked as the others are and
 // makes no atom.
-static __attribute__((unused)) ImportResult import_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, ImportObject* object)
+static BUSTER_MAYBE_UNUSED ImportResult import_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, ImportObject* object)
 {
     ImportResult result = { 0 };
     for (uint32_t index = 1; result.error == IMPORT_ERROR_NONE && index < elf->section_count; index += 1)
@@ -1436,7 +1476,7 @@ static bool import_symbol_flags(const Elf64_Sym* symbol, uint8_t* flags)
 
 // Imports the symbols, one at a time, for link-foreign's exact path (#4359): one for each that names a place in an
 // atom, a value (SHN_ABS) or a reference, none for FILE symbols and locals of dropped sections.
-static __attribute__((unused)) ImportResult import_object_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, ImportObject* object)
+static BUSTER_MAYBE_UNUSED ImportResult import_object_symbols(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t unit, uint8_t source, ImportObject* object)
 {
     ImportResult result = { 0 };
     for (uint32_t index = 1; result.error == IMPORT_ERROR_NONE && index < symbols->count; index += 1)
@@ -1496,7 +1536,7 @@ static __attribute__((unused)) ImportResult import_object_symbols(Link* link, co
             else if (!failed && common_valid)
             {
                 // The common's own zero-filled atom, BUSTER_LINK_SYMBOL_COMMON's, as a producer of the representation makes
-                // one: the object writer gives it back SHN_COMMON, and a link allocates it in .bss.
+                // one: a link allocates it in .bss.
                 const AtomId own = link_add_atom(link, BUSTER_LINK_CLASS_BSS, (uint8_t)__builtin_ctzll(symbol.st_value), symbol.st_size, 0, unit);
                 const uint8_t common_flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_COMMON);
                 added = own != 0 ? link_add_symbol(link, name_id, own, 0, symbol.st_size, common_flags, source) : 0;
@@ -1632,7 +1672,7 @@ static ImportResult import_relocation_entries(Link* link, const ImportSymbols* s
 
 // Imports one .rela section's entries as its atom's fixups, in offset order, one at a time, for link-foreign's exact
 // path (#4359).
-static __attribute__((unused)) ImportResult import_relocations(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index, const ImportObject* object, Arena* arena)
+static BUSTER_MAYBE_UNUSED ImportResult import_relocations(Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index, const ImportObject* object, Arena* arena)
 {
     const Elf64_Shdr header = import_section_header(elf, index);
     const uint64_t header_offset = elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr);
@@ -1781,7 +1821,7 @@ struct ImportGroupGlobalCache
     uint32_t count;
 };
 
-static __attribute__((unused)) ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
+static BUSTER_MAYBE_UNUSED ImportResult import_vector_groups_cached(const ImportElf* elf, const ImportSymbols* symbols,
                                                                         const uint32_t* group_headers, uint32_t group_count,
                                                                         uint64_t member_words, const uint8_t* shf_group_bits,
                                                                         const ImportGroupGlobalCache* global_cache,
@@ -2030,7 +2070,7 @@ struct ImportVectorSections
     bool grouped;
 };
 
-static __attribute__((unused)) ImportMark import_mark(const Link* link, const Arena* arena)
+static BUSTER_MAYBE_UNUSED ImportMark import_mark(const Link* link, const Arena* arena)
 {
     ImportMark result = {
         .names = link->names.count,
@@ -2151,7 +2191,7 @@ static inline __attribute__((always_inline)) void import_load_records3_8(const c
     words[2] = _mm512_permutex2var_epi64(t2, _mm512_set_epi64(15, 12, 9, 4, 3, 2, 1, 0), r2);
 }
 
-static __attribute__((unused)) void import_load_records3_words12(const char* records, uint32_t count, __m512i* word1, __m512i* word2)
+static BUSTER_MAYBE_UNUSED void import_load_records3_words12(const char* records, uint32_t count, __m512i* word1, __m512i* word2)
 {
     __m512i r0;
     __m512i r1;
@@ -2258,7 +2298,7 @@ static inline __attribute__((always_inline)) void import_section_name_rows_batch
 {
     __m128i name_rows[BUSTER_IMPORT_BATCH];
     bool fast_loaded = false;
-    if (__builtin_expect(active == 0xff && names.length >= 16, 1))
+    if (BUSTER_LIKELY(active == 0xff && names.length >= 16))
     {
         const uint64_t safe_end = names.length - 16;
         uint32_t n0 = 0;
@@ -2300,7 +2340,7 @@ static inline __attribute__((always_inline)) void import_section_name_rows_batch
         const uint32_t max03 = max01 > max23 ? max01 : max23;
         const uint32_t max47 = max45 > max67 ? max45 : max67;
         const uint32_t max_n = max03 > max47 ? max03 : max47;
-        if (__builtin_expect(max_n <= safe_end, 1))
+        if (BUSTER_LIKELY(max_n <= safe_end))
         {
             name_rows[0] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n0));
             name_rows[1] = _mm_loadu_si128((const __m128i*)(const void*)(names.pointer + n1));
@@ -2355,7 +2395,7 @@ static __m512i import_name_matches(__m512i first, __m512i second)
     const uint32_t special_c1 = (1u << ('c' - 'c')) | (1u << ('d' - 'c')) | (1u << ('e' - 'c')) |
                                 (1u << ('f' - 'c')) | (1u << ('i' - 'c')) | (1u << ('n' - 'c')) | (1u << ('s' - 'c'));
     const __mmask8 special_cand = dot_lanes & _mm256_test_epi32_mask(_mm256_srlv_epi32(_mm256_set1_epi32((int)special_c1), idx), _mm256_set1_epi32(1));
-    if (__builtin_expect(special_cand != 0, 0))
+    if (BUSTER_UNLIKELY(special_cand != 0))
     {
         const __m256i p3 = _mm256_and_si256(low32, _mm256_set1_epi32(0xffffff));
         const __mmask8 m_in = _mm256_cmpeq_epi32_mask(p3, _mm256_set1_epi32((int)((uint32_t)'.' | ((uint32_t)'i' << 8) | ((uint32_t)'n' << 16))));
@@ -2411,7 +2451,7 @@ static __m512i import_name_matches(__m512i first, __m512i second)
     return result;
 }
 
-// The kinds of relocation types for the relocation pass: entry `type` is the kind that names it (object_relocation_types),
+// The kinds of relocation types for the relocation pass: entry `type` is the kind that names it (import_relocation_types),
 // with BUSTER_IMPORT_KIND_WIDE_FIELD for an 8-byte field and BUSTER_IMPORT_KIND_GOT for a GOT kind, or 0. Every type a
 // kind names is below 64, which test-import checks.
 static __m512i import_kind_table(void)
@@ -2419,7 +2459,7 @@ static __m512i import_kind_table(void)
     uint8_t table[BUSTER_IMPORT_KIND_TYPES] = { 0 };
     for (uint8_t kind = 1; kind < BUSTER_LINK_FIXUP_KINDS; kind += 1)
     {
-        const uint32_t type = object_relocation_types[kind];
+        const uint32_t type = import_relocation_types[kind];
         const bool got = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT;
         table[type % BUSTER_IMPORT_KIND_TYPES] = (uint8_t)(kind | (link_fixup_kinds[kind].width == 8 ? BUSTER_IMPORT_KIND_WIDE_FIELD : 0) | (got ? BUSTER_IMPORT_KIND_GOT : 0));
     }
@@ -2929,7 +2969,7 @@ static __attribute__((noinline)) ImportSymbolBatch import_vector_symbol_refusals
 // The atoms of a batch's common symbols, the lanes `commons` of the symbols from `first`, whose records are `records`
 // from record `at`, one at a time: an object has a few (ncurses' debug archives and isl have one in a member, of the
 // 13,362 members of a system's archives). Each gets a zero-filled atom of its own, BUSTER_LINK_SYMBOL_COMMON's, as a
-// producer of the representation makes one: the object writer gives it back SHN_COMMON, and a link allocates it in .bss.
+// producer of the representation makes one: a link allocates it in .bss.
 // Returns the lane of the first one whose atom the table doesn't take, or BUSTER_IMPORT_BATCH.
 static __attribute__((noinline)) uint32_t import_vector_symbol_commons(Link* link, const ImportSymbols* symbols, uint32_t first, uint32_t commons, uint32_t records, SymbolId at,
                                                                        uint32_t unit, uint8_t source)
@@ -3063,7 +3103,7 @@ static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const I
         const uint32_t outside = ordinary & _mm512_cmpge_epu64_mask(section, section_count);
         const uint32_t unnamed = _mm512_test_epi64_mask(name, name) & _mm512_cmpge_epu64_mask(name, names_limit);
         const uint32_t malformed = active & ((indirect & unindexed) | outside | unnamed);
-        if (__builtin_expect(malformed != 0, 0))
+        if (BUSTER_UNLIKELY(malformed != 0))
         {
             const uint32_t stop = (uint32_t)__builtin_ctz(malformed);
             refused = first + stop;
@@ -3089,7 +3129,7 @@ static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const I
             uint32_t a5 = 0;
             uint32_t a6 = 0;
             uint32_t a7 = 0;
-            if (__builtin_expect(ord_m == 0xff && indirect == 0, 1))
+            if (BUSTER_LIKELY(ord_m == 0xff && indirect == 0))
             {
                 const char* p = entries + (uint64_t)first * sizeof(Elf64_Sym);
                 __asm__("" : "+r"(p));
@@ -3211,7 +3251,7 @@ static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const I
                 // What isn't a record as it stands: an object's symbols have none, but for its common symbols.
                 const uint32_t unfit = regular & (unsupported | (has_atom & ~fits));
                 uint32_t commons = 0;
-                if (__builtin_expect((unfit | wary) != 0, 0))
+                if (BUSTER_UNLIKELY((unfit | wary) != 0))
                 {
                     const ImportSymbolLanes lanes = {
                         .section_symbols = section_symbols,
@@ -3258,7 +3298,7 @@ static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const I
                     import_store32(record_references + at, zero, record_count);
                 }
                 import_store32_batch(name_offsets + added, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)regular, name)));
-                if (__builtin_expect(commons != 0, 0))
+                if (BUSTER_UNLIKELY(commons != 0))
                 {
                     // One whose atom the table doesn't take ends the pass at its record.
                     const uint32_t lane = import_vector_symbol_commons(link, symbols, first, commons, records, at, unit, source);
@@ -3442,7 +3482,7 @@ static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const I
             name_lengths_scratch[i] = (uint32_t)length;
             oversized |= length >> 32;
         }
-        if (__builtin_expect(oversized != 0, 0))
+        if (BUSTER_UNLIKELY(oversized != 0))
         {
             // The first name of 4 GiB or more: no table has one.
             uint32_t i = 0;
@@ -3468,7 +3508,7 @@ static bool import_vector_symbols_mode(Link* link, const ImportElf* elf, const I
         Arena* name_arena = link->name_arena;
         const uint32_t name_room = link_names->capacity - at;
         uint8_t* copies = name_total <= name_room ? arena_push(name_arena, (uint64_t)_mm512_reduce_add_epi64(copy_bytes) + name_total, 1) : 0;
-        if (__builtin_expect(name_total > name_room || (copies == 0 && name_total != 0), 0))
+        if (BUSTER_UNLIKELY(name_total > name_room || (copies == 0 && name_total != 0)))
         {
             nameless = import_vector_name_stop(name_arena, name_lengths_scratch, named, name_room, false, &copies);
             named = nameless;
@@ -3649,7 +3689,7 @@ static inline void import_fixup_check_scan_range(const ImportFixupCheck* base, c
 }
 
 // Pre-scans one object's mapped symbol table for special (TLS or shared) symbols so import_vector_fixups avoids per-batch gathers.
-static inline __attribute__((unused)) void import_fixup_check_for_object(const ImportFixupCheck* base, const SymbolId* symbols, uint32_t first_global,
+static inline BUSTER_MAYBE_UNUSED void import_fixup_check_for_object(const ImportFixupCheck* base, const SymbolId* symbols, uint32_t first_global,
                                                                         uint32_t symbol_count, ImportFixupCheck* out)
 {
     *out = *base;
@@ -3868,7 +3908,7 @@ static inline __attribute__((always_inline)) uint32_t import_vector_fixups_speci
     }
     const uint32_t check_lanes = (uint32_t)(tls_k | special);
     uint32_t binding_failed = 0;
-    if (__builtin_expect(check_lanes != 0, 0))
+    if (BUSTER_UNLIKELY(check_lanes != 0))
     {
         binding_failed = import_vector_fixups_check_lanes(check, kept_targets, kept_kinds, check_lanes);
     }
@@ -4034,7 +4074,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         const __mmask8 valid = _mm512_mask_cmple_epu64_mask(_mm512_mask_cmple_epu64_mask(_mm512_mask_test_epi64_mask(named, kind, kind), offset, _mm512_set1_epi64(UINT32_MAX)), end, size);
         result.failed = present & ~(uint32_t)valid;
         // Each target, its symbol's record: 8 scalar loads when all 8 lanes are named, avoiding microcoded vpgatherqd.
-        const __m256i target = __builtin_expect((uint32_t)named == 0xffu, 1) ?
+        const __m256i target = BUSTER_LIKELY((uint32_t)named == 0xffu) ?
                                    import_gather_targets_full(batch, imported) :
                                    import_gather_targets_masked(batch, named, imported);
         result.missing |= _mm256_mask_testn_epi32_mask(named, target, target);
@@ -4086,7 +4126,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         uint32_t fixup_count = BUSTER_IMPORT_BATCH;
         __mmask8 stored = 0xffu;
         const bool all_kept = (uint32_t)kept == 0xffu;
-        if (!__builtin_expect(all_kept, 1))
+        if (!BUSTER_LIKELY(all_kept))
         {
             fixup_count = (uint32_t)__builtin_popcount(present);
             stored = (__mmask8)import_lane_mask(fixup_count);
@@ -4120,7 +4160,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
             import_store64(wide_addends + result.wide, _mm512_maskz_compress_epi64((__mmask8)wides, addends), wide_count);
             result.wide += wide_count;
         }
-        if (__builtin_expect(all_kept, 1))
+        if (BUSTER_LIKELY(all_kept))
         {
             _mm256_storeu_si256((__m256i*)(void*)(offsets + result.added), _mm512_cvtepi64_epi32(fields));
             if (elf_types != 0)

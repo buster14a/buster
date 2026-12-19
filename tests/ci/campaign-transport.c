@@ -369,7 +369,7 @@ static void prepare_tree_test(void)
     format_text(tree, sizeof(tree), "%s/tree", directory);
     export_env("tree", tree);
     must_sh("compile campaign tool snapshot",
-        "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread \"$root/tools/ci/campaign.c\" -lm -o \"$tool\"");
+        "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -I\"$root/src\" -pthread \"$root/tools/ci/campaign.c\" -lm -o \"$tool\"");
     must_sh("source hashes",
         "(cd \"$tree\" && sha256sum fixture.c src/fixture.c tools/ci/campaign-worker.c tools/ci/build-benchmarks.c) > \"$directory/source.sha256\"");
     must_sh("source entries",

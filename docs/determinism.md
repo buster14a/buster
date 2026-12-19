@@ -4,8 +4,8 @@ The output order belongs to the input, not to a lane or an intern table.
 Issue [#153](https://github.com/buster14a/buster/issues/153) applies this rule
 to objects and executables. Its diagnostic groups (`diagnostic.c`), preprocessed
 text, literal pools and C emission went with the C compile path (#5156); this
-page keeps what applies to the link representation, the object writer, the
-executable writer and the foreign linker.
+page keeps what applies to the link representation, the executable writer and
+the foreign linker (and the object writer's, until #5396 deleted it).
 
 ## IDs and placed output
 

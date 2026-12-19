@@ -48,6 +48,7 @@
 // pass's items costliest first (a section of a program like SQLite takes milliseconds to decompress, and one object's
 // sections are as many streams), with a sync between the passes; the calling thread takes them in order. Either way the
 // same parts come out, and the first failure in the items' order. foreign_link.c includes this file.
+#include <buster/base.h>
 
 static inline uint32_t foreign_debug_section_begin(const ForeignObject* input)
 {
@@ -266,7 +267,7 @@ static bool foreign_debug_type(uint32_t type, uint8_t* kind, uint32_t* width)
 #define BUSTER_FOREIGN_DEBUG_STRINGS_PENDING (UINT32_MAX - 1)
 #define BUSTER_FOREIGN_DEBUG_STRINGS_NONE UINT32_MAX
 
-#include "buster/compiler/foreign_debug_strings.c"
+#include <buster/compiler/foreign_debug_strings.c>
 
 _Static_assert((uint64_t)BUSTER_EXECUTABLE_DEBUG_KINDS * BUSTER_FOREIGN_DEBUG_STRING_SECTIONS <= BUSTER_EXECUTABLE_DEBUG_STRING_OWN >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT,
                "a meaning's bits below BUSTER_EXECUTABLE_DEBUG_STRING_OWN hold any section of merged strings' index");
@@ -626,7 +627,7 @@ BUSTER_INLINE bool foreign_debug_check_batch(const ForeignDebugSection* section,
         const uint64_t first_index = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(first_map));
         __mmask8 inside_string = _mm512_mask_cmple_epu64_mask(first_same, places, _mm512_set1_epi64((int64_t)section->string_sections[first_index].size));
         const __mmask8 rest = stringed & (__mmask8)~first_same;
-        if (__builtin_expect(rest != 0, 0))
+        if (BUSTER_UNLIKELY(rest != 0))
         {
             inside_string |= foreign_debug_strings_further(section, rest, maps, places);
         }
@@ -672,7 +673,7 @@ __attribute__((noinline)) static bool foreign_debug_check_mixed_batch(const Fore
                                                                       __m512i infos, __m512i addends, ForeignDebugChecked* checked)
 {
     bool pass = foreign_debug_check_batch(section, at, count, offsets, infos, addends, checked, false);
-    if (__builtin_expect(!pass, 0))
+    if (BUSTER_UNLIKELY(!pass))
     {
         // A failing batch with an R_X86_64_NONE (type 0) is checked again with its lanes out of the field's checks.
         const __mmask8 none = _mm512_mask_testn_epi64_mask((__mmask8)_bzhi_u32(0xff, count), infos, _mm512_set1_epi64(0xffffffff));
@@ -815,7 +816,7 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
                                     const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(0x7f, ends, _mm512_alignr_epi64(offsets, offsets, 1));
                                     const uint64_t start = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(first));
                                     const uint64_t last_offset = foreign_debug_read_u64(at + 7 * sizeof(Elf64_Rela));
-                                    if (__builtin_expect(first_offset == UINT64_MAX, 0))
+                                    if (BUSTER_UNLIKELY(first_offset == UINT64_MAX))
                                     {
                                         first_offset = start;
                                     }
@@ -865,7 +866,7 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
                                     const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(0x7f, ends, _mm512_alignr_epi64(offsets, offsets, 1));
                                     const uint64_t start = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(first));
                                     const uint64_t last_offset = foreign_debug_read_u64(at + 7 * sizeof(Elf64_Rela));
-                                    if (__builtin_expect(first_offset == UINT64_MAX, 0))
+                                    if (BUSTER_UNLIKELY(first_offset == UINT64_MAX))
                                     {
                                         first_offset = start;
                                     }
@@ -948,7 +949,7 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
                 checked->first_offset = first_offset;
                 checked->end = end;
                 const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
-                if (__builtin_expect(!foreign_debug_check_mixed_batch(section, at, count, offsets, infos, addends, checked), 0))
+                if (BUSTER_UNLIKELY(!foreign_debug_check_mixed_batch(section, at, count, offsets, infos, addends, checked)))
                 {
                     result = foreign_debug_check(section, i, i + count, checked);
                 }
@@ -962,7 +963,7 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
     return result;
 }
 
-static __attribute__((unused)) ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
 {
     return foreign_debug_check_vector_range(section, 0, UINT64_MAX, checked);
 }

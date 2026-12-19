@@ -1643,6 +1643,8 @@ static void copy_tree(const char* source, const char* destination)
     }
 }
 
+static void copy_required_file(const char* source, const char* destination, bool dereference);
+
 static void activate_verified(const char* bundle, const char* head_root, const char* builds)
 {
     char base[256] = { 0 };
@@ -1823,7 +1825,6 @@ static void activate_verified(const char* bundle, const char* head_root, const c
     {
         fail_status(status);
     }
-    time_t baking_started = time(NULL);
     const char* sides[2] = { "head", "base" };
     size_t side_count = strcmp(base, "none") == 0 ? 1 : 2;
     for (size_t i = 0; i < side_count; i += 1)
@@ -1847,39 +1848,34 @@ static void activate_verified(const char* bundle, const char* head_root, const c
         char side_compiler[4096];
         format_text(side_compiler, sizeof(side_compiler), "%s/%s/build/compiler", bundle, side);
         char target[4096];
-        char target_baked[4096];
         format_text(target, sizeof(target), "%s/compiler", build_dir);
-        format_text(target_baked, sizeof(target_baked), "%s.baked", target);
-        char* bake_arguments[] = {
-            "timeout", "--kill-after=5s", "30s", budget_binary, "single", "env", "BUSTER_EXIT_HELPER=0",
-            side_compiler, "bake-tables", target_baked, NULL
-        };
-        status = run_status(bake_arguments, NULL);
-        if (status != 0)
-        {
-            fail_status(status);
-        }
-        if (chmod(target_baked, 0755) != 0)
+        copy_required_file(side_compiler, target, false);
+        if (chmod(target, 0755) != 0)
         {
             fail_status(1);
         }
-        char* move_arguments[] = { "mv", "-T", "--", target_baked, target, NULL };
-        status = run_status(move_arguments, NULL);
-        if (status != 0)
+        char side_buster[4096];
+        format_text(side_buster, sizeof(side_buster), "%s/%s/build/buster-ld", bundle, side);
+        if (is_regular_file(side_buster))
         {
-            fail_status(status);
+            char target_buster[4096];
+            format_text(target_buster, sizeof(target_buster), "%s/buster-ld", build_dir);
+            copy_required_file(side_buster, target_buster, false);
+            if (chmod(target_buster, 0755) != 0)
+            {
+                fail_status(1);
+            }
         }
-        char* test_arguments[] = {
+        char* run_arguments[] = {
             "timeout", "--kill-after=5s", "30s", budget_binary, "single", "env", "BUSTER_EXIT_HELPER=0",
-            "taskset", "-c", "2", target, "test-baked-tables", NULL
+            "taskset", "-c", "2", target, "--help", NULL
         };
-        status = run_status(test_arguments, NULL);
+        status = run_status(run_arguments, NULL);
         if (status != 0)
         {
             fail_status(status);
         }
     }
-    time_t baking_seconds = time(NULL) - baking_started;
     copy_tree(harness_path, builds);
     char activation_path[4096];
     format_text(activation_path, sizeof(activation_path), "%s/activation.tsv", evidence);
@@ -1888,8 +1884,7 @@ static void activate_verified(const char* bundle, const char* head_root, const c
     {
         fail_status(1);
     }
-    fprintf(activation, "activation_seconds\t%lld\nbaking_and_table_checks_seconds\t%lld\n",
-        (long long)(time(NULL) - start_time), (long long)baking_seconds);
+    fprintf(activation, "activation_seconds\t%lld\n", (long long)(time(NULL) - start_time));
     if (fclose(activation) != 0)
     {
         fail_status(1);
@@ -1905,13 +1900,26 @@ static void activate_verified(const char* bundle, const char* head_root, const c
     char* builds_quoted = shell_quote(builds);
     char head_compiler[4096];
     format_text(head_compiler, sizeof(head_compiler), "%s/build/compiler", head_root);
+    char head_buster[4096];
+    format_text(head_buster, sizeof(head_buster), "%s/build/buster-ld", head_root);
     char* compiler_quoted = shell_quote(head_compiler);
+    char written_paths[12288];
+    if (is_regular_file(head_buster))
+    {
+        char* buster_quoted = shell_quote(head_buster);
+        format_text(written_paths, sizeof(written_paths), "%s %s", compiler_quoted, buster_quoted);
+        free(buster_quoted);
+    }
+    else
+    {
+        format_text(written_paths, sizeof(written_paths), "%s", compiler_quoted);
+    }
     char* manifest_quoted = shell_quote(runtime_manifest);
     char manifest_command[16384];
     format_text(manifest_command, sizeof(manifest_command),
         "set -euo pipefail; { find %s -name .git -prune -o -type f -print0; printf '%%s\\0' %s; } | "
         "LC_ALL=C sort -z | xargs -0 -r sha256sum -- > %s",
-        builds_quoted, compiler_quoted, manifest_quoted);
+        builds_quoted, written_paths, manifest_quoted);
     free(builds_quoted);
     free(compiler_quoted);
     free(manifest_quoted);
@@ -2508,6 +2516,23 @@ static void snapshot_revision(const char* source, const char* side, const char* 
         free(side_quoted);
         fail_status(1);
     }
+    char binary_directory[4096];
+    char buster_source[4096];
+    char buster_destination[4096];
+    dirname_of(binary, binary_directory, sizeof(binary_directory));
+    format_text(buster_source, sizeof(buster_source), "%s/buster-ld", binary_directory);
+    if (is_regular_file(buster_source))
+    {
+        format_text(buster_destination, sizeof(buster_destination), "%s/buster-ld", side_build);
+        copy_required_file(buster_source, buster_destination, false);
+        if (chmod(buster_destination, 0755) != 0)
+        {
+            free(binary);
+            free(source_quoted);
+            free(side_quoted);
+            fail_status(1);
+        }
+    }
     char configuration_source[4096];
     char configuration_destination[4096];
     format_text(configuration_source, sizeof(configuration_source), "%s/build.sh.configuration", tree);
@@ -2964,7 +2989,6 @@ static void prepare_campaign(const char* output, const char* base)
         { "BUSTER_HOST_ARCH", "znver5" },
         { "BUSTER_DEBUG_INFO", "0" },
         { "BUSTER_LINKER", "lld" },
-        { "BUSTER_BAKE", "0" },
         { "BUSTER_TOOLCHAIN", "path" },
         { "BUSTER_SYSROOT", sysroot_directory },
         { "BUSTER_GCC_TOOLCHAIN", "" },
@@ -3152,10 +3176,10 @@ static void prepare_campaign(const char* output, const char* base)
         {
             fail_status(1);
         }
-        fprintf(file, "format\tbuster-zen5-bundle-v2\nrepository\t%s\nrun\t%s\nattempt\t%s\n",
+        fprintf(file, "format\tbuster-zen5-bundle-v3\nrepository\t%s\nrun\t%s\nattempt\t%s\n",
             repository_id, run_id, run_attempt);
         fprintf(file, "head\t%s\nhead_tree\t%s\nbase\t%s\nbase_tree\t%s\n", head, head_tree, base, base_tree);
-        fprintf(file, "target\tznver5\nconfig\tRelease\nbake\tdeferred\n");
+        fprintf(file, "target\tznver5\nconfig\tRelease\n");
         fprintf(file, "toolchain\t%s\nsysroot\t%s\nharness\t%s\n", toolchain_digest, sysroot_digest, harness);
         fprintf(file, "recipe\t%s\n", recipe_digest);
         if (fclose(file) != 0)
@@ -3178,7 +3202,7 @@ static void prepare_campaign(const char* output, const char* base)
         fprintf(file, "producer_cpu\t%s\n", cpu_model);
         fprintf(file, "producer_image\t%s %s\n", env_or_empty("ImageOS")[0] != 0 ? env_or_empty("ImageOS") : "unknown",
             env_or_empty("ImageVersion")[0] != 0 ? env_or_empty("ImageVersion") : "unknown");
-        fprintf(file, "table_baking\tdeferred; target binaries never executed on producer\n");
+        fprintf(file, "target_binaries\tnever executed on producer\n");
         if (fclose(file) != 0)
         {
             fail_status(1);

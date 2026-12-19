@@ -23,7 +23,7 @@ static __m512i foreign_order_digits(const uint64_t* keys, uint32_t count, uint32
 // Split the mask at that bit and use nonnegative offsets from each half's base. Form the upper base only when a
 // live ID proves that half belongs to the map; ordinary small maps never form an out-of-range pointer.
 // The standalone resolver benchmark includes this module without the conversion consumer.
-static __attribute__((unused)) __m512i foreign_order_values(const uint64_t* keys, uint32_t count, const uint32_t* values)
+static BUSTER_MAYBE_UNUSED __m512i foreign_order_values(const uint64_t* keys, uint32_t count, const uint32_t* values)
 {
     __m512i result;
     const __mmask16 mask = (__mmask16)_bzhi_u32(0xffff, count);

@@ -3,9 +3,7 @@
 //
 // The bounded byte slice the compiler's modules share for names and source text. A unit that includes a module whose
 // contract takes the type supplies it before the module; c_dependency.c is the one that documents this.
-
-#ifndef BUSTER_STRING8_INCLUDED
-#define BUSTER_STRING8_INCLUDED
+#pragma once
 
 #include <stdint.h>
 
@@ -15,5 +13,3 @@ struct String8
     char* pointer;
     uint64_t length;
 };
-
-#endif

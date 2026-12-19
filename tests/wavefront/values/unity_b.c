@@ -89,3 +89,29 @@ static long un_b_sized(void)
 {
     return 123456789012L;
 }
+
+// --- 13. Prior static prototype with non-static / extern definition (C17 6.2.2p4-5, #5394) ---
+static int un_b_inh_live(int x);
+static int un_b_inh_ext_live(int x);
+static int un_b_inh_dead(int x);
+static int un_b_inh_ext_dead(int x);
+
+int un_b_inh_live(int x)
+{
+    return x * 3 + 7;
+}
+
+extern int un_b_inh_ext_live(int x)
+{
+    return x * 5 - 3;
+}
+
+int un_b_inh_dead(int x)
+{
+    return un_never_defined(x + 11);
+}
+
+extern int un_b_inh_ext_dead(int x)
+{
+    return un_never_defined(x + 13);
+}

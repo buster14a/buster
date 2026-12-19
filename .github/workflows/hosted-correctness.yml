@@ -1,12 +1,14 @@
 name: Hosted correctness row
 
 # One row of 9700x.yml's hosted correctness matrix (its `test` job calls this once per host architecture and sanitizer):
-# the row's inventory as its `shards` shards, a runner each. A native row's shards build their own compiler: a
-# `-march=native` build is the CPU's it was built on, and hosted runners' CPUs differ. The x86-64 rows, whose portable
-# compiler one job built for their shards (#2032), are gone with the scalar host (#2924). The vector row (#2033; docs/ci.md,
-# "The vector row") builds the explicit vector target, which only some hosted CPUs run: its configurations' shards are
-# items of one pool that each draw's collector assigns to the runners whose CPU qualifies, drawn until each item has one
-# (the jobs below), and each configuration's item 1 builds the compiler that its other items install (#2032).
+# the row's inventory as its items, a runner each. A native row's items would build their own compiler (a
+# `-march=native` build is the CPU's it was built on, and hosted runners' CPUs differ); 9700x.yml calls no native row
+# since #5464. The x86-64 rows, whose portable compiler one job built for their shards (#2032), are gone with the
+# scalar host (#2924). The vector row (#2033; docs/ci.md, "The vector row") builds the explicit vector target, which
+# only some hosted CPUs run: its configurations' items are one pool that each draw's collector assigns to the runners
+# whose CPU qualifies, drawn until each item has one (the jobs below). Each configuration has one item since #5464,
+# which builds the compiler and runs the whole inventory; a configuration of several items would have its item 1 build
+# the compiler that its other items install (#2032).
 on:
   workflow_call:
     inputs:
@@ -26,11 +28,6 @@ on:
         description: The prepare-hosted-tools job's verified handoff (its artifact-name output)
         type: string
         required: true
-      performance:
-        description: The changes job's performance output; empty where that job is skipped, which runs the readers' qualification
-        type: string
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -52,16 +49,16 @@ env:
   # The prepared offline inputs' handoff, which a feedback record names so that its replay prefers them (#1427).
   BUSTER_FEEDBACK_HOSTED_TOOLS: ${{ inputs.hosted-tools }}
   # The vector row's configurations (#2033): its sanitizers, `none` on a pull request and all four on the runs that run
-  # the sanitizer rows, whose shards are one pool of items (tools/ci/vector-draw.c). An item is a configuration's
-  # initial and its shard: `m2` is memory's shard 2 of its 4. They are listed the costliest first, the order in which the
-  # collectors assign them to the fastest qualifying CPUs first (vector-draw.c's vector_speed, #2658), by `costs plan`
-  # over each configuration's table (tools/ci/costs/vector-*-O3.costs) and its build: on 29 November memory's (a build
-  # of 350-490 s, then a longest shard of 977 s of an 8573C's time), thread's (160-200 s, 1,098 s), address's
-  # (375-470 s, 700 s) and the plain row's, each the item 1 first, which builds the configuration's product and runs its
-  # once-only steps. A configuration's count of items is its N, whatever the `shards` input says: the draws are sized
-  # for them, 3 candidates per item in the first.
+  # the sanitizer rows, whose items are one pool (tools/ci/vector-draw.c). An item is a configuration's initial and its
+  # shard: `m1` is memory's shard 1 of its 1. They are listed the costliest first, the order in which the collectors
+  # assign them to the fastest qualifying CPUs first (vector-draw.c's vector_speed, #2658). Each configuration has one
+  # item since #5464: after #5156, #5383 and #5396 the inventory is 15 headings, about 80 s of a 4-CPU runner's CPU time
+  # plain and 134-142 s under a sanitizer (merge-queue run 50355951558), so a configuration's 4 shards left items 1
+  # with no command at all while the others each set up a runner for one or two. The single item builds its compiler
+  # and runs the whole inventory in place, without publishing a product. A configuration's count of items is its N,
+  # whatever the `shards` input says: the draws are sized for them, 3 candidates per item in the first.
   BUSTER_VECTOR_CONFIGURATIONS: ${{ inputs.sanitizer }}
-  BUSTER_VECTOR_ITEMS: 'm1 m2 m3 m4 t1 t2 t3 t4 a1 a2 a3 a4 n1 n2 n3 n4'
+  BUSTER_VECTOR_ITEMS: 'm1 t1 a1 n1'
 
 jobs:
   # The vector row (#2033; docs/ci.md, "The vector row"): the explicit vector target's build, which only CPUs with
@@ -85,9 +82,9 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       matrix:
-        # 3 candidates per item (BUSTER_VECTOR_ITEMS): 12 for a pull request's `none`, 48 for all four configurations.
+        # 3 candidates per item (BUSTER_VECTOR_ITEMS): 3 for a pull request's `none`, 12 for all four configurations.
         # changes_shard_policy checks both counts, and the collector refuses another.
-        candidate: ${{ fromJSON(inputs.sanitizer == 'none' && '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]') }}
+        candidate: ${{ fromJSON(inputs.sanitizer == 'none' && '[1, 2, 3]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]') }}
     defaults:
       run:
         shell: bash
@@ -298,8 +295,7 @@ jobs:
 
       - name: Build the compiler
         # A native row's shard builds its own, for the CPU it runs on; so does a vector configuration's item 1, on a CPU
-        # its probe qualified, for the configuration's items: the build runs the executable (the post-link step's
-        # baked tables, #590). tools/ci/feedback.c records its log, revision, CPU and flags, and a replay script (#1427).
+        # its probe qualified, for the configuration's items, which run the executable. tools/ci/feedback.c records its log, revision, CPU and flags, and a replay script (#1427).
         if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/feedback.c -o "$RUNNER_TEMP/feedback"
@@ -329,7 +325,7 @@ jobs:
           "$RUNNER_TEMP/hosted-product" pack "$RUNNER_TEMP/vector-product"
 
       - name: Publish the product to the configuration's other items
-        if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1'
+        if: env.BUSTER_SHARD != '' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.probe.outputs.product }}-${{ env.BUSTER_SANITIZER }}-${{ steps.pack.outputs.digest }}
@@ -340,9 +336,11 @@ jobs:
           retention-days: 7
 
       # The builder publishes this after its product step even when setup, the build or upload failed. Waiting items
-      # see the terminal marker through the artifact service, without polling the repository's jobs REST endpoint.
+      # see the terminal marker through the artifact service, without polling the repository's jobs REST endpoint. A
+      # configuration of one item (BUSTER_VECTOR_SHARDS 1, every configuration's since #5464) has no other items: its
+      # builder packs its product, whose record its own suite reads, but publishes neither it nor this marker.
       - name: Record that the vector builder has finished publishing
-        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' }}
+        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended
@@ -386,72 +384,14 @@ jobs:
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/vector-seeds.c -o "$RUNNER_TEMP/vector-seeds"
           "$RUNNER_TEMP/vector-seeds"
 
-      - name: Check out reviewed first-party performance fixtures and acceptance harnesses
-        # With the qualification below, on the daily and dispatched runs and on pull requests that change the readers
-        # (tools/performance, docs/performance, web/perf) or this workflow, which holds this pin and these steps: about
-        # 11 s of building and checking that every other pull request's job spent on code it doesn't change.
-        if: inputs.performance != 'false' && env.BUSTER_SHARD == '1'
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          repository: buster14a/buster-performance
-          ref: 1c0523ac42bb2f33e212226cf94626ac942ee4d2 # Reviewed source/evidence from buster-performance PR #8.
-          path: build/performance-reader-evidence
-          sparse-checkout: |
-            docs/measurements/performance-format-2026-10-24
-            docs/measurements/performance-first-party-2026-10-25
-            docs/measurements/performance-pages-2026-10-25
-            docs/measurements/foreign-strings-2026-10-23/raw
-          persist-credentials: false
-
-      - name: Test first-party performance readers and frozen imports on Ubuntu 26.04
-        if: inputs.performance != 'false' && env.BUSTER_SHARD == '1'
-        run: |
-          set -euo pipefail
-          reader_root=build/performance-reader-evidence
-          reader_fixture="$reader_root/docs/measurements/performance-format-2026-10-24"
-          reader_harness="$reader_root/docs/measurements/performance-first-party-2026-10-25"
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o "$RUNNER_TEMP/performance-build"
-          "$RUNNER_TEMP/performance-build"
-          build/performance/bmf --self-test
-          build/performance/paired --self-test
-          build/performance/build-work --self-test
-          clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
-            -I tools/performance "$reader_harness/validate.c" -o build/performance/test-first-party
-          build/performance/test-first-party "$reader_fixture" "$reader_root" \
-            docs/performance/buster-manifest-v1.schema.json
-          clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
-            -I tools/performance "$reader_harness/import-tests.c" -o build/performance/test-import-first-party
-          build/performance/test-import-first-party
-          build/performance/bmf validate "$reader_harness/history/census/manifest.bmf.json"
-          build/performance/bmf validate "$reader_harness/history/foreign-strings/manifest.bmf.json" \
-            --evidence-root "$reader_root"
-          pages_harness="$reader_root/docs/measurements/performance-pages-2026-10-25"
-          clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
-            -I tools/performance "$pages_harness/profile-validation.c" -o build/performance/test-profile
-          build/performance/test-profile "$reader_fixture/profile-example/capture.pftrace" \
-            "$pages_harness/profile/capture.pftrace"
-          build/performance/bmf validate "$pages_harness/profile/manifest.bmf.json"
-          for manifest in "$pages_harness/history-partitioned/"*.bmf.json; do
-            build/performance/bmf validate "$manifest"
-          done
-          build/performance/capture --no-sampling build/performance/qualification-launch 2 1000000 \
-            -- /usr/bin/true
-          pages_source=$(git rev-parse HEAD)
-          pages_evidence=1c0523ac42bb2f33e212226cf94626ac942ee4d2
-          pages_index=docs/measurements/performance-pages-2026-10-25/site-index.json
-          build/performance/publish . "$pages_source" "$reader_root" "$pages_evidence" \
-            "$pages_index" build/performance/pages-check-1 2026-10-25T13:19:28Z
-          build/performance/publish . "$pages_source" "$reader_root" "$pages_evidence" \
-            "$pages_index" build/performance/pages-check-2 2026-10-25T13:19:28Z
-          diff -rq build/performance/pages-check-1 build/performance/pages-check-2
-
       - name: Check constrained arenas
-        # On the native plain row's shard 1: tests/arena/resources.c's reservation and commit contracts (#802) and the
-        # admission of `link-foreign` under them (#5164), first under refused reservations and commits in
-        # limited children, then (--strict) under the strict overcommit policy, where pooled arenas mustn't keep their
-        # commits. Valgrind (Callgrind) runs no AVX-512 code, so it ran the scalar host's compiler alone, and is gone
-        # with it (#2924).
-        if: inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1'
+        # On the plain configuration's item 1 (the vector row's `n1` since the hosted native row's removal, #5464; the
+        # 9700X's -march=znver5 build still runs natively there): tests/arena/resources.c's reservation and commit
+        # contracts (#802) and the admission of `link-foreign` under them (#5164), first under refused reservations and
+        # commits in limited children, then (--strict) under the strict overcommit policy, where pooled arenas mustn't
+        # keep their commits. Valgrind (Callgrind) runs no AVX-512 code, so it ran the scalar host's compiler alone, and
+        # is gone with it (#2924).
+        if: env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1'
         run: |
           clang -std=c17 -march=native -O2 -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function tests/arena/resources.c -o "$RUNNER_TEMP/memory-resources" -pthread
           mkdir -p "$RUNNER_TEMP/memory-limited" "$RUNNER_TEMP/memory-strict"
@@ -468,7 +408,7 @@ jobs:
           "$RUNNER_TEMP/memory-resources" "$BUSTER_COMPILER" "$RUNNER_TEMP/memory-strict" --strict
 
       - name: Preserve memory admission diagnostics
-        if: ${{ always() && inputs.host_arch == 'native' && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1' }}
+        if: ${{ always() && env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1' }}
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -605,7 +545,7 @@ jobs:
         shell: bash
     env:
       BUSTER_DRAW_LEVEL: '1'
-      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '12' || '48' }}
+      BUSTER_DRAW_CANDIDATES: ${{ inputs.sanitizer == 'none' && '3' || '12' }}
       BUSTER_DRAW_NEXT: '4'
     steps: &collect-steps
       # The draw's script, from this commit through git, not the REST API: the API's hourly limit is the whole

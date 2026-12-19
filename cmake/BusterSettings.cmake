@@ -266,11 +266,6 @@ function(buster_settings_normalize)
         buster_settings_fail("BUSTER_RELEASE_PARTS=1 requires the units in parts: BUSTER_PARALLEL_CODEGEN not 0, and no sanitizer, fuzzing or BUSTER_BUILD_DEFINES")
     endif()
 
-    set(bake 1)
-    if("${BUSTER_BAKE}" STREQUAL "0")
-        set(bake 0)
-    endif()
-
     # BUSTER_OMIT_BENCHMARKS=1 (#4617): an uninstrumented tree that leaves BUSTER_SANITIZER_ON_DEMAND's benchmark units
     # out of every configuration's executable, as a sanitizer tree does, for builds whose runs call none of their
     # commands (the hosted rows'). A tree of its own (-nobench), so that switching it rebuilds neither. A sanitizer tree
@@ -321,7 +316,6 @@ function(buster_settings_normalize)
     set(buster_sysroot_flags ${buster_sysroot_flags} PARENT_SCOPE)
     set(buster_debug_info ${debug_info} PARENT_SCOPE)
     set(buster_defines ${defines} PARENT_SCOPE)
-    set(buster_bake ${bake} PARENT_SCOPE)
     set(buster_omit_benchmarks ${omit_benchmarks} PARENT_SCOPE)
     set(buster_parallel_codegen ${parallel_codegen} PARENT_SCOPE)
     set(buster_parallel_codegen_required ${parallel_codegen_required} PARENT_SCOPE)
@@ -411,11 +405,10 @@ function(buster_settings_tools clang)
     endif()
 
     # Sanitizer builds keep the production semantics (-fwrapv, unsigned char and aliasing) and instrument every unit
-    # and the final link with the same flags. TSan and MSan require a PIE, and a fuzzing build keeps one, unbaked: its
-    # initializers would write coverage counters outside the baked section. ASan and UBSan link at a fixed address, as
-    # the ordinary executable does, and so are baked (BusterPostLink.cmake): as a PIE, the address row's executable took
+    # and the final link with the same flags. TSan and MSan require a PIE, and a fuzzing build keeps one. ASan and
+    # UBSan link at a fixed address, as the ordinary executable does: as a PIE, the address row's executable took
     # 1,688,462 relative relocations at every start (ASan's descriptors of the globals and string literals among them),
-    # with 13,000 page faults, and built its tables, which made a small compile's process about 30% slower (#2030).
+    # with 13,000 page faults, which made a small compile's process about 30% slower (#2030).
     set(sanitizer_flags "")
     set(link_mode -no-pie)
     if(buster_sanitizer STREQUAL "address")

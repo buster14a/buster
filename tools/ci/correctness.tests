@@ -42,15 +42,8 @@ fi
 "$BUSTER_COMPILER" test-lanes
 == Test the link representation [8 CPUs]
 "$BUSTER_COMPILER" test-link
-== Test the object writer
-# --cross-check also lists every object with readelf and llvm-readobj, compares it with GNU as's object of the
-# same unit, and links the test programs with GNU ld, lld, mold and wild (through clang for those that call libc)
-# and runs them.
-"$BUSTER_COMPILER" test-object-writer --cross-check
 == Test the runner
 "$BUSTER_COMPILER" test-parallel
-== Test the backend's baked tables
-"$BUSTER_COMPILER" test-baked-tables
 == Test zlib decompression of debug sections against gzip's streams
 "$BUSTER_COMPILER" test-inflate
 == Test zstd decompression of debug sections against the reference encoder's frames
@@ -64,5 +57,22 @@ mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
 test "${#host_flags[@]}" -gt 0
 clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi "${sanitizer_flags[@]}" tests/sanitizers/resources.c -o build/test-sanitizer-resources
 ./build/test-sanitizer-resources
+== Test buster-ld's daemon against fresh links [2 CPUs]
+# The configuration's buster-ld, which build.sh builds and publishes beside the compiler (#5465), links clang's
+# objects through --daemon: after an equal-size edit the daemon's patched output must be a fresh link's bytes and run
+# as it does, for a thread-local program, one without external symbols and one with constructors and data pointers,
+# PIE and not, plain and --incremental, and with --entries 2 evicting entries (#5397, tests/foreign/daemon.c). Only an
+# installed product (BUSTER_PRODUCT) without one, packed by a revision before it, builds it here as before.
+ld="$(dirname -- "$BUSTER_COMPILER")/buster-ld"
+if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
+    mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+    mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+    test "${#host_flags[@]}" -gt 0
+    clang -O3 "${host_flags[@]}" -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -fno-stack-protector -Wall -Werror "${sanitizer_flags[@]}" src/buster/compiler/buster_ld.c -o build/test-daemon-buster-ld -lm -ldl
+    ld=build/test-daemon-buster-ld
+fi
+test -x "$ld"
+clang -std=c17 -O2 -Wall -Wextra -Werror tests/foreign/daemon.c -o build/test-daemon
+./build/test-daemon "$ld"
 == Test the profiling tools
 "$BUSTER_COMPILER" test-profile

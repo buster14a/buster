@@ -545,9 +545,11 @@ static void publish_file(const char* temporary, const char* destination)
 static void compile_tool(const char* destination)
 {
     char source[4096];
+    char include_path[4096];
     format_text(source, sizeof(source), "%s/tools/ci/campaign.c", controller);
+    format_text(include_path, sizeof(include_path), "-I%s/src", controller);
     char* arguments[] = {
-        "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing", "-pthread",
+        "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing", include_path, "-pthread",
         source, "-lm", "-o", (char*)destination, NULL
     };
     int status = run_argv(arguments, NULL, NULL, NULL);

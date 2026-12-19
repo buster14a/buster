@@ -473,6 +473,10 @@ static const char fixture_build[] =
     "COMPILER\n"
     "        chmod +x \"$tree/Release/compiler\"\n"
     "        ln -f \"$tree/Release/compiler\" build/compiler\n"
+    "        # The fixture's buster-ld, which build.sh publishes beside the compiler (#5465).\n"
+    "        printf '#!/usr/bin/env bash\\n# The fixture buster-ld.\\nexit 0\\n' > \"$tree/Release/buster-ld\"\n"
+    "        chmod +x \"$tree/Release/buster-ld\"\n"
+    "        ln -f \"$tree/Release/buster-ld\" build/buster-ld\n"
     "        printf '[]\\n' > build/compile_commands.json ;;\n"
     "    *) echo \"fixture build.sh: $*\" >&2; exit 2 ;;\n"
     "esac\n"
@@ -666,9 +670,9 @@ int main(void)
     }
     free(keys);
     char* binary_list = capture("tar --zstd -tf '%s' | grep '^product/bin/.' | tr '\\n' ' '", plain_archive);
-    if (binary_list == NULL || strcmp(binary_list, "product/bin/compiler ") != 0)
+    if (binary_list == NULL || strcmp(binary_list, "product/bin/buster-ld product/bin/compiler ") != 0)
     {
-        fail("the product holds other executables than the compiler");
+        fail("the product holds other executables than the compiler and buster-ld");
     }
     free(binary_list);
     char* product = file_last_value(env_path, "BUSTER_PRODUCT");
@@ -681,12 +685,14 @@ int main(void)
     }
     free(ownership_first);
     char installed_compiler[PATH_MAX];
+    char installed_linker[PATH_MAX];
     char installed_commands[PATH_MAX];
     snprintf(installed_compiler, sizeof(installed_compiler), "%s/build/compiler", checkout);
+    snprintf(installed_linker, sizeof(installed_linker), "%s/build/buster-ld", checkout);
     snprintf(installed_commands, sizeof(installed_commands), "%s/build/compile_commands.json", checkout);
     char* executable_count = capture("find '%s/build' -maxdepth 1 -type f -executable | wc -l", checkout);
-    if (access(installed_compiler, X_OK) != 0 || !regular_file(installed_commands) ||
-        executable_count == NULL || atoi(executable_count) != 1)
+    if (access(installed_compiler, X_OK) != 0 || access(installed_linker, X_OK) != 0 || !regular_file(installed_commands) ||
+        executable_count == NULL || atoi(executable_count) != 2)
     {
         free(executable_count);
         fail("not installed in build/ or build holds other executables");
@@ -812,6 +818,17 @@ int main(void)
     if (!file_contains(log_path, "lacks its compiler"))
     {
         print_log_and_fail("a product without a compiler was refused for another reason");
+    }
+    char bad_linkerless[PATH_MAX];
+    snprintf(bad_linkerless, sizeof(bad_linkerless), "%s/bad/linkerless", work);
+    char* linkerless_digest = repack("linkerless",
+        "rm product/bin/buster-ld && "
+        "(cd product && find . -type f ! -path ./files.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > files.sha256)");
+    consume(1, "a product without buster-ld", bad_linkerless, linkerless_digest);
+    free(linkerless_digest);
+    if (!file_contains(log_path, "lacks its buster-ld"))
+    {
+        print_log_and_fail("a product without buster-ld was refused for another reason");
     }
     char bad_identity[PATH_MAX];
     snprintf(bad_identity, sizeof(bad_identity), "%s/bad/identity", work);

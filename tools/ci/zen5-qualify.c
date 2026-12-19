@@ -31,7 +31,7 @@
 #include "../performance/core.c"
 #pragma GCC diagnostic pop
 
-#define BUSTER_QUALIFY_CASES 4
+#define BUSTER_QUALIFY_CASES 3
 
 typedef struct NameList NameList;
 struct NameList
@@ -49,7 +49,7 @@ struct PathStack
     size_t capacity;
 };
 
-static const char* const qualify_cases[BUSTER_QUALIFY_CASES] = { "baked", "link", "invalid", "run" };
+static const char* const qualify_cases[BUSTER_QUALIFY_CASES] = { "link", "invalid", "run" };
 static const char* const producer_fields[] = {
     "configuration", "flags", "target", "link-inputs", "generated-inputs.sha256", "cmake-cache", "sources", "source"
 };
@@ -750,11 +750,27 @@ static char* capture_line(char** arguments, const char* cwd, int* status_out)
 static void compile_tool(const char* source_name, const char* output)
 {
     char source[PATH_MAX];
+    char include_path[PATH_MAX];
     format_text(source, sizeof(source), "%s/tools/ci/%s", repo_root, source_name);
-    char* arguments[] = {
-        "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-march=x86-64", "-mtune=generic",
-        source, "-o", (char*)output, NULL
-    };
+    format_text(include_path, sizeof(include_path), "-I%s/src", repo_root);
+    char* arguments[16];
+    size_t count = 0;
+    arguments[count++] = "cc";
+    arguments[count++] = "-std=c17";
+    arguments[count++] = "-O2";
+    arguments[count++] = "-Wall";
+    arguments[count++] = "-Wextra";
+    arguments[count++] = "-Werror";
+    if (strcmp(source_name, "zen5-capabilities.c") == 0)
+    {
+        arguments[count++] = include_path;
+    }
+    arguments[count++] = "-march=x86-64";
+    arguments[count++] = "-mtune=generic";
+    arguments[count++] = source;
+    arguments[count++] = "-o";
+    arguments[count++] = (char*)output;
+    arguments[count] = NULL;
     int status = run_quiet(arguments, NULL);
     if (status != 0)
     {
@@ -814,10 +830,10 @@ static void expected_names(NameList* names, bool sealed)
             (void)string_list_append(names, name);
             free(name);
         }
-        static const char* const bake_suffixes[] = { "stdout", "stderr", "supervisor.log" };
-        for (size_t i = 0; i < sizeof(bake_suffixes) / sizeof(bake_suffixes[0]); i += 1)
+        static const char* const supervisor_suffixes[] = { "stdout", "stderr", "supervisor.log" };
+        for (size_t i = 0; i < sizeof(supervisor_suffixes) / sizeof(supervisor_suffixes[0]); i += 1)
         {
-            char* name = format_alloc("bake-%s.%s", side, bake_suffixes[i]);
+            char* name = format_alloc("start-%s.%s", side, supervisor_suffixes[i]);
             (void)string_list_append(names, name);
             free(name);
         }
@@ -829,9 +845,9 @@ static void expected_names(NameList* names, bool sealed)
             free(program);
             for (size_t c = 0; c < BUSTER_QUALIFY_CASES; c += 1)
             {
-                for (size_t i = 0; i < sizeof(bake_suffixes) / sizeof(bake_suffixes[0]); i += 1)
+                for (size_t i = 0; i < sizeof(supervisor_suffixes) / sizeof(supervisor_suffixes[0]); i += 1)
                 {
-                    char* name = format_alloc("%s/%s/%s.%s", side, products[p], qualify_cases[c], bake_suffixes[i]);
+                    char* name = format_alloc("%s/%s/%s.%s", side, products[p], qualify_cases[c], supervisor_suffixes[i]);
                     (void)string_list_append(names, name);
                     free(name);
                 }
@@ -1037,7 +1053,7 @@ static char* manifest_text(const char* output)
 static char* expected_results_text(void)
 {
     char* text = format_alloc("side\tproduct\tcase\tstatus\n");
-    static const int statuses[BUSTER_QUALIFY_CASES] = { 0, 0, 1, 0 };
+    static const int statuses[BUSTER_QUALIFY_CASES] = { 0, 1, 0 };
     for (int s = 0; text != NULL && s < sides_count; s += 1)
     {
         static const char* const products[] = { "reference", "prepared" };
@@ -1136,23 +1152,19 @@ static void validate_costs(const char* path)
     bool valid = data != NULL;
     size_t count = 0;
     char** lines = valid ? split_lines(data, length, &count) : NULL;
-    valid = valid && count == 4;
+    valid = valid && count == 3;
     if (valid)
     {
         char* tab1 = strchr(lines[0], '\t');
         char* tab2 = tab1 != NULL ? strchr(tab1 + 1, '\t') : NULL;
-        valid = tab1 != NULL && tab2 == NULL && strncmp(lines[0], "residual_baking_seconds\t", 24) == 0 &&
+        valid = tab1 != NULL && tab2 == NULL && strncmp(lines[0], "native_qualification_seconds\t", 29) == 0 &&
                 valid_digits(tab1 + 1);
         tab1 = strchr(lines[1], '\t');
         tab2 = tab1 != NULL ? strchr(tab1 + 1, '\t') : NULL;
         valid = valid && tab1 != NULL && tab2 == NULL &&
-                strncmp(lines[1], "native_qualification_seconds\t", 29) == 0 && valid_digits(tab1 + 1);
-        tab1 = strchr(lines[2], '\t');
-        tab2 = tab1 != NULL ? strchr(tab1 + 1, '\t') : NULL;
-        valid = valid && tab1 != NULL && tab2 == NULL &&
-                strncmp(lines[2], "reference_preparation_seconds\t", 30) == 0 &&
+                strncmp(lines[1], "reference_preparation_seconds\t", 30) == 0 &&
                 (strcmp(tab1 + 1, "unknown") == 0 || valid_digits(tab1 + 1));
-        valid = valid && strcmp(lines[3], "lock_occupation_seconds\tunknown") == 0;
+        valid = valid && strcmp(lines[2], "lock_occupation_seconds\tunknown") == 0;
     }
     free_lines(lines, count);
     free(data);
@@ -1283,10 +1295,10 @@ static void validate_records(const char* output)
         free(expected_source);
         free(source_data);
         char log_path[PATH_MAX];
-        format_text(log_path, sizeof(log_path), "%s/bake-%s.supervisor.log", output, side);
+        format_text(log_path, sizeof(log_path), "%s/start-%s.supervisor.log", output, side);
         if (!nonempty(log_path))
         {
-            fail("empty baking supervision record");
+            fail("empty first-run supervision record");
         }
         static const char* const products[] = { "reference", "prepared" };
         for (size_t p = 0; p < 2; p += 1)
@@ -1416,7 +1428,7 @@ static void capture_bundle(const char* bundle_argument, const char* output_argum
     }
     format_text(capture_directory, sizeof(capture_directory), "%s", output);
     char* state_partial = format_alloc("%s/state.tsv", output);
-    const char* partial_text = "format\tbuster-zen5-qualification-v2\nstatus\tpartial\n";
+    const char* partial_text = "format\tbuster-zen5-qualification-v3\nstatus\tpartial\n";
     if (state_partial == NULL || !write_data(state_partial, partial_text, strlen(partial_text), false))
     {
         free(state_partial);
@@ -1527,12 +1539,10 @@ static void capture_bundle(const char* bundle_argument, const char* output_argum
     {
         fail("can't create result tables");
     }
-    long long bake_started = monotonic_seconds();
     for (int s = 0; s < sides_count; s += 1)
     {
         char side_path[PATH_MAX];
         char binary[PATH_MAX];
-        char binary_baked[PATH_MAX];
         char input_hash[PATH_MAX];
         char hex[65];
         format_text(side_path, sizeof(side_path), "%s/%s", bundle, side_names[s]);
@@ -1542,27 +1552,21 @@ static void capture_bundle(const char* bundle_argument, const char* output_argum
             fail("can't copy bundle side");
         }
         format_text(binary, sizeof(binary), "%s/%s/build/compiler", work_directory, side_names[s]);
-        format_text(binary_baked, sizeof(binary_baked), "%s.baked", binary);
         format_text(input_hash, sizeof(input_hash), "%s/input-%s.sha256", work_directory, side_names[s]);
         if (!sha256_file(binary, hex) || !write_data(input_hash, format_alloc("%s\n", hex), 65, false))
         {
             fail("can't hash the bundle side's compiler");
         }
-        char bake_prefix[PATH_MAX];
-        format_text(bake_prefix, sizeof(bake_prefix), "%s/bake-%s", output, side_names[s]);
-        char* bake_arguments[] = { binary, "bake-tables", binary_baked, NULL };
-        int bake_status = 1;
-        supervise(bake_prefix, 30, bake_arguments, &bake_status);
-        if (bake_status != 0)
+        char start_prefix[PATH_MAX];
+        format_text(start_prefix, sizeof(start_prefix), "%s/start-%s", output, side_names[s]);
+        char* start_arguments[] = { binary, "--help", NULL };
+        int start_status = 1;
+        supervise(start_prefix, 30, start_arguments, &start_status);
+        if (start_status != 0)
         {
-            fail("baking %s failed", side_names[s]);
-        }
-        if (chmod(binary_baked, 0755) != 0 || rename(binary_baked, binary) != 0)
-        {
-            fail("can't install baked compiler");
+            fail("the first run of %s failed", side_names[s]);
         }
     }
-    long long baking_seconds = monotonic_seconds() - bake_started;
     for (int s = 0; s < sides_count; s += 1)
     {
         const char* side = side_names[s];
@@ -1763,8 +1767,6 @@ static void capture_bundle(const char* bundle_argument, const char* output_argum
             }
             char program_target[PATH_MAX];
             format_text(program_target, sizeof(program_target), "%s/program", directory);
-            char* baked_command[] = { compiler, "test-baked-tables", NULL };
-            capture_case(directory, side, products[p], "baked", baked_command);
             if (unlink(program_object) != 0 && errno != ENOENT)
             {
                 fail("can't clear program object output");
@@ -1797,8 +1799,8 @@ static void capture_bundle(const char* bundle_argument, const char* output_argum
     char costs[PATH_MAX];
     format_text(costs, sizeof(costs), "%s/native-costs.tsv", output);
     char* costs_text = format_alloc(
-        "residual_baking_seconds\t%lld\nnative_qualification_seconds\t%lld\nreference_preparation_seconds\t%s\nlock_occupation_seconds\tunknown\n",
-        baking_seconds, monotonic_seconds() - started, preparation_seconds);
+        "native_qualification_seconds\t%lld\nreference_preparation_seconds\t%s\nlock_occupation_seconds\tunknown\n",
+        monotonic_seconds() - started, preparation_seconds);
     if (costs_text == NULL || !write_data(costs, costs_text, strlen(costs_text), false))
     {
         free(costs_text);
@@ -1814,7 +1816,7 @@ static void capture_bundle(const char* bundle_argument, const char* output_argum
     work_directory[0] = 0;
     char state_path[PATH_MAX];
     format_text(state_path, sizeof(state_path), "%s/state.tsv", output);
-    const char* complete_text = "format\tbuster-zen5-qualification-v2\nstatus\tcomplete\n";
+    const char* complete_text = "format\tbuster-zen5-qualification-v3\nstatus\tcomplete\n";
     if (!write_data(state_path, complete_text, strlen(complete_text), false))
     {
         fail("can't write complete state");
@@ -1905,7 +1907,7 @@ static void report_capture(const char* output_argument)
     }
     free(manifest);
     free(seal);
-    char* complete_line = format_alloc("format\tbuster-zen5-qualification-v2\nstatus\tcomplete\n");
+    char* complete_line = format_alloc("format\tbuster-zen5-qualification-v3\nstatus\tcomplete\n");
     size_t state_length = 0;
     char* state = read_file_data(format_alloc("%s/state.tsv", output), &state_length);
     if (complete_line == NULL || state == NULL || state_length != strlen(complete_line) ||
@@ -2037,7 +2039,7 @@ static void cleanup_all(void)
     {
         char state[PATH_MAX];
         format_text(state, sizeof(state), "%s/state.tsv", capture_directory);
-        const char* partial_text = "format\tbuster-zen5-qualification-v2\nstatus\tpartial\n";
+        const char* partial_text = "format\tbuster-zen5-qualification-v3\nstatus\tpartial\n";
         (void)write_data(state, partial_text, strlen(partial_text), false);
         char seal[PATH_MAX];
         format_text(seal, sizeof(seal), "%s/files.sha256", capture_directory);

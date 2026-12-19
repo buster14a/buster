@@ -1721,8 +1721,27 @@ static void build_products(void)
         free(compiler);
         die("build/compiler isn't the build's compiler");
     }
+    char compiler_dir[PATH_MAX];
+    format_text(compiler_dir, sizeof(compiler_dir), "%s", compiler);
+    char* compiler_slash = strrchr(compiler_dir, '/');
+    if (compiler_slash == NULL)
+    {
+        free(compiler);
+        die("build/compiler has no directory");
+    }
+    *compiler_slash = 0;
+    char buster_ld[PATH_MAX];
+    format_text(buster_ld, sizeof(buster_ld), "%s/buster-ld", compiler_dir);
+    struct stat linker_info;
+    struct stat published_linker_info;
+    if (stat(buster_ld, &linker_info) != 0 || stat("build/buster-ld", &published_linker_info) != 0 ||
+        linker_info.st_dev != published_linker_info.st_dev || linker_info.st_ino != published_linker_info.st_ino)
+    {
+        free(compiler);
+        die("build/buster-ld isn't the build's buster-ld");
+    }
     size_t executable_count = 0;
-    if (!count_executables("build", &executable_count) || executable_count != 1)
+    if (!count_executables("build", &executable_count) || executable_count != 2)
     {
         free(compiler);
         die("build/ holds other executables");
@@ -2011,6 +2030,22 @@ static void pack_product(const char* output_argument)
     format_text(compiler_directory, sizeof(compiler_directory), "%s/bin", product);
     format_text(compiler_target, sizeof(compiler_target), "%s/compiler", compiler_directory);
     bool ok = make_directories(compiler_directory) && copy_file(compiler, compiler_target) && chmod(compiler_target, 0755) == 0;
+    char compiler_dir[PATH_MAX];
+    char linker_source[PATH_MAX];
+    char linker_target[PATH_MAX];
+    format_text(compiler_dir, sizeof(compiler_dir), "%s", compiler);
+    char* compiler_slash = strrchr(compiler_dir, '/');
+    if (compiler_slash != NULL)
+    {
+        *compiler_slash = 0;
+        format_text(linker_source, sizeof(linker_source), "%s/buster-ld", compiler_dir);
+        format_text(linker_target, sizeof(linker_target), "%s/buster-ld", compiler_directory);
+        ok = ok && copy_file(linker_source, linker_target) && chmod(linker_target, 0755) == 0;
+    }
+    else
+    {
+        ok = false;
+    }
     char commands_source[PATH_MAX];
     char commands_target[PATH_MAX];
     format_text(commands_source, sizeof(commands_source), "build/compile_commands.json");
@@ -2414,6 +2449,12 @@ static void install_product(const char* download, const char* digest)
     {
         die("the product lacks its compiler");
     }
+    char linker_path[PATH_MAX];
+    format_text(linker_path, sizeof(linker_path), "%s/bin/buster-ld", product);
+    if (access(linker_path, X_OK) != 0)
+    {
+        die("the product lacks its buster-ld");
+    }
     char expected_directory[PATH_MAX];
     format_text(expected_directory, sizeof(expected_directory), "%s/expected", staging);
     identity(product, expected_directory);
@@ -2451,15 +2492,20 @@ static void install_product(const char* download, const char* digest)
     {
         die("build/compiler already exists");
     }
+    if (lstat("build/buster-ld", &compiler_info) == 0)
+    {
+        die("build/buster-ld already exists");
+    }
     char compile_commands_source[PATH_MAX];
     format_text(compile_commands_source, sizeof(compile_commands_source), "%s/compile_commands.json", product);
     if (!move_file(compiler_path, "build/compiler") ||
+        !move_file(linker_path, "build/buster-ld") ||
         !move_file(compile_commands_source, "build/compile_commands.json"))
     {
         die("can't install the product's files");
     }
     size_t executable_count = 0;
-    if (!count_executables("build", &executable_count) || executable_count != 1)
+    if (!count_executables("build", &executable_count) || executable_count != 2)
     {
         die("build/ holds other executables");
     }

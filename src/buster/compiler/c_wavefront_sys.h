@@ -15,8 +15,25 @@
 // The names below are glibc's on purpose: the function-like macros send every call in the engine and its drivers
 // through here, including calls written later. `struct stat` and `struct statfs` are the kernel's own on x86-64.
 // A new glibc function needs a line here; wf_gates' build gate lists what the driver's object still asks glibc for.
-#ifndef BUSTER_C_WAVEFRONT_SYS_H
-#define BUSTER_C_WAVEFRONT_SYS_H
+//
+// Clang's static analyzer, MemorySanitizer and ThreadSanitizer can't see through an inline `syscall`: the analyzer
+// reads a struct stat that fstat filled as garbage, and MSan reports a read() buffer as uninitialised, since neither
+// knows what the kernel wrote. Under those three, BUSTER_WF_LIBC_SYSCALLS is 1 and the two calls below take glibc's
+// wrappers, which the analyzer models and the sanitizers intercept, and return what the kernel does (#5465). Every
+// other build, buster-wf-cc's among them, keeps the inline calls, its code byte for byte what it was.
+#pragma once
+
+#if defined(__clang_analyzer__)
+#define BUSTER_WF_LIBC_SYSCALLS 1
+#elif defined(__has_feature)
+#if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#define BUSTER_WF_LIBC_SYSCALLS 1
+#include <sanitizer/linux_syscall_hooks.h>
+#endif
+#endif
+#ifndef BUSTER_WF_LIBC_SYSCALLS
+#define BUSTER_WF_LIBC_SYSCALLS 0
+#endif
 
 // True while glibc has not initialised: set and cleared by the driver that owns the entry point.
 static bool wf_libc_late;
@@ -24,12 +41,116 @@ static void (*wf_libc_late_init)(void);
 
 static inline void wf_libc_need(void)
 {
-    if (__builtin_expect(wf_libc_late, 0))
+    if (BUSTER_UNLIKELY(wf_libc_late))
     {
         wf_libc_late_init();
     }
 }
 
+#if BUSTER_WF_LIBC_SYSCALLS
+// The kernel's call `number` through glibc's wrapper of it, returning the kernel's value: -errno for an error. Each
+// caller passes a constant number, so the switch folds to the one wrapper. The calls the engine makes through
+// syscall() itself go to glibc's syscall(), which no sanitizer intercepts: for the ones that write memory, the
+// sanitizer's hook marks what the kernel wrote.
+static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3, long a4, long a5)
+{
+    long result;
+    switch (number)
+    {
+        case SYS_openat:
+            result = openat((int)a0, (const char*)a1, (int)a2, (mode_t)a3);
+            break;
+        case SYS_close:
+            result = close((int)a0);
+            break;
+        case SYS_read:
+            result = read((int)a0, (void*)a1, (size_t)a2);
+            break;
+        case SYS_pread64:
+            result = pread((int)a0, (void*)a1, (size_t)a2, (off_t)a3);
+            break;
+        case SYS_write:
+            result = write((int)a0, (const void*)a1, (size_t)a2);
+            break;
+        case SYS_writev:
+            result = writev((int)a0, (const struct iovec*)a1, (int)a2);
+            break;
+        case SYS_fstat:
+            result = fstat((int)a0, (struct stat*)a1);
+            break;
+        case SYS_stat:
+            result = stat((const char*)a0, (struct stat*)a1);
+            break;
+        case SYS_fstatfs:
+            result = fstatfs((int)a0, (struct statfs*)a1);
+            break;
+        case SYS_ftruncate:
+            result = ftruncate((int)a0, (off_t)a1);
+            break;
+        case SYS_utimensat:
+            // glibc's utimensat refuses the null path that the kernel's takes for the open file itself.
+            result = a1 == 0 ? futimens((int)a0, (const struct timespec*)a2) : utimensat((int)a0, (const char*)a1, (const struct timespec*)a2, (int)a3);
+            break;
+        case SYS_access:
+            result = access((const char*)a0, (int)a1);
+            break;
+        case SYS_faccessat:
+        case SYS_faccessat2:
+            result = faccessat((int)a0, (const char*)a1, (int)a2, (int)a3);
+            break;
+        case SYS_mmap:
+            result = (long)mmap((void*)a0, (size_t)a1, (int)a2, (int)a3, (int)a4, (off_t)a5);
+            break;
+        case SYS_munmap:
+            result = munmap((void*)a0, (size_t)a1);
+            break;
+        case SYS_madvise:
+            result = madvise((void*)a0, (size_t)a1, (int)a2);
+            break;
+        case SYS_mprotect:
+            result = mprotect((void*)a0, (size_t)a1, (int)a2);
+            break;
+        case SYS_unlink:
+            result = unlink((const char*)a0);
+            break;
+        case SYS_rename:
+            result = rename((const char*)a0, (const char*)a1);
+            break;
+        case SYS_mkdir:
+            result = mkdir((const char*)a0, (mode_t)a1);
+            break;
+        case SYS_getpid:
+            result = getpid();
+            break;
+        case SYS_exit_group:
+            _exit((int)a0);
+            break;
+        default:
+            result = syscall(number, a0, a1, a2, a3, a4, a5);
+#if defined(__sanitizer_syscall_post_getdents64)
+            if (number == SYS_getdents64)
+            {
+                __sanitizer_syscall_post_getdents64(result, a0, a1, a2);
+            }
+            else if (number == SYS_sched_getaffinity)
+            {
+                __sanitizer_syscall_post_sched_getaffinity(result, a0, a1, a2);
+            }
+            else if (number == SYS_prlimit64)
+            {
+                __sanitizer_syscall_post_prlimit64(result, a0, a1, a2, a3);
+            }
+#endif
+            break;
+    }
+    return result == -1 ? -(long)errno : result;
+}
+
+static inline long wf_sys_call3(long number, long a0, long a1, long a2)
+{
+    return wf_sys_call6(number, a0, a1, a2, 0, 0, 0);
+}
+#else
 static inline long wf_sys_call3(long number, long a0, long a1, long a2)
 {
     long result = number;
@@ -46,6 +167,7 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
     __asm__ volatile("syscall" : "+a"(result) : "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
     return result;
 }
+#endif
 
 // The kernel returns -errno in [-4095, -1].
 static inline long wf_sys_result(long raw)
@@ -68,9 +190,14 @@ static inline int wf_sys_open2(const char* path, int flags)
     return wf_sys_open3(path, flags, 0);
 }
 
+static inline long wf_sys_openat_raw(int dir_fd, const char* path, int flags, int mode)
+{
+    return wf_sys_call6(SYS_openat, dir_fd, (long)path, flags, mode, 0, 0);
+}
+
 static inline int wf_sys_openat4(int dir_fd, const char* path, int flags, int mode)
 {
-    return (int)wf_sys_result(wf_sys_call6(SYS_openat, dir_fd, (long)path, flags, mode, 0, 0));
+    return (int)wf_sys_result(wf_sys_openat_raw(dir_fd, path, flags, mode));
 }
 
 static inline int wf_sys_openat3(int dir_fd, const char* path, int flags)
@@ -83,9 +210,14 @@ static inline int wf_sys_close(int fd)
     return (int)wf_sys_result(wf_sys_call3(SYS_close, fd, 0, 0));
 }
 
+static inline long wf_sys_read_raw(int fd, void* buffer, size_t count)
+{
+    return wf_sys_call3(SYS_read, fd, (long)buffer, (long)count);
+}
+
 static inline ssize_t wf_sys_read(int fd, void* buffer, size_t count)
 {
-    return (ssize_t)wf_sys_result(wf_sys_call3(SYS_read, fd, (long)buffer, (long)count));
+    return (ssize_t)wf_sys_result(wf_sys_read_raw(fd, buffer, count));
 }
 
 static inline ssize_t wf_sys_pread(int fd, void* buffer, size_t count, off_t offset)
@@ -93,14 +225,24 @@ static inline ssize_t wf_sys_pread(int fd, void* buffer, size_t count, off_t off
     return (ssize_t)wf_sys_result(wf_sys_call6(SYS_pread64, fd, (long)buffer, (long)count, (long)offset, 0, 0));
 }
 
+static inline long wf_sys_write_raw(int fd, const void* buffer, size_t count)
+{
+    return wf_sys_call3(SYS_write, fd, (long)buffer, (long)count);
+}
+
 static inline ssize_t wf_sys_write(int fd, const void* buffer, size_t count)
 {
-    return (ssize_t)wf_sys_result(wf_sys_call3(SYS_write, fd, (long)buffer, (long)count));
+    return (ssize_t)wf_sys_result(wf_sys_write_raw(fd, buffer, count));
+}
+
+static inline long wf_sys_writev_raw(int fd, const struct iovec* vectors, int count)
+{
+    return wf_sys_call3(SYS_writev, fd, (long)vectors, count);
 }
 
 static inline ssize_t wf_sys_writev(int fd, const struct iovec* vectors, int count)
 {
-    return (ssize_t)wf_sys_result(wf_sys_call3(SYS_writev, fd, (long)vectors, count));
+    return (ssize_t)wf_sys_result(wf_sys_writev_raw(fd, vectors, count));
 }
 
 static inline int wf_sys_fstat(int fd, struct stat* out)
@@ -121,6 +263,12 @@ static inline int wf_sys_fstatfs(int fd, struct statfs* out)
 static inline int wf_sys_ftruncate(int fd, off_t length)
 {
     return (int)wf_sys_result(wf_sys_call3(SYS_ftruncate, fd, (long)length, 0));
+}
+
+// futimens(fd, NULL): utimensat with no path sets the open file's access and modification times to now.
+static inline int wf_sys_futimens(int fd, const struct timespec* times)
+{
+    return (int)wf_sys_result(wf_sys_call6(SYS_utimensat, fd, 0, (long)times, 0, 0, 0));
 }
 
 static inline int wf_sys_access(const char* path, int mode)
@@ -207,6 +355,7 @@ static inline void wf_libc_free(void* pointer)
 #define stat(path, out) wf_sys_stat(path, out)
 #define fstatfs(fd, out) wf_sys_fstatfs(fd, out)
 #define ftruncate(fd, length) wf_sys_ftruncate(fd, length)
+#define futimens(fd, times) wf_sys_futimens(fd, times)
 #define access(path, mode) wf_sys_access(path, mode)
 #define faccessat(dir_fd, path, mode, flags) wf_sys_faccessat(dir_fd, path, mode, flags)
 #define mmap(address, length, protection, flags, fd, offset) wf_sys_mmap(address, length, protection, flags, fd, offset)
@@ -268,5 +417,3 @@ static inline uint32_t wf_str_u32(char* out, uint32_t value)
     }
     return count;
 }
-
-#endif

@@ -52,6 +52,39 @@ inherit its portability layers, build system, or performance-acceptance machiner
   provide a layout map using greppable symbol names rather than line numbers.
   Comments explain *why* and non-obvious safety constraints, not obvious C.
 
+## Base header and branch hints
+
+- `src/buster/base.h` is the shared internal base header, included as
+  `<buster/base.h>`. Project headers are included through the `src` root with
+  angle brackets (`<buster/...>`), not quoted `"buster/..."` paths. It owns
+  freestanding C basics and project-wide definitions
+  modules need everywhere: currently `<stdint.h>`, `<stddef.h>`, `<stdbool.h>`,
+  the unused markers and branch-prediction macros below. New or edited code
+  includes it instead of repeating those standard includes; a module that already reaches
+  it through its owning header needs no second include, and migration of
+  existing includes is opportunistic.
+- Keep `base.h` minimal. Add a definition only when it is project-wide, has no
+  OS, host-ISA, or module-specific dependency, and has no better owner. OS and
+  host headers (such as `src/buster/compiler/host_isa.h`), module types (such as
+  `src/buster/compiler/string8.h`), and subsystem macros stay in their owning
+  headers. Shared standard C basics, project-wide compiler attributes, and
+  shared project types may be admitted under this rule; do not add
+  compatibility layers for other compilers or hosts.
+- Project headers use `#pragma once`, not `#ifndef` include guards. Test
+  fixture headers under `tests/` that deliberately exercise include guards are
+  test data and keep their guards.
+- Prefer `BUSTER_LIKELY(condition)` and `BUSTER_UNLIKELY(condition)` for branch
+  expectations. `BUSTER_EXPECT(condition, truth)` is the underlying spelling
+  for an explicit expected value. Each macro evaluates `condition` once,
+  returns its value, and uses `truth` only as a compile-time 0/1 layout hint,
+  never as a correctness requirement. Do not call `__builtin_expect` directly
+  in project code. Add or change a hint only with measured evidence from the
+  9700X, such as generated assembly or runtime counts, and do not add a hint
+  where it does not change a branch.
+- Use `BUSTER_MAYBE_UNUSED` for a declaration that some build configurations
+  do not use, and `BUSTER_UNUSED(value)` to evaluate and discard a value
+  explicitly, such as an unused parameter. Do not use either to hide dead code.
+
 ## Explicit control flow
 
 - Use **one `return` per function**, at the end. Compute a result and converge
@@ -158,7 +191,7 @@ fully audited merely because this rule was added.
   `ext_vector_type` directly where they pay for themselves. Do not create a
   cross-architecture SIMD abstraction or runtime CPU dispatch by default.
 - Design every stage data-parallel, vectorized, and branch-free first, as
-  `src/buster/compiler/x86_64_encoder.c` and the linker (`link.c`,
+  the encoder (until #5396 deleted it) and the linker (`link.c`,
   `foreign*.c`) are built. The tools
   include masks over many items, prefix sums, in-register permutes as table
   lookups, compress and expand, sorting and segmented scans, bitsets,
@@ -207,10 +240,10 @@ fully audited merely because this rule was added.
   of warm lighter work, using a representative preceding phase. Report
   nanoseconds as well as cycles, compare across several processes, and
   distinguish the initial transition from sustained execution.
-  The encoder benchmark provides `--only` for isolated runs and
+  The encoder's benchmark had `--only` for isolated runs and
   `--after-scalar MS` for conditioning before each timed vector sample; its
-  default interleaved runs do not establish either state alone.
-  Follow [the encoder's methodology](x86-64-encoder.md#both-states) and
+  default interleaved runs did not establish either state alone.
+  Follow [the encoder's methodology](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md#both-states) (the encoder was deleted in #5396) and
   [the dataflow measurements](https://github.com/buster14a/buster/blob/8943d389662ccffbc61e7ff01b5182a67ba7f216/docs/dataflow.md#the-power-caps-state)
   (the dataflow module was deleted in #5156). Interpret
   raw event `0x1000008a0` only as an empirical indicator alongside clock,

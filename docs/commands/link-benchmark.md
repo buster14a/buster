@@ -8,7 +8,7 @@ requirements. [Command index](README.md).
 
 - `src/buster/compiler/link_benchmark.c` provides `benchmark-link`, the whole
   link (step 5's last part): generated programs that call libc linked, from
-  the object writer's objects, by link-foreign and by GNU ld, lld, mold and
+  the objects clang assembles of them (`link_program.c`), by link-foreign and by GNU ld, lld, mold and
   wild as the design's appendix links them, with the work each does. Its
   direct path's side (`--only direct`, `--cache`) went with the direct path
   (#5001).
@@ -30,8 +30,8 @@ by each linker, and reports medians:
   outputs), and one of synth's shape, 102,400 workers in 512 units with up to
   64 filler instructions each (44 MB); or with `--functions`, a program of
   each count of workers, of up to `--filler` (8) filler instructions each;
-- the objects, each unit's as the object writer writes them, on a lane per CPU of `--cpus`
-  (CPU 2);
+- the objects, each unit's as clang assembles its assembly (`link_program.c`): their
+  files, bytes and records, untimed (the object writer's timed writes went with it in #5396);
 - each linker of `--linkers` (`ld.bfd`, `ld.lld`, `mold`, `wild` and `link-foreign`) linking
   them with the appendix's command, the clang driver's with the matched
   options (its `-static` one for a static executable, with

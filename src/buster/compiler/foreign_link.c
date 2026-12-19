@@ -19,6 +19,7 @@
 //
 // Layout: API; checked capacities/order; section and local-symbol import; canonical globals; relocation handoff;
 // foreign_link_build. main.c includes this after foreign.c and executable.c.
+#include <buster/base.h>
 
 typedef enum ForeignLinkError
 {
@@ -177,8 +178,8 @@ static bool foreign_link_bounded(const ForeignLinkBounds* plan, uint32_t name);
 static bool foreign_link_deferred(const ForeignLinkBounds* plan, uint32_t name);
 
 static const uint8_t* foreign_link_discarded_with_abi(const Foreign* foreign, const ForeignObject* input, Arena* arena);
-static __attribute__((unused)) ForeignLinkResult foreign_link_build(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena);
-static __attribute__((unused)) ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena);
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build_dynamic(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, String8 interpreter);
 // What the caller asks of a conversion: for a static link, the entry's name and the caller's word that the output's own
 // startup applies its IRELATIVE relocations (link-foreign's --startup-applies-irelative), which the conversion asks
 // only when glibc's startup doesn't (foreign_link_startup_applies); whether the output leaves the inputs' DWARF out
@@ -258,9 +259,9 @@ struct ForeignLinkOptions
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
 // ExecutableDynamic (empty for none).
-static __attribute__((unused)) ForeignLinkResult foreign_link_build_kind(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind,
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build_kind(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind,
                                                                          String8 interpreter, ForeignLinkOptions options);
-static __attribute__((unused)) ForeignLinkResult foreign_link_build_for_gc(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter,
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_build_for_gc(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter,
                                                                            ForeignLinkOptions options);
 
 static bool foreign_link_add_capacity(LinkCapacity* total, LinkCapacity added)
@@ -740,7 +741,7 @@ static ImportResult foreign_link_locals(ForeignLink* output, const ForeignObject
 // lane 0 placed. False where foreign_link_sections and foreign_link_locals would take the exact path or refuse the
 // object (an executable stack's request among them): the exact path pushes names from the link's one arena, which
 // lanes can't share, so the calling thread then takes every object in order, as it does without lanes.
-static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
+static BUSTER_MAYBE_UNUSED bool foreign_link_object_vector(ForeignLink* output, const Foreign* foreign, const ForeignObject* input, uint32_t id, AtomId lane_atom_base,
                                                                bool skip_local_hashes)
 {
     ImportObject* object = &output->objects[id];
@@ -769,7 +770,7 @@ static __attribute__((unused)) bool foreign_link_object_vector(ForeignLink* outp
     return result && link->error == LINK_ERROR_NONE;
 }
 
-#include "buster/compiler/foreign_unwind_link.c"
+#include <buster/compiler/foreign_unwind_link.c>
 
 // The names the linker defines in a foreign output of `kind`: lld's for any output, which in a dynamic executable and a
 // shared library are the static PIE runtime's set (the image's and the sections' bounds, _DYNAMIC) with the dynamic
@@ -1383,11 +1384,11 @@ static inline __attribute__((always_inline)) ForeignLinkError foreign_link_add_n
     const uint32_t length = names->length[name];
     const AtomId atom = decision->atom;
     SymbolId symbol = 0;
-    if (__builtin_expect(decision->common_class == 0 && link->names.count < link->names.capacity && link->symbols.count < link->symbols.capacity &&
+    if (BUSTER_LIKELY(decision->common_class == 0 && link->names.count < link->names.capacity && link->symbols.count < link->symbols.capacity &&
                          length != 0 && bytes != 0 && atom < link->atoms.count &&
                          link_symbol_flags_are_valid(decision->flags) && decision->source < BUSTER_LINK_SOURCE_COUNT &&
                          (atom == 0 || link_symbol_fits(link, atom, decision->value, decision->size, decision->flags)) &&
-                         (decision->source != BUSTER_LINK_SOURCE_ABSOLUTE || link_absolute_fits(atom, decision->flags)), 1))
+                         (decision->source != BUSTER_LINK_SOURCE_ABSOLUTE || link_absolute_fits(atom, decision->flags))))
     {
         const NameId named = link->names.count;
         link->names.count = named + 1;
@@ -1645,7 +1646,7 @@ static ImportResult foreign_link_relocations_range_checked(ForeignLink* output, 
     return result;
 }
 
-static __attribute__((unused)) ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id,
+static BUSTER_MAYBE_UNUSED ImportResult foreign_link_relocations_checked(ForeignLink* output, const Foreign* foreign, uint32_t id,
                                                                              const ImportFixupCheck* check, bool* out_all_checked, Arena* arena)
 {
     return foreign_link_relocations_range_checked(output, foreign, id, 0, foreign->objects[id].relocation_count, check, out_all_checked, arena);
@@ -3043,7 +3044,7 @@ static ForeignLinkResult foreign_link_orders(const Foreign* foreign, const Impor
 
 // The writer's column (Link.order_links) for the link as it will be written, after section GC and the passes that
 // rebuild it: by atom, its linked atom; left null for a link without such a section.
-static __attribute__((unused)) ForeignLinkResult foreign_link_publish_orders(ForeignLink* output, const Foreign* foreign, Arena* arena)
+static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_link_publish_orders(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
     ForeignLinkOrders orders;
     const uint64_t saved = arena->length;
@@ -3313,7 +3314,7 @@ static void foreign_link_dynamic_unmark_copies(const ForeignLink* output, const 
 // Whether a name survives a version script's globals/locals (a --version-script file's lists, or a script
 // VERSION command's nodes: exact patterns first across nodes, then locals, and any node's locals hide the
 // rest). Unscripted, everything is kept.
-__attribute__((unused)) static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
+BUSTER_MAYBE_UNUSED static bool foreign_link_export_kept(const ForeignLink* output, const uint8_t* name, uint32_t length)
 {
     bool result = true;
     const bool scripted = output->version_global_count != 0 || output->version_local_count != 0 || output->version_node_count != 0;
@@ -4414,7 +4415,7 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
                 {
                     hit |= _mm256_cmpeq_epi32_mask(tv, uv[k]);
                 }
-                if (__builtin_expect(hit != 0, 0))
+                if (BUSTER_UNLIKELY(hit != 0))
                 {
                     for (uint32_t m = (uint32_t)hit; m != 0; m &= m - 1)
                     {
@@ -4446,7 +4447,7 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
             {
                 const SymbolId target = out_names[name_ids[i]];
                 dst[i] = target;
-                if (__builtin_expect(target >= untyped->min_sym && target <= untyped->max_sym, 0))
+                if (BUSTER_UNLIKELY(target >= untyped->min_sym && target <= untyped->max_sym))
                 {
                     const uint8_t type = ELF64_ST_TYPE(infos[i]);
                     if (type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
@@ -4483,7 +4484,7 @@ static void foreign_link_map_object(ForeignLink* output, const Foreign* foreign,
                 }
                 const SymbolId target = out_names[name_ids[i]];
                 dst[i] = target;
-                if (__builtin_expect(target >= min_sym && target <= max_sym, 0))
+                if (BUSTER_UNLIKELY(target >= min_sym && target <= max_sym))
                 {
                     const uint8_t type = ELF64_ST_TYPE(infos[i]);
                     if (type != 0 && output->link.symbols.source[target] == BUSTER_LINK_SOURCE_NONE &&
@@ -4807,7 +4808,7 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
     return error;
 }
 
-#include "buster/compiler/foreign_debug.c"
+#include <buster/compiler/foreign_debug.c>
 
 // The step after the check: a dynamic PIE's exports, a shared library's or a static executable's inputs for the writer.
 // Creates the .symver alias symbols (#5025): for each defined name@VER/name@@VER in a regular object, a
@@ -4917,7 +4918,7 @@ static void foreign_link_build_debug(ForeignLinkBuild* build)
     scratch_end(build->scratch);
 }
 
-#include "buster/compiler/foreign_link_lanes.c"
+#include <buster/compiler/foreign_link_lanes.c>
 
 static ForeignLinkResult foreign_link_build_mode(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
                                                  ForeignLinkOptions options)

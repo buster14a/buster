@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Private executable writer bodies. executable.c includes these for DYNAMIC, EXECUTABLE, fuzz DRIVER and standalone users.
+#include <buster/base.h>
 
 static uint64_t executable_align(uint64_t value, uint64_t alignment)
 {
@@ -3679,7 +3680,9 @@ struct ExecutableShared
     String8 inserted_names[BUSTER_EXECUTABLE_INSERTED_NOTES];
     ExecutableSymbolCounts* symbol_counts;
     ExecutableHeaders headers;
-    const uint64_t* slot_sizes;
+    // ExecutableOptions.slot_sizes and atom_places, which executable_bound_sections reorders and fills.
+    uint64_t* slot_sizes;
+    AtomId* atom_places;
 };
 
 static void executable_lane_fail(ExecutableLaneError* error, ExecutableError kind, AtomId atom, SymbolId symbol, FixupId fixup)
@@ -3749,7 +3752,7 @@ static bool executable_any_failed(const ExecutableShared* shared, ExecutablePhas
 }
 
 // Whether a symbol's name is `text`: what the tests look symbols up by.
-static __attribute__((unused)) bool executable_named(const Link* link, SymbolId symbol, const char* text)
+static BUSTER_MAYBE_UNUSED bool executable_named(const Link* link, SymbolId symbol, const char* text)
 {
     const NameId name = link->symbols.name[symbol];
     const uint64_t length = strlen(text);
@@ -4496,6 +4499,12 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 {
                     const AtomId other = current[p];
                     executable_swap_atoms(link, p, q);
+                    if (shared->slot_sizes != 0)
+                    {
+                        const uint64_t slot = shared->slot_sizes[p];
+                        shared->slot_sizes[p] = shared->slot_sizes[q];
+                        shared->slot_sizes[q] = slot;
+                    }
                     current[p] = old;
                     current[q] = other;
                     by_group[old] = p;
@@ -4568,6 +4577,10 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             {
                 const AtomId old = link->symbols.atom[symbol];
                 link->symbols.atom[symbol] = old != 0 ? by_group[old] : 0;
+            }
+            if (shared->atom_places != 0)
+            {
+                memcpy(shared->atom_places, by_group, (uint64_t)atoms->count * sizeof(*by_group));
             }
             // The linked atoms' column follows its atoms to their places, and names the linked atoms' new ids.
             for (uint32_t first = 0; links != 0 && first < atoms->count; first += 16)
@@ -5083,7 +5096,7 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
 // Whether an executable's symbol is an IFUNC with a resolver, the code at it: of the type and defined in an atom.
 // A weak IFUNC defined nowhere has none, and is address 0, as any weak symbol defined nowhere is (cc -static's links
 // leave its GOT slot 0). The bitsets' definition (executable_mark_all); benchmark-executable's relaxation uses it.
-static __attribute__((unused)) bool executable_is_ifunc(const Link* link, SymbolId symbol)
+static BUSTER_MAYBE_UNUSED bool executable_is_ifunc(const Link* link, SymbolId symbol)
 {
     return (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_IFUNC && link->symbols.atom[symbol] != 0;
 }
@@ -7290,7 +7303,7 @@ static inline __attribute__((always_inline)) void executable_resolve_mixed(Link*
         memcpy(got + 8 * (uint64_t)slot_of[symbol], &value, sizeof(value));
         written_references = _mm512_alignr_epi32(written_references, written_references, 1);
     }
-    (void)outside;
+    BUSTER_UNUSED(outside);
     if (rare != 0)
     {
         executable_resolve_rare(link, shared, layout, block, (uint64_t)rare | (uint64_t)(slotted & rare) << 32 | (uint64_t)(tls & 0xffff) << 48, error);
@@ -7345,7 +7358,7 @@ static __attribute__((noinline)) void executable_resolve_symbols(Link* link, Exe
         // the symbols' phase of 180,000 functions from 202 to 232 us). Any other block goes whole, by masks of what
         // its symbols are.
         const __mmask16 plain_lanes = (__mmask16)(defined & ~tls & ~ifuncs);
-        if (__builtin_expect(plain_lanes == lanes, 1))
+        if (BUSTER_LIKELY(plain_lanes == lanes))
         {
             executable_resolve_plain(shared, block, lanes, atoms, preempted, stubbed, value_of, slot_of, reference_of, address_of, got, base);
         }
@@ -8211,6 +8224,7 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->debug_sections = options->debug_sections;
         shared->crt = dynamic != 0 || shared->runtime;
         shared->slot_sizes = options->slot_sizes;
+        shared->atom_places = options->atom_places;
         shared->scope = dynamic == 0 || shared->runtime ? BUSTER_EXECUTABLE_SCOPE_STATIC : dynamic->shared ? BUSTER_EXECUTABLE_SCOPE_SHARED : BUSTER_EXECUTABLE_SCOPE_IMPORTS;
         shared->pie = dynamic != 0 && !dynamic->position_dependent;
         shared->symbolic_mode = dynamic != 0 ? dynamic->symbolic : 0;
@@ -9740,7 +9754,7 @@ static void executable_debug_apply_cursor(const ExecutableDebugPatch* patch, con
     }
 }
 
-static __attribute__((unused)) void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
+static BUSTER_MAYBE_UNUSED void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
                                                            uint8_t* bytes, uint64_t lo, uint64_t hi, ExecutableLaneError* error)
 {
     executable_debug_apply_cursor(patch, part, section, file_offset, bytes, lo, hi, 0, error);
@@ -10909,6 +10923,14 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         if (valid && allocated == NULL)
         {
             allocated = executable_allocate(scratch.arena, link, lanes, options);
+        }
+        if (allocated != 0 && allocated->atom_places != 0)
+        {
+            // The identity, which executable_bound_sections replaces when it reorders the atoms.
+            for (AtomId atom = 0; atom < link->atoms.count; atom += 1)
+            {
+                allocated->atom_places[atom] = atom;
+            }
         }
         if (allocated != 0)
         {

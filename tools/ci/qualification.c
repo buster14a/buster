@@ -7,7 +7,9 @@
 //
 // The `evidence` job (tools/ci/nightly-worker.c) must succeed in every run, and says
 // whether the 9700X job was admitted. On a pull request and a merge-queue
-// candidate, the CI glue fixtures and Clang Static Analyzer must pass too.
+// candidate, Clang Static Analyzer must pass too, and so must the CI glue
+// fixtures on a candidate and on a pull request whose change selects them;
+// the performance readers' job must pass wherever it is selected (#5464).
 // They run beside the hosted rows. A pull request, draft or ready, skips the
 // 9700X (#2055), and the context says that
 // native correctness and measurements run on its merged state in the nightly
@@ -122,12 +124,27 @@ static Result qualification_result(const char* name)
     return (Result)qualification_find(getenv(name), names, sizeof(names) / sizeof(names[0]));
 }
 
-// The glue and analyzer jobs must pass for PRs and merge-queue candidates and be skipped elsewhere.
-static Result qualification_evidence(Result evidence, Result glue, Result analyzer, Event event)
+// The analyzer job must pass for PRs and merge-queue candidates and be skipped elsewhere. The glue job runs on every
+// merge-queue candidate and on the pull requests whose change the selector's `glue` output selects (#5464): it must
+// pass where it runs and be skipped elsewhere. The performance readers' job runs, once, wherever the selector's
+// `performance` output selects it (no selector, as on the daily and dispatched runs, selects it), and must pass there
+// and be skipped elsewhere. An output selects unless it is `false`, so that a missing one expects the job to run.
+static Result qualification_evidence(Result evidence, Result glue, bool glue_selected, Result analyzer, Result performance, bool performance_selected, Event event)
 {
     const bool runs = event == EVENT_PR || event == EVENT_MERGE_GROUP;
+    const bool glue_runs = event == EVENT_MERGE_GROUP || (event == EVENT_PR && glue_selected);
     const Result expected = runs ? RESULT_SUCCESS : RESULT_SKIPPED;
-    return glue == expected && analyzer == expected ? evidence : RESULT_FAILURE;
+    const Result glue_expected = glue_runs ? RESULT_SUCCESS : RESULT_SKIPPED;
+    const Result performance_expected = performance_selected ? RESULT_SUCCESS : RESULT_SKIPPED;
+    const bool jobs = glue == glue_expected && analyzer == expected && performance == performance_expected;
+    return jobs ? evidence : RESULT_FAILURE;
+}
+
+// A selector output selects its job unless it is `false`.
+static bool qualification_selected(const char* name)
+{
+    const char* value = getenv(name);
+    return value == NULL || strcmp(value, "false") != 0;
 }
 
 static bool qualification_no_code(const Qualification* input)
@@ -269,23 +286,42 @@ static int qualification_test(void)
     }
     failures += expected == NULL || allowed_count != sizeof(allowed) / sizeof(allowed[0]);
     free(expected);
-    // Glue and analyzer results qualify the evidence only when both have the outcome their event requires.
-    for (uint32_t event = 0; event < EVENT_COUNT; event += 1)
+    // Glue, analyzer and performance readers' results qualify the evidence only when each has the outcome its event
+    // and its selector output require: the analyzer passes on pull requests and candidates, the glue on candidates and
+    // the pull requests that select it, the readers wherever they are selected; each is skipped elsewhere.
+    for (uint32_t combination = 0; combination < EVENT_COUNT * RESULT_COUNT * RESULT_COUNT * 2 * RESULT_COUNT * RESULT_COUNT * 2; combination += 1)
     {
-        for (uint32_t evidence = 0; evidence < RESULT_COUNT; evidence += 1)
+        uint32_t remaining = combination;
+        const bool performance_selected = remaining % 2 != 0;
+        remaining /= 2;
+        const Result performance = (Result)(remaining % RESULT_COUNT);
+        remaining /= RESULT_COUNT;
+        const Result analyzer = (Result)(remaining % RESULT_COUNT);
+        remaining /= RESULT_COUNT;
+        const bool glue_selected = remaining % 2 != 0;
+        remaining /= 2;
+        const Result glue = (Result)(remaining % RESULT_COUNT);
+        remaining /= RESULT_COUNT;
+        const Result evidence = (Result)(remaining % RESULT_COUNT);
+        remaining /= RESULT_COUNT;
+        const Event event = (Event)remaining;
+        bool expected = false;
+        switch (event)
         {
-            for (uint32_t glue = 0; glue < RESULT_COUNT; glue += 1)
-            {
-                for (uint32_t analyzer = 0; analyzer < RESULT_COUNT; analyzer += 1)
-                {
-                    const bool runs = event == EVENT_PR || event == EVENT_MERGE_GROUP;
-                    const bool expected = runs ? glue == RESULT_SUCCESS && analyzer == RESULT_SUCCESS : glue == RESULT_SKIPPED && analyzer == RESULT_SKIPPED;
-                    const Result want = expected ? (Result)evidence : RESULT_FAILURE;
-                    checks += 1;
-                    failures += qualification_evidence((Result)evidence, (Result)glue, (Result)analyzer, (Event)event) != want;
-                }
-            }
+            case EVENT_PR:
+                expected = analyzer == RESULT_SUCCESS && glue == (glue_selected ? RESULT_SUCCESS : RESULT_SKIPPED);
+                break;
+            case EVENT_MERGE_GROUP:
+                expected = analyzer == RESULT_SUCCESS && glue == RESULT_SUCCESS;
+                break;
+            default:
+                expected = analyzer == RESULT_SKIPPED && glue == RESULT_SKIPPED;
+                break;
         }
+        expected = expected && performance == (performance_selected ? RESULT_SUCCESS : RESULT_SKIPPED);
+        const Result want = expected ? evidence : RESULT_FAILURE;
+        checks += 1;
+        failures += qualification_evidence(evidence, glue, glue_selected, analyzer, performance, performance_selected, event) != want;
     }
     printf("qualification --self-test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
@@ -320,7 +356,7 @@ int main(int argc, char** argv)
             .changes = qualification_result("CHANGES_RESULT"),
             .size = qualification_result("SIZE_RESULT"),
             .hooks = qualification_result("DCO_RESULT"),
-            .evidence = qualification_evidence(qualification_result("EVIDENCE_RESULT"), qualification_result("GLUE_RESULT"), qualification_result("ANALYZER_RESULT"), event),
+            .evidence = qualification_evidence(qualification_result("EVIDENCE_RESULT"), qualification_result("GLUE_RESULT"), qualification_selected("GLUE_SELECTED"), qualification_result("ANALYZER_RESULT"), qualification_result("PERFORMANCE_RESULT"), qualification_selected("PERFORMANCE_SELECTED"), event),
             .tests = qualification_result("TEST_RESULT"),
             .fuzz = qualification_result("FUZZ_RESULT"),
             .native = qualification_result("BENCHMARK_RESULT"),

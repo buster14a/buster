@@ -200,7 +200,7 @@ static void fetch_jobs(const char* logs, const char* run, char*** fetched, size_
         format_text(log_url, sizeof(log_url), "repos/%s/actions/jobs/%s/logs", repository, line);
         if (!nonempty_file(log_path))
         {
-            char* log_arguments[] = { "gh", "api", log_url, NULL };
+            char* log_arguments[] = { "gh", "api", "--allow-escape-sequences", log_url, NULL };
             int log_status = fetch_to_file(log_arguments, part_path);
             if (log_status != 0)
             {
@@ -271,7 +271,7 @@ int main(int argc, char** argv)
         char costs_binary[BUSTER_COSTS_PATH];
         format_text(costs_binary, sizeof(costs_binary), "%s/costs", logs);
         char* compile_arguments[] = {
-            "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
+            "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing", "-Isrc",
             "tools/ci/costs.c", "-o", costs_binary, NULL
         };
         int status = run_redirect(compile_arguments, NULL);

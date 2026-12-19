@@ -5,9 +5,9 @@
 // trailing slashes removed, so that a path a test spells and a path a tool resolves from its working directory name the
 // same bytes. A value too long for the buffer is returned raw rather than truncated. This thread's buffer, valid until
 // the next call here.
-#ifndef BUSTER_TEST_PATHS_INCLUDED
-#define BUSTER_TEST_PATHS_INCLUDED
+#pragma once
 
+#include <buster/base.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +17,7 @@
 
 // Runtime test data is relative to the selected fixture root, never to the build's source directory. A failed join
 // leaves no usable partial path: callers must reject it rather than accidentally opening a different fixture.
-static inline __attribute__((unused)) bool test_fixture_path(char* path, size_t capacity, const char* root, const char* relative)
+static inline BUSTER_MAYBE_UNUSED bool test_fixture_path(char* path, size_t capacity, const char* root, const char* relative)
 {
     bool valid = capacity != 0 && root != NULL && root[0] != 0 && relative != NULL && relative[0] != 0;
     if (valid)
@@ -45,7 +45,7 @@ extern _Thread_local char oracle_temporary_buffer[BUSTER_TEST_TEMPORARY_BYTES];
 
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Older capture configurations used the checker-specific name for the same directory.
-static inline __attribute__((unused)) const char* test_profile_directory(const char** variable)
+static inline BUSTER_MAYBE_UNUSED const char* test_profile_directory(const char** variable)
 {
     *variable = "BUSTER_TEST_PROFILE_DIR";
     const char* path = getenv(*variable);
@@ -58,7 +58,7 @@ static inline __attribute__((unused)) const char* test_profile_directory(const c
 }
 #endif
 
-static inline __attribute__((unused)) const char* oracle_temporary_directory(void)
+static inline BUSTER_MAYBE_UNUSED const char* oracle_temporary_directory(void)
 {
     char* directory = oracle_temporary_buffer;
     const char* base = getenv("TMPDIR");
@@ -97,5 +97,3 @@ static inline __attribute__((unused)) const char* oracle_temporary_directory(voi
     directory[length] = 0;
     return fits ? directory : base;
 }
-
-#endif

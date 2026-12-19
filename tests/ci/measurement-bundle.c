@@ -235,9 +235,9 @@ static void write_expected(void)
     char command[16384];
     format_text(command, sizeof(command),
         "{ "
-        "printf 'format\\tbuster-zen5-bundle-v2\\nrepository\\t1421805693\\nrun\\t42\\nattempt\\t1\\n'; "
+        "printf 'format\\tbuster-zen5-bundle-v3\\nrepository\\t1421805693\\nrun\\t42\\nattempt\\t1\\n'; "
         "printf 'head\\t%%s\\nhead_tree\\t%%s\\nbase\\t%%s\\nbase_tree\\t%%s\\n' \"$head\" \"$head\" \"$comparison\" \"$less\"; "
-        "printf 'target\\tznver5\\nconfig\\tRelease\\nbake\\tdeferred\\n'; "
+        "printf 'target\\tznver5\\nconfig\\tRelease\\n'; "
         "printf 'toolchain\\t%%s\\nsysroot\\t%%s\\nharness\\t%%s\\nrecipe\\t%%s\\n' \"$toolchain_digest\" \"$sysroot_digest\" \"$harness\" \"$digest\"; "
         "} > \"$work/expected.tsv\"");
     char setup[16384];
@@ -351,9 +351,9 @@ static void run_identity_tests(void)
         format_text(name, sizeof(name), "changed expected %s", keys[i]);
         reject_command(name, "\"$reader\" verify \"$bundle\" \"$work/expected.tsv\"");
     }
-    const char* invalid_keys[] = { "format", "format", "repository", "target", "config", "bake", "run", "attempt", "base", "head" };
-    const char* invalid_values[] = { "other", "buster-zen5-bundle-v1", "1", "native", "Debug", "baked", "0", "01", "invalid", "INVALID" };
-    for (size_t i = 0; i < 10; i += 1)
+    const char* invalid_keys[] = { "format", "format", "repository", "target", "config", "run", "attempt", "base", "head" };
+    const char* invalid_values[] = { "other", "buster-zen5-bundle-v2", "1", "native", "Debug", "0", "01", "invalid", "INVALID" };
+    for (size_t i = 0; i < 9; i += 1)
     {
         export_env("KEY", invalid_keys[i]);
         export_env("VALUE", invalid_values[i]);
@@ -550,7 +550,7 @@ static void run_public_contract_tests(void)
         "env GITHUB_SHA=\"$base\" BUSTER_BUNDLE_HEAD=\"$head\" \"$bundle_tool\" install \"$work/product\" \"$archive_digest\" \"$identity_digest\" \"$work/requested\"");
     must_cmd("test ! -e \"$work/refused\"", "failed consumer installed tree");
     pass();
-    must_cmd("mkdir \"$work/runtime\" && printf 'verified and baked compiler\\n' > \"$work/runtime/compiler\" && sha256sum \"$work/runtime/compiler\" > \"$work/runtime/runtime.sha256\" && sha256sum < \"$work/runtime/runtime.sha256\" | cut -c 1-64 > \"$work/runtime.digest\"", "runtime manifest");
+    must_cmd("mkdir \"$work/runtime\" && printf 'verified compiler\\n' > \"$work/runtime/compiler\" && sha256sum \"$work/runtime/compiler\" > \"$work/runtime/runtime.sha256\" && sha256sum < \"$work/runtime/runtime.sha256\" | cut -c 1-64 > \"$work/runtime.digest\"", "runtime manifest");
     char* runtime_digest = capture_command("cat \"$work/runtime.digest\"");
     export_env("runtime_digest", runtime_digest);
     free(runtime_digest);

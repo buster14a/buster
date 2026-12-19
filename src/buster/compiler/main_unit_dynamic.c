@@ -4,4 +4,4 @@
 // main.c compiled as the unit of the dynamic PIEs' and the static executables' tests: main.c, at its top, says how its
 // units divide the build.
 #define BUSTER_UNIT BUSTER_UNIT_DYNAMIC
-#include "buster/compiler/main.c"
+#include <buster/compiler/main.c>

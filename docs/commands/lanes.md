@@ -7,7 +7,7 @@ requirements. [Command index](README.md).
 ## Module overview
 
 - `src/buster/compiler/lane.c` is the lane base layer that every phase of the
-  object writer and the linker runs on (groups of threads that run the same
+  linker runs on (groups of threads that run the same
   code, their barrier and broadcast, `lane_range`, and arenas).
   `lane_test.c` holds its tests (`main.c` includes it; `./build/compiler
   test-lanes` runs them) and `lane_benchmark.c` provides `benchmark-lanes`.

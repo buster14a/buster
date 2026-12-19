@@ -280,7 +280,7 @@ static bool foreign_stack_test_compile(const char* directory, ForeignTestTally* 
             object,
             0,
         };
-        const bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && object_test_run(arguments, output, errors) == 0;
+        const bool made = foreign_test_write(source, fixture->text, strlen(fixture->text)) && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, made, "compile original stack fixture", fixture->name);
         result = made && result;
     }

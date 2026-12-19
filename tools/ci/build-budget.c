@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Run at most three build commands on disjoint physical cores. A "single" command (a one-core tool, such as a bundle's
-// table bake) gets one; "build" commands share the rest and receive BUSTER_BUILD_JOBS. See docs/ci-builds.md.
+// first run of its binaries) gets one; "build" commands share the rest and receive BUSTER_BUILD_JOBS. See docs/ci-builds.md.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>

@@ -4,7 +4,7 @@
 // one-lane work, and leave normal reservations available after restoration.
 #define _GNU_SOURCE
 #include <stdio.h>
-#include "buster/compiler/lane.c"
+#include <buster/compiler/lane.c>
 
 static void test_entry(void* argument)
 {

@@ -56,6 +56,7 @@ static int compile(const char *compiler, const char *output, bool sanitize, bool
     argv[count++] = "-Wextra";
     argv[count++] = "-Werror";
     argv[count++] = "-fno-strict-aliasing";
+    argv[count++] = "-Isrc";
     if (sanitize)
     {
         argv[count++] = "-g";

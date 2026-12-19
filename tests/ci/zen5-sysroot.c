@@ -357,12 +357,12 @@ int main(int argc, char** argv)
         "\"$clang\" --target=x86_64-unknown-linux-gnu -c \"$work/library.s\" -o \"$work/library.o\" && "
         "ar r \"$libroot/libc.a\" \"$work/library.o\"", "build private runtime");
     must_bash("\"$cmake\" \"-DBUSTER_C_COMPILER=$clang\" -DBUSTER_PRINT=compile-flags \"-DBUSTER_PRINT_OUTPUT=$work/flags\" "
-        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld "
+        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
         "\"-DBUSTER_SYSROOT=$sysroot\" \"-DBUSTER_GCC_TOOLCHAIN=$sysroot/usr\" -P \"$root/cmake/BusterPrint.cmake\"", "describe flags");
     must_bash("grep -Fx -- \"--target=x86_64-unknown-linux-gnu\" \"$work/flags\" && "
         "grep -Fx -- \"--sysroot=$sysroot\" \"$work/flags\" && "
         "grep -Fx -- \"--gcc-toolchain=$sysroot/usr\" \"$work/flags\"", "compile flags");
-    must_bash("env -u BUSTER_SANITIZER BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_BAKE=0 BUSTER_LINKER=lld "
+    must_bash("env -u BUSTER_SANITIZER BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld "
         "BUSTER_SYSROOT=\"$sysroot\" BUSTER_GCC_TOOLCHAIN= BUSTER_SANITIZER=none BUSTER_BUILD_DEFINES= "
         "BUSTER_FUZZ_AVAILABLE=0 BUSTER_FUZZ_ENTRY= \"$root/build.sh\" print-compile-flags --config Release | "
         "tr '\\0' '\\n' > \"$work/wrapper-flags\"", "wrapper flags clean");
@@ -380,7 +380,7 @@ int main(int argc, char** argv)
     }
     must_bash("grep -q \"stdio.h.*file not found\" \"$work/host-header.log\"", "host header diagnostic");
     if (run_bash("\"$cmake\" \"-DBUSTER_C_COMPILER=$clang\" -DBUSTER_PRINT=compile-flags -DBUSTER_PRINT_OUTPUT=/dev/null "
-        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld "
+        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
         "\"-DBUSTER_SYSROOT=$sysroot\" -DBUSTER_GCC_TOOLCHAIN=/usr -P \"$root/cmake/BusterPrint.cmake\" > \"$work/outside.log\" 2>&1") == 0)
     {
         fail_fixture("accepted GCC outside the private root");
@@ -388,20 +388,20 @@ int main(int argc, char** argv)
     must_bash("grep -q 'BUSTER_GCC_TOOLCHAIN must stay inside' \"$work/outside.log\"", "outside GCC diagnostic");
     must_bash("mv \"$gcc_root/libgcc.a\" \"$work/libgcc.a\" && ln -s \"$work/libgcc.a\" \"$gcc_root/libgcc.a\" && "
         "if \"$cmake\" \"-DBUSTER_C_COMPILER=$clang\" -DBUSTER_PRINT=compile-flags -DBUSTER_PRINT_OUTPUT=\"$work/escape-flags\" "
-        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld "
+        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
         "\"-DBUSTER_SYSROOT=$sysroot\" \"-DBUSTER_GCC_TOOLCHAIN=$sysroot/usr\" -P \"$root/cmake/BusterPrint.cmake\" > \"$work/escape.log\" 2>&1; then "
         "echo 'sysroot fixture: accepted a runtime link outside the private root' >&2; exit 1; fi && "
         "grep -q 'outside its tree' \"$work/escape.log\" && "
         "rm \"$gcc_root/libgcc.a\" && mv \"$work/libgcc.a\" \"$gcc_root/libgcc.a\"", "escape link refusal");
     must_bash("mv \"$gcc_root/crtbeginT.o\" \"$work/crtbeginT.o\" && "
         "if \"$cmake\" \"-DBUSTER_C_COMPILER=$clang\" -DBUSTER_PRINT=compile-flags -DBUSTER_PRINT_OUTPUT=\"$work/missing-flags\" "
-        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld "
+        "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
         "\"-DBUSTER_SYSROOT=$sysroot\" \"-DBUSTER_GCC_TOOLCHAIN=$sysroot/usr\" -P \"$root/cmake/BusterPrint.cmake\" > \"$work/missing.log\" 2>&1; then "
         "echo 'sysroot fixture: accepted missing crtbeginT.o' >&2; exit 1; fi && "
         "grep -q 'BUSTER_SYSROOT has no crtbeginT.o' \"$work/missing.log\" && "
         "mv \"$work/crtbeginT.o\" \"$gcc_root/crtbeginT.o\"", "missing startfile refusal");
     must_bash("\"$cmake\" -S \"$root\" -B \"$work/cmake\" -G 'Ninja Multi-Config' \"-DCMAKE_C_COMPILER=$clang\" "
-        "\"-DCMAKE_MAKE_PROGRAM=$ninja\" -DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld "
+        "\"-DCMAKE_MAKE_PROGRAM=$ninja\" -DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
         "\"-DBUSTER_SYSROOT=$sysroot\" \"-DBUSTER_GCC_TOOLCHAIN=$sysroot/usr\" -DBUSTER_PARALLEL_CODEGEN=1 "
         "-DBUSTER_SHIFT_SOURCE=main_unit_link.c '-DBUSTER_SHIFTS=0;16;32;48' > \"$work/configure.log\" 2>&1 || "
         "{ cat \"$work/configure.log\"; exit 1; }", "configure cmake");
@@ -506,7 +506,6 @@ int main(int argc, char** argv)
             must_bash(check, "shift commands");
         }
     }
-    must_bash("grep -F -- '-DBAKE=0' \"$work/commands\" > /dev/null", "bake flag");
     must_bash("\"$cmake\" -DBUSTER_PRINT=host-flags -DBUSTER_PRINT_OUTPUT=/dev/stdout -DBUSTER_HOST_ARCH=znver5 "
         "-P \"$root/cmake/BusterPrint.cmake\" > \"$work/native-flags\" && "
         "printf '%s\\n' -march=znver5 | cmp -s - \"$work/native-flags\"", "native host flags");
@@ -520,7 +519,7 @@ int main(int argc, char** argv)
         export_env("package_records", package_records);
         must_bash("\"$bundle_tool\" sysroot \"$package_root\" \"$work/package-records\"", "package sysroot snapshot");
         must_bash("\"$cmake\" \"-DBUSTER_C_COMPILER=$clang\" -DBUSTER_PRINT=compile-flags \"-DBUSTER_PRINT_OUTPUT=$work/package-flags\" "
-            "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld "
+            "-DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
             "\"-DBUSTER_SYSROOT=$package_root\" \"-DBUSTER_GCC_TOOLCHAIN=$package_root/usr\" -P \"$root/cmake/BusterPrint.cmake\"", "package flags");
         must_bash("mapfile -t package_flags < \"$work/package-flags\"; "
             "\"$clang\" \"${package_flags[@]}\" -H -c \"$work/package-probe.c\" -o \"$work/package-probe.o\" 2> \"$work/package-headers\"", "package compile");
@@ -540,7 +539,7 @@ int main(int argc, char** argv)
             "readelf -h \"$work/package-probe\" | grep -q 'Advanced Micro Devices X86-64' && "
             "if readelf -l \"$work/package-probe\" | grep -q INTERP; then echo 'sysroot fixture: package link created a dynamic executable' >&2; exit 1; fi", "package link");
         must_bash("\"$cmake\" -S \"$root\" -B \"$work/package-cmake\" -G 'Ninja Multi-Config' \"-DCMAKE_C_COMPILER=$clang\" "
-            "\"-DCMAKE_MAKE_PROGRAM=$ninja\" -DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_BAKE=0 -DBUSTER_LINKER=lld "
+            "\"-DCMAKE_MAKE_PROGRAM=$ninja\" -DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
             "\"-DBUSTER_SYSROOT=$package_root\" \"-DBUSTER_GCC_TOOLCHAIN=$package_root/usr\" -DBUSTER_PARALLEL_CODEGEN=1 "
             "-DBUSTER_SHIFT_SOURCE=main_unit_link.c '-DBUSTER_SHIFTS=0;16;32;48' > \"$work/package-configure.log\" 2>&1 || "
             "{ cat \"$work/package-configure.log\"; exit 1; }", "package configure");

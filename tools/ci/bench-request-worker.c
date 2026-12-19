@@ -660,10 +660,64 @@ static void recipe_reader(const char* controller)
     char output[4096];
     format_text(source, sizeof(source), "%s/reader/tools/ci/bench-run.c", worker.work);
     format_text(output, sizeof(output), "%s/bench-run", worker.work);
-    char* arguments[] = { "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing", source, "-lm", "-o", output, NULL };
-    if (run_argv(arguments, NULL, NULL, false) != 0)
+    const char* cache_directory = getenv("BENCH_READER_CACHE");
+    bool cache_enabled = cache_directory != NULL && cache_directory[0] != 0;
+    char cache_path[4096] = { 0 };
+    if (cache_enabled)
     {
-        failf("cannot build pinned bench-run");
+        char first[4096];
+        char second[4096];
+        char third[4096];
+        format_text(first, sizeof(first), "%s/reader/tools/ci/bench-run.c", worker.work);
+        format_text(second, sizeof(second), "%s/reader/tools/ci/changes.c", worker.work);
+        format_text(third, sizeof(third), "%s/reader/src/buster/compiler/profile_order.h", worker.work);
+        char* first_quoted = shell_quote(first);
+        char* second_quoted = shell_quote(second);
+        char* third_quoted = shell_quote(third);
+        int key_status = 1;
+        char* key = shell_value(&key_status,
+            "set -euo pipefail; cat %s %s %s | sha256sum | cut -d' ' -f1",
+            first_quoted, second_quoted, third_quoted);
+        free(first_quoted);
+        free(second_quoted);
+        free(third_quoted);
+        if (key_status != 0 || key == NULL || strlen(key) < 64)
+        {
+            free(key);
+            failf("cannot hash the pinned reader sources");
+        }
+        key[64] = 0;
+        format_text(cache_path, sizeof(cache_path), "%s/%s", cache_directory, key);
+        free(key);
+    }
+    if (cache_enabled && access(cache_path, X_OK) == 0)
+    {
+        if (!copy_file(cache_path, output) || chmod(output, 0755) != 0)
+        {
+            failf("cannot use the cached pinned bench-run");
+        }
+    }
+    else
+    {
+        char* arguments[] = { "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing", source, "-lm", "-o", output, NULL };
+        if (run_argv(arguments, NULL, NULL, false) != 0)
+        {
+            failf("cannot build pinned bench-run");
+        }
+        if (cache_enabled)
+        {
+            char temporary[4096];
+            if (!mkdir_p(cache_directory))
+            {
+                failf("cannot create the bench reader cache");
+            }
+            format_text(temporary, sizeof(temporary), "%s.%ld", cache_path, (long)getpid());
+            if (!copy_file(output, temporary) || chmod(temporary, 0755) != 0 || rename(temporary, cache_path) != 0)
+            {
+                (void)unlink(temporary);
+                failf("cannot cache the pinned bench-run");
+            }
+        }
     }
 }
 

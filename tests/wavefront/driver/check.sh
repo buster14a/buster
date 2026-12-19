@@ -9,14 +9,16 @@
 #     restore the preamble pool, with __has_include hits, guard-skipped headers and system-included headers; -MT and -MQ with ' ', '$' and '#' give clang's bytes; -MP; a failed compile leaves
 #     no depfile;
 #  5. where ninja is installed, editing a transitive header rebuilds exactly the objects that include it;
-#  6. objects are the same with and without a depfile.
+#  6. objects are the same with and without a depfile;
+#  7. on tmpfs, rewriting a large object in place with one of the same size advances its mtime (#5399).
 set -eu
 wf="$1"; cc="$2"; clang="${3:-clang}"
 # The script works in a temporary directory: name the drivers from anywhere.
 wf="$(cd "$(dirname "$wf")" && pwd)/$(basename "$wf")"
 cc="$(cd "$(dirname "$cc")" && pwd)/$(basename "$cc")"
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+big=
+trap 'rm -rf "$out" ${big:+"$big"}' EXIT
 cd "$out"
 bad=0
 fail() { echo "FAIL: $*"; bad=$((bad + 1)); }
@@ -278,6 +280,120 @@ done
 (cd plain && "$cc" -c -I../inc -isystem ../sys $(for u in $units; do printf '../%s ' "$u"; done))
 (cd dep && "$cc" -c -MD -I../inc -isystem ../sys $(for u in $units; do printf '../%s ' "$u"; done))
 for u in $units; do cmp -s "plain/${u%.c}.o" "dep/${u%.c}.o" || fail "$u: the batch object changes with -MD"; done
+
+# 7. A unit of 64 KiB or more rewrites an existing object on tmpfs through a shared mapping; with the size unchanged,
+# only the mtime tells make, ninja and buster-ld --daemon that the object is new.
+shm=/dev/shm
+if [ "$(stat -f -c %T "$shm" 2> /dev/null)" = tmpfs ]; then
+    big="$shm/wf_driver_mtime_$$"
+    mkdir "$big"
+    size=
+    for drv in "$cc" "$wf"; do
+        for k in 7 8; do
+            awk -v k="$k" 'BEGIN { printf "int seed = %d;\n", k; for (i = 0; i < 6000; i += 1) printf "int f%d(int x) { return x * %d + seed; }\n", i, i + 1 }' > big.c
+            if [ "$k" = 8 ]; then touch -d 2000-01-01 "$big/big.o"; fi
+            "$drv" -c big.c -o "$big/big.o" || fail "$(basename "$drv") failed on the large unit"
+            size="$size$(stat -c %s "$big/big.o") "
+        done
+        set -- $size
+        if [ "$1" != "$2" ] || [ "$1" -lt 65536 ]; then
+            fail "$(basename "$drv"): the large objects are $1 and $2 bytes, not one size of 64 KiB or more"
+        elif [ "$(stat -c %Y "$big/big.o")" -lt 1000000000 ]; then
+            fail "$(basename "$drv") rewrote a same-size object on tmpfs without advancing its mtime"
+        fi
+        printf 'extern int seed;\nint main(void) { return seed; }\n' > seed.c
+        "$clang" seed.c "$big/big.o" -o seed && rc=0 && ./seed || rc=$?
+        [ "$rc" = 8 ] || fail "$(basename "$drv"): the rewritten object holds seed $rc, not 8"
+        size=
+        rm -f "$big/big.o"
+    done
+    rm -rf "$big"
+else
+    echo "$shm is not tmpfs: the mtime test is skipped"
+fi
+
+# 8. VFS and I/O invariants (#5247):
+#  - symlinked directory + `..` include resolves against physical target directory (never textual collapse), matching clang in single and batch modes with -MD/-MMD;
+#  - fresh vs overwrite (including shrinking an existing larger .o) and batch fresh+overwrite in a subdirectory produce byte-identical objects;
+#  - boundary TU sizes (0 B, exact 8,192 B, exact 65,536 B) compile identically across single and batch modes;
+#  - #include_next across a batch matches clang values and -MD depfiles.
+mkdir -p sym/real/sub sym/fake
+printf 'int which = 11;\n' > sym/real/x.h
+printf 'int which = 22;\n' > sym/fake/x.h
+printf '#include "../x.h"\nint get(void) { return which; }\n' > sym/real/sub/a.c
+printf '#include "../x.h"\nint get(void) { return which + 100; }\n' > sym/real/sub/b.c
+ln -s ../real/sub sym/fake/sub
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    got_a=$(value "$drv" sym/real/sub/a.c)
+    want_a=$(value "$clang" sym/real/sub/a.c)
+    [ "$got_a" = "$want_a" ] || fail "$name symlink real/sub/a.c: got $got_a, want $want_a"
+    got_b=$(value "$drv" sym/fake/sub/b.c)
+    want_b=$(value "$clang" sym/fake/sub/b.c)
+    [ "$got_b" = "$want_b" ] || fail "$name symlink fake/sub/b.c: got $got_b, want $want_b"
+    rm -rf sym/out && mkdir sym/out
+    "$clang" -c -MD sym/real/sub/a.c -o sym/out/cl_a.o
+    "$clang" -c -MD sym/fake/sub/b.c -o sym/out/cl_b.o
+    (cd sym/out && "$drv" -c -MD ../real/sub/a.c ../fake/sub/b.c)
+    files sym/out/cl_a.d > want.txt && (cd sym/out && files a.d) > got.txt
+    cmp -s want.txt got.txt || { fail "$name symlink batch a.d differs from clang"; diff want.txt got.txt || true; }
+    files sym/out/cl_b.d > want.txt && (cd sym/out && files b.d) > got.txt
+    cmp -s want.txt got.txt || { fail "$name symlink batch b.d differs from clang"; diff want.txt got.txt || true; }
+    "$clang" main.o sym/out/b.o -o run/sym_b && [ "$(./run/sym_b)" = "$want_b" ] || fail "$name symlink batch b.o wrong value"
+done
+
+mkdir -p io/fresh io/over
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    rm -f io/fresh/t.o io/over/t.o
+    "$drv" -c t.c -o io/fresh/t.o || fail "$name fresh t.o failed"
+    awk 'BEGIN { for (i = 0; i < 4096; i += 1) printf "0123456789abcdef0123456789abcdef" }' > io/over/t.o
+    "$drv" -c t.c -o io/over/t.o || fail "$name shrinking overwrite t.o failed"
+    cmp -s io/fresh/t.o io/over/t.o || fail "$name shrinking overwrite t.o differs from fresh"
+    rm -rf io/bfresh io/bover && mkdir io/bfresh io/bover
+    (cd io/bfresh && "$drv" -c -I../../inc -isystem ../../sys $(for u in $units; do printf '../../%s ' "$u"; done))
+    (cd io/bover && "$drv" -c -I../../inc -isystem ../../sys $(for u in $units; do printf '../../%s ' "$u"; done))
+    (cd io/bover && "$drv" -c -I../../inc -isystem ../../sys $(for u in $units; do printf '../../%s ' "$u"; done))
+    for u in $units; do
+        o=${u%.c}.o
+        cmp -s "io/bfresh/$o" "io/bover/$o" || fail "$name batch overwrite $o differs from fresh"
+    done
+done
+
+: > io/sz0.c
+awk 'BEGIN { s = "int get(void) { return 81; }\n"; printf "%s", s; n = 8192 - length(s); for (i = 0; i < n; i += 1) printf " " }' > io/sz8k.c
+awk 'BEGIN { s = "int get(void) { return 65; }\n"; printf "%s", s; n = 65536 - length(s); for (i = 0; i < n; i += 1) printf " " }' > io/sz64k.c
+[ "$(stat -c %s io/sz8k.c)" = 8192 ] && [ "$(stat -c %s io/sz64k.c)" = 65536 ] || fail "boundary fixtures wrong size"
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    "$drv" -c io/sz0.c -o io/sz0.o || fail "$name failed on 0 B TU"
+    [ "$(value "$drv" io/sz8k.c)" = 81 ] || fail "$name failed on exact 8192 B TU"
+    [ "$(value "$drv" io/sz64k.c)" = 65 ] || fail "$name failed on exact 65536 B TU"
+    rm -rf io/bsz && mkdir io/bsz
+    (cd io/bsz && "$drv" -c ../sz0.c ../sz8k.c ../sz64k.c) || fail "$name batch failed on boundary TUs"
+    "$drv" -c io/sz8k.c -o io/sz8k_s.o && cmp -s io/sz8k_s.o io/bsz/sz8k.o || fail "$name 8192 B single vs batch differs"
+    "$drv" -c io/sz64k.c -o io/sz64k_s.o && cmp -s io/sz64k_s.o io/bsz/sz64k.o || fail "$name 65536 B single vs batch differs"
+done
+
+mkdir -p nx1 nx2 nx_out
+printf '#ifndef CHAIN_H\n#define CHAIN_H\n#include_next <chain.h>\n#endif\n' > nx1/chain.h
+printf '#define NX_VAL 42\n' > nx2/chain.h
+for i in 1 2 3 4; do
+    printf '#include <chain.h>\nint get(void) { return NX_VAL + %d; }\n' "$i" > "nx_out/n$i.c"
+done
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    rm -rf nx_out/b nx_out/c && mkdir nx_out/b nx_out/c
+    for i in 1 2 3 4; do
+        "$clang" -c -MD -Inx1 -Inx2 "nx_out/n$i.c" -o "nx_out/c/n$i.o"
+    done
+    (cd nx_out/b && "$drv" -c -MD -I../../nx1 -I../../nx2 ../n1.c ../n2.c ../n3.c ../n4.c)
+    for i in 1 2 3 4; do
+        files "nx_out/c/n$i.d" > want.txt && (cd nx_out/b && files "n$i.d") > got.txt
+        cmp -s want.txt got.txt || { fail "$name #include_next batch n$i.d differs from clang"; diff want.txt got.txt || true; }
+        "$clang" main.o "nx_out/b/n$i.o" -o run/nx && [ "$(./run/nx)" = "$((42 + i))" ] || fail "$name #include_next batch n$i.o wrong value"
+    done
+done
 
 echo "driver fixtures: $bad failures"
 [ "$bad" -eq 0 ]

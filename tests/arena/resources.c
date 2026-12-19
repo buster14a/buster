@@ -11,7 +11,7 @@
 #include <sys/prctl.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
-#include "buster/compiler/lane.c"
+#include <buster/compiler/lane.c>
 
 static bool memory_writable(const void* address)
 {

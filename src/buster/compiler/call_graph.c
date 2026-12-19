@@ -4,7 +4,7 @@
 // The call graph check: the coding style's rule against recursion over input-dependent structures, checked on the
 // compiler's own call graph, for the check-call-graph command:
 //
-//   build/compiler check-call-graph FILE.ll...
+//   build/compiler check-call-graph [--wavefront] FILE.ll...
 //
 // Each file is the LLVM IR text of one of the translation units build.sh compiles, as clang -S -emit-llvm -O3 -Xclang
 // -disable-llvm-passes writes it (`./build.sh check-call-graph` makes them and runs the command): before any pass, not
@@ -23,7 +23,9 @@
 // with one call path that closes it, the shortest through the component's first function, and the command exits with
 // status 1 if any cycle isn't in call_graph_allowed. Each entry there names the functions of one component and must say
 // what bounds the recursion's depth (the style's "trivial statically bounded recursion"); an entry that matches no
-// cycle fails the check too, so that the list shrinks when the recursion goes.
+// cycle fails the check too, so that the list shrinks when the recursion goes. With --wavefront, the files are the
+// wavefront engine's drivers (tools/wavefront/wf_cc.c, wf_driver.c), each a unity build of the engine with its own main,
+// so each is checked in a run of its own, against call_graph_wavefront_allowed (#5365).
 //
 // It also checks that no command splits a static variable between translation units. main.c's units compile some
 // modules in one unit alone, their home, which the others call (main.c), so a command runs in its own unit's code and
@@ -58,6 +60,10 @@ struct CallGraphAllowed
     // units are named twice), so every translation unit's copy of the same static functions matches one entry, and a
     // cycle that grows is a new cycle.
     String8 functions;
+    // An interim entry, for a component too large to list while it waits for its rewrite: it matches any component
+    // that holds every function it names, whatever else the component holds. A new recursion that joins such a
+    // component goes unreported, so each anchored entry names the issue that removes it.
+    bool anchored;
 };
 
 // The recursion the style permits. Each entry is preceded by a comment saying what bounds its depth.
@@ -85,6 +91,38 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // executable_script_expr_has_absolute walks the same script expression tree, one call per level, capped at
     // BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the expression reads as holding no ABSOLUTE().
     { .functions = BUSTER_S8_INIT("executable_script_expr_has_absolute") },
+};
+
+// The recursion the style permits in the wavefront engine (c_wavefront*.c), checked in each driver's unit with
+// --wavefront (#5365). Each entry is preceded by a comment saying what bounds its depth.
+static const CallGraphAllowed call_graph_wavefront_allowed[] = {
+    // Interim (#5443): the lowerer's descent into nested expressions, statement expressions, types, struct bodies and
+    // initializers (c_wavefront_lower.c, c_wavefront_c17_cold.c), one component of about 120 functions, which #5443
+    // rewrites as loops. Each turn opens a parenthesis, and the tile fails a compile nested 256 deep (#5373), or a
+    // struct body (struct nesting depth exceeded), or a control-stack entry; at those caps the deepest case measured,
+    // 254 nested statement expressions, used 4 MB of stack.
+    {
+        .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
+        .anchored = true,
+    },
+    // A compositional header variant's replay (c_wavefront_pp.c): each turn pushes an include frame in
+    // wf_hdr_cont_start_cold, which fails the compile at BUSTER_WF_MAX_INC_DEPTH (64) frames.
+    { .functions = BUSTER_S8_INIT("wf_hdr_apply_replay_cold wf_hdr_cont_advance_cold wf_hdr_cont_start_cold") },
+    // Macro expansion inside a #if line's atom (c_wavefront_pp.c): one level per macro, counted in the depth argument
+    // and refused at BUSTER_WF_IFX_MAX_DEPTH (16), past which the general evaluator takes the line.
+    { .functions = BUSTER_S8_INIT("wf_ifx_expand wf_ifx_invoke") },
+    // A #if atom's expression parser (c_wavefront_pp.c): unary operators and parentheses nest one level each, refused
+    // at a depth of 64, and every call takes one of the expansion's at most BUSTER_WF_IFX_MAX_TOKS (128) tokens or
+    // stops; past either the general evaluator takes the line.
+    { .functions = BUSTER_S8_INIT("wf_ifx_parse_expr wf_ifx_parse_unary") },
+    // A #if line whose expansion fills the stack buffers (c_wavefront_pp.c): wf_pp_eval_if_regrown_cold expands it
+    // again with regrow false, so the cycle runs once at most.
+    { .functions = BUSTER_S8_INIT("wf_pp_eval_if_expanded wf_pp_eval_if_regrown_cold") },
+    // Macro expansion in the text (c_wavefront_pp.c): every turn of the cycle passes through wf_pp_exec_mac_soa, and
+    // between two of its frames either one more macro is marked active, refused at 16 (active_ids' length), or one
+    // more of the 16 prescan scratch buffers is taken (scr_depth, refused at 16), so it nests 32 turns deep at most;
+    // a refusal hands the line to the general expander.
+    { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold") },
 };
 
 typedef struct CallGraphInput CallGraphInput;
@@ -1284,8 +1322,14 @@ static CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inpu
                 uint64_t entry = allowed_count;
                 for (uint64_t a = 0; a < allowed_count; a += 1)
                 {
-                    bool matches = call_graph_allowed_count(allowed[a].functions) == size;
-                    for (uint32_t m = component_begin[component]; matches && m < component_begin[component + 1]; m += 1)
+                    bool matches = allowed[a].anchored || call_graph_allowed_count(allowed[a].functions) == size;
+                    uint64_t anchors = 0;
+                    for (uint32_t m = component_begin[component]; allowed[a].anchored && m < component_begin[component + 1]; m += 1)
+                    {
+                        anchors += call_graph_allowed_occurrences(allowed[a].functions, names[members[m]]) != 0;
+                    }
+                    matches = matches && (!allowed[a].anchored || anchors == call_graph_allowed_count(allowed[a].functions));
+                    for (uint32_t m = component_begin[component]; matches && !allowed[a].anchored && m < component_begin[component + 1]; m += 1)
                     {
                         uint64_t occurrences = 0;
                         for (uint32_t other = component_begin[component]; other < component_begin[component + 1]; other += 1)
@@ -1625,6 +1669,12 @@ static CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inpu
 
 static int run_check_call_graph(int argc, char** argv)
 {
+    const bool wavefront = argc > 0 && strcmp(argv[0], "--wavefront") == 0;
+    if (wavefront)
+    {
+        argc -= 1;
+        argv += 1;
+    }
     Arena arena = arena_reserve(BUSTER_CALL_GRAPH_ARENA_CAPACITY);
     CallGraphInput* inputs = BUSTER_ARENA_PUSH_ARRAY(&arena, CallGraphInput, (uint64_t)argc + 1);
     bool valid = argc > 0 && inputs != 0;
@@ -1668,11 +1718,13 @@ static int run_check_call_graph(int argc, char** argv)
     int result = 1;
     if (argc == 0)
     {
-        fprintf(stderr, "usage: check-call-graph FILE.ll...\n");
+        fprintf(stderr, "usage: check-call-graph [--wavefront] FILE.ll...\n");
     }
     else if (valid)
     {
-        const CallGraphResult check = call_graph_check(&arena, inputs, (uint32_t)argc, call_graph_allowed, BUSTER_ARRAY_LENGTH(call_graph_allowed));
+        const CallGraphAllowed* const allowed = wavefront ? call_graph_wavefront_allowed : call_graph_allowed;
+        const uint64_t allowed_count = wavefront ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_allowed) : BUSTER_ARRAY_LENGTH(call_graph_allowed);
+        const CallGraphResult check = call_graph_check(&arena, inputs, (uint32_t)argc, allowed, allowed_count);
         fwrite(check.report.pointer, 1, check.report.length, stdout);
         if (check.full)
         {

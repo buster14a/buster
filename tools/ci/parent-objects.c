@@ -1601,7 +1601,7 @@ static bool publish_objects(void)
     format_text(cmake_directory, sizeof(cmake_directory), "%s/CMakeFiles", tree_path);
     format_text(codegen_directory, sizeof(codegen_directory), "%s/Release/codegen", tree_path);
     bool has_codegen = directory_exists(codegen_directory);
-    char* find_arguments[16];
+    char* find_arguments[24];
     size_t count = 0;
     find_arguments[count++] = "find";
     find_arguments[count++] = cmake_directory;
@@ -1617,6 +1617,9 @@ static bool publish_objects(void)
     find_arguments[count++] = "-o";
     find_arguments[count++] = "-path";
     find_arguments[count++] = "*/Release/codegen/main_unit_*/part*.o";
+    find_arguments[count++] = "-o";
+    find_arguments[count++] = "-path";
+    find_arguments[count++] = "*/CMakeFiles/buster-ld.dir/Release/src/buster/compiler/buster_ld.c.o";
     find_arguments[count++] = ")";
     find_arguments[count++] = "-print0";
     find_arguments[count] = NULL;

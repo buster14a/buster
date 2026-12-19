@@ -76,6 +76,51 @@ static int status_value(int raw)
     return raw < 0 ? 1 : WIFEXITED(raw) ? WEXITSTATUS(raw) : WIFSIGNALED(raw) ? 128 + WTERMSIG(raw) : 1;
 }
 
+static pid_t start_sh(const char* format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    char* command = NULL;
+    int size = vasprintf(&command, format, arguments);
+    va_end(arguments);
+    pid_t child = fork();
+    if (child == 0)
+    {
+        if (size >= 0 && command != NULL)
+        {
+            execlp("sh", "sh", "-c", command, (char*)NULL);
+        }
+        _exit(127);
+    }
+    free(command);
+    return child;
+}
+
+static int wait_status(pid_t child)
+{
+    int raw = 0;
+    int result = 1;
+    bool done = false;
+    while (!done)
+    {
+        pid_t waited = child > 0 ? waitpid(child, &raw, 0) : -1;
+        if (waited == child)
+        {
+            result = status_value(raw);
+            done = true;
+        }
+        else if (waited < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        else
+        {
+            done = true;
+        }
+    }
+    return result;
+}
+
 static int sh(const char* format, ...)
 {
     va_list arguments;
@@ -2119,6 +2164,9 @@ static void run_qualification_checks(void)
         export_env("DCO_RESULT", "success");
         export_env("EVIDENCE_RESULT", "success");
         export_env("GLUE_RESULT", "success");
+        export_env("GLUE_SELECTED", "true");
+        export_env("PERFORMANCE_RESULT", "success");
+        export_env("PERFORMANCE_SELECTED", "true");
         export_env("ANALYZER_RESULT", "success");
         export_env("TEST_RESULT", "success");
         export_env("FUZZ_RESULT", fuzz);
@@ -2156,13 +2204,23 @@ int main(int argc, char** argv)
     }
     format_text(work, sizeof(work), "%s", template);
     atexit(cleanup_fixture);
+    char reader_cache[4096];
+    format_text(reader_cache, sizeof(reader_cache), "%s/reader-cache", work);
+    if (setenv("BENCH_READER_CACHE", reader_cache, 1) != 0)
+    {
+        return 1;
+    }
+    char sanitizer[4096];
+    format_text(sanitizer, sizeof(sanitizer), "%s/bench-sanitize", work);
+    pid_t sanitize_build = start_sh("cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/bench.c -o \"%s\"", sanitizer);
     char bench[4096];
     format_text(bench, sizeof(bench), "%s/bench", work);
     must(sh("cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/bench.c -o \"%s\"", bench), "compile bench");
     must(sh("\"%s\" --self-test --root \"%s\"", bench, root), "bench self-test");
-    char sanitizer[4096];
-    format_text(sanitizer, sizeof(sanitizer), "%s/bench-sanitize", work);
-    must(sh("cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/bench.c -o \"%s\"", sanitizer), "compile sanitized bench");
+    if (wait_status(sanitize_build) != 0)
+    {
+        fail_fixture("the sanitized bench build failed");
+    }
     const char* asan = getenv("ASAN_OPTIONS");
     if (asan == NULL || asan[0] == 0)
     {

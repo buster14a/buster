@@ -625,11 +625,10 @@ static void build_full_jobs(const char* path, const char* odd, const char* concl
         fail("cannot write %s", path);
     }
     fputs("{\"jobs\":[", file);
-    fputs("{\"name\":\"Tests on Ubuntu 26.04 (native, none, O3) / Vector draw 1, candidate 2 (Clang 23, none, O3)\",\"status\":\"completed\",\"conclusion\":\"success\"},", file);
-    if (strcmp(odd, "native") != 0)
+    if (strcmp(odd, "performance") != 0)
     {
-        fprintf(file, "{\"name\":\"Tests on Ubuntu 26.04 (native, none, O3) / Vector row verdict (Clang 23, none, O3)\",\"status\":\"completed\",\"conclusion\":\"%s\"},",
-                strcmp(odd, "native-failed") == 0 ? "failure" : "success");
+        fprintf(file, "{\"name\":\"First-party performance readers\",\"status\":\"completed\",\"conclusion\":\"%s\"},",
+                strcmp(odd, "performance-failed") == 0 ? "failure" : "success");
     }
     fputs("{\"name\":\"Tests on Ubuntu 26.04 (vector, none address thread memory, O3) / Tests on Ubuntu 26.04 (Clang 23, ${{ inputs.host_arch }}, ${{ inputs.sanitizer }}, O${{ inputs.optimization }}, shard ${{ matrix.shard }} of ${{ inputs.shards }})\",\"status\":\"completed\",\"conclusion\":\"skipped\"},", file);
     fputs("{\"name\":\"Tests on Ubuntu 26.04 (vector, none address thread memory, O3) / Vector draw 1, candidate 3 (Clang 23, none address thread memory, O3)\",\"status\":\"completed\",\"conclusion\":\"success\"},", file);
@@ -1907,6 +1906,7 @@ int main(void)
     char jobs_9103[PATH_MAX];
     char jobs_9104[PATH_MAX];
     char jobs_9105[PATH_MAX];
+    char jobs_9106[PATH_MAX];
     format_text(calls_log, sizeof(calls_log), "%s/calls.log", fixtures);
     format_text(coverage_log, sizeof(coverage_log), "%s/coverage.log", work);
     format_text(full_raw, sizeof(full_raw), "%s/fulljobs.raw", work);
@@ -1916,11 +1916,13 @@ int main(void)
     format_text(jobs_9103, sizeof(jobs_9103), "%s/jobs-9103.json", fixtures);
     format_text(jobs_9104, sizeof(jobs_9104), "%s/jobs-9104.json", fixtures);
     format_text(jobs_9105, sizeof(jobs_9105), "%s/jobs-9105.json", fixtures);
+    format_text(jobs_9106, sizeof(jobs_9106), "%s/jobs-9106.json", fixtures);
     build_full_jobs(full_raw, "", "success");
     jobs_response(full_raw, "9100", jobs_9100);
     coverage_case("9100", 0, NULL);
     expect_line(coverage_log, "coverage\tcomplete", "a full candidate's coverage is complete");
-    expect_line(coverage_log, "native\tnone\tok", "the native plain row, by its verdict");
+    expect_line(coverage_log, "performance\tFirst-party performance readers\tok", "the performance readers, by their job");
+    expect_no_match(coverage_log, "^native\t", "no native plain row is the contract's since #5464");
     expect_no_match(coverage_log, "^row\t", "no sharded row is the contract's since #2924");
     expect_no_match(coverage_log, "^row\tnative memory", "a retired native sanitizer row is no row of the contract");
     expect_line(coverage_log, "auxiliary\tbuild\tcalled\tok\t4", "a called auxiliary workflow, every job of it, its draws' too");
@@ -1933,7 +1935,7 @@ int main(void)
     coverage_case("9100", 0, NULL);
     expect_match(summary_path, "Merge-queue coverage", "and the summary says so");
     expect_count(calls_log, "actions/runs/9100/jobs", 1, "a complete set is read once");
-    const char* odd_values[] = { "native:", "native-failed:", "vector:", "vector-failed:", "fuzz:", "build-failed:" };
+    const char* odd_values[] = { "performance:", "performance-failed:", "vector:", "vector-failed:", "fuzz:", "build-failed:" };
     for (size_t i = 0; i < 6; i += 1)
     {
         char odd[64];
@@ -1961,10 +1963,16 @@ int main(void)
     build_full_jobs(full_raw, "", "success");
     char raw_extra[PATH_MAX];
     format_text(raw_extra, sizeof(raw_extra), "%s/fulljobs-extra.raw", work);
-    jq_transform(".jobs = [{\"name\":\"Tests on Ubuntu 26.04 (native, none, O3) / Vector row verdict (Clang 24, none, O3)\",\"status\":\"completed\",\"conclusion\":\"success\"}] + .jobs", full_raw, raw_extra);
+    jq_transform(".jobs = [{\"name\":\"First-party performance readers\",\"status\":\"completed\",\"conclusion\":\"success\"}] + .jobs", full_raw, raw_extra);
     jobs_response(raw_extra, "9101", jobs_9101);
     coverage_case("9101", 1, NULL);
-    expect_line(coverage_log, "native\tnone\tmore than one verdict", "two native verdicts are no coverage");
+    expect_match(coverage_log, "nightly: invalid fact on line", "two readers' jobs are no coverage");
+    expect_match(coverage_log, "::error title=Merge-queue coverage", "and says so");
+    build_full_jobs(full_raw, "", "success");
+    jq_transform(".jobs = [{\"name\":\"Tests on Ubuntu 26.04 (native, none, O3) / Vector row verdict (Clang 23, none, O3)\",\"status\":\"completed\",\"conclusion\":\"failure\"}] + .jobs", full_raw, raw_extra);
+    jobs_response(raw_extra, "9106", jobs_9106);
+    coverage_case("9106", 0, NULL);
+    expect_line(coverage_log, "coverage\tcomplete", "a native plain verdict counts for nothing");
     build_full_jobs(full_raw, "", "success");
     jq_transform(".jobs = [{\"name\":\"Tests on Ubuntu 26.04 (x86-64, none, O3) / Tests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)\",\"status\":\"completed\",\"conclusion\":\"failure\"}] + .jobs", full_raw, raw_extra);
     jobs_response(raw_extra, "9103", jobs_9103);

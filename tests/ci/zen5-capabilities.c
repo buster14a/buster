@@ -102,7 +102,9 @@ int main(void)
     snprintf(environment, sizeof(environment), "%s/environment.tsv", work);
     snprintf(options, sizeof(options), "%s/options.log", work);
     snprintf(unsafe, sizeof(unsafe), "%s/unsafe.log", work);
-    const char *flags = "-std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -march=x86-64 -mtune=generic";
+    char flags[8192];
+    snprintf(flags, sizeof(flags),
+        "-std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -I'%s/src' -march=x86-64 -mtune=generic", root);
     bool ok = sh("%s %s -DBUSTER_ZEN5_CAPABILITIES_TEST '%s' -o '%s'", compiler, flags, source, fixtures) == 0 &&
               sh("'%s'", fixtures) == 0 &&
               sh("%s %s '%s' -o '%s'", compiler, flags, source, probe) == 0;

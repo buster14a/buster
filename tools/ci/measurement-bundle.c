@@ -111,7 +111,6 @@ static bool bundle_identity(PerfBytes text, BundleIdentity* identity)
         "base_tree",
         "target",
         "config",
-        "bake",
         "toolchain",
         "sysroot",
         "harness",
@@ -146,20 +145,19 @@ static bool bundle_identity(PerfBytes text, BundleIdentity* identity)
     valid = valid && offset == text.size;
     if (valid)
     {
-        valid = bundle_is(values[0], "buster-zen5-bundle-v2") && bundle_is(values[1], "1421805693") &&
+        valid = bundle_is(values[0], "buster-zen5-bundle-v3") && bundle_is(values[1], "1421805693") &&
                 bundle_number(values[2]) && bundle_number(values[3]) && bundle_hex(values[4], 40) && bundle_hex(values[5], 40) &&
-                bundle_is(values[8], "znver5") && bundle_is(values[9], "Release") && bundle_is(values[10], "deferred") &&
-                bundle_hex(values[11], 64) && bundle_hex(values[12], 64) && bundle_hex(values[13], 40) &&
-                bundle_hex(values[14], 64);
+                bundle_is(values[8], "znver5") && bundle_is(values[9], "Release") && bundle_hex(values[10], 64) &&
+                bundle_hex(values[11], 64) && bundle_hex(values[12], 40) && bundle_hex(values[13], 64);
         identity->base = !bundle_is(values[6], "none");
         valid = valid && (identity->base ? bundle_hex(values[6], 40) && bundle_hex(values[7], 40) : bundle_is(values[7], "none"));
         if (valid)
         {
-            memcpy(identity->harness, values[13].data, 40);
+            memcpy(identity->harness, values[12].data, 40);
             identity->harness[40] = 0;
-            memcpy(identity->toolchain, values[11].data, 64);
+            memcpy(identity->toolchain, values[10].data, 64);
             identity->toolchain[64] = 0;
-            memcpy(identity->sysroot, values[12].data, 64);
+            memcpy(identity->sysroot, values[11].data, 64);
             identity->sysroot[64] = 0;
         }
     }

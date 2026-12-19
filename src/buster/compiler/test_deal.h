@@ -8,9 +8,9 @@
 // run every item once. The runner's shards also have a deal that simulates each shard's schedule
 // (test_deal_scheduled), for costs that name the runner's CPUs (#2031), and its memory where they name it too, and the
 // order in which it then starts a shard's items (test_deal_run_order, #2658).
-#ifndef BUSTER_TEST_DEAL_INCLUDED
-#define BUSTER_TEST_DEAL_INCLUDED
+#pragma once
 
+#include <buster/base.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -18,7 +18,7 @@
 // takes `count` entries and `loads` min(bins, count) of scratch. While fewer than `count` items have been dealt, one of
 // the first `count` bins has none and so weighs the least, the first such weighing no more than any bin after it: no item
 // goes past them, so the loads need room for those alone, however many bins are asked for.
-static inline __attribute__((unused)) void test_deal(const uint64_t* weights, uint64_t count, uint64_t bins, uint64_t* order, uint64_t* loads, uint64_t* assigned)
+static inline BUSTER_MAYBE_UNUSED void test_deal(const uint64_t* weights, uint64_t count, uint64_t bins, uint64_t* order, uint64_t* loads, uint64_t* assigned)
 {
     const uint64_t used = bins < count ? bins : count;
     for (uint64_t i = 0; i < count; i += 1)
@@ -56,7 +56,7 @@ static inline __attribute__((unused)) void test_deal(const uint64_t* weights, ui
 // MSan and TSan rows' longest shards). The widest first fill the runner alone one after another, and the items of one
 // CPU then fill it together, the longest first, so that the last to end are short. It depends on the weights and the
 // widths alone, never on the machine.
-static inline __attribute__((unused)) void test_deal_run_order(const uint64_t* weights, const uint64_t* held, uint64_t count, uint64_t* run)
+static inline BUSTER_MAYBE_UNUSED void test_deal_run_order(const uint64_t* weights, const uint64_t* held, uint64_t count, uint64_t* run)
 {
     for (uint64_t i = 0; i < count; i += 1)
     {
@@ -74,7 +74,7 @@ static inline __attribute__((unused)) void test_deal_run_order(const uint64_t* w
 // Whether an item of `peak` memory may start beside `running` items that hold `used` of a `budget` (#2031): always
 // alone, so that an item past the budget still runs; beside others, only within it. A budget of 0 is no limit, and an
 // item of no known peak (0) holds none.
-static inline __attribute__((unused)) bool test_deal_memory_fits(uint64_t peak, uint64_t used, uint64_t running, uint64_t budget)
+static inline BUSTER_MAYBE_UNUSED bool test_deal_memory_fits(uint64_t peak, uint64_t used, uint64_t running, uint64_t budget)
 {
     return budget == 0 || running == 0 || (used <= budget && peak <= budget - used);
 }
@@ -86,7 +86,7 @@ static inline __attribute__((unused)) bool test_deal_memory_fits(uint64_t peak, 
 // whose bin is another, or none (UINT64_MAX), aren't run. `ends`, `holds` and `memories` take `cpus` entries of
 // scratch: each running item holds a CPU at least. Without peaks (null), or with a budget of 0, memory doesn't bound the
 // schedule.
-static inline __attribute__((unused)) uint64_t test_deal_makespan(const uint64_t* weights, const uint64_t* held, const uint64_t* peaks, uint64_t count, const uint64_t* run, const uint64_t* assigned, uint64_t bin, uint64_t cpus, uint64_t budget, uint64_t* ends, uint64_t* holds, uint64_t* memories)
+static inline BUSTER_MAYBE_UNUSED uint64_t test_deal_makespan(const uint64_t* weights, const uint64_t* held, const uint64_t* peaks, uint64_t count, const uint64_t* run, const uint64_t* assigned, uint64_t bin, uint64_t cpus, uint64_t budget, uint64_t* ends, uint64_t* holds, uint64_t* memories)
 {
     uint64_t running = 0;
     uint64_t free_cpus = cpus;
@@ -149,7 +149,7 @@ static inline __attribute__((unused)) uint64_t test_deal_makespan(const uint64_t
 // peaks[i] its memory, of the runner's `budget` (null, or a budget of 0, for no memory bound). It depends on these and
 // the bins alone, never on the machine. `order`, `run` and `assigned` take `count` entries, `loads` min(bins, count),
 // `ends`, `holds` and `memories` `cpus`; at most min(bins, count) bins are used, as test_deal's.
-static inline __attribute__((unused)) void test_deal_scheduled(const uint64_t* weights, const uint64_t* held, const uint64_t* peaks, uint64_t count, uint64_t bins, uint64_t cpus, uint64_t budget, uint64_t first, uint64_t* order, uint64_t* run,
+static inline BUSTER_MAYBE_UNUSED void test_deal_scheduled(const uint64_t* weights, const uint64_t* held, const uint64_t* peaks, uint64_t count, uint64_t bins, uint64_t cpus, uint64_t budget, uint64_t first, uint64_t* order, uint64_t* run,
                                                                uint64_t* loads, uint64_t* assigned, uint64_t* ends, uint64_t* holds, uint64_t* memories)
 {
     const uint64_t used = bins < count ? bins : count;
@@ -186,5 +186,3 @@ static inline __attribute__((unused)) void test_deal_scheduled(const uint64_t* w
         loads[best] += weights[item];
     }
 }
-
-#endif

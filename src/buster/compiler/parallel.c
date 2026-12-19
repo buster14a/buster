@@ -67,7 +67,7 @@
 // ParallelOutput and parallel_output_write, parallel_reap, parallel_stop, parallel_run), and the command
 // (run_parallel_command).
 
-#include "buster/compiler/test_deal.h"
+#include <buster/compiler/test_deal.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>

@@ -71,7 +71,6 @@ set(BUSTER_SANITIZER "" CACHE STRING "none, address, undefined, thread or memory
 set(BUSTER_SANITIZER_OPTIMIZATION 3 CACHE STRING "A sanitizer build's Release optimization level: 1, 2 or 3")
 set(BUSTER_FUZZ_AVAILABLE 0 CACHE STRING "1 builds in libFuzzer and the --fuzz driver")
 set(BUSTER_FUZZ_ENTRY "" CACHE FILEPATH "The fuzzing entry's C file (src/buster/compiler/fuzz.c when empty)")
-set(BUSTER_BAKE 1 CACHE STRING "0 leaves the backend's tables to be built when the executable runs")
 set(BUSTER_OMIT_BENCHMARKS 0 CACHE STRING "1 leaves the benchmark units a sanitizer tree leaves out of every configuration's executable (a -nobench tree)")
 set(BUSTER_PARALLEL_CODEGEN auto CACHE STRING "auto, 1 or 0: the two longest Release units' native code, and Develop's units, in parallel parts")
 set(BUSTER_CI_OBJECT_LAUNCHER "" CACHE FILEPATH "Verified first-parent object launcher for hosted sanitizer products")
@@ -340,16 +339,16 @@ function(buster_link target)
     endif()
 endfunction()
 
-# The post-link step (cmake/BusterPostLink.cmake) of `target`'s linked file into `output`: the backend's tables baked
-# in, and the stack canary's absence checked in OBJECTS, the objects it links of the compiler's own code. ARGUMENTS go
+# The post-link step (cmake/BusterPostLink.cmake) of `target`'s linked file into `output`: a copy, with the stack
+# canary's absence checked in OBJECTS, the objects it links of the compiler's own code. ARGUMENTS go
 # to the step, which also depends on DEPENDS.
 function(buster_post_link target output)
     cmake_parse_arguments(PARSE_ARGV 2 post "" "" "ARGUMENTS;DEPENDS;OBJECTS")
     add_custom_command(OUTPUT "${output}"
-        COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_FILE:${target}>" "-DOUTPUT=${output}" "-DBAKE=${buster_bake}"
+        COMMAND "${CMAKE_COMMAND}" "-DINPUT=$<TARGET_FILE:${target}>" "-DOUTPUT=${output}"
             "-DNM=${BUSTER_NM}" "-DOBJECTS=${post_OBJECTS}" ${post_ARGUMENTS} -P "${CMAKE_SOURCE_DIR}/cmake/BusterPostLink.cmake"
         DEPENDS ${target} "${CMAKE_SOURCE_DIR}/cmake/BusterPostLink.cmake" ${post_DEPENDS}
-        COMMENT "Baking and checking ${target}'s executable"
+        COMMENT "Checking ${target}'s executable"
         VERBATIM)
 endfunction()
 
@@ -403,6 +402,10 @@ function(buster_compile_commands target)
 endfunction()
 buster_compile_commands(compiler)
 
+# buster-ld, the linker's executable (docs/commands/driver.md): one unity unit with the compiler's host ISA, sanitizer,
+# optimization, linker and launcher. build.sh builds it with the compiler in Release, outside fuzzing trees, and
+# publishes it as build/buster-ld, so that the correctness inventory runs the configuration's own (#5465). It is out
+# of `all` because it is one whole -O3 unit: in Develop it took an edit of foreign.c from 4 s to 25 s.
 add_executable(buster-ld EXCLUDE_FROM_ALL src/buster/compiler/buster_ld.c)
 buster_unit_options(buster-ld "")
 set_target_properties(buster-ld PROPERTIES
@@ -413,6 +416,7 @@ target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_fla
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
 
 add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/compiler/buster_ld_client.c)
+target_include_directories(buster-ldc PRIVATE "${CMAKE_SOURCE_DIR}/src")
 set_target_properties(buster-ldc PROPERTIES
     LINKER_LANGUAGE C
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
@@ -511,6 +515,13 @@ foreach(index IN LISTS order)
     endif()
     buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
 endforeach()
+# The wavefront engine's two drivers, each a unity build of the engine with its own main (docs/commands/wavefront.md),
+# checked one at a time against the engine's own allowlist (#5365).
+foreach(driver wf_cc wf_driver)
+    buster_capture(tools/wavefront/${driver}.c "${call_graph}/wavefront/${driver}.ll")
+endforeach()
+# buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
+buster_capture(src/buster/compiler/buster_ld.c "${call_graph}/buster-ld/buster_ld.ll")
 add_custom_target(call-graph-ir DEPENDS ${captures})
 add_custom_target(check-call-graph
     COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=${compiler}" "-DIR=${call_graph}"
@@ -537,12 +548,10 @@ set(settings_environment
     "BUSTER_SANITIZER_OPTIMIZATION=${BUSTER_SANITIZER_OPTIMIZATION}"
     "BUSTER_FUZZ_AVAILABLE=${BUSTER_FUZZ_AVAILABLE}"
     "BUSTER_FUZZ_ENTRY=${BUSTER_FUZZ_ENTRY}"
-    "BUSTER_BAKE=${BUSTER_BAKE}"
     "BUSTER_OMIT_BENCHMARKS=${BUSTER_OMIT_BENCHMARKS}"
     "BUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN}")
-add_test(NAME baked-tables COMMAND "${compiler}" test-baked-tables)
 add_test(NAME parallel-runner COMMAND "${compiler}" test-parallel)
-set_tests_properties(baked-tables parallel-runner PROPERTIES LABELS build)
+set_tests_properties(parallel-runner PROPERTIES LABELS build)
 add_test(NAME correctness COMMAND "${compiler}" parallel --timeout 600 "${CMAKE_SOURCE_DIR}/tools/ci/correctness.tests"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 set_tests_properties(correctness PROPERTIES LABELS correctness RUN_SERIAL TRUE TIMEOUT 21600

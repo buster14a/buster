@@ -4,8 +4,7 @@
 // The output options shared by the C driver and link-foreign. Input ordering and library state belong to each
 // caller. Arguments are borrowed NUL-terminated OS strings; retained paths are bounded slices, joined once after
 // parsing. No option is accepted speculatively: false means the caller must handle it or diagnose it.
-#ifndef BUSTER_LINKER_OPTIONS_INCLUDED
-#define BUSTER_LINKER_OPTIONS_INCLUDED
+#pragma once
 
 #include <stdlib.h>
 
@@ -693,5 +692,3 @@ static void linker_options_diagnose(const LinkerOptions* options, const char* pr
                 options->error_value != NULL ? " " : "", options->error_value != NULL ? options->error_value : "");
     }
 }
-
-#endif

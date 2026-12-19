@@ -37,6 +37,7 @@
 // reads from memory for a reference, where this one is 36 MB and two.
 //
 // foreign_debug.c includes this file.
+#include <buster/base.h>
 
 // A section whose strings are merged: its bytes (the input's, or what the streams pass decompressed), its map's
 // index, and what the passes keep of it.
@@ -219,7 +220,7 @@ BUSTER_INLINE void foreign_debug_string_prefetch_bytes(const uint8_t* p, uint64_
     _mm_prefetch((const char*)p, _MM_HINT_T0);
     _mm_prefetch((const char*)(p + off1), _MM_HINT_T0);
     _mm_prefetch((const char*)(p + off2), _MM_HINT_T0);
-    if (__builtin_expect(total_len > 192, 0))
+    if (BUSTER_UNLIKELY(total_len > 192))
     {
         _mm_prefetch((const char*)(p + 192), _MM_HINT_T0);
     }
@@ -457,7 +458,7 @@ __attribute__((noinline)) static uint32_t foreign_debug_string_scan_tile(const u
         carry = _kshiftri_mask64(n1, 63);
         const uint64_t s0_bits = _cvtmask64_u64(s0);
         const uint32_t c0 = (uint32_t)__builtin_popcountll(s0_bits);
-        if (__builtin_expect(c0 <= 16, 1))
+        if (BUSTER_LIKELY(c0 <= 16))
         {
             const __m512i packed = _mm512_maskz_compress_epi8(s0, numbers);
             const __m512i offsets = _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), base0);
@@ -476,7 +477,7 @@ __attribute__((noinline)) static uint32_t foreign_debug_string_scan_tile(const u
         tile_idx += c0;
         const uint64_t s1_bits = _cvtmask64_u64(s1);
         const uint32_t c1 = (uint32_t)__builtin_popcountll(s1_bits);
-        if (__builtin_expect(c1 <= 16, 1))
+        if (BUSTER_LIKELY(c1 <= 16))
         {
             const __m512i packed = _mm512_maskz_compress_epi8(s1, numbers);
             const __m512i offsets = _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), base1);
@@ -509,7 +510,7 @@ __attribute__((noinline)) static uint32_t foreign_debug_string_scan_tile(const u
             index_entries[w / 2] = found_offset + tile_idx;
         }
         const uint32_t count = (uint32_t)__builtin_popcountll((uint64_t)starts);
-        if (__builtin_expect(count <= 16, 1))
+        if (BUSTER_LIKELY(count <= 16))
         {
             const __m512i packed = _mm512_maskz_compress_epi8(starts, numbers);
             const __m512i offsets = _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), base0);

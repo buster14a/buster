@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // One bounded command for campaign.c. The single-threaded caller owns no other children. Like build-budget.c,
 // the supervisor adopts escaped grandchildren and reaps every descendant before returning to the lock owner.
-#ifndef BUSTER_CAMPAIGN_PROCESS_H
-#define BUSTER_CAMPAIGN_PROCESS_H
+#pragma once
+
+#include <buster/base.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -36,7 +37,7 @@ static volatile sig_atomic_t campaign_process_owner;
 
 static void campaign_process_parent_exited(int number)
 {
-    (void)number;
+    BUSTER_UNUSED(number);
     // Linux also sends the parent-death signal when the thread that forked us exits. The runner's process can still
     // own this step through another thread. Only loss of the parent process cancels the command.
     if (getppid() != campaign_process_owner)
@@ -369,5 +370,3 @@ static CampaignProcessResult campaign_process_run(char** arguments, const char* 
     }
     return result;
 }
-
-#endif

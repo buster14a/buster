@@ -24,7 +24,7 @@
 #include <sys/stat.h>
 
 #include "host_isa.h"
-#include "buster/compiler/string8.h"
+#include <buster/compiler/string8.h>
 
 #define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)
 #define BUSTER_S8_INIT(literal) { literal, BUSTER_COMPILE_TIME_STRING_LENGTH(literal) }
@@ -36,36 +36,35 @@
 #undef BUSTER_EXECUTABLE_UNIT
 #endif
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/x86_64_encoder.c"
-#pragma clang diagnostic pop
 
-#include "buster/compiler/lane.c"
-#include "buster/compiler/link.c"
-#include "buster/compiler/object_writer.c"
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
-#include "buster/compiler/executable.c"
-#include "buster/compiler/inflate.c"
-#include "buster/compiler/zstd_decompress.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/executable.c>
+#include <buster/compiler/inflate.c>
+#include <buster/compiler/zstd_decompress.c>
 #define BUSTER_LD_DAEMON 1
-#include "buster/compiler/foreign.c"
-#include "buster/compiler/foreign_unwind.c"
-#include "buster/compiler/foreign_gc.c"
-#include "buster/compiler/foreign_link.c"
-#include "buster/compiler/foreign_gc_link.c"
-#include "buster/compiler/foreign_unwind_dedup.c"
+// The resolution's shared arena, 64 GiB as the link's own (foreign_driver.c) rather than link-foreign's 1 TiB: the
+// daemon keeps each cached link's arenas, and their reservations, not their pages, bound how many it keeps (#5397: on
+// the 9700X 1 TiB a link left room for about 85 entries in the address space the daemon allows itself).
+#define BUSTER_FOREIGN_ARENA_BYTES (1ull << 36)
+#include <buster/compiler/foreign.c>
+#include <buster/compiler/foreign_unwind.c>
+#include <buster/compiler/foreign_gc.c>
+#include <buster/compiler/foreign_link.c>
+#include <buster/compiler/foreign_gc_link.c>
+#include <buster/compiler/foreign_unwind_dedup.c>
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/foreign_unwind_dedup_link.c"
+#include <buster/compiler/foreign_unwind_dedup_link.c>
 #pragma clang diagnostic pop
-#include "buster/compiler/foreign_strings.c"
-#include "buster/compiler/foreign_strings_link.c"
-#include "buster/compiler/foreign_relink.c"
-#include "buster/compiler/foreign_driver.c"
-#include "buster/compiler/main_response.c"
-#include "buster/compiler/buster_ld_daemon.c"
+#include <buster/compiler/foreign_strings.c>
+#include <buster/compiler/foreign_strings_link.c>
+#include <buster/compiler/foreign_relink.c>
+#include <buster/compiler/foreign_driver.c>
+#include <buster/compiler/main_response.c>
+#include <buster/compiler/buster_ld_daemon.c>
 
 #if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
 void __wrap___register_frame_info(const void* begin, void* object);
@@ -73,13 +72,13 @@ void* __wrap___deregister_frame_info(const void* begin);
 
 void __wrap___register_frame_info(const void* begin, void* object)
 {
-    (void)begin;
-    (void)object;
+    BUSTER_UNUSED(begin);
+    BUSTER_UNUSED(object);
 }
 
 void* __wrap___deregister_frame_info(const void* begin)
 {
-    (void)begin;
+    BUSTER_UNUSED(begin);
     return NULL;
 }
 #endif
@@ -112,6 +111,7 @@ int main(int argc, char** argv)
     bool is_ping = false;
     const char* socket_path = getenv("BUSTER_LD_SOCKET");
     uint32_t daemon_lanes = 0;
+    uint32_t daemon_entries = 0;
     bool mode_valid = true;
 
     for (int i = 1; mode_valid && i < argc; i += 1)
@@ -151,15 +151,26 @@ int main(int argc, char** argv)
         {
             mode_valid = buster_ld_parse_uint32(argv[i] + 8, &daemon_lanes);
         }
+        else if (strcmp(argv[i], "--entries") == 0 && i + 1 < argc)
+        {
+            mode_valid = buster_ld_parse_uint32(argv[i + 1], &daemon_entries) && daemon_entries != 0 && daemon_entries <= BUSTER_LD_LINK_LRU_MAX;
+            i += 1;
+        }
+        else if (foreign_starts_with(argv[i], "--entries="))
+        {
+            mode_valid = buster_ld_parse_uint32(argv[i] + 10, &daemon_entries) && daemon_entries != 0 && daemon_entries <= BUSTER_LD_LINK_LRU_MAX;
+        }
     }
 
+    // --entries sizes a daemon's cache of links (#5397): a link or a client request has none.
+    mode_valid = mode_valid && (daemon_entries == 0 || is_daemon);
     if (!mode_valid)
     {
-        fprintf(stderr, "buster-ld: invalid --socket or --lanes value\n");
+        fprintf(stderr, "buster-ld: invalid --socket, --lanes or --entries value (--entries takes 1 to %u, with --daemon)\n", BUSTER_LD_LINK_LRU_MAX);
     }
     else if (is_daemon)
     {
-        result = buster_ld_daemon_run(socket_path, daemon_lanes);
+        result = buster_ld_daemon_run(socket_path, daemon_lanes, daemon_entries);
     }
     else if (is_stop || is_ping)
     {
@@ -214,9 +225,9 @@ int main(int argc, char** argv)
                     }
                     stripped[scount] = 0;
                     result = run_foreign_link(scount - 1, stripped + 1);
+                    free(stripped);
                     if (BUSTER_SANITIZER_RESOURCES)
                     {
-                        free(stripped);
                         main_response_release(&main_response_arguments);
                     }
                 }

@@ -29,7 +29,7 @@
 // --only hash need no group. The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's
 // bytes differ, or a link fails.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include "host_isa.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -53,19 +53,12 @@ struct String8
     uint64_t length;
 };
 
-#include "buster/compiler/lane.c"
-// The encoder's batch widths and the variants it measures, which only its own benchmark and tests call.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/x86_64_encoder.c"
-#pragma clang diagnostic pop
-#include "buster/compiler/link.c"
-#include "buster/compiler/link_program.c"
-// The writer's runtime inputs' types (runtime.c's), whose import's relocation types are the object writer's.
-#include "buster/compiler/object_writer.c"
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
-#include "buster/compiler/executable.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/link_program.c>
+#include <buster/compiler/executable.c>
 
 #define BUSTER_EXECUTABLE_BENCHMARK_PATH_BYTES 512
 #define BUSTER_EXECUTABLE_BENCHMARK_MAX_PROGRAMS 16

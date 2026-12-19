@@ -256,6 +256,57 @@ int main(void)
         ok = ok && run("printf 'library\\n' > '%s/lib/libclang-cpp.so'", tree) == 0 &&
              run("'%s' check '%s'", tree_tool, tree) == 0;
     }
+    if (ok)
+    {
+        char wide[4096];
+        char order[4096];
+        char fake_sha[4096];
+        char changed[4096];
+        char path_value[16384];
+        snprintf(wide, sizeof(wide), "%s/wide", work);
+        snprintf(order, sizeof(order), "%s/order", work);
+        snprintf(fake_sha, sizeof(fake_sha), "%s/sha256sum", order);
+        snprintf(changed, sizeof(changed), "%s/f10", wide);
+        ok = run("mkdir -p '%s' '%s' && for index in $(seq 10 25); do printf 'file %%s\\n' \"$index\" > \"%s/f$index\"; done",
+                 wide, order, wide) == 0;
+        ok = ok && run("'%s' write '%s'", tree_tool, wide) == 0;
+        char* real_sha = cap("command -v sha256sum");
+        if (ok && real_sha != NULL)
+        {
+            char* script = NULL;
+            int length = asprintf(&script,
+                "#!/usr/bin/env bash\n"
+                "if '%s' \"$@\"; then sleep 1; exit 0; fi\n"
+                "touch '%s/failed'\n"
+                "exit 1\n", real_sha, order);
+            ok = length >= 0 && script != NULL && write_file(fake_sha, script) && run("chmod +x '%s'", fake_sha) == 0;
+            free(script);
+        }
+        else
+        {
+            ok = false;
+        }
+        free(real_sha);
+        ok = ok && write_file(changed, "FILE 10\n");
+        if (ok)
+        {
+            const char* old_path = getenv("PATH");
+            snprintf(path_value, sizeof(path_value), "%s:%s", order, old_path != NULL ? old_path : "/usr/bin:/bin");
+            setenv("PATH", path_value, 1);
+            int changed_status = run("'%s' check '%s' 2>/dev/null", tree_tool, wide);
+            setenv("PATH", old_path != NULL ? old_path : "/usr/bin:/bin", 1);
+            if (changed_status == 0)
+            {
+                fprintf(stderr, "tests/ci/caches-fixtures.c: a file changed in place was accepted when its part finished first\n");
+                ok = false;
+            }
+            else if (ok && run("test -e '%s/failed'", order) != 0)
+            {
+                fprintf(stderr, "tests/ci/caches-fixtures.c: the changed file was not checked by the first part\n");
+                ok = false;
+            }
+        }
+    }
     free(digest);
     free(first_commit);
     free(second_commit);

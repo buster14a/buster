@@ -9,7 +9,7 @@
 // Usage: build/compiler benchmark-foreign [--functions LIST] [--filler N] [--seed N] [--lanes LIST] [--cpus LIST]
 //                                         [--runs N] [--directory PATH] [--kinds LIST] [--linkers] [--keep]
 //
-// The programs are link_program.c's that call libc, written as objects by the object writer, 200 workers per unit as
+// The programs are link_program.c's that call libc, assembled by clang into objects, 200 workers per unit as
 // synth's translation units have: by default one worker and 2,000 (about hello world's and tcc's outputs), and one of
 // synth's shape, 102,400 workers in 512 units with up to 64 filler instructions each; or with --functions, a program of
 // each count of workers, of up to --filler (8) filler instructions each. Each is resolved as GCC's driver links it
@@ -30,7 +30,7 @@
 // exit status is 1 if the arguments are invalid, a program can't be made, or a resolution fails or differs between the
 // paths.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include "host_isa.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -60,18 +60,12 @@ struct String8
 
 extern char** environ;
 
-// The encoder's other entry points serve its own tests and benchmark: the generated programs use x86_encode alone.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/x86_64_encoder.c"
-#pragma clang diagnostic pop
-#include "buster/compiler/lane.c"
-#include "buster/compiler/link.c"
-#include "buster/compiler/link_program.c"
-#include "buster/compiler/object_writer.c"
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
-#include "buster/compiler/foreign.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/link_program.c>
+#include <buster/compiler/foreign.c>
 
 #define BUSTER_FOREIGN_BENCHMARK_RUNS 21
 #define BUSTER_FOREIGN_BENCHMARK_LINKER_RUNS 11
@@ -697,27 +691,16 @@ int run_foreign_benchmark(int argc, char** argv)
         LinkProgram program;
         const uint64_t mark = arena.length;
         char** paths = BUSTER_ARENA_PUSH_ARRAY(&arena, char*, options.units + 1);
+        options.files_only = true;
         bool made = paths != 0 && link_program_generate(&program, options);
-        ObjectUnits units;
-        ObjectSymbols symbols;
-        made = made && object_prepare(&units, &program.link, options.units, &arena) && object_map_symbols(&symbols, &program.link, &arena);
         uint64_t object_bytes = 0;
         for (uint32_t u = 0; made && u < options.units; u += 1)
         {
             paths[u] = arena_push(&arena, BUSTER_FOREIGN_BENCHMARK_PATH_BYTES, 1);
             snprintf(paths[u], BUSTER_FOREIGN_BENCHMARK_PATH_BYTES, "%s/p%u_u%u.o", work, p, u);
-            const uint64_t before = arena.length;
-            const ObjectOptions object_options = { 0 };
-            char source[32];
-            snprintf(source, sizeof(source), "u%u.c", u);
-            const String8 source_name = {
-                .pointer = source,
-                .length = strlen(source),
-            };
-            const Object object = object_build(&program.link, &units, &symbols, u, object_options, source_name, &arena);
-            made = object.error == OBJECT_ERROR_NONE && object_write_file(paths[u], object.bytes, object.size) == OBJECT_ERROR_NONE;
-            object_bytes += object.size;
-            arena_pop_to(&arena, before);
+            struct stat status;
+            made = link_program_copy_object(&program, u, paths[u]) && stat(paths[u], &status) == 0;
+            object_bytes += made ? (uint64_t)status.st_size : 0;
         }
         link_program_release(&program);
         // The members kind's archive: every unit but the first, written by ar.

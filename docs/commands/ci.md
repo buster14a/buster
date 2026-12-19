@@ -74,9 +74,10 @@ nothing, since the queue tested it before it landed.
 
 - **What a candidate runs.** The full hosted contract on its exact commit,
   documentation alone included:
-  - the `native` plain row (#2032; the `x86-64` rows are gone with the scalar
-    host, #2924);
-  - the vector pool;
+  - the vector pool, one item per configuration (#5464; it replaced the
+    `native` plain row, and the `x86-64` rows are gone with the scalar host,
+    #2924);
+  - the performance readers' one job and the CI glue fixtures (#5464);
   - the three fuzz campaigns, in one drawn job (#4616).
 
   It takes its own run-id concurrency group. Like a pull request's run, it
@@ -114,7 +115,8 @@ nothing, since the queue tested it before it landed.
 - **Aggregate.** The required aggregate passes a candidate only through its
   coverage step, `bash tools/ci/nightly-worker.c coverage DIR`. That step reads the
   run's jobs and runs `nightly coverage --run RUN < FACTS`, which needs:
-  - the native plain row's verdict (drawn since #2924);
+  - the performance readers' job, `First-party performance readers` (#5464;
+    a native plain verdict, which it needed until then, counts for nothing);
   - the vector verdict;
   - the fuzz campaigns' verdict (they draw AVX-512 runners through
     `drawn.yml`, #2924);
@@ -198,7 +200,10 @@ Pull requests and merge-queue candidates each run a separate `Clang Static Analy
 job on GitHub-hosted Ubuntu 26.04. It checks the triggering merge revision,
 including documentation-only changes. The job uses the pinned CI Clang and
 the ordinary vector Release build's translation units and flags from
-`build.sh print-sources` and `build.sh print-compile-flags`. It uses one
+`build.sh print-sources` and `build.sh print-compile-flags`, plus `buster-ld`'s
+unit (`src/buster/compiler/buster_ld.c`, the same flags) and the wavefront
+engine's drivers (`tools/wavefront/wf_cc.c` and `wf_driver.c`, with the
+[wavefront guide](wavefront.md)'s flags, #5465). It uses one
 analyzer process per available CPU. Static analysis does not execute the
 compiler or need an AVX-512 runner.
 
@@ -219,18 +224,20 @@ build. It builds them for `znver5` and does not run them.
 Correctness CI runs on GitHub-hosted Ubuntu 26.04 with the official stable
 Clang/LLVM 23.1.4 release, in native host builds (the baseline `x86-64` rows
 are gone, #2924). A native build needs a CPU with `host_isa.h`'s complete
-vector feature set, so the native row is drawn on qualifying runners too.
-On a pull request the native row is the vector row instead (#2033): the
+vector feature set, so the native row was drawn on qualifying runners too,
+until #5464 dropped it as a duplicate of the vector row's plain configuration.
+The matrix is the vector row (#2033): the
 explicit vector target (`BUSTER_HOST_ARCH=vector`, `host_isa.h`'s predicate),
-whose plain configuration's 4 shards are items that each draw's collector
+whose plain configuration's item (`n1`, one since #5464; 4 shards before) each draw's collector
 assigns, by rank, to the hosted runners whose probe found their CPU qualifies
 (`tools/ci/vector-draw.c`, tested by `tests/ci/vector-draw.c`), drawn in
 up to 4 levels, with no emulation; an item no qualifying CPU held fails it as
 incomplete ([The vector row](../ci.md#the-vector-row)). Where the sanitizer rows
-run, the vector row runs beside `native` with the plain and the three sanitizer
-configurations, 16 items in one pool of draws, the costliest first. Each
-configuration's item 1 builds its compiler and publishes it; its other items
-install that product (`tools/ci/hosted-product.c`, #2032). Its race fixture is
+run, the vector row runs the plain and the three sanitizer
+configurations, 4 items in one pool of draws, the costliest first. Each
+configuration's item 1 builds its compiler; with more items it would publish it
+for the others to install (`tools/ci/hosted-product.c`, #2032), a publish that
+`BUSTER_VECTOR_SHARDS` 1 skips (#5464). Its race fixture is
 `.github/workflows/vector-claim-race.yml`.
 Artifact rendezvous uses the job-scoped Results service through
 `.github/actions/vector-runtime`, with no REST fallback (#2309). Fresh PR
@@ -239,7 +246,8 @@ reruns use bounded identity reads and refuse unknown state. The verdict
 reports request ledgers and shared-quota headers; see [Vector REST
 budget](../ci.md#vector-rest-budget-2309). After changes, run the shell
 fixture above and `node tests/ci/vector-runtime.cjs`; both run in the PR's
-`CI glue fixtures` job.
+`CI glue fixtures` job, which a pull request runs when it changes the glue's
+inputs (`glue`, `BUSTER_CHANGES_GLUE_PATHS`; every candidate runs it, #5464).
 The draw also times three fixed amounts of work on each qualified CPU
 (`vector-probe --speed`, #2658). It puts candidates with a median greater than
 twice this draw's fastest median after normal candidates, and unavailable
@@ -259,19 +267,22 @@ each command once ([Shard costs](#shard-costs)). Each vector configuration
 builds its compiler once, on a qualifying CPU, and its items verify and run that
 product (`tools/ci/hosted-product.c`; [Shared row
 products](../ci.md#shared-row-products), #2032); the `native` plain row's items,
-drawn on qualifying CPUs as the vector row's are (#2924), each build their own
+drawn on qualifying CPUs as the vector row's are (#2924), each built their own
 (a native build must run on the CPU it was built for), which is why the
-`native` sanitizer rows went (#2032). Run
+`native` sanitizer rows went (#2032) and the plain one in #5464. Run
 `tests/ci/hosted-product.c` after changing the product's packing, identity
 or checks. A plain row's test step took 14.6 minutes on one 4-CPU runner; its
-4 shards take about 4 to 6. The steps a row needs once (the native row's arena
-checks and the performance readers) run in its shard 1.
+4 shards took about 4 to 6; after #5396's deletions the inventory is 15 linker
+commands, and each configuration runs it as one item (#5464). The constrained
+arena checks run in the vector plain item; the performance readers run once in
+their own job (`performance`), on `ubuntu-26.04` with no draw, where the
+selector's `performance` names it (always on a candidate).
 On merge-queue candidates and the daily and dispatched runs, the nightly
 snapshot's daily run among them (not on pull requests, which they would hold up
 for over an hour; before the queue, on pushes before the nightly mode), the
 vector row's configurations also run the inventory under
 `BUSTER_SANITIZER=address|thread|memory` (the `native` sanitizer rows went in
-#2032 and the `x86-64` rows in #2924; `native` keeps its plain row). ASan combines UBSan, bounds,
+#2032, the `x86-64` rows in #2924 and its plain row in #5464). ASan combines UBSan, bounds,
 leak and stack-lifetime checks; TSan and MSan use separate builds.
 Standalone `BUSTER_SANITIZER=undefined` remains available for manual diagnosis,
 but no longer repeats the full suite on every candidate. Diagnostic
@@ -470,9 +481,22 @@ would write. In particular it fails a table that lacks an inventory heading or
 names one the inventory doesn't have:
 
 ```sh
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o build/costs
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc tools/ci/costs.c -o build/costs
 build/costs --self-test --root .
 ```
+
+The tables were recollected again on 18 December 2026 (#5464) from the 160
+suite logs of eight passing merge candidates after #5396, 50354197623 to
+50364031655 (the `costs-worker` command below, over LOGS and RUN...), eight samples per heading
+and row, and their `#: first-shard` lines dropped: those offsets measured the
+performance readers and the arena checks in item 1, and the readers left the
+row while every configuration became one item, where item 1 is the whole row.
+The suite's 15 commands cost 226 (plain), 365 (ASan), 427 (TSan) and 380 (MSan)
+CPU-seconds by 8370C time, 288, 589, 740 and 492 in the old tables. `costs
+plan` predicts one item's suite at 64, 97, 113 and 98 s; a second item would
+save at most 31 to 51 s, less than its own setup (27 to 48 s), build (6 to
+25 s) and wait for item 1's product (up to 35 s) on PR run 50361712826 and
+queue run 50361559557, so each configuration runs as one item.
 
 The five active tables were recollected on 14 December 2026 (#4618) from all
 140 suite logs of the seven passing merge candidates from 49279099569 to
@@ -624,8 +648,8 @@ The test job in `9700x.yml` gives each row its count (`shards`):
 
 | Row | Shards | Why |
 | --- | ---: | --- |
-| `native` plain | 4 | its items, drawn as the vector row's (#2924); more items each rebuild the compiler for under a minute less |
-| `vector`, each configuration | 4 | its items, `BUSTER_VECTOR_ITEMS`, which its draws are sized for; the take gives the run step its configuration's count |
+| `native` plain | — | out of the matrix since #5464 (4 items, drawn as the vector row's, #2924, before); its table stays for the row workflow's `native` capability |
+| `vector`, each configuration | 1 | its item, `BUSTER_VECTOR_ITEMS: 'm1 t1 a1 n1'` (#5464; 4 before), which its draws are sized for: after #5396 an item's setup, build and product wait outweighed its share of the 15-command suite |
 | others | 4 | already shorter than the run's longest row |
 
 No deal beats a row's longest command; finer parts (#2030) lower it. A row's once-only steps run on its shard 1 besides its part of
@@ -923,7 +947,7 @@ unknown when no build runs. The capture artifact stays in the preparation
 job's temporary directory, and `zen5-bundle-report` consumes that job's digest.
 
 The product keeps both source revisions, placements, runtime resources and
-their content identities. Target baking is deferred to a qualified CPU and
+their content identities. The binaries first run on a qualified CPU, which is
 reported separately. Cross-host equivalence and actual lock savings remain a
 reviewed rollout gate. See [the complete bundle contract](../ci-builds.md#immutable-hosted-zen-5-bundles-2035)
 for the artifact layout, verification, capabilities and qualification fixtures.

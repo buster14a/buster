@@ -30,6 +30,14 @@ doesn't emit an `extern inline` body at all) and without debug information,
 whose inputs changed), and runs `check-call-graph FILE.ll...` on them with
 `BUSTER_COMPILER`, which the parallel runner sets, or else the configuration's
 built executable (so it needs a build; `cmake/BusterCallGraph.cmake`).
+It captures the wavefront engine's two drivers, `tools/wavefront/wf_cc.c` and
+`wf_driver.c`, the same way, into `call-graph/wavefront/`: each is a unity
+build of the engine with its own `main`, so each runs alone, as
+`check-call-graph --wavefront FILE.ll`, against the engine's allowlist,
+`call_graph_wavefront_allowed` (#5365). It captures `buster-ld`'s unit,
+`src/buster/compiler/buster_ld.c`, into `call-graph/buster-ld/` and checks it
+alone too, against the compiler's allowlist, whose cycles are all the
+linker's (#5465).
 First it captures `src/buster/compiler/call_graph_capture` the same way, a
 cycle through an `extern inline` body beside a strong definition in another
 unit, and fails unless the check reports it. CMake's `check-call-graph` target
@@ -60,7 +68,16 @@ style's "trivial statically bounded recursion", with a comment saying what
 bounds its depth. The entries are the linker script expression parser,
 evaluator and readiness test (#4963), capped in the parser and in the depth
 argument the evaluator recursions carry; the preprocessor fuzz generator's and
-the tape front's entries went with them (#5156). The 9700X job runs
+the tape front's entries went with them (#5156). The wavefront's entries are
+the header replay continuations (64 include frames), the `#if` atom's macro
+expansion (depth 16) and expression parser (depth 64, 128 tokens), the `#if`
+regrow (one level), and macro expansion in the text (16 active macros and 16
+scratch buffers). An entry with `.anchored = true` is interim: it matches any
+component that holds every function it names, whatever else the component
+holds, so it names the issue that removes it. The only one is the lowerer's
+component of about 120 functions (expressions, statement expressions, types,
+struct bodies, initializers), bounded today by the tile's 256-parenthesis cap
+(#5373), until #5443 rewrites it as loops. The 9700X job runs
 `test-call-graph` and the check after the build; the check, which captures the
 units' IR at once, takes about 2 s.
 

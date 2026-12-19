@@ -34,16 +34,16 @@ libraries and headers. Its package versions, contents and retained notices
 travel with the product. A content digest pins this resolution for both
 revisions, and preparation verifies the same digest after building.
 
-The normal build executes the linked compiler to bake tables. A generic hosted
-CPU cannot safely execute `-march=znver5`, even if it passes the vector row's
-weaker probe. Preparation therefore sets `BUSTER_BAKE=0`. LLVM splitters remain host tools. No target compiler
+A generic hosted CPU cannot safely execute `-march=znver5`, even if it passes
+the vector row's weaker probe, and the build doesn't run the compiler it links
+(it baked tables with it until #5396). LLVM splitters remain host tools. No target compiler
 executes during preparation, packing, transfer or installation. An older base
 that lacks the explicit sysroot interface is rejected; it is never silently
 built against the preparation machine's default headers or libraries.
 
 The closed, versioned identity records repository, workflow run and producer
 attempt; current/base commits and trees; placement scheme; target,
-configuration and deferred baking; toolchain and sysroot content digests;
+configuration; toolchain and sysroot content digests;
 recipe digest; and exact harness pin. The bundle contains:
 
 | Path | Contents |
@@ -70,7 +70,7 @@ manual campaign. A request resumes only the preparation it originally sealed.
 The two consumers wait for the successful hosted producer before requesting
 Benchpress. Under the existing runner lock they verify and install the
 archive, check the exact head/base trees and placement selection, probe the
-native CPU and OS state, then bake and sanity-check the binaries on CPU 2.
+native CPU and OS state, then run each binary once on CPU 2.
 The installed binaries and resources have a separate digest
 for the native campaign to verify when blocks start and finish. The requested
 worker installs once and shares that exact head/base pair across its blocks.
@@ -81,7 +81,7 @@ remaining full inventory or vector smoke against the measured binary.
 Missing or changed inputs fail the selected bundle path.
 
 Native preparation evidence records the hosted build, archive verification,
-activation and baking costs. Use the actual acquisition and release lines
+activation costs. Use the actual acquisition and release lines
 from both runner hooks for lock occupation, with native correctness and the
 measurement blocks reported separately. GitHub step timestamps identify the
 transport span. Time spent running a measured compilation stays on Benchpress.
@@ -131,10 +131,10 @@ It never requests Benchpress. The existing
 3. The trusted generic `zen5-capabilities.c` probe checks the complete pinned
    Clang target's CPUID features and OS vector state before any prepared
    executable runs. It has no production bypass.
-4. `zen5-qualify.c capture` derives baked copies under the lock, recording
-   pre/post-bake identities. It captures the current and base binaries' behavior
-   against their host-built counterparts (`zen5-qualify.c`'s cases): baked-table
-   sanity, `link-foreign` of a program's object and of an object it must refuse
+4. `zen5-qualify.c capture` copies the binaries under the lock, recording
+   their identities and a first run of each. It captures the current and base binaries' behavior
+   against their host-built counterparts (`zen5-qualify.c`'s cases):
+   `link-foreign` of a program's object and of an object it must refuse
    (`tests/ci/zen5-bundle/`, assembled by clang), and the program's run. It runs from the campaign's saved source tree and uses its verified
    host-built binaries, including when native preparation is resumed. Each
    qualification attempt gets a fresh capture in that job's artifact directory.
@@ -145,7 +145,7 @@ It never requests Benchpress. The existing
    and never promotes the product.
 
 The report separates hosted preparation/build time, consumer verification,
-residual baking, qualification capture and original host preparation time.
+qualification capture and original host preparation time.
 On a resumed native preparation, the last duration is unknown because that
 attempt performs no reference build; the current bundle capture still runs.
 The existing #2034 timing collector reads the runner-hook acquisition/release
@@ -202,7 +202,7 @@ independent cores. It divides these CPUs into disjoint command masks and
 passes each build its explicit `BUSTER_BUILD_JOBS` limit, which the glue gives
 to `build.sh --jobs`.
 
-A `single` command, a one-core tool such as a bundle's table bake, gets one
+A `single` command, a one-core tool such as a bundle binary's first run, gets one
 core, part of the total rather than an extra process on top of the compiler
 jobs; `build` commands share the rest evenly, so on eight available cores a
 current/base preparation's two builds receive 4 each, and a current build

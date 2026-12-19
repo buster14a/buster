@@ -331,7 +331,7 @@ static void foreign_unwind_dedup_test_guards(ForeignTestTally* tally)
     }
 }
 
-static __attribute__((unused)) bool foreign_unwind_dedup_test(void)
+static BUSTER_MAYBE_UNUSED bool foreign_unwind_dedup_test(void)
 {
     ForeignTestTally tally = {
         .check = "foreign terminal CIE pooling",

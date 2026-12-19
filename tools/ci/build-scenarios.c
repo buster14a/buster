@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// The reviewed #2040 scenario bundle. Stage it on a hosted runner or before requesting the Benchpress lock.
+// The reviewed #2040 scenario bundle, version 3 (#5400). Stage it on a hosted runner or before requesting the Benchpress lock.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -16,7 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define BUSTER_BUILD_SCENARIOS_PIN "ae8d331e8a2cbc3e6cd8f512b736d981d08d358b"
+#define BUSTER_BUILD_SCENARIOS_PIN "d4d0573ac678ee0a3f56cd1867aa5d2cc0d4499c"
 #define BUSTER_BUILD_SCENARIOS_DIR "docs/measurements/build-scenarios-2040"
 
 static int remove_entry(const char* path, const struct stat* info, int kind, struct FTW* walk)

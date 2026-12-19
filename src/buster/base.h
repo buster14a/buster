@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The shared internal base header: freestanding C basics and branch-prediction hints used across Buster.
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define BUSTER_EXPECT(condition, truth) __builtin_expect((condition), (truth))
+#define BUSTER_LIKELY(condition) BUSTER_EXPECT((condition), true)
+#define BUSTER_UNLIKELY(condition) BUSTER_EXPECT((condition), false)
+
+// Marks a declaration that some build configurations may not use.
+#define BUSTER_MAYBE_UNUSED __attribute__((unused))
+// Evaluates `value` and discards its result, for an otherwise unused value.
+#define BUSTER_UNUSED(value) ((void)(value))

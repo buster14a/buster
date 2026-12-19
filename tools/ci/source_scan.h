@@ -9,9 +9,7 @@
 // Layout: Text (source_grow, text_append, read_file); the character classes; the skips (skip_literal,
 // skip_block_comment, skip_directive); directive_kind.
 // It is CI tooling outside the compile path and has no vector path: it reads the repository's sources once a run.
-
-#ifndef BUSTER_SOURCE_SCAN_H
-#define BUSTER_SOURCE_SCAN_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -226,5 +224,3 @@ static inline DirectiveKind directive_kind(const char* bytes, size_t length, siz
     }
     return kind;
 }
-
-#endif

@@ -406,7 +406,7 @@ static void make_fixture(const char* output, bool with_base)
     const char* reference_fields[] = { "configuration", "flags", "target", "sources", "source" };
     const char* sides[] = { "head", "base" };
     const char* products[] = { "reference", "prepared" };
-    const char* cases[] = { "baked", "link", "invalid", "run" };
+    const char* cases[] = { "link", "invalid", "run" };
     size_t side_count = with_base ? 2 : 1;
     const char* base_field = with_base ? base_sha : "none";
     const char* base_tree_field = with_base ? base_tree : "none";
@@ -414,7 +414,7 @@ static void make_fixture(const char* output, bool with_base)
     join_path(path, output, "identity.tsv");
     char identity[2048];
     format_text(identity, sizeof(identity),
-        "format\tbuster-zen5-bundle-v2\n"
+        "format\tbuster-zen5-bundle-v3\n"
         "repository\t1421805693\n"
         "run\t123\n"
         "attempt\t1\n"
@@ -424,7 +424,6 @@ static void make_fixture(const char* output, bool with_base)
         "base_tree\t%s\n"
         "target\tznver5\n"
         "config\tRelease\n"
-        "bake\tdeferred\n"
         "toolchain\t%s\n"
         "sysroot\t%s\n"
         "harness\t%s\n"
@@ -432,7 +431,7 @@ static void make_fixture(const char* output, bool with_base)
         head_sha, head_tree, base_field, base_tree_field, digest_value, digest_value, head_sha, digest_value);
     write_text(path, identity);
     join_path(path, output, "state.tsv");
-    write_text(path, "format\tbuster-zen5-qualification-v2\nstatus\tcomplete\n");
+    write_text(path, "format\tbuster-zen5-qualification-v3\nstatus\tcomplete\n");
     join_path(path, output, "capabilities.tsv");
     write_text(path, "");
     for (int name = 0; name < 71; name += 1)
@@ -445,7 +444,7 @@ static void make_fixture(const char* output, bool with_base)
     write_format(path, "verification_seconds\t2\narchive_sha256\t%s\n", digest_value);
     join_path(path, output, "native-costs.tsv");
     write_text(path,
-        "residual_baking_seconds\t1\nnative_qualification_seconds\t3\n"
+        "native_qualification_seconds\t3\n"
         "reference_preparation_seconds\t17\nlock_occupation_seconds\tunknown\n");
     join_path(path, output, "results.tsv");
     write_text(path, "side\tproduct\tcase\tstatus\n");
@@ -477,13 +476,13 @@ static void make_fixture(const char* output, bool with_base)
         format_text(other, sizeof(other), "reference-%s-source", side);
         join_path(destination, output, other);
         run_checked("cp -- '%s' '%s'", path, destination);
-        format_text(other, sizeof(other), "bake-%s.stdout", side);
+        format_text(other, sizeof(other), "start-%s.stdout", side);
         join_path(path, output, other);
         write_text(path, "");
-        format_text(other, sizeof(other), "bake-%s.stderr", side);
+        format_text(other, sizeof(other), "start-%s.stderr", side);
         join_path(path, output, other);
         write_text(path, "");
-        format_text(other, sizeof(other), "bake-%s.supervisor.log", side);
+        format_text(other, sizeof(other), "start-%s.supervisor.log", side);
         join_path(path, output, other);
         write_text(path, "fixture supervisor barrier\n");
         for (size_t p = 0; p < sizeof(products) / sizeof(products[0]); p += 1)
@@ -938,7 +937,7 @@ static void run_all_cases(void)
     write_text(path, "");
     seal_and_reject(mutation);
     mutate_fixture();
-    work_path(path, "mutation/bake-base.supervisor.log");
+    work_path(path, "mutation/start-base.supervisor.log");
     write_text(path, "");
     seal_and_reject(mutation);
     mutate_fixture();

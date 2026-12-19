@@ -44,8 +44,7 @@ sanitizer or fuzzing, the usual one), and Wild, then mold, then clang's default
 otherwise ([the build guide's settings](docs/commands/build.md#trees-settings-and-publication)).
 Set `BUSTER_LINKER=system|wild|mold|lld|bfd` or an absolute executable path to
 choose explicitly. The build installs nothing and propagates linker failures.
-See [AGENTS.md](AGENTS.md) for test commands and the shared 9700X host lock,
-[the encoder design](docs/x86-64-encoder.md), and
+See [AGENTS.md](AGENTS.md) for test commands and the shared 9700X host lock, and
 [the object writer and linker design](docs/object-writer-and-linker.md).
 
 For the hand-edit loop, `tools/performance/dev.c` measures builds and

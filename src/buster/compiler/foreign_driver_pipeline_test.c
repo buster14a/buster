@@ -77,7 +77,7 @@ static bool foreign_driver_pipeline_compile(ForeignTestTally* tally, const char*
             objects[i],
             0,
         };
-        ready = foreign_test_write(source, fixture->text, strlen(fixture->text)) && object_test_run(arguments, output, errors) == 0;
+        ready = foreign_test_write(source, fixture->text, strlen(fixture->text)) && test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, ready, "assemble original combined-pass fixture", fixture->name);
     }
     return ready;

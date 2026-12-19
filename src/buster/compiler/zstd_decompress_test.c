@@ -733,8 +733,8 @@ static void zstd_test_errors(ZstdTestTally* tally)
 
 static int run_zstd_tests(int argc, char** argv)
 {
-    (void)argc;
-    (void)argv;
+    BUSTER_UNUSED(argc);
+    BUSTER_UNUSED(argv);
     ZstdTestTally tally = { 0 };
     {
         uint8_t expected[36];

@@ -157,7 +157,7 @@
 // places the prioritized array atoms and copies the ABI note with the C runtime, opens the output for every lane, and
 // writes the build ID and closes it. The output is byte-identical for every lane count.
 //
-// main.c includes this file after lane.c, x86_64_encoder.c and link.c, and its String8. executable_write takes
+// main.c includes this file after lane.c and link.c, and its String8. executable_write takes
 // BUSTER_LINKER_ENTRY rather than static: main.c's units emit it in DYNAMIC alone. This file keeps the shared API,
 // hash, unwind reader and debug helpers; executable_impl.c keeps the writer's private implementation. DYNAMIC and
 // the EXECUTABLE test owner include those bodies, as do standalone consumers and main.c's complete driver.
@@ -180,6 +180,7 @@
 //     executable_dynamic_relocations and executable_relr_relocations) and executable_dynamic_sections;
 //     executable_chunks and executable_write.
 
+#include <buster/base.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -731,7 +732,7 @@ struct ExecutableRuntime
     SymbolId tls_get_addr;
 };
 
-#include "buster/compiler/linker_script.c"
+#include <buster/compiler/linker_script.c>
 
 typedef struct ExecutableOptions ExecutableOptions;
 struct ExecutableOptions
@@ -818,7 +819,13 @@ struct ExecutableOptions
     uint64_t boundary_capacity;
     // Incremental daemon: optional per-atom padded byte sizes (indexed by AtomId) overriding natural-alignment
     // padding on PROGBITS/NOBITS atoms, and optional capture destination for the emitted layout, hashes, and patch state.
-    const uint64_t* slot_sizes;
+    // The sizes are a column of the link's atoms: when the write reorders the atoms (executable_bound_sections), it
+    // reorders them too, in place, so that each stays its atom's (#5397).
+    uint64_t* slot_sizes;
+    // Or null: room for link->atoms.count ids, where the write puts each atom's new id by its id before the write (the
+    // identity unless executable_bound_sections reorders the atoms), for a caller that keeps atom ids of its own, as
+    // an importer's section map does (#5397).
+    AtomId* atom_places;
     struct ExecutableCapture* capture;
     // Caller guarantees every name in link->names has no interior NUL bytes within its declared length.
     bool names_nul_free;
@@ -934,13 +941,13 @@ struct ExecutableResult
 // and closed, with the same value on every lane: whether it succeeded. Lane 0 fills *result; read it after the call.
 // The link must have passed link_check, and must not change while it runs.
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-BUSTER_LINKER_ENTRY __attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
+BUSTER_LINKER_ENTRY BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #else
-__attribute__((unused)) bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
+BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #endif
 
 // The writer's clock, which its phases read (executable_impl.c) and its benchmark: a unit that has neither has no call.
-static __attribute__((unused)) uint64_t executable_now(void)
+static BUSTER_MAYBE_UNUSED uint64_t executable_now(void)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -2235,5 +2242,5 @@ static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_
 }
 
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-#include "buster/compiler/executable_impl.c"
+#include <buster/compiler/executable_impl.c>
 #endif

@@ -350,14 +350,12 @@ links. The symbol importer drops global and weak definitions from them too.
 `./build/compiler test-import [--seed N] [--cross-check]` checks `import.c`
 and `runtime.c`'s search:
 
-- round trips: each unit's object of `test-link`'s seven programs (with 500
-  workers in the one that takes `--functions`), with and without function
-  sections, and the object writer's unit of 33,000 functions in sections of
-  their own (past `SHN_LORESERVE` sections), imported into a link of its own.
-  Each of the unit's atoms must be in the atom its section became, byte for
-  byte where the writer put it, each symbol at the same place with the same
-  name, flags and size, and each fixup at its place, of its kind, pointing at
-  the same place with the same addend, and no other fixups;
+- round trips: the objects of `test-link`'s seven programs (with 500 workers
+  in the one that takes `--functions`), with and without function sections,
+  and a unit of 33,000 functions in sections of their own (past
+  `SHN_LORESERVE` sections), which clang assembles and `link_program.c`
+  imports into one link: each must import, the link must pass `link_check`,
+  and each of the many functions' sections must become an atom;
 - an object made by hand with a section of every class, the sections the
   import drops (`.sframe` with its relocations, a note, `.note.GNU-stack` and
   `.comment`), every kind of symbol (an IFUNC and absolute ones among them)
@@ -378,7 +376,7 @@ and `runtime.c`'s search:
   imports as a `BUSTER_LINK_SYMBOL_COMMON` symbol of its own `.bss` atom of its
   size and alignment; a common of
   alignment 0 or 3, a weak one and a function's, which are unsupported; and the
-  object writer's object of a common and a function that refers to it, read
+  object clang assembles of a common and a function that refers to it, read
   back to the same common and its fixup;
 - archives made by hand (a 32-bit index, a 64-bit one and none, long names
   with and without GNU ar's trailing `'/'` on a reference field (#4953),
@@ -485,7 +483,7 @@ and the random bytes. The 9700X job's test step runs it with `--cross-check`.
 objects' one reader, the libraries' and the archives' (time, cycles,
 instructions, IPC):
 
-- objects: the object writer's objects of a generated program of `--units`
+- objects: the objects clang assembles of a generated program of `--units`
   units (64) of `--functions` workers (200), each about one of synth's
   translation units; the same with function sections; and one of 33,000
   functions in sections of their own, per symbol table entry and relocation;

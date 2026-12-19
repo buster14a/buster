@@ -122,7 +122,7 @@
 // lane_test_alone, lane_test_scratch, lane_test_exchange, lane_test_parts, lane_test_shared and lane_test_main, which
 // runs them), their verification (lane_test_check_parts and the others), and run_lane_tests.
 
-#include "buster/compiler/test_paths.h"
+#include <buster/compiler/test_paths.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -3189,7 +3189,7 @@ static bool lane_test_unwatch(void)
 
 static void lane_test_report_hang(int signal_number)
 {
-    (void)signal_number;
+    BUSTER_UNUSED(signal_number);
     static const char* const names[] = { "ranges", "syncs", "alone", "scratch", "exchange", "parts", "advance", "shared CPUs", "team lifetime", "sessions" };
     static const uint8_t lengths[] = { 6, 5, 5, 7, 8, 5, 7, 11, 13, 8 };
     static const char digits[] = "012345678";
@@ -4656,7 +4656,7 @@ static uint64_t lane_test_cpuinfo_controls(void)
 #endif
 // The cores of the CPUs this process may run on by /proc/cpuinfo (lane_test_cpuinfo), or 0 where it doesn't list every
 // one of them.
-static __attribute__((unused)) uint32_t lane_test_process_cores(void)
+static BUSTER_MAYBE_UNUSED uint32_t lane_test_process_cores(void)
 {
     uint64_t* cores = malloc(BUSTER_LANE_CPU_MASK_WORDS * 64 * sizeof(uint64_t));
     uint64_t mask[BUSTER_LANE_CPU_MASK_WORDS] = { 0 };
@@ -4670,7 +4670,7 @@ static __attribute__((unused)) uint32_t lane_test_process_cores(void)
 // Among the CPUs this process may run on, by /proc/cpuinfo (lane_test_cpuinfo), which must list each: a core's two
 // siblings, into `siblings`, and the first of them with a CPU of another core, into `apart` (BUSTER_LANE_CPU_MASK_WORDS
 // words each). Returns whether it found both.
-static __attribute__((unused)) bool lane_test_sibling_masks(uint64_t* siblings, uint64_t* apart)
+static BUSTER_MAYBE_UNUSED bool lane_test_sibling_masks(uint64_t* siblings, uint64_t* apart)
 {
     uint64_t* ids = malloc(BUSTER_LANE_CPU_MASK_WORDS * 64 * sizeof(uint64_t));
     uint64_t allowed[BUSTER_LANE_CPU_MASK_WORDS] = { 0 };
@@ -5021,7 +5021,7 @@ static volatile sig_atomic_t lane_test_signalled;
 
 static void lane_test_session_signal(int signal_number)
 {
-    (void)signal_number;
+    BUSTER_UNUSED(signal_number);
     lane_test_signalled = (sig_atomic_t)syscall(SYS_gettid);
 }
 

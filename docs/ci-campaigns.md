@@ -236,7 +236,7 @@ The command and its Git, environment and artifact transport are C: `tools/ci/cam
 The command reuses the performance tools' JSON and SHA-256 implementation.
 
 ```sh
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -pthread \
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc -pthread \
     tools/ci/campaign.c -lm -o build/campaign
 build/campaign init CONTRACT STATE
 build/campaign begin CONTRACT STATE BLOCK ATTEMPT

@@ -119,6 +119,7 @@ jobs:
       baselines: ${{ steps.files.outputs.baselines }}
       foreign: ${{ steps.files.outputs.foreign }}
       performance: ${{ steps.files.outputs.performance }}
+      glue: ${{ steps.files.outputs.glue }}
       measure: ${{ steps.files.outputs.measure }}
       auxiliary: ${{ steps.files.outputs.auxiliary }}
     steps:
@@ -143,7 +144,7 @@ jobs:
           # These five single-file tools read the same checkout independently. Start the three largest
           # compiles beside the selector and qualification, then require each before running its fixtures.
           awk -F ': ' '/^model name[[:space:]]*:/ { print "Selector CPU: " $2; exit }' /proc/cpuinfo
-          flags=(-std=c17 -O2 -Wall -Wextra -Werror)
+          flags=(-std=c17 -O2 -Wall -Wextra -Werror -Isrc)
           compiles=()
           for tool in nightly costs rerun; do
               clang "${flags[@]}" -fno-strict-aliasing "tools/ci/$tool.c" -o "$RUNNER_TEMP/$tool" &
@@ -307,10 +308,15 @@ jobs:
   # self-test runs in `changes`). A candidate runs them on main and its pull request merged (#1430). They hold nothing
   # back: the rows start once the evidence job decides, and the required aggregate requires these to have passed
   # (tools/ci/qualification.c's `qualification_evidence`). In the evidence job, before the rows, they held every row
-  # back by their 4 minutes, when neither event uses the 9700X (#2658).
+  # back by their 4 minutes, when neither event uses the 9700X (#2658). A pull request runs them only where the
+  # selector's `glue` output isn't `false`: where it changes what they test (.github, tools/ci, tests/ci,
+  # tools/performance/paired.c, the build's files and the compiler sources they copy: tools/ci/changes.c's
+  # BUSTER_CHANGES_GLUE_PATHS); a candidate always does
+  # (#5464). They were a pull request's longest job, 163 s at the median, on pull requests that change none of it.
   glue:
     name: CI glue fixtures
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    needs: [changes]
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && needs.changes.outputs.glue != 'false') || github.event_name == 'merge_group') }}
     runs-on: ubuntu-26.04
     # The full offline inventory can exceed ten minutes, including its deliberate timeout and cleanup cases.
     timeout-minutes: 20
@@ -463,7 +469,10 @@ jobs:
           version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/setup-build-tools" "$root/build-tools" >> "$GITHUB_PATH"
-      - name: Analyze each Release compiler translation unit
+      # Each Release compiler translation unit, buster-ld's (src/buster/compiler/buster_ld.c, the same flags) and the
+      # wavefront engine's two drivers (tools/wavefront/wf_cc.c and wf_driver.c, with docs/commands/wavefront.md's
+      # flags), analyzed at once, one unit per CPU (#5465).
+      - name: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
         shell: bash
         env:
           BUSTER_TOOLCHAIN: path
@@ -478,12 +487,17 @@ jobs:
           ./build.sh print-sources > "$report/sources.nul"
           test -s "$report/flags.nul"
           test -s "$report/sources.nul"
+          printf '%s\0' src/buster/compiler/buster_ld.c tools/wavefront/wf_cc.c tools/wavefront/wf_driver.c >> "$report/sources.nul"
+          printf '%s\0' -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc > "$report/wavefront-flags.nul"
 
           analyze_unit()
           {
-              local source=$1
+              local source=$1 list="$report/flags.nul"
               local -a flags
-              mapfile -d '' -t flags < "$report/flags.nul"
+              case "$source" in
+                  tools/wavefront/*) list="$report/wavefront-flags.nul" ;;
+              esac
+              mapfile -d '' -t flags < "$list"
               clang "${flags[@]}" --analyze -Xanalyzer -analyzer-output=text \
                   -Xclang -analyzer-werror -ferror-limit=0 -fno-color-diagnostics \
                   "$source" > "$report/${source##*/}.log" 2>&1
@@ -497,7 +511,9 @@ jobs:
       # The wavefront engine (#4961) is no build.sh translation unit: its drivers are standalone unity programs that
       # docs/commands/wavefront.md builds with plain clang. This compiles and links the three, with the guide's flags and
       # the pinned Clang, so that a change that breaks their build fails here. They are built for znver5 and not run:
-      # nothing here needs a Zen 5 runner. It runs after a failed analysis too, so that both report.
+      # nothing here needs a Zen 5 runner. It runs after a failed analysis too, so that both report. buster-wf-cc is
+      # compiled and linked apart, as wf_gates builds it, so that its object's undefined symbols are checked in between
+      # against the glibc functions it may call before glibc has initialised (tools/wavefront/wf_cc_glibc.allow, #5465).
       - name: Compile the wavefront drivers
         if: ${{ !cancelled() }}
         shell: bash
@@ -510,8 +526,21 @@ jobs:
           flags=(-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc)
           clang "${flags[@]}" tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
           wf=$!
-          clang "${flags[@]}" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info \
-              -Wl,-e,wf_cc_start tools/wavefront/wf_cc.c -o "$out/buster-wf-cc" > "$out/buster-wf-cc.log" 2>&1 &
+          wf_cc()
+          {
+              clang "${flags[@]}" -c tools/wavefront/wf_cc.c -o "$out/wf_cc.o" || return 1
+              nm -u "$out/wf_cc.o" |
+                  awk 'NR == FNR { if ($0 != "" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' \
+                  tools/wavefront/wf_cc_glibc.allow - > "$out/wf_cc.undefined"
+              if [ -s "$out/wf_cc.undefined" ]; then
+                  echo "::error title=buster-wf-cc start-up::wf_cc.o asks glibc for functions c_wavefront_sys.h does not gate:"
+                  cat "$out/wf_cc.undefined"
+                  return 1
+              fi
+              clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info \
+                  -Wl,-e,wf_cc_start "$out/wf_cc.o" -o "$out/buster-wf-cc"
+          }
+          wf_cc > "$out/buster-wf-cc.log" 2>&1 &
           cc=$!
           clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$out/wf_gates" > "$out/wf_gates.log" 2>&1 &
           gates=$!
@@ -535,6 +564,106 @@ jobs:
           path: ${{ runner.temp }}/clang-analysis/*.log
           if-no-files-found: ignore
           retention-days: 14
+
+  # The first-party performance readers' qualification (#5464): tools/performance's readers and frozen imports against
+  # buster-performance's reviewed fixtures, built with the pinned Clang. It reads no compiler and needs no AVX-512
+  # runner, so it runs once, on a standard runner, beside the rows: it ran on shard 1 of every hosted row's
+  # configuration until #5464, five identical runs of about 20 s per merge-queue candidate. It runs where the
+  # selector's `performance` output isn't `false`: the merge queue, the daily and dispatched runs (no selector), and
+  # pull requests that change the readers (tools/performance, docs/performance, web/perf) or this workflow, which holds
+  # the evidence's pin and these steps. The required aggregate requires it to have passed where it runs
+  # (tools/ci/qualification.c's `qualification_evidence`), and a candidate's coverage requires its success.
+  performance:
+    name: First-party performance readers
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.performance != 'false')) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Restore pinned release inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/hosted-release-inputs
+          key: hosted-inputs-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock') }}
+
+      - name: Stage the pinned compiler
+        run: |
+          set -euo pipefail
+          export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          "$RUNNER_TEMP/hosted-release" verify "$BUSTER_HOSTED_RELEASES" ||
+              "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
+          root="$RUNNER_TEMP/buster-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          BUSTER_SOURCE_ROOT="$PWD" "$RUNNER_TEMP/install-hosted-tools" "$root"
+          version=$("$RUNNER_TEMP/hosted-release" version llvm)
+          printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
+
+      - name: Check out reviewed first-party performance fixtures and acceptance harnesses
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: buster14a/buster-performance
+          ref: 1c0523ac42bb2f33e212226cf94626ac942ee4d2 # Reviewed source/evidence from buster-performance PR #8.
+          path: build/performance-reader-evidence
+          sparse-checkout: |
+            docs/measurements/performance-format-2026-10-24
+            docs/measurements/performance-first-party-2026-10-25
+            docs/measurements/performance-pages-2026-10-25
+            docs/measurements/foreign-strings-2026-10-23/raw
+          persist-credentials: false
+
+      - name: Test first-party performance readers and frozen imports on Ubuntu 26.04
+        run: |
+          set -euo pipefail
+          reader_root=build/performance-reader-evidence
+          reader_fixture="$reader_root/docs/measurements/performance-format-2026-10-24"
+          reader_harness="$reader_root/docs/measurements/performance-first-party-2026-10-25"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o "$RUNNER_TEMP/performance-build"
+          "$RUNNER_TEMP/performance-build"
+          build/performance/bmf --self-test
+          build/performance/paired --self-test
+          build/performance/build-work --self-test
+          clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
+            -I tools/performance "$reader_harness/validate.c" -o build/performance/test-first-party
+          build/performance/test-first-party "$reader_fixture" "$reader_root" \
+            docs/performance/buster-manifest-v1.schema.json
+          clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
+            -I tools/performance "$reader_harness/import-tests.c" -o build/performance/test-import-first-party
+          build/performance/test-import-first-party
+          build/performance/bmf validate "$reader_harness/history/census/manifest.bmf.json"
+          build/performance/bmf validate "$reader_harness/history/foreign-strings/manifest.bmf.json" \
+            --evidence-root "$reader_root"
+          pages_harness="$reader_root/docs/measurements/performance-pages-2026-10-25"
+          clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
+            -I tools/performance "$pages_harness/profile-validation.c" -o build/performance/test-profile
+          build/performance/test-profile "$reader_fixture/profile-example/capture.pftrace" \
+            "$pages_harness/profile/capture.pftrace"
+          build/performance/bmf validate "$pages_harness/profile/manifest.bmf.json"
+          for manifest in "$pages_harness/history-partitioned/"*.bmf.json; do
+            build/performance/bmf validate "$manifest"
+          done
+          build/performance/capture --no-sampling build/performance/qualification-launch 2 1000000 \
+            -- /usr/bin/true
+          pages_source=$(git rev-parse HEAD)
+          pages_evidence=1c0523ac42bb2f33e212226cf94626ac942ee4d2
+          pages_index=docs/measurements/performance-pages-2026-10-25/site-index.json
+          build/performance/publish . "$pages_source" "$reader_root" "$pages_evidence" \
+            "$pages_index" build/performance/pages-check-1 2026-10-25T13:19:28Z
+          build/performance/publish . "$pages_source" "$reader_root" "$pages_evidence" \
+            "$pages_index" build/performance/pages-check-2 2026-10-25T13:19:28Z
+          diff -rq build/performance/pages-check-1 build/performance/pages-check-2
 
   # One verified release-input acquisition before any hosted shard starts.
   prepare-hosted-tools:
@@ -560,14 +689,14 @@ jobs:
     # start when it fails: they wouldn't change a qualification that can't pass. Pushes to main, the daily run and
     # dispatched runs test regardless, so that every row reports.
     # A nightly dispatch whose commit's earlier run qualified its plain rows reuses them (`evidence`), and runs none.
-    # Each row is hosted-correctness.yml: its shards, and for a portable row the job that builds its compiler once for
-    # them (#2032; docs/ci.md, "Shared row products"). Their names are this one's, ` / ` and their own, which
-    # tools/ci/nightly.c reads to find the plain rows' shards. The vector row (#2033) is the explicit vector target's
-    # items on runners whose CPU qualifies, each configuration's 4 shards: a pull request's plain row, which replaces its
-    # random `native` row, and on the runs that run the sanitizer rows, the plain and the three sanitizer
-    # configurations' 16 items as one pool, beside the `native` plain row, which every run but a pull request keeps
-    # (docs/ci.md, "The vector row"). It is one call of the row workflow, which `include` adds: its `sanitizer` lists
-    # the configurations. The vector pool's sanitizer configurations replaced the `native` sanitizer rows (#2032, the
+    # Each row is hosted-correctness.yml: the explicit vector target's items on runners whose CPU qualifies (#2033;
+    # docs/ci.md, "The vector row"), one per configuration (#5464). Their names are this one's, ` / ` and their own,
+    # which tools/ci/nightly.c reads to find the plain row's verdict. A pull request's row and the `plain` scope's are
+    # the plain configuration alone; the runs that run the sanitizer rows call it once with the plain and the three
+    # sanitizer configurations as one pool. The hosted `native` plain row, which every run but a pull request kept
+    # beside the pool, is gone (#5464): it drew 12 candidates and built its own compiler on 4 of them to run the
+    # inventory the pool's plain item runs, and the 9700X's -march=znver5 build (benchmark-prepare's native correctness)
+    # is the native coverage. The vector pool's sanitizer configurations replaced the `native` sanitizer rows (#2032, the
     # owner's go-ahead on 2026-11-14): each of their shards built its own instrumented compiler on whatever CPU it drew,
     # 35% of a merged candidate's runner time (#2703), and their MSan or TSan shard finished last in 18 of 43.
     needs: [changes, evidence, policy, prepare-hosted-tools]
@@ -578,23 +707,17 @@ jobs:
       # one detector's failure must not hide what the others find.
       fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
       matrix:
-        # The x86-64 rows, the scalar host's, are gone (#2924, the owner's decision on 2026-11-17): a pull request's
-        # rows are the vector row alone, every other run's the `native` plain row and, where the sanitizer rows run, the
-        # vector pool.
-        host_arch: ${{ fromJSON(github.event_name == 'pull_request' && '["vector"]' || '["native"]') }}
-        # The sanitizer rows take far longer than the plain ones: pull requests run the plain builds alone, as nightly
-        # backlog runs and an admitted snapshot run do (the `plain` scope: the 9700X's gate), and so do pushes to main
-        # in the nightly mode (#2057, until the merge queue carries the full suite). Merge-queue candidates (#1430),
-        # the daily run, full dispatches, pushes before the nightly mode and the snapshot's deferred daily run run the
-        # whole matrix.
-        # `address` already combines ASan, UBSan, bounds and LSan; standalone UBSan remains
+        # The x86-64 rows, the scalar host's, are gone (#2924, the owner's decision on 2026-11-17), and so is the hosted
+        # `native` plain row (#5464): every row is the vector row.
+        host_arch: [vector]
+        # The sanitizer rows take far longer than the plain ones: pull requests run the plain configuration alone, as
+        # nightly backlog runs and an admitted snapshot run do (the `plain` scope: the 9700X's gate), and so do pushes
+        # to main in the nightly mode (#2057). Merge-queue candidates (#1430), the daily run, full dispatches, pushes
+        # before the nightly mode and the snapshot's deferred daily run run the plain and the sanitizer configurations
+        # as one pool of items. `address` already combines ASan, UBSan, bounds and LSan; standalone UBSan remains
         # available for diagnosis but does not repeat the entire hosted suite.
-        # The `native` architecture keeps its plain row alone (#2032); the vector pool carries all four configurations.
-        sanitizer: [none]
+        sanitizer: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '["none"]' || '["none address thread memory"]') }}
         optimization: [3]
-        # The vector row, one pool of its configurations' items, where the sanitizer rows run (on a pull request it is
-        # the matrix's own row, `none`); none in the `plain` scope, whose `native` row is its plain row.
-        include: ${{ fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]' || '[{"host_arch":"vector","sanitizer":"none address thread memory","optimization":3}]') }}
     # The vector row's candidates and collectors read the run's artifacts and jobs (their claims and decisions); nothing
     # here writes but the artifacts.
     permissions:
@@ -606,7 +729,6 @@ jobs:
       sanitizer: ${{ matrix.sanitizer }}
       optimization: ${{ matrix.optimization }}
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
-      performance: ${{ needs.changes.outputs.performance }}
 
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks, each of the assembler, the ELF import's override and the
   # crash-replay proof. They build the compiler for the explicit vector target and run it, so they draw an AVX-512
@@ -1765,8 +1887,8 @@ jobs:
     # first-parent state in the nightly window. A merge-queue candidate
     # (#1430) never runs it either: the context passes on the full hosted
     # contract, which its coverage step checks job by job from the run's own
-    # jobs (every shard of every row and sanitizer, the vector verdict, each
-    # fuzz campaign), and its merged state gets native correctness and
+    # jobs (the vector pool's verdict, each fuzz campaign, the performance
+    # readers), and its merged state gets native correctness and
     # measurements in the window. On the daily and dispatched runs,
     # and on a push to main before the nightly mode, the 9700X job runs native
     # correctness before the measurements. A
@@ -1778,7 +1900,7 @@ jobs:
     # waiting for its own rows (hotfix.yml reports the context when the label is added); its candidate runs this job in
     # full, since a merge_group event has no pull request labels.
     name: Integration qualification
-    needs: [changes, evidence, glue, analyze, policy, test, fuzz, benchmarks, auxiliary-build]
+    needs: [changes, evidence, glue, analyze, performance, policy, test, fuzz, benchmarks, auxiliary-build]
     if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -1792,9 +1914,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # A merge-queue candidate's expected coverage, from this run's own jobs (tools/ci/nightly.c's `coverage`): every
-      # shard 1..N of the native plain row, the vector pool's verdict (its plain and sanitizer configurations), each
-      # fuzz campaign and every job of each auxiliary workflow the selector named, all completed and successful, and no
+      # A merge-queue candidate's expected coverage, from this run's own jobs (tools/ci/nightly.c's `coverage`): the
+      # vector pool's verdict (its plain and sanitizer configurations), each fuzz campaign, the performance readers'
+      # job and every job of each auxiliary workflow the selector named, all completed and successful, and no
       # job of an auxiliary workflow it didn't name. A job missing, skipped, cancelled, failed or timed out, or a row
       # whose shards disagree, fails it; so does an API failure. The predicate below reads its outcome, so that a test
       # job's result alone, which a skipped shard leaves green, can't pass a candidate.
@@ -1818,7 +1940,10 @@ jobs:
           DCO_RESULT: ${{ needs.policy.result }}
           EVIDENCE_RESULT: ${{ needs.evidence.result }}
           GLUE_RESULT: ${{ needs.glue.result }}
+          GLUE_SELECTED: ${{ needs.changes.outputs.glue }}
           ANALYZER_RESULT: ${{ needs.analyze.result }}
+          PERFORMANCE_RESULT: ${{ needs.performance.result }}
+          PERFORMANCE_SELECTED: ${{ needs.changes.outputs.performance }}
           HARDWARE: ${{ needs.evidence.outputs.hardware }}
           HARDWARE_REASON: ${{ needs.evidence.outputs.hardware_reason }}
           TEST_RESULT: ${{ needs.test.result }}

@@ -6,18 +6,151 @@
 # hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
 # functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
 # every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
-# clang refuses it (#5375).
+# clang refuses it (#5375). if_depth.c nests #if conditions past the general evaluator's old limits (#5374, #5364).
+# cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
+# tile target too.
+# scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
+# anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
+# macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
+# nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
+# instead of compiling an argument cut short.
 # A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
 # X_main.c.
+# digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
+# twice), in stringizing and pasting; also at every tile target.
+# pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
+# a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
+# fail with a diagnostic.
+# def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
+# last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
+# lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
+# the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
+# paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
+# must fail with its diagnostic while clang compiles the unit (#5373).
+# brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
+# and beyond, with and without a local per level, where the tile's byte brace depth reaches the control stack's 255
+# sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
+# pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
+# as clang does (#5430).
+# str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# str_prefix.c stringizes string literals, which keep their encoding prefix and spacing (#5448).
+# stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
+# ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
+# stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
+# narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
+# convert their operand to the cast type before the object's, integer or floating (#5449).
+# stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
+# after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
-# does not fold (#5343), and must fail with a diagnostic instead of compiling.
+# does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
+# adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
+# clang refuses (#5429). Each must fail with a diagnostic instead of compiling.
+# char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
+# (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
+# list compiles under clang and must compile, since a constant clang refuses in an unused macro body is never decoded.
+# char_residual.c (#5451), checked at every tile target too, holds u'a' and U'a' where the lexer's 3-byte path read
+# them, and negative constants of macro bodies in long arrays and #if; prefixed constants holding one byte that is not
+# UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-units="literals cond holes tiles dense pp_tmpl two_phase unity wide zero_fill counter_if counter_args splice_skip splice_skip_crlf str_subscript splice_token splice_token_crlf t1l_pp hide_chain elide"
-tiled="tiles dense pp_tmpl two_phase unity zero_fill counter_if counter_args splice_skip splice_skip_crlf splice_token splice_token_crlf t1l_pp hide_chain elide"
+units="
+anon_member
+brace_depth
+call_abi
+callee_save
+char_const
+char_const_crlf
+char_residual
+cl_elide
+compact_encode
+cond
+counter_args
+counter_if
+def_burst
+def_burst_crlf
+dense
+digraph
+elide
+esc_range
+fold64
+fold_reloc
+hide_chain
+holes
+if_depth
+lit_prefix
+literals
+local_init
+macro_nest
+narrow_cast
+nested_regs
+paren_depth
+pointee_addr
+pp_tmpl
+pragma_op
+pragma_pack_body
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+str_char
+str_prefix
+str_subscript
+stray
+stream_depth
+t1l_pp
+tiles
+two_phase
+ucn
+unity
+wide
+zero_fill
+"
+tiled="
+brace_depth
+call_abi
+callee_save
+char_const
+char_const_crlf
+char_residual
+cl_elide
+compact_encode
+counter_args
+counter_if
+def_burst
+def_burst_crlf
+dense
+digraph
+elide
+fold64
+fold_reloc
+hide_chain
+lit_prefix
+local_init
+macro_nest
+narrow_cast
+nested_regs
+paren_depth
+pointee_addr
+pp_tmpl
+pragma_op
+scalar_excess
+splice_skip
+splice_skip_crlf
+splice_token
+splice_token_crlf
+static_linkage
+stream_depth
+t1l_pp
+tiles
+two_phase
+unity
+zero_fill
+"
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
 for unit in $units; do
@@ -46,9 +179,277 @@ for unit in $units; do
     fi
 done
 if command -v nm > /dev/null 2>&1; then
-    for kept in un_b_kept un_b_kept_decl; do
-        if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept is marked used, and the object lacks it"; bad=$((bad + 1)); fi
+    for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do
+        if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept must be STB_LOCAL in the object"; bad=$((bad + 1)); fi
     done
+    for dropped in un_b_inh_dead un_b_inh_ext_dead; do
+        if nm "$out/unity-wf.o" | grep -q " $dropped\$"; then echo "unity: $dropped was unreferenced and must be omitted"; bad=$((bad + 1)); fi
+    done
+    for sl_loc in sl_plain sl_void sl_ext_def sl_ext_proto sl_called_early sl_fp_sig sl_kr sl_empty_proto sl_block_ext sl_block_shadow sl_sinl_live sl_plain_to_inl_live sl_used_on_proto sl_used_on_def sl_used_inl sl_ret_fp; do
+        if ! nm "$out/static_linkage-wf.o" | grep -q " t $sl_loc\$"; then echo "static_linkage: $sl_loc must be STB_LOCAL (t)"; bad=$((bad + 1)); fi
+        if ! nm "$out/static_linkage-clang.o" | grep -q " t $sl_loc\$"; then echo "static_linkage: clang oracle mismatch for $sl_loc"; bad=$((bad + 1)); fi
+    done
+    if ! nm "$out/static_linkage-wf.o" | grep -q " d sl_obj_ext\$"; then echo "static_linkage: sl_obj_ext must be STB_LOCAL (d)"; bad=$((bad + 1)); fi
+    for sl_glob in sl_gnu_inl sl_plain_global sl_check_int sl_check_fp; do
+        if ! nm "$out/static_linkage-wf.o" | grep -q " T $sl_glob\$"; then echo "static_linkage: $sl_glob must be STB_GLOBAL (T)"; bad=$((bad + 1)); fi
+    done
+    for sl_dead in sl_sinl_dead sl_plain_to_inl_dead; do
+        if nm "$out/static_linkage-wf.o" | grep -q " $sl_dead\$"; then echo "static_linkage: $sl_dead was unreferenced and must be omitted"; bad=$((bad + 1)); fi
+    done
+fi
+# Multi-TU link, warm-engine isolation, header-replay and preamble-pool isolation (#5394):
+mkdir -p "$out/sl_iso/pool" "$out/sl_iso/nopool" "$out/sl_iso/cold" "$out/sl_iso/clang"
+cat > "$out/sl_iso/sl_iso_1.c" <<'EOF'
+#include "static_linkage_hdr.h"
+int sl_never_defined(int x);
+static int sl_warm_iso(void);
+int sl_warm_iso(void) { return 11; }
+int slh_plain(int x) { return x + 10; }
+extern int slh_extern(int x) { return x + 11; }
+int slh_inl_live(int x) { return x + 12; }
+int slh_inl_dead(int x) { return sl_never_defined(x + 1); }
+int slh_kept(int x) { return x + 13; }
+int sl_tu1(int x) { return slh_plain(x) + slh_extern(x) + slh_inl_live(x) + sl_warm_iso(); }
+EOF
+cat > "$out/sl_iso/sl_iso_2.c" <<'EOF'
+#include "static_linkage_hdr.h"
+int sl_never_defined(int x);
+int slh_plain(int x) { return x + 20; }
+extern int slh_extern(int x) { return x + 21; }
+int slh_inl_live(int x) { return x + 22; }
+int slh_inl_dead(int x) { return sl_never_defined(x + 2); }
+int slh_kept(int x) { return x + 23; }
+int sl_tu2(int x) { return slh_plain(x) + slh_extern(x) + slh_inl_live(x); }
+EOF
+cat > "$out/sl_iso/sl_iso_3.c" <<'EOF'
+#include "static_linkage_hdr.h"
+int sl_never_defined(int x);
+int slh_plain(int x) { return x + 30; }
+extern int slh_extern(int x) { return x + 31; }
+int slh_inl_live(int x) { return x + 32; }
+int slh_inl_dead(int x) { return sl_never_defined(x + 3); }
+int slh_kept(int x) { return x + 33; }
+int sl_tu3(int x) { return slh_plain(x) + slh_extern(x) + slh_inl_live(x); }
+EOF
+cat > "$out/sl_iso/sl_iso_4.c" <<'EOF'
+int sl_warm_iso(void) { return 44; }
+int slh_plain(int x) { return x + 400; }
+EOF
+cat > "$out/sl_iso/sl_iso_main.c" <<'EOF'
+#include <stdio.h>
+int sl_tu1(int x);
+int sl_tu2(int x);
+int sl_tu3(int x);
+int sl_warm_iso(void);
+int slh_plain(int x);
+int main(void) { printf("%d %d %d %d %d\n", sl_tu1(5), sl_tu2(5), sl_tu3(5), sl_warm_iso(), slh_plain(5)); return 0; }
+EOF
+sl_iso_tus="$out/sl_iso/sl_iso_1.c $out/sl_iso/sl_iso_2.c $out/sl_iso/sl_iso_3.c $out/sl_iso/sl_iso_4.c"
+(cd "$out/sl_iso/pool" && "$cc" -c -w "-I$here" $sl_iso_tus)
+(cd "$out/sl_iso/nopool" && "$cc" -c -w --no-preamble-pool "-I$here" $sl_iso_tus)
+for tu in sl_iso_1 sl_iso_2 sl_iso_3 sl_iso_4; do
+    "$cc" -c -w "-I$here" "$out/sl_iso/$tu.c" -o "$out/sl_iso/cold/$tu.o"
+    "$clang" -w -c "-I$here" "$out/sl_iso/$tu.c" -o "$out/sl_iso/clang/$tu.o"
+    if ! cmp -s "$out/sl_iso/pool/$tu.o" "$out/sl_iso/cold/$tu.o"; then echo "static_linkage iso: pooled $tu.o differs from cold"; bad=$((bad + 1)); fi
+    if ! cmp -s "$out/sl_iso/nopool/$tu.o" "$out/sl_iso/cold/$tu.o"; then echo "static_linkage iso: nopool $tu.o differs from cold"; bad=$((bad + 1)); fi
+done
+if command -v nm > /dev/null 2>&1; then
+    for tu in sl_iso_1 sl_iso_2 sl_iso_3; do
+        for sym in slh_plain slh_extern slh_inl_live slh_kept; do
+            if ! nm "$out/sl_iso/pool/$tu.o" | grep -q " t $sym\$"; then echo "static_linkage iso: $tu.o $sym must be STB_LOCAL"; bad=$((bad + 1)); fi
+        done
+        if nm "$out/sl_iso/pool/$tu.o" | grep -q " slh_inl_dead\$"; then echo "static_linkage iso: $tu.o slh_inl_dead must be omitted"; bad=$((bad + 1)); fi
+    done
+    if ! nm "$out/sl_iso/pool/sl_iso_1.o" | grep -q " t sl_warm_iso\$"; then echo "static_linkage iso: sl_iso_1.o sl_warm_iso must be STB_LOCAL"; bad=$((bad + 1)); fi
+    for sym in sl_warm_iso slh_plain; do
+        if ! nm "$out/sl_iso/pool/sl_iso_4.o" | grep -q " T $sym\$"; then echo "static_linkage iso: sl_iso_4.o $sym leaked STB_LOCAL across TUs"; bad=$((bad + 1)); fi
+    done
+fi
+"$clang" -w -c "$out/sl_iso/sl_iso_main.c" -o "$out/sl_iso/sl_iso_main.o"
+"$clang" "$out/sl_iso/sl_iso_main.o" "$out/sl_iso/clang/sl_iso_1.o" "$out/sl_iso/clang/sl_iso_2.o" "$out/sl_iso/clang/sl_iso_3.o" "$out/sl_iso/clang/sl_iso_4.o" -o "$out/sl_iso/run-clang"
+"$clang" "$out/sl_iso/sl_iso_main.o" "$out/sl_iso/pool/sl_iso_1.o" "$out/sl_iso/pool/sl_iso_2.o" "$out/sl_iso/pool/sl_iso_3.o" "$out/sl_iso/pool/sl_iso_4.o" -o "$out/sl_iso/run-wf"
+"$out/sl_iso/run-clang" > "$out/sl_iso/clang.txt"
+if ! "$out/sl_iso/run-wf" > "$out/sl_iso/wf.txt" || ! cmp -s "$out/sl_iso/clang.txt" "$out/sl_iso/wf.txt"; then
+    echo "static_linkage iso: linked multi-TU output differs from clang"
+    bad=$((bad + 1))
+fi
+if command -v readelf > /dev/null 2>&1; then
+    readelf -Wr "$out/fold_reloc-wf.o" > "$out/fold_reloc.rela"
+    awk '/^Relocation section '\''\.rela\.text'\''/{p=1;next} /^Relocation section /{p=0} p' "$out/fold_reloc.rela" > "$out/fold_reloc.rela.text"
+    awk '/^Relocation section '\''\.rela\.data'\''/{p=1;next} /^Relocation section /{p=0} p' "$out/fold_reloc.rela" > "$out/fold_reloc.rela.data"
+    for folded in st_bwd st_bwd_2 st_bwd_8 st_fwd st_inl st_addr_target st_aliased st_even st_odd; do
+        if grep -Eq "[[:space:]]${folded}([[:space:]]|$)" "$out/fold_reloc.rela.text"; then
+            echo "fold_reloc: .rela.text still holds a relocation to STB_LOCAL .text symbol $folded"
+            bad=$((bad + 1))
+        fi
+    done
+    for kept_plt in glob_same_tu weak_same_tu weak_alias_fn ext_fn; do
+        if ! grep -Eq "R_X86_64_PLT32[[:space:]].*[[:space:]]${kept_plt}([[:space:]]|$)" "$out/fold_reloc.rela.text"; then
+            echo "fold_reloc: .rela.text lost R_X86_64_PLT32 relocation for $kept_plt"
+            bad=$((bad + 1))
+        fi
+    done
+    for kept_pc in glob_same_tu st_data st_bss; do
+        if ! grep -Eq "R_X86_64_PC32[[:space:]].*[[:space:]]${kept_pc}([[:space:]]|$)" "$out/fold_reloc.rela.text"; then
+            echo "fold_reloc: .rela.text lost R_X86_64_PC32 relocation for $kept_pc"
+            bad=$((bad + 1))
+        fi
+    done
+    for kept_data in st_bwd st_fwd; do
+        if ! grep -Eq "R_X86_64_64[[:space:]].*[[:space:]]${kept_data}([[:space:]]|$)" "$out/fold_reloc.rela.data"; then
+            echo "fold_reloc: .rela.data lost R_X86_64_64 relocation for $kept_data"
+            bad=$((bad + 1))
+        fi
+    done
+    printf 'static int fr_z(int x) { return x + 7; }\nint fr_zero_entry(int x) { return fr_z(x) + fr_z(x + 1); }\n' > "$out/fold_zero.c"
+    "$cc" -c -w "$out/fold_zero.c" -o "$out/fold_zero-wf.o"
+    if readelf -Wr "$out/fold_zero-wf.o" | grep -Eq 'R_X86_64_(PLT32|PC32)'; then
+        echo "fold_reloc: all-static unit still emitted PC32/PLT32 relocations"
+        bad=$((bad + 1))
+    fi
+fi
+if command -v objdump > /dev/null 2>&1; then
+    objdump -d --no-show-raw-insn "$out/callee_save-wf.o" > "$out/callee_save.dis"
+    for spec in cs_use0_big:0 cs_use0_med:0 cs_use1_big:1 cs_use1_med:1 cs_use2_big:2 cs_use2_med:2 cs_use3_big:3 cs_use3_med:3 cs_use4_big:4 cs_use5_big:5 cs_multi_ret_zero:0 cs_variadic_odd:0 cs_cmpxchg16b_zero:0 cs_cpuid_zero:0 cs_borderline_mops:5 cs_flushed_large_frame:5 cs_flushed_small_frame:5; do
+        fn="${spec%:*}"
+        want="${spec#*:}"
+        got=$(awk -v fn="$fn" '
+            $0 ~ ("<" fn ">:") { infn = 1; inpro = 1; np = 0; nr = 0; nrun = 0; next }
+            infn && /^$/ { infn = 0; inpro = 0 }
+            infn {
+                if (inpro) {
+                    if ($0 ~ /push.*%rbp/ || $0 ~ /mov.*%rsp,%rbp/) next
+                    if ($0 ~ /push.*%(rbx|r12|r13|r14|r15)/) { np++; next }
+                    inpro = 0
+                }
+                if ($0 ~ /mov[[:space:]]+-0x[0-9a-f]+\(%rbp\),%(rbx|r12|r13|r14|r15)$/) { nrun++; next }
+                if ($0 ~ /[[:space:]]leaveq?$/) { nr = nrun; nrun = 0; next }
+                nrun = 0
+            }
+            END { printf "%d:%d\n", np + 0, nr + 0 }
+        ' "$out/callee_save.dis")
+        if [ "$got" != "$want:$want" ]; then
+            echo "callee_save: $fn emitted pushes:reloads=$got, expected $want:$want"
+            bad=$((bad + 1))
+        fi
+    done
+    objdump -d "$out/fold64-wf.o" > "$out/fold64.asm"
+    awk '/<f_sizeof_div>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_sizeof_div.asm"
+    awk '/<f_long_mod>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_long_mod.asm"
+    awk '/<f_idx_enum>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_idx_enum.asm"
+    awk '/<f_idx_neg>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_idx_neg.asm"
+    awk '/<f_bf_const>:/{p=1;next} /^[0-9a-f]+ </{p=0} p' "$out/fold64.asm" > "$out/f_bf_const.asm"
+    if grep -Eq '[[:space:]]i?div' "$out/f_sizeof_div.asm"; then
+        echo "fold64: f_sizeof_div still emits div/idiv"
+        bad=$((bad + 1))
+    fi
+    if grep -Eq '[[:space:]](i?div|movabs)' "$out/f_long_mod.asm"; then
+        echo "fold64: f_long_mod still emits div/idiv/movabs"
+        bad=$((bad + 1))
+    fi
+    if grep -Eq '[[:space:]]imul' "$out/f_idx_enum.asm" || grep -Eq '[[:space:]]imul' "$out/f_idx_neg.asm"; then
+        echo "fold64: f_idx_enum or f_idx_neg still emits imul"
+        bad=$((bad + 1))
+    fi
+    if grep -Eq '[[:space:]](pushq?[[:space:]]+%(rax|rcx|rdx|r11)|shl)' "$out/f_bf_const.asm"; then
+        echo "fold64: f_bf_const still emits bitfield scratch push or shift"
+        bad=$((bad + 1))
+    fi
+    objdump -d "$out/pointee_addr-wf.o" > "$out/pointee_addr.asm"
+    for fn in pa_reg_arrow pa_reg_index pa_reg_paren_arrow pa_reg_paren_index pa_reg_dbl_paren_arrow pa_reg_dbl_paren_index pa_reg_deref pa_overflow_exact64; do
+        awk -v f="<$fn>:" '$0 ~ f {p=1; next} /^$/ {p=0} p' "$out/pointee_addr.asm" > "$out/pa_fn.asm"
+        if ! grep -Eq 'mov[[:space:]]+%rdi,%rbx' "$out/pa_fn.asm"; then
+            echo "pointee_addr: $fn failed to keep pointer param p in %rbx"
+            bad=$((bad + 1))
+        fi
+    done
+    for fn in pa_stack_bare pa_stack_paren pa_stack_dbl_paren pa_stack_outer_sub1 pa_stack_outer_sub2 pa_stack_inner_amp pa_stack_later_amp pa_stack_typeof_cast pa_overflow_63_plus_p pa_overflow_65_plus_q; do
+        awk -v f="<$fn>:" '$0 ~ f {p=1; next} /^$/ {p=0} p' "$out/pointee_addr.asm" > "$out/pa_fn.asm"
+        if ! grep -Eq 'mov[[:space:]]+%rdi,-0x[0-9a-f]+\(%rbp\)' "$out/pa_fn.asm"; then
+            echo "pointee_addr: $fn failed to spill address-taken param p to stack frame"
+            bad=$((bad + 1))
+        fi
+    done
+    objdump -d --no-show-raw-insn "$out/nested_regs-wf.o" > "$out/nested_regs.dis"
+    for spec in nr_for_inside:3 nr_nested_warm:5 nr_sibling_fors_reuse:3 nr_peak_after_pop:4 nr_volatile_nested_zero:0 nr_addr_taken_nested:3; do
+        fn="${spec%:*}"
+        want="${spec#*:}"
+        got=$(awk -v fn="$fn" '
+            $0 ~ ("<" fn ">:") { infn = 1; inpro = 1; np = 0; nr = 0; nrun = 0; next }
+            infn && /^$/ { infn = 0; inpro = 0 }
+            infn {
+                if (inpro) {
+                    if ($0 ~ /push.*%rbp/ || $0 ~ /mov.*%rsp,%rbp/) next
+                    if ($0 ~ /push.*%(rbx|r12|r13|r14|r15)/) { np++; next }
+                    inpro = 0
+                }
+                if ($0 ~ /mov[[:space:]]+-0x[0-9a-f]+\(%rbp\),%(rbx|r12|r13|r14|r15)$/) { nrun++; next }
+                if ($0 ~ /[[:space:]]leaveq?$/) { nr = nrun; nrun = 0; next }
+                nrun = 0
+            }
+            END { printf "%d:%d\n", np + 0, nr + 0 }
+        ' "$out/nested_regs.dis")
+        if [ "$got" != "$want:$want" ]; then
+            echo "nested_regs: $fn emitted pushes:reloads=$got, expected $want:$want"
+            bad=$((bad + 1))
+        fi
+    done
+    for fn in nr_for_inside nr_nested_warm nr_sibling_fors_reuse; do
+        body_rbp=$(awk -v fn="$fn" '
+            $0 ~ ("<" fn ">:") { infn = 1; next }
+            infn && /^$/ { infn = 0 }
+            infn && /\(%rbp\)/ {
+                if ($0 ~ /mov[[:space:]]+-0x[0-9a-f]+\(%rbp\),%(rbx|r12|r13|r14|r15)$/) next
+                cnt++
+            }
+            END { printf "%d\n", cnt + 0 }
+        ' "$out/nested_regs.dis")
+        if [ "$body_rbp" -ne 0 ]; then
+            echo "nested_regs: $fn still touched (%rbp) $body_rbp times in body"
+            bad=$((bad + 1))
+        fi
+    done
+    objdump -d "$out/compact_encode-wf.o" > "$out/compact_encode.asm"
+    if grep -q '(bad)' "$out/compact_encode.asm"; then
+        echo "compact_encode: objdump reported (bad) instruction"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_mov_imm_forms>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_mov.asm"
+    if ! grep -Eq '[[:space:]]xor[[:space:]]+%[a-z0-9]+,%[a-z0-9]+' "$out/ce_mov.asm"; then
+        echo "compact_encode: ce_mov_imm_forms did not emit xor zeroing"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_cmp_zero_ccs>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_cmp.asm"
+    if ! grep -Eq '[[:space:]]83[[:space:]]f[8-9a-f][[:space:]]00' "$out/ce_cmp.asm"; then
+        echo "compact_encode: ce_cmp_zero_ccs did not emit imm8 0x83 cmp \$0x0"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_r13_r12_bases>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_r13.asm"
+    if ! grep -Eq '0x0\(%r13\)' "$out/ce_r13.asm" || ! grep -Eq '[[:space:]]24[[:space:]].*\(%rsp\)' "$out/ce_r13.asm"; then
+        echo "compact_encode: ce_r13_r12_bases missing 0x0(%r13) or (%rsp) SIB 0x24 encoding"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_imm8_alu>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_imm8.asm"
+    if ! grep -Eq '[[:space:]]83[[:space:]]' "$out/ce_imm8.asm" || ! grep -Eq '[[:space:]]6b[[:space:]]' "$out/ce_imm8.asm"; then
+        echo "compact_encode: ce_imm8_alu missing imm8 0x83 or imul 0x6b encoding"
+        bad=$((bad + 1))
+    fi
+    awk '/<ce_byte_regs_rex40>:/{p=1;next} /^$/{p=0} p' "$out/compact_encode.asm" > "$out/ce_byte.asm"
+    if grep -Eq '%[abcd]h([,[:space:]]|$)' "$out/ce_byte.asm"; then
+        echo "compact_encode: ce_byte_regs_rex40 dropped required REX 0x40 on byte register"
+        bad=$((bad + 1))
+    fi
+fi
+# An #if line holding more tokens than the macro expander (524,288) must fail and say so, not evaluate a truncated
+# condition (#5364). clang has no answer to compare with: it overflows its stack on this line.
+awk 'BEGIN { n = 270000; printf "#define IFD_ONE 1\n#if "; for (i = 0; i < n; i++) printf "("; printf "IFD_ONE"; for (i = 0; i < n; i++) printf ")"; printf "\nint x;\n#endif\n" }' > "$out/if_cap.c"
+if "$cc" -c -w "$out/if_cap.c" -o "$out/if_cap.o" > "$out/if_cap.txt" 2>&1; then
+    echo "if_cap: an #if line past the expander's token capacity compiled, and must fail"
+    bad=$((bad + 1))
+elif ! grep -q 'token capacity' "$out/if_cap.txt"; then
+    echo "if_cap: an #if line past the expander's token capacity failed without its diagnostic"
+    cat "$out/if_cap.txt"
+    bad=$((bad + 1))
 fi
 refused=0
 nrefuse=0
@@ -69,12 +470,189 @@ int x = "abc"[-1];
 int x[] = { 1, "7"[2] };
 int x = L"ab"[3];
 int x = "ab" "c"[4];
-int x = u"\u00e9"[0];
-int x = L"\x100"[0];
 int x = "ab"["c"[0]];
 void f(void) { switch (0) { case "abc"[9]: break; } }
+unsigned short x[] = u"\x10000";
+unsigned x[] = U"\x100000000";
+const void* x = u"a" "\x12345";
+unsigned long x = sizeof(u"\x10000");
+const void* x = u"a" U"b";
+const void* x = u8"a" L"b";
+int f(void) { return sizeof(L"a" u"b"); }
+const char x[] = "\x100";
+const char x[] = "a\x4142z";
+const char x[] = "\777";
+const char x[] = u8"\x100";
+const char x[] = u8"a\x4142z";
+const char x[] = u8"\777";
+const char* x = "a" "\x1ff";
+unsigned long x = sizeof("\400");
+const char x[] = "\u00e9\x100";
+const char x[] = "\u00e9\400";
+const char x[] = "\x100000000";
+const char* f(void) { return "\x1ff"; }
 UNITS
 if [ "$refused" -ne "$nrefuse" ]; then bad=$((bad + 1)); fi
+# _Pragma operands the engine refuses (#5303): each fails with a diagnostic naming _Pragma and writes no object.
+while IFS= read -r body; do
+    printf '%b\n' "$body" > "$out/pragma_refuse.c"
+    rm -f "$out/pragma_refuse.o"
+    if "$cc" -c -w "$out/pragma_refuse.c" -o "$out/pragma_refuse.o" > "$out/refuse.txt" 2>&1; then
+        echo "_Pragma refusal compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q '_Pragma' "$out/refuse.txt" || [ -e "$out/pragma_refuse.o" ]; then
+        echo "_Pragma refusal failed without its diagnostic or left an object: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+_Pragma("once") int x;
+_Pragma("push_macro(\"X\")") int x;
+_Pragma("pop_macro(\"X\")") int x;
+_Pragma(1) int x;
+int x = 1 _Pragma("pack(1)") + 2;
+int x; _Pragma
+UNITS
+cc_refused=0
+cc_nrefuse=0
+while IFS= read -r body; do
+    cc_nrefuse=$((cc_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/cc_refuse.c"
+    if "$clang" -w -c "$out/cc_refuse.c" -o "$out/cc_refuse.o" 2> /dev/null; then
+        echo "character constant refusal $cc_nrefuse: clang accepts it: $body"
+    elif "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > "$out/cc_refuse.txt" 2>&1; then
+        echo "character constant refusal $cc_nrefuse compiled, and must fail: $body"
+    elif ! grep -Eq 'escape sequence|character|hex digits' "$out/cc_refuse.txt"; then
+        echo "character constant refusal $cc_nrefuse failed without its diagnostic: $body"
+        cat "$out/cc_refuse.txt"
+    else
+        cc_refused=$((cc_refused + 1))
+    fi
+done <<'UNITS'
+int x = '\x100';
+int x = '\400';
+int x = 'é';
+int x = '\u00e9';
+int x = '\u0041';
+int x = '\x';
+int x = u'ab';
+int x = U'ab';
+int x = L'ab';
+int x = u'\U0001F600';
+int x = u'😀';
+int x = u'\x10000';
+int x = L'\x100000000';
+int x = U'\U00110000';
+int x = U'\ud800';
+int x = U'\u12';
+int x = u8'\x61';
+int x = u8'a';
+int x = u'\xffffa';
+int x = '\x41' + '\xff\xffa';
+void f(void) { switch (0) { case L'ab': break; } }
+long x[] = { 1, u'\x12345' };
+#if u'ab'@@#endif
+#if 1 + '\x100'@@#endif
+#define B u'ab'@@int x = B;
+#define B '\x1\@@00'@@int x = B;
+UNITS
+if [ "$cc_refused" -ne "$cc_nrefuse" ]; then bad=$((bad + 1)); fi
+printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
+if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
+for p in u U L; do
+    printf 'int x = %s\047\351\047;\n' "$p" > "$out/cc_refuse.c"
+    if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: $p'' holding one byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
+done
+# A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path
+# and off it, in case labels, static initializers and #if. char_raw.c is written here, since the byte is not UTF-8; its
+# values must be clang's.
+printf '%b' 'int cr_raw(int i)\n{\n    int r = 0;\n    switch (i)\n    {\n    case 0: r = \047\351\047; break;\n    case 1: r = \047\200\047 + 1; break;\n    case 2: r=\047\377\047; break;\n    case 3: r = (\047\351\047 < 0); break;\n    case 4: r = \047a\351\047; break;\n    default: r = -1000; break;\n    }\n    return r;\n}\nint cr_raw_case(int v)\n{\n    int r = 0;\n    switch (v)\n    {\n    case \047\351\047: r = 1; break;\n    case \047\200\047: r = 2; break;\n    default: r = -1; break;\n    }\n    return r;\n}\nconst long cr_raw_long[] = { \047\351\047, \047\200\047, 1 };\nconst int cr_raw_int[] = { \047\351\047, \047\377\047 };\nconst signed char cr_raw_schar = \047\351\047;\nunsigned cr_raw_pp(void)\n{\n    unsigned r = 0;\n#if \047\351\047 == -23\n    r |= 1u;\n#endif\n#if \047\200\047 < 0\n    r |= 2u;\n#endif\n    return r;\n}\n' > "$out/char_raw.c"
+cat > "$out/char_raw_main.c" <<'EOF'
+#include <stdio.h>
+int cr_raw(int);
+int cr_raw_case(int);
+unsigned cr_raw_pp(void);
+extern const long cr_raw_long[3];
+extern const int cr_raw_int[2];
+extern const signed char cr_raw_schar;
+int main(void)
+{
+    for (int i = 0; i < 6; i += 1)
+    {
+        printf("raw %d %d\n", i, cr_raw(i));
+    }
+    printf("case %d %d %d %d\n", cr_raw_case(-23), cr_raw_case(233), cr_raw_case(-128), cr_raw_case(128));
+    printf("long %ld %ld %ld int %d %d schar %d pp 0x%x\n", cr_raw_long[0], cr_raw_long[1], cr_raw_long[2], cr_raw_int[0], cr_raw_int[1], cr_raw_schar, cr_raw_pp());
+    return 0;
+}
+EOF
+"$clang" -w -c "$out/char_raw_main.c" -o "$out/char_raw_main.o"
+"$clang" -w -c "$out/char_raw.c" -o "$out/char_raw-clang.o"
+"$clang" "$out/char_raw_main.o" "$out/char_raw-clang.o" -o "$out/char_raw-clang"
+"$out/char_raw-clang" > "$out/char_raw-clang.txt"
+if ! "$cc" -c -w "$out/char_raw.c" -o "$out/char_raw-wf.o"; then
+    echo "char_raw: the wavefront build failed"
+    bad=$((bad + 1))
+else
+    "$clang" "$out/char_raw_main.o" "$out/char_raw-wf.o" -o "$out/char_raw-wf"
+    if ! "$out/char_raw-wf" > "$out/char_raw-wf.txt" || ! cmp -s "$out/char_raw-clang.txt" "$out/char_raw-wf.txt"; then
+        echo "char_raw: values differ from clang's (clang <, wavefront >):"
+        diff "$out/char_raw-clang.txt" "$out/char_raw-wf.txt" | head -20 || true
+        bad=$((bad + 1))
+    fi
+fi
+while IFS= read -r body; do
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/cc_accept.c"
+    if ! "$clang" -w -c "$out/cc_accept.c" -o "$out/cc_accept.o" 2> /dev/null; then
+        echo "character constant acceptance: clang refuses it: $body"
+        bad=$((bad + 1))
+    elif ! "$cc" -c -w "$out/cc_accept.c" -o "$out/cc_accept.o" > "$out/cc_accept.txt" 2>&1; then
+        echo "character constant acceptance: refused, and must compile: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+#define B '\x100'@@int x;
+#define B u'ab'@@int y = 1;
+#if 0@@int x = u'ab';@@#endif@@int y;
+UNITS
+stray_bad=0
+nstray=0
+while IFS= read -r body; do
+    nstray=$((nstray + 1))
+    printf '%b\n' "$body" > "$out/stray.c"
+    if "$clang" -w -c "$out/stray.c" -o "$out/stray.o" 2> /dev/null; then
+        echo "stray row $nstray: clang accepts it: $body"
+        stray_bad=$((stray_bad + 1))
+    fi
+    status=0
+    "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || ! grep -q "stray '.' in program" "$out/stray.txt"; then
+        echo "stray row $nstray: not refused with the stray diagnostic (exit $status): $body"
+        stray_bad=$((stray_bad + 1))
+    fi
+done <<'UNITS'
+int g(void) { return 1 @ 2; }
+int g(void) { return 1 ` 2; }
+int g(void) { return 1 \\ 2; }
+int x @;
+int @x;
+struct s { int a; ` };
+int f(int a) { return (a @ 1); }
+#define M(x) (x @ 1)\nint f(int a) { return M(a); }
+#define M(x) (x ` 1)\nint f(int a) { return M(a); }
+#define AT @\nint g(void) { return 1 AT 2; }
+#define BS(x) x \\ 1\nint f(int a) { return BS(a); }
+#define A 1 @ 2\n#if A\n#endif
+#define E(x)\nint x = E(1) @;
+int x = 1;\n\\ int y;
+UNITS
+if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
+printf 'int caf\303\251 = 1;\n' > "$out/stray.c"
+status=0
+"$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
+    echo "stray: a non-ASCII identifier was not refused with the engine's diagnostic (exit $status)"
+    bad=$((bad + 1))
+fi
 refuse_bad=0
 refuse_cases=9
 case_n=1
@@ -91,6 +669,43 @@ while [ "$case_n" -le "$refuse_cases" ]; do
     fi
     case_n=$((case_n + 1))
 done
+deep_bad=0
+for depth in 256 257 300 511 512 513 1000; do
+    awk -v d="$depth" 'BEGIN { e = "0"; for (i = 0; i < d; i++) e = "(" e " + 1)"; printf "int f(void) { return %s; }\n", e }' > "$out/deep.c"
+    if ! "$clang" -w -c "$out/deep.c" -o "$out/deep.o" 2> /dev/null; then echo "paren depth $depth: clang refuses it"; deep_bad=$((deep_bad + 1)); fi
+    status=0
+    "$cc" -c -w "$out/deep.c" -o "$out/deep.o" 2> "$out/deep.txt" || status=$?
+    if [ "$status" -eq 0 ] || ! grep -q "parentheses nested 256 or more levels deep" "$out/deep.txt"; then
+        echo "paren depth $depth: not refused with the diagnostic (exit $status)"
+        deep_bad=$((deep_bad + 1))
+    fi
+done
+awk 'BEGIN { printf "#define F(x) x + 1\nint f(void) { return "; for (i = 0; i < 600; i++) printf "F("; printf "0"; for (i = 0; i < 600; i++) printf ")"; printf "; }\n" }' > "$out/macro_deep.c"
+if ! "$clang" -w -c "$out/macro_deep.c" -o "$out/macro_deep.o"; then echo "macro_deep: clang refuses the 600-deep nest"; refuse_bad=$((refuse_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/macro_deep.c" -o "$out/macro_deep.o" 2> "$out/macro_deep.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "macro expansion capacity exceeded" "$out/macro_deep.txt"; then
+    echo "macro_deep: the 600-deep nest was not refused with the capacity diagnostic (exit $status)"
+    refuse_bad=$((refuse_bad + 1))
+fi
+brace_bad=0
+for depth in 254 255 256 257 300 511 512 1000; do
+    for locals in 0 1; do
+        awk -v d="$depth" -v l="$locals" 'BEGIN {
+            printf "int main(void) { int r = 0;\n"
+            for (i = 1; i <= d; i++) { if (l) printf "{ int v = %d; ", i; else printf "{ " }
+            if (!l) printf "r = 1; "
+            for (i = 1; i <= d; i++) { if (l) printf "r += v; } "; else printf "} " }
+            printf "\nreturn r == %d ? 0 : 1; }\n", l ? d * (d + 1) / 2 : 1 }' > "$out/braces.c"
+        if ! "$clang" -w "$out/braces.c" -o "$out/braces" 2> /dev/null || ! "$out/braces"; then echo "brace depth $depth/$locals: clang refuses it"; brace_bad=$((brace_bad + 1)); fi
+        status=0
+        timeout 60 "$cc" -c -w "$out/braces.c" -o "$out/braces.o" 2> "$out/braces.txt" || status=$?
+        if [ "$status" -eq 0 ] || ! grep -q "braces nested 255 or more levels deep" "$out/braces.txt"; then
+            echo "brace depth $depth/$locals: not refused with the diagnostic (exit $status)"
+            brace_bad=$((brace_bad + 1))
+        fi
+    done
+done
 targets=0
 builds=0
 t=16
@@ -102,5 +717,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$targets" -eq 0 ]

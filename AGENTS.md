@@ -20,12 +20,31 @@ representative end-to-end measurements, hardware counters and generated assembly
 to identify the limiting resource and validate progress toward that ceiling,
 while preserving correctness and generated-program quality.
 
+**Single-core `0C` throughput comes first** (strictly single-threaded, cold
+fresh process, full C17 conformance, standalone `.o` output, runtime-quality
+gate intact). In every throughput review, plan or roadmap, start from explicit
+bottom-up Zen 5 silicon arithmetic (`insns/tok`, `bmiss/tok` at `25.6–35`
+cycles per mispredict, `IPC`, `L1I <= 32 KiB`, Op-Cache, `L2DC` and cold
+`kernel` — measured today, planned and irreducible hardware floor, with
+measured rows marked and single-stage ownership) before triaging incremental
+backlog tickets or pitching multicore or relaxed-constraint multipliers. Never
+invent a top-down GB/s headline and back-fit gates that do not sum to it, and
+always check existing `buster-performance` records and single-stage ceilings
+before filing issues or spending 9700X lock time. Challenge pass boundaries
+with falsifiable `0C` censuses rather than treating them as fixed, while
+distinguishing true overhead from sequential L1/L2 vectorization buffers
+(`WfTile`, `T1S` SoA, `WfMop` + 16-wide `wf_encode_flush`, branchless `PP`
+literal copy) that beat scalar pass deletion on Zen 5. Put multicore scaling
+and relaxed-constraint wins strictly second, and claim a single-core ceiling
+only when derived from explicit bottom-up `(insns/tok, bmiss/tok)` arithmetic.
+
 `main` holds the linker (`link-foreign` and `buster-ld`: the link
-representation, the import, the foreign linker and the executable writer) with
-the x86-64 encoder and the object writer that make its tests' programs
+representation, the import, the foreign linker and the executable writer), whose
+tests' programs clang assembles
 ([#5383](https://github.com/buster14a/buster/issues/5383) deleted the
-assembler, disassembler, x86 semantics, target tables and branch sizing, which
-no product used). The C compiler is the wavefront engine
+assembler, disassembler, x86 semantics, target tables and branch sizing, and
+[#5396](https://github.com/buster14a/buster/issues/5396) the x86-64 encoder and
+the object writer, which no product used). The C compiler is the wavefront engine
 ([#4961](https://github.com/buster14a/buster/issues/4961), `c_wavefront*.c`,
 built as `buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md));
 the earlier C compile path was deleted in
@@ -215,8 +234,8 @@ ownership rules](docs/commands/build.md#unity-test-dependencies).
 ## Data-parallel first
 
 Design every stage and every pull request data-parallel, vectorized and
-branch-free first, as `src/buster/compiler/x86_64_encoder.c` and the linker
-(`link.c`, `foreign*.c`) are built. The tools include masks over many items,
+branch-free first, as the linker (`link.c`, `foreign*.c`) and the wavefront
+compiler (`c_wavefront*.c`) are built. The tools include masks over many items,
 prefix sums, in-register permutes as table lookups, compress and expand,
 sorting and segmented scans, bitsets, nearest-smaller-values and pointer
 jumping. Each function has one
@@ -315,7 +334,7 @@ Use `./build.sh` (CI's toolchain): Develop (parts at `-O3`) by default;
 debugger; incremental in `build/cmake/VARIANT`, published as
 `build/compiler`, under the lock and `cores` rules. `BUSTER_DEBUG_INFO=0`
 omits Release's `-g`. Read [build details](docs/commands/build.md) before
-changing translation units, flags, baked tables or code-placement experiments.
+changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 
 ## Current repository and exact smoke commands
@@ -328,11 +347,9 @@ From the repository root, on the approved Linux Ryzen 7 9700X host:
 ./build.sh check-call-graph --config Release
 ./build/compiler test-profile
 ./build/compiler test-parallel
-./build/compiler test-baked-tables
 ./build/compiler test-lanes
 ./build/compiler benchmark-lanes
 ./build/compiler test-link
-./build/compiler test-object-writer --cross-check
 ./build/compiler test-import --cross-check
 ./build/compiler benchmark-import
 ./build/compiler test-executable
@@ -352,7 +369,7 @@ Source entry points below are relative to `src/buster/compiler/`, except
 `tools/` paths; each guide has the details. [Detailed section
 index](docs/commands/README.md#detailed-sections).
 
-- `./build.sh, bake-tables, test-baked-tables, build-work` — [guide](docs/commands/build.md).
+- `./build.sh, build-work` — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
 - `correctness.tests, costs, nightly observe, campaign, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).
@@ -374,7 +391,6 @@ index](docs/commands/README.md#detailed-sections).
 - `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
-- `test-object-writer` — `object_writer.c` — [guide](docs/commands/object-writer.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-wf, buster-wf-cc, wf_gates, wf_bench` — `c_wavefront.c` — [guide](docs/commands/wavefront.md).

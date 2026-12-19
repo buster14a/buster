@@ -16,7 +16,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 
 | Commands / area | Source entry point | Guide |
 | --- | --- | --- |
-| `./build.sh, bake-tables, test-baked-tables` | `baked.c` | [build](build.md) |
+| `./build.sh` | | [build](build.md) |
 | `check-call-graph, test-call-graph` | `call_graph.c` | [call-graph](call-graph.md) |
 | benchpress (the 9700X) over the tailnet | `.claude/hooks/join-tailnet.sh` | [benchpress](benchpress.md) |
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
@@ -44,7 +44,6 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `dev.c build, asm` | `tools/performance/dev.c` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
-| `test-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-wf-cc, wf_gates, wf_bench` | `c_wavefront.c`, `tools/wavefront/` | [wavefront](wavefront.md) |
@@ -65,7 +64,6 @@ The original section titles are retained in their owning guides.
 - [Lane tests](lanes.md#lane-tests).
 - [Lane benchmark](lanes.md#lane-benchmark).
 - [Link representation tests](link.md#link-representation-tests).
-- [Object writer tests](object-writer.md#object-writer-tests).
 - [Import tests](import.md#import-tests).
 - [Import benchmark](import.md#import-benchmark).
 - [Direct executable tests](executable.md#direct-executable-tests).

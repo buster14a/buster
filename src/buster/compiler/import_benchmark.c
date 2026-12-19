@@ -8,7 +8,7 @@
 //        build/compiler benchmark-import --reads N [--library PATH]... [--archive PATH]...
 //
 // Run it under the 9700X's lock pinned to one CPU (taskset -c 2 ...). The object cases:
-//   - program: the objects the object writer makes of a generated program of --units units (64 by default) of
+//   - program: the objects clang assembles of a generated program of --units units (64 by default) of
 //     --functions workers each (200), about one of synth's translation units each;
 //   - function sections: the same objects with a section per function;
 //   - many sections: one unit of 33,000 functions in sections of their own, past SHN_LORESERVE sections.
@@ -54,17 +54,11 @@ struct String8
 #define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
 #endif
 
-// The encoder's other entry points serve its own tests and benchmark: the generated programs use x86_encode alone.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
-#include "buster/compiler/x86_64_encoder.c"
-#pragma clang diagnostic pop
-#include "buster/compiler/lane.c"
-#include "buster/compiler/link.c"
-#include "buster/compiler/link_program.c"
-#include "buster/compiler/object_writer.c"
-#include "buster/compiler/import.c"
-#include "buster/compiler/runtime.c"
+#include <buster/compiler/lane.c>
+#include <buster/compiler/link.c>
+#include <buster/compiler/import.c>
+#include <buster/compiler/runtime.c>
+#include <buster/compiler/link_program.c>
 
 #define BUSTER_IMPORT_BENCHMARK_DEFAULT_UNITS 64
 #define BUSTER_IMPORT_BENCHMARK_DEFAULT_FUNCTIONS 200
@@ -175,29 +169,20 @@ static bool import_benchmark_add(ImportBenchmarkCase* benchmark, const uint8_t* 
     return result;
 }
 
-// The objects of a generated program's units.
+// The objects of a generated program's units, which clang assembles (link_program.c), with each function and variable
+// in a section of its own or not.
 static bool import_benchmark_program(ImportBenchmarkCase* benchmark, LinkProgramOptions options, bool function_sections, Arena* arena)
 {
     LinkProgram program;
-    ObjectUnits units;
-    ObjectSymbols symbols;
     Scratch scratch = scratch_begin(arena);
+    options.function_sections = function_sections;
+    options.files_only = true;
     bool result = link_program_generate(&program, options);
-    result = result && object_prepare(&units, &program.link, options.units, scratch.arena) && object_map_symbols(&symbols, &program.link, scratch.arena);
-    const ObjectOptions object_options = {
-        .function_sections = function_sections,
-    };
-    for (uint32_t unit = 0; result && unit < units.count; unit += 1)
+    for (uint32_t unit = 0; result && unit < options.units; unit += 1)
     {
-        char source[64];
-        snprintf(source, sizeof(source), "unit_%u.c", unit);
-        const String8 source_name = {
-            .pointer = source,
-            .length = strlen(source),
-        };
         const uint64_t position = scratch.arena->length;
-        const Object built = object_build(&program.link, &units, &symbols, unit, object_options, source_name, scratch.arena);
-        result = built.error == OBJECT_ERROR_NONE && import_benchmark_add(benchmark, built.bytes, built.size, arena);
+        const String8 bytes = link_program_read_unit(&program, unit, scratch.arena);
+        result = bytes.pointer != 0 && import_benchmark_add(benchmark, (const uint8_t*)bytes.pointer, bytes.length, arena);
         arena_pop_to(scratch.arena, position);
     }
     link_program_release(&program);
