@@ -1498,8 +1498,8 @@ static void coverage_command(void)
     free(coverage);
     if (verdict != 0)
     {
-        fputs("::error title=Merge-queue coverage::the candidate's hosted rows, vector verdict, fuzz campaigns or "
-              "auxiliary workflows are incomplete (above)\n", stdout);
+        fputs("::error title=Merge-queue coverage::the candidate's hosted rows, vector verdict, fuzz campaigns, "
+              "wavefront gates or auxiliary workflows are incomplete (above)\n", stdout);
     }
     exit(verdict);
 }

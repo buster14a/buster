@@ -140,6 +140,19 @@ int main(void)
     check(sh("'%s' --accounting-self-test", timings) == 0, "timings --accounting-self-test");
     check(sh("clang -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/timings.c -o '%s'", sanitized) == 0, "compile timings sanitizer");
     check(sh("ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 '%s' --accounting-self-test", sanitized) == 0, "sanitized accounting self-test");
+    char wavefront_phases[512];
+    char wavefront_cut[512];
+    snprintf(wavefront_phases, sizeof(wavefront_phases), "%s/wavefront-phases", base);
+    snprintf(wavefront_cut, sizeof(wavefront_cut), "%s/wavefront-cuts", base);
+    check(sh("printf '%%s\\n' 'Read the wavefront corpora from the offline bundle' 'Run the wavefront gates' "
+            "\"Preserve the failed wavefront gates' logs and reproducers\" 'Acquire missing wavefront inputs once and check each as the item reads it' | "
+            "'%s' --classify > '%s'", timings, wavefront_phases) == 0, "classify wavefront gates steps");
+    check(sh("cut -f 1 '%s' > '%s' && printf 'setup\\ncorrectness\\nupload\\nsetup\\n' | cmp - '%s'",
+            wavefront_phases, wavefront_cut, wavefront_cut) == 0, "wavefront gates step phases");
+    check(sh("grep -qxF \"      - name: Read the wavefront corpora from the offline bundle\" .github/workflows/drawn.yml && "
+            "grep -qxF '      - name: Run the wavefront gates' .github/workflows/drawn.yml && "
+            "grep -qxF \"      - name: Preserve the failed wavefront gates' logs and reproducers\" .github/workflows/drawn.yml") == 0,
+          "drawn workflow holds the wavefront steps");
     check(sh("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o '%s'", worker_tool) == 0, "compile timings-worker");
     check(sh("jq -n -f tests/ci/timings-fixtures.jq > '%s'", api) == 0, "generate API fixture");
     check(sh("mkdir -p '%s'", bin) == 0, "create bin directory");

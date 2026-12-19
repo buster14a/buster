@@ -2087,6 +2087,42 @@ failed run alone keeps the executables, about 115 MB each (the tree's last and
 each failed campaign's own), with the compile commands. The campaigns must pass
 on those runs before hardware qualification can start.
 
+## Wavefront gates on hosted runners
+
+The wavefront compiler's nine gates (`tools/wavefront/wf_gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
+9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose one item, `w1`,
+draws an AVX-512 runner as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws two
+items, `n1` and `w1`, 3 candidates each. The item builds `wf_gates` with the pinned Clang and runs it whole:
+
+```sh
+bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
+wf_gates --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" --tmp /dev/shm/wf_gates
+```
+
+`--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
+`print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The RAD
+Debugger compiles against the runner's Ubuntu headers (`--rad-system-headers`, taken because the checkout has no
+frozen `headers/`). The `self` gate's `buster-wf --test` is the item's vector kernel evidence ([hosted
+coverage](hosted-coverage.md)). The item installs no LLVM static libraries (`BUSTER_HOSTED_LLVM_LIBRARIES=0`): it builds
+with clang alone, never the compiler's CMake tree.
+
+Its inputs are the preparation's wavefront bundle (`prepare-hosted-tools.yml`'s `prepare-wavefront` job, beside the
+main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.c` with `BUSTER_HOSTED_SET=wavefront`):
+the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
+Xfixes, Xrandr, GL, EGL), and in its `ci` directory the corpora `fetch-wavefront.sh` reads through their pins (the
+frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
+It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
+daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
+input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's
+mirrors, Lua's host and GitHub's sources down, and prepares the bundle warm with every source down.
+
+A failed run keeps `/dev/shm/wf_gates` (every gate's log, the executables it built and the objects it compared) and the
+gates' output as the `wavefront-gates-ATTEMPT` artifact. The aggregate counts the job with the rows: both pass or both
+are skipped (`tools/ci/qualification.c`'s `qualification_tests`); a candidate's coverage requires its one verdict,
+`Wavefront gates / Vector row verdict (wavefront)` (`tools/ci/nightly.c`), and `stop-wavefront` cancels a failing
+candidate's run. `tools/ci/changes.c` pins the job, its preparation and its steps.
+
 ## Hosted toolchain delivery
 
 See [the hosted toolchain guide](hosted-toolchain.md) for verified preparation, the digest-pinned GHCR mirror and its promotion, cache/handoff recovery and offline shard installation.

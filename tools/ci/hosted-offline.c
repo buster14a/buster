@@ -33,7 +33,9 @@
 #pragma GCC diagnostic pop
 
 #define BUSTER_OFFLINE_FORMAT "buster-hosted-apt 3"
-#define BUSTER_OFFLINE_PACKAGES 10
+#define BUSTER_BASE_PACKAGES 10
+#define BUSTER_WAVEFRONT_PACKAGES 8
+#define BUSTER_OFFLINE_PACKAGES (BUSTER_BASE_PACKAGES + BUSTER_WAVEFRONT_PACKAGES)
 
 typedef struct MapEntry MapEntry;
 struct MapEntry
@@ -98,11 +100,15 @@ struct RelationList
 
 static const char* const package_names[BUSTER_OFFLINE_PACKAGES] = {
     "gcc", "g++", "binutils", "libc6-dev", "gdb", "zstd", "linux-perf",
-    "libzstd-dev", "libxml2-dev", "zlib1g-dev"
+    "libzstd-dev", "libxml2-dev", "zlib1g-dev",
+    "pkg-config", "libfreetype-dev", "libx11-dev", "libxext-dev", "libxfixes-dev",
+    "libxrandr-dev", "libgl-dev", "libegl-dev"
 };
 static const char* const relation_packages[BUSTER_OFFLINE_PACKAGES] = {
     "gcc", "g++", "binutils", "libc6-dev", "gdb", "zstd", "linux-perf",
-    "libzstd-dev", "libxml2-dev", "zlib1g-dev"
+    "libzstd-dev", "libxml2-dev", "zlib1g-dev",
+    "pkg-config", "libfreetype-dev", "libx11-dev", "libxext-dev", "libxfixes-dev",
+    "libxrandr-dev", "libgl-dev", "libegl-dev"
 };
 
 static char temporary_directory_path[PATH_MAX];
@@ -112,6 +118,15 @@ static StringList selected_debs;
 static StringMap left_versions;
 static char apt_source_value[32];
 static char* apt_detail_value;
+static char ci_source_value[32];
+static char* ci_detail_value;
+static bool wavefront_set;
+static char script_directory[PATH_MAX];
+
+static size_t package_count(void)
+{
+    return wavefront_set ? BUSTER_OFFLINE_PACKAGES : BUSTER_BASE_PACKAGES;
+}
 
 static void die(const char* format, ...)
 {
@@ -624,7 +639,7 @@ static void list_clear(StringList* list)
 static char* join_packages(const char* sep)
 {
     char* result = format_alloc("%s", "");
-    for (size_t i = 0; i < BUSTER_OFFLINE_PACKAGES; i += 1)
+    for (size_t i = 0; i < package_count(); i += 1)
     {
         char* next = format_alloc("%s%s%s", result, i == 0 ? "" : sep, relation_packages[i]);
         free(result);
@@ -2025,7 +2040,7 @@ static bool check_apt(const char* directory, const char* mode, char* reason, siz
     }
     if (valid)
     {
-        for (size_t i = 0; i < BUSTER_OFFLINE_PACKAGES; i += 1)
+        for (size_t i = 0; i < package_count(); i += 1)
         {
             if (!map_has(&names, relation_packages[i]))
             {
@@ -2529,7 +2544,7 @@ static void write_manifest(const char* directory)
         map_set(&bundled, debs.items[i].package, "1");
     }
     free_deb_list(&debs);
-    for (size_t i = 0; i < BUSTER_OFFLINE_PACKAGES; i += 1)
+    for (size_t i = 0; i < package_count(); i += 1)
     {
         if (!map_has(&bundled, relation_packages[i]))
         {
@@ -2707,6 +2722,281 @@ static char* manifest_runner(const char* manifest)
     }
     free(data);
     return result;
+}
+
+static bool has_fetch_wavefront_script(const char* directory)
+{
+    char path[PATH_MAX];
+    format_text(path, sizeof(path), "%s/fetch-wavefront.sh", directory);
+    return regular_not_link(path);
+}
+
+static void resolve_script_directory(void)
+{
+    if (script_directory[0] == 0)
+    {
+        bool found = false;
+        const char* configured = getenv("BUSTER_SOURCE_ROOT");
+        if (configured != NULL && configured[0] != 0)
+        {
+            char candidate[PATH_MAX];
+            format_text(candidate, sizeof(candidate), "%s/tools/ci", configured);
+            if (has_fetch_wavefront_script(candidate))
+            {
+                format_text(script_directory, sizeof(script_directory), "%s", candidate);
+                found = true;
+            }
+        }
+        char executable[PATH_MAX];
+        if (!found)
+        {
+            ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
+            if (length > 0)
+            {
+                executable[length] = 0;
+                char* slash = strrchr(executable, '/');
+                if (slash != NULL)
+                {
+                    *slash = 0;
+                    if (has_fetch_wavefront_script(executable))
+                    {
+                        format_text(script_directory, sizeof(script_directory), "%s", executable);
+                        found = true;
+                    }
+                }
+            }
+        }
+        char current[PATH_MAX];
+        if (!found && getcwd(current, sizeof(current)) != NULL)
+        {
+            char candidate[PATH_MAX];
+            format_text(candidate, sizeof(candidate), "%s/tools/ci", current);
+            if (has_fetch_wavefront_script(candidate))
+            {
+                format_text(script_directory, sizeof(script_directory), "%s", candidate);
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            die("can't find tools/ci/fetch-wavefront.sh");
+        }
+    }
+}
+
+static void compute_ci_key(char hex[17])
+{
+    static const char* const scripts[] = {
+        "fetch-wavefront.sh", "fetch-corpus.sh", "fetch-c-testsuite.sh", "fetch-raddebugger.sh", "cached-download.c"
+    };
+    resolve_script_directory();
+    PerfSha256 hash = perf_sha256_start();
+    bool ok = true;
+    for (size_t i = 0; ok && i < sizeof(scripts) / sizeof(scripts[0]); i += 1)
+    {
+        char path[PATH_MAX];
+        format_text(path, sizeof(path), "%s/%s", script_directory, scripts[i]);
+        size_t length = 0;
+        char* data = read_file_data(path, &length);
+        ok = data != NULL;
+        if (ok)
+        {
+            ok = perf_sha256_add(&hash, (PerfBytes){ .data = (const unsigned char*)data, .size = length });
+        }
+        free(data);
+    }
+    if (!ok)
+    {
+        die("can't read the wavefront fetch scripts");
+    }
+    char full[65];
+    perf_sha256_finish(&hash, full);
+    memcpy(hex, full, 16);
+    hex[16] = 0;
+}
+
+static char* last_file_line(const char* path)
+{
+    size_t length = 0;
+    char* data = read_file_data(path, &length);
+    while (data != NULL && length > 0 && (data[length - 1] == '\n' || data[length - 1] == '\r'))
+    {
+        data[--length] = 0;
+    }
+    size_t start = length;
+    while (data != NULL && start > 0 && data[start - 1] != '\n')
+    {
+        start -= 1;
+    }
+    char* line = format_alloc("%.*s", (int)(length - start), data != NULL ? data + start : "");
+    free(data);
+    return line != NULL ? line : format_alloc("%s", "");
+}
+
+static void print_indented_file(const char* path)
+{
+    size_t length = 0;
+    char* data = read_file_data(path, &length);
+    if (data != NULL)
+    {
+        size_t offset = 0;
+        while (offset < length)
+        {
+            size_t end = offset;
+            while (end < length && data[end] != '\n')
+            {
+                end += 1;
+            }
+            fputs("    ", stderr);
+            fwrite(data + offset, 1, end - offset, stderr);
+            fputc('\n', stderr);
+            offset = end < length ? end + 1 : end;
+        }
+        free(data);
+    }
+}
+
+static int run_fetch_wavefront(const char* cache, const char* offline, const char* destination, const char* log_path)
+{
+    resolve_script_directory();
+    char script[PATH_MAX];
+    format_text(script, sizeof(script), "%s/fetch-wavefront.sh", script_directory);
+    int descriptor = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    int result = 1;
+    if (descriptor < 0)
+    {
+        die("can't write %s", log_path);
+    }
+    pid_t child = fork();
+    if (child == 0)
+    {
+        bool ok = dup2(descriptor, STDOUT_FILENO) >= 0 && dup2(descriptor, STDERR_FILENO) >= 0;
+        if (descriptor != STDOUT_FILENO && descriptor != STDERR_FILENO)
+        {
+            close(descriptor);
+        }
+        if (ok)
+        {
+            ok = setenv("BUSTER_CI_CACHE", cache, 1) == 0 && setenv("BUSTER_CI_OFFLINE", offline, 1) == 0;
+        }
+        if (ok)
+        {
+            char* arguments[] = { "bash", script, (char*)destination, NULL };
+            execvp(arguments[0], arguments);
+        }
+        _exit(127);
+    }
+    close(descriptor);
+    if (child > 0)
+    {
+        result = wait_for(child);
+    }
+    return result;
+}
+
+static void remove_lock_files(const char* directory, int depth)
+{
+    DIR* dir = opendir(directory);
+    if (dir != NULL)
+    {
+        struct dirent* entry = readdir(dir);
+        while (entry != NULL)
+        {
+            if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+            {
+                char path[PATH_MAX];
+                format_text(path, sizeof(path), "%s/%s", directory, entry->d_name);
+                struct stat info;
+                if (lstat(path, &info) == 0)
+                {
+                    if (S_ISDIR(info.st_mode) && depth < 2)
+                    {
+                        remove_lock_files(path, depth + 1);
+                    }
+                    else if (S_ISREG(info.st_mode))
+                    {
+                        size_t length = strlen(entry->d_name);
+                        if (length >= 5 && strcmp(entry->d_name + length - 5, ".lock") == 0)
+                        {
+                            (void)unlink(path);
+                        }
+                    }
+                }
+            }
+            entry = readdir(dir);
+        }
+        closedir(dir);
+    }
+}
+
+static void prepare_ci(const char* root)
+{
+    char cache[PATH_MAX];
+    format_text(cache, sizeof(cache), "%s/ci", root);
+    if (!make_directories(cache))
+    {
+        die("can't make %s", cache);
+    }
+    char template[] = "/tmp/hosted-offline-ci.XXXXXX";
+    char* temporary = mkdtemp(template);
+    if (temporary == NULL)
+    {
+        die("can't make temporary directory");
+    }
+    char read_directory[PATH_MAX];
+    char read_log[PATH_MAX];
+    char fetch_directory[PATH_MAX];
+    char fetch_log[PATH_MAX];
+    format_text(read_directory, sizeof(read_directory), "%s/read", temporary);
+    format_text(read_log, sizeof(read_log), "%s/read.log", temporary);
+    format_text(fetch_directory, sizeof(fetch_directory), "%s/fetch", temporary);
+    format_text(fetch_log, sizeof(fetch_log), "%s/fetch.log", temporary);
+    if (run_fetch_wavefront(cache, "1", read_directory, read_log) == 0)
+    {
+        log_line("input=wavefront-corpora source=cache");
+        format_text(ci_source_value, sizeof(ci_source_value), "%s", "cache");
+    }
+    else
+    {
+        char* reason = last_file_line(read_log);
+        log_line("input=wavefront-corpora source=network reason=%s", reason);
+        free(reason);
+        format_text(ci_source_value, sizeof(ci_source_value), "%s", "network");
+        pin_unresolved_apt_hosts();
+        int attempt = 1;
+        bool acquired = false;
+        while (!acquired)
+        {
+            (void)remove_tree(read_directory);
+            (void)remove_tree(fetch_directory);
+            int fetch_status = run_fetch_wavefront(cache, "0", fetch_directory, fetch_log);
+            int read_status = fetch_status == 0 ? run_fetch_wavefront(cache, "1", read_directory, read_log) : 1;
+            if (fetch_status == 0 && read_status == 0)
+            {
+                acquired = true;
+            }
+            else
+            {
+                print_indented_file(fetch_log);
+                if (attempt >= 3)
+                {
+                    die("acquiring the wavefront corpora failed 3 times");
+                }
+                log_line("acquiring the wavefront corpora failed (attempt %d of 3); retrying in %lld s",
+                         attempt, (long long)attempt * retry_seconds);
+                char sleep_text[32];
+                format_text(sleep_text, sizeof(sleep_text), "%lld", (long long)attempt * retry_seconds);
+                char* sleep_arguments[] = { "sleep", sleep_text, NULL };
+                (void)run_argv_io(sleep_arguments, NULL, NULL, NULL, false, NULL);
+                attempt += 1;
+                pin_unresolved_apt_hosts();
+            }
+        }
+    }
+    (void)remove_tree(temporary);
+    remove_lock_files(cache, 1);
+    free(ci_detail_value);
+    ci_detail_value = format_alloc("%lld bytes", du_bytes(cache));
 }
 
 static void verify_bundle(const char* root);
@@ -2925,7 +3215,7 @@ static void prepare_bundle(const char* root)
         char archives_option[PATH_MAX + 32];
         format_text(archives_option, sizeof(archives_option), "Dir::Cache::archives=%s", archives);
         list_append(&install, archives_option);
-        for (size_t i = 0; i < BUSTER_OFFLINE_PACKAGES; i += 1)
+        for (size_t i = 0; i < package_count(); i += 1)
         {
             list_append(&install, package_names[i]);
         }
@@ -2984,14 +3274,22 @@ static void prepare_command(const char* root)
         die("can't make %s", root);
     }
     prepare_bundle(root);
+    if (wavefront_set)
+    {
+        prepare_ci(root);
+    }
     log_line("prepared=%s seconds=%lld bytes=%lld", root, (long long)time(NULL) - start, du_bytes(root));
-    summary_line("### Offline inputs\n");
+    summary_line("### Offline inputs (%s)\n", wavefront_set ? "wavefront" : "base");
     summary_line("\n");
     summary_line("Every hosted job installs these from this bundle, with no network (tools/ci/hosted-offline.c).\n");
     summary_line("\n");
     summary_line("| Input | Source |\n");
     summary_line("| --- | --- |\n");
     summary_line("| apt (%s) | %s |\n", apt_detail_value != NULL ? apt_detail_value : "", apt_source_value);
+    if (wavefront_set)
+    {
+        summary_line("| wavefront corpora (%s) | %s |\n", ci_detail_value != NULL ? ci_detail_value : "", ci_source_value);
+    }
     summary_line("\n");
 }
 
@@ -3004,6 +3302,15 @@ static void verify_bundle(const char* root)
     {
         die("the offline bundle at %s can't be used: %s. Nothing is fetched in its place: rerun the workflow, whose preparation job acquires the inputs",
             root, reason);
+    }
+    if (wavefront_set)
+    {
+        char ci_directory[PATH_MAX];
+        format_text(ci_directory, sizeof(ci_directory), "%s/ci", root);
+        if (!directory_not_link(ci_directory))
+        {
+            die("the wavefront bundle at %s has no ci directory", root);
+        }
     }
     char manifest[PATH_MAX];
     format_text(manifest, sizeof(manifest), "%s/MANIFEST", directory);
@@ -3044,6 +3351,12 @@ static void keys_command(void)
     perf_sha256_finish(&hash, hex);
     hex[16] = 0;
     printf("apt-key=hosted-apt-v3-%s-%s-%s\n", image_os, image_version, hex);
+    if (wavefront_set)
+    {
+        char ci_hash[17];
+        compute_ci_key(ci_hash);
+        printf("ci-key=hosted-wavefront-ci-v1-%s\n", ci_hash);
+    }
     free(list_with_newline);
     free(runner);
 }
@@ -3072,6 +3385,22 @@ int main(int argc, char** argv)
     else
     {
         retry_seconds = 20;
+    }
+    const char* set_setting = getenv("BUSTER_HOSTED_SET");
+    if (set_setting != NULL && set_setting[0] != 0)
+    {
+        if (strcmp(set_setting, "base") == 0)
+        {
+            wavefront_set = false;
+        }
+        else if (strcmp(set_setting, "wavefront") == 0)
+        {
+            wavefront_set = true;
+        }
+        else
+        {
+            die("BUSTER_HOSTED_SET must be base or wavefront, not %s", set_setting);
+        }
     }
     const char* hosts_setting = getenv("BUSTER_HOSTED_HOSTS_FILE");
     format_text(hosts_file_path, sizeof(hosts_file_path), "%s",

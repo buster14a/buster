@@ -3099,7 +3099,8 @@ static bool changes_main_policy(Text workflow)
         { 6, "          \"$RUNNER_TEMP/nightly-worker\" coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
-        { 6, "    needs: [changes, evidence, glue, analyze, performance, policy, test, fuzz, benchmarks, auxiliary-build]" },
+        { 6, "    needs: [changes, evidence, glue, analyze, performance, policy, test, wavefront, fuzz, benchmarks, auxiliary-build]" },
+        { 6, "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}" },
         { 6, "          GLUE_RESULT: ${{ needs.glue.result }}" },
         { 6, "          GLUE_SELECTED: ${{ needs.changes.outputs.glue }}" },
         { 6, "          ANALYZER_RESULT: ${{ needs.analyze.result }}" },
@@ -3147,6 +3148,17 @@ static bool changes_main_policy(Text workflow)
         { 2, "      actions: read" },
 
         { 2, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
+        // The wavefront gates draw an AVX-512 runner too (#5466): drawn.yml's `wavefront` row, wherever the hosted rows
+        // run (the test job's condition), with the preparation's wavefront bundle, which it asks for.
+        { 13, "    name: Wavefront gates" },
+        { 13, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
+        { 13, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 13, "    uses: ./.github/workflows/drawn.yml" },
+        { 13, "      row: wavefront" },
+        { 13, "      actions: read" },
+        { 13, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 13, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
+        { 4, "      wavefront: true" },
     };
     bool seen[sizeof(required) / sizeof(required[0])] = { false };
     bool valid = true;
@@ -3195,6 +3207,7 @@ static bool changes_main_policy(Text workflow)
             else if (section == 3 && indent == 2)
             {
                 job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : text_equal_c(line, "  performance:") ? 12 : 3;
+                job = text_equal_c(line, "  wavefront:") ? 13 : job;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -3385,6 +3398,16 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  fuzz:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "fuzzing without the verified preparation" },
         { "  fuzz:", "      actions: read\n", "", "fuzz draws that can't read the run's jobs" },
         { "  auxiliary-build:", "      actions: read\n", "", "the build's regressions' draws that can't read the run's jobs" },
+        { "\n  wavefront:\n", "      row: wavefront", "      row: fuzz", "the wavefront gates replaced by another drawn job" },
+        { "\n  wavefront:\n", "    uses: ./.github/workflows/drawn.yml", "    uses: ./.github/workflows/absent.yml", "missing wavefront workflow" },
+        { "\n  wavefront:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "the wavefront gates bypass preparation failure" },
+        { "\n  wavefront:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "the wavefront gates omit the preparation dependency" },
+        { "\n  wavefront:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips the wavefront gates" },
+        { "\n  wavefront:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "the wavefront gates without their bundle" },
+        { "\n  wavefront:\n", "      actions: read\n", "", "wavefront draws that can't read the run's jobs" },
+        { "  prepare-hosted-tools:", "      wavefront: true", "      wavefront: false", "the preparation without the wavefront bundle" },
+        { "  qualification:", "test, wavefront, fuzz", "test, fuzz", "the aggregate does not await the wavefront gates" },
+        { "  qualification:", "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}\n", "", "the aggregate ignores the wavefront gates" },
     };
     const char* original = text_terminated(workflow);
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
@@ -3992,6 +4015,8 @@ static const char* changes_step_holding(const char* after, const char* name, con
 // input and its exact replay; a later campaign once the tree is built, after an earlier one's failure too but in a
 // pull request's or merge-queue candidate's job, which fails fast. Every run keeps the campaigns' records, a failed one
 // alone the executables.
+// The wavefront row's item (#5466) runs wf_gates' every gate for the explicit vector target, without LLVM's static
+// libraries, from its corpora in the row's own offline bundle, and a failed run keeps its working directory.
 #define BUSTER_CHANGES_DRAWN_WORKFLOW ".github/workflows/drawn.yml"
 static bool changes_drawn_policy(Text drawn, Text script)
 {
@@ -4029,7 +4054,45 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "            every_items[2] = format_alloc(\"%s\", \"r3\");\n"
         "            every_count = 3;\n"
         "        }\n";
-    valid = valid && strstr(script_text, fuzz_table) != NULL && strstr(script_text, regressions_table) != NULL;
+    static const char wavefront_table[] =
+        "\n        else if (strcmp(draw_row, \"wavefront\") == 0)\n"
+        "        {\n"
+        "            configurations[0] = format_alloc(\"%s\", \"wavefront\");\n"
+        "            configuration_count = 1;\n"
+        "            every_items[0] = format_alloc(\"%s\", \"w1\");\n"
+        "            every_count = 1;\n"
+        "        }\n";
+    valid = valid && strstr(script_text, fuzz_table) != NULL && strstr(script_text, regressions_table) != NULL &&
+            strstr(script_text, wavefront_table) != NULL;
+    // The wavefront gates (#5466): the explicit vector target without LLVM's static libraries, the row's own offline
+    // bundle, its corpora read from it, every gate run for the vector target, and a failed run's directory kept.
+    static const char* const wavefront_required[] = {
+        "\n                  settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)\n",
+        "\n          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n",
+    };
+    for (uint32_t i = 0; i < sizeof(wavefront_required) / sizeof(wavefront_required[0]); i += 1)
+    {
+        valid = valid && strstr(text, wavefront_required[i]) != NULL;
+    }
+    static const char* const wavefront_read[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'\n",
+        "\n        run: bash tools/ci/fetch-wavefront.sh \"$RUNNER_TEMP/wavefront-inputs\"\n",
+        NULL,
+    };
+    static const char* const wavefront_run[] = {
+        "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        NULL,
+    };
+    static const char* const wavefront_kept[] = {
+        "\n        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'wavefront'\n",
+        "\n            /dev/shm/wf_gates\n",
+        NULL,
+    };
+    const char* gates = changes_step_holding(text, "Read the wavefront corpora from the offline bundle", wavefront_read, NULL);
+    gates = changes_step_holding(gates, "Run the wavefront gates", wavefront_run, " --only ");
+    gates = changes_step_holding(gates, "Preserve the failed wavefront gates' logs and reproducers", wavefront_kept, NULL);
+    valid = valid && gates != NULL;
     // The fuzz campaigns, in their order: each step holds what it must.
     static const char* const policy[] = { "\n          \"$RUNNER_TEMP/sanitizers\" configure \"$RUNNER_TEMP/sanitizer-reports\"\n",
                                           "\n          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", NULL };
@@ -4133,6 +4196,13 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "inputs.row == 'regressions' && '9' || '3'", "inputs.row == 'regressions' && '9' || '2'", "a job's collector waiting for fewer candidates than the draw's" },
         { 1, "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"f1\");\n            every_count = 1;\n", "            configurations[0] = format_alloc(\"%s\", \"fuzz\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"f1\");\n            every_items[1] = format_alloc(\"%s\", \"f2\");\n            every_count = 1;\n", "the fuzz campaigns drawn as items of their own again" },
         { 1, "            every_items[0] = format_alloc(\"%s\", \"r1\");\n            every_items[1] = format_alloc(\"%s\", \"r2\");\n            every_items[2] = format_alloc(\"%s\", \"r3\");\n", "            every_items[0] = format_alloc(\"%s\", \"r1\");\n", "the build's regressions drawn as one item again" },
+        { 1, "        else if (strcmp(draw_row, \"wavefront\") == 0)\n        {\n            configurations[0] = format_alloc(\"%s\", \"wavefront\");\n            configuration_count = 1;\n            every_items[0] = format_alloc(\"%s\", \"w1\");\n            every_count = 1;\n        }\n", "", "the wavefront gates without their row" },
+        { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
+        { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
+        { 0, "      - name: Read the wavefront corpora from the offline bundle\n", "      - name: Read nothing\n", "the wavefront gates without their corpora" },
+        { 0, "          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n", "", "the wavefront row without its offline bundle" },
+        { 0, "            /dev/shm/wf_gates\n", "", "a failed wavefront run's reproducers dropped" },
         { 0, "\"$RUNNER_TEMP/build-regression\" --shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"\n", "\"$RUNNER_TEMP/build-regression\"\n", "every regressions item running every check" },
         { 0, "--shard \"$BUSTER_SHARD/$BUSTER_VECTOR_SHARDS\"", "--shard \"$BUSTER_SHARD/3\"", "a regressions shard count of the step's own" },
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address", "settings=(BUSTER_HOST_ARCH=native BUSTER_SANITIZER=address", "the fuzz campaigns on the native target" },

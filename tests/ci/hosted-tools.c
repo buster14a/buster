@@ -1250,6 +1250,30 @@ int main(void)
     {
         fail("LLVM library extraction failed");
     }
+    char no_libraries[PATH_MAX];
+    snprintf(no_libraries, sizeof(no_libraries), "%s/no-libraries", work);
+    if (run("BUSTER_HOSTED_LLVM_LIBRARIES=0 BUSTER_HOSTED_RELEASES='%s' '%s' '%s'",
+            real_inputs, install_hosted_tools, no_libraries) != 0)
+    {
+        fail("installation without LLVM static libraries failed");
+    }
+    char omitted_llvm[PATH_MAX];
+    char omitted_polly[PATH_MAX];
+    char omitted_clang[PATH_MAX];
+    snprintf(omitted_llvm, sizeof(omitted_llvm), "%s/llvm-23.1.4/lib/libLLVMfixture.a", no_libraries);
+    snprintf(omitted_polly, sizeof(omitted_polly), "%s/llvm-23.1.4/lib/libPollyfixture.a", no_libraries);
+    snprintf(omitted_clang, sizeof(omitted_clang), "%s/llvm-23.1.4/bin/clang", no_libraries);
+    if (path_exists(omitted_llvm) || path_exists(omitted_polly) || !executable_file(omitted_clang))
+    {
+        fail("LLVM libraries were extracted without them");
+    }
+    char bad_libraries[PATH_MAX];
+    snprintf(bad_libraries, sizeof(bad_libraries), "%s/bad-libraries", work);
+    if (run("BUSTER_HOSTED_LLVM_LIBRARIES=2 BUSTER_HOSTED_RELEASES='%s' '%s' '%s'",
+            real_inputs, install_hosted_tools, bad_libraries) == 0)
+    {
+        fail("an unknown BUSTER_HOSTED_LLVM_LIBRARIES was accepted");
+    }
     char product_dir[PATH_MAX];
     char product_tool_dir[PATH_MAX];
     char product_tool[PATH_MAX];

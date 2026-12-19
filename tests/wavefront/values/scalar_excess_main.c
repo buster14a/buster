@@ -18,7 +18,7 @@ static void se_print(const char* name, const uint64_t* out, uint32_t n)
 
 int main(void)
 {
-    uint64_t out[64];
+    uint64_t out[128];
     se_print("globals", out, se_globals(out));
     se_print("static locals", out, se_static_locals(out));
     se_print("locals 5", out, se_locals(5, out));

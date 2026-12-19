@@ -327,15 +327,50 @@ int main(int argc, char** argv)
     }
     else
     {
-        install_signal_handlers();
         const char* cache_value = getenv("BUSTER_CI_CACHE");
         const char* cache = cache_value != NULL ? cache_value : "";
-        if (cache[0] != 0)
+        const char* offline_value = getenv("BUSTER_CI_OFFLINE");
+        const char* offline_text = offline_value != NULL && offline_value[0] != 0 ? offline_value : "0";
+        bool offline = strcmp(offline_text, "1") == 0;
+        bool arguments_valid = strcmp(offline_text, "0") == 0 || offline;
+        if (!arguments_valid)
         {
+            fprintf(stderr, "cached-download: BUSTER_CI_OFFLINE must be 0 or 1, not %s\n", offline_text);
+            result = 1;
+        }
+        else if (offline && cache[0] == 0)
+        {
+            fputs("cached-download: BUSTER_CI_OFFLINE needs the prepared bundle, BUSTER_CI_CACHE\n", stderr);
+            result = 1;
+        }
+        else if (offline)
+        {
+            char cached[PATH_MAX];
+            format_text(cached, sizeof(cached), "%s/downloads/%s", cache, argv[2]);
+            if (!verify_digest(cached, argv[2]))
+            {
+                fprintf(stderr,
+                        "cached-download: the prepared bundle has no copy of %s matching its SHA-256 %s, and BUSTER_CI_OFFLINE forbids downloading it\n",
+                        argv[1], argv[2]);
+                result = 1;
+            }
+            else if (!copy_file(cached, argv[3]) || !verify_digest(argv[3], argv[2]))
+            {
+                result = 1;
+            }
+            else
+            {
+                printf("cached-download: using the prepared copy of %s\n", argv[1]);
+            }
+        }
+        else if (cache[0] != 0)
+        {
+            install_signal_handlers();
             run_cached(cache, argv[1], argv[2], argv[3]);
         }
         else
         {
+            install_signal_handlers();
             int status = download_file(argv[1], argv[2], argv[3]);
             if (status != 0)
             {

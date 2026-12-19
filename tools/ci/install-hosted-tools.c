@@ -467,6 +467,14 @@ static int main_install(int argc, char** argv)
         fputs("install-hosted-tools: BUSTER_HOSTED_RELEASES is required\n", stderr);
         exit(1);
     }
+    const char* llvm_libraries_value = getenv("BUSTER_HOSTED_LLVM_LIBRARIES");
+    const char* llvm_libraries_text = llvm_libraries_value != NULL && llvm_libraries_value[0] != 0 ? llvm_libraries_value : "1";
+    bool include_llvm_libraries = strcmp(llvm_libraries_text, "1") == 0;
+    if (!include_llvm_libraries && strcmp(llvm_libraries_text, "0") != 0)
+    {
+        fputs("install-hosted-tools: BUSTER_HOSTED_LLVM_LIBRARIES must be 0 or 1\n", stderr);
+        exit(2);
+    }
     const char* root = argv[1];
     struct stat info;
     if (lstat(root, &info) == 0 || errno != ENOENT || !resolve_tools() || !resolve_release_tool())
@@ -552,13 +560,39 @@ static int main_install(int argc, char** argv)
     format_text(member_polly, sizeof(member_polly), "%s/lib/libPolly*.a", archive);
     char archive_file[PATH_MAX];
     format_text(archive_file, sizeof(archive_file), "%s/llvm", releases);
-    char* tar_arguments[] = {
-        "tar", "-I", "zstd -d --long=30", "--extract", "--file", archive_file, "--directory", llvm,
-        "--strip-components=1", "--no-same-owner", "--wildcards",
-        member_clang, member_clang23, member_clangxx, member_lld, member_ldlld, member_config,
-        member_dwarf, member_readobj, member_symbolizer, member_split, member_nm, member_objcopy,
-        member_include, member_runtime, member_llvm, member_polly, NULL
-    };
+    char* tar_arguments[32];
+    size_t tar_count = 0;
+    tar_arguments[tar_count++] = "tar";
+    tar_arguments[tar_count++] = "-I";
+    tar_arguments[tar_count++] = "zstd -d --long=30";
+    tar_arguments[tar_count++] = "--extract";
+    tar_arguments[tar_count++] = "--file";
+    tar_arguments[tar_count++] = archive_file;
+    tar_arguments[tar_count++] = "--directory";
+    tar_arguments[tar_count++] = llvm;
+    tar_arguments[tar_count++] = "--strip-components=1";
+    tar_arguments[tar_count++] = "--no-same-owner";
+    tar_arguments[tar_count++] = "--wildcards";
+    tar_arguments[tar_count++] = member_clang;
+    tar_arguments[tar_count++] = member_clang23;
+    tar_arguments[tar_count++] = member_clangxx;
+    tar_arguments[tar_count++] = member_lld;
+    tar_arguments[tar_count++] = member_ldlld;
+    tar_arguments[tar_count++] = member_config;
+    tar_arguments[tar_count++] = member_dwarf;
+    tar_arguments[tar_count++] = member_readobj;
+    tar_arguments[tar_count++] = member_symbolizer;
+    tar_arguments[tar_count++] = member_split;
+    tar_arguments[tar_count++] = member_nm;
+    tar_arguments[tar_count++] = member_objcopy;
+    tar_arguments[tar_count++] = member_include;
+    tar_arguments[tar_count++] = member_runtime;
+    if (include_llvm_libraries)
+    {
+        tar_arguments[tar_count++] = member_llvm;
+        tar_arguments[tar_count++] = member_polly;
+    }
+    tar_arguments[tar_count] = NULL;
     status = run_command(tar_arguments, -1);
     if (status != 0)
     {

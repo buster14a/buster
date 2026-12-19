@@ -10,19 +10,25 @@ name: Drawn AVX-512 job
 # item: an item without a holder after the last fails it as incomplete, not as a test failure.
 #
 # The job is its caller's `row` input, a row of tools/ci/vector-draw.c's table, whose name is its records' and its
-# jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618) and `fuzz`
-# (9700x.yml's three campaigns, one item that runs them in one tree). Each job's steps below run on its own row alone,
+# jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `fuzz`
+# (9700x.yml's three campaigns, one item that runs them in one tree) and `wavefront` (9700x.yml's wavefront gates, one
+# item, w1, that runs tools/wavefront/wf_gates.c's nine gates; #5466). Each job's steps below run on its own row alone,
 # as they ran in its own workflow before; its settings are set once the item is taken. A caller grants
 # `actions: read`, which the draws' job reads need.
 on:
   workflow_call:
     inputs:
       row:
-        description: The job, a row of tools/ci/vector-draw.c's table (regressions or fuzz)
+        description: The job, a row of tools/ci/vector-draw.c's table (regressions, fuzz or wavefront)
         type: string
         required: true
       hosted-tools:
         description: The prepare-hosted-tools job's verified handoff (its artifact-name output); empty for a job that acquires its own
+        type: string
+        required: false
+        default: ''
+      wavefront-inputs:
+        description: The wavefront row's offline bundle (prepare-hosted-tools.yml's wavefront-artifact-name output, #5466); empty for the other rows
         type: string
         required: false
         default: ''
@@ -39,7 +45,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     # Each job's own budget, as its workflow gave it, and 5 minutes for its draw.
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     # The runtime artifact service carries assignments. Bounded REST reads resolve rerun job identities.
     permissions:
       contents: read
@@ -119,11 +125,16 @@ jobs:
       - name: Set the drawn job's settings
         if: env.BUSTER_SHARD != ''
         run: |
-          test "$BUSTER_DRAW_CONFIGURATION" = "$(case "$BUSTER_DRAW_ROW" in regressions) echo regressions ;; fuzz) echo fuzz ;; esac)"
+          test "$BUSTER_DRAW_CONFIGURATION" = "$(case "$BUSTER_DRAW_ROW" in regressions) echo regressions ;; fuzz) echo fuzz ;; wavefront) echo wavefront ;; esac)"
           settings=()
           case "$BUSTER_DRAW_ROW" in
               fuzz)
                   settings=(BUSTER_HOST_ARCH=vector BUSTER_SANITIZER=address BUSTER_FUZZ_AVAILABLE=1 BUSTER_LINKER=lld)
+                  ;;
+              # The wavefront gates build with clang alone, for the explicit vector target, never the compiler's CMake
+              # tree, so LLVM's static libraries stay in the archive (#5466).
+              wavefront)
+                  settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)
                   ;;
           esac
           if [ "${#settings[@]}" -gt 0 ]; then
@@ -144,6 +155,7 @@ jobs:
         uses: ./.github/actions/hosted-tools
         with:
           artifact-name: ${{ inputs.hosted-tools }}
+          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}
 
       - name: Install official Clang 23.1.4 and test tools
         if: env.BUSTER_SHARD != ''
@@ -326,6 +338,50 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # --- The wavefront gates (9700x.yml): tools/wavefront/wf_gates.c's nine gates (#5466) ---
+      # On this AVX-512 runner, for the explicit vector target (build.sh's print-host-flags), with Ubuntu's headers for the
+      # RAD Debugger, and the gates' executables linked by buster-ld built from this tree beside the drivers: build
+      # (buster-wf, the static buster-wf-cc and its glibc allowlist, the ASan+UBSan driver with the label check,
+      # buster-ld), self (buster-wf --test, the vector kernels' own oracle, and the fixture scripts against clang), tile,
+      # ctest (220/220), sqlite (sys0 and cli14), lua (33 units, 3 link orders, 5 scripts), musl (1,336 units), rad (5
+      # unity builds, 8 tests) and san (ASan+UBSan and the label check over every corpus). The corpora come from the
+      # row's offline bundle alone (BUSTER_CI_OFFLINE, set by the hosted-tools step); a missing one fails.
+      - name: Read the wavefront corpora from the offline bundle
+        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'
+        run: bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
+
+      - name: Run the wavefront gates
+        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront'
+        run: |
+          set -euo pipefail
+          printf 'CPU: %s, %s CPUs\n' "$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2-)" "$(nproc)"
+          # The engine takes clang's builtin headers from /usr/lib/clang/23/include, its build's clang major version
+          # (wf_pp_init_sys_dirs_cold), where a system clang 23 puts them. The image has none there, so the engine fell
+          # back to an older clang's, without clang 23's endian.h wrapper, and every depfile the driver fixtures compare
+          # lacked the file clang's lists (#5466). The oracle is the pinned clang: its resource directory is the engine's.
+          if [ ! -e /usr/lib/clang/23 ]; then sudo mkdir -p /usr/lib/clang && sudo ln -s "$BUSTER_CLANG_RESOURCE_DIR" /usr/lib/clang/23; fi
+          test "$(realpath /usr/lib/clang/23/include)" = "$(realpath "$BUSTER_CLANG_RESOURCE_DIR/include")"
+          clang -std=c17 -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$RUNNER_TEMP/wf_gates"
+          "$RUNNER_TEMP/wf_gates" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+            --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
+
+      # A failed run keeps its working directory (wf_gates removes it only when every gate passed): the gates' logs, the
+      # executables they built and the objects they compared, which reproduce the failure on a CPU that passes the
+      # vector probe.
+      - name: Preserve the failed wavefront gates' logs and reproducers
+        if: failure() && env.BUSTER_SHARD != '' && inputs.row == 'wavefront'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wavefront-gates-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/wf_gates.log
+            /dev/shm/wf_gates
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            LICENSES/
+          if-no-files-found: warn
+          retention-days: 14
+
       # The item's evidence, which the verdict requires once per item: the probe's verdict and the CPU it ran on, and
       # its steps' pass. Only an item whose every step passed records one.
       - name: Write the vector item's evidence
@@ -426,7 +482,7 @@ jobs:
     needs: [collect-1]
     if: ${{ !cancelled() && needs.collect-1.result == 'success' && needs.collect-1.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -468,7 +524,7 @@ jobs:
     needs: [collect-2]
     if: ${{ !cancelled() && needs.collect-2.result == 'success' && needs.collect-2.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -510,7 +566,7 @@ jobs:
     needs: [collect-3]
     if: ${{ !cancelled() && needs.collect-3.result == 'success' && needs.collect-3.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50}')[inputs.row] }}
+    timeout-minutes: ${{ fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     permissions:
       contents: read
       actions: read

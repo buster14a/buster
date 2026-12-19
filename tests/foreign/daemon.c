@@ -24,8 +24,10 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -35,8 +37,11 @@ extern char** environ;
 #define DAEMON_TEST_PATH_BYTES 512
 #define DAEMON_TEST_OUTPUT_BYTES 4096
 #define DAEMON_TEST_ENVIRONMENT 256
-// How long a process may take before the test kills it (a link, a run, the daemon after --stop), in 10 ms ticks.
-#define DAEMON_TEST_TICKS 12000
+// How long a process may take before the test kills it (a link, a run, the daemon after --stop), in milliseconds.
+#define DAEMON_TEST_TIMEOUT 120000
+// How long the daemon may take to listen on its socket, in nanoseconds; the test checks after 0.1 ms, then after each
+// pause twice as long as the last, up to 10 ms.
+#define DAEMON_TEST_START_TIMEOUT 30000000000LL
 
 typedef struct DaemonTestProgram DaemonTestProgram;
 struct DaemonTestProgram
@@ -108,33 +113,39 @@ static void daemon_test_expect(DaemonTest* test, bool condition, const char* wha
     }
 }
 
-// Waits for `child`, at most DAEMON_TEST_TICKS, then kills it: its exit status, 128 and the signal for a signal, or -1.
+// Waits for `child`, at most DAEMON_TEST_TIMEOUT, then kills it: its exit status, 128 and the signal for a signal, or -1.
+// A pidfd wakes the test as the child exits; it used to poll waitpid every 10 ms, which kept the test idle for about a
+// third of its time (#5465). Without a pidfd (a kernel before 5.3) it waits for the child without a bound.
 static int daemon_test_wait(pid_t child)
 {
     int result = -1;
     int status = 0;
-    const struct timespec pause = { .tv_sec = 0, .tv_nsec = 10000000 };
-    pid_t waited = 0;
-    for (uint32_t tick = 0; waited == 0 && tick < DAEMON_TEST_TICKS; tick += 1)
+    const int descriptor = (int)syscall(SYS_pidfd_open, child, 0);
+    struct pollfd exit_event = { .fd = descriptor, .events = POLLIN, .revents = 0 };
+    int ready = descriptor >= 0 ? -1 : 1;
+    while (ready < 0)
     {
-        waited = waitpid(child, &status, WNOHANG);
-        if (waited == 0)
+        ready = poll(&exit_event, 1, DAEMON_TEST_TIMEOUT);
+        if (ready < 0 && errno != EINTR)
         {
-            nanosleep(&pause, NULL);
-        }
-        else if (waited < 0 && errno == EINTR)
-        {
-            waited = 0;
+            ready = 1;
         }
     }
-    if (waited == 0)
+    if (ready == 0)
     {
         printf("  daemon: process %d timed out; killed\n", (int)child);
         kill(child, SIGKILL);
-        waited = waitpid(child, &status, 0);
-        status = 0;
     }
-    else if (waited == child)
+    if (descriptor >= 0)
+    {
+        close(descriptor);
+    }
+    pid_t waited = waitpid(child, &status, 0);
+    while (waited < 0 && errno == EINTR)
+    {
+        waited = waitpid(child, &status, 0);
+    }
+    if (ready != 0 && waited == child)
     {
         result = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
     }
@@ -289,14 +300,18 @@ static bool daemon_test_start(DaemonTest* test, const char* entries)
         posix_spawn_file_actions_destroy(&actions);
     }
     struct stat st = { 0 };
-    const struct timespec pause = { .tv_sec = 0, .tv_nsec = 10000000 };
+    long long waited = 0;
+    long pause = 100000;
     bool listening = false;
-    for (uint32_t tick = 0; result && !listening && tick < 3000; tick += 1)
+    while (result && !listening && waited < DAEMON_TEST_START_TIMEOUT)
     {
         listening = stat(test->socket, &st) == 0 && S_ISSOCK(st.st_mode);
         if (!listening)
         {
-            nanosleep(&pause, NULL);
+            const struct timespec interval = { .tv_sec = 0, .tv_nsec = pause };
+            nanosleep(&interval, NULL);
+            waited += pause;
+            pause = pause < 5000000 ? pause * 2 : 10000000;
         }
     }
     return result && listening;

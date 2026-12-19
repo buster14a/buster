@@ -323,6 +323,8 @@ static AccountingPhase accounting_phase(const char* name)
         "Probe this runner",
         "Set the vector item's configuration",
         "Set fatal sanitizer policy",
+        // The wavefront item's corpora, from its offline bundle (#5466).
+        "Read the wavefront corpora ",
     };
     static const char* const overhead[] = {
         "Post ",

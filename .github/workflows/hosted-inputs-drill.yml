@@ -5,7 +5,9 @@ name: Hosted release-input outage drill
 # installed tree), and both down (preparation must fail within its bound). A host is taken down through /etc/hosts, so
 # every request to it is refused. The weekly run also catches a pinned mirror publication that has gone missing.
 # The offline jobs (#2275) take down Ubuntu's mirrors and GitHub's git, release and package hosts while a shard sets up
-# from the run's handoff, and while a preparation finds its apt closure in its cache: both must succeed without them.
+# from the run's handoff, and while a preparation finds its apt closure in its cache: both must succeed without them. The
+# wavefront gates' bundle (#5466) gets the same: its item's setup and corpora read with every source down, Lua's host
+# and GitHub's included, and a warm preparation of its closure and corpora from the cache.
 on:
   pull_request:
     paths:
@@ -16,6 +18,11 @@ on:
       - tools/ci/hosted-offline.c
       - tools/ci/hosts-down.c
       - tools/ci/setup-hosted.c
+      - tools/ci/fetch-wavefront.sh
+      - tools/ci/fetch-corpus.sh
+      - tools/ci/fetch-c-testsuite.sh
+      - tools/ci/fetch-raddebugger.sh
+      - tools/ci/cached-download.c
       - .github/actions/hosted-tools/action.yml
       - .github/workflows/prepare-hosted-tools.yml
       - .github/workflows/hosted-inputs-drill.yml
@@ -170,6 +177,8 @@ jobs:
   offline-prepare:
     if: github.repository_id == '1421805693'
     uses: ./.github/workflows/prepare-hosted-tools.yml
+    with:
+      wavefront: true
 
   # A shard's setup, as hosted-correctness.yml's shards run it, reaching only GitHub's checkout, cache and artifact
   # services. Ubuntu's mirrors, packages.microsoft.com and GitHub's release, raw and package hosts go down before the
@@ -217,6 +226,59 @@ jobs:
           zstd --version
           printf 'Setup reached no external host: the release inputs and the apt closure came from the handoff.\n' | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The wavefront item's setup (#5466), as drawn.yml's wavefront row runs it: its own bundle restored, its corpora read
+  # from it, and pkg-config finding the RAD Debugger's packages, with Ubuntu's mirrors, Lua's host and GitHub's release,
+  # package, git and archive hosts down.
+  offline-wavefront:
+    name: The wavefront item's setup with Ubuntu's mirrors, Lua's host and GitHub's sources down
+    needs: offline-prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      BUSTER_HOSTED_LLVM_LIBRARIES: '0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the triggering revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Take Ubuntu's mirrors, Lua's host and GitHub's release and package hosts down
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com objects.githubusercontent.com \
+              release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com www.lua.org
+
+      - name: Restore the run's verified inputs
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ${{ needs.offline-prepare.outputs.artifact-name }}
+          wavefront-inputs: ${{ needs.offline-prepare.outputs.wavefront-artifact-name }}
+
+      - name: Take github.com's git and release host down too
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" github.com codeload.github.com
+
+      - name: Install official Clang 23.1.4 and test tools
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
+
+      - name: Read the wavefront corpora from the offline bundle
+        run: |
+          set -euo pipefail
+          test "$BUSTER_HOSTED_SET" = wavefront && test "$BUSTER_CI_OFFLINE" = 1
+          bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
+          pkg-config --cflags freetype2 x11 xext xfixes xrandr gl egl
+          test ! -e "$(dirname "$(command -v clang)")/../lib/libLLVMSupport.a"
+          printf 'The wavefront item reached no external host: its apt closure and corpora came from its bundle.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+
   # A preparation whose cache holds the apt closure contacts no external host: a cold preparation (a cache miss) fetches
   # it once and saves it in a cache of this run's own, then, with every source down, a fresh restore of that cache must
   # check out entirely, its source being the cache.
@@ -243,25 +305,35 @@ jobs:
           cat "$RUNNER_TEMP/cold.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=apt source=network" "$RUNNER_TEMP/cold.log" || { echo "::error::the apt closure was not acquired"; exit 1; }
+          # The wavefront bundle too (#5466): its own closure and its corpora.
+          status=0
+          BUSTER_HOSTED_SET=wavefront "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/wavefront-offline" 2> "$RUNNER_TEMP/cold-wavefront.log" || status=$?
+          cat "$RUNNER_TEMP/cold-wavefront.log" >&2
+          [ "$status" -eq 0 ] || exit "$status"
+          grep -q "input=wavefront-corpora source=network" "$RUNNER_TEMP/cold-wavefront.log" || { echo "::error::the wavefront corpora were not acquired"; exit 1; }
 
       - name: Keep the inputs in a cache of this run's
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/hosted-offline
+          path: |
+            ${{ runner.temp }}/hosted-offline
+            ${{ runner.temp }}/wavefront-offline
           key: hosted-offline-drill-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Take every external source down
         run: |
           set -euo pipefail
-          rm -rf -- "$RUNNER_TEMP/hosted-offline"
+          rm -rf -- "$RUNNER_TEMP/hosted-offline" "$RUNNER_TEMP/wavefront-offline"
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
           "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com github.com codeload.github.com objects.githubusercontent.com \
-              release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com
+              release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com www.lua.org
 
       - name: Restore the inputs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/hosted-offline
+          path: |
+            ${{ runner.temp }}/hosted-offline
+            ${{ runner.temp }}/wavefront-offline
           key: hosted-offline-drill-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
 
@@ -275,6 +347,12 @@ jobs:
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=apt source=cache" "$RUNNER_TEMP/warm.log" || { echo "::error::the apt closure did not come from the cache"; exit 1; }
           ! grep -q 'source=network' "$RUNNER_TEMP/warm.log" || { echo '::error::the warm preparation fetched an input'; exit 1; }
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
           "$RUNNER_TEMP/hosted-offline-bin" verify "$RUNNER_TEMP/hosted-offline"
-          printf 'A warm preparation reached no external host: the apt closure came from the cache.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          BUSTER_HOSTED_SET=wavefront "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/wavefront-offline" 2> "$RUNNER_TEMP/warm-wavefront.log" || status=$?
+          cat "$RUNNER_TEMP/warm-wavefront.log" >&2
+          [ "$status" -eq 0 ] || exit "$status"
+          grep -q "input=wavefront-corpora source=cache" "$RUNNER_TEMP/warm-wavefront.log" || { echo "::error::the wavefront corpora did not come from the cache"; exit 1; }
+          ! grep -q 'source=network' "$RUNNER_TEMP/warm-wavefront.log" || { echo '::error::the warm wavefront preparation fetched an input'; exit 1; }
+          BUSTER_HOSTED_SET=wavefront "$RUNNER_TEMP/hosted-offline-bin" verify "$RUNNER_TEMP/wavefront-offline"
+          printf 'A warm preparation reached no external host: the apt closures and the wavefront corpora came from the cache.\n' | tee -a "$GITHUB_STEP_SUMMARY"

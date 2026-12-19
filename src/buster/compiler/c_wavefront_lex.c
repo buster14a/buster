@@ -422,6 +422,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                 const uint32_t fid = eng->f64_count++;
                 eng->f64_pool[fid] = bits;
                 eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
+                wf_lit_src_put(eng, eng->f64_src, fid, (uint32_t)(p - eng->src));
                 tile->kind[idx] = WF_TOK_FLOAT;
                 tile->data[idx] = fid;
             }
@@ -488,6 +489,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                         eng->i64_pool[iid] = val;
                         eng->i64_type[iid] = ty;
                         eng->i64_is_ll[iid] = (l_cnt >= 2u) ? 1u : 0u;
+                        wf_lit_src_put(eng, eng->i64_src, iid, (uint32_t)(p - eng->src));
                         tile->kind[idx] = WF_TOK_INT64;
                         tile->data[idx] = iid;
                     }
@@ -4217,9 +4219,10 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
 
 // The token for a decoded character constant: kind plain (WF_TOK_CHAR or WF_TOK_INT) with the value, or WF_TOK_INT64
 // naming the value's pool entry and type for a u or U constant, whose type is unsigned and not int, and for a negative
-// int, since an INT token's value is below 2^31 ('\377' and L'\xffffffff' are -1, #5419).
+// int, since an INT token's value is below 2^31 ('\377' and L'\xffffffff' are -1, #5419). src_off is where the
+// constant, prefix included, is spelled in eng->src, or UINT32_MAX (#5448).
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_char_const_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind)
+static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind, uint32_t src_off)
 {
     uint32_t data = cc.value;
     *out_kind = plain;
@@ -4231,6 +4234,11 @@ static uint32_t wf_char_const_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t pl
             eng->i64_pool[data] = cc.ty != 0u ? (uint64_t)cc.value : (uint64_t)(int64_t)(int32_t)cc.value;
             eng->i64_type[data] = cc.ty != 0u ? cc.ty : wf_ty_scalar(2u, false);
             eng->i64_is_ll[data] = 0u;
+            eng->i64_src[data] = 0u;
+            if (src_off != UINT32_MAX)
+            {
+                wf_lit_src_put(eng, eng->i64_src, data, src_off);
+            }
             *out_kind = WF_TOK_INT64;
         }
         else
@@ -4239,6 +4247,13 @@ static uint32_t wf_char_const_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t pl
         }
     }
     return data;
+}
+
+// wf_char_const_tok_src_cold for a constant whose spelling is not recorded.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_char_const_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind)
+{
+    return wf_char_const_tok_src_cold(eng, cc, plain, out_kind, UINT32_MAX);
 }
 
 // wf_scan_char's reading of the constants it does not read itself: stores the value to *out_val and returns the offset
@@ -4253,13 +4268,13 @@ static uint64_t wf_scan_char_cold(WfEngine* eng, const uint8_t* src, uint64_t po
 
 // The prefixed character constant whose quote is at src[pos], for a caller that stores an INT token: stores its value
 // to *out_val, or, for an INT64 (wf_char_const_tok_cold), its pool entry with bit 31 set, and returns the offset past
-// its closing quote.
+// its closing quote. Its prefix starts at src[start], and src_off is where it may be spelled in eng->src (#5448).
 BUSTER_WF_PRESERVE_COLD
-static uint64_t wf_char_tok_tagged_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
+static uint64_t wf_char_tok_tagged_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val, uint64_t start, uint32_t src_off)
 {
     const WfCharConst cc = wf_char_const_cold(eng, src, pos, len);
     uint8_t kind = WF_TOK_INT;
-    const uint32_t data = wf_char_const_tok_cold(eng, cc, WF_TOK_INT, &kind);
+    const uint32_t data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_INT, &kind, wf_lit_src_at(eng, src + start, src_off, (uint32_t)(cc.end - start)));
     *out_val = kind == WF_TOK_INT64 ? data | 0x80000000u : data;
     return cc.end;
 }
@@ -4367,7 +4382,7 @@ static uint32_t wf_lex_char_after_ident_cold(WfEngine* eng, uint32_t count, uint
     if (idx != count)
     {
         const WfCharConst cc = wf_char_const_cold(eng, eng->src, lit_pos, (uint64_t)eng->cur_src_end);
-        data = wf_char_const_tok_cold(eng, cc, WF_TOK_CHAR, &kind);
+        data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_CHAR, &kind, tile->data[idx]);
     }
     tile->kind[idx] = kind;
     tile->tok_len[idx] = (uint8_t)tok_len;
@@ -4445,7 +4460,7 @@ static bool wf_splice_char_cold(WfEngine* eng, uint64_t pos, uint64_t end)
 // The character constant just emitted as the tile's last token, of a negative value ('\377', #5419): a plain one
 // becomes an int WF_TOK_INT64, since an INT token's value is below 2^31.
 BUSTER_WF_PRESERVE_FE_COLD
-static void wf_lex_char_neg_cold(WfEngine* eng)
+static void wf_lex_char_neg_cold(WfEngine* eng, uint32_t pos)
 {
     WfTile* const tile = eng->tile;
     const uint32_t last = tile->count - 1u;
@@ -4453,7 +4468,7 @@ static void wf_lex_char_neg_cold(WfEngine* eng)
     {
         const WfCharConst cc = { .end = 0u, .value = tile->data[last], .ty = 0u };
         uint8_t kind = WF_TOK_CHAR;
-        tile->data[last] = wf_char_const_tok_cold(eng, cc, WF_TOK_CHAR, &kind);
+        tile->data[last] = wf_char_const_tok_src_cold(eng, cc, WF_TOK_CHAR, &kind, pos);
         tile->kind[last] = kind;
     }
 }
@@ -4475,7 +4490,7 @@ static uint64_t wf_lex_char_warm(WfEngine* eng, uint64_t pos)
         tile->count = wf_lex_char_tok(eng, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos, (uint32_t)(end - pos), cval);
         if (BUSTER_UNLIKELY((int32_t)cval < 0))
         {
-            wf_lex_char_neg_cold(eng);
+            wf_lex_char_neg_cold(eng, (uint32_t)pos);
         }
         next = end;
     }

@@ -285,7 +285,34 @@ compiled them all.
   ```sh
   ./build/wf_gates
   ```
-  Optional filters: `--only build|self|tile|ctest|sqlite|lua|musl|rad|san`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`, `--clang`, `--linker`, `--tmp`, `--keep-tmp`.
+  Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
+  `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--tmp`, `--keep-tmp`. An
+  unknown option or gate name fails (#5466).
+
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`
+  item, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
+  ```sh
+  bash tools/ci/fetch-wavefront.sh /tmp/wf-inputs
+  ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
+  ```
+  `--arch NAME` builds the drivers and `buster-ld` for `BUSTER_HOST_ARCH=NAME ./build.sh print-host-flags` (`vector`,
+  CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither keeps the 9700X's
+  `-march=znver5`. `--inputs DIR` reads `tools/ci/fetch-wavefront.sh`'s layout: `DIR/corpus` (the frozen SQLite and
+  musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8) and `DIR/raddebugger` (the RAD Debugger at `5b0d5f6`), each
+  fetched through its pin. The Lua scripts default to `tests/wavefront/lua`. The RAD Debugger's tree is `--rad`'s
+  `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the
+  gates compile it against this host's headers (`--rad-system-headers`): `-nostdinc` with `pkg-config --cflags
+  freetype2`, clang's resource directory, `/usr/include/x86_64-linux-gnu` and `/usr/include`, the same for wavefront and
+  clang (Ubuntu: `pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev
+  libegl-dev`). Every input a selected gate reads is checked before any gate runs: a missing corpus, script, tree or
+  c-testsuite `.expected` file fails, never skips. The engine takes clang's builtin headers from `/usr/lib/clang/N/include` (N its
+  build's clang major version), so that directory must be the oracle clang's resource directory: on a host whose
+  oracle is a staged toolchain without a system clang N, link it there first, as CI's `w1` item does, or the driver
+  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and leaves the
+  ASan+UBSan driver (its longest compile) running for the `san` gate, its only user; the `self` gate runs `--test` and
+  its fixture scripts at once. All nine gates took 59.0 s in a 4-CPU container (108.8 s before), most of it the
+  sanitizer driver's compile overlapping `self`.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
   `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). Its
@@ -350,6 +377,19 @@ compiled them all.
     `sqlite3.c`, -249 on `shell.c` and +573 on Lua's units in `wf_eval_const_expr_cold` (1,918 of the 2,126 in the
     helper, for 29 narrowing casts), and by -4,568, -479 and -2,451 in `wf_eval_global_scalar_cold` (+37, +23 and +32
     on `llex.c`, `ltm.c` and `luac.c`, a register move per string literal).
+  - `uint_fold.c` ([#5495](https://github.com/buster14a/buster/issues/5495)): integer constant expressions with
+    unsigned and 64-bit operands in static initializers, case labels, enumerators and array sizes. Each value of
+    `wf_eval_const_expr_cold` has a class, int, unsigned int, long or unsigned long (an `INT64` literal's pool type,
+    `sizeof`, `_Alignof` and `offsetof` unsigned long, a cast its type), and is kept as its type holds it: an unsigned
+    int zero-extended. An operator on two ints runs as before; any other goes to `wf_const_binop_typed_cold`, which
+    applies the usual arithmetic conversions (long holds every unsigned int), wraps an unsigned int to 32 bits, makes
+    `/ % >>` and the relations unsigned for an unsigned type and gives a shift its left operand's type: `97u - 98` and
+    `~0u` are 4294967295, `0xffffffffu + 1u` is 0, `(1u - 2) > 0` is 1. A cast to an integer type is one typed unary
+    conversion, which replaced `wf_const_cast_push_cold`'s three operators (#5449), so `(unsigned long)-1 / 2` is
+    unsigned too. `cmp`'s imm32 is sign-extended, so a case value outside `int32_t` (`case 97u - 98:`, `case
+    4294967200:`) sets its switch's bit in `switch_wide` and the dispatch of a 64-bit switch loads such values into
+    r11 (`wf_emit_switch_wide_cases_cold`); a negated `INT64` element (`-97u`) wraps in its type
+    (`wf_const_neg_i64_cold`). Objects of `sqlite3.c`, `shell.c` and Lua's 34 units are byte-identical.
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part
@@ -461,6 +501,16 @@ compiled them all.
     tile so nothing lowers it. `check.sh` requires that diagnostic at 254 to 257, 300, 511, 512 and 1000 nested
     statements, where clang compiles and runs the unit. The executed cost is one instruction a full word plus 1, 5
     and 8 a scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
+  - `expr_depth.c` ([#5437](https://github.com/buster14a/buster/issues/5437)): conditional operators, GNU `?:`,
+    nested `&&` and `||`, assignments and unary operators 63 deep, and casts 15 deep. `wf_eval_expr` packs its
+    operator stack depth into 6 bits of `d_osp`; the binary push checked it, but the pushes of `?`, `?:`, `&&`, `||`,
+    unary operators and casts did not, and a 16th pending cast was dropped. Past 63 the depth carried into the flags
+    and the paren depth above it, and a `?:` chain of 968 terms spun forever. The value stack indexes the scratch
+    registers (`wf_sreg`), which had 32 entries, so a `?:` or assignment chain of 33 terms already compiled to the
+    wrong registers. Each push now fails the compile with `expression stack capacity exceeded` where the binary push
+    does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
+    that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
+    968- and 2000-term `?:` chains, all of which clang compiles.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
@@ -645,6 +695,13 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `str_int.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a hex, octal or binary constant
+    written in an argument right after a punctuator keeps its spelling: `wf_pp_spell_int_src_cold` reads it from the
+    source when its value matches the token's, which holds only the value.
+  - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
+    pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant) keeps its exact
+    spelling at every macro level. The pool entry records where the literal is spelled (`eng->i64_src`,
+    `eng->f64_src`, tagged with the unit that wrote it), and `wf_pp_spell_tok_cold` copies it from there.
   - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
     `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
     so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.

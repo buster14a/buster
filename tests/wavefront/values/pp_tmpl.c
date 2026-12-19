@@ -332,3 +332,154 @@ int pp_name_groups(int v)
 #define PP_N_LAST 29
     return first * 1000 + PP_N_ALL(v + 3);
 }
+
+// 11. Arity-specialized variadic cm=3 templates (#5489 M6): musl-style __SYSCALL_NARGS/DISP/CONCAT,
+//     self-referential __syscallN, empty args, va_argc 1..8 & 9, comma-in-prescanned-arg, dropped args,
+//     __COUNTER__ in variadic args, and dependency redefinition invalidation.
+static int pp_sc0(int n) { return n * 10 + 1; }
+static int pp_sc1(int n, int a) { return n * 10 + a * 2; }
+static int pp_sc2(int n, int a, int b) { return n * 10 + a * 2 + b * 3; }
+static int pp_sc3(int n, int a, int b, int c) { return n * 10 + a * 2 + b * 3 + c * 4; }
+static int pp_sc4(int n, int a, int b, int c, int d) { return n * 10 + a * 2 + b * 3 + c * 4 + d * 5; }
+static int pp_sc5(int n, int a, int b, int c, int d, int e) { return n * 10 + a * 2 + b * 3 + c * 4 + d * 5 + e * 6; }
+static int pp_sc6(int n, int a, int b, int c, int d, int e, int f) { return n * 10 + a * 2 + b * 3 + c * 4 + d * 5 + e * 6 + f * 7; }
+static int pp_sc7(int n, int a, int b, int c, int d, int e, int f, int g) { return n * 10 + a * 2 + b * 3 + c * 4 + d * 5 + e * 6 + f * 7 + g * 8; }
+static int pp_sc8(int n, int a, int b, int c, int d, int e, int f, int g, int h) { return n * 10 + a * 2 + b * 3 + c * 4 + d * 5 + e * 6 + f * 7 + g * 8 + h * 9; }
+
+#define PP_SCC(x) ((int)((x) + 1))
+#define pp_sc1(n, a) pp_sc1((n), PP_SCC(a))
+#define pp_sc2(n, a, b) pp_sc2((n), PP_SCC(a), PP_SCC(b))
+#define pp_sc3(n, a, b, c) pp_sc3((n), PP_SCC(a), PP_SCC(b), PP_SCC(c))
+#define pp_sc4(n, a, b, c, d) pp_sc4((n), PP_SCC(a), PP_SCC(b), PP_SCC(c), PP_SCC(d))
+#define pp_sc5(n, a, b, c, d, e) pp_sc5((n), PP_SCC(a), PP_SCC(b), PP_SCC(c), PP_SCC(d), PP_SCC(e))
+#define pp_sc6(n, a, b, c, d, e, f) pp_sc6((n), PP_SCC(a), PP_SCC(b), PP_SCC(c), PP_SCC(d), PP_SCC(e), PP_SCC(f))
+#define pp_sc7(n, a, b, c, d, e, f, g) pp_sc7((n), PP_SCC(a), PP_SCC(b), PP_SCC(c), PP_SCC(d), PP_SCC(e), PP_SCC(f), PP_SCC(g))
+#define pp_sc8(n, a, b, c, d, e, f, g, h) pp_sc8((n), PP_SCC(a), PP_SCC(b), PP_SCC(c), PP_SCC(d), PP_SCC(e), PP_SCC(f), PP_SCC(g), PP_SCC(h))
+
+#define PP_NARGS_X(a, b, c, d, e, f, g, h, i, n, ...) n
+#define PP_NARGS(...) PP_NARGS_X(__VA_ARGS__, 8, 7, 6, 5, 4, 3, 2, 1, 0, )
+#define PP_CAT_X(a, b) a##b
+#define PP_CAT(a, b) PP_CAT_X(a, b)
+#define PP_DISP(b, ...) PP_CAT(b, PP_NARGS(__VA_ARGS__))(__VA_ARGS__)
+#define PP_SC(...) PP_DISP(pp_sc, __VA_ARGS__)
+#define PP_SC_RET(...) (100 + PP_SC(__VA_ARGS__))
+
+#define PP_OPEN2(x, a, b) pp_sc2(3, a, b)
+#define PP_OPEN3(x, a, b, c) pp_sc3(4, a, b, c)
+#define PP_OPEN(...) PP_DISP(PP_OPEN, , __VA_ARGS__)
+
+#define PP_NINTH(a, b, c, d, e, f, g, h, i, ...) i
+#define PP_COUNT(...) PP_NINTH(__VA_ARGS__, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+#define PP_OFFS(...) PP_COUNT(__VA_ARGS__), { __VA_ARGS__ }
+#define PP_DROP_FIRST_X(a, b, ...) (b)
+#define PP_DROP_FIRST(...) PP_DROP_FIRST_X(__VA_ARGS__, 0)
+#define PP_PAIR_VA 10, 20
+#define PP_TRIPLE_VA 2, 3, 4
+#define PP_OUTER_ID(x) (x)
+
+int pp_va_spec(int v)
+{
+    int r = 0;
+    // Interleaved arities 1..8 plus 9 (Prosser fallback).
+    r += PP_SC(v);
+    r += PP_SC(v, 2, 3, 4);
+    r += PP_SC(v, 5);
+    r += PP_SC(v, 1, 2, 3, 4, 5, 6);
+    r += PP_SC(v, 2, 3, 4);
+    r += PP_SC(v, 1, 2);
+    r += PP_SC(v, 1, 2, 3, 4, 5, 6, 7);
+    r += PP_SC(v, 1, 2, 3, 4, 5, 6, 7, 8);
+    r += PP_SC_RET(v, 3, 4);
+    r += PP_SC_RET(v, 1, 2, 3, 4, 5);
+    r += PP_OPEN(v, 7);
+    r += PP_OPEN(v, 7, 9);
+    // Nested inside outer macro (exercises BUSTER_WF_CF_BLUE_PAINT guard -> Prosser).
+    r += PP_OUTER_ID(PP_SC(v, 2, 3));
+    // Prescanned top-level comma in argument + dropped-arg comma guard.
+    struct { int cnt; int arr[4]; } o1 = { PP_OFFS(1, 2, 3) };
+    struct { int cnt; int arr[4]; } o2 = { PP_OFFS(PP_PAIR_VA) };
+    r += o1.cnt * 100 + o1.arr[0] + o1.arr[2];
+    r += o2.cnt * 100 + o2.arr[0] + o2.arr[1];
+    r += PP_COUNT() * 17;
+    r += PP_COUNT(PP_TRIPLE_VA) * 19;
+    r += PP_COUNT(PP_PAIR_VA, 99) * 23;
+    r += PP_SC(PP_PAIR_VA, 30);
+    // __COUNTER__ in variadic arguments (including dropped first arg and discarded args).
+    int c_a = PP_DROP_FIRST(__COUNTER__, __COUNTER__);
+    int c_b = PP_COUNT(__COUNTER__, __COUNTER__);
+    int c_c = PP_SC(__COUNTER__, __COUNTER__);
+    int c_d = __COUNTER__;
+    r += c_a * 3 + c_b * 5 + c_c + c_d * 7;
+    // Dependency redefinition invalidation for already-cached arities.
+#undef PP_SCC
+#define PP_SCC(x) ((int)((x) * 3 + 2))
+    r += PP_SC(v, 5);
+    r += PP_SC(v, 2, 3, 4);
+    r += PP_SC_RET(v, 3, 4);
+    // GNU comma elision with 0 and non-0 variadic args.
+    r += PP_VA_CALL(v);
+    r += PP_VA_EXACT(v, 2, 5, 6);
+    return r;
+}
+
+// 12. Clean cm=3 wrappers: self-identity (#define X X like FORCE_EVAL/stderr), inert func-like
+//     (lane_range/lane_idx), true blue-paint (stbi__errpuc), and WF_MAC_SINGLE -> WF_MAC_FUNC alias.
+static int pp_fe_acc = 0;
+static inline void pp_force_eval_i(int x) { pp_fe_acc += x * 3 + 1; }
+static inline void pp_force_eval_l(long x) { pp_fe_acc += (int)x * 5 + 2; }
+#define pp_force_eval_i pp_force_eval_i
+#define pp_force_eval_l pp_force_eval_l
+#define PP_FORCE_EVAL(x) do { \
+    if (sizeof(x) == sizeof(int)) { pp_force_eval_i(x); } \
+    else { pp_force_eval_l(x); } \
+} while (0)
+
+typedef struct PpLaneCtx PpLaneCtx;
+struct PpLaneCtx { int lane_idx; int lane_count; };
+static PpLaneCtx pp_g_lane = { 3, 8 };
+static PpLaneCtx* pp_lane_sel(void) { return &pp_g_lane; }
+#define pp_lane_idx() (pp_lane_sel()->lane_idx)
+#define pp_lane_count() (pp_lane_sel()->lane_count)
+#define PP_LANE_RANGE(cnt) (pp_lane_idx() * 100 + pp_lane_count() * 10 + (cnt))
+
+static int pp_stbi_err(int x) { return x * 7 + 3; }
+#define pp_stbi_err(x, y) pp_stbi_err(x)
+#define PP_STBI_WRAP(x, y) ((int)(pp_stbi_err(x, y) + 11))
+
+static int pp_real_add_fn(int a, int b) { return a * 11 + b * 13; }
+#define pp_real_add_fn(a, b) ((a) * 17 + (b) * 19)
+#define PP_ALIAS_ADD pp_real_add_fn
+static int pp_cyc_fn(int x) { return x + 41; }
+#define PP_CYC_ALIAS pp_cyc_fn
+#define pp_cyc_fn(x) (5 + PP_CYC_ALIAS((x) + 1))
+
+#define PP_BP_A PP_BP_B
+#define PP_BP_B PP_BP_A
+#define PP_BP_WRAP (PP_BP_A + 1)
+
+int pp_cm3_wrappers(int v)
+{
+    pp_fe_acc = 0;
+    int a = v + 1;
+    long b = (long)(v + 2);
+    PP_FORCE_EVAL(a);
+    PP_FORCE_EVAL(b);
+    int r = pp_fe_acc;
+    r += PP_LANE_RANGE(v);
+    r += PP_OUTER_ID(PP_LANE_RANGE(v + 2));
+    r += PP_STBI_WRAP(v, 999);
+    r += PP_STBI_WRAP(v + 4, 888);
+    r += PP_OUTER_ID(PP_STBI_WRAP(v + 1, 777));
+    r += PP_ALIAS_ADD(v, 3);
+    int (*fp)(int, int) = PP_ALIAS_ADD;
+    r += fp(v, 3);
+    r += PP_CYC_ALIAS(v);
+    int PP_BP_A = 23;
+    r += PP_BP_WRAP;
+    r += PP_OUTER_ID(PP_BP_WRAP);
+#undef pp_force_eval_i
+#define pp_force_eval_i(x) (pp_fe_acc += (x) * 9)
+    PP_FORCE_EVAL(a);
+    r += pp_fe_acc;
+    return r;
+}

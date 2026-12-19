@@ -643,6 +643,12 @@ static void build_full_jobs(const char* path, const char* odd, const char* concl
     {
         fputs("{\"name\":\"libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)\",\"status\":\"completed\",\"conclusion\":\"success\"},", file);
     }
+    fputs("{\"name\":\"Wavefront gates / Vector draw 1, candidate 2 (wavefront)\",\"status\":\"completed\",\"conclusion\":\"success\"},", file);
+    if (strcmp(odd, "wavefront") != 0)
+    {
+        fprintf(file, "{\"name\":\"Wavefront gates / Vector row verdict (wavefront)\",\"status\":\"completed\",\"conclusion\":\"%s\"},",
+                strcmp(odd, "wavefront-failed") == 0 ? "failure" : "success");
+    }
     fputs("{\"name\":\"Native tests and benchmarks on Benchpress (Ryzen 7 9700X)\",\"status\":\"completed\",\"conclusion\":\"skipped\"},", file);
     if (strcmp(odd, "no-auxiliary") == 0)
     {
@@ -1922,6 +1928,7 @@ int main(void)
     coverage_case("9100", 0, NULL);
     expect_line(coverage_log, "coverage\tcomplete", "a full candidate's coverage is complete");
     expect_line(coverage_log, "performance\tFirst-party performance readers\tok", "the performance readers, by their job");
+    expect_line(coverage_log, "wavefront\twf_gates\tok", "the wavefront gates, by their verdict");
     expect_no_match(coverage_log, "^native\t", "no native plain row is the contract's since #5464");
     expect_no_match(coverage_log, "^row\t", "no sharded row is the contract's since #2924");
     expect_no_match(coverage_log, "^row\tnative memory", "a retired native sanitizer row is no row of the contract");
@@ -1935,8 +1942,8 @@ int main(void)
     coverage_case("9100", 0, NULL);
     expect_match(summary_path, "Merge-queue coverage", "and the summary says so");
     expect_count(calls_log, "actions/runs/9100/jobs", 1, "a complete set is read once");
-    const char* odd_values[] = { "performance:", "performance-failed:", "vector:", "vector-failed:", "fuzz:", "build-failed:" };
-    for (size_t i = 0; i < 6; i += 1)
+    const char* odd_values[] = { "performance:", "performance-failed:", "vector:", "vector-failed:", "fuzz:", "wavefront:", "wavefront-failed:", "build-failed:" };
+    for (size_t i = 0; i < 8; i += 1)
     {
         char odd[64];
         format_text(odd, sizeof(odd), "%.*s", (int)strcspn(odd_values[i], ":"), odd_values[i]);

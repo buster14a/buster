@@ -1159,6 +1159,9 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 // the vector pool's configurations (the test job's one call of the row workflow for the vector row, where the sanitizer
 // rows run).
 #define BUSTER_NIGHTLY_FUZZ_VERDICT "libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)"
+// The wavefront gates' verdict (9700x.yml's wavefront job, a call of drawn.yml whose one item, w1, runs
+// tools/wavefront/wf_gates.c's nine gates, #5466).
+#define BUSTER_NIGHTLY_WAVEFRONT_VERDICT "Wavefront gates / Vector row verdict (wavefront)"
 // The performance readers' one job (9700x.yml's `performance`, #5464; the plain rows' shard 1 ran them before).
 #define BUSTER_NIGHTLY_PERFORMANCE_JOB "First-party performance readers"
 #define BUSTER_NIGHTLY_ROWS_FULL (2u * BUSTER_NIGHTLY_SANITIZERS)
@@ -1211,11 +1214,12 @@ static bool nightly_auxiliary_list(const char* list, bool* called)
 // The run's full hosted contract from its own jobs, which a test job's result alone can't show (a skipped shard or row
 // leaves it green): every shard 1..N of each row nightly_row_required names (none since #2924), the vector pool's
 // verdict (its plain and sanitizer configurations; the native plain row's verdict counts for nothing since #5464), the
-// fuzz campaigns' verdict and the performance readers' job, every one completed and successful, and no shard of a row that didn't
+// fuzz campaigns' verdict, the wavefront gates' verdict (#5466) and the performance readers' job, every one completed
+// and successful, and no shard of a row that didn't
 // succeed (one beyond N, say, or a second attempt's). Each auxiliary workflow AUXILIARY names (the selector's list) must
 // have run a job and every job successful, but its draws' skipped ones, and its drawn job's one verdict; one it doesn't
-// name must have run none. Writes a line per row, the vector verdict, the campaigns, the readers and each auxiliary
-// workflow, then
+// name must have run none. Writes a line per row, the vector verdict, the campaigns, the wavefront gates, the readers and
+// each auxiliary workflow, then
 // `coverage complete` or `coverage incomplete`. Job names are their own,
 // whatever their callers' (each row is a call of the row workflow); a skipped job's name keeps its unexpanded
 // expressions, which no row's pattern matches.
@@ -1237,6 +1241,8 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
     bool reader = false;
     uint32_t fuzzes = 0;
     bool fuzz = false;
+    uint32_t wavefronts = 0;
+    bool wavefront = false;
     for (uint32_t i = 0; i < facts->job_count; i += 1)
     {
         const NightlyJob* job = &facts->jobs[i];
@@ -1268,6 +1274,11 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
         {
             fuzzes += 1;
             fuzz = success;
+        }
+        if (job->run == run && strcmp(job->name, BUSTER_NIGHTLY_WAVEFRONT_VERDICT) == 0)
+        {
+            wavefronts += 1;
+            wavefront = success;
         }
         const bool skipped = job->run == run && job->completed && job->conclusion == NIGHTLY_CONCLUSION_SKIPPED;
         for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(nightly_auxiliary_names); j += 1)
@@ -1308,6 +1319,9 @@ static bool nightly_coverage(const NightlyFacts* facts, uint64_t run, const char
     const bool fuzzed = fuzzes == 1 && fuzz;
     complete = complete && fuzzed;
     fprintf(output, "fuzz\tassembler elf-override crash-replay-proof\t%s\n", fuzzes == 0 ? "missing" : fuzzes != 1 ? "more than one verdict" : fuzz ? "ok" : "did not succeed");
+    const bool gated = wavefronts == 1 && wavefront;
+    complete = complete && gated;
+    fprintf(output, "wavefront\twf_gates\t%s\n", wavefronts == 0 ? "missing" : wavefronts != 1 ? "more than one verdict" : wavefront ? "ok" : "did not succeed");
     const bool read = readers == 1 && reader;
     complete = complete && read;
     fprintf(output, "performance\t%s\t%s\n", BUSTER_NIGHTLY_PERFORMANCE_JOB, readers == 0 ? "missing" : readers != 1 ? "more than one job" : reader ? "ok" : "did not succeed");
@@ -2176,7 +2190,8 @@ static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRu
         {
             const NightlyJob* job = &facts->jobs[i];
             const char* own = nightly_job_own_name(job->name);
-            const bool hosted = strncmp(job->name, "Tests on ", 9) == 0 || strncmp(own, "Tests on ", 9) == 0 || strncmp(job->name, "libFuzzer ", 10) == 0;
+            const bool hosted = strncmp(job->name, "Tests on ", 9) == 0 || strncmp(own, "Tests on ", 9) == 0 || strncmp(job->name, "libFuzzer ", 10) == 0 ||
+                                strncmp(job->name, "Wavefront gates ", 16) == 0;
             hosted_failed |= job->run == run->id && hosted && job->completed && (job->conclusion == NIGHTLY_CONCLUSION_FAILURE || job->conclusion == NIGHTLY_CONCLUSION_TIMED_OUT);
         }
         const bool trusted = !run->nightly && !queue && !campaign_present && hardware_success;
@@ -6561,8 +6576,9 @@ static void nightly_test_workflow(NightlyTest* test, const char* root)
 }
 
 // A merge-queue candidate's run (#1430): its jobs as the API names them (the vector pool's verdict, the fuzz
-// campaigns, the performance readers' job, a skipped job's unexpanded name), every one successful but where `odd`
-// (`vector`, `fuzz` or `performance`) names a job to leave out or, with `conclusion`, to conclude otherwise.
+// campaigns, the wavefront gates, the performance readers' job, a skipped job's unexpanded name), every one successful
+// but where `odd` (`vector`, `fuzz`, `wavefront` or `performance`) names a job to leave out or, with `conclusion`, to
+// conclude otherwise.
 static void nightly_test_candidate(NightlyBuffer* buffer, uint64_t run, const char* odd, const char* conclusion)
 {
     // The performance readers' one job (#5464).
@@ -6585,6 +6601,13 @@ static void nightly_test_candidate(NightlyBuffer* buffer, uint64_t run, const ch
     if (strcmp(odd, "fuzz") != 0 || conclusion != NULL)
     {
         nightly_append(buffer, "job\t%llu\tcompleted\t%s\t" BUSTER_NIGHTLY_FUZZ_VERDICT "\n", (unsigned long long)run, strcmp(odd, "fuzz") == 0 ? conclusion : "success");
+    }
+    // The wavefront gates' draw (#5466): a candidate, a later draw skipped, and their verdict.
+    nightly_append(buffer, "job\t%llu\tcompleted\tsuccess\tWavefront gates / Vector draw 1, candidate 2 (wavefront)\n", (unsigned long long)run);
+    nightly_append(buffer, "job\t%llu\tcompleted\tskipped\tWavefront gates / Vector draw 2, candidate ${{ matrix.candidate }} (${{ inputs.row }})\n", (unsigned long long)run);
+    if (strcmp(odd, "wavefront") != 0 || conclusion != NULL)
+    {
+        nightly_append(buffer, "job\t%llu\tcompleted\t%s\t" BUSTER_NIGHTLY_WAVEFRONT_VERDICT "\n", (unsigned long long)run, strcmp(odd, "wavefront") == 0 ? conclusion : "success");
     }
     nightly_append(buffer, "job\t%llu\tcompleted\tskipped\t%s\n", (unsigned long long)run, BUSTER_NIGHTLY_HARDWARE_JOB);
 }
@@ -6734,6 +6757,10 @@ static void nightly_test_queue(NightlyTest* test)
         { "fuzz", NULL, "the fuzz campaigns' verdict missing" },
         { "fuzz", "cancelled", "the fuzz campaigns' verdict cancelled" },
         { "fuzz", "failure", "the fuzz campaigns' verdict failed" },
+        { "wavefront", NULL, "the wavefront gates' verdict missing" },
+        { "wavefront", "cancelled", "the wavefront gates' verdict cancelled" },
+        { "wavefront", "failure", "the wavefront gates' verdict failed" },
+        { "wavefront", "skipped", "the wavefront gates' verdict skipped" },
     };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(short_of); i += 1)
     {
@@ -6751,6 +6778,8 @@ static void nightly_test_queue(NightlyTest* test)
     nightly_expect(test, nightly_test_coverage("", NULL, "job\t61\tcompleted\tfailure\t" BUSTER_NIGHTLY_FUZZ_VERDICT), "another run's jobs don't count");
     nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\t" BUSTER_NIGHTLY_FUZZ_VERDICT), "two fuzz verdicts");
     nightly_expect(test, !nightly_test_coverage("fuzz", NULL, "job\t60\tcompleted\tsuccess\tlibFuzzer (ASan + UBSan + leaks) / Vector row verdict (regressions)"), "another drawn job's verdict doesn't stand for the fuzz campaigns'");
+    nightly_expect(test, !nightly_test_coverage("", NULL, "job\t60\tcompleted\tsuccess\t" BUSTER_NIGHTLY_WAVEFRONT_VERDICT), "two wavefront verdicts");
+    nightly_expect(test, !nightly_test_coverage("wavefront", NULL, "job\t60\tcompleted\tsuccess\tWavefront gates / Vector row verdict (fuzz)"), "another drawn job's verdict doesn't stand for the wavefront gates'");
 
     char a[41];
     char b[41];

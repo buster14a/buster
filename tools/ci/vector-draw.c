@@ -3930,6 +3930,13 @@ static void init_configuration(void)
             every_items[0] = format_alloc("%s", "f1");
             every_count = 1;
         }
+        else if (strcmp(draw_row, "wavefront") == 0)
+        {
+            configurations[0] = format_alloc("%s", "wavefront");
+            configuration_count = 1;
+            every_items[0] = format_alloc("%s", "w1");
+            every_count = 1;
+        }
         else
         {
             fprintf(stderr, "vector-draw: BUSTER_DRAW_ROW=%s is no drawn job\n", draw_row);

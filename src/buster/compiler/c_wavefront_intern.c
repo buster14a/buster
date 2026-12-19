@@ -3919,6 +3919,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             const uint32_t fid = eng->f64_count++;
             eng->f64_pool[fid] = bits;
             eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
+            wf_lit_src_put(eng, eng->f64_src, fid, off0);
             kinds[i] = WF_TOK_FLOAT;
             datas[i] = fid;
             for (uint32_t j = i + 1u; j <= last; j += 1u)

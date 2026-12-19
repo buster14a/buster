@@ -486,7 +486,13 @@ static const char script_curl[] =
     "    printf '{\"Status\":0,\"Answer\":[{\"name\":\"x\",\"type\":1,\"data\": \"192.0.2.7\"}]}\\n'\n"
     "    exit 0\n"
     "fi\n"
-    "exit 22\n"
+    "count=$(cat \"$FIXTURE/fail-curl\" 2> /dev/null || echo 0)\n"
+    "if [ \"$count\" -gt 0 ]; then\n"
+    "    echo $((count - 1)) > \"$FIXTURE/fail-curl\"\n"
+    "    exit 7\n"
+    "fi\n"
+    "[ -n \"$output\" ] && [ -f \"$FIXTURE/upstream/${url##*/}\" ] || exit 22\n"
+    "cp \"$FIXTURE/upstream/${url##*/}\" \"$output\"\n"
     ;
 
 static const char script_dpkg_query[] =
@@ -720,7 +726,11 @@ static void write_floor_status(FILE* file, const char* version)
 
 static void write_base_status(FILE* file)
 {
-    const char* names[] = { "gcc", "g++", "binutils", "libc6-dev", "libzstd-dev", "libxml2-dev", "zlib1g-dev" };
+    const char* names[] = {
+        "gcc", "g++", "binutils", "libc6-dev", "libzstd-dev", "libxml2-dev", "zlib1g-dev",
+        "pkg-config", "libfreetype-dev", "libx11-dev", "libxext-dev", "libxfixes-dev",
+        "libxrandr-dev", "libgl-dev", "libegl-dev"
+    };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
     {
         fprintf(file, "%s %s 1.0\n", names[i], native_arch);
@@ -1023,6 +1033,54 @@ static char* trimmed(char* text)
     }
     return text;
 }
+
+static const char wavefront_setup_script[] =
+    "#!/usr/bin/env bash\n"
+    "set -euo pipefail\n"
+    "work=$1\n"
+    "mkdir -p \"$work/tools/ci\" \"$work/tools/performance\" \"$work/upstream\" \"$work/sources\" \"$work/corpus-tree\" \"$work/lua-tree/lua-5.4.8/src\"\n"
+    "cp tools/ci/fetch-wavefront.sh tools/ci/cached-download.c tools/ci/fetch-c-testsuite.sh tools/ci/fetch-raddebugger.sh \"$work/tools/ci/\"\n"
+    "cp tools/performance/core.c \"$work/tools/performance/core.c\"\n"
+    "printf 'int x;\\n' > \"$work/corpus-tree/a.c\"\n"
+    "tar -cf \"$work/upstream/corpus.tar\" -C \"$work/corpus-tree\" .\n"
+    "corpus_digest=$(sha256sum \"$work/upstream/corpus.tar\" | cut -c 1-64)\n"
+    "printf '%s\\n' \"$corpus_digest\" > \"$work/corpus-digest\"\n"
+    "cat > \"$work/tools/ci/fetch-corpus.sh\" << SCRIPT\n"
+    "#!/usr/bin/env bash\n"
+    "set -euo pipefail\n"
+    "archive=\\$(mktemp)\n"
+    "download=\\$(mktemp)\n"
+    "trap 'rm -f -- \"\\$archive\" \"\\$download\"' EXIT\n"
+    "clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \"\\$(dirname \"\\$0\")/cached-download.c\" -o \"\\$download\"\n"
+    "\"\\$download\" https://fixture.invalid/corpus.tar $corpus_digest \"\\$archive\"\n"
+    "mkdir -p \"\\$1\"\n"
+    "tar -xf \"\\$archive\" -C \"\\$1\"\n"
+    "test -f \"\\$1/a.c\"\n"
+    "SCRIPT\n"
+    "printf 'int lua_fixture;\\n' > \"$work/lua-tree/lua-5.4.8/src/lua.c\"\n"
+    "tar -czf \"$work/upstream/lua-5.4.8.tar.gz\" -C \"$work/lua-tree\" lua-5.4.8\n"
+    "lua_digest=$(sha256sum \"$work/upstream/lua-5.4.8.tar.gz\" | cut -c 1-64)\n"
+    "printf '%s\\n' \"$lua_digest\" > \"$work/lua-digest\"\n"
+    "sed -i \"s|https://www.lua.org/ftp/lua-5.4.8.tar.gz|https://fixture.invalid/lua-5.4.8.tar.gz|; s/4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae/$lua_digest/\" \"$work/tools/ci/fetch-wavefront.sh\"\n"
+    "git_upstream()\n"
+    "{\n"
+    "    local directory=$1 file\n"
+    "    shift\n"
+    "    git init -q -b main \"$directory\"\n"
+    "    for file in \"$@\"; do\n"
+    "        mkdir -p \"$directory/$(dirname \"$file\")\"\n"
+    "        printf 'int unit;\\n' > \"$directory/$file\"\n"
+    "    done\n"
+    "    git -C \"$directory\" add -A\n"
+    "    git -C \"$directory\" -c user.name=t -c user.email=t@example.com commit -q -m tree\n"
+    "    git -C \"$directory\" config uploadpack.allowAnySHA1InWant true\n"
+    "}\n"
+    "mapfile -t suite_files < <(for n in $(seq -w 1 220); do printf 'tests/single-exec/00%s.c\\n' \"$n\"; done)\n"
+    "git_upstream \"$work/sources/c-testsuite\" \"${suite_files[@]}\"\n"
+    "git_upstream \"$work/sources/raddebugger\" src/raddbg/raddbg_main.c src/radbin/radbin_main.c src/raddbg_server/raddbg_server_main.c src/linker/lnk.c src/metagen/metagen_main.c src/third_party/blake3/blake3_avx512_x86-64_unix.S\n"
+    "git -C \"$work/sources/c-testsuite\" rev-parse HEAD > \"$work/ct-commit\"\n"
+    "git -C \"$work/sources/raddebugger\" rev-parse HEAD > \"$work/rad-commit\"\n"
+    ;
 
 int main(void)
 {
@@ -1747,7 +1805,222 @@ int main(void)
         fail("the drill left an earlier address for a host it took down");
     }
     free(drill_text);
-    printf("hosted-offline: cold (retried) and warm preparation, the consumer's offline install, missing files, bad hashes, image and package-list changes, carried exact pins and floors on images that moved them, repairs and DNS-over-HTTPS pins checked\n");
+
+    // The wavefront set (#5466): its own bundle, package list, keys, corpora and offline read.
+    char setup_script[PATH_MAX];
+    snprintf(setup_script, sizeof(setup_script), "%s/wavefront-setup.sh", work);
+    if (!write_file(setup_script, wavefront_setup_script))
+    {
+        fail("cannot write wavefront setup script");
+    }
+    if (run("bash '%s' '%s'", setup_script, work) != 0)
+    {
+        fail("cannot set up the wavefront fixture");
+    }
+    char ct_commit_path[PATH_MAX];
+    char rad_commit_path[PATH_MAX];
+    char corpus_digest_path[PATH_MAX];
+    char lua_digest_path[PATH_MAX];
+    snprintf(ct_commit_path, sizeof(ct_commit_path), "%s/ct-commit", work);
+    snprintf(rad_commit_path, sizeof(rad_commit_path), "%s/rad-commit", work);
+    snprintf(corpus_digest_path, sizeof(corpus_digest_path), "%s/corpus-digest", work);
+    snprintf(lua_digest_path, sizeof(lua_digest_path), "%s/lua-digest", work);
+    char* ct_commit = trimmed(slurp(ct_commit_path));
+    char* rad_commit = trimmed(slurp(rad_commit_path));
+    char* corpus_digest = trimmed(slurp(corpus_digest_path));
+    char* lua_digest = trimmed(slurp(lua_digest_path));
+    if (ct_commit == NULL || rad_commit == NULL || corpus_digest == NULL || lua_digest == NULL)
+    {
+        fail("the wavefront fixture wrote no pins");
+    }
+    setenv("BUSTER_C_TESTSUITE_URL", format_alloc("file://%s/sources/c-testsuite", work), 1);
+    setenv("BUSTER_C_TESTSUITE_COMMIT", ct_commit, 1);
+    setenv("BUSTER_RADDEBUGGER_URL", format_alloc("file://%s/sources/raddebugger", work), 1);
+    setenv("BUSTER_RADDEBUGGER_COMMIT", rad_commit, 1);
+    write_image_status(status_path);
+    setenv("BUSTER_HOSTED_SET", "wavefront", 1);
+    char wkeys_path[PATH_MAX];
+    char wother_path[PATH_MAX];
+    snprintf(wkeys_path, sizeof(wkeys_path), "%s/wkeys", work);
+    snprintf(wother_path, sizeof(wother_path), "%s/wother-keys", work);
+    if (run_offline(NULL, "keys", wkeys_path, NULL) != 0)
+    {
+        fail("the wavefront keys command failed");
+    }
+    expect_grep_exact(wkeys_path, "ci-key=hosted-wavefront-ci-v1-[0-9a-f]\\{16\\}", "unexpected wavefront ci key");
+    char* wapt = capture("grep '^apt-key=' '%s'", wkeys_path);
+    if (wapt == NULL || strcmp(wapt, keys_value) == 0)
+    {
+        fail("the wavefront set has the base apt key");
+    }
+    free(wapt);
+    if (run_offline("ImageVersion=20261108.2", "keys", wother_path, NULL) != 0)
+    {
+        fail("the wavefront keys failed on another image");
+    }
+    char* ci_key = capture("grep '^ci-key=' '%s'", wkeys_path);
+    char* other_ci_key = capture("grep '^ci-key=' '%s'", wother_path);
+    if (ci_key == NULL || other_ci_key == NULL || strcmp(ci_key, other_ci_key) != 0)
+    {
+        fail("the image changed the ci key");
+    }
+    free(other_ci_key);
+    if (run("cp '%s/tools/ci/fetch-wavefront.sh' '%s/fetch-wavefront.pinned'", work, work) != 0 ||
+        run("sed -i 's|https://fixture.invalid/lua-5.4.8.tar.gz|https://fixture.invalid/changed.tar.gz|' '%s/tools/ci/fetch-wavefront.sh'", work) != 0)
+    {
+        fail("cannot repin the wavefront fixture");
+    }
+    if (run_offline(NULL, "keys", wother_path, NULL) != 0)
+    {
+        fail("the repinned wavefront keys failed");
+    }
+    char* changed_ci_key = capture("grep '^ci-key=' '%s'", wother_path);
+    if (changed_ci_key == NULL || strcmp(ci_key, changed_ci_key) == 0)
+    {
+        fail("the Lua pin did not change the ci key");
+    }
+    free(changed_ci_key);
+    free(ci_key);
+    if (run("cp '%s/fetch-wavefront.pinned' '%s/tools/ci/fetch-wavefront.sh'", work, work) != 0)
+    {
+        fail("cannot restore the wavefront script");
+    }
+    if (run_offline("BUSTER_HOSTED_SET=other", "keys", NULL, NULL) == 0)
+    {
+        fail("an unknown BUSTER_HOSTED_SET was accepted");
+    }
+    char fail_curl[PATH_MAX];
+    snprintf(fail_curl, sizeof(fail_curl), "%s/fail-curl", work);
+    write_file(fail_curl, "1\n");
+    reset_requests();
+    char wbundle[PATH_MAX];
+    char wprepare[PATH_MAX * 2];
+    snprintf(wbundle, sizeof(wbundle), "%s/wavefront", work);
+    snprintf(wprepare, sizeof(wprepare), "prepare '%s'", wbundle);
+    if (run_offline(NULL, wprepare, NULL, log_path_local) != 0)
+    {
+        fail("a cold wavefront preparation failed");
+    }
+    expect_grep(log_path_local, "input=apt source=network", "the wavefront apt closure was not acquired");
+    expect_grep(log_path_local, "input=wavefront-corpora source=network", "the wavefront corpora were not acquired");
+    expect_grep(log_path_local, "acquiring the wavefront corpora failed (attempt 1 of 3)", "the failed download was not retried");
+    const char* wavefront_request = "request gcc g++ binutils libc6-dev gdb zstd linux-perf libzstd-dev libxml2-dev zlib1g-dev pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev";
+    char wmanifest[PATH_MAX];
+    snprintf(wmanifest, sizeof(wmanifest), "%s/apt/MANIFEST", wbundle);
+    expect_grep_exact(wmanifest, wavefront_request, "the wavefront manifest does not record its package list");
+    char* wavefront_image = format_alloc("image libx11-dev:%s 1.0", native_arch);
+    expect_grep_exact(wmanifest, wavefront_image, "the image's libx11-dev is not recorded");
+    free(wavefront_image);
+    if (run("test -f '%s/ci/downloads/%s' && test -f '%s/ci/downloads/%s'", wbundle, corpus_digest, wbundle, lua_digest) != 0)
+    {
+        fail("a wavefront download is not in the bundle");
+    }
+    if (run("git -C '%s/ci/c-testsuite.git' cat-file -e 'refs/pinned/%s^{commit}'", wbundle, ct_commit) != 0 ||
+        run("git -C '%s/ci/raddebugger.git' cat-file -e 'refs/pinned/%s^{commit}'", wbundle, rad_commit) != 0)
+    {
+        fail("a wavefront mirror lacks its commit");
+    }
+    if (run("test -z \"$(find '%s/ci' -name '*.lock' -print -quit)\"", wbundle) != 0)
+    {
+        fail("lock files were published in the wavefront bundle");
+    }
+    if (path_exists(format_alloc("%s/bundle/ci", work)))
+    {
+        fail("the base bundle holds corpora");
+    }
+    char wverify[PATH_MAX * 2];
+    snprintf(wverify, sizeof(wverify), "verify '%s'", wbundle);
+    if (run_offline("BUSTER_HOSTED_SET=base", wverify, NULL, NULL) == 0)
+    {
+        fail("the base set accepted the wavefront bundle");
+    }
+    hide_sources();
+    if (run("mv '%s/upstream' '%s/upstream.hidden' && mv '%s/sources' '%s/sources.hidden'", work, work, work, work) != 0)
+    {
+        fail("cannot hide the wavefront sources");
+    }
+    reset_requests();
+    if (run_offline(NULL, wprepare, NULL, log_path_local) != 0)
+    {
+        fail("a warm wavefront preparation failed");
+    }
+    expect_grep(log_path_local, "input=apt source=cache", "the warm wavefront apt closure did not come from the cache");
+    expect_grep(log_path_local, "input=wavefront-corpora source=cache", "the warm wavefront corpora did not come from the cache");
+    if (requests("apt-requests") != 0 || requests("curl-requests") != 0)
+    {
+        fail("a warm wavefront preparation made a request");
+    }
+    char wprepared[PATH_MAX];
+    snprintf(wprepared, sizeof(wprepared), "%s/prepared", work);
+    if (run("rm -rf -- '%s' && cp -a '%s' '%s'", wprepared, wbundle, wprepared) != 0)
+    {
+        fail("cannot copy the wavefront bundle");
+    }
+    consume();
+    char consumer_dir[PATH_MAX * 2];
+    char read_dir[PATH_MAX];
+    char read_missing_dir[PATH_MAX];
+    snprintf(consumer_dir, sizeof(consumer_dir), "%s/consumer", work);
+    snprintf(read_dir, sizeof(read_dir), "%s/read", work);
+    snprintf(read_missing_dir, sizeof(read_missing_dir), "%s/read-missing", work);
+    char verify_consumer[PATH_MAX * 2];
+    snprintf(verify_consumer, sizeof(verify_consumer), "verify '%s'", consumer_dir);
+    if (run_offline(NULL, verify_consumer, NULL, log_path_local) != 0)
+    {
+        fail("a consumer rejected the wavefront handoff");
+    }
+    if (run("BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 bash '%s/tools/ci/fetch-wavefront.sh' '%s' > /dev/null 2> '%s'",
+            work, work, read_dir, log_path_local) != 0)
+    {
+        fail("a consumer could not read the corpora offline");
+    }
+    if (run("test -f '%s/read/corpus/a.c' && test -f '%s/read/lua/src/lua.c' && test -f '%s/read/raddebugger/src/linker/lnk.c' && test -f '%s/read/c-testsuite/tests/single-exec/00220.c'",
+            work, work, work, work) != 0)
+    {
+        fail("a corpus was not read");
+    }
+    if (requests("curl-requests") != 0)
+    {
+        fail("a consumer downloaded a corpus");
+    }
+    if (run("rm '%s/consumer/ci/downloads/%s'", work, lua_digest) != 0)
+    {
+        fail("cannot remove the prepared Lua archive");
+    }
+    if (run("BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 bash '%s/tools/ci/fetch-wavefront.sh' '%s' > /dev/null 2> '%s'",
+            work, work, read_missing_dir, log_path_local) == 0)
+    {
+        fail("a missing Lua archive was read around");
+    }
+    expect_grep(log_path_local, "forbids downloading it", "the missing Lua archive was not reported");
+    if (run("rm -rf -- '%s/consumer/ci'", work) != 0)
+    {
+        fail("cannot remove the consumer corpora");
+    }
+    if (run_offline(NULL, verify_consumer, NULL, log_path_local) == 0)
+    {
+        fail("a wavefront bundle without corpora was accepted");
+    }
+    expect_grep(log_path_local, "has no ci directory", "the missing corpora were not the reason");
+    if (requests("curl-requests") != 0)
+    {
+        fail("a consumer downloaded after the corpora went missing");
+    }
+    restore_sources();
+    if (run("mv '%s/upstream.hidden' '%s/upstream' && mv '%s/sources.hidden' '%s/sources'", work, work, work, work) != 0)
+    {
+        fail("cannot restore the wavefront sources");
+    }
+    unsetenv("BUSTER_HOSTED_SET");
+    unsetenv("BUSTER_C_TESTSUITE_URL");
+    unsetenv("BUSTER_C_TESTSUITE_COMMIT");
+    unsetenv("BUSTER_RADDEBUGGER_URL");
+    unsetenv("BUSTER_RADDEBUGGER_COMMIT");
+    free(ct_commit);
+    free(rad_commit);
+    free(corpus_digest);
+    free(lua_digest);
+    printf("hosted-offline: cold (retried) and warm preparation, the consumer's offline install, missing files, bad hashes, image and package-list changes, carried exact pins and floors on images that moved them, repairs, DNS-over-HTTPS pins and the wavefront set's corpora checked\n");
     (void)run("rm -rf -- '%s'", work);
     free(keys_value);
     return 0;

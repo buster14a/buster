@@ -139,6 +139,16 @@ static const SetupStep rerun_steps[] = {
         .name = "Acquire missing offline inputs once and check each as the jobs read it",
         .kind = STEP_SETUP,
     },
+    // The wavefront gates' own bundle (#5466): prepare-hosted-tools.yml's acquisition of its apt closure and corpora,
+    // and the wavefront item's read of the corpora from it, offline, before any gate runs.
+    {
+        .name = "Acquire missing wavefront inputs once and check each as the item reads it",
+        .kind = STEP_SETUP,
+    },
+    {
+        .name = "Read the wavefront corpora from the offline bundle",
+        .kind = STEP_SETUP,
+    },
     // tools/ci/setup-hosted.c: the rows' and the fuzz jobs'.
     {
         .name = "Install official Clang 23.1.4 and test tools",

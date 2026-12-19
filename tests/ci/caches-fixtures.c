@@ -134,7 +134,31 @@ int main(void)
     ok = ok && run("test ! -f '%s/downloads/%s'", cache, digest) == 0 &&
          run("mv '%s.moved' '%s'", source, source) == 0 &&
          run("'%s' 'file://%s' '%s' '%s' > '%s'", cached_tool, source, digest, fourth, log) == 0 &&
-         run("cmp '%s' '%s'", source, fourth) == 0 &&
+         run("cmp '%s' '%s'", source, fourth) == 0;
+    char offline_out[4096];
+    char missing_digest[128];
+    snprintf(offline_out, sizeof(offline_out), "%s/offline", work);
+    snprintf(missing_digest, sizeof(missing_digest), "%064d", 0);
+    ok = ok && run("BUSTER_CI_OFFLINE=1 '%s' 'file://%s' '%s' '%s' > '%s'", cached_tool, source, digest, offline_out, log) == 0 &&
+         run("cmp '%s' '%s'", source, offline_out) == 0 &&
+         run("grep -q 'using the prepared copy' '%s'", log) == 0;
+    if (ok && run("BUSTER_CI_OFFLINE=2 '%s' 'file://%s' '%s' '%s' 2>/dev/null", cached_tool, source, digest, offline_out) == 0)
+    {
+        fprintf(stderr, "tests/ci/caches-fixtures.c: an invalid BUSTER_CI_OFFLINE was accepted\n");
+        ok = false;
+    }
+    if (ok && run("BUSTER_CI_CACHE='' BUSTER_CI_OFFLINE=1 '%s' 'file://%s' '%s' '%s' 2>/dev/null", cached_tool, source, digest, offline_out) == 0)
+    {
+        fprintf(stderr, "tests/ci/caches-fixtures.c: offline without a cache was accepted\n");
+        ok = false;
+    }
+    if (ok && run("BUSTER_CI_OFFLINE=1 '%s' 'file://%s' '%s' '%s/offline-missing' > '%s' 2>&1", cached_tool, source, missing_digest, work, log) == 0)
+    {
+        fprintf(stderr, "tests/ci/caches-fixtures.c: offline read a missing digest\n");
+        ok = false;
+    }
+    ok = ok && run("test ! -e '%s/offline-missing'", work) == 0 &&
+         run("grep -q 'forbids downloading it' '%s'", log) == 0 &&
          run("printf 'changed\\n' > '%s'", source) == 0;
     if (ok && run("'%s' 'file://%s' '0000000000000000000000000000000000000000000000000000000000000000' '%s' 2>/dev/null", cached_tool, source, fifth) == 0)
     {
@@ -147,6 +171,85 @@ int main(void)
          run("BUSTER_CI_CACHE='' '%s' 'file://%s' '%s' '%s'", cached_tool, source, hosted_digest != NULL ? hosted_digest : "", hosted) == 0 &&
          run("cmp '%s' '%s'", source, hosted) == 0;
     free(hosted_digest);
+    // fetch-raddebugger.sh (#3880): the pinned tree, its mirror, corruption recovery and required units.
+    char rad_upstream[4096];
+    char rad_dest[4096];
+    char rad_moved[4096];
+    char rad_dest2[4096];
+    char rad_dest3[4096];
+    char rad_dest4[4096];
+    snprintf(rad_upstream, sizeof(rad_upstream), "%s/raddebugger-upstream", work);
+    snprintf(rad_dest, sizeof(rad_dest), "%s/raddebugger-1", work);
+    snprintf(rad_moved, sizeof(rad_moved), "%s/raddebugger-moved", work);
+    snprintf(rad_dest2, sizeof(rad_dest2), "%s/raddebugger-2", work);
+    snprintf(rad_dest3, sizeof(rad_dest3), "%s/raddebugger-3", work);
+    snprintf(rad_dest4, sizeof(rad_dest4), "%s/raddebugger-4", work);
+    const char* rad_files[] = {
+        "raddbg/raddbg_main.c", "radbin/radbin_main.c", "raddbg_server/raddbg_server_main.c",
+        "linker/lnk.c", "metagen/metagen_main.c", "third_party/blake3/blake3_avx512_x86-64_unix.S"
+    };
+    if (ok)
+    {
+        ok = run("git init -q -b main '%s'", rad_upstream) == 0;
+        for (size_t i = 0; ok && i < sizeof(rad_files) / sizeof(rad_files[0]); i += 1)
+        {
+            char dir_copy[256];
+            snprintf(dir_copy, sizeof(dir_copy), "%s", rad_files[i]);
+            char* slash = strrchr(dir_copy, '/');
+            if (slash != NULL)
+            {
+                *slash = 0;
+            }
+            char path[4096];
+            char dir_path[4096];
+            snprintf(path, sizeof(path), "%s/src/%s", rad_upstream, rad_files[i]);
+            snprintf(dir_path, sizeof(dir_path), "%s/src/%s", rad_upstream, dir_copy);
+            ok = slash != NULL && run("mkdir -p '%s' && printf 'int unit;\\n' > '%s'", dir_path, path) == 0;
+        }
+        char* pinned = NULL;
+        if (ok)
+        {
+            ok = run("git -C '%s' add -A && git -C '%s' -c user.name=t -c user.email=t@example.com commit -q -m tree && git -C '%s' config uploadpack.allowAnySHA1InWant true",
+                     rad_upstream, rad_upstream, rad_upstream) == 0;
+            pinned = ok ? cap("git -C '%s' rev-parse HEAD", rad_upstream) : NULL;
+            ok = ok && pinned != NULL;
+        }
+        if (ok)
+        {
+            char url[4096];
+            snprintf(url, sizeof(url), "file://%s", rad_upstream);
+            setenv("BUSTER_RADDEBUGGER_URL", url, 1);
+            setenv("BUSTER_RADDEBUGGER_COMMIT", pinned, 1);
+            ok = run("bash tools/ci/fetch-raddebugger.sh '%s'", rad_dest) == 0 &&
+                 run("test \"$(git -C '%s' rev-parse HEAD)\" = '%s'", rad_dest, pinned) == 0 &&
+                 run("git -C '%s/raddebugger.git' cat-file -e 'refs/pinned/%s^{commit}'", cache, pinned) == 0 &&
+                 run("mv '%s' '%s'", rad_upstream, rad_moved) == 0 &&
+                 run("bash tools/ci/fetch-raddebugger.sh '%s'", rad_dest2) == 0 &&
+                 run("cmp '%s/src/linker/lnk.c' '%s/src/linker/lnk.c'", rad_dest2, rad_moved) == 0 &&
+                 run("mv '%s' '%s'", rad_moved, rad_upstream) == 0 &&
+                 run("find '%s/raddebugger.git/objects' -type f -name '*.pack' -exec sh -c 'chmod u+w \"$1\" && printf garbage > \"$1\"' _ {} \\;", cache) == 0 &&
+                 run("find '%s/raddebugger.git/objects' -type f ! -name '*.pack' ! -name '*.idx' ! -path '*/info/*' -exec sh -c 'chmod u+w \"$1\" && printf garbage > \"$1\"' _ {} \\;", cache) == 0 &&
+                 run("bash tools/ci/fetch-raddebugger.sh '%s' 2> '%s'", rad_dest3, log) == 0 &&
+                 run("test \"$(git -C '%s' rev-parse HEAD)\" = '%s'", rad_dest3, pinned) == 0 &&
+                 run("git -C '%s' fsck --no-progress > /dev/null 2>&1", rad_dest3) == 0 &&
+                 run("git -C '%s' rm -q src/linker/lnk.c && git -C '%s' -c user.name=t -c user.email=t@example.com commit -q -m other", rad_upstream, rad_upstream) == 0;
+            char* other = ok ? cap("git -C '%s' rev-parse HEAD", rad_upstream) : NULL;
+            ok = ok && other != NULL;
+            if (ok)
+            {
+                setenv("BUSTER_RADDEBUGGER_COMMIT", other, 1);
+                if (run("bash tools/ci/fetch-raddebugger.sh '%s' 2>/dev/null", rad_dest4) == 0)
+                {
+                    fprintf(stderr, "tests/ci/caches-fixtures.c: a RAD Debugger tree without one of its units was accepted\n");
+                    ok = false;
+                }
+            }
+            free(other);
+            unsetenv("BUSTER_RADDEBUGGER_URL");
+            unsetenv("BUSTER_RADDEBUGGER_COMMIT");
+        }
+        free(pinned);
+    }
     char upstream[4096];
     char performance1[4096];
     char performance2[4096];

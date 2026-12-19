@@ -2169,6 +2169,7 @@ static void run_qualification_checks(void)
         export_env("PERFORMANCE_SELECTED", "true");
         export_env("ANALYZER_RESULT", "success");
         export_env("TEST_RESULT", "success");
+        export_env("WAVEFRONT_RESULT", "success");
         export_env("FUZZ_RESULT", fuzz);
         export_env("BENCHMARK_RESULT", "skipped");
         export_env("COVERAGE_RESULT", coverage);
@@ -2183,6 +2184,18 @@ static void run_qualification_checks(void)
             fail_fixture("%s: failed hosted tests were excused", event);
         }
         checked();
+        const char* wavefront_results[] = { "failure", "skipped" };
+        for (size_t j = 0; j < 2; j += 1)
+        {
+            export_env("TEST_RESULT", "success");
+            export_env("WAVEFRONT_RESULT", wavefront_results[j]);
+            if (sh("\"%s\" > \"%s/qualification.log\" 2>&1", qualification, work) == 0)
+            {
+                fail_fixture("%s: wavefront gates %s were excused", event, wavefront_results[j]);
+            }
+            checked();
+        }
+        export_env("WAVEFRONT_RESULT", "success");
     }
 }
 
