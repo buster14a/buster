@@ -151,6 +151,24 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
             end += 1u;
         }
         const uint32_t n = (uint32_t)(end - off);
+        // An incomplete 0x/0b pp-number keeps its spelling for `#` and paste, but outside preprocessing it is
+        // not an integer constant (#5448): refuse it here, where a surviving token is evaluated or lowered.
+        if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'x' || src[off + 1u] == 'X'))
+        {
+            if (n < 3u || wf_hex_lut[src[off + 2u]] == 0u)
+            {
+                wf_fail_cold(eng, src[off + 1u] == 'x' ? "invalid suffix 'x' on integer constant"
+                                                       : "invalid suffix 'X' on integer constant");
+            }
+        }
+        else if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'b' || src[off + 1u] == 'B'))
+        {
+            if (n < 3u || (src[off + 2u] != '0' && src[off + 2u] != '1'))
+            {
+                wf_fail_cold(eng, src[off + 1u] == 'b' ? "invalid digit 'b' in octal constant"
+                                                       : "invalid digit 'B' in octal constant");
+            }
+        }
         uint32_t fast = 0u;
         bool have = false;
         if (n == 2u && src[off] == '0' && src[off + 1u] >= '0' && src[off + 1u] <= '7')

@@ -693,6 +693,35 @@ long x[] = { 1, u'\x12345' };
 #define B 'a@@int x = B;
 UNITS
 if [ "$cc_refused" -ne "$cc_nrefuse" ]; then bad=$((bad + 1)); fi
+# An incomplete 0x/0b pp-number is valid only in preprocessing (#5448): stringizing keeps its spelling
+# (str_int.c), but one that survives into code or #if is refused as clang refuses it.
+num_refused=0
+num_nrefuse=0
+while IFS= read -r body; do
+    num_nrefuse=$((num_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/num_refuse.c"
+    rm -f "$out/num_refuse.o"
+    if "$clang" -w -c "$out/num_refuse.c" -o "$out/num_refuse.o" 2> /dev/null; then
+        echo "incomplete pp-number refusal $num_nrefuse: clang accepts it: $body"
+    elif rm -f "$out/num_refuse.o"; "$cc" -c -w "$out/num_refuse.c" -o "$out/num_refuse.o" > "$out/num_refuse.txt" 2>&1; then
+        echo "incomplete pp-number refusal $num_nrefuse compiled, and must fail: $body"
+    elif ! grep -Eq 'invalid suffix|invalid digit' "$out/num_refuse.txt" || [ -e "$out/num_refuse.o" ]; then
+        echo "incomplete pp-number refusal $num_nrefuse failed without its diagnostic: $body"
+        cat "$out/num_refuse.txt"
+    else
+        num_refused=$((num_refused + 1))
+    fi
+done <<'UNITS'
+int x = 0x;
+int x = 0b;
+int x = 0X;
+int x = 0B;
+#if 0x@@#endif
+#if 0b@@#endif
+#define B 0x@@int x = B;
+#define B 0b@@int x = B;
+UNITS
+if [ "$num_refused" -ne "$num_nrefuse" ]; then bad=$((bad + 1)); fi
 printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
 if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
 for p in u U L; do
@@ -1018,5 +1047,5 @@ while [ "$t" -le 80 ]; do
     if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$targets" -eq 0 ]

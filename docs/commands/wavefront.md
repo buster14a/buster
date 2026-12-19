@@ -753,9 +753,12 @@ compiled them all.
     incomplete `0x`/`0b` constant in source, a macro body or a directive buffer becomes a `WF_TOK_SPELL` token naming
     its source offset (the source lexer, its fast 2-digit SWAR path, the hex bursts and `wf_pp_parse_num_tok_cold`
     emit it) and is restored to `WF_TOK_INT` before lowering; it stays spelled through macro arguments and nested
-    expanded operands. A token paste spells its operands and lexes the result back with the spelling recorded
-    (`wf_pp_paste_pair_cold`; the suffix `INT##(u|L|LL|ul)` fast path records `eng->i64_src`), so `XSTR(CAT(0x,10))`
-    and `XSTR(CAT(1,LL))` keep `0x10` and `1LL`. The fast `#define` classifiers send a multi-byte leading-zero value
+    expanded operands. An incomplete `0x`/`0b` pp-number keeps its spelling through `#` and paste, but one that
+    survives into code or `#if` is refused with clang's diagnostic instead of becoming zero
+    (`wf_pp_spell_lit_value_cold`, reached before `wf_restore_spelled_ints` converts tokens). A token paste spells its
+    operands and lexes the result back with the spelling recorded (`wf_pp_paste_pair_cold`; the suffix
+    `INT##(u|L|LL|ul)` fast path records `eng->i64_src`), so `XSTR(CAT(0x,10))` and `XSTR(CAT(1,11))` keep `0x10`
+    and `1LL`. The fast `#define` classifiers send a multi-byte leading-zero value
     to the lazy body parser (`BUSTER_WF_DEF_KIND_LAZY`) so that spelling stays, and ordinary 32-bit macro-body
     literals never consume the fixed i64 pool; the generated non-stringizing 138,240-literal case checks that. Batch
     macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name one unit's source, and header recording
