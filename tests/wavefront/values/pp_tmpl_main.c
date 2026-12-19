@@ -18,10 +18,11 @@ int pp_param_call(int v);
 int pp_name_groups(int v);
 int pp_va_spec(int v);
 int pp_cm3_wrappers(int v);
+int pp_compose_soa(int v);
 
 int main(void)
 {
-    printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+    printf("%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
            pp_redef_before(5),
            pp_redef_after(5),
            pp_pdep_dedup(),
@@ -36,6 +37,7 @@ int main(void)
            pp_param_call(6),
            pp_name_groups(4),
            pp_va_spec(5),
-           pp_cm3_wrappers(6));
+           pp_cm3_wrappers(6),
+           pp_compose_soa(7));
     return 0;
 }

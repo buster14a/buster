@@ -483,3 +483,87 @@ int pp_cm3_wrappers(int v)
     r += pp_fe_acc;
     return r;
 }
+
+// 13. Symbolic composition (cm=4/5/7, including ##), precomputed param-use masks,
+//     64-wide paren/comma scanning across >64-token args, and VFS SPELL/STR literals (#5270).
+#define PP_C_EMPTY(a, b)
+#define PP_C_CONST(a) (0x1f + 'A' + 7)
+#define PP_C_OBJ_CONST (0x20 + 010)
+#define PP_C_LEAF(x, y) (((x) * 3) + ((y) * 5) + PP_C_OBJ_CONST)
+#define PP_C_MID(a, b) (PP_C_LEAF((a) + 1, (b) + 2) + PP_C_CONST(a))
+#define PP_C_TOP(v) (PP_C_MID((v), (v) + 4) + PP_C_CONST(v) PP_C_EMPTY(v, v + 1))
+
+#define PP_C_PASTE_INNER(a) a##_suf
+#define PP_C_PASTE_WRAP(x) PP_C_PASTE_INNER(x)
+#define PP_C_PASTE_OUTER(p) (PP_C_PASTE_WRAP(p) + PP_C_PASTE_INNER(v0))
+#define PP_C_PASTE_EMPTY_INNER(a) a##v0_suf
+#define PP_C_PASTE_EMPTY_WRAP(x) PP_C_PASTE_EMPTY_INNER(x)
+#define PP_C_PASTE_EMPTY_OUTER() PP_C_PASTE_EMPTY_WRAP()
+#define PP_C_VAL v1
+
+// Paste producing a macro name (must not skip rescan or break hide-set blue-painting).
+#define PP_C_PMAC_RES 43
+#define PP_C_PMAC_IN(a) a##_RES
+#define PP_C_PMAC_WRAP(x) PP_C_PMAC_IN(x)
+#define PP_C_PMAC_OUT() PP_C_PMAC_WRAP(PP_C_PMAC)
+
+// Self-pasting macro hide-set edge case inside composed ## chain.
+static int pp_c_selfp(int x) { return x * 2 + 9; }
+#define pp_c_selfp(a) a##pp_c_selfp
+#define PP_C_SELFP_WRAP(x) pp_c_selfp(x)
+#define PP_C_SELFP_OUT(v) PP_C_SELFP_WRAP()(v)
+
+// Mixed raw + non-raw param use in HAS_PASTE macro (exercises wf_pp_pack_paste_pmasks_cold).
+#define PP_C_MIX_RAW(a, b) ((a) + a##_suf + (b))
+#define PP_C_MIX_CALL(p) PP_C_MIX_RAW(v0, (p))
+
+// Dropped param containing comma-macro in composed cm=4/5/7.
+#define PP_C_DROP_WRAP(a, b) (PP_C_CONST(a) + (b))
+#define PP_C_DROP_COMMA 100, 200
+#define PP_C_DROP_CALL(x) PP_C_DROP_WRAP(x, 11)
+
+// 64-wide paren/comma scan crossing >64 tokens + flat calls + 0-arg + 16-arg.
+#define PP_C_ZERO() 19
+#define PP_C_FLAT(x) ((x) + 2)
+#define PP_C_SUM16(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) \
+    ((a0) + (a1) + (a2) + (a3) + (a4) + (a5) + (a6) + (a7) +                            \
+     (a8) + (a9) + (a10) + (a11) + (a12) + (a13) + (a14) + (a15))
+#define PP_C_WIDE_ARG(v)                                                                    \
+    PP_C_LEAF((((v) + 1) + ((v) + 2) + ((v) + 3) + ((v) + 4) + ((v) + 5) + ((v) + 6) +      \
+               ((v) + 7) + ((v) + 8) + ((v) + 9) + ((v) + 10) + ((v) + 11) + ((v) + 12)),   \
+              (((v) + 13) + ((v) + 14) + ((v) + 15) + ((v) + 16))) +                        \
+        PP_C_FLAT(v) + PP_C_FLAT((v) + 1) + PP_C_ZERO() +                                   \
+        PP_C_SUM16(v, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+
+// VFS string literal + spelled literal macro.
+#define PP_C_TAG_STR "compose_5270"
+#define PP_C_STR_WRAP(i) ((int)(unsigned char)(PP_C_TAG_STR[(i)]) + 0x0au)
+
+int pp_compose_soa(int v)
+{
+    int v0 = v + 1;
+    int v0_suf = v * 3 + 7;
+    int v1_suf = v * 5 + 11;
+    // Pre-warm callees so outer macros compose them from compiled cm=4/5/7 plans.
+    PP_C_EMPTY(1, 2);
+    int r = PP_C_CONST(v) + PP_C_OBJ_CONST + PP_C_LEAF(v, v + 1) + PP_C_MID(v, v + 2);
+    r += PP_C_PASTE_WRAP(v0);
+    r += PP_C_PASTE_EMPTY_WRAP();
+    r += PP_C_PMAC_WRAP(PP_C_PMAC);
+    r += PP_C_SELFP_WRAP()(v);
+    // Now compile and invoke outer composing macros.
+    r += PP_C_TOP(v);
+    r += PP_C_PASTE_OUTER(PP_C_VAL);
+    r += PP_C_PASTE_EMPTY_OUTER();
+    r += PP_C_PMAC_OUT();
+    r += PP_C_SELFP_OUT(v + 3);
+    r += PP_C_MIX_CALL(v + 5);
+    r += PP_C_DROP_CALL(v);
+    r += PP_C_WIDE_ARG(v);
+    r += PP_C_STR_WRAP(0) + PP_C_STR_WRAP(7);
+    // Verify transitive pdep invalidation when leaf dependency is redefined.
+#undef PP_C_OBJ_CONST
+#define PP_C_OBJ_CONST (0x40 + 020)
+    r += PP_C_TOP(v + 1);
+    return r;
+}
