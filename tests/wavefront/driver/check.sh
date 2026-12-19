@@ -687,6 +687,24 @@ else
     echo "GNU Make 4 is not installed: the manifest Makefile replay is skipped"
 fi
 
+# Literal option operands spelled "--wf-opt" must stay on ordinary buster-wf-cc even without sibling buster-wf-opt (#5522).
+mkdir -p iso_opt
+cp "$cc" iso_opt/buster-wf-cc
+chmod +x iso_opt/buster-wf-cc
+(cd iso_opt && ./buster-wf-cc -c ../t.c -o --wf-opt) || fail "ordinary buster-wf-cc -o --wf-opt failed"
+[ -s iso_opt/--wf-opt ] || fail "ordinary buster-wf-cc -o --wf-opt did not write object"
+"$clang" main.o iso_opt/--wf-opt -o iso_opt/prog && [ "$(./iso_opt/prog)" = "5" ] || fail "ordinary buster-wf-cc -o --wf-opt object did not run"
+(cd iso_opt && ./buster-wf-cc -c ../t.c -MD -MF dep.d -MT --wf-opt -o mt.o) || fail "ordinary buster-wf-cc -MT --wf-opt failed"
+grep -q '^--wf-opt:' iso_opt/dep.d || fail "ordinary buster-wf-cc -MT --wf-opt depfile target missing"
+if (cd iso_opt && ./buster-wf-cc -c ../t.c -Xclang --wf-opt 2> xclang.err); then
+    fail "ordinary buster-wf-cc accepted -Xclang --wf-opt"
+elif ! grep -qF -- "unsupported option '-Xclang'" iso_opt/xclang.err; then
+    fail "ordinary buster-wf-cc -Xclang --wf-opt misrouted: $(cat iso_opt/xclang.err)"
+fi
+printf '#buster-wf-manifest-v1\njob lit\nsrc ../t.c\nobj lit.o\ndep \ntarget \n' > iso_opt/--wf-opt
+(cd iso_opt && ./buster-wf-cc --manifest --wf-opt) || fail "ordinary buster-wf-cc --manifest --wf-opt failed"
+[ -s iso_opt/lit.o ] || fail "ordinary buster-wf-cc --manifest --wf-opt did not write lit.o"
+
 wait "$s13" || true
 cat s13.log
 if [ -s s13.bad ]; then bad=$((bad + $(cat s13.bad))); else fail "sections 1 to 3 ended without their count"; fi

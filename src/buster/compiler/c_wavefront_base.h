@@ -39,6 +39,15 @@
 #define BUSTER_WF_CHECK_LABELS 0
 #endif
 
+// Optimizing path seam (#5520, #5522 Opt-1): 0 in -O0 production builds (zero code/struct growth),
+// 1 in buster-wf-opt and wf_opt_test.
+#ifndef BUSTER_WF_OPT
+#define BUSTER_WF_OPT 0
+#endif
+#if BUSTER_WF_OPT
+#include <buster/compiler/c_wavefront_opt.h>
+#endif
+
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
@@ -2216,7 +2225,31 @@ struct WfEngine
     // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
     // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
     bool saw_stray;
+#if BUSTER_WF_OPT
+    // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
+    WfOptCtx* opt;
+#endif
 };
+
+#if BUSTER_WF_OPT
+static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
+static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
+static inline bool wf_opt_should_capture(const WfEngine* eng);
+BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
+BUSTER_WF_COLD static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next);
+BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
+static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t start, uint32_t end);
+static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, uint32_t typedef_id, uint32_t sid, bool is_union);
+static void wf_opt_record_struct_fields_cold(
+    WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
+    uint32_t body_start, uint32_t body_end);
+static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
+static bool wf_opt_capture_fn_cold(
+    WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
+    const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
+    bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
+    bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len);
+#endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
@@ -2554,6 +2587,9 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
         }
     }
     binds[id] = val;
+#if BUSTER_WF_OPT
+    wf_opt_bind_log_record(eng, id, val);
+#endif
 }
 
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
@@ -2583,6 +2619,9 @@ static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* e
         }
     }
     binds[id] = val;
+#if BUSTER_WF_OPT
+    wf_opt_bind_log_record(eng, id, val);
+#endif
 }
 
 static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint8_t val)
