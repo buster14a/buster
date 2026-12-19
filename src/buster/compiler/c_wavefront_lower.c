@@ -15289,7 +15289,9 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
             r0 |= sv << st_lsh;
             r1 |= sv >> st_rsh;
         }
-        if (BUSTER_UNLIKELY((all_eb & imm_bits) != imm_bits))
+        const uint8_t after = (p + row_toks < limit) ? kinds[p + row_toks] : 0u;
+        if (BUSTER_UNLIKELY((all_eb & imm_bits) != imm_bits ||
+                             (after != WF_TOK_COMMA && after != WF_TOK_RBRACE)))
         {
             break;
         }
@@ -15309,11 +15311,15 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
             wf_store_u64_le8(dp, r0, stride);
         }
         p += row_toks;
-        if (p < limit && kinds[p] == WF_TOK_COMMA)
+        idx += 1u;
+        if (BUSTER_LIKELY(after == WF_TOK_COMMA))
         {
             p += 1u;
         }
-        idx += 1u;
+        else
+        {
+            break;
+        }
     }
     *idx_io = idx;
     return p;
@@ -15505,6 +15511,7 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
     {
         uint64_t r0 = 0u;
         uint64_t r1 = 0u;
+        uint32_t row_end_tok = 0u;
         bool row_done = false;
         const __m512i vk = _mm512_loadu_si512((const void*)(kinds + p));
         const uint64_t km_rb = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbrace8);
@@ -15598,18 +15605,28 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
                     }
                     if (BUSTER_LIKELY((all_eb & imm_bits) == imm_bits))
                     {
-                        p += row_end + 1u;
+                        row_end_tok = row_end + 1u;
                         row_done = true;
                     }
                 }
             }
         }
-        if (BUSTER_UNLIKELY(!row_done))
+        uint32_t next_p = p;
+        if (BUSTER_LIKELY(row_done))
         {
-            if (!wf_init_flat_struct_bitor_scalar_row_cold(eng, kinds, datas, nf, split_f, f_sb, &p, limit, &r0, &r1))
+            next_p = p + row_end_tok;
+        }
+        else
+        {
+            if (!wf_init_flat_struct_bitor_scalar_row_cold(eng, kinds, datas, nf, split_f, f_sb, &next_p, limit, &r0, &r1))
             {
                 break;
             }
+        }
+        const uint8_t after = (next_p < limit) ? kinds[next_p] : 0u;
+        if (BUSTER_UNLIKELY(after != WF_TOK_COMMA && after != WF_TOK_RBRACE))
+        {
+            break;
         }
         uint8_t* const dp = dst_base + idx * stride;
         if (stride == 16u)
@@ -15626,11 +15643,16 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
         {
             wf_store_u64_le8(dp, r0, stride);
         }
-        if (p < limit && kinds[p] == WF_TOK_COMMA)
+        p = next_p;
+        idx += 1u;
+        if (BUSTER_LIKELY(after == WF_TOK_COMMA))
         {
             p += 1u;
         }
-        idx += 1u;
+        else
+        {
+            break;
+        }
     }
     *idx_io = idx;
     return p;
@@ -17335,14 +17357,15 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                             break;
                                         }
                                     }
-                                    if (!ok || q >= limit || kinds[q] != WF_TOK_RBRACE)
+                                    if (!ok || q + 1u >= limit || kinds[q] != WF_TOK_RBRACE)
                                     {
                                         break;
                                     }
                                     q += 1u;
-                                    if (q < limit && kinds[q] == WF_TOK_COMMA)
+                                    const uint8_t after = kinds[q];
+                                    if (after != WF_TOK_COMMA && after != WF_TOK_RBRACE)
                                     {
-                                        q += 1u;
+                                        break;
                                     }
                                     if (outer_stride <= 8u)
                                     {
@@ -17352,8 +17375,12 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                     {
                                         wf_copy_small_9_128(dst_base + idx * outer_stride, row_buf, outer_stride);
                                     }
-                                    p = q;
+                                    p = (after == WF_TOK_COMMA) ? (q + 1u) : q;
                                     idx += 1u;
+                                    if (after != WF_TOK_COMMA)
+                                    {
+                                        break;
+                                    }
                                 }
                                 if (idx != start_idx)
                                 {
@@ -17558,9 +17585,17 @@ static inline bool wf_try_pack_small_struct_u64(
             {
                 q += 1u;
                 ssp -= 1u;
-                if (ssp > 0u && q < limit && kinds[q] == WF_TOK_COMMA)
+                if (ssp > 0u)
                 {
-                    q += 1u;
+                    if (q < limit && kinds[q] == WF_TOK_COMMA)
+                    {
+                        q += 1u;
+                    }
+                    else if (q >= limit || kinds[q] != WF_TOK_RBRACE)
+                    {
+                        ok = false;
+                        break;
+                    }
                 }
                 continue;
             }
@@ -17696,7 +17731,7 @@ static inline bool wf_try_pack_small_struct_u64(
                 break;
             }
         }
-        if (ok && ssp == 0u)
+        if (ok && ssp == 0u && q < limit && (kinds[q] == WF_TOK_COMMA || kinds[q] == WF_TOK_RBRACE))
         {
             *out_word = word;
             *out_next = q;
@@ -17855,7 +17890,8 @@ static uint32_t wf_init_global_struct_burst_cold(
                                     break;
                                 }
                             }
-                            if (aok && q < limit && kinds[q] == WF_TOK_RBRACE)
+                            if (aok && q + 1u < limit && kinds[q] == WF_TOK_RBRACE &&
+                                (kinds[q + 1u] == WF_TOK_COMMA || kinds[q + 1u] == WF_TOK_RBRACE))
                             {
                                 if (bf_off != UINT32_MAX)
                                 {
@@ -17970,7 +18006,8 @@ static uint32_t wf_init_global_struct_burst_cold(
                                                 {
                                                     np2 += 1u;
                                                 }
-                                                if (np2 < limit && kinds[np2] == WF_TOK_RBRACE)
+                                                if (np2 + 1u < limit && kinds[np2] == WF_TOK_RBRACE &&
+                                                    (kinds[np2 + 1u] == WF_TOK_COMMA || kinds[np2 + 1u] == WF_TOK_RBRACE))
                                                 {
                                                     if (bf_off != UINT32_MAX)
                                                     {
