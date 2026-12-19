@@ -668,6 +668,9 @@ compiled them all.
     the current file right after the punctuator before it and keeps it when its value matches. A constant with no
     punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
     stringizes as its value.
+  - `str_int.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a hex, octal or binary constant
+    written in an argument right after a punctuator keeps its spelling: `wf_pp_spell_int_src_cold` reads it from the
+    source when its value matches the token's, which holds only the value.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant) keeps its exact
     spelling at every macro level. The pool entry records where the literal is spelled (`eng->i64_src`,

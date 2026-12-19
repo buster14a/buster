@@ -33,6 +33,7 @@
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included (#5448).
+# str_int.c stringizes hex, octal and binary constants written in an argument, which keep their spelling (#5448).
 # str_lit.c stringizes literals the engine keeps in its pools (suffixed and wide integers, floating constants, u, U and
 # negative character constants), which keep their exact spelling at every macro level (#5448).
 # str_prefix.c stringizes string literals, which keep their encoding prefix and spacing (#5448).
@@ -107,6 +108,7 @@ splice_token
 splice_token_crlf
 static_linkage
 str_char
+str_int
 str_lit
 str_prefix
 str_subscript

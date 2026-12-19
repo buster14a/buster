@@ -15654,6 +15654,47 @@ static void wf_soa_copy_warm(
     wf_soa_copy(dst_k, dst_d, src_k, src_d, n);
 }
 
+// The spelling of the integer constant at src[p] that starts with 0 (hex, binary or octal, C17 6.4.4.1), copied to
+// dst, when it has no suffix and its value is val; else 0 (#5448). An INT token holds only the value, which spells
+// such a constant differently: 0x10 is 16, 07 is 7.
+BUSTER_WF_COLD
+static uint32_t wf_pp_spell_int_src_cold(const uint8_t* src, uint64_t p, uint64_t hi, uint32_t val, uint8_t* dst, uint32_t cap)
+{
+    uint64_t end = p;
+    while (end < hi && wf_ident_char_lut[src[end]] != 0u)
+    {
+        end += 1u;
+    }
+    uint32_t base = 8u;
+    uint64_t i = p + 1u;
+    if (src[p + 1u] == 'x' || src[p + 1u] == 'X')
+    {
+        base = 16u;
+        i = p + 2u;
+    }
+    else if (src[p + 1u] == 'b' || src[p + 1u] == 'B')
+    {
+        base = 2u;
+        i = p + 2u;
+    }
+    uint64_t v = 0u;
+    bool ok = i < end && end < hi && src[end] != '.';
+    for (; ok && i < end; i += 1u)
+    {
+        const uint8_t c = src[i];
+        const uint32_t d = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : (c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10u) : (c >= 'A' && c <= 'F' ? (uint32_t)(c - 'A' + 10u) : 99u));
+        ok = d < base && v <= UINT32_MAX;
+        v = v * base + d;
+    }
+    uint32_t result = 0u;
+    if (ok && v == (uint64_t)val && end - p <= cap)
+    {
+        memcpy(dst, src + p, (size_t)(end - p));
+        result = (uint32_t)(end - p);
+    }
+    return result;
+}
+
 // The stringized spelling of WF_TOK_INT token ti when it is a character constant written in the current file right after
 // the punctuator before it (#5448): `#` keeps its exact spelling, prefix and escapes included, with a `\` before each
 // `\` and `"` (C17 6.10.3.2), where the token alone holds only the value. Returns 0 when that source text isn't a
@@ -15702,7 +15743,11 @@ static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, c
         {
             q += 2u;
         }
-        if (q < hi && src[q] == '\'')
+        if (kinds[ti] == WF_TOK_INT && p + 1u < hi && src[p] == '0' && wf_ident_char_lut[src[p + 1u]] != 0u)
+        {
+            result = wf_pp_spell_int_src_cold(src, p, hi, datas[ti], dst, cap);
+        }
+        else if (q < hi && src[q] == '\'')
         {
             uint32_t cval = 0u;
             const uint64_t end = wf_scan_char(eng, src, q, hi, &cval);
