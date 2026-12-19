@@ -461,6 +461,10 @@ BUSTER_WF_HOT_FE
 static void wf_structure_tile(WfEngine* eng)
 {
     WfTile* const tile = eng->tile;
+    if (tile->count != 0u)
+    {
+        wf_restore_spelled_ints(eng);
+    }
     const uint32_t count = tile->count;
     const uint8_t* const kinds = tile->kind;
     uint8_t* const bdepth = tile->brace_depth;

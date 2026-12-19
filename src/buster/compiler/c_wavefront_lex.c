@@ -3622,6 +3622,14 @@ static inline __attribute__((always_inline)) bool wf_classify_define_le64(
                     *out_b = 0u;
                     ok = true;
                 }
+                else if (vp[0] == '0')
+                {
+                    // A multi-byte number starting with 0 keeps its spelling through the lazy parser (#5448).
+                    *out_kind = BUSTER_WF_DEF_KIND_LAZY;
+                    *out_a = (uint32_t)(q + nlen);
+                    *out_b = nl_off + 1u - nlen;
+                    ok = true;
+                }
                 else if (vlen == 2u)
                 {
                     if (vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
@@ -3889,7 +3897,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                                         {
                                                             fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
                                                         }
-                                                        if (fast_ok)
+                                                        // A leading-zero literal keeps its spelling in the lazy body (#5448).
+                                                        if (fast_ok && (vlen == 1u || vp[0] != '0'))
                                                         {
                                                             wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
                                                             pos = next;
@@ -4457,13 +4466,6 @@ static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_
         }
     }
     return data;
-}
-
-// wf_char_const_tok_src_cold for a constant whose spelling is not recorded.
-BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_char_const_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind)
-{
-    return wf_char_const_tok_src_cold(eng, cc, plain, out_kind, UINT32_MAX);
 }
 
 // wf_scan_char's reading of the constants it does not read itself: stores the value to *out_val and returns the offset

@@ -48,11 +48,13 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
 // A string token points at the opening quote. Lowering reads the preceding
 // bytes for a wide prefix and its identifier boundary. Give copied literals
 // their own boundary, even when reusing an arena with dirty alignment gaps.
+// prefix is 0, L, u or U, or 2 for u8 (#5448).
 BUSTER_WF_WARM_FE
 static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* data, uint32_t len, uint8_t prefix)
 {
     uint32_t result;
-    const uint32_t off = wf_src_arena_alloc_cold(eng, len + 3u);
+    const uint32_t extra = prefix == 2u ? 4u : 3u;
+    const uint32_t off = wf_src_arena_alloc_cold(eng, len + extra);
     if (eng->failed)
     {
         result = 0u;
@@ -60,12 +62,93 @@ static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* dat
     else
     {
         eng->src_arena[off] = 0u;
-        eng->src_arena[off + 1u] = prefix;
-        memcpy(eng->src_arena + off + 2u, data, len);
-        eng->src_arena[off + 2u + len] = 0u;
-        result = off + 2u;
+        if (prefix == 2u)
+        {
+            eng->src_arena[off + 1u] = 'u';
+            eng->src_arena[off + 2u] = '8';
+            memcpy(eng->src_arena + off + 3u, data, len);
+            eng->src_arena[off + 3u + len] = 0u;
+            result = off + 3u;
+        }
+        else
+        {
+            eng->src_arena[off + 1u] = prefix;
+            memcpy(eng->src_arena + off + 2u, data, len);
+            eng->src_arena[off + 2u + len] = 0u;
+            result = off + 2u;
+        }
     }
     return result;
+}
+
+// The int value of a WF_TOK_SPELL literal at eng->src[off]: a leading-zero integer constant or a plain/L character
+// constant, both int (#5448). The source offset keeps ordinary 32-bit literals out of the fixed i64 pool.
+BUSTER_WF_COLD
+static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
+{
+    int64_t result;
+    const uint8_t* const src = eng->src;
+    const uint64_t lim = eng->src_arena_cap;
+    uint64_t q = off;
+    if (q + 1u < lim && (src[q] == 'L' || src[q] == 'U' || src[q] == 'u') && src[q + 1u] == '\'')
+    {
+        q += 1u;
+    }
+    else if (q + 2u < lim && src[q] == 'u' && src[q + 1u] == '8' && src[q + 2u] == '\'')
+    {
+        q += 2u;
+    }
+    if (q < lim && src[q] == '\'')
+    {
+        const WfCharConst cc = wf_char_const_cold(eng, src, q, lim);
+        result = (int64_t)(int32_t)cc.value;
+    }
+    else
+    {
+        uint64_t end = off;
+        while (end < lim && (wf_ident_char_lut[src[end]] != 0u || src[end] == '.' ||
+                             ((src[end] == '+' || src[end] == '-') && end > off &&
+                              (src[end - 1u] == 'e' || src[end - 1u] == 'E' || src[end - 1u] == 'p' || src[end - 1u] == 'P'))))
+        {
+            end += 1u;
+        }
+        result = (int64_t)(int32_t)wf_parse_int_slow(src + off, (uint32_t)(end - off));
+    }
+    return result;
+}
+
+// Puts a WF_TOK_SPELL token back to WF_TOK_INT with its decoded value before lowering (#5448).
+BUSTER_WF_WARM_FE
+static void wf_restore_spelled_ints_range(WfEngine* eng, uint32_t start, uint32_t end)
+{
+    WfTile* const tile = eng->tile;
+    uint8_t* const kinds = tile->kind;
+    uint32_t* const datas = tile->data;
+    const __m512i vspell = _mm512_set1_epi8((char)WF_TOK_SPELL);
+    for (uint32_t i = start; i < end; i += 64u)
+    {
+        const uint32_t rem = end - i;
+        const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+        uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vspell) & valid;
+        while (m != 0u)
+        {
+            const uint32_t b = (uint32_t)_tzcnt_u64(m);
+            m &= m - 1u;
+            const uint32_t off = datas[i + b];
+            const int64_t val = off < eng->src_arena_cap ? wf_pp_spell_lit_value_cold(eng, off) : 0;
+            kinds[i + b] = WF_TOK_INT;
+            datas[i + b] = (uint32_t)val;
+        }
+    }
+}
+
+BUSTER_WF_WARM_FE
+static void wf_restore_spelled_ints(WfEngine* eng)
+{
+    if (eng->tile->count != 0u)
+    {
+        wf_restore_spelled_ints_range(eng, 0u, eng->tile->count);
+    }
 }
 
 BUSTER_WF_WARM_FE
@@ -2002,6 +2085,7 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
     bool done = false;
     if (!(!eng->hdr_rec_active || eng->hdr_pool == NULL || eng->hdr_rec == NULL || end_idx <= start_idx))
     {
+        wf_restore_spelled_ints_range(eng, start_idx, end_idx);
         WfHdrReplayPool* const pool = eng->hdr_pool;
         WfHdrRecorder* const rec = eng->hdr_rec;
         if (!rec->aborted)
@@ -5479,6 +5563,68 @@ static uint32_t wf_pp_copy_spliced_cold(const uint8_t* src, uint64_t p, uint64_t
     return w;
 }
 
+// The offset in eng->src where text's n bytes are spelled: src_off when they already match there, else a copy in the
+// source arena. UINT32_MAX if the arena is full (#5448).
+BUSTER_WF_COLD
+static uint32_t wf_pp_lit_src_keep_cold(WfEngine* eng, const uint8_t* text, uint32_t n, uint32_t src_off)
+{
+    uint32_t result;
+    if (src_off <= eng->src_arena_cap && text == eng->src + src_off)
+    {
+        result = src_off;
+    }
+    else
+    {
+        result = wf_lit_src_at(eng, text, src_off, n);
+        if (result == UINT32_MAX)
+        {
+            result = wf_src_arena_copy_literal_cold(eng, text, n, 0u);
+            if (eng->failed)
+            {
+                result = UINT32_MAX;
+            }
+        }
+    }
+    return result;
+}
+
+// A macro body's character constant token: a u or U constant is a WF_TOK_INT64 pool entry for its type, while a
+// plain or L constant is WF_TOK_SPELL naming its source text so it costs no pool entry (#5448).
+BUSTER_WF_COLD
+static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t* out_kind,
+                                          const uint8_t* text, uint32_t n, uint32_t src_off)
+{
+    uint32_t result;
+    const uint32_t off = wf_pp_lit_src_keep_cold(eng, text, n, src_off);
+    if (cc.ty != 0u)
+    {
+        *out_kind = WF_TOK_INT64;
+        if (off == UINT32_MAX)
+        {
+            result = 0u;
+        }
+        else if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+        {
+            result = eng->i64_count++;
+            eng->i64_pool[result] = (uint64_t)cc.value;
+            eng->i64_type[result] = cc.ty;
+            eng->i64_is_ll[result] = 0u;
+            wf_lit_src_put(eng, eng->i64_src, result, off);
+        }
+        else
+        {
+            wf_fail_cold(eng, "64-bit integer literal pool exhausted");
+            result = 0u;
+        }
+    }
+    else
+    {
+        *out_kind = WF_TOK_SPELL;
+        result = off == UINT32_MAX ? 0u : off;
+    }
+    return result;
+}
+
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t nlen, uint32_t src_off, uint8_t flags)
 {
@@ -5557,9 +5703,10 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                 eng->f64_pool[fid] = bits;
                 eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
                 eng->f64_src[fid] = 0u;
-                if (wf_lit_src_at(eng, buf, src_off, nlen) != UINT32_MAX)
+                const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf, nlen, src_off);
+                if (off != UINT32_MAX)
                 {
-                    wf_lit_src_put(eng, eng->f64_src, fid, src_off);
+                    wf_lit_src_put(eng, eng->f64_src, fid, off);
                 }
                 t.kind = WF_TOK_FLOAT;
                 t.data = fid;
@@ -5660,7 +5807,25 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             const bool is_l = (l_cnt != 0u);
 
             const bool fits_s32 = !is_u && !is_l && val <= (uint64_t)INT32_MAX;
-            if (fits_s32)
+            if (fits_s32 && buf[0] == '0' && nlen > 1u)
+            {
+                // A hex, binary or octal constant spells its value differently: remember its source offset as a
+                // WF_TOK_SPELL token, so `#` keeps the text at every macro level without using the i64 pool (#5448).
+                const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf, nlen, src_off);
+                if (off != UINT32_MAX)
+                {
+                    t.kind = WF_TOK_SPELL;
+                    t.data = off;
+                    result = t;
+                }
+                else
+                {
+                    t.kind = WF_TOK_INT;
+                    t.data = (uint32_t)val;
+                    result = t;
+                }
+            }
+            else if (fits_s32)
             {
                 t.kind = WF_TOK_INT;
                 t.data = (uint32_t)val;
@@ -5689,9 +5854,10 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                     eng->i64_type[idx] = ty;
                     eng->i64_is_ll[idx] = (l_cnt >= 2u) ? 1u : 0u;
                     eng->i64_src[idx] = 0u;
-                    if (wf_lit_src_at(eng, buf, src_off, nlen) != UINT32_MAX)
+                    const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf, nlen, src_off);
+                    if (off != UINT32_MAX)
                     {
-                        wf_lit_src_put(eng, eng->i64_src, idx, src_off);
+                        wf_lit_src_put(eng, eng->i64_src, idx, off);
                     }
                     t.kind = WF_TOK_INT64;
                     t.data = idx;
@@ -5911,7 +6077,8 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                     {
                         const uint32_t q = (uint32_t)wf_scan_string(buf, (uint64_t)qpos, (uint64_t)len);
                         const uint32_t slen = q - qpos;
-                        uint32_t soff = in_src_arena ? (base_src_off + qpos) : wf_src_arena_copy_literal_cold(eng, buf + qpos, slen, lit_pref == 1u ? c : 0u);
+                        uint32_t soff = in_src_arena ? (base_src_off + qpos)
+                                                     : wf_src_arena_copy_literal_cold(eng, buf + qpos, slen, lit_pref == 1u ? c : 2u);
                         out[n++] = (WfPpTok){ .kind = WF_TOK_STR, .len = (uint8_t)(slen < 255u ? slen : 255u), .flags = fl, .hs_len = 0u, .data = soff, .src_off = cur_off, .hs_off = 0u };
                         p = q;
                         continue;
@@ -6201,7 +6368,11 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
             else
             {
                 uint32_t lit_off = 0u;
-                if (k == WF_TOK_INT64 && t->data < eng->i64_count && wf_lit_src_get(eng, eng->i64_src, t->data, &lit_off))
+                if (k == WF_TOK_SPELL)
+                {
+                    result = t->data < eng->src_arena_cap ? wf_pp_lit_src_spell_cold(eng, t->data, dst, cap) : 0u;
+                }
+                else if (k == WF_TOK_INT64 && t->data < eng->i64_count && wf_lit_src_get(eng, eng->i64_src, t->data, &lit_off))
                 {
                     result = wf_pp_lit_src_spell_cold(eng, lit_off, dst, cap);
                 }
@@ -6380,7 +6551,7 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
         }
         uint8_t sp[1024];
         const uint32_t sl = wf_pp_spell_tok_cold(eng, &toks[i], sp, (uint32_t)sizeof(sp) - 1u);
-        if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64)
+        if (toks[i].kind == WF_TOK_STR || toks[i].kind == WF_TOK_INT64 || toks[i].kind == WF_TOK_SPELL)
         {
             if (toks[i].kind == WF_TOK_STR)
             {
@@ -8199,7 +8370,7 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
             }
             else
             {
-                ok = (sk != WF_TOK_INT64 && sk != WF_TOK_FLOAT && sk != WF_TOK_PP_NUMBER);
+                ok = (sk != WF_TOK_INT64 && sk != WF_TOK_FLOAT && sk != WF_TOK_PP_NUMBER && sk != WF_TOK_SPELL);
             }
         }
         else if (m->mac_kind == WF_MAC_OBJECT || m->mac_kind == WF_MAC_FUNC)
@@ -8221,7 +8392,7 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
                             break;
                         }
                     }
-                    else if (k == WF_TOK_INT64 || k == WF_TOK_FLOAT || k == WF_TOK_PP_NUMBER ||
+                    else if (k == WF_TOK_INT64 || k == WF_TOK_FLOAT || k == WF_TOK_PP_NUMBER || k == WF_TOK_SPELL ||
                              k == WF_TOK_OTHER || k == WF_TOK_PP_EMPTY || k == WF_TOK_PP_PLACEMARKER)
                     {
                         ok = false;
@@ -8661,7 +8832,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         {
                             const uint32_t q = (uint32_t)wf_scan_string(bp, (uint64_t)qpos, (uint64_t)body_bytes);
                             const uint32_t slen = q - qpos;
-                            const uint32_t soff = wf_src_arena_copy_literal_cold(eng, bp + qpos, slen, lit_pref == 1u ? c : 0u);
+                            const uint32_t soff = wf_src_arena_copy_literal_cold(eng, bp + qpos, slen, lit_pref == 1u ? c : 2u);
                             tk[tw] = WF_TOK_STR;
                             tl[tw] = (uint8_t)(slen < 255u ? slen : 255u);
                             tfl[tw] = fl;
@@ -8670,17 +8841,18 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                             p = q;
                             continue;
                         }
-                        // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419).
+                        // A prefixed constant is decoded with its prefix, which gives u and U their types (#5419),
+                        // and keeps its source spelling for `#` (#5448).
                         const WfCharConst cc = wf_char_const_cold(eng, bp, (uint64_t)qpos, (uint64_t)body_bytes);
                         uint8_t ck = WF_TOK_INT;
-                        const uint32_t cd = wf_char_const_tok_cold(eng, cc, WF_TOK_INT, &ck);
-                        const uint64_t endq = cc.end;
+                        const uint32_t clen = (uint32_t)(cc.end - p);
+                        const uint32_t cd = wf_pp_macro_char_tok_cold(eng, cc, &ck, bp + p, clen, cur_off);
                         tk[tw] = ck;
-                        tl[tw] = (uint8_t)(endq - qpos);
+                        tl[tw] = (uint8_t)(clen < 255u ? clen : 255u);
                         tfl[tw] = fl;
                         td[tw] = cd;
                         tw += 1u;
-                        p = (uint32_t)endq;
+                        p = (uint32_t)cc.end;
                         continue;
                     }
                 }
@@ -8922,11 +9094,14 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
                 uint32_t cval = 0u;
                 const uint64_t endq = wf_scan_char(eng, bp, p, body_bytes, &cval);
-                tk[tw] = WF_TOK_INT;
-                tl[tw] = (uint8_t)(endq - p);
+                const WfCharConst cc = { .end = endq, .value = cval, .ty = 0u };
+                uint8_t ck = WF_TOK_INT;
+                const uint32_t clen = (uint32_t)(endq - p);
+                const uint32_t cd = wf_pp_macro_char_tok_cold(eng, cc, &ck, bp + p, clen, cur_off);
+                tk[tw] = ck;
+                tl[tw] = (uint8_t)(clen < 255u ? clen : 255u);
                 tfl[tw] = fl;
-                td[tw] = cval;
-
+                td[tw] = cd;
                 tw += 1u;
                 p = (uint32_t)endq;
                 continue;
@@ -9349,8 +9524,7 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                                     {
                                         m.flags |= BUSTER_WF_MAC_HAS_INT;
                                         m.const_int_val = neg ? -(int64_t)val : (int64_t)val;
-                                        if (!par && !neg && orig_dlen == dlen &&
-                                            (dlen == 1u || src[ds] != '0' || src[ds + 1u] == 'x' || src[ds + 1u] == 'X'))
+                                        if (!par && !neg && orig_dlen == dlen && (dlen == 1u || src[ds] != '0'))
                                         {
                                             m.mac_kind = WF_MAC_SINGLE;
                                             m.single_kind = WF_TOK_INT;
@@ -13602,6 +13776,73 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
     }
 }
 
+// Parses text[0..len) as a nonempty decimal digit sequence into *out (#5448).
+BUSTER_WF_COLD
+static bool wf_pp_line_digits_cold(const uint8_t* text, uint32_t len, int32_t* out)
+{
+    bool ok = len != 0u;
+    uint64_t val = 0u;
+    for (uint32_t i = 0u; ok && i < len; i += 1u)
+    {
+        if ((uint8_t)(text[i] - '0') > 9u)
+        {
+            ok = false;
+        }
+        else
+        {
+            val = val * 10u + (uint64_t)(text[i] - '0');
+            if (val > (uint64_t)INT32_MAX)
+            {
+                val = (uint64_t)INT32_MAX;
+            }
+        }
+    }
+    if (ok)
+    {
+        *out = (int32_t)val;
+    }
+    return ok;
+}
+
+// A C #line operand is a decimal digit sequence, not a C integer constant (#5448): validate and parse the expanded
+// token's whole spelling, including long leading-zero spellings that do not fit a small scratch buffer.
+BUSTER_WF_COLD
+static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out)
+{
+    bool ok = false;
+    if (t->kind == WF_TOK_SPELL)
+    {
+        const uint8_t* const src = eng->src;
+        const uint64_t lim = eng->src_arena_cap;
+        if (t->data < lim)
+        {
+            uint64_t p = t->data;
+            while (p < lim && (uint8_t)(src[p] - '0') <= 9u)
+            {
+                p += 1u;
+            }
+            const uint32_t len = (uint32_t)(p - t->data);
+            const bool whole = p >= lim || (wf_ident_char_lut[src[p]] == 0u && src[p] != '.' && src[p] != '$');
+            ok = whole && wf_pp_line_digits_cold(src + t->data, len, out);
+        }
+    }
+    else if (t->kind == WF_TOK_PP_NUMBER)
+    {
+        const uint32_t id = t->data;
+        if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
+        {
+            ok = wf_pp_line_digits_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], out);
+        }
+    }
+    else if (t->kind == WF_TOK_INT || t->kind == WF_TOK_INT64)
+    {
+        uint8_t sp[64];
+        const uint32_t sl = wf_pp_spell_tok_cold(eng, t, sp, (uint32_t)sizeof(sp) - 1u);
+        ok = sl != 0u && sl < sizeof(sp) - 1u && wf_pp_line_digits_cold(sp, sl, out);
+    }
+    return ok;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 {
@@ -13618,15 +13859,11 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
     if (ne != 0u)
     {
         WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
-        if (exp[0].kind == WF_TOK_INT)
+        int32_t line_num = 0;
+        if (wf_pp_line_number_cold(eng, &exp[0], &line_num))
         {
             fr->line_off = (uint32_t)next;
-            fr->line_num = (int32_t)exp[0].data;
-        }
-        else if (exp[0].kind == WF_TOK_INT64 && exp[0].data < eng->i64_count)
-        {
-            fr->line_off = (uint32_t)next;
-            fr->line_num = (int32_t)eng->i64_pool[exp[0].data];
+            fr->line_num = line_num;
         }
         if (ne >= 2u && exp[1].kind == WF_TOK_STR)
         {
@@ -14133,6 +14370,10 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
                 v.v = (int64_t)eng->i64_pool[fin[i].data];
                 v.uns = (eng->i64_type[fin[i].data] & BUSTER_WF_TY_UNSIGNED) != 0u;
             }
+            else if (k == WF_TOK_SPELL)
+            {
+                v.v = wf_pp_spell_lit_value_cold(eng, fin[i].data);
+            }
             // Any remaining identifier (undefined macro) evaluates to 0 per C17 6.10.1!
             if (vsp < cap)
             {
@@ -14592,7 +14833,7 @@ static inline WfIfxTok wf_ifx_num(int64_t v, bool uns)
 }
 
 // A macro body token (or a SINGLE macro's token) as an evaluator token. False to refuse.
-static bool wf_ifx_from_pp(const WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfIfxTok* o)
+static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfIfxTok* o)
 {
     bool ok = true;
     *o = wf_ifx_num(0, false);
@@ -14600,6 +14841,10 @@ static bool wf_ifx_from_pp(const WfEngine* eng, uint8_t k, uint8_t fl, uint32_t 
     {
         // An INT token's value is an int: a negative character constant of a macro body is one (#5451).
         o->u.val = (int64_t)(int32_t)d;
+    }
+    else if (k == WF_TOK_SPELL)
+    {
+        o->u.val = wf_pp_spell_lit_value_cold(eng, d);
     }
     else if (k == WF_TOK_INT64)
     {
@@ -16019,7 +16264,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                 {
                     WfPpTok tmp = { .kind = k, .len = 0u, .flags = 0u, .hs_len = 0u, .data = datas[ti], .src_off = 0u, .hs_off = 0u };
                     sl = wf_pp_spell_tok_cold(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
-                    lit_raw = k == WF_TOK_INT64;
+                    lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL;
                 }
             }
             if (k == WF_TOK_STR || lit_raw)
@@ -18112,7 +18357,7 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
                 for (uint32_t i = 0u; i < lit_len; i += 1u)
                 {
                     const uint8_t k = ks[i];
-                    if (k == WF_TOK_PP_NUMBER)
+                    if (k == WF_TOK_PP_NUMBER || k == WF_TOK_SPELL)
                     {
                         ok = false;
                         break;
@@ -18499,7 +18744,7 @@ static void wf_pp_batch_va_store_cold(
             for (uint32_t i = 0u; i < lit_len; i += 1u)
             {
                 const uint8_t k = ks[i];
-                if (k == WF_TOK_PP_NUMBER)
+                if (k == WF_TOK_PP_NUMBER || k == WF_TOK_SPELL)
                 {
                     ok = false;
                     break;

@@ -709,21 +709,36 @@ compiled them all.
     `disp0`/`disp8`/`imm8`/`0x0(%r13)`/`(%rsp)` SIB encodings, zero `%[abcd]h` misencodings), and verifies tile
     invariance from 16 to 80; `san` compiles `compact_encode.c` under ASan+UBSan.
   - `str_char.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a character constant gives its
-    exact spelling (plain, escaped, `L`/`u`/`U`, multi-character, inside larger operands, through one more macro
-    level), not its value. The stringizer has only the value, so `wf_pp_spell_char_src_cold` reads the constant from
-    the current file right after the punctuator before it and keeps it when its value matches. A constant with no
-    punctuator before it in the operand, or one from a replacement list (`#define C 'q'` then `XSTR(C)`), still
-    stringizes as its value.
+    exact spelling (plain, escaped, `L`/`u`/`U`, multi-character, inside larger operands, in a replacement list and
+    through nested expanded operands), not its value. In an argument the stringizer reads the constant from the
+    current file right after the punctuator before it (`wf_pp_spell_char_src_cold`) and keeps it when its value
+    matches. A plain or `L` character constant in a macro body is a `WF_TOK_SPELL` token whose data is the source
+    offset of its spelling; a `u` or `U` constant stays a `WF_TOK_INT64` pool entry for its type, with the spelling
+    in `eng->i64_src`. `wf_restore_spelled_ints` decodes a `WF_TOK_SPELL` token to `WF_TOK_INT` with its value before
+    lowering so it takes the unchanged INT path and uses no i64 pool entry.
   - `str_int.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a hex, octal or binary constant
     written in an argument right after a punctuator keeps its spelling: `wf_pp_spell_int_src_cold` reads it from the
-    source when its value matches the token's, which holds only the value.
+    source when its value matches the token's, which holds only the value. A hex, octal or binary constant in a macro
+    body or directive buffer becomes a `WF_TOK_SPELL` token naming its source offset (`wf_pp_parse_num_tok_cold`) and
+    is restored to `WF_TOK_INT` before lowering, also through nested expanded operands. The fast `#define` classifiers
+    send a multi-byte leading-zero value to the lazy body parser (`BUSTER_WF_DEF_KIND_LAZY`) so that spelling stays,
+    and ordinary 32-bit macro-body literals never consume the fixed i64 pool; the generated non-stringizing
+    138,240-literal case checks that. Batch macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name
+    one unit's source, and header recording restores them before copying tokens.
+  - `line.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): direct and macro-expanded `#line` operands
+    are parsed as decimal digit sequences from their full expanded spelling, so leading-zero spellings (`0007`,
+    `0010`, `0009`, and a 70-zero operand) set lines 7, 10 and 9 rather than octal values or pp-numbers, matching
+    clang.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
-    pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant) keeps its exact
-    spelling at every macro level. The pool entry records where the literal is spelled (`eng->i64_src`,
-    `eng->f64_src`, tagged with the unit that wrote it), and `wf_pp_spell_tok_cold` copies it from there.
+    pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
+    integer or character constant from a replacement list) keeps its exact spelling at every macro level. The pool
+    entry records where the literal is spelled (`eng->i64_src`, `eng->f64_src`, tagged with the unit that wrote it),
+    and `wf_pp_spell_tok_cold` copies it from there.
   - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
-    `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level. The lexer drops the prefix token,
-    so `wf_pp_str_prefix_cold` reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does.
+    `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level, from an argument or a replacement
+    list (`#define U8STR u8"y"` then `XSTR(U8STR)`). The lexer drops the prefix token, so `wf_pp_str_prefix_cold`
+    reads it back from the bytes before the quote, as lowering's `wf_str_lit_prefix` does; an arena copy keeps the
+    `u8` prefix's two bytes before the quote.
   - `call_abi.c` ([#5274](https://github.com/buster14a/buster/issues/5274)): warm direct-call lowering
     (`wf_eval_call_reg_warm` / `wf_expr_call_slow_cold` in `.text.wf_warm_be`, leaving `.text.wf_hot_be`
     untouched) and shared SysV AMD64 `<= 16 B` eightbyte struct classification (`wf_sysv_classify_struct_cold`,
