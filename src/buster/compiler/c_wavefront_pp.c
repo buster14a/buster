@@ -23275,11 +23275,14 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                         }
                         out_n += b;
                         in_i = target;
-                        goto dispatch_macro;
+                        break;
                     }
-                    out_n += win_len;
-                    in_i = win_end;
-                    continue;
+                    if (m_left == 0u)
+                    {
+                        out_n += win_len;
+                        in_i = win_end;
+                        continue;
+                    }
                 }
                 else
                 {
@@ -23308,7 +23311,6 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                     in_i = target;
                 }
 
-dispatch_macro:
                 {
                     const uint32_t tag = (uint32_t)(uint8_t)mf64;
                     bool handled = false;
