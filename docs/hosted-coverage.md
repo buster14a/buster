@@ -12,9 +12,9 @@ draws and qualification rules are in [CI](ci.md#the-vector-row).
 
 | Run | Vector host | Other coverage |
 | --- | --- | --- |
-| Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows or libFuzzer campaigns; the performance readers and the CI glue fixtures where it changes their inputs |
-| Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The performance readers' job; the CI glue fixtures on candidates; the expanded linker libFuzzer item `fl1` and the Wavefront C17 libFuzzer item `fw1`, each with a planted crash/replay proof |
-| Plain-scope nightly runs | `vector`, plain, with the constrained arenas | None |
+| Code-changing pull request | `vector`, plain, with the constrained arenas | No sanitizer rows or libFuzzer campaigns; the Wavefront `w1` gates; Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers and the CI glue fixtures where it changes their inputs |
+| Merge-queue candidate and full daily/dispatched runs | `vector`, plain (with the constrained arenas), ASan/UBSan, TSan and MSan | The Wavefront gates `w1`, `m1` (MSan) and `t1` (TSan); Clang Static Analyzer over the compiler, `buster-ld` and the Wavefront drivers; the performance readers' job; the CI glue fixtures on candidates; the expanded linker libFuzzer item `fl1` and the Wavefront C17 libFuzzer item `fw1`, each with a planted crash/replay proof |
+| Plain-scope nightly runs | `vector`, plain, with the constrained arenas | The Wavefront `w1` gates where the hosted rows run |
 
 Each vector configuration runs as one item since #5464 (4 before), and the
 `native` plain row, which ran beside the vector row outside pull requests and
@@ -62,9 +62,13 @@ test job runs the sanitizer configurations (merge-queue candidates and the full 
 (ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking
 bit-identical objects against `buster-wf-cc`), each with `sanitizers.c` probe and report audit (#5467). As with
 `test-link`, this is direct execution evidence for the engine's kernels on that CPU, not a per-kernel counter.
+The 9700X's native `znver5` preparation runs the same nine `wf_gates` gates before any benchmark block, and its
+`wavefront` measurement block tracks `wf_bench` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite
+220-unit and RAD corpora (#5469).
 
-The full suites use the same inventory, sharded by row-specific costs: four
-items a configuration.
+The full suites use the same inventory; since #5464 each vector configuration
+runs it as one item (four shards before), while the row-specific costs tables
+still deal any sharded row's commands.
 The following are useful entry points into that inventory, not an exhaustive
 claim about every kernel or input:
 
@@ -87,8 +91,10 @@ compiler. Those options alone do not establish host-vector execution.
   A passing row therefore does not qualify every vector implementation or
   every tail, alignment and fallback boundary.
 - Pull requests have no sanitizer rows or hosted libFuzzer campaigns in their
-  own run. The merge-queue candidate runs the full contract on its own
-  revision. The drawn `fuzz` row (#2924, #5468) runs two parallel items, both
+  own run; they do run the Wavefront `w1` gate item and Clang Static Analyzer.
+  The merge-queue candidate runs the full contract on its own revision,
+  including the Wavefront MSan/TSan `m1`/`t1` items and both fuzz items. The
+  drawn `fuzz` row (#2924, #5468) runs two parallel items, both
   built and run for the explicit vector target on a drawn AVX-512 runner:
   `fl1` (the expanded linker libFuzzer entry, its 100-input override proof and
   the planted crash/replay proof, with first-parent compiler-object reuse
@@ -106,7 +112,9 @@ compiler. Those options alone do not establish host-vector execution.
   [sanitizer policy](ci.md#sanitizer-builds-and-detection-policy).
 - The vector target uses generic x86-64-v4 tuning, not the measured `znver5`
   binary; hosted virtual machines also have different CPU, OS and page-policy
-  behavior. Each nightly snapshot runs the full native suite. A backlog state
+  behavior. Each nightly snapshot runs the full native suite and the native
+  `znver5` `wf_gates` and `wf_bench` wavefront measurements before and beside
+  its benchmark blocks (#5469). A backlog state
   with qualifying full hosted evidence runs the [native smoke](../tools/ci/znver5-smoke.tests)
   and its selected measurements. Other backlog states run the full native suite. Neither the hosted row nor this map establishes
   native performance or complete Zen 5 equivalence.

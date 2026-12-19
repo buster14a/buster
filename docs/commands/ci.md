@@ -8,8 +8,10 @@ requirements. [Command index](README.md).
 
 Every change reaches `main` through the merge queue (#1430). The queue's
 candidate runs the complete hosted contract on its exact commit before it
-merges: every row and sanitizer, the vector pool, the two fuzz items and the
-auxiliary workflows its change touches. Documentation-only changes run it too.
+merges: every row and sanitizer, the vector pool, the Wavefront gates' items,
+the performance readers' job, the two fuzz items, the Clang Static Analyzer
+and the auxiliary workflows its change touches. Documentation-only changes run
+it too.
 A push to `main` runs no checks (the owner's decision on 2026-11-10). Each
 candidate takes its own run-id concurrency group. PRs still cancel only their
 own superseded runs, and the hardware lock still serializes the 9700X.
@@ -77,24 +79,29 @@ nothing, since the queue tested it before it landed.
   - the vector pool, one item per configuration (#5464; it replaced the
     `native` plain row, and the `x86-64` rows are gone with the scalar host,
     #2924);
+  - the Wavefront gates' items `w1`, `m1` and `t1` in the drawn `wavefront` row
+    (#5466, #5467; a pull request runs `w1` alone);
   - the performance readers' one job and the CI glue fixtures (#5464);
   - two fuzz items in one drawn job, `fl1` (the expanded linker libFuzzer entry,
     override and crash/replay proof) and `fw1` (the Wavefront C17 libFuzzer
-    target and its crash/replay proof), drawn in parallel (#4616, #5468).
+    target and its crash/replay proof), drawn in parallel (#4616, #5468);
+  - the Clang Static Analyzer job, which also analyzes `buster-ld` and the
+    Wavefront drivers and gates `wf_cc.o`'s glibc references (#5465).
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
-  - its tests and fuzz items wait for both policy and verified tool
-    preparation. Preparation can start as soon as the selector and evidence
-    jobs admit hosted work;
-  - its rows, shards, vector draws and the fuzz items' draws fail fast, each
-    within its own matrix, and a fuzz item stops at its first failed step;
+  - its tests, fuzz items and Wavefront gates wait for both policy and
+    verified tool preparation. Preparation can start as soon as the selector
+    and evidence jobs admit hosted work;
+  - its rows, shards, vector draws, Wavefront draws and fuzz items' draws fail
+    fast, each within its own matrix, and a fuzz item stops at its first failed
+    step;
   - each shard stops at its first failing command (`parallel --fail-fast`,
     #2703), as a pull request's does;
-  - once its test rows or fuzz items have failed, `stop-tests` or
-    `stop-fuzz` cancels its run (#2703), so its aggregate fails at once
-    rather than after the other matrix (the fuzz items run in parallel on their
-    drawn candidates).
+  - once its test rows, fuzz items or Wavefront gates have failed,
+    `stop-tests`, `stop-fuzz` or `stop-wavefront` cancels its run, and
+    `stop-analyze` does so for a failed analyzer job (#2703, #5466); its
+    aggregate then fails at once rather than after the other matrixes.
   It never uses the 9700X (`hardware=skip`, reason `merge-group`).
 - **Selector.** `changes --event merge_group --files LIST --base-root BASE
   --workflow .github/workflows/9700x.yml` is its profile: `code`,
@@ -119,6 +126,8 @@ nothing, since the queue tested it before it landed.
   - the performance readers' job, `First-party performance readers` (#5464;
     a native plain verdict, which it needed until then, counts for nothing);
   - the vector verdict;
+  - the Wavefront gates' verdict, `Wavefront gates / Vector row verdict
+    (wavefront)` (#5466, #5467);
   - the fuzz items' verdict (`fl1` and `fw1`, drawn on AVX-512 runners through
     `drawn.yml`, #2924, #5468);
   - every job of each auxiliary workflow the selector named
@@ -332,12 +341,16 @@ harness's SMT-sibling check. Native preparation and the Zen 5 bundle build
 those recipes for Wavefront-only changes; linker-only changes skip it. Failed, cancelled or
 skipped hosted tests cannot queue the hardware job; failed native tests cannot
 start benchmarks. A pull request's run stops at its first failure: its test rows
-fail fast, each shard stops at its first failing command (`parallel
---fail-fast`, #2703), and its tests don't start when the guide-size or DCO hook
-check fails. A merge-queue candidate's run does too, its fuzz items fail
-fast as well, and its first failed test or fuzz matrix cancels the run. Pushes to main, the daily and dispatched runs report every row. The
+and Wavefront gates fail fast, each shard stops at its first failing command
+(`parallel --fail-fast`, #2703), and its tests don't start when the guide-size or
+DCO hook check fails. A merge-queue candidate's run does too, its fuzz items
+fail fast as well, and its first failed test, Wavefront or fuzz matrix cancels
+the run. Pushes to main, the daily and dispatched runs report every row. The
 existing required check name is retained by a hosted aggregation job that fails
 when either stage fails.
+The analyzer job (`Clang Static Analyzer`) runs on every pull request and
+merge-queue candidate; the other hosted jobs run wherever their selectors and
+event rules say (see [the CI guide](../ci.md#clang-static-analyzer)).
 Draft and ready PRs alike get hosted feedback and never queue hardware.
 Ready/draft transitions start a new run and cancel the superseded run in the
 same PR group. The required aggregate passes a code-changing draft on its hosted
