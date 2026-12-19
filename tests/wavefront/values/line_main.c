@@ -8,9 +8,12 @@ int line_direct_7(void);
 int line_direct_10(void);
 int line_macro_7(void);
 int line_macro_10(void);
+int line_direct_9(void);
+int line_macro_9(void);
 
 int main(void)
 {
-    printf("%d %d %d %d\n", line_direct_7(), line_direct_10(), line_macro_7(), line_macro_10());
+    printf("%d %d %d %d %d %d\n", line_direct_7(), line_direct_10(), line_macro_7(), line_macro_10(),
+           line_direct_9(), line_macro_9());
     return 0;
 }

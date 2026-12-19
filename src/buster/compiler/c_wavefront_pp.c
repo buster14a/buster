@@ -13772,25 +13772,35 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
     }
 }
 
-// The decimal line number at eng->src[off]: a C #line operand is a digit sequence, not a C integer constant, so a
-// leading-zero spelling such as 0010 is decimal ten, not octal eight (#5448).
+// A C #line operand is a decimal digit sequence, not a C integer constant (#5448): check the expanded token's whole
+// spelling, so leading-zero spellings such as 0010 and 0009 are decimal 10 and 9, not octal or pp-numbers.
 BUSTER_WF_COLD
-static int32_t wf_pp_line_number_decimal_cold(const WfEngine* eng, uint32_t off)
+static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out)
 {
-    const uint8_t* const src = eng->src;
-    const uint64_t lim = eng->src_arena_cap;
-    uint64_t p = off;
+    uint8_t sp[64];
+    const uint32_t sl = wf_pp_spell_tok_cold(eng, t, sp, (uint32_t)sizeof(sp) - 1u);
+    bool ok = sl != 0u;
     uint64_t val = 0u;
-    while (p < lim && (uint8_t)(src[p] - '0') <= 9u)
+    for (uint32_t i = 0u; ok && i < sl; i += 1u)
     {
-        val = val * 10u + (uint64_t)(src[p] - '0');
-        if (val > (uint64_t)INT32_MAX)
+        if ((uint8_t)(sp[i] - '0') > 9u)
         {
-            val = (uint64_t)INT32_MAX;
+            ok = false;
         }
-        p += 1u;
+        else
+        {
+            val = val * 10u + (uint64_t)(sp[i] - '0');
+            if (val > (uint64_t)INT32_MAX)
+            {
+                val = (uint64_t)INT32_MAX;
+            }
+        }
     }
-    return (int32_t)val;
+    if (ok)
+    {
+        *out = (int32_t)val;
+    }
+    return ok;
 }
 
 BUSTER_WF_WARM_FE
@@ -13809,20 +13819,11 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
     if (ne != 0u)
     {
         WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
-        if (exp[0].kind == WF_TOK_INT)
+        int32_t line_num = 0;
+        if (wf_pp_line_number_cold(eng, &exp[0], &line_num))
         {
             fr->line_off = (uint32_t)next;
-            fr->line_num = (int32_t)exp[0].data;
-        }
-        else if (exp[0].kind == WF_TOK_INT64 && exp[0].data < eng->i64_count)
-        {
-            fr->line_off = (uint32_t)next;
-            fr->line_num = (int32_t)eng->i64_pool[exp[0].data];
-        }
-        else if (exp[0].kind == WF_TOK_SPELL)
-        {
-            fr->line_off = (uint32_t)next;
-            fr->line_num = wf_pp_line_number_decimal_cold(eng, exp[0].data);
+            fr->line_num = line_num;
         }
         if (ne >= 2u && exp[1].kind == WF_TOK_STR)
         {

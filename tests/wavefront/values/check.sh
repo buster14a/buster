@@ -32,8 +32,8 @@
 # sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
 # pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
 # as clang does (#5430).
-# line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007 and 0010) against clang
-# (#5448).
+# line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007, 0010 and 0009)
+# against clang (#5448).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
 # arguments and replacement lists and through nested expanded operands (#5448).
 # str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
