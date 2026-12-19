@@ -62,21 +62,19 @@ static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* dat
     else
     {
         eng->src_arena[off] = 0u;
+        const uint32_t d_off = prefix == 2u ? (off + 3u) : (off + 2u);
         if (prefix == 2u)
         {
             eng->src_arena[off + 1u] = 'u';
             eng->src_arena[off + 2u] = '8';
-            memcpy(eng->src_arena + off + 3u, data, len);
-            eng->src_arena[off + 3u + len] = 0u;
-            result = off + 3u;
         }
         else
         {
             eng->src_arena[off + 1u] = prefix;
-            memcpy(eng->src_arena + off + 2u, data, len);
-            eng->src_arena[off + 2u + len] = 0u;
-            result = off + 2u;
         }
+        wf_copy_small_16(eng->src_arena + d_off, data, len);
+        eng->src_arena[d_off + len] = 0u;
+        result = d_off;
     }
     return result;
 }
@@ -6315,7 +6313,7 @@ static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint
     }
     const uint64_t n = end - off;
     const uint32_t cp = n < cap ? (uint32_t)n : cap;
-    memcpy(dst, src + off, cp);
+    wf_copy_small_16(dst, src + off, cp);
     return cp;
 }
 
@@ -6337,7 +6335,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
             {
                 const uint32_t sl = (uint32_t)eng->ident_str_len[id];
                 const uint32_t cp = sl < cap ? sl : cap;
-                memcpy(dst, wf_ident_ptr(eng, id), cp);
+                wf_copy_small_16(dst, wf_ident_ptr(eng, id), cp);
                 result = cp;
             }
             else
@@ -6486,11 +6484,11 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                             {
                                 s = "%:%:";
                             }
-                            const uint32_t sl = (uint32_t)strlen(s);
-                            const uint32_t cp = sl < cap ? sl : cap;
-                            if (cp > 0u)
+                            uint32_t cp = 0u;
+                            while (cp < cap && s[cp] != '\0')
                             {
-                                memcpy(dst, s, cp);
+                                dst[cp] = (uint8_t)s[cp];
+                                cp += 1u;
                             }
                             result = cp;
                         }
@@ -7344,6 +7342,27 @@ struct WfPpExpFrame
 // the run returns UINT32_MAX for wf_pp_expand_stream_cold to run the expansion again on the engine's frames: the local
 // instance gains one store on a path it already took. Only the deep one checks for a full scratch or token stack, or
 // fails past its last frame: nesting fills the scratch only hundreds of calls deep.
+// Overlap-safe inline copy for short 1..4 WfPpTok runs (loads all inputs before storing; memmove past 64 B).
+static inline void wf_copy_pp_toks_small(WfPpTok* dst, const WfPpTok* src, uint32_t n)
+{
+    _Static_assert(sizeof(WfPpTok) == 16u, "WfPpTok must be 16 bytes");
+    if (n == 1u)
+    {
+        _mm_storeu_si128((__m128i*)dst, _mm_loadu_si128((const __m128i*)src));
+    }
+    else if (n <= 4u)
+    {
+        const __m256i lo = _mm256_loadu_si256((const __m256i*)src);
+        const __m256i hi = _mm256_loadu_si256((const __m256i*)(src + n - 2u));
+        _mm256_storeu_si256((__m256i*)dst, lo);
+        _mm256_storeu_si256((__m256i*)(dst + n - 2u), hi);
+    }
+    else
+    {
+        memmove(dst, src, (size_t)n * sizeof(WfPpTok));
+    }
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
     WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
@@ -7491,7 +7510,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
                             if (!prescan && cp > 0u)
                             {
-                                memcpy(scratch + su, scratch + as, (size_t)cp * sizeof(WfPpTok));
+                                wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
                                 scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
                                 su += cp;
                             }
@@ -7510,7 +7529,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 const uint32_t cp = (su + pl <= scr_cap) ? pl : (scr_cap - su);
                                 if (cp > 0u)
                                 {
-                                    memcpy(scratch + su, scratch + fr->pre_start[pi], (size_t)cp * sizeof(WfPpTok));
+                                    wf_copy_pp_toks_small(scratch + su, scratch + fr->pre_start[pi], cp);
                                     scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
                                     su += cp;
                                 }
@@ -7544,7 +7563,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                     const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
                                     if (cp > 0u)
                                     {
-                                        memcpy(scratch + su, scratch + as, (size_t)cp * sizeof(WfPpTok));
+                                        wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
                                         scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
                                         su += cp;
                                     }
@@ -7697,7 +7716,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             const uint32_t cp = sub_cnt < avail ? sub_cnt : avail;
                             if (cp > 0u)
                             {
-                                memcpy(out_toks + fr->out_cnt, scratch + sb, (size_t)cp * sizeof(WfPpTok));
+                                wf_copy_pp_toks_small(out_toks + fr->out_cnt, scratch + sb, cp);
                                 fr->out_cnt += cp;
                             }
                             if (cp < sub_cnt)
@@ -7727,7 +7746,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             const uint32_t cp = sub_cnt < avail ? sub_cnt : avail;
                             if (cp > 0u)
                             {
-                                memmove(scratch + dst_off, scratch + sb, (size_t)cp * sizeof(WfPpTok));
+                                wf_copy_pp_toks_small(scratch + dst_off, scratch + sb, cp);
                                 fr->out_cnt += cp;
                             }
                             if (cp < sub_cnt)
@@ -16350,21 +16369,42 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                     buf[w++] = ' ';
                 }
             }
-            uint8_t sp[1024];
-            uint32_t sl = 0u;
-            // An INT64 spelled from its literal (#5448) may be a character constant, whose \ and " take a \.
-            bool lit_raw = false;
-            if (!src_is_body && k == WF_TOK_PP_NUMBER && datas[ti] < eng->src_arena_used)
+            const uint32_t rem = (uint32_t)sizeof(buf) - 4u - w;
+            const uint8_t* direct_src = NULL;
+            uint32_t direct_len = 0u;
+            bool handled_direct = false;
+            if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
             {
-                sl = wf_pp_num_len_from_src(eng->src, datas[ti], eng->src_arena_used);
-                if (sl >= sizeof(sp))
+                const uint32_t id = datas[ti];
+                handled_direct = true;
+                if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
                 {
-                    sl = (uint32_t)sizeof(sp) - 1u;
+                    direct_src = wf_ident_ptr(eng, id);
+                    direct_len = (uint32_t)eng->ident_str_len[id];
                 }
-                memcpy(sp, eng->src + datas[ti], sl);
+            }
+            else if (!src_is_body && k == WF_TOK_PP_NUMBER && datas[ti] < eng->src_arena_used)
+            {
+                handled_direct = true;
+                direct_src = eng->src + datas[ti];
+                direct_len = wf_pp_num_len_from_src(eng->src, datas[ti], eng->src_arena_used);
+            }
+            if (handled_direct)
+            {
+                const uint32_t dcap = rem < 1023u ? rem : 1023u;
+                const uint32_t cp = direct_len < dcap ? direct_len : dcap;
+                if (cp > 0u)
+                {
+                    wf_copy_small_16(buf + w, direct_src, cp);
+                    w += cp;
+                }
             }
             else
             {
+                uint8_t sp[1024];
+                uint32_t sl = 0u;
+                // An INT64 spelled from its literal (#5448) may be a character constant, whose \ and " take a \.
+                bool lit_raw = false;
                 if (BUSTER_UNLIKELY(k == WF_TOK_INT || k == WF_TOK_INT64))
                 {
                     sl = wf_pp_spell_char_src_cold(eng, kinds, datas, ti, sp, (uint32_t)sizeof(sp) - 1u);
@@ -16375,30 +16415,29 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                     sl = wf_pp_spell_tok_cold(eng, &tmp, sp, (uint32_t)sizeof(sp) - 1u);
                     lit_raw = k == WF_TOK_INT64 || k == WF_TOK_SPELL;
                 }
-            }
-            if (k == WF_TOK_STR || lit_raw)
-            {
-                if (k == WF_TOK_STR)
+                if (k == WF_TOK_STR || lit_raw)
                 {
-                    w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
-                }
-                for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
-                {
-                    if (sp[j] == '\\' || sp[j] == '"')
+                    if (k == WF_TOK_STR)
                     {
-                        buf[w++] = '\\';
+                        w += wf_pp_str_prefix_cold(eng, datas[ti], buf + w);
                     }
-                    buf[w++] = sp[j];
+                    for (uint32_t j = 0u; j < sl && w + 4u < sizeof(buf); j += 1u)
+                    {
+                        if (sp[j] == '\\' || sp[j] == '"')
+                        {
+                            buf[w++] = '\\';
+                        }
+                        buf[w++] = sp[j];
+                    }
                 }
-            }
-            else
-            {
-                const uint32_t rem = (uint32_t)sizeof(buf) - 4u - w;
-                const uint32_t cp = sl < rem ? sl : rem;
-                if (cp > 0u)
+                else
                 {
-                    memcpy(buf + w, sp, cp);
-                    w += cp;
+                    const uint32_t cp = sl < rem ? sl : rem;
+                    if (cp > 0u)
+                    {
+                        wf_copy_small_16(buf + w, sp, cp);
+                        w += cp;
+                    }
                 }
             }
         }
@@ -21040,10 +21079,11 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     if (mac->mac_kind == WF_MAC_FUNC)
     {
         const uint32_t pc_cnt = (uint32_t)tmpl->param_count;
-        if (pc_cnt > 0u)
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t pi = 0u; pi < pc_cnt; pi += 1u)
         {
-            memcpy(sa.arg_s, in_arg_s, (size_t)pc_cnt * sizeof(uint32_t));
-            memcpy(sa.arg_e, in_arg_e, (size_t)pc_cnt * sizeof(uint32_t));
+            sa.arg_s[pi] = in_arg_s[pi];
+            sa.arg_e[pi] = in_arg_e[pi];
         }
         const uint16_t prescan_mask = (uint16_t)(tmpl->exp_pmask & arg_mac_mask);
         uint8_t* pk_buf = NULL;

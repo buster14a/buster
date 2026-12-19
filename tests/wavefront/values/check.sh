@@ -714,6 +714,27 @@ elif ! timeout 30 "$cc" -nostdinc -w -c "$out/str_pool.c" -o "$out/str_pool-wf.o
     echo "str_pool: a non-stringizing hex macro charged the i64 literal pool ($(head -1 "$out/str_pool.txt"))"
     bad=$((bad + 1))
 fi
+# A unity unit with >50K distinct 9..24 B identifiers must grow 2 MiB T1M (shift=15 -> 16) cleanly (#5371).
+mkdir -p "$out/t1m_grow"
+awk 'BEGIN { for (i = 0; i < 18000; i++) printf "static int med_ident_%05d = %d;\n", i, i; print "int t1m_sum_a(void) { return med_ident_00000 + med_ident_17999; }" }' > "$out/t1m_grow/u_a.c"
+awk 'BEGIN { for (i = 18000; i < 36000; i++) printf "static int med_ident_%05d = %d;\n", i, i; print "int t1m_sum_b(void) { return med_ident_18000 + med_ident_35999; }" }' > "$out/t1m_grow/u_b.c"
+awk 'BEGIN { for (i = 36000; i < 52500; i++) printf "static int med_ident_%05d = %d;\n", i, i; print "int t1m_sum_c(void) { return med_ident_36000 + med_ident_52499; }" }' > "$out/t1m_grow/u_c.c"
+printf '#include "u_a.c"\n#include "u_b.c"\n#include "u_c.c"\nint t1m_grow_check(void) { return t1m_sum_a() + t1m_sum_b() + t1m_sum_c() + med_ident_00001 + med_ident_52498; }\n' > "$out/t1m_grow/unity_grow.c"
+printf '#include <stdio.h>\nint t1m_grow_check(void);\nint main(void) { printf("%%d\\n", t1m_grow_check()); return 0; }\n' > "$out/t1m_grow/main.c"
+if ! "$clang" -O0 -w -c "$out/t1m_grow/main.c" -o "$out/t1m_grow/main.o" || \
+   ! "$clang" -O0 -w -c -I"$out/t1m_grow" "$out/t1m_grow/unity_grow.c" -o "$out/t1m_grow/u-clang.o" || \
+   ! "$clang" -no-pie "$out/t1m_grow/u-clang.o" "$out/t1m_grow/main.o" -o "$out/t1m_grow/run-clang"; then
+    echo "t1m_grow: clang failed to build the >50K medium-ident unity check"
+    bad=$((bad + 1))
+elif ! timeout 30 "$cc" -c -w -I"$out/t1m_grow" "$out/t1m_grow/unity_grow.c" -o "$out/t1m_grow/u-wf.o" 2> "$out/t1m_grow/wf.txt" || \
+     ! "$clang" -no-pie "$out/t1m_grow/u-wf.o" "$out/t1m_grow/main.o" -o "$out/t1m_grow/run-wf" || \
+     ! "$out/t1m_grow/run-clang" > "$out/t1m_grow/out-clang.txt" || \
+     ! "$out/t1m_grow/run-wf" > "$out/t1m_grow/out-wf.txt" || \
+     ! cmp -s "$out/t1m_grow/out-wf.txt" "$out/t1m_grow/out-clang.txt" || \
+     [ "$(cat "$out/t1m_grow/out-wf.txt")" != "212996" ]; then
+    echo "t1m_grow: >50K medium-ident unity T1M grow check failed ($(head -1 "$out/t1m_grow/wf.txt"))"
+    bad=$((bad + 1))
+fi
 refuse_bad=0
 refuse_cases=9
 case_n=1

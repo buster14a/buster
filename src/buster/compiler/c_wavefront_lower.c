@@ -15737,9 +15737,18 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                     memcpy(dp + stride - 4u, &hi32, 4u);
                                                 }
                                             }
+                                            else if (stride >= 2u)
+                                            {
+                                                const uint16_t lo16 = (uint16_t)r0;
+                                                memcpy(dp, &lo16, 2u);
+                                                if (stride == 3u)
+                                                {
+                                                    dp[2] = (uint8_t)(r0 >> 16);
+                                                }
+                                            }
                                             else
                                             {
-                                                memcpy(dp, &r0, stride);
+                                                dp[0] = (uint8_t)r0;
                                             }
                                             idx += 1u;
                                         }
@@ -16358,12 +16367,33 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                 }
                                 uint8_t* const dst_base = eng->data_sec + base_off;
                                 const uint32_t start_idx = idx;
-                                uint8_t row_buf[136];
+                                uint8_t row_buf[136] __attribute__((aligned(64)));
+                                const uint32_t elem_bits = elem_stride * 8u;
                                 while (p < stop_at && idx < max_lim && kinds[p] == WF_TOK_LBRACE)
                                 {
                                     uint32_t q = p + 1u;
                                     bool ok = true;
-                                    memset(row_buf, 0, outer_stride);
+                                    uint64_t row_word = 0u;
+                                    if (outer_stride > 8u)
+                                    {
+                                        if (outer_stride <= 16u)
+                                        {
+                                            _mm_store_si128((__m128i*)row_buf, _mm_setzero_si128());
+                                        }
+                                        else if (outer_stride <= 32u)
+                                        {
+                                            _mm256_store_si256((__m256i*)row_buf, _mm256_setzero_si256());
+                                        }
+                                        else
+                                        {
+                                            const __m512i vzero = _mm512_setzero_si512();
+                                            _mm512_store_si512((void*)row_buf, vzero);
+                                            if (outer_stride > 64u)
+                                            {
+                                                _mm512_store_si512((void*)(row_buf + 64u), vzero);
+                                            }
+                                        }
+                                    }
                                     for (uint32_t e = 0u; e < inner_k; e += 1u)
                                     {
                                         if (q < limit && kinds[q] == WF_TOK_RBRACE)
@@ -16410,7 +16440,15 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                             break;
                                         }
                                         q += 1u;
-                                        memcpy(row_buf + e * elem_stride, &word, elem_stride);
+                                        if (outer_stride <= 8u)
+                                        {
+                                            row_word |= word << (e * elem_bits);
+                                        }
+                                        else
+                                        {
+                                            // word's bytes >= elem_stride are 0, e advances monotonically, and row_buf[136] has 8 B slack past 128 B.
+                                            memcpy(row_buf + e * elem_stride, &word, 8u);
+                                        }
                                         if (q < limit && kinds[q] == WF_TOK_COMMA)
                                         {
                                             q += 1u;
@@ -16434,7 +16472,14 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                     {
                                         q += 1u;
                                     }
-                                    memcpy(dst_base + idx * outer_stride, row_buf, outer_stride);
+                                    if (outer_stride <= 8u)
+                                    {
+                                        wf_store_u64_le8(dst_base + idx * outer_stride, row_word, outer_stride);
+                                    }
+                                    else
+                                    {
+                                        wf_copy_small_9_128(dst_base + idx * outer_stride, row_buf, outer_stride);
+                                    }
                                     p = q;
                                     idx += 1u;
                                 }
