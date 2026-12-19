@@ -5694,6 +5694,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     uint64_t sp_next_pos = 0u;
     uint32_t sp_lit_off = 0u;
     uint32_t sp_lit_aux = 0u;
+    bool lex_done = false;
 
     while (pos < len && count < limit)
     {
@@ -5753,6 +5754,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         uint64_t emit_mask = skip_m;
         uint64_t emit_op_mask = ~UINT64_C(0);
         uint32_t post_special = 0u;
+        bool skip_emit = false;
 
         if (BUSTER_UNLIKELY(hi_mask != 0u))
         {
@@ -5827,10 +5829,6 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     // The in-block scan already ruled out closes ending
                     // in this vector. Reuse its last byte as lookahead.
                     bc_pos = pos + (sp < 62u ? 63u : sp + 2u);
-                    if (pre_empty)
-                    {
-                        goto wf_bc_warp;
-                    }
                     sp_next_pos = bc_pos;
                     post_special = 2u;
                 }
@@ -5884,15 +5882,18 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 }
                 if (pre_empty)
                 {
-                    pos = sp_next_pos;
-                    goto wf_post_special;
+                    skip_emit = true;
                 }
-                emit_mask = cmask;
-                emit_op_mask = cmask & (cmask >> 1);
+                else
+                {
+                    emit_mask = cmask;
+                    emit_op_mask = cmask & (cmask >> 1);
+                }
             }
         }
 
         // Unified single AVX-512 emit path (full64 AND pre_active share one copy in L1I/op-cache!).
+        if (!skip_emit)
         {
             const uint64_t active = (~ws) & emit_mask;
             const uint64_t cword = word & emit_mask;
@@ -5985,11 +5986,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
 
         pos = sp_next_pos;
-    wf_post_special:;
         if (post_special == 2u)
         {
             bc_pos = pos;
-        wf_bc_warp:;
             // Search both 64-byte halves in parallel. The extra byte lets
             // the mask name the star even when the slash is in the next
             // window. The source tail has 256 bytes of zero padding.
@@ -6033,9 +6032,14 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     len = (uint64_t)eng->cur_src_end;
                     if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
                     {
-                        goto wf_lex_done;
+                        lex_done = true;
+                        break;
                     }
                 }
+                break;
+            }
+            if (lex_done)
+            {
                 break;
             }
             continue;
@@ -6076,7 +6080,6 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
     }
 
-wf_lex_done:;
     if (!eng->lex_stopped_at_dir)
     {
         if (prev_len != 0u && pos < len && count > start_count)
