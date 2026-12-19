@@ -39,6 +39,10 @@
 # stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
+# expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
+# casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
+# one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
+# its diagnostic while clang compiles the unit.
 # stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
 # after one stops inside them must start at the braces still open, not at depth 0 (#5453).
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
@@ -75,6 +79,7 @@ dense
 digraph
 elide
 esc_range
+expr_depth
 fold64
 fold_reloc
 hide_chain
@@ -126,6 +131,7 @@ def_burst_crlf
 dense
 digraph
 elide
+expr_depth
 fold64
 fold_reloc
 hide_chain
@@ -688,6 +694,25 @@ if [ "$status" -eq 0 ] || ! grep -q "macro expansion capacity exceeded" "$out/ma
     echo "macro_deep: the 600-deep nest was not refused with the capacity diagnostic (exit $status)"
     refuse_bad=$((refuse_bad + 1))
 fi
+expr_bad=0
+for case in tern:64 tern:968 tern:2000 gnu:64 andor:64 assign:64 unary:64 cast:16; do
+    awk -v k="${case%%:*}" -v d="${case#*:}" 'BEGIN {
+        e = ""
+        if (k == "tern") { for (i = 0; i < d; i++) e = e "x ? 1 : "; e = e "0" }
+        if (k == "gnu") { for (i = 0; i < d; i++) e = e "x ?: "; e = e "0" }
+        if (k == "andor") { for (i = 0; i < d; i++) e = e "x " (i % 2 ? "||" : "&&") " ("; e = e "1"; for (i = 0; i < d; i++) e = e ")" }
+        if (k == "assign") { for (i = 0; i < d; i++) e = e "g[" i "] = "; e = e "x" }
+        if (k == "unary") { for (i = 0; i < d; i++) e = e "~"; e = e "x" }
+        if (k == "cast") { for (i = 1; i < d; i++) e = e "(int)"; e = e "(signed char)x" }
+        printf "int g[%d];\nint f(int x) { return %s; }\n", d, e }' > "$out/expr.c"
+    if ! "$clang" -w -c "$out/expr.c" -o "$out/expr.o" 2> /dev/null; then echo "expression depth $case: clang refuses it"; expr_bad=$((expr_bad + 1)); fi
+    status=0
+    timeout 10 "$cc" -c -w "$out/expr.c" -o "$out/expr.o" 2> "$out/expr.txt" || status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q "expression stack capacity exceeded" "$out/expr.txt"; then
+        echo "expression depth $case: not refused with the diagnostic (exit $status)"
+        expr_bad=$((expr_bad + 1))
+    fi
+done
 brace_bad=0
 for depth in 254 255 256 257 300 511 512 1000; do
     for locals in 0 1; do
@@ -717,5 +742,5 @@ while [ "$t" -le 80 ]; do
     done
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $expr_bad expression depth cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$targets" -eq 0 ]

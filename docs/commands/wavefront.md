@@ -461,6 +461,16 @@ compiled them all.
     tile so nothing lowers it. `check.sh` requires that diagnostic at 254 to 257, 300, 511, 512 and 1000 nested
     statements, where clang compiles and runs the unit. The executed cost is one instruction a full word plus 1, 5
     and 8 a scan call (11,054 on `sqlite3.c`, 3,145 on `shell.c`, 9,805 on Lua's 34 units).
+  - `expr_depth.c` ([#5437](https://github.com/buster14a/buster/issues/5437)): conditional operators, GNU `?:`,
+    nested `&&` and `||`, assignments and unary operators 63 deep, and casts 15 deep. `wf_eval_expr` packs its
+    operator stack depth into 6 bits of `d_osp`; the binary push checked it, but the pushes of `?`, `?:`, `&&`, `||`,
+    unary operators and casts did not, and a 16th pending cast was dropped. Past 63 the depth carried into the flags
+    and the paren depth above it, and a `?:` chain of 968 terms spun forever. The value stack indexes the scratch
+    registers (`wf_sreg`), which had 32 entries, so a `?:` or assignment chain of 33 terms already compiled to the
+    wrong registers. Each push now fails the compile with `expression stack capacity exceeded` where the binary push
+    does (`BUSTER_WF_EXPR_OSP_LIMIT`), as does a 16th cast, and `wf_sreg` has 128 entries, past the highest index
+    that limit allows (71). `check.sh` requires that diagnostic, within 10 seconds, one past each limit and for
+    968- and 2000-term `?:` chains, all of which clang compiles.
   - `str_subscript.c` (#5343): a subscript of a string literal by an integer constant in a constant
     expression, `"7"[0]`, which clang and gcc fold though C17 6.6 does not require it. Narrow, `L`, `u`, `U`
     and `u8` literals, stringized macro arguments, adjacent pieces and the terminating NUL fold to the element's
