@@ -4,7 +4,9 @@
 // constraint, and clang keeps the first value, discards the rest with a warning and goes on with the next subobject.
 // Each function gives the size and bytes of such objects: globals, static locals and locals, in 1-D and 2-D arrays,
 // struct members and bit-fields, unsized arrays, among elided braces, with nested braces, strings, floating values
-// and expressions among the discarded values, and runs long enough for the lexer to pack them.
+// and expressions among the discarded values, and runs long enough for the lexer to pack them. A braced scalar's
+// first value can be braced again, at several levels and in lone scalars too: clang keeps the innermost first value
+// (#5494). Locals' braced arrays drop their excess values instead of storing them past their ends.
 
 #include <stdint.h>
 
@@ -62,6 +64,15 @@ uint8_t se_gpacked8[4] = { { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 
 int32_t se_gunsized[] = { { 1, 2 }, 3, { 4, 5, 6 } };
 SeRec se_gunsized_rec[] = { { { 1, 2 }, 3, 4, 5 }, 6, { 7, 8, 9 } };
 int32_t se_gdes[4] = { [1] = { 1, 2 }, 3, [0] = { 4, 5, 6 } };
+int32_t se_gbb = { { 5, 6 }, 7 };
+int32_t se_gbb1 = { { 5 }, 7 };
+int32_t se_gbb3 = { { { 5, 6 }, 7 }, 8 };
+int32_t se_gbbarr[3] = { 4, { { 5, 6 }, 7 }, 8 };
+int32_t se_gbbarr3[3] = { 4, { { { 5 }, 6 }, 7 }, 8 };
+SeRec se_gbbrec = { 1, { { 2, 3 }, 4 }, 5, 6 };
+double se_gbbdbl = { { 1.5, 2.5 }, 3.5 };
+char se_gbbchar[2] = { { { 'x', 'y' } }, 'z' };
+int32_t se_gbbdes[3] = { [1] = { { 5, 6 }, 7 }, 8 };
 
 uint32_t se_globals(uint64_t* out)
 {
@@ -87,6 +98,15 @@ uint32_t se_globals(uint64_t* out)
     SE_PUT(se_gunsized);
     SE_PUT(se_gunsized_rec);
     SE_PUT(se_gdes);
+    SE_PUT(se_gbb);
+    SE_PUT(se_gbb1);
+    SE_PUT(se_gbb3);
+    SE_PUT(se_gbbarr);
+    SE_PUT(se_gbbarr3);
+    SE_PUT(se_gbbrec);
+    SE_PUT(se_gbbdbl);
+    SE_PUT(se_gbbchar);
+    SE_PUT(se_gbbdes);
     return n;
 }
 
@@ -97,12 +117,16 @@ uint32_t se_static_locals(uint64_t* out)
     static SeRec lrecs[3] = { { 1, 2, 3, 4 }, { { 5, 6 }, 7, 8, 9 }, 10, { 11, 12 } };
     static SeArr larr = { { { 1, 2 }, 3, 4 }, 5 };
     static int32_t lunsized[] = { { 1, 2 }, 3, { 4, 5, 6 } };
+    static int32_t lbb = { { 5, 6 }, 7 };
+    static int32_t lbbarr[3] = { 4, { { 5, 6 }, 7 }, 8 };
     uint32_t n = 0u;
     SE_PUT(l2d);
     SE_PUT(l1d);
     SE_PUT(lrecs);
     SE_PUT(larr);
     SE_PUT(lunsized);
+    SE_PUT(lbb);
+    SE_PUT(lbbarr);
     return n;
 }
 
@@ -126,6 +150,18 @@ uint32_t se_locals(int32_t s, uint64_t* out)
     int32_t lunsized[] = { { s, 2 }, 3, { s + 4, 5, 6 } };
     SeRec lunsized_rec[] = { { { s, 2 }, 3, 4, 5 }, s + 6, { 7, 8, 9 } };
     int32_t ldes[4] = { [1] = { s, 2 }, 3, [0] = { s + 4, 5, 6 } };
+    int32_t lbb = { { s, 6 }, 7 };
+    int32_t lbb1 = { { s }, 7 };
+    int32_t lbb3 = { { { s, 6 }, 7 }, 8 };
+    int32_t lbbarr[3] = { 4, { { s, 6 }, 7 }, 8 };
+    int32_t lbbarr3[3] = { 4, { { { s }, 6 }, 7 }, 8 };
+    SeRec lbbrec = { 1, { { s, 3 }, 4 }, 5, 6 };
+    double lbbdbl = { { s + 0.5, 2.5 }, 3.5 };
+    char lbbchar[2] = { { { (char)s, 'y' } }, 'z' };
+    int32_t lbbdes[3] = { [1] = { { s, 6 }, 7 }, 8 };
+    SeArr lover_arr = { { s, 2, 3, 4, 5 }, 6 };
+    int32_t lover1[1] = { s, 99, 98, 97, 96 };
+    int32_t lover_after[2] = { s + 1, s + 2 };
     uint32_t n = 0u;
     SE_PUT(l2d);
     SE_PUT(l1d);
@@ -145,5 +181,17 @@ uint32_t se_locals(int32_t s, uint64_t* out)
     SE_PUT(lunsized);
     SE_PUT(lunsized_rec);
     SE_PUT(ldes);
+    SE_PUT(lbb);
+    SE_PUT(lbb1);
+    SE_PUT(lbb3);
+    SE_PUT(lbbarr);
+    SE_PUT(lbbarr3);
+    SE_PUT(lbbrec);
+    SE_PUT(lbbdbl);
+    SE_PUT(lbbchar);
+    SE_PUT(lbbdes);
+    SE_PUT(lover_arr);
+    SE_PUT(lover1);
+    SE_PUT(lover_after);
     return n;
 }

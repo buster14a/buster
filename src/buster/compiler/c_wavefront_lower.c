@@ -11006,6 +11006,14 @@ static WfInitFrame wf_make_init_frame_cold(WfEngine* eng, int32_t base_off, uint
             fr.cur_fi = sid <= eng->struct_count ? eng->structs[sid].first_field : 0u;
         }
     }
+    else if (has_brace && !wf_ty_is_bitfield(ty))
+    {
+        // A braced scalar (`int y = { { 5, 6 }, 7 };`) holds one element; the values after it are excess (#5494).
+        fr.is_array = true;
+        fr.elem_ty = ty;
+        fr.stride = wf_type_byte_size(eng, ty);
+        fr.count = 1u;
+    }
     return fr;
 }
 
@@ -12214,6 +12222,18 @@ static inline __attribute__((always_inline)) uint32_t wf_init_anon_member_cold(
     return result;
 }
 
+// A braced scalar whose first value is braced again (`{ { 5, 6 }, 7 }` for an `int`): the outer braces become a
+// one-element array of the scalar, so that the walk takes the inner braces as its element, discards the excess values
+// at each level, and the outer `}` closes it; clang keeps the innermost first value (C17 6.7.9p11, #5494). This
+// returns that array's type, or 0. Bit-fields keep the plain braced-scalar path.
+static inline __attribute__((always_inline)) uint32_t wf_init_nested_scalar_ty_cold(WfEngine* eng, uint32_t p, uint32_t target_ty)
+{
+    const bool aggregate = (target_ty & BUSTER_WF_TY_ARRAY) != 0u ||
+                           ((target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
+    const bool nested = !aggregate && !wf_ty_is_bitfield(target_ty) && eng->tile->kind[p] == WF_TOK_LBRACE;
+    return nested ? wf_make_array_type_cold(eng, target_ty, 1u) : 0u;
+}
+
 // wf_init_local_mem_cold's braced element, whose `{` is at `p - 1`, for `st[sp - 1]`'s target: when the braces open
 // an anonymous member, this puts its braced frame at `st[sp]` and returns true (#5474).
 BUSTER_WF_PRESERVE_COLD
@@ -12231,6 +12251,13 @@ static bool wf_init_anon_frame_local_cold(WfEngine* eng, WfInitFrame* st, uint32
             st[sp] = wf_make_init_frame_cold(eng, aoff, aty, true);
             pushed = true;
         }
+    }
+    // A scalar's braces that open no anonymous member may hold a braced first value (#5494).
+    const uint32_t nty = !pushed && sp < 16u ? wf_init_nested_scalar_ty_cold(eng, p, target_ty) : 0u;
+    if (nty != 0u)
+    {
+        st[sp] = wf_make_init_frame_cold(eng, target_off, nty, true);
+        pushed = true;
     }
     return pushed;
 }
@@ -13395,6 +13422,21 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         }
                         else if (fr->is_array)
                         {
+                            if (BUSTER_UNLIKELY(fr->count != 0u && fr->idx >= fr->count))
+                            {
+                                // Excess initializer element inside a braced array: skip it, as clang does, instead of
+                                // storing it past the array's end (#5494).
+                                p = wf_init_find_elem_end_cold(kinds, bdepths, pdepths, p, limit);
+                                if (p < limit && kinds[p] == WF_TOK_COMMA)
+                                {
+                                    p += 1u;
+                                }
+                                if (p == op)
+                                {
+                                    p += 1u;
+                                }
+                                continue;
+                            }
                             target_off = fr->base_off + (int32_t)(fr->idx * fr->stride);
                             target_ty = fr->elem_ty;
                             fr->idx += 1u;
@@ -16040,6 +16082,15 @@ static bool wf_init_anon_frame_global_cold(
             *sp_io = sp + 1u;
             pushed = true;
         }
+    }
+    // A scalar's braces that open no anonymous member may hold a braced first value (#5494).
+    const uint32_t nty = !pushed && sp < 16u ? wf_init_nested_scalar_ty_cold(eng, p, target_ty) : 0u;
+    if (nty != 0u)
+    {
+        const uint32_t end = (target_off - data_off) + wf_push_init_frame_inline(eng, &st[sp], (int32_t)target_off, nty, true);
+        *written_io = end > *written_io ? end : *written_io;
+        *sp_io = sp + 1u;
+        pushed = true;
     }
     return pushed;
 }
