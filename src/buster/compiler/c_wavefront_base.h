@@ -2762,12 +2762,17 @@ struct WfHdrIncPoint
     uint8_t is_next;
     uint8_t rel_if_depth;
     uint8_t if_snap[BUSTER_WF_HR_IP_IF_SNAP];
-    uint16_t baked_seg; // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
-    uint16_t val_seg;   // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
-    uint16_t val_pad;
-    uint32_t dx_start;  // depfiles (#5368): the unit's dep_extra count when the child starts and when the recording
-    uint32_t dx_resume; // resumes, so the child's files stay out of the variant, and the variant's dep files up to
-    uint32_t df_end;    // this include point: its segment's end in them
+    uint16_t baked_seg;        // 0 = untried, 0xffff = ineligible, else (index + 1) in pool->baked_segs
+    uint16_t val_seg;          // 0 = untried, 0xfffe = trivially valid, 0xffff = ineligible, else (index + 1) in pool->baked_val_segs
+    uint16_t cached_vidx_plus1;// 0 = uncached, else (vidx + 1) in eng->vfs_entries (#5490 M4a)
+    uint32_t cached_nhash;     // wf_pp_hash_name(name, nlen) for wf_hdr_ang_put
+    uint32_t parent_path_off;  // cur->file_path_off when cached (validated for quoted includes)
+    uint64_t vfs_inc_hash;     // eng->vfs_inc_hash when cached (invalidates on include-dir change)
+    uint32_t dx_start;         // depfiles (#5368): the unit's dep_extra count when the child starts and when the recording
+    uint32_t dx_resume;        // resumes, so the child's files stay out of the variant, and the variant's dep files up to
+    uint32_t df_end;           // this include point: its segment's end in them
+    uint8_t cached_is_angled;  // 1 if literal <...>, 0 if literal "..."
+    uint8_t cached_pad[3];
 };
 
 typedef struct WfHdrDep WfHdrDep;
@@ -2888,6 +2893,19 @@ struct WfCondItem
     uint8_t pad[3];
 };
 
+typedef struct WfCondGuard WfCondGuard;
+struct WfCondGuard
+{
+    uint16_t pos_word;
+    uint16_t neg_word;
+    uint8_t pos_shift;
+    uint8_t neg_shift;
+    uint8_t item_slot;
+    uint8_t pad;
+};
+_Static_assert(sizeof(WfCondGuard) == 8u, "WfCondGuard must pack 8 guards per 64B cache line");
+_Static_assert((BUSTER_WF_MAX_IDENTS >> 6) <= 65535u, "WfCondGuard word indices must fit in uint16_t");
+
 typedef struct WfCondHeader WfCondHeader;
 struct WfCondHeader
 {
@@ -2899,11 +2917,9 @@ struct WfCondHeader
     uint32_t du_ids[BUSTER_WF_CH_DU_MAX];
     uint64_t span_mask[4];
     WfCondItem items[BUSTER_WF_CH_ITEMS_MAX];
-    uint32_t pos_word[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
-    uint64_t pos_bit[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
+    WfCondGuard guards[BUSTER_WF_CH_CONDS_MAX] __attribute__((aligned(64)));
     uint32_t pos_id[BUSTER_WF_CH_CONDS_MAX];
     uint32_t neg_id[BUSTER_WF_CH_CONDS_MAX];
-    uint8_t item_slot[BUSTER_WF_CH_CONDS_MAX];
 };
 
 #define BUSTER_WF_HR_REC_STACK 8u
