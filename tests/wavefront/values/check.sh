@@ -300,6 +300,9 @@ if command -v gcc > /dev/null 2>&1 && command -v nm > /dev/null 2>&1; then
     splice_check active_comment_if '#/* c */if 1\nint good;\n#\f/* c */endif\n'
     splice_check active_comment_define '#/* c */define X 1\nint good = X;\n'
     splice_check active_split_comment '#/* c */def\\\nine X 1\nint good = X;\n'
+    splice_check negative_unterminated_comment 'int good;\n#/* unterminated\n'
+    splice_check negative_unterminated_comment_eof 'int good;\n#/* unterminated'
+    splice_check negative_unterminated_comment_splice 'int good;\n#\\\n/* unterminated\n'
 fi
 if command -v nm > /dev/null 2>&1; then
     for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do

@@ -1432,12 +1432,13 @@ static uint64_t wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len, uin
 
 // Skips what phases 2 and 3 leave between a directive's '#' and its name: horizontal whitespace (including form feed
 // and vertical tab), splices and block comments (whose newlines phase 3 replaces with a space). Stops at a name, a
-// line comment's '/', a newline or the end. Scalar: it runs only where a directive has one of those rare bytes after
-// its '#' (#5308).
+// line comment's '/', a newline or the end; *out_unclosed says whether it stopped at EOF inside a block comment.
+// Scalar: it runs only where a directive has one of those rare bytes after its '#' (#5308).
 BUSTER_WF_PRESERVE_FE_COLD
-static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t len)
+static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t len, bool* out_unclosed)
 {
     bool done = false;
+    bool unclosed = false;
     uint64_t result = p;
     while (!done)
     {
@@ -1485,6 +1486,7 @@ static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t l
                     {
                         p = len;
                         done = true;
+                        unclosed = true;
                     }
                 }
                 else
@@ -1498,6 +1500,7 @@ static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t l
             }
         }
     }
+    *out_unclosed = unclosed;
     result = p;
     return result;
 }
@@ -1523,7 +1526,8 @@ static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive
         uint64_t last = p;
         uint8_t name[8] = { 0 };
         uint32_t nn = 0u;
-        p = wf_skip_hash_gap_cold(src, p + 1u, len);
+        bool gap_unclosed = false;
+        p = wf_skip_hash_gap_cold(src, p + 1u, len, &gap_unclosed);
         while (p < len && (wf_spl_cls[src[p]] & BUSTER_WF_SPL_WORD) != 0u)
         {
             if (nn < sizeof(name))
@@ -2085,14 +2089,10 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             // cold: phase 3 turns a comment into whitespace and counts both as horizontal whitespace.
             if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
             {
-                if (c0 == '\v' || c0 == '\f' || c0 == '/')
+                bool gap = c0 == '\v' || c0 == '\f' || c0 == '/' || c0 == '\\';
+                if (!gap)
                 {
-                    q = wf_skip_hash_gap_cold(src, q, len);
-                    c0 = src[q];
-                }
-                else
-                {
-                    if (c0 != ' ' && c0 != '\t' && c0 != '\\')
+                    if (c0 != ' ' && c0 != '\t')
                     {
                         if (!(c0 == ':' && src[hpos] == '%'))
                         {
@@ -2105,11 +2105,21 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                         q += 1u;
                     }
                     c0 = src[q];
-                    if (c0 == '\v' || c0 == '\f' || c0 == '/')
+                    gap = c0 == '\v' || c0 == '\f' || c0 == '/' || c0 == '\\';
+                }
+                if (gap)
+                {
+                    bool unclosed = false;
+                    q = wf_skip_hash_gap_cold(src, q, len, &unclosed);
+                    if (BUSTER_UNLIKELY(unclosed))
                     {
-                        q = wf_skip_hash_gap_cold(src, q, len);
-                        c0 = src[q];
+                        wf_fail_cold(eng, "unterminated comment");
+                        pos = len;
+                        done = true;
+                        jumped = true;
+                        break;
                     }
+                    c0 = src[q];
                 }
                 if (c0 != 'e' && c0 != 'i' && c0 != '\\')
                 {
@@ -2354,6 +2364,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
     };
     uint32_t kind = DIR_NONE;
     bool is_elif = false;
+    bool unclosed = false;
     if (fkind != 0u)
     {
         if (next == 0u)
@@ -2369,9 +2380,13 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         {
             q += 1u;
         }
-        if (q < len && (src[q] == '\v' || src[q] == '\f' || src[q] == '/'))
+        if (q < len && (src[q] == '\v' || src[q] == '\f' || src[q] == '/' || src[q] == '\\'))
         {
-            q = wf_skip_hash_gap_cold(src, q, len);
+            q = wf_skip_hash_gap_cold(src, q, len, &unclosed);
+            if (BUSTER_UNLIKELY(unclosed))
+            {
+                wf_fail_cold(eng, "unterminated comment");
+            }
         }
         next = wf_warp_directive_line(src, q, len);
         const uint64_t ds = q;
@@ -2456,7 +2471,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                        kind == DIR_PRAGMA || kind == DIR_LINE;
     // A splice that joins inside the line (#5312): rewrite it, and go on from pos, where a splice moved before the '#'
     // or the '#' itself now starts it.
-    const bool rewritten = wf_spl_line_may_splice(src, pos) && wf_splice_line_cold(eng, pos, true);
+    const bool rewritten = !unclosed && wf_spl_line_may_splice(src, pos) && wf_splice_line_cold(eng, pos, true);
     uint64_t result = next;
     if (rewritten)
     {

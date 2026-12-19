@@ -979,7 +979,8 @@ that no rewrite reaches, and #5293's continuation lines in skipped groups are no
 Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
 tab), splices and block comments (whose newlines phase 3 replaces with a space). `wf_skip_hash_gap_cold` skips those
 out of line, on a skipped group's candidate or a slow active directive that has one of the rare bytes after its `#`.
-`wf_splice_rewrite_cold` uses the same gap before moving a name splice in front of the `#` (#5308).
+`wf_splice_rewrite_cold` uses the same gap before moving a name splice in front of the `#` (#5308). An unterminated
+block comment in that gap fails with `unterminated comment` instead of reading as an empty directive at end of file.
 
 The lexer round's end also stops a round that gave back every token it lexed (`wf_lex_tile`, as at a directive):
 before #5312's fix a round with one slot left that held only `10` of `10\⏎;` or `7` of `7 /` gave it back forever.
