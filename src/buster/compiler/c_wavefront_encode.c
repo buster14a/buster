@@ -557,6 +557,12 @@ static void wf_encode_flush(WfEngine* eng)
     const uint32_t total = eng->mop_count;
     if (total != 0u)
     {
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_in_func != 0u))
+        {
+            wf_census_drain_mops_cold(eng);
+        }
+#endif
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
         eng->stats.total_mops += total;
         eng->flush_gen += 1u;
@@ -974,6 +980,12 @@ static void wf_encode_flush(WfEngine* eng)
             eng->reloc_count = rc;
             eng->text_used = text_pos;
             eng->mop_count = 0u;
+#if BUSTER_WF_ENABLE_TRACE
+            if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_in_func != 0u))
+            {
+                eng->census->cfg_mop_cursor = 0u;
+            }
+#endif
             wf_perf_pop(eng, prev_stg);
         }
     }

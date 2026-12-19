@@ -320,6 +320,148 @@ static bool wf_test_unity_t1m_grow(void)
     return ok;
 }
 
+// #5521 M0.3 / #5535 / #5536 review regression test: exact lowered-CFG acyclicity & Hecht-Ullman
+// reducibility must agree between braced and unbraced forms, catch nested irreducible cycles and
+// Duff's device, classify reducible loops and acyclic functions accurately, isolate computed-goto
+// functions as unresolved_indirect instead of adding conservative cross-edges, and mark OOM or
+// unresolved branch targets as incomplete.
+static bool wf_test_census_cfg(void)
+{
+    static const struct
+    {
+        const char* name;
+        const char* src;
+        uint64_t want_irred;
+        uint64_t want_acyclic;
+        uint64_t want_unresolved_ind;
+        uint64_t want_incomplete;
+    } cases[] = {
+        {
+            "irred_unbraced",
+            "int f(int x, int y) { if (x) goto A; goto B; A: if (y) goto B; return 0; B: goto A; }\n",
+            1u, 0u, 0u, 0u,
+        },
+        {
+            "irred_braced",
+            "int f(int x, int y) { if (x) { goto A; } goto B; A: if (y) { goto B; } return 0; B: goto A; }\n",
+            1u, 0u, 0u, 0u,
+        },
+        {
+            "irred_braced_stmt",
+            "int f(int x, int y) { if (x) { x += 1; goto A; } goto B; A: if (y) { y -= 1; goto B; } return x; B: goto A; }\n",
+            1u, 0u, 0u, 0u,
+        },
+        {
+            "irred_nested_in_while",
+            "int f(int z, int x, int y) { while (z > 0) { z -= 1; if (x) { goto A; } goto B; A: if (y) { goto B; } break; B: goto A; } return z; }\n",
+            1u, 0u, 0u, 0u,
+        },
+        {
+            "irred_duff",
+            "int f(int n) { int s = 0; switch (n & 3) { case 0: do { s += 1; case 3: s += 2; case 2: s += 3; case 1: s += 4; } while ((n -= 4) > 0); } return s; }\n",
+            1u, 0u, 0u, 0u,
+        },
+        {
+            "reducible_loop_and_alias_labels",
+            "int f(int x, int y) { if (x) { goto L1; } else { goto L2; } L1: L2: while (y > 0) { y -= 1; if (y == 3) { goto done; } } done: return y; }\n",
+            0u, 0u, 0u, 0u,
+        },
+        {
+            "acyclic_if_else_fwd_goto",
+            "int f(int x, int y) { if (x) { goto out; } else { y += 1; } out: return y; }\n",
+            0u, 1u, 0u, 0u,
+        },
+        {
+            "computed_goto_two_disjoint",
+            "int f(int x) { void* p = x ? &&L1 : &&L2; goto *p; L1: { void* q = &&L3; goto *q; } L2: return 1; L3: return 2; }\n",
+            0u, 0u, 1u, 0u,
+        },
+    };
+    bool ok = true;
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]) && ok; i += 1u)
+    {
+        if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+        {
+            fprintf(stderr, "FAIL: wf_test_census_cfg init (%s)\n", cases[i].name);
+            ok = false;
+            break;
+        }
+        WfCensus cen;
+        memset(&cen, 0, sizeof(cen));
+        eng.census = &cen;
+        eng.trace_on = 1u;
+        const size_t slen = strlen(cases[i].src);
+        memcpy(eng.src_arena, cases[i].src, slen);
+        memset(eng.src_arena + slen, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = (uint64_t)slen;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((slen + 4095u) & ~(size_t)4095u) + 4096u);
+        wf_init_src_frame_0(&eng, cases[i].name, (uint64_t)slen);
+        if (!wf_compile_memory(&eng, false))
+        {
+            fprintf(stderr, "FAIL: wf_test_census_cfg compile %s: %s\n", cases[i].name, eng.fail_reason != NULL ? eng.fail_reason : "err");
+            ok = false;
+        }
+        else if (cen.funcs_total != 1u || cen.fn_irreducible_goto_duff != cases[i].want_irred ||
+                 cen.fn_acyclic != cases[i].want_acyclic || cen.fn_cfg_unresolved_ind != cases[i].want_unresolved_ind ||
+                 cen.fn_cfg_incomplete != cases[i].want_incomplete)
+        {
+            fprintf(stderr, "FAIL: wf_test_census_cfg %s: got funcs=%llu irred=%llu acyclic=%llu unres_ind=%llu incomp=%llu (want 1/%llu/%llu/%llu/%llu)\n",
+                    cases[i].name, (unsigned long long)cen.funcs_total,
+                    (unsigned long long)cen.fn_irreducible_goto_duff, (unsigned long long)cen.fn_acyclic,
+                    (unsigned long long)cen.fn_cfg_unresolved_ind, (unsigned long long)cen.fn_cfg_incomplete,
+                    (unsigned long long)cases[i].want_irred, (unsigned long long)cases[i].want_acyclic,
+                    (unsigned long long)cases[i].want_unresolved_ind, (unsigned long long)cases[i].want_incomplete);
+            ok = false;
+        }
+        wf_census_release_cold(&cen);
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        WfCensus cen;
+        memset(&cen, 0, sizeof(cen));
+        cen.cfg_oom = 1u;
+        bool acyc = true;
+        bool irred = true;
+        bool unres = true;
+        bool incomp = false;
+        wf_census_analyze_lowered_cfg_cold(&cen, &acyc, &irred, &unres, &incomp);
+        if (!incomp || acyc || irred || unres)
+        {
+            fprintf(stderr, "FAIL: wf_test_census_cfg incomplete_oom_guard: got acyc=%d irred=%d unres=%d incomp=%d\n",
+                    (int)acyc, (int)irred, (int)unres, (int)incomp);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        WfCensus cen;
+        memset(&cen, 0, sizeof(cen));
+        WfCfgEv ev = { .lbl = 999u, .op = (uint8_t)WF_CFG_EV_JMP, .pad = { 0u, 0u, 0u } };
+        cen.cfg_evs = &ev;
+        cen.cfg_ev_count = 1u;
+        bool acyc = true;
+        bool irred = true;
+        bool unres = true;
+        bool incomp = false;
+        wf_census_analyze_lowered_cfg_cold(&cen, &acyc, &irred, &unres, &incomp);
+        if (!incomp || acyc || irred || unres)
+        {
+            fprintf(stderr, "FAIL: wf_test_census_cfg incomplete_missing_lbl: got acyc=%d irred=%d unres=%d incomp=%d\n",
+                    (int)acyc, (int)irred, (int)unres, (int)incomp);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        printf("wf_test_census_cfg: PASS (%zu/10 exact lowered-CFG + unresolved-indirect + incomplete cases)\n",
+               (sizeof(cases) / sizeof(cases[0])) + 2u);
+    }
+    return ok;
+}
+
 static int wf_run_oracle_test(void)
 {
     int result;
@@ -819,6 +961,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_unity_t1m_grow())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_census_cfg())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -1797,12 +1947,13 @@ static void wf_print_census_report(const WfCensus* c)
            (unsigned long long)c->idiom_vec, (unsigned long long)c->idiom_static_local,
            (unsigned long long)c->idiom_local_type, (unsigned long long)c->idiom_atomic,
            (unsigned long long)c->idiom_bf_assign);
-    printf("10. cfg/leaf (#5521 M0.3): funcs=%llu mops=%llu struct_loop=%llu fwd_goto=%llu bwd_goto=%llu (no_struct=%llu) comp_goto=%llu irred=%llu acyclic=%llu leaf_true=%llu (exp_only_imp=%llu) acyclic_leaf=%llu\n",
+    printf("10. cfg/leaf (#5521 M0.3): funcs=%llu mops=%llu struct_loop=%llu fwd_goto=%llu bwd_goto=%llu (no_struct=%llu) comp_goto=%llu irred=%llu acyclic=%llu unresolved_ind=%llu incomplete=%llu leaf_true=%llu (exp_only_imp=%llu) acyclic_leaf=%llu\n",
            (unsigned long long)c->funcs_total, (unsigned long long)c->fn_total_mops,
            (unsigned long long)c->fn_with_struct_loop, (unsigned long long)c->fn_with_fwd_goto,
            (unsigned long long)c->fn_with_bwd_goto, (unsigned long long)c->fn_bwd_goto_no_struct_loop,
            (unsigned long long)c->fn_with_computed_goto, (unsigned long long)c->fn_irreducible_goto_duff,
-           (unsigned long long)c->fn_acyclic, (unsigned long long)c->fn_leaf_true,
+           (unsigned long long)c->fn_acyclic, (unsigned long long)c->fn_cfg_unresolved_ind,
+           (unsigned long long)c->fn_cfg_incomplete, (unsigned long long)c->fn_leaf_true,
            (unsigned long long)c->fn_leaf_explicit_only, (unsigned long long)c->fn_acyclic_leaf);
 }
 
@@ -1925,11 +2076,12 @@ static bool wf_write_census_json(const WfCensus* c, const char* path)
                 (unsigned long long)c->idiom_vec, (unsigned long long)c->idiom_static_local,
                 (unsigned long long)c->idiom_local_type, (unsigned long long)c->idiom_atomic,
                 (unsigned long long)c->idiom_bf_assign);
-        fprintf(fp, "  \"cfg_leaf\": {\"mops\":%llu,\"struct_loop\":%llu,\"fwd_goto\":%llu,\"bwd_goto\":%llu,\"bwd_goto_no_struct_loop\":%llu,\"computed_goto\":%llu,\"irreducible_goto_duff\":%llu,\"acyclic\":%llu,\"leaf_true\":%llu,\"leaf_explicit_only_with_implicit\":%llu,\"acyclic_leaf\":%llu}\n",
+        fprintf(fp, "  \"cfg_leaf\": {\"mops\":%llu,\"struct_loop\":%llu,\"fwd_goto\":%llu,\"bwd_goto\":%llu,\"bwd_goto_no_struct_loop\":%llu,\"computed_goto\":%llu,\"irreducible_goto_duff\":%llu,\"acyclic\":%llu,\"cfg_unresolved_ind\":%llu,\"cfg_incomplete\":%llu,\"leaf_true\":%llu,\"leaf_explicit_only_with_implicit\":%llu,\"acyclic_leaf\":%llu}\n",
                 (unsigned long long)c->fn_total_mops, (unsigned long long)c->fn_with_struct_loop,
                 (unsigned long long)c->fn_with_fwd_goto, (unsigned long long)c->fn_with_bwd_goto,
                 (unsigned long long)c->fn_bwd_goto_no_struct_loop, (unsigned long long)c->fn_with_computed_goto,
                 (unsigned long long)c->fn_irreducible_goto_duff, (unsigned long long)c->fn_acyclic,
+                (unsigned long long)c->fn_cfg_unresolved_ind, (unsigned long long)c->fn_cfg_incomplete,
                 (unsigned long long)c->fn_leaf_true, (unsigned long long)c->fn_leaf_explicit_only,
                 (unsigned long long)c->fn_acyclic_leaf);
         fprintf(fp, "}\n");
@@ -3531,7 +3683,7 @@ int main(int argc, char** argv)
                                                                     }
                                                                     else
                                                                     {
-                                                                        fprintf(tsv_fp, "unit\tfunc\tbody_toks\tnparams\tnlocals\tmops\tstruct_loops\tfwd_gotos\tbwd_gotos\tcomputed_gotos\tirreducible\tis_acyclic\texplicit_calls\timplicit_calls\tis_leaf\n");
+                                                                        fprintf(tsv_fp, "unit\tfunc\tbody_toks\tnparams\tnlocals\tmops\tstruct_loops\tfwd_gotos\tbwd_gotos\tcomputed_gotos\tirreducible\tis_acyclic\texplicit_calls\timplicit_calls\tis_leaf\tcfg_status\n");
                                                                         g_census.fn_tsv_fp = tsv_fp;
                                                                     }
                                                                 }
@@ -3588,6 +3740,7 @@ int main(int argc, char** argv)
                                                                         fclose((FILE*)g_census.fn_tsv_fp);
                                                                         g_census.fn_tsv_fp = NULL;
                                                                     }
+                                                                    wf_census_release_cold(&g_census);
                                                                     fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                                                                             eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
                                                                     wf_rec_destroy_cold(&g_rec);
@@ -3609,6 +3762,7 @@ int main(int argc, char** argv)
                                                                         fclose((FILE*)g_census.fn_tsv_fp);
                                                                         g_census.fn_tsv_fp = NULL;
                                                                     }
+                                                                    wf_census_release_cold(&g_census);
                                                                     wf_print_census_report(&g_census);
                                                                     if (census_json_path != NULL && !wf_write_census_json(&g_census, census_json_path))
                                                                     {
