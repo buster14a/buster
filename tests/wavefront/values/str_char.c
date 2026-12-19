@@ -3,7 +3,8 @@
 // `#` on a character constant gives its exact spelling, prefix and escapes included, with a `\` before each `\` and
 // `"` (C17 6.10.3.2), not its value (#5448): plain, escaped (simple, octal, hex, UCN), L, u and U prefixed,
 // multi-character, after a comment or a line break, inside a larger operand, as the second of two parameters, as a
-// global initializer, in a function and through one more macro level. Numbers keep their spelling as before.
+// global initializer, in a function, through one more macro level and through an identity macro argument. Numbers keep
+// their spelling as before.
 #define STR(a) #a
 #define XSTR(a) STR(a)
 #define ID(a) a
@@ -59,6 +60,12 @@ const char* sc_strs[] = {
     XSTR(RCHEX),
     XSTR(ID(RC)),
     XSTR(ID(RCW)),
+    XSTR(ID('z')),
+    XSTR(ID('\n')),
+    XSTR(ID(L'x')),
+    XSTR(ID('ab')),
+    XSTR(ID(ID('z'))),
+    XSTR(ID(ID(L'\x41'))),
 };
 unsigned long sc_count = sizeof(sc_strs) / sizeof(sc_strs[0]);
 

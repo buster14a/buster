@@ -471,7 +471,17 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
 
                 if (!has_u && !has_l && val <= UINT64_C(0x7fffffff))
                 {
-                    tile->data[idx] = (uint32_t)val;
+                    if (p[0] == '0' && len > 1u)
+                    {
+                        // A leading-zero, hex, octal or binary constant spells its value differently: keep its
+                        // source spelling in a WF_TOK_SPELL token at the source offset, with no pool entry (#5448).
+                        tile->kind[idx] = WF_TOK_SPELL;
+                        tile->data[idx] = (uint32_t)(p - eng->src);
+                    }
+                    else
+                    {
+                        tile->data[idx] = (uint32_t)val;
+                    }
                 }
                 else
                 {
@@ -4545,17 +4555,18 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
     return result;
 }
 
-// The token for a decoded character constant: kind plain (WF_TOK_CHAR or WF_TOK_INT) with the value, or WF_TOK_INT64
-// naming the value's pool entry and type for a u or U constant, whose type is unsigned and not int, and for a negative
-// int, since an INT token's value is below 2^31 ('\377' and L'\xffffffff' are -1, #5419). src_off is where the
-// constant, prefix included, is spelled in eng->src, or UINT32_MAX (#5448).
+// The token for a decoded character constant: WF_TOK_INT64 naming the value's pool entry and type for a u or U
+// constant, whose type is unsigned and not int, and for a negative int, since an INT token's value is below 2^31
+// ('\377' and L'\xffffffff' are -1, #5419); a nonnegative plain or L constant is WF_TOK_SPELL at src_off, so `#`
+// keeps its exact source spelling at every macro level with no pool entry (#5448). src_off is where the constant,
+// prefix included, is spelled in eng->src, or UINT32_MAX (#5448).
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind, uint32_t src_off)
 {
     uint32_t data = cc.value;
-    *out_kind = plain;
     if (cc.ty != 0u || (int32_t)cc.value < 0)
     {
+        *out_kind = plain;
         if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
         {
             data = eng->i64_count++;
@@ -4573,6 +4584,15 @@ static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_
         {
             wf_fail_cold(eng, "64-bit integer literal pool exhausted");
         }
+    }
+    else if (plain == WF_TOK_CHAR && src_off != UINT32_MAX)
+    {
+        *out_kind = WF_TOK_SPELL;
+        data = src_off;
+    }
+    else
+    {
+        *out_kind = plain;
     }
     return data;
 }
@@ -4693,7 +4713,8 @@ static inline __attribute__((always_inline)) uint32_t wf_strip_lit_prefix(
 
 // A character constant at lit_pos after an identifier, which may be its prefix (L, u, U, u8): emits it after the tile's
 // first count tokens, in place of the prefix, and returns the new count. A prefix makes the constant decoded again
-// with it (#5419), which gives u and U their types; otherwise the token is val's, as wf_lex_char_tok emits it.
+// with it (#5419), which gives u and U their types; an untyped nonnegative constant keeps its source spelling as
+// WF_TOK_SPELL (#5448); otherwise the token is val's, as wf_lex_char_tok emits it.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lex_char_after_ident_cold(WfEngine* eng, uint32_t count, uint32_t lit_pos, uint32_t tok_len, uint32_t val)
 {
@@ -4703,8 +4724,14 @@ static uint32_t wf_lex_char_after_ident_cold(WfEngine* eng, uint32_t count, uint
     uint32_t data = val;
     if (idx != count)
     {
+        const uint32_t src_off = tile->data[idx];
         const WfCharConst cc = wf_char_const_cold(eng, eng->src, lit_pos, (uint64_t)eng->cur_src_end);
-        data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_CHAR, &kind, tile->data[idx]);
+        data = wf_char_const_tok_src_cold(eng, cc, WF_TOK_CHAR, &kind, src_off);
+    }
+    else if ((int32_t)val >= 0)
+    {
+        kind = WF_TOK_SPELL;
+        data = lit_pos;
     }
     tile->kind[idx] = kind;
     tile->tok_len[idx] = (uint8_t)tok_len;
@@ -4721,6 +4748,13 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_char_tok(
     if (BUSTER_UNLIKELY(count > 0u && kinds[count - 1u] == WF_TOK_IDENT))
     {
         result = wf_lex_char_after_ident_cold(eng, count, lit_pos, tok_len, val);
+    }
+    else if ((int32_t)val >= 0)
+    {
+        kinds[count] = WF_TOK_SPELL;
+        lens[count] = (uint8_t)tok_len;
+        datas[count] = lit_pos;
+        result = count + 1u;
     }
     else
     {
@@ -6072,9 +6106,11 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
         else
         {
-            out_kind[count] = WF_TOK_CHAR;
+            // A nonnegative plain or L constant is WF_TOK_SPELL at its quote (#5448): `#` and macro arguments keep
+            // its source spelling without a value pool entry.
+            out_kind[count] = WF_TOK_SPELL;
             out_len[count] = 3u;
-            out_data[count] = sp_lit_aux;
+            out_data[count] = sp_lit_off;
             count += 1u;
             saw_char = true;
         }
