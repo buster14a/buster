@@ -7307,6 +7307,7 @@ static WfExprOut wf_eval_call_reg_warm(
                 sym_idx = wf_intern_undef_sym_cold(eng, fid);
             }
             wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+            BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
             const uint16_t rplan = sig->ret_plan;
             const uint32_t ret_cls = rplan & 15u;
             const uint32_t ret_st_sz = (uint32_t)(rplan >> 4);
@@ -7423,6 +7424,7 @@ static WfExprOut wf_eval_call_var_leaf_cold(
             sym_idx = wf_intern_undef_sym_cold(eng, fid);
         }
         wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+        BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
         if (call_dst != WF_REG_RAX)
         {
             wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), call_dst, WF_REG_RAX);
@@ -7651,6 +7653,7 @@ static uint32_t wf_eval_call_multi_cold(
         sym_idx = wf_intern_undef_sym_cold(eng, fid);
     }
     wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+    BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
     if (stack_bytes != 0u)
     {
         wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)stack_bytes);
@@ -7916,6 +7919,7 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
             }
             wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
             eng->mop_count = mc;
+            BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
         }
         eng->call_leaf_top = lbase;
         const uint32_t rty = wf_val_type(bv);
@@ -21589,6 +21593,11 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     if (BUSTER_UNLIKELY(eng->trace_on != 0u))
     {
         eng->cur_fn_body_start = body_start + 1u;
+        if (eng->census != NULL)
+        {
+            eng->census->cur_fn_explicit_calls = 0u;
+            eng->census->cur_fn_implicit_calls = 0u;
+        }
         if (eng->rec != NULL)
         {
             wf_rec_func_begin_cold(eng, fn_id, ret_type, body_start + 1u, body_end, nparams,
@@ -21669,7 +21678,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         }
         if (eng->census != NULL)
         {
-            wf_census_func_scan_cold(eng, body_start + 1u, body_end, nloc, nparams);
+            wf_census_func_scan_cold(eng, fn_id, body_start + 1u, body_end, nloc, nparams, mop_delta);
         }
     }
 #else

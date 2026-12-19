@@ -1374,6 +1374,7 @@ static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, u
                 wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 0u, WF_REG_R11);
                 const uint32_t sym_idx = wf_intern_cstr_undef_sym_cold(eng, fn);
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+                BUSTER_WF_CENSUS_NOTE_CALL(eng, true);
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, slot + 8));
                 wf_call_restore_regs_cold(eng, save_mask);
@@ -1434,6 +1435,7 @@ static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, u
                     }
                     const uint32_t sym_idx = wf_intern_cstr_undef_sym_cold(eng, fn);
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+                    BUSTER_WF_CENSUS_NOTE_CALL(eng, true);
                     wf_emit_xmm_mov_gp_cold(eng, false, is_f64, 0u, dst_reg);
                     if (save_mask != 0u)
                     {
@@ -1640,6 +1642,7 @@ static WfVal wf_emit_i128_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
                                                         : (is_uns ? "__umodti3" : "__modti3");
                 const uint32_t sym_idx = wf_intern_cstr_undef_sym_cold(eng, fn);
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+                BUSTER_WF_CENSUS_NOTE_CALL(eng, true);
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_R10, 0u, 0u, 0u, 0));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_R10, 0u, 0u, 0u, 0));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_R9, 0u, 0u, 0u, 0));
@@ -5134,6 +5137,7 @@ static WfVal wf_emit_call_full_cold(
                 wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_R11, WF_REG_RBP, fn_ptr_slot);
                 wf_em_rr(eng, WF_MOP_CALL_REG | (3u << 6), WF_REG_R11, 0u);
             }
+            BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
         }
         else
         {
@@ -5143,6 +5147,7 @@ static WfVal wf_emit_call_full_cold(
                 sym_idx = wf_intern_undef_sym_cold(eng, fn_id);
             }
             wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+            BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
         }
 
         if (BUSTER_UNLIKELY(stack_bytes != 0u))

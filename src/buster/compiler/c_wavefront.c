@@ -7385,9 +7385,673 @@ static void wf_census_call_args_cold(WfEngine* eng, const uint32_t* arg_s, const
     }
 }
 
+// #5521 M0.3: Exact per-function CFG acyclicity, backward-goto, Duff's device, jump-into-loop,
+// and iterative Tarjan multi-entry SCC irreducibility analyzer (trace-only; excluded from buster-wf-cc).
+typedef struct WfCfgLbl WfCfgLbl;
+struct WfCfgLbl
+{
+    uint32_t id;
+    uint32_t pos;
+    uint64_t loop_mask;
+};
+
+typedef struct WfCfgGoto WfCfgGoto;
+struct WfCfgGoto
+{
+    uint32_t target_id;
+    uint32_t pos;
+    uint32_t end_pos;
+    uint64_t loop_mask;
+    bool uncond;
+};
+
+typedef struct WfCfgScope WfCfgScope;
+struct WfCfgScope
+{
+    uint8_t kind; // 1 = loop (for/while), 2 = do-loop, 3 = switch
+    uint8_t bdepth;
+    bool single_stmt;
+    uint32_t bit_idx;
+};
+
+typedef struct WfCfgSummary WfCfgSummary;
+struct WfCfgSummary
+{
+    uint32_t struct_loops;
+    uint32_t fwd_gotos;
+    uint32_t bwd_gotos;
+    uint32_t computed_gotos;
+    bool duff_case_into_loop;
+    bool goto_into_loop;
+    bool multi_entry_scc;
+};
+
+BUSTER_WF_COLD
+static uint32_t wf_cfg_find_u32_idx(const uint32_t* arr, uint32_t n, uint32_t key)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = n;
+    while (lo < hi)
+    {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        if (arr[mid] < key)
+        {
+            lo = mid + 1u;
+        }
+        else
+        {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+BUSTER_WF_COLD
+static bool wf_cfg_has_multi_entry_scc_cold(
+    uint32_t body_start, uint32_t body_end,
+    const WfCfgLbl* lbls, uint32_t nlbls,
+    const WfCfgGoto* gotos, uint32_t ngotos,
+    const uint32_t* ret_ends, uint32_t nrets)
+{
+    bool irreducible = false;
+    const uint32_t max_pts = 1u + nlbls + ngotos + nrets;
+    uint32_t* const pts = (uint32_t*)malloc((size_t)max_pts * sizeof(uint32_t));
+    if (pts != NULL)
+    {
+        uint32_t np = 0u;
+        pts[np++] = body_start;
+        for (uint32_t i = 0u; i < nlbls; i += 1u)
+        {
+            pts[np++] = lbls[i].pos;
+        }
+        for (uint32_t i = 0u; i < ngotos; i += 1u)
+        {
+            if (gotos[i].end_pos < body_end)
+            {
+                pts[np++] = gotos[i].end_pos;
+            }
+        }
+        for (uint32_t i = 0u; i < nrets; i += 1u)
+        {
+            if (ret_ends[i] < body_end)
+            {
+                pts[np++] = ret_ends[i];
+            }
+        }
+        // Shell sort pts ascending and deduplicate.
+        for (uint32_t gap = np >> 1; gap > 0u; gap >>= 1)
+        {
+            for (uint32_t i = gap; i < np; i += 1u)
+            {
+                const uint32_t v = pts[i];
+                uint32_t j = i;
+                while (j >= gap && pts[j - gap] > v)
+                {
+                    pts[j] = pts[j - gap];
+                    j -= gap;
+                }
+                pts[j] = v;
+            }
+        }
+        uint32_t nv = 0u;
+        for (uint32_t i = 0u; i < np; i += 1u)
+        {
+            if (nv == 0u || pts[i] != pts[nv - 1u])
+            {
+                pts[nv++] = pts[i];
+            }
+        }
+        if (nv >= 2u)
+        {
+            // Build CSR adjacency list (each node has at most 1 fallthrough + its goto edges).
+            const uint32_t max_edges = nv + ngotos;
+            uint8_t* const no_fall = (uint8_t*)calloc(nv, 1u);
+            uint32_t* const deg = (uint32_t*)calloc(nv + 1u, sizeof(uint32_t));
+            uint32_t* const head = (uint32_t*)calloc(nv + 1u, sizeof(uint32_t));
+            uint32_t* const to = (uint32_t*)malloc((size_t)(max_edges > 0u ? max_edges : 1u) * sizeof(uint32_t));
+            uint32_t* const g_src = (uint32_t*)malloc((size_t)(ngotos > 0u ? ngotos : 1u) * sizeof(uint32_t));
+            uint32_t* const g_dst = (uint32_t*)malloc((size_t)(ngotos > 0u ? ngotos : 1u) * sizeof(uint32_t));
+            if (no_fall != NULL && deg != NULL && head != NULL && to != NULL && g_src != NULL && g_dst != NULL)
+            {
+                for (uint32_t i = 0u; i < nrets; i += 1u)
+                {
+                    uint32_t u = wf_cfg_find_u32_idx(pts, nv, ret_ends[i]);
+                    if (u > 0u)
+                    {
+                        no_fall[u - 1u] = 1u;
+                    }
+                }
+                uint32_t valid_g = 0u;
+                for (uint32_t i = 0u; i < ngotos; i += 1u)
+                {
+                    uint32_t target_v = UINT32_MAX;
+                    for (uint32_t li = 0u; li < nlbls; li += 1u)
+                    {
+                        if (lbls[li].id == gotos[i].target_id)
+                        {
+                            target_v = wf_cfg_find_u32_idx(pts, nv, lbls[li].pos);
+                            break;
+                        }
+                    }
+                    uint32_t u = wf_cfg_find_u32_idx(pts, nv, gotos[i].pos);
+                    if (u >= nv || pts[u] > gotos[i].pos)
+                    {
+                        u = u > 0u ? (u - 1u) : 0u;
+                    }
+                    if (gotos[i].uncond)
+                    {
+                        no_fall[u] = 1u;
+                    }
+                    if (target_v < nv)
+                    {
+                        g_src[valid_g] = u;
+                        g_dst[valid_g] = target_v;
+                        valid_g += 1u;
+                        deg[u] += 1u;
+                    }
+                }
+                for (uint32_t u = 0u; u + 1u < nv; u += 1u)
+                {
+                    if (no_fall[u] == 0u)
+                    {
+                        deg[u] += 1u;
+                    }
+                }
+                for (uint32_t u = 0u; u < nv; u += 1u)
+                {
+                    head[u + 1u] = head[u] + deg[u];
+                }
+                uint32_t* const cur = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
+                if (cur != NULL)
+                {
+                    memcpy(cur, head, (size_t)nv * sizeof(uint32_t));
+                    for (uint32_t u = 0u; u + 1u < nv; u += 1u)
+                    {
+                        if (no_fall[u] == 0u)
+                        {
+                            to[cur[u]++] = u + 1u;
+                        }
+                    }
+                    for (uint32_t i = 0u; i < valid_g; i += 1u)
+                    {
+                        to[cur[g_src[i]]++] = g_dst[i];
+                    }
+
+                    // Iterative Tarjan SCC (zero recursion).
+                    uint32_t* const disc = (uint32_t*)calloc(nv, sizeof(uint32_t));
+                    uint32_t* const low = (uint32_t*)calloc(nv, sizeof(uint32_t));
+                    uint32_t* const scc_id = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
+                    uint32_t* const scc_sz = (uint32_t*)calloc(nv, sizeof(uint32_t));
+                    uint32_t* const tstack = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
+                    uint8_t* const on_tstack = (uint8_t*)calloc(nv, 1u);
+                    uint32_t* const dfs_u = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
+                    uint32_t* const dfs_e = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
+                    uint8_t* const self_loop = (uint8_t*)calloc(nv, 1u);
+                    if (disc != NULL && low != NULL && scc_id != NULL && scc_sz != NULL &&
+                        tstack != NULL && on_tstack != NULL && dfs_u != NULL && dfs_e != NULL && self_loop != NULL)
+                    {
+                        for (uint32_t u = 0u; u < nv; u += 1u)
+                        {
+                            scc_id[u] = UINT32_MAX;
+                            for (uint32_t e = head[u]; e < head[u + 1u]; e += 1u)
+                            {
+                                if (to[e] == u)
+                                {
+                                    self_loop[u] = 1u;
+                                }
+                            }
+                        }
+                        uint32_t timer = 0u;
+                        uint32_t ttop = 0u;
+                        uint32_t nscc = 0u;
+                        // Only vertices reachable from entry node 0 participate in real execution.
+                        uint32_t dtop = 0u;
+                        disc[0] = low[0] = ++timer;
+                        tstack[ttop++] = 0u;
+                        on_tstack[0] = 1u;
+                        dfs_u[dtop] = 0u;
+                        dfs_e[dtop] = head[0];
+                        dtop += 1u;
+                        while (dtop > 0u)
+                        {
+                            const uint32_t u = dfs_u[dtop - 1u];
+                            const uint32_t e = dfs_e[dtop - 1u];
+                            if (e < head[u + 1u])
+                            {
+                                dfs_e[dtop - 1u] = e + 1u;
+                                const uint32_t w = to[e];
+                                if (disc[w] == 0u)
+                                {
+                                    disc[w] = low[w] = ++timer;
+                                    tstack[ttop++] = w;
+                                    on_tstack[w] = 1u;
+                                    dfs_u[dtop] = w;
+                                    dfs_e[dtop] = head[w];
+                                    dtop += 1u;
+                                }
+                                else if (on_tstack[w] != 0u && disc[w] < low[u])
+                                {
+                                    low[u] = disc[w];
+                                }
+                            }
+                            else
+                            {
+                                dtop -= 1u;
+                                if (dtop > 0u)
+                                {
+                                    const uint32_t p = dfs_u[dtop - 1u];
+                                    if (low[u] < low[p])
+                                    {
+                                        low[p] = low[u];
+                                    }
+                                }
+                                if (low[u] == disc[u])
+                                {
+                                    const uint32_t cid = nscc++;
+                                    for (;;)
+                                    {
+                                        const uint32_t w = tstack[--ttop];
+                                        on_tstack[w] = 0u;
+                                        scc_id[w] = cid;
+                                        scc_sz[cid] += 1u;
+                                        if (w == u)
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Count distinct entry vertices per non-trivial reachable SCC.
+                        uint8_t* const is_entry = (uint8_t*)calloc(nv, 1u);
+                        uint32_t* const scc_entries = (uint32_t*)calloc(nscc > 0u ? nscc : 1u, sizeof(uint32_t));
+                        if (is_entry != NULL && scc_entries != NULL)
+                        {
+                            if (scc_id[0] != UINT32_MAX)
+                            {
+                                is_entry[0] = 1u;
+                                scc_entries[scc_id[0]] += 1u;
+                            }
+                            for (uint32_t u = 0u; u < nv; u += 1u)
+                            {
+                                if (scc_id[u] == UINT32_MAX)
+                                {
+                                    continue;
+                                }
+                                for (uint32_t e = head[u]; e < head[u + 1u]; e += 1u)
+                                {
+                                    const uint32_t w = to[e];
+                                    if (scc_id[w] != UINT32_MAX && scc_id[w] != scc_id[u] && is_entry[w] == 0u)
+                                    {
+                                        is_entry[w] = 1u;
+                                        scc_entries[scc_id[w]] += 1u;
+                                    }
+                                }
+                            }
+                            for (uint32_t c = 0u; c < nscc; c += 1u)
+                            {
+                                if (scc_sz[c] > 1u && scc_entries[c] >= 2u)
+                                {
+                                    irreducible = true;
+                                    break;
+                                }
+                            }
+                        }
+                        free(is_entry);
+                        free(scc_entries);
+                    }
+                    free(disc);
+                    free(low);
+                    free(scc_id);
+                    free(scc_sz);
+                    free(tstack);
+                    free(on_tstack);
+                    free(dfs_u);
+                    free(dfs_e);
+                    free(self_loop);
+                    free(cur);
+                }
+            }
+            free(no_fall);
+            free(deg);
+            free(head);
+            free(to);
+            free(g_src);
+            free(g_dst);
+        }
+        free(pts);
+    }
+    return irreducible;
+}
+
+BUSTER_WF_COLD
+static void wf_census_analyze_cfg_cold(
+    const WfTile* tile, uint32_t body_start, uint32_t body_end, WfCfgSummary* out)
+{
+    memset(out, 0, sizeof(*out));
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const uint8_t* const bdepths = tile->brace_depth;
+    const uint8_t* const pdepths = tile->paren_depth;
+
+    uint32_t lbl_cap = 64u;
+    uint32_t goto_cap = 64u;
+    uint32_t ret_cap = 64u;
+    uint32_t nlbls = 0u;
+    uint32_t ngotos = 0u;
+    uint32_t nrets = 0u;
+    WfCfgLbl* lbls = (WfCfgLbl*)malloc((size_t)lbl_cap * sizeof(WfCfgLbl));
+    WfCfgGoto* gotos = (WfCfgGoto*)malloc((size_t)goto_cap * sizeof(WfCfgGoto));
+    uint32_t* ret_ends = (uint32_t*)malloc((size_t)ret_cap * sizeof(uint32_t));
+
+    WfCfgScope scopes[256];
+    uint32_t nscopes = 0u;
+    uint32_t next_loop_bit = 0u;
+    uint64_t active_loop_mask = 0u;
+    bool stmt_start = true;
+    uint8_t prev_k = WF_TOK_LBRACE;
+
+    if (lbls != NULL && gotos != NULL && ret_ends != NULL)
+    {
+        for (uint32_t i = body_start; i < body_end; i += 1u)
+        {
+            const uint8_t k = kinds[i];
+            const uint8_t bd = bdepths[i];
+            const uint8_t pd = pdepths[i];
+
+            if (k == WF_TOK_RBRACE)
+            {
+                while (nscopes > 0u && !scopes[nscopes - 1u].single_stmt && bd < scopes[nscopes - 1u].bdepth)
+                {
+                    const WfCfgScope popped = scopes[--nscopes];
+                    if (popped.kind == 1u || popped.kind == 2u)
+                    {
+                        if (popped.bit_idx < 64u)
+                        {
+                            active_loop_mask &= ~(UINT64_C(1) << popped.bit_idx);
+                        }
+                    }
+                    if (popped.kind == 2u && i + 1u < body_end && kinds[i + 1u] == WF_TOK_KW_WHILE)
+                    {
+                        // Skip trailing `while (cond);` of `do { ... } while (cond);` so it isn't double-counted.
+                        uint32_t q = i + 2u;
+                        if (q < body_end && kinds[q] == WF_TOK_LPAREN)
+                        {
+                            const uint8_t target_pd = pdepths[q];
+                            q += 1u;
+                            while (q < body_end && !(kinds[q] == WF_TOK_RPAREN && pdepths[q] == target_pd - 1u))
+                            {
+                                q += 1u;
+                            }
+                            if (q < body_end)
+                            {
+                                q += 1u;
+                            }
+                            if (q < body_end && kinds[q] == WF_TOK_SEMI)
+                            {
+                                i = q;
+                            }
+                        }
+                    }
+                }
+                while (nscopes > 0u && scopes[nscopes - 1u].single_stmt && bd <= scopes[nscopes - 1u].bdepth)
+                {
+                    const WfCfgScope popped = scopes[--nscopes];
+                    if (popped.kind == 1u || popped.kind == 2u)
+                    {
+                        if (popped.bit_idx < 64u)
+                        {
+                            active_loop_mask &= ~(UINT64_C(1) << popped.bit_idx);
+                        }
+                    }
+                }
+                stmt_start = true;
+                prev_k = k;
+                continue;
+            }
+
+            if (stmt_start && k == WF_TOK_IDENT && i + 1u < body_end && kinds[i + 1u] == WF_TOK_COLON)
+            {
+                if (nlbls == lbl_cap)
+                {
+                    lbl_cap *= 2u;
+                    WfCfgLbl* const nl = (WfCfgLbl*)realloc(lbls, (size_t)lbl_cap * sizeof(WfCfgLbl));
+                    if (nl != NULL)
+                    {
+                        lbls = nl;
+                    }
+                }
+                if (nlbls < lbl_cap)
+                {
+                    lbls[nlbls++] = (WfCfgLbl){
+                        .id = datas[i],
+                        .pos = i,
+                        .loop_mask = active_loop_mask,
+                    };
+                }
+                i += 1u;
+                stmt_start = true;
+                prev_k = WF_TOK_COLON;
+                continue;
+            }
+
+            if (k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT)
+            {
+                // Duff's device: case/default inside a structured loop whose enclosing switch lies outside that loop.
+                int last_loop = -1;
+                int last_switch = -1;
+                for (uint32_t si = 0u; si < nscopes; si += 1u)
+                {
+                    if (scopes[si].kind == 1u || scopes[si].kind == 2u)
+                    {
+                        last_loop = (int)si;
+                    }
+                    else if (scopes[si].kind == 3u)
+                    {
+                        last_switch = (int)si;
+                    }
+                }
+                if (last_switch >= 0 && last_loop > last_switch)
+                {
+                    out->duff_case_into_loop = true;
+                }
+            }
+            else if (k == WF_TOK_KW_FOR || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH)
+            {
+                const bool is_loop = (k != WF_TOK_KW_SWITCH);
+                if (is_loop)
+                {
+                    out->struct_loops += 1u;
+                }
+                uint32_t body_tok = i + 1u;
+                if (k != WF_TOK_KW_DO && body_tok < body_end && kinds[body_tok] == WF_TOK_LPAREN)
+                {
+                    const uint8_t lp_pd = pdepths[body_tok];
+                    body_tok += 1u;
+                    while (body_tok < body_end && !(kinds[body_tok] == WF_TOK_RPAREN && pdepths[body_tok] == lp_pd - 1u))
+                    {
+                        body_tok += 1u;
+                    }
+                    if (body_tok < body_end)
+                    {
+                        body_tok += 1u;
+                    }
+                }
+                if (nscopes < 256u && body_tok < body_end)
+                {
+                    const uint32_t bbit = is_loop ? (next_loop_bit++ & 63u) : 64u;
+                    const bool braced = (kinds[body_tok] == WF_TOK_LBRACE);
+                    scopes[nscopes++] = (WfCfgScope){
+                        .kind = k == WF_TOK_KW_SWITCH ? 3u : (k == WF_TOK_KW_DO ? 2u : 1u),
+                        .bdepth = braced ? bdepths[body_tok] : bd,
+                        .single_stmt = !braced,
+                        .bit_idx = bbit,
+                    };
+                    if (is_loop && bbit < 64u)
+                    {
+                        active_loop_mask |= UINT64_C(1) << bbit;
+                    }
+                }
+                if (k != WF_TOK_KW_DO && body_tok > i + 1u)
+                {
+                    i = body_tok - 1u;
+                }
+                stmt_start = true;
+                prev_k = WF_TOK_RPAREN;
+                continue;
+            }
+            else if (k == WF_TOK_KW_IF && i + 1u < body_end && kinds[i + 1u] == WF_TOK_LPAREN)
+            {
+                uint32_t q = i + 1u;
+                const uint8_t lp_pd = pdepths[q];
+                q += 1u;
+                while (q < body_end && !(kinds[q] == WF_TOK_RPAREN && pdepths[q] == lp_pd - 1u))
+                {
+                    q += 1u;
+                }
+                if (q < body_end)
+                {
+                    i = q;
+                }
+                stmt_start = true;
+                prev_k = WF_TOK_RPAREN;
+                continue;
+            }
+            else if (k == WF_TOK_KW_ELSE)
+            {
+                stmt_start = true;
+                prev_k = WF_TOK_KW_ELSE;
+                continue;
+            }
+            else if (k == WF_TOK_KW_GOTO)
+            {
+                if (i + 1u < body_end && kinds[i + 1u] == WF_TOK_STAR)
+                {
+                    out->computed_gotos += 1u;
+                }
+                else if (i + 1u < body_end && kinds[i + 1u] == WF_TOK_IDENT)
+                {
+                    if (ngotos == goto_cap)
+                    {
+                        goto_cap *= 2u;
+                        WfCfgGoto* const ng = (WfCfgGoto*)realloc(gotos, (size_t)goto_cap * sizeof(WfCfgGoto));
+                        if (ng != NULL)
+                        {
+                            gotos = ng;
+                        }
+                    }
+                    if (ngotos < goto_cap)
+                    {
+                        uint32_t ep = i + 2u;
+                        if (ep < body_end && kinds[ep] == WF_TOK_SEMI)
+                        {
+                            ep += 1u;
+                        }
+                        const bool uncond = (prev_k == WF_TOK_SEMI || prev_k == WF_TOK_LBRACE ||
+                                             prev_k == WF_TOK_RBRACE || prev_k == WF_TOK_COLON);
+                        gotos[ngotos++] = (WfCfgGoto){
+                            .target_id = datas[i + 1u],
+                            .pos = i,
+                            .end_pos = ep,
+                            .loop_mask = active_loop_mask,
+                            .uncond = uncond,
+                        };
+                    }
+                }
+            }
+            else if (k == WF_TOK_KW_RETURN && pd == 0u)
+            {
+                const bool uncond = (prev_k == WF_TOK_SEMI || prev_k == WF_TOK_LBRACE ||
+                                     prev_k == WF_TOK_RBRACE || prev_k == WF_TOK_COLON);
+                if (uncond)
+                {
+                    uint32_t ep = i + 1u;
+                    while (ep < body_end && !(kinds[ep] == WF_TOK_SEMI && pdepths[ep] == 0u))
+                    {
+                        ep += 1u;
+                    }
+                    if (ep < body_end)
+                    {
+                        ep += 1u;
+                    }
+                    if (nrets == ret_cap)
+                    {
+                        ret_cap *= 2u;
+                        uint32_t* const nr = (uint32_t*)realloc(ret_ends, (size_t)ret_cap * sizeof(uint32_t));
+                        if (nr != NULL)
+                        {
+                            ret_ends = nr;
+                        }
+                    }
+                    if (nrets < ret_cap)
+                    {
+                        ret_ends[nrets++] = ep;
+                    }
+                }
+            }
+
+            if (k == WF_TOK_SEMI && pd == 0u)
+            {
+                while (nscopes > 0u && scopes[nscopes - 1u].single_stmt && bd <= scopes[nscopes - 1u].bdepth)
+                {
+                    const WfCfgScope popped = scopes[--nscopes];
+                    if (popped.kind == 1u || popped.kind == 2u)
+                    {
+                        if (popped.bit_idx < 64u)
+                        {
+                            active_loop_mask &= ~(UINT64_C(1) << popped.bit_idx);
+                        }
+                    }
+                }
+                stmt_start = true;
+            }
+            else if (k == WF_TOK_LBRACE || k == WF_TOK_COLON)
+            {
+                stmt_start = true;
+            }
+            else
+            {
+                stmt_start = false;
+            }
+            prev_k = k;
+        }
+
+        for (uint32_t gi = 0u; gi < ngotos; gi += 1u)
+        {
+            for (uint32_t li = 0u; li < nlbls; li += 1u)
+            {
+                if (lbls[li].id == gotos[gi].target_id)
+                {
+                    if (lbls[li].pos < gotos[gi].pos)
+                    {
+                        out->bwd_gotos += 1u;
+                    }
+                    else
+                    {
+                        out->fwd_gotos += 1u;
+                    }
+                    if ((lbls[li].loop_mask & ~gotos[gi].loop_mask) != 0u)
+                    {
+                        out->goto_into_loop = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if (out->bwd_gotos > 0u && nlbls > 0u)
+        {
+            out->multi_entry_scc = wf_cfg_has_multi_entry_scc_cold(body_start, body_end, lbls, nlbls, gotos, ngotos, ret_ends, nrets);
+        }
+    }
+    free(lbls);
+    free(gotos);
+    free(ret_ends);
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_census_func_scan_cold(
-    WfEngine* eng, uint32_t body_start, uint32_t body_end, uint32_t nlocals, uint32_t nparams)
+    WfEngine* eng, uint32_t fn_id, uint32_t body_start, uint32_t body_end,
+    uint32_t nlocals, uint32_t nparams, uint32_t mop_delta)
 {
     WfCensus* const c = eng->census;
     if (!(c == NULL || body_end < body_start))
@@ -7401,6 +8065,69 @@ static void wf_census_func_scan_cold(
         c->funcs_total += 1u;
         c->toks_func_body += blen;
         c->params_total += nparams;
+        c->fn_total_mops += mop_delta;
+
+        WfCfgSummary cfg;
+        wf_census_analyze_cfg_cold(tile, body_start, body_end, &cfg);
+        const bool irred = cfg.duff_case_into_loop || cfg.goto_into_loop || cfg.multi_entry_scc;
+        const bool is_acyclic = (cfg.struct_loops == 0u && cfg.bwd_gotos == 0u && cfg.computed_gotos == 0u && !irred);
+        const uint64_t exp_calls = c->cur_fn_explicit_calls;
+        const uint64_t imp_calls = c->cur_fn_implicit_calls;
+        const bool is_leaf = (exp_calls == 0u && imp_calls == 0u);
+        if (cfg.struct_loops > 0u)
+        {
+            c->fn_with_struct_loop += 1u;
+        }
+        if (cfg.fwd_gotos > 0u)
+        {
+            c->fn_with_fwd_goto += 1u;
+        }
+        if (cfg.bwd_gotos > 0u)
+        {
+            c->fn_with_bwd_goto += 1u;
+            if (cfg.struct_loops == 0u)
+            {
+                c->fn_bwd_goto_no_struct_loop += 1u;
+            }
+        }
+        if (cfg.computed_gotos > 0u)
+        {
+            c->fn_with_computed_goto += 1u;
+        }
+        if (irred)
+        {
+            c->fn_irreducible_goto_duff += 1u;
+        }
+        if (is_acyclic)
+        {
+            c->fn_acyclic += 1u;
+        }
+        if (is_leaf)
+        {
+            c->fn_leaf_true += 1u;
+        }
+        else if (exp_calls == 0u && imp_calls > 0u)
+        {
+            c->fn_leaf_explicit_only += 1u;
+        }
+        if (is_acyclic && is_leaf)
+        {
+            c->fn_acyclic_leaf += 1u;
+        }
+        if (c->fn_tsv_fp != NULL)
+        {
+            const uint8_t* const fn_str = wf_ident_ptr(eng, fn_id);
+            const uint32_t fn_len = eng->ident_str_len[fn_id];
+            const char* const unit = c->cur_unit_name != NULL ? c->cur_unit_name : "";
+            fprintf((FILE*)c->fn_tsv_fp,
+                    "%s\t%.*s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%llu\t%llu\t%u\n",
+                    unit, (int)fn_len, (const char*)fn_str,
+                    blen, nparams, nlocals, mop_delta,
+                    cfg.struct_loops, cfg.fwd_gotos, cfg.bwd_gotos, cfg.computed_gotos,
+                    irred ? 1u : 0u, is_acyclic ? 1u : 0u,
+                    (unsigned long long)exp_calls, (unsigned long long)imp_calls,
+                    is_leaf ? 1u : 0u);
+        }
 
         uint32_t fb = 7u;
         if (blen <= 32u)
