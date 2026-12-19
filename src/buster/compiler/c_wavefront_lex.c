@@ -14,6 +14,14 @@
 
 #define BUSTER_WF_CLS_DUP 0x40u
 
+// Bytes a plain 3-byte character constant may hold between its quotes: ASCII other than a quote (an empty or '''
+// constant, #5419), a backslash, which starts an escape, and a physical line end. A byte above 0x7f is a signed
+// char, not UTF-8, and takes the rare path too (#5451).
+static const uint8_t wf_char3_mid_lut[256] = {
+    [0x00 ... 0x09] = 1u, [0x0b ... 0x0c] = 1u, [0x0e ... 0x26] = 1u,
+    [0x28 ... 0x5b] = 1u, [0x5d ... 0x7f] = 1u,
+};
+
 static const uint8_t wf_ascii_lut_lo[64] __attribute__((aligned(64))) = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -4381,9 +4389,8 @@ static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len
 // source character are their code point; an unknown escape is its character. A plain constant of one character is
 // that char (signed) as an int, of more its bytes, the last four of them, in an int. Where clang refuses the constant
 // (an escape or a character too large for its type, a bad universal character name, an empty constant, several
-// characters in a prefixed one, u8 before C23), the unit fails with clang's reason. A constant cut short by a newline
-// or the end keeps the old reading, its first character up to the next quote, as the preprocessor tolerates it in
-// text it never evaluates.
+// characters in a prefixed one, u8 before C23, or one cut short by a newline or the end), the unit fails with
+// clang's reason.
 BUSTER_WF_PRESERVE_COLD
 static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len)
 {
@@ -4398,7 +4405,7 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
     uint64_t first_end = pos + 1u;
     // A splice (#5312) may cut the constant anywhere, an escape's digits included; each read skips them.
     uint64_t p = wf_spl_skip(src, pos + 1u, len);
-    while (p < len && src[p] != '\'' && src[p] != '\n')
+    while (p < len && src[p] != '\'' && src[p] != '\n' && src[p] != '\r')
     {
         const uint32_t c = src[p];
         uint32_t unit = c;
@@ -4493,7 +4500,8 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
     WfCharConst result = { .end = p + 1u, .value = 0u, .ty = 0u };
     if (p >= len || src[p] != '\'')
     {
-        // Cut short: the reading wf_scan_char always gave such text, the first character up to the next quote.
+        // Cut short by a newline or the end: refuse it, while keeping a safe end and value for callers that go on.
+        wf_fail_cold(eng, "missing terminating ' character");
         uint64_t q = first_end;
         while (q < len && src[q] != '\'')
         {
@@ -4640,13 +4648,14 @@ static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t 
             p = len;
         }
     }
-    else if (p < len)
+    else if (p < len && wf_char3_mid_lut[src[p]] != 0u)
     {
-        // A lone byte above 0x7f is not UTF-8: a plain constant takes it as a signed char, as clang does.
+        // A lone byte above 0x7f, a quote or a raw line end is not a plain 3-byte constant: the cold path decodes it.
         val = (uint32_t)(int32_t)(int8_t)src[p];
         p += 1u;
     }
-    if (BUSTER_LIKELY(p < len && src[p] == '\''))
+    // A quote in the opening position is an empty constant or the first quote of '''; the cold path refuses it.
+    if (BUSTER_LIKELY(p < len && src[p] == '\'' && src[pos + 1u] != '\''))
     {
         *out_val = val;
         result = p + 1u;
@@ -5854,13 +5863,13 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                             }
                         }
                     }
-                    // One byte between quotes, other than a backslash, which starts an escape, and a byte above
-                    // 0x7f, a negative plain char ((byte ^ '\\') as an int8_t is 0 or negative for exactly those),
-                    // and the quote not after a word character, which may be its prefix (L, u, U, u8): the rare path
-                    // takes those and decodes a prefix with its constant (#5451). A quote in lane 0 may follow a
-                    // word character at the end of the previous block, so it takes the rare path too.
+                    // One byte between quotes, other than a backslash, which starts an escape, a quote (an empty or
+                    // ''' constant), a physical line end, or a byte above 0x7f, a negative plain char, and the quote
+                    // not after a word character, which may be its prefix (L, u, U, u8): the rare path takes those
+                    // and decodes a prefix with its constant (#5419, #5451). A quote in lane 0 may follow a word
+                    // character at the end of the previous block, so it takes the rare path too.
                     else if (sc == '\'' && sp - 1u < 61u && ((word >> (sp - 1u)) & 1u) == 0u && pos + sp + 2u < len &&
-                             (int8_t)(src[pos + sp + 1u] ^ '\\') > 0 && src[pos + sp + 2u] == '\'')
+                             wf_char3_mid_lut[src[pos + sp + 1u]] != 0u && src[pos + sp + 2u] == '\'')
                     {
                         sp_lit_off = (uint32_t)(pos + sp);
                         sp_lit_aux = (uint32_t)src[pos + sp + 1u];

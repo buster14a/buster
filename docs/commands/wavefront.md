@@ -583,8 +583,10 @@ compiled them all.
     elements read it zero-extended), so a negative one, `'\377'`, is an `int` `WF_TOK_INT64`. `check.sh` also
     compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
     its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
-    and unused macro bodies holding them, which compile. Verified against clang and at every tile target from 16 to
-    80.
+    and unused macro bodies holding them, which compile. An empty constant, `'''` (a quote between quotes), a raw
+    newline between quotes, or a constant cut short at a newline or the end fails with a diagnostic in code, macro
+    bodies and `#if`, while an unused macro body or skipped group keeps it; the 3-byte path's `wf_char3_mid_lut`
+    sends those shapes to the rare path. Verified against clang and at every tile target from 16 to 80.
   - `char_residual.c` ([#5451](https://github.com/buster14a/buster/issues/5451)): `u'a'` and `U'a'` in expressions,
     `sizeof`, `_Generic`, case labels, static initializers, enumerators and `#if`. The lexer's 3-byte path
     (`wf_lex_tile_core`) takes one byte between quotes only when the quote follows no word character, so a prefixed
