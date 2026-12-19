@@ -76,6 +76,9 @@
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
 # member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
+# memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
+# offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
+# unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -113,6 +116,7 @@ lit_prefix
 literals
 local_init
 macro_nest
+memb_sat
 narrow_cast
 nested_regs
 paren_depth
@@ -139,6 +143,7 @@ two_phase
 ucn
 uint_fold
 unity
+unity_grow
 wide
 zero_fill
 "
@@ -743,6 +748,14 @@ elif ! timeout 30 "$cc" -c -w -I"$out/t1m_grow" "$out/t1m_grow/unity_grow.c" -o 
      ! cmp -s "$out/t1m_grow/out-wf.txt" "$out/t1m_grow/out-clang.txt" || \
      [ "$(cat "$out/t1m_grow/out-wf.txt")" != "212996" ]; then
     echo "t1m_grow: >50K medium-ident unity T1M grow check failed ($(head -1 "$out/t1m_grow/wf.txt"))"
+    bad=$((bad + 1))
+fi
+# Batch compile of unity_grow.c starts at batch inl_tok_cap=4096 / inl_def_cap=256 and must grow the packed
+# deferred store via wf_grow_inl_cold to produce a byte-identical object to the single-TU compile (#5487).
+mkdir -p "$out/unity_grow_batch"
+if ! (cd "$out/unity_grow_batch" && timeout 30 "$cc" -c -w "$here/literals.c" "$here/unity_grow.c" 2> "$out/unity_grow_batch/wf.txt") || \
+   ! cmp -s "$out/unity_grow_batch/unity_grow.o" "$out/unity_grow-wf.o"; then
+    echo "unity_grow: batch compile across wf_grow_inl_cold failed or differed from single-TU object ($(head -1 "$out/unity_grow_batch/wf.txt" 2>/dev/null || true))"
     bad=$((bad + 1))
 fi
 # #line line-number arithmetic saturates at INT32_MAX instead of signed overflow (#5527). clang extends past

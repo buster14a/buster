@@ -604,6 +604,10 @@ static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks
                 {
                     memcpy(nd, eng->inl_data, (size_t)eng->inl_data_used * sizeof(uint32_t));
                 }
+                if (eng->inl_data_used + 16u <= ncap)
+                {
+                    memset(nd + eng->inl_data_used, 0, 16u * sizeof(uint32_t));
+                }
                 if (eng->inl_tok_used > 0u)
                 {
                     memcpy(nk, eng->inl_kind, eng->inl_tok_used);

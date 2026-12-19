@@ -461,14 +461,20 @@ compiled them all.
     call a function that has no definition, so the link fails if one is emitted. Two more are marked `used`,
     on the definition and on a separate declaration, and `check.sh` looks for both in the object where `nm` is
     installed. Verified at every tile target from 16 to 80.
-  - `lazy_member.c` ([#5487](https://github.com/buster14a/buster/issues/5487)): lazy per-struct `eng->members`
-    indexing (`BUSTER_WF_STRUCT_MEMBERS_INDEXED`, `BUSTER_WF_MEMB_SMALL_LIMIT = 4`). `wf_member_insert` appends
-    to `eng->struct_fields` and pre-warms `member_l1` (`64 KiB`) while deferring `512 KiB` `eng->members` hash
-    probing until a `member_l1` miss on a complete struct with more than 4 fields (`wf_member_lookup_unindexed_cold`,
-    scanning `<= 4`-field structs inline and indexing larger structs once in 8-wide prefetched batches). Exercises
+  - `lazy_member.c`, `memb_sat.c`, `unity_grow.c` ([#5487](https://github.com/buster14a/buster/issues/5487)): lazy
+    per-struct `eng->members` indexing (`BUSTER_WF_STRUCT_MEMBERS_INDEXED`, `BUSTER_WF_MEMB_SMALL_LIMIT = 4`).
+    `wf_member_insert` appends to `eng->struct_fields` and pre-warms `member_l1` (`64 KiB`) while deferring
+    `512 KiB` `eng->members` hash probing until a `member_l1` miss on a complete struct with more than 4 fields
+    (`wf_member_lookup_unindexed_cold`, scanning `<= 4`-field structs inline and setting
+    `BUSTER_WF_STRUCT_MEMBERS_INDEXED` only after every field fits within 128 probes; any indexed miss or
+    saturation falls back to `eng->struct_fields` via `wf_member_list_lookup_cold`). `lazy_member.c` exercises
     `<= 4` and `> 4` field structs across two waves of 4,992 filler struct fields forcing `member_l1` eviction,
     designated initializers (`wf_member_lookup_l2_fi`), anonymous struct/union flattening, and
-    `__attribute__((packed))` with bit-fields. Verified against clang and at every tile target from 16 to 80.
+    `__attribute__((packed))` with bit-fields (verified against clang at every tile target from 16 to 80);
+    `memb_sat.c` saturates the 32,768-slot `eng->members` table with 42,000 struct fields (600 × 70) and checks
+    offsets after `member_l1` eviction across pre-, boundary-, and post-saturation structs; `unity_grow.c` grows
+    the packed deferred inline store across `wf_grow_inl_cold` (initial batch caps 4,096 dwords / 256 defs) and
+    verifies batch == single-TU object parity and sanitizer cleanliness under ASan+UBSan+LSan and MSan.
   - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
     (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
     constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full

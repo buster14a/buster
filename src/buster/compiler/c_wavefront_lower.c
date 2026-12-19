@@ -845,9 +845,11 @@ static inline __attribute__((always_inline)) void wf_member_l1_put(
 }
 
 #define BUSTER_WF_MEMB_SMALL_LIMIT 4u
+#define BUSTER_WF_MEMB_MAX_PROBES 128u
+#define BUSTER_WF_MEMB_SATURATED 2050u
 
 BUSTER_WF_COLD_OZ
-static void wf_member_hash_insert_cold(
+static bool wf_member_hash_insert_cold(
     WfEngine* eng, uint32_t fkey, uint32_t byte_off, uint32_t field_type, uint32_t fi)
 {
     bool done = false;
@@ -855,7 +857,7 @@ static void wf_member_hash_insert_cold(
     uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
     uint32_t ins_w = 0u;
     bool ins_empty = false;
-    for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_SETS; p += 1u)
+    for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
     {
         WfMemberSet* const set = eng->members + idx;
         for (uint32_t w = 0u; w < 4u; w += 1u)
@@ -870,7 +872,7 @@ static void wf_member_hash_insert_cold(
                     {
                         eng->memb_dirty_sets[eng->memb_dirty_count++] = (uint16_t)idx;
                     }
-                    else
+                    else if (eng->memb_dirty_count < 2049u)
                     {
                         eng->memb_dirty_count = 2049u;
                     }
@@ -888,10 +890,15 @@ static void wf_member_hash_insert_cold(
             idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
         }
     }
-    if (BUSTER_UNLIKELY(done && eng->last_pre_ent != NULL))
+    if (BUSTER_UNLIKELY(!done))
+    {
+        eng->memb_dirty_count = BUSTER_WF_MEMB_SATURATED;
+    }
+    else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
     {
         wf_pre_undo_memb_cold(eng, idx, ins_w, ins_empty);
     }
+    return done;
 }
 
 // Append a field to eng->struct_fields and pre-warm direct-mapped member_l1, deferring 512 KiB eng->members
@@ -941,9 +948,10 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
         const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, field_type, (int32_t)byte_off);
         wf_member_l1_put(eng, h, fkey, pv, fi);
-        if (BUSTER_UNLIKELY((si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u))
+        if (BUSTER_UNLIKELY((si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u &&
+                             eng->memb_dirty_count != BUSTER_WF_MEMB_SATURATED))
         {
-            wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+            (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
         }
     }
     else
@@ -969,7 +977,7 @@ static void wf_member_update_cold(
         bool done = false;
         uint32_t fi = field_idx;
         uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
-        for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_SETS; p += 1u)
+        for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
         {
             WfMemberSet* const set = eng->members + idx;
             for (uint32_t w = 0u; w < 4u; w += 1u)
@@ -985,7 +993,7 @@ static void wf_member_update_cold(
                 }
                 if (set->full_key[w] == 0u)
                 {
-                    wf_member_l1_put(eng, h, fkey, pv, 0u);
+                    wf_member_l1_put(eng, h, fkey, pv, field_idx);
                     done = true;
                     break;
                 }
@@ -1017,8 +1025,50 @@ static inline __attribute__((always_inline)) void wf_ensure_struct_parsed(WfEngi
     }
 }
 
+// Authoritative struct_fields list scan fallback used when eng->members is saturated or an indexed probe misses.
+BUSTER_WF_COLD_OZ
+static WfVal wf_member_list_lookup_cold(WfEngine* eng, uint32_t sid, uint32_t fkey, uint32_t* out_fi)
+{
+    const uint32_t want_fid = fkey & 0x7ffffu;
+    const WfStructInfo* const si = &eng->structs[sid];
+    const WfStructField* const sfs = eng->struct_fields;
+    uint32_t fi = si->first_field;
+    uint32_t match_fi = 0u;
+    uint32_t match_bo = 0u;
+    uint32_t match_ty = 0u;
+    while (fi != 0u)
+    {
+        const WfStructField* const sf = sfs + fi;
+        if ((sf->field_id & 0x7ffffu) == want_fid)
+        {
+            match_fi = fi;
+            match_bo = sf->byte_off;
+            match_ty = sf->field_type;
+        }
+        fi = sf->next_field;
+    }
+    WfVal result;
+    if (BUSTER_LIKELY(match_fi != 0u))
+    {
+        const WfVal pv = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, match_ty, (int32_t)match_bo);
+        if (BUSTER_LIKELY((si->complete & 1u) != 0u))
+        {
+            wf_member_l1_put(eng, fkey * UINT32_C(0x9e3779b1), fkey, pv, match_fi);
+        }
+        *out_fi = match_fi;
+        result = pv;
+    }
+    else
+    {
+        *out_fi = 0u;
+        result = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
+    }
+    return result;
+}
+
 // Resolve a member_l1 miss for a struct not yet indexed in eng->members: scan <=4-field structs inline without
 // touching eng->members, and lazily index larger complete structs once with 8-wide MAB prefetching (#5487).
+// BUSTER_WF_STRUCT_MEMBERS_INDEXED is set only after every field fits within BUSTER_WF_MEMB_MAX_PROBES.
 BUSTER_WF_COLD_OZ
 static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint32_t* out_fi)
 {
@@ -1048,16 +1098,11 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
 
     if (fi != 0u)
     {
-        if (BUSTER_LIKELY((si->complete & 1u) != 0u))
+        if (BUSTER_LIKELY((si->complete & 1u) != 0u && eng->memb_dirty_count != BUSTER_WF_MEMB_SATURATED))
         {
-            if (sid <= eng->pre_hwm_struct)
-            {
-                wf_pre_undo_struct_cold(eng, sid);
-            }
-            si->overlap_flags |= BUSTER_WF_STRUCT_MEMBERS_INDEXED;
-
+            bool all_ok = true;
             uint32_t cur = si->first_field;
-            while (cur != 0u)
+            while (cur != 0u && all_ok)
             {
                 uint32_t batch_fi[8];
                 uint32_t batch_fk[8];
@@ -1082,7 +1127,33 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
                 for (uint32_t bi = 0u; bi < nb; bi += 1u)
                 {
                     const WfStructField* const sf = sfs + batch_fi[bi];
-                    wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi]);
+                    if (BUSTER_UNLIKELY(!wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi])))
+                    {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (BUSTER_LIKELY(all_ok))
+            {
+                if (sid <= eng->pre_hwm_struct)
+                {
+                    wf_pre_undo_struct_cold(eng, sid);
+                }
+                si->overlap_flags |= BUSTER_WF_STRUCT_MEMBERS_INDEXED;
+            }
+            else
+            {
+                while (cur != 0u)
+                {
+                    const WfStructField* const sf = sfs + cur;
+                    if ((sf->field_id & 0x7ffffu) == want_fid)
+                    {
+                        match_fi = cur;
+                        match_bo = sf->byte_off;
+                        match_ty = sf->field_type;
+                    }
+                    cur = sf->next_field;
                 }
             }
         }
@@ -1148,7 +1219,7 @@ static WfVal wf_member_lookup_l2(WfEngine* eng, uint32_t fkey)
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
         uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
 
-        for (uint32_t p = 0u; p < 128u; p += 1u)
+        for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
         {
             const WfMemberSet* const set = eng->members + idx;
             const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
@@ -1170,7 +1241,15 @@ static WfVal wf_member_lookup_l2(WfEngine* eng, uint32_t fkey)
         }
         if (!done)
         {
-            result = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
+            if (BUSTER_LIKELY(sid != 0u && sid <= eng->struct_count))
+            {
+                uint32_t unused_fi = 0u;
+                result = wf_member_list_lookup_cold(eng, sid, fkey, &unused_fi);
+            }
+            else
+            {
+                result = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
+            }
         }
     }
     return result;
@@ -1195,7 +1274,7 @@ static WfVal wf_member_lookup_l2_fi(WfEngine* eng, uint32_t fkey, uint32_t* out_
         const uint32_t h = fkey * UINT32_C(0x9e3779b1);
         uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
 
-        for (uint32_t p = 0u; p < 128u; p += 1u)
+        for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
         {
             const WfMemberSet* const set = eng->members + idx;
             const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
@@ -1219,8 +1298,15 @@ static WfVal wf_member_lookup_l2_fi(WfEngine* eng, uint32_t fkey, uint32_t* out_
         }
         if (!done)
         {
-            *out_fi = 0u;
-            result = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
+            if (BUSTER_LIKELY(sid != 0u && sid <= eng->struct_count))
+            {
+                result = wf_member_list_lookup_cold(eng, sid, fkey, out_fi);
+            }
+            else
+            {
+                *out_fi = 0u;
+                result = wf_val_pack(0u, BUSTER_WF_VAL_LVAL, wf_ty_scalar(2u, false), 0);
+            }
         }
     }
     return result;
