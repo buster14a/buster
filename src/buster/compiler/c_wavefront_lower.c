@@ -23258,11 +23258,12 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
     {
         p += 1u;
     }
-    else if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN)
+    else if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN && kinds[p] != WF_TOK_COMMA)
     {
         dv = wf_eval_const_expr_cold(eng, p, count, &p);
     }
-    if (p < count && kinds[p] == WF_TOK_RBRACKET)
+    bool closed = (p < count && kinds[p] == WF_TOK_RBRACKET);
+    if (closed)
     {
         p += 1u;
     }
@@ -23272,7 +23273,7 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
         while (p < count && depth != 0u)
         {
             const uint8_t k = kinds[p];
-            if (k == WF_TOK_RPAREN || k == WF_TOK_SEMI)
+            if (k == WF_TOK_COMMA || k == WF_TOK_RPAREN || k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE)
             {
                 depth = 0u;
             }
@@ -23285,10 +23286,18 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
                 else if (k == WF_TOK_RBRACKET)
                 {
                     depth -= 1u;
+                    if (depth == 0u)
+                    {
+                        closed = true;
+                    }
                 }
                 p += 1u;
             }
         }
+    }
+    if (!closed)
+    {
+        wf_fail_cold(eng, "array parameter has no closing ']'");
     }
     *pos_io = p;
     return dv > 0 ? wf_array_dim(eng, dv) : 0u;

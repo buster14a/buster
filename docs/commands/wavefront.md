@@ -393,8 +393,10 @@ compiled them all.
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
     pointer-to-array brackets, and `[*]` / `[const *]` VLA prototypes. `wf_parse_param_array_extent_cold` consumes
     leading qualifiers and `*` and advances to the matching `]`, so each array parameter stays one decayed pointer
-    and later scalar, SSE and stack-passed parameters keep their SysV AMD64 registers and slots. Verified against
-    clang at every tile target from 16 to 80 and under ASan+UBSan in `san`.
+    and later scalar, SSE and stack-passed parameters keep their SysV AMD64 registers and slots. A bracket left
+    unclosed before `,`, `)`, `;`, `{` or `}` is refused with `array parameter has no closing ']'` instead of
+    swallowing the next parameter. Verified against clang at every tile target from 16 to 80 and under ASan+UBSan
+    in `san`.
   - `narrow_cast.c` ([#5449](https://github.com/buster14a/buster/issues/5449)): casts to integer types narrower
     than 64 bits in constant expressions, in `long`, `long long`, `unsigned long`, `short` and `int` arrays
     (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand

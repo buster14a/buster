@@ -72,7 +72,8 @@
 # uint_fold.c folds unsigned and 64-bit integer constant expressions in static initializers, case labels, enumerators
 # and array sizes with C's types, and matches case values outside int32_t in a long switch (#5495).
 # array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
-# creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531).
+# creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
+# array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -895,6 +896,15 @@ status=0
 "$cc" -c -w "$out/brace_limit_first.c" -o "$out/brace_limit_first.o" 2> "$out/brace_limit_first.txt" || status=$?
 if [ "$status" -eq 0 ] || ! grep -qF "braces nested 255 or more levels deep" "$out/brace_limit_first.txt" || grep -qF "unmatched closing" "$out/brace_limit_first.txt"; then
     echo "brace depth and closer: limit followed by unmatched '}' was not reported as the first fault (exit $status)"
+    closer_bad=$((closer_bad + 1))
+fi
+# An unclosed array-parameter bracket is diagnosed instead of swallowing the next parameter (#5531).
+printf 'int f(int a, const unsigned char t[static 16, int b) { return a + b; }\n' > "$out/array_param_unclosed.c"
+if ! "$clang" -w -c "$out/array_param_unclosed.c" -o "$out/array_param_unclosed.o" 2> /dev/null; then :; else echo "array_param_unclosed: clang accepts it"; closer_bad=$((closer_bad + 1)); fi
+status=0
+"$cc" -c -w "$out/array_param_unclosed.c" -o "$out/array_param_unclosed.o" 2> "$out/array_param_unclosed.txt" || status=$?
+if [ "$status" -eq 0 ] || ! grep -qF "array parameter has no closing ']'" "$out/array_param_unclosed.txt"; then
+    echo "array_param_unclosed: not refused with its diagnostic (exit $status)"
     closer_bad=$((closer_bad + 1))
 fi
 stripe=0
