@@ -322,7 +322,7 @@ static int wf_cc_main(int argc, char** argv)
                 {
                     if (fi != 0u)
                     {
-                        if (eng.batch_mode && !eng.pre_pool_off)
+                        if (wf_pre_pool_active(&eng))
                         {
                             eng.deferred_warm_reset = true;
                         }

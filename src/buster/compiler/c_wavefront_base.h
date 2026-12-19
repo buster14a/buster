@@ -3541,8 +3541,12 @@ struct WfPrePool
     uint32_t full;
     uint32_t stale;
     uint32_t far_source;
+    uint32_t batch_first_sight;
+    uint32_t batch_restored;
+    uint32_t breaker_trips;
     uint32_t reason_count;
     bool any_hoisted;
+    bool breaker_tripped;
     const char* reasons[BUSTER_WF_PRE_MAX_REASONS];
     uint32_t reason_hits[BUSTER_WF_PRE_MAX_REASONS];
     uint64_t hdr_tested_bloom[BUSTER_WF_PRE_BLOOM_WORDS];
@@ -3552,6 +3556,11 @@ struct WfPrePool
     WfPreEntry entries[BUSTER_WF_PRE_MAX_ENTRIES];
     WfPreSticky sticky;
 };
+
+static inline bool wf_pre_pool_active(const WfEngine* eng)
+{
+    return eng->batch_mode && !eng->pre_pool_off && (eng->pre_pool == NULL || !eng->pre_pool->breaker_tripped);
+}
 
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
 static void wf_pre_undo_sym_cold(WfEngine* eng, uint32_t id, uint32_t val)

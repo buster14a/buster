@@ -448,4 +448,58 @@ done
 echo "triv5216 partial-prefix filter fixtures: $tbad of 4 comparisons differ from alone"
 [ "$tbad" -eq 0 ]
 
+# Adaptive small-batch breaker (#5216 / #5537 review): a 20-unit mixed batch (16 distinct full preambles
+# followed by a 4-unit repeated-header tail) trips the per-batch breaker after 16 unseen preambles with
+# 0 restores, trading off the late repeated tail. In --bench-batch, clearing the pool at each batch
+# boundary resets the breaker so it trips again during every timed repetition (while --no-preamble-pool
+# remains an independent CLI opt-out).
+mkdir -p "$out/brk/batch" "$out/brk/batch_nopre" "$out/brk/alone"
+cat > "$out/brk/brk_tail.h" <<'EOF'
+#ifndef BRK_TAIL_H
+#define BRK_TAIL_H
+struct BrkPair { int a; int b; };
+extern int brk_tail_ext(struct BrkPair p);
+#define BRK_T1 11
+#define BRK_T2 22
+#endif
+EOF
+bunits=""
+i=1
+while [ "$i" -le 16 ]; do
+    printf '#ifndef BRK_U_%s_H\n#define BRK_U_%s_H\n#define BRK_U_%s %s\nextern int brk_u_%s_ext(int x);\n#endif\n' "$i" "$i" "$i" "$i" "$i" > "$out/brk/brk_u_$i.h"
+    printf '#include "brk_u_%s.h"\nint brk_fn_%s(int x) { return brk_u_%s_ext(x + BRK_U_%s); }\n' "$i" "$i" "$i" "$i" > "$out/brk/b$i.c"
+    bunits="$bunits $out/brk/b$i.c"
+    i=$((i + 1))
+done
+while [ "$i" -le 20 ]; do
+    printf '#include "brk_tail.h"\nint brk_fn_%s(int x) { struct BrkPair p = { x + BRK_T1, BRK_T2 + %s }; return brk_tail_ext(p); }\n' "$i" "$i" > "$out/brk/b$i.c"
+    bunits="$bunits $out/brk/b$i.c"
+    i=$((i + 1))
+done
+"$wf" --bench-batch 2 "-I$out/brk" -- $bunits > "$out/brk/bench_batch.txt"
+grep "preamble pool:" "$out/brk/bench_batch.txt"
+grep -q "restored=0 " "$out/brk/bench_batch.txt"
+grep -q "captured=0 " "$out/brk/bench_batch.txt"
+grep -q "first_sight=48 " "$out/brk/bench_batch.txt"
+grep -q "breaker_trips=3 " "$out/brk/bench_batch.txt"
+"$wf" --bench-batch 1 --no-preamble-pool "-I$out/brk" -- $bunits > "$out/brk/bench_nopre.txt"
+grep -q "preamble pool: off" "$out/brk/bench_nopre.txt"
+(cd "$out/brk/batch" && "$cc" --preamble-stats -c -w "-I$out/brk" $bunits) 2> "$out/brk/stats.txt"
+cat "$out/brk/stats.txt"
+grep -q "restored=0 " "$out/brk/stats.txt"
+grep -q "captured=0 " "$out/brk/stats.txt"
+grep -q "first_sight=16 " "$out/brk/stats.txt"
+grep -q "breaker_trips=1 " "$out/brk/stats.txt"
+(cd "$out/brk/batch_nopre" && "$cc" --no-preamble-pool -c -w "-I$out/brk" $bunits)
+bbad=0
+i=1
+while [ "$i" -le 20 ]; do
+    (cd "$out/brk/alone" && "$cc" -c -w "-I$out/brk" "$out/brk/b$i.c")
+    if ! cmp -s "$out/brk/batch/b$i.o" "$out/brk/alone/b$i.o"; then echo "brk5216 batch differs: b$i.c"; bbad=$((bbad + 1)); fi
+    if ! cmp -s "$out/brk/batch_nopre/b$i.o" "$out/brk/alone/b$i.o"; then echo "brk5216 batch_nopre differs: b$i.c"; bbad=$((bbad + 1)); fi
+    i=$((i + 1))
+done
+echo "brk5216 adaptive breaker fixtures: $bbad of 40 comparisons differ from alone"
+[ "$bbad" -eq 0 ]
+
 
