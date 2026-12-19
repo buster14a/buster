@@ -743,7 +743,9 @@ compiled them all.
   - `line.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): direct and macro-expanded `#line` operands
     are parsed as decimal digit sequences from their full expanded spelling, so leading-zero spellings (`0007`,
     `0010`, `0009`, and a 70-zero operand) set lines 7, 10 and 9 rather than octal values or pp-numbers, matching
-    clang.
+    clang. `line_sat.c` ([#5527](https://github.com/buster14a/buster/issues/5527)): a huge `#line` operand clamps to
+    `INT32_MAX`, and moving across later newlines saturates there instead of overflowing signed `int32_t`
+    `line_num`; subtraction clamps at `INT32_MIN`.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
     integer or character constant from a replacement list) keeps its exact spelling at every macro level. The pool

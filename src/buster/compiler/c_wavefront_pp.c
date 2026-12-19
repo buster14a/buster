@@ -381,12 +381,16 @@ static int32_t wf_pp_line_at_off_cold(WfEngine* eng, uint32_t off)
     }
     if (off >= fr->line_off)
     {
-        fr->line_num += (int32_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off);
+        // A #line number can already be INT32_MAX (#5448); moving across newlines saturates instead of overflowing
+        // (#5527).
+        const int64_t next = (int64_t)fr->line_num + (int64_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off);
+        fr->line_num = next > INT32_MAX ? INT32_MAX : (int32_t)next;
         fr->line_off = off;
     }
     else
     {
-        fr->line_num -= (int32_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off);
+        const int64_t next = (int64_t)fr->line_num - (int64_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off);
+        fr->line_num = next < INT32_MIN ? INT32_MIN : (int32_t)next;
         fr->line_off = off;
     }
     return fr->line_num > 0 ? fr->line_num : 1;
