@@ -1047,7 +1047,10 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
 - **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
   the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
-  unmatched `pop` fails. Clang maps `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
+  unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with
+  trailing tokens (its ignored-pragmas warnings), leaving the stack unchanged; `wf_pp_pragma_object_cold` validates the
+  whole `push(name)` operand and trailing whitespace before emitting a token and likewise ignores the rest. Clang maps
+  `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
   `STV_PROTECTED` and `push(default)` to `STV_DEFAULT`; `pop` restores the previous visibility. At file scope, the
   first non-default visibility a declaration gives an identifier sticks in bits 5-6 of `ident_ty_extra` (a later
   default declaration does not clear it and a later non-default one does not replace it, as clang keeps the first
@@ -1064,9 +1067,12 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
     macro), give clang's `readelf -s` binding, visibility and section kind, and the program linked with `-no-pie`
     prints clang's value.
   - `visibility.c`: hidden, protected and default objects and functions, nested `push`/`pop` including `push(default)`
-    inside hidden, `_Pragma` and macro forms, hidden declarations whose definition or reference comes later, tentative
-    declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding and
-    visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
+    inside hidden, `_Pragma` and macro forms, hidden declarations whose definition or reference comes later, a
+    function referenced before a later hidden prototype (the undefined symbol stays `STV_DEFAULT`, as clang's),
+    tentative declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding
+    and visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
+  - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
+    `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
   - 12 refused units each fail with a diagnostic and leave no object.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)

@@ -13608,49 +13608,49 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
         const uint32_t vlen = (uint32_t)(v - vs);
         if (vlen == 3u && memcmp(src + vs, "pop", 3u) == 0)
         {
-            code = BUSTER_WF_PRAGMA_VIS_BIT | (BUSTER_WF_PRAGMA_VIS_POP << 16);
+            if (wf_pp_skip_ws(src, v, next) == next)
+            {
+                code = BUSTER_WF_PRAGMA_VIS_BIT | (BUSTER_WF_PRAGMA_VIS_POP << 16);
+            }
         }
         else if (vlen == 4u && memcmp(src + vs, "push", 4u) == 0)
         {
             uint64_t a = wf_pp_skip_ws(src, v, next);
-            if (!(a < next && src[a] == '('))
+            if (a < next && src[a] == '(')
             {
-                wf_fail_cold(eng, "#pragma GCC visibility push takes a visibility");
+                a = wf_pp_skip_ws(src, a + 1u, next);
+                const uint64_t is = a;
+                while (a < next && wf_pp_is_ident_cont(src[a]))
+                {
+                    a += 1u;
+                }
+                const uint32_t ilen = (uint32_t)(a - is);
+                uint8_t vis = 0u;
+                bool known = true;
+                if (ilen == 7u && memcmp(src + is, "default", 7u) == 0)
+                {
+                    vis = STV_DEFAULT;
+                }
+                else if ((ilen == 6u && memcmp(src + is, "hidden", 6u) == 0) ||
+                         (ilen == 8u && memcmp(src + is, "internal", 8u) == 0))
+                {
+                    vis = STV_HIDDEN;
+                }
+                else if (ilen == 9u && memcmp(src + is, "protected", 9u) == 0)
+                {
+                    vis = STV_PROTECTED;
+                }
+                else
+                {
+                    known = false;
+                }
+                const uint64_t close = wf_pp_skip_ws(src, a, next);
+                // Clang ignores a visibility pragma missing ')', naming an unknown visibility, or trailing tokens.
+                if (known && close < next && src[close] == ')' && wf_pp_skip_ws(src, close + 1u, next) == next)
+                {
+                    code = BUSTER_WF_PRAGMA_VIS_BIT | (BUSTER_WF_PRAGMA_VIS_PUSH << 16) | (uint32_t)vis;
+                }
             }
-            a = wf_pp_skip_ws(src, a + 1u, next);
-            const uint64_t is = a;
-            while (a < next && wf_pp_is_ident_cont(src[a]))
-            {
-                a += 1u;
-            }
-            const uint32_t ilen = (uint32_t)(a - is);
-            uint8_t vis = 0u;
-            bool known = true;
-            if (ilen == 7u && memcmp(src + is, "default", 7u) == 0)
-            {
-                vis = STV_DEFAULT;
-            }
-            else if ((ilen == 6u && memcmp(src + is, "hidden", 6u) == 0) ||
-                     (ilen == 8u && memcmp(src + is, "internal", 8u) == 0))
-            {
-                vis = STV_HIDDEN;
-            }
-            else if (ilen == 9u && memcmp(src + is, "protected", 9u) == 0)
-            {
-                vis = STV_PROTECTED;
-            }
-            else
-            {
-                known = false;
-            }
-            if (known)
-            {
-                code = BUSTER_WF_PRAGMA_VIS_BIT | (BUSTER_WF_PRAGMA_VIS_PUSH << 16) | (uint32_t)vis;
-            }
-        }
-        else
-        {
-            wf_fail_cold(eng, "#pragma GCC visibility takes push or pop");
         }
     }
     else if (kw_len == 16u && memcmp(src + kw_s, "redefine_extname", 16u) == 0)

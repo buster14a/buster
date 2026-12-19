@@ -4,6 +4,8 @@
 #  1. weak.c and visibility.c: #pragma weak, _Pragma("weak ..."), #pragma GCC visibility push/pop (hidden, protected,
 #     internal, default; nested) before declarations and definitions give clang's symbols (binding, visibility,
 #     defined or not) per readelf, and the program linked with each wavefront object prints clang's value;
+#     visibility_negative.c checks that malformed or unknown visibility pragmas are ignored as clang ignores them,
+#     leaving the stack and symbols unchanged, in #pragma and _Pragma forms;
 #  2. each refused unit fails with a diagnostic and no object: #pragma weak after a declaration (where clang's result
 #     depends on what it had emitted; a body's pragma is taken after the declarations that follow its function),
 #     weak NAME = ALIAS, a weak static, _Pragma("weak ...") and _Pragma("GCC visibility ...") in an expression,
@@ -43,6 +45,12 @@ if ! "$clang" -no-pie "$out/main.o" "$out/wf.o" -o "$out/wf" 2> "$out/err"; then
 elif [ "$("$out/wf")" != "$("$out/clang")" ]; then
     fail "visibility.c: the program prints $("$out/wf"), clang's $("$out/clang")"
 fi
+"$clang" -std=c17 -w -c "$here/visibility_negative.c" -o "$out/clang.o"
+"$cc" -c "$here/visibility_negative.c" -o "$out/wf.o"
+if [ "$(syms "$out/wf.o")" != "$(syms "$out/clang.o")" ]; then
+    fail "visibility_negative.c: symbols differ from clang's"
+    syms "$out/clang.o" > "$out/a"; syms "$out/wf.o" > "$out/b"; diff "$out/a" "$out/b" || true
+fi
 n=0
 while IFS= read -r body; do
     n=$((n + 1))
@@ -67,5 +75,5 @@ int pw_ve = 1 _Pragma("GCC visibility push(hidden)") + 2;
 #pragma clang section bss = "pw_bss"\nint pw_c;
 #pragma clang attribute push (__attribute__((cold)), apply_to = function)\nvoid pw_f(void) {}\n#pragma clang attribute pop
 UNITS
-echo "pragma fixtures: $bad failures (weak.c and visibility.c against clang, $n refused units)"
+echo "pragma fixtures: $bad failures (weak.c, visibility.c and visibility_negative.c against clang, $n refused units)"
 [ "$bad" -eq 0 ]

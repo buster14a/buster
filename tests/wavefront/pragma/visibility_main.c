@@ -18,6 +18,8 @@ int pv_pfn(void);
 int pv_dfn(void);
 int pv_pre_decl(void);
 int pv_hdecl_use(void);
+int pv_order_use(void);
+int pv_order_fn(void) { return 6; }
 #pragma GCC visibility push(hidden)
 int pv_hext = 11;
 int pv_hdecl(void) { return 5; }
@@ -28,5 +30,6 @@ int main(void)
     printf("%d %d %d %d %d %d %d %d %d %d %d\n", pv_hdata, pv_hbss, pv_hfn(), pv_huse(), pv_din, pv_hafter,
            pv_pdata, pv_pfn(), pv_idata, pv_default, pv_dfn());
     printf("%d %d %d %d %d %d\n", pv_pre_decl(), pv_hdecl_use(), pv_tentative, pv_weak, pv_machidden, pv_after_body);
+    printf("%d\n", pv_order_use());
     return 0;
 }

@@ -33,6 +33,11 @@ int pv_pre_decl(void) { return 4; }
 int pv_hdecl(void);
 #pragma GCC visibility pop
 int pv_hdecl_use(void) { return pv_hdecl(); }
+int pv_order_fn(void);
+int pv_order_use(void) { return pv_order_fn(); }
+#pragma GCC visibility push(hidden)
+int pv_order_fn(void);
+#pragma GCC visibility pop
 int pv_tentative;
 #pragma GCC visibility push(hidden)
 int pv_tentative;
