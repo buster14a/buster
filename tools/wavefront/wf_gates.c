@@ -545,6 +545,8 @@ static bool wf_ld_shape_apply(const WfLdShape* shape, const char* ld_bin, char* 
     return result;
 }
 
+static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i);
+
 static bool wf_link(const WfGateCfg* cfg, char* const* args, bool external, const char* cwd, const char* log, uint32_t timeout_sec)
 {
     bool result = false;
@@ -567,6 +569,11 @@ static bool wf_link(const WfGateCfg* cfg, char* const* args, bool external, cons
             argv[i + 2u] = args[i];
         }
         result = wf_run_proc(argv, cwd, NULL, log, log, NULL, 0u, timeout_sec) == 0;
+    }
+    else if (!wf_build_wait(cfg, 3u))
+    {
+        // buster-ld's compile, which the build gate left running, failed.
+        result = false;
     }
     else
     {
@@ -790,24 +797,28 @@ static bool wf_rad_layout(WfGateCfg* cfg, bool force_system)
 // ---------------------------------------------------------------------------
 // Gate 1: Build Release buster-wf, static buster-wf-cc (no -lm), ASan+UBSan
 // ---------------------------------------------------------------------------
-// The ASan+UBSan driver's compile, the build's longest (49 s of a 4-CPU container's 52, #5466), which only the san gate
-// runs: with the san gate selected the build gate leaves it running and the san gate waits for it, so that it overlaps
-// the gates in between. Its log is build_san.log; main stops it if the run ends first.
-static pid_t wf_san_build_pid = -1;
+// The build gate's four compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver and buster-ld.
+static const char* const wf_build_names[4] = { "buster-wf", "static buster-wf-cc (no -lm)", "ASan+UBSan buster-wf-san", "buster-ld" };
+static const char* const wf_build_logs[4] = { "build_wf.log", "build_cc.log", "build_san.log", "build_ld.log" };
+// The compiles the build gate leaves running for the gates that use them (#5466): the ASan+UBSan driver, which only the
+// san gate runs, and buster-ld (18 s in a 4-CPU container, the build's longest), which only the gates' links run, the
+// first of them in the ctest gate. Each overlaps the gates before its first use, which waits for it;
+// the build gate waits itself when no selected gate uses it, and main stops one still running when the run ends.
+static pid_t wf_build_pending[4] = { -1, -1, -1, -1 };
 
-// Waits for the ASan+UBSan driver's compile, if one is pending; false, after its log's tail, when it failed.
-static bool wf_san_build_wait(const WfGateCfg* cfg)
+// Waits for build I, if it is pending; false, after its log's tail, when it failed.
+static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
 {
     bool result = true;
-    if (wf_san_build_pid >= 0)
+    if (wf_build_pending[i] >= 0)
     {
-        const pid_t pid = wf_san_build_pid;
-        wf_san_build_pid = -1;
+        const pid_t pid = wf_build_pending[i];
+        wf_build_pending[i] = -1;
         if (wf_wait_proc(pid) != 0)
         {
             char log[PATH_MAX + 32];
-            snprintf(log, sizeof(log), "%s/build_san.log", cfg->tmp_dir);
-            fprintf(stderr, "[build] FAIL: ASan+UBSan buster-wf-san build failed:\n");
+            snprintf(log, sizeof(log), "%s/%s", cfg->tmp_dir, wf_build_logs[i]);
+            fprintf(stderr, "[build] FAIL: %s build failed:\n", wf_build_names[i]);
             wf_print_file_tail(log, 4096u);
             result = false;
         }
@@ -836,8 +847,6 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     // build also fails any compile with a branch to a label that is never placed (#4961), and buster-ld, from this
     // tree with the build's production semantics (-fwrapv, unsigned char, no strict aliasing) so that it is never
     // stale (#5398). Each has its own log.
-    static const char* const names[4] = { "buster-wf", "static buster-wf-cc (no -lm)", "ASan+UBSan buster-wf-san", "buster-ld" };
-    static const char* const logs[4] = { "build_wf.log", "build_cc.log", "build_san.log", "build_ld.log" };
     char* av[4][64];
     uint32_t k = 0u;
     av[0][k++] = (char*)cfg->clang_bin;
@@ -870,7 +879,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[1][k] = NULL;
     k = 0u;
     av[2][k++] = (char*)cfg->clang_bin;
-    av[2][k++] = "-O1";
+    // -O0, not -O1: 7.5 s, not 49 s, in a 4-CPU container, and the detectors lose nothing to optimization (#5466).
+    av[2][k++] = "-O0";
     av[2][k++] = "-g";
     k = wf_host_args(cfg, av[2], k);
     av[2][k++] = "-fno-strict-aliasing";
@@ -909,23 +919,26 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     pid_t pid[4];
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, logs[i]);
+        snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, wf_build_logs[i]);
         pid[i] = wf_spawn_proc(av[i], cfg->repo, NULL, log[i], log[i], NULL, 0u, 600u);
     }
-    wf_san_build_pid = pid[2];
+    // Which later gates use the two left running: the san gate the sanitizer driver, every linking gate buster-ld.
+    const bool san_later = wf_gate_selected(cfg, "san");
+    const bool ld_later = wf_gate_selected(cfg, "ctest") || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua") ||
+                          wf_gate_selected(cfg, "rad") || wf_gate_selected(cfg, "san");
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        if (i == 2u)
+        if (i == 2u || i == 3u)
         {
-            // Waited for by the san gate when it runs, or here.
-            if (!wf_gate_selected(cfg, "san") && !wf_san_build_wait(cfg))
+            wf_build_pending[i] = pid[i];
+            if (!(i == 2u ? san_later : ld_later) && !wf_build_wait(cfg, i))
             {
                 result = false;
             }
         }
         else if (wf_wait_proc(pid[i]) != 0)
         {
-            fprintf(stderr, "[build] FAIL: %s build failed:\n", names[i]);
+            fprintf(stderr, "[build] FAIL: %s build failed:\n", wf_build_names[i]);
             wf_print_file_tail(log[i], 4096u);
             result = false;
         }
@@ -2223,6 +2236,22 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
         if (!done)
         {
             char exe_wf[5][PATH_MAX], exe_c0[5][PATH_MAX];
+            // The five clang -O0 reference compiles run at once (#5466): about 13.5 s one after another in a 4-CPU
+            // container, 5.7 s (raddbg's) together. Each unit's turn below waits for its own; each has its own log.
+            pid_t c0_pid[5];
+            char c0_log[5][PATH_MAX];
+            for (uint32_t u = 0u; u < 5u; u += 1u)
+            {
+                char rel_src[256], o_c0[PATH_MAX];
+                snprintf(rel_src, sizeof(rel_src), "../src/%s.c", units[u]);
+                snprintf(o_c0, sizeof(o_c0), "%s/rad_%s_c0.o", cfg->tmp_dir, names[u]);
+                snprintf(c0_log[u], sizeof(c0_log[u]), "%s/rad_%s_c0.log", cfg->tmp_dir, names[u]);
+                char* av[64] = {
+                    (char*)cfg->clang_bin, "-c", "-w", "-O0", "-g", "-mcx16",
+                };
+                (void)wf_rad_args(cfg, av, 6u, rel_src, o_c0);
+                c0_pid[u] = wf_spawn_proc(av, cfg->rad_build, NULL, c0_log[u], c0_log[u], NULL, 0u, 240u);
+            }
             for (uint32_t u = 0u; !done && u < 5u; u += 1u)
             {
                 char rel_src[256], o_wf[PATH_MAX], o_c0[PATH_MAX];
@@ -2239,10 +2268,20 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                         "-c", "-w", "-O0", "-g", "-mcx16",
                     };
                     (void)wf_rad_args(cfg, av, 6u, rel_src, who == 0u ? o_wf : o_c0);
-                    if (wf_run_proc(av, cfg->rad_build, NULL, log, log, NULL, 0u, 240u) != 0)
+                    int status;
+                    if (who == 0u)
+                    {
+                        status = wf_run_proc(av, cfg->rad_build, NULL, log, log, NULL, 0u, 240u);
+                    }
+                    else
+                    {
+                        status = wf_wait_proc(c0_pid[u]);
+                        c0_pid[u] = -1;
+                    }
+                    if (status != 0)
                     {
                         fprintf(stderr, "[rad] FAIL: compile %s (%s)\n", names[u], who == 0u ? "wf" : "clang0");
-                        wf_print_file_tail(log, 2048u);
+                        wf_print_file_tail(who == 0u ? log : c0_log[u], 2048u);
                         result = false;
                         done = true;
                         break;
@@ -2282,6 +2321,14 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                         done = true;
                         break;
                     }
+                }
+            }
+            for (uint32_t u = 0u; u < 5u; u += 1u)
+            {
+                // A unit that failed earlier left the later reference compiles running.
+                if (c0_pid[u] >= 0)
+                {
+                    (void)wf_wait_proc(c0_pid[u]);
                 }
             }
             if (!done)
@@ -2574,7 +2621,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/san.log", cfg->tmp_dir);
 
     // The driver the build gate left compiling, when it did.
-    if (!wf_san_build_wait(cfg))
+    if (!wf_build_wait(cfg, 2u))
     {
         result = false;
         done = true;
@@ -3192,12 +3239,15 @@ int main(int argc, char** argv)
             }
         }
 
-        if (wf_san_build_pid >= 0)
+        for (uint32_t i = 0u; i < 4u; i += 1u)
         {
-            // An earlier gate failed before the san gate waited for its driver.
-            kill(wf_san_build_pid, SIGKILL);
-            (void)wf_wait_proc(wf_san_build_pid);
-            wf_san_build_pid = -1;
+            if (wf_build_pending[i] >= 0)
+            {
+                // An earlier gate failed before a gate that uses this build waited for it.
+                kill(wf_build_pending[i], SIGKILL);
+                (void)wf_wait_proc(wf_build_pending[i]);
+                wf_build_pending[i] = -1;
+            }
         }
         if (!cfg.keep_tmp && all_ok)
         {

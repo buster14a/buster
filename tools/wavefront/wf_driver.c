@@ -370,10 +370,15 @@ static int wf_run_oracle_test(void)
                     }
                     else
                     {
-                        const uint8_t literals[] = "L\"x\" u\"x\" U\"x\" u8\"x\" \"x\"";
+                        // The lexer reads whole 64-byte vectors, so its input is padded as a source buffer is (#5466:
+                        // the -O0 sanitizer driver caught the bare literal's over-read).
+                        static const char text[] = "L\"x\" u\"x\" U\"x\" u8\"x\" \"x\"";
+                        uint8_t literals[sizeof(text) + 128u];
+                        memset(literals, 0, sizeof(literals));
+                        memcpy(literals, text, sizeof(text) - 1u);
                         const uint32_t widths[] = {4u, 2u, 4u, 1u, 1u};
                         WfPpTok toks[5];
-                        const uint32_t count = wf_pp_lex_buffer_cold(&eng, literals, sizeof(literals) - 1u, 0u, false, toks, 5u);
+                        const uint32_t count = wf_pp_lex_buffer_cold(&eng, literals, (uint32_t)(sizeof(text) - 1u), 0u, false, toks, 5u);
                         for (uint32_t i = 0u; i < 5u; i += 1u)
                         {
                             eng.tile->data[2] = i < count ? toks[i].data : 0u;

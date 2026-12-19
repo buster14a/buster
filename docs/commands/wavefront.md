@@ -309,10 +309,14 @@ compiled them all.
   c-testsuite `.expected` file fails, never skips. The engine takes clang's builtin headers from `/usr/lib/clang/N/include` (N its
   build's clang major version), so that directory must be the oracle clang's resource directory: on a host whose
   oracle is a staged toolchain without a system clang N, link it there first, as CI's `w1` item does, or the driver
-  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and leaves the
-  ASan+UBSan driver (its longest compile) running for the `san` gate, its only user; the `self` gate runs `--test` and
-  its fixture scripts at once. All nine gates took 59.0 s in a 4-CPU container (108.8 s before), most of it the
-  sanitizer driver's compile overlapping `self`.
+  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and waits
+  for `buster-wf` and `buster-wf-cc` alone: the ASan+UBSan driver runs on until the `san` gate, its only user, and
+  `buster-ld` until the first link (the `ctest` gate). The sanitizer driver builds at `-O0` (7.5 s, not `-O1`'s 49 s;
+  its detectors miss nothing an optimized build would catch, and its first run at `-O0` caught `--test` handing the lexer
+  an unpadded buffer). The `self` gate runs `--test` and its fixture scripts at once, `values/check.sh` its units and
+  tile targets in a stripe per CPU and `driver/check.sh` its sections 1 to 3 beside 4 to 8; the `rad` gate runs the
+  five clang -O0 reference compiles at once. All nine gates took 46 to 50 s in a 4-CPU container (59.0 s before, 108.8
+  s before that).
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
   `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). Its
