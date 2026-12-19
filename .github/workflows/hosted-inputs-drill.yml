@@ -238,8 +238,8 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-          "$RUNNER_TEMP/hosted-offline" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/cold.log" || status=$?
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/cold.log" || status=$?
           cat "$RUNNER_TEMP/cold.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=apt source=network" "$RUNNER_TEMP/cold.log" || { echo "::error::the apt closure was not acquired"; exit 1; }
@@ -269,12 +269,12 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-          "$RUNNER_TEMP/hosted-offline" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/warm.log" || status=$?
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/warm.log" || status=$?
           cat "$RUNNER_TEMP/warm.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=apt source=cache" "$RUNNER_TEMP/warm.log" || { echo "::error::the apt closure did not come from the cache"; exit 1; }
           ! grep -q 'source=network' "$RUNNER_TEMP/warm.log" || { echo '::error::the warm preparation fetched an input'; exit 1; }
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-          "$RUNNER_TEMP/hosted-offline" verify "$RUNNER_TEMP/hosted-offline"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          "$RUNNER_TEMP/hosted-offline-bin" verify "$RUNNER_TEMP/hosted-offline"
           printf 'A warm preparation reached no external host: the apt closure came from the cache.\n' | tee -a "$GITHUB_STEP_SUMMARY"

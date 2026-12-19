@@ -77,8 +77,8 @@ jobs:
       - name: Probe this runner's CPU for the explicit vector target
         id: probe
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw"
-          "$RUNNER_TEMP/vector-draw" probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+          "$RUNNER_TEMP/vector-draw-bin" probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
 
       # The verdict's artifact, which the draw's collector counts: an artifact's name is no claim, so the candidates
       # publish their verdicts and the collector, one job, assigns the items.
@@ -101,7 +101,7 @@ jobs:
           VERDICT: ${{ steps.probe.outputs.verdict }}
         with:
           script: |
-            "$RUNNER_TEMP/vector-draw" take "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE" "$VERDICT" "$RUNNER_TEMP/vector-draw/record"
+            "$RUNNER_TEMP/vector-draw-bin" take "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE" "$VERDICT" "$RUNNER_TEMP/vector-draw/record"
             cat "$RUNNER_TEMP/vector-draw/record"
 
       # Every candidate's record, which the verdict reports: its CPU, the probe's verdict and its decision.
@@ -397,8 +397,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw"
-            "$RUNNER_TEMP/vector-draw" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
             cat "$RUNNER_TEMP/vector-assignment"
 
       # One upload, by the one job that decides: its name is the assignment.
@@ -583,8 +583,8 @@ jobs:
         uses: ./.vector-draw-script/.github/actions/vector-runtime
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw"
-            "$RUNNER_TEMP/vector-draw" settle
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" settle
 
       # Every attempt's: a rerun of the failed jobs keeps its earlier attempt's assignments.
       - name: Download the vector row's draws, assignments and evidence
@@ -597,6 +597,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
           rm -rf -- "$GITHUB_WORKSPACE/.vector-draw-script"
-          "$RUNNER_TEMP/vector-draw" verdict "$RUNNER_TEMP/vector-records"
+          "$RUNNER_TEMP/vector-draw-bin" verdict "$RUNNER_TEMP/vector-records"

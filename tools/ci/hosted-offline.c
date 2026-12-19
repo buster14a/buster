@@ -33,7 +33,7 @@
 #pragma GCC diagnostic pop
 
 #define BUSTER_OFFLINE_FORMAT "buster-hosted-apt 3"
-#define BUSTER_OFFLINE_PACKAGES 11
+#define BUSTER_OFFLINE_PACKAGES 10
 
 typedef struct MapEntry MapEntry;
 struct MapEntry
@@ -1059,13 +1059,8 @@ static void installed_records(const StringList* names, StringList* out)
         }
         if (line != NULL && field_count == 4 && strcmp(fields[0], "installed") == 0)
         {
-            char arch_suffix[128];
-            format_text(arch_suffix, sizeof(arch_suffix), ":%s", fields[2]);
-            size_t pkg_length = strlen(fields[1]);
-            size_t suffix_length = strlen(arch_suffix);
-            bool matches_native = pkg_length >= suffix_length &&
-                                  strcmp(fields[1] + pkg_length - suffix_length, arch_suffix) == 0;
-            bool matches_all = pkg_length >= 4 && strcmp(fields[1] + pkg_length - 4, ":all") == 0;
+            bool matches_native = native != NULL && strcmp(fields[2], native) == 0;
+            bool matches_all = strcmp(fields[2], "all") == 0;
             if ((matches_native || matches_all) && fields[1][0] != 0)
             {
                 char record[512];
@@ -1612,13 +1607,13 @@ static void select_bundle_debs(const char* directory)
         while (changed)
         {
             changed = false;
-            for (size_t i = 0; i < names.count; i += 1)
+            for (size_t i = 0; i < newer.count; i += 1)
             {
-                const char* name = names.items[i];
+                const char* name = newer.entries[i].key;
+                const char* newer_version = newer.entries[i].value;
                 if (!map_has(&kept, name))
                 {
                     bool keep = true;
-                    const char* newer_version = map_get(&newer, name);
                     for (size_t r = 0; keep && r < all_relations.count; r += 1)
                     {
                         const RelationRow* row = &all_relations.items[r];
@@ -1647,29 +1642,29 @@ static void select_bundle_debs(const char* directory)
                 }
             }
         }
-        for (size_t i = 0; i < names.count; i += 1)
-        {
-            const char* name = names.items[i];
-            if (map_has(&kept, name))
-            {
-                const char* key = map_get(&keys, name);
-                const char* version = map_get(&newer, name);
-                if (key != NULL && version != NULL)
-                {
-                    map_set(&left_versions, key, version);
-                }
-            }
-            else
-            {
-                char path[PATH_MAX];
-                format_text(path, sizeof(path), "%s/%s", directory, map_get(&files, name));
-                list_append(&selected_debs, path);
-            }
-        }
         relation_list_clear(&needed);
         list_clear(&newer_names);
         relation_list_clear(&all_relations);
         free_deb_list(&debs);
+    }
+    for (size_t i = 0; i < names.count; i += 1)
+    {
+        const char* name = names.items[i];
+        if (map_has(&kept, name))
+        {
+            const char* key = map_get(&keys, name);
+            const char* version = map_get(&newer, name);
+            if (key != NULL && version != NULL)
+            {
+                map_set(&left_versions, key, version);
+            }
+        }
+        else
+        {
+            char path[PATH_MAX];
+            format_text(path, sizeof(path), "%s/%s", directory, map_get(&files, name));
+            list_append(&selected_debs, path);
+        }
     }
     free_map(&kept);
     free_map(&newer);
@@ -1906,8 +1901,10 @@ static bool check_apt(const char* directory, const char* mode, char* reason, siz
         }
         else
         {
-            const char* recorded_rest = recorded != NULL ? strchr(recorded, ' ') : NULL;
-            const char* runner_rest = strchr(runner, ' ');
+            const char* recorded_first = recorded != NULL ? strchr(recorded, ' ') : NULL;
+            const char* recorded_rest = recorded_first != NULL ? strchr(recorded_first + 1, ' ') : NULL;
+            const char* runner_first = strchr(runner, ' ');
+            const char* runner_rest = runner_first != NULL ? strchr(runner_first + 1, ' ') : NULL;
             if (recorded == NULL || recorded[0] == 0 || recorded_rest == NULL || runner_rest == NULL ||
                 strcmp(recorded_rest + 1, runner_rest + 1) != 0)
             {
@@ -3031,7 +3028,7 @@ static void keys_command(void)
     {
         first_end += 1;
     }
-    size_t second_end = first_end;
+    size_t second_end = first_end + 1;
     while (second_end < runner_length && runner[second_end] != ' ')
     {
         second_end += 1;

@@ -3436,8 +3436,8 @@ static bool changes_row_policy(Text row)
         { 2, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/feedback.c -o \"$RUNNER_TEMP/feedback\"" },
         { 2, "          \"$RUNNER_TEMP/feedback\" build \"$RUNNER_TEMP/feedback-build\"" },
         { 2, "        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'" },
-        { 2, "            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"" },
-        { 2, "            \"$RUNNER_TEMP/vector-draw\" product \"$BUSTER_SANITIZER\"" },
+        { 2, "            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"" },
+        { 2, "            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"" },
         { 2, "          name: ${{ steps.product.outputs.name }}" },
         { 2, "          DIGEST: ${{ steps.product.outputs.digest }}" },
         { 2, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-product.c -o \"$RUNNER_TEMP/hosted-product\"" },
@@ -3492,7 +3492,7 @@ static void changes_test_row_policy(ChangesTest* test, Text row)
         { "  draw-1:", "    if: ${{ !cancelled() }}", "    if: ${{ always() }}", "draws after a cancellation" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: false", "native rows unbuilt" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: env.BUSTER_SHARD != '' && inputs.host_arch != 'x86-64'", "every vector item builds its own" },
-        { "  draw-1:", "          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n            \"$RUNNER_TEMP/vector-draw\" product \"$BUSTER_SANITIZER\"\n", "          script: |\n            true\n", "a vector item that doesn't wait for its product" },
+        { "  draw-1:", "          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n", "          script: |\n            true\n", "a vector item that doesn't wait for its product" },
         { "  draw-1:", "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a vector product wait without the artifact runtime" },
         { "  draw-1:", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/download-artifact-retry\n", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "an unretried vector product download" },
         { "  draw-1:", "          DIGEST: ${{ steps.product.outputs.digest }}", "          DIGEST: ''", "an unchecked vector digest" },
@@ -3707,20 +3707,20 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
 {
     static const char* const required[] = {
         "\n      - name: Fetch the vector draw's script from this commit\n        uses: actions/checkout@",
-        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: |\n          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n          \"$RUNNER_TEMP/vector-draw\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
+        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: |\n          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n          \"$RUNNER_TEMP/vector-draw-bin\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-probe-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}\n",
         "\n      - name: Take the vector item the draw assigns, or end as a redraw\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n",
-        "\n            \"$RUNNER_TEMP/vector-draw\" take \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\" \"$VERDICT\" \"$RUNNER_TEMP/vector-draw/record\"\n",
+        "\n            \"$RUNNER_TEMP/vector-draw-bin\" take \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\" \"$VERDICT\" \"$RUNNER_TEMP/vector-draw/record\"\n",
         "\n      - name: Assign the draw's vector items to its qualifying candidates by rank\n        id: assign\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n",
-        "\n            \"$RUNNER_TEMP/vector-draw\" assign \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATES\" \"$BUSTER_DRAW_NEXT\"\n",
+        "\n            \"$RUNNER_TEMP/vector-draw-bin\" assign \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATES\" \"$BUSTER_DRAW_NEXT\"\n",
         "\n          name: ${{ steps.assign.outputs.name }}\n          path: ${{ runner.temp }}/vector-assignment\n          overwrite: false\n",
         "\n      - name: Record the vector candidate's REST requests\n        if: ${{ always() }}\n",
         "\n      - name: Record the vector collector's REST requests\n        if: always()\n",
-        "\n          \"$RUNNER_TEMP/vector-draw\" verdict \"$RUNNER_TEMP/vector-records\"\n",
+        "\n          \"$RUNNER_TEMP/vector-draw-bin\" verdict \"$RUNNER_TEMP/vector-records\"\n",
         "\n    steps: &collect-steps\n",
         "\n    needs: [draw-1, collect-1, draw-2, collect-2, draw-3, collect-3, draw-4, collect-4]\n    if: ${{ !cancelled() }}\n",
         "\n      BUSTER_DRAW_NEXT: '0'\n    steps: *collect-steps\n",
-        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n            \"$RUNNER_TEMP/vector-draw\" settle\n",
+        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" settle\n",
     };
     bool valid = true;
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -3751,7 +3751,7 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
     const char* verdict_job = strstr(text, "\n  verdict:\n");
     const char* settle = verdict_job != NULL ? strstr(verdict_job, "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n") : NULL;
     const char* download = verdict_job != NULL ? strstr(verdict_job, "\n      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n") : NULL;
-    const char* verdict = verdict_job != NULL ? strstr(verdict_job, "\n          \"$RUNNER_TEMP/vector-draw\" verdict \"$RUNNER_TEMP/vector-records\"\n") : NULL;
+    const char* verdict = verdict_job != NULL ? strstr(verdict_job, "\n          \"$RUNNER_TEMP/vector-draw-bin\" verdict \"$RUNNER_TEMP/vector-records\"\n") : NULL;
     const char* runtime = verdict_job != NULL ? strstr(verdict_job, "\n          sparse-checkout: |\n            tools/ci/vector-draw.c\n            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n") : NULL;
     valid = valid && settle != NULL && download != NULL && verdict != NULL && runtime != NULL && runtime < settle && settle < download && download < verdict;
     snprintf(line, sizeof(line), "\n    steps: &%s\n", anchor);
@@ -3859,7 +3859,7 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
         "\n          case \" $BUSTER_VECTOR_CONFIGURATIONS \" in\n              *\" $BUSTER_SANITIZER \"*) ;;\n",
         "\n          test \"${BUSTER_VECTOR_ITEM:0:1}\" = \"${BUSTER_SANITIZER:0:1}\"\n          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n",
         changes_vector_product_wait,
-        "\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw\"\n            \"$RUNNER_TEMP/vector-draw\" product \"$BUSTER_SANITIZER\"\n",
+        "\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n",
         "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
         "\n          if [ \"$path\" != vector ]; then\n",
@@ -3917,14 +3917,14 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 0, "          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n", "", "an item's shard unchecked" },
         { 0, "      BUSTER_DRAW_NEXT: '0'\n    steps: *collect-steps\n", "      BUSTER_DRAW_NEXT: '0'\n    steps: []\n", "a last draw without its collector" },
         { 0, "-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}", "-yes", "a verdict published as qualified whatever the probe found" },
-        { 0, "          \"$RUNNER_TEMP/vector-draw\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "          echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a candidate that doesn't probe" },
+        { 0, "          \"$RUNNER_TEMP/vector-draw-bin\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "          echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a candidate that doesn't probe" },
         { 0, "            tools/ci/vector-draw.c\n            tools/ci/vector-probe.c\n", "            tools/ci/vector-draw.c\n", "a candidate's checkout without the probe" },
-        { 0, "            \"$RUNNER_TEMP/vector-draw\" take ", "            true ", "candidates that take an item without an assignment" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw-bin\" take ", "            true ", "candidates that take an item without an assignment" },
         { 0, "        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        uses: ./unrelated-action", "a candidate without runtime artifact polling" },
         { 0, "        id: assign\n        uses: ./.vector-draw-script/.github/actions/vector-runtime", "        id: assign\n        uses: ./unrelated-action", "a collector without runtime artifact polling" },
         { 0, "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a product wait without runtime artifact polling" },
         { 0, "            .github/actions/vector-runtime\n", "", "a sparse checkout without the artifact runtime" },
-        { 0, "            \"$RUNNER_TEMP/vector-draw\" take ", "            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"\n            \"$RUNNER_TEMP/vector-draw\" take ", "a polling step that removes its runtime helper" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw-bin\" take ", "            rm -rf -- \"$GITHUB_WORKSPACE/.vector-draw-script\"\n            \"$RUNNER_TEMP/vector-draw-bin\" take ", "a polling step that removes its runtime helper" },
         { 0, "            cat \"$RUNNER_TEMP/vector-assignment\"", "            gh api repos/owner/repo/actions/runs/1/artifacts?per_page=100\n            cat \"$RUNNER_TEMP/vector-assignment\"", "REST artifact polling restored in the collector" },
         { 0, "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}", "        if: env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1'", "a builder failure without its terminal marker" },
         { 0, "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}", "        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS == '0' }}", "a configuration of several items without its terminal marker" },
@@ -3942,7 +3942,7 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         { 0, "    if: ${{ !cancelled() }}\n    runs-on: ubuntu-26.04\n    timeout-minutes: 10", "    if: success()\n    runs-on: ubuntu-26.04\n    timeout-minutes: 10", "a verdict skipped after a failure" },
         { 0, "          pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-*", "          pattern: ${{ inputs.host_arch }}-O${{ inputs.optimization }}-${{ github.run_attempt }}-*", "a verdict blind to the attempt a rerun keeps" },
         { 0, "          if [ \"$path\" != vector ]; then", "          if false; then", "a drawn row on the scalar path" },
-        { 0, "            \"$RUNNER_TEMP/vector-draw\" settle\n", "            true\n", "a verdict that downloads before the listing names its ledgers" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw-bin\" settle\n", "            true\n", "a verdict that downloads before the listing names its ledgers" },
         { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a verdict's checkout without the runtime its wait runs in" },
         { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a verdict's checkout without the download retry action" },
         { 0, "      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n", "      - name: Download the vector row's draws, assignments and evidence\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "a verdict without download retries" },
@@ -4164,9 +4164,9 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "      BUSTER_DRAW_LEVEL: '4'\n      BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}\n    steps: *job-steps\n", "      BUSTER_DRAW_LEVEL: '4'\n      BUSTER_DRAW_CANDIDATE: ${{ matrix.candidate }}\n    steps: []\n", "a draw without the job's steps" },
         { 0, "          name: ${{ inputs.row }}-${{ github.run_attempt }}-rest-draw-", "          name: vector-O3-${{ github.run_attempt }}-rest-draw-", "a job's ledgers in a row's records" },
         { 0, "          pattern: ${{ inputs.row }}-*", "          pattern: ${{ inputs.row }}-${{ github.run_attempt }}-*", "a job's verdict blind to the attempt a rerun keeps" },
-        { 0, "          \"$RUNNER_TEMP/vector-draw\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "          echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a job's candidate that doesn't probe" },
+        { 0, "          \"$RUNNER_TEMP/vector-draw-bin\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n", "          echo 'verdict=qualified' >> \"$GITHUB_OUTPUT\"\n", "a job's candidate that doesn't probe" },
         { 0, "  BUSTER_DRAW_ROW: ${{ inputs.row }}\n", "  BUSTER_DRAW_ROW: fuzz\n", "every job drawn as the fuzz campaigns" },
-        { 0, "            \"$RUNNER_TEMP/vector-draw\" settle\n", "            true\n", "a job's verdict that downloads before the listing names its ledgers" },
+        { 0, "            \"$RUNNER_TEMP/vector-draw-bin\" settle\n", "            true\n", "a job's verdict that downloads before the listing names its ledgers" },
         { 0, "            .github/actions/vector-runtime\n            .github/actions/download-artifact-retry\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "            .github/actions/vector-runtime\n          sparse-checkout-cone-mode: false\n\n      # This job starts", "a job's verdict checkout without the download retry action" },
         { 0, "      - name: Download the vector row's draws, assignments and evidence\n        uses: ./.vector-draw-script/.github/actions/download-artifact-retry\n", "      - name: Download the vector row's draws, assignments and evidence\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "a job's verdict without download retries" },
     };

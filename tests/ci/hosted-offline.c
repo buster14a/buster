@@ -853,6 +853,36 @@ static void restore_sources(void)
 
 static void copytree_regular(const char* source, const char* destination);
 
+static bool copy_binary_file(const char* from, const char* to)
+{
+    FILE* input = fopen(from, "rb");
+    FILE* output = input != NULL ? fopen(to, "wb") : NULL;
+    bool ok = output != NULL;
+    char buffer[65536];
+    while (ok)
+    {
+        size_t got = fread(buffer, 1, sizeof(buffer), input);
+        if (got == 0)
+        {
+            ok = ferror(input) == 0;
+            break;
+        }
+        if (fwrite(buffer, 1, got, output) != got)
+        {
+            ok = false;
+        }
+    }
+    if (output != NULL && fclose(output) != 0)
+    {
+        ok = false;
+    }
+    if (input != NULL && fclose(input) != 0)
+    {
+        ok = false;
+    }
+    return ok;
+}
+
 static void copy_entries(const char* source, const char* destination)
 {
     DIR* directory = opendir(source);
@@ -882,12 +912,10 @@ static void copy_entries(const char* source, const char* destination)
                 }
                 else if (S_ISREG(info.st_mode))
                 {
-                    char* data = slurp(from);
-                    if (data == NULL || !write_file(to, data) || chmod(to, 0644) != 0)
+                    if (!copy_binary_file(from, to) || chmod(to, 0644) != 0)
                     {
                         fail("cannot copy %s", from);
                     }
-                    free(data);
                 }
             }
         }
@@ -952,7 +980,9 @@ static void check_manifest_expr(const char* expression, const char* message)
     {
         fail("cannot mutate manifest for %s", message);
     }
-    if (run_offline(NULL, "verify", NULL, log_path) == 0)
+    char arguments[PATH_MAX * 2];
+    snprintf(arguments, sizeof(arguments), "verify '%s/consumer'", work);
+    if (run_offline(NULL, arguments, NULL, log_path) == 0)
     {
         fail("accepted: %s", message);
     }
@@ -1098,6 +1128,7 @@ int main(void)
     char other_keys_path[PATH_MAX];
     snprintf(keys_path, sizeof(keys_path), "%s/keys", work);
     snprintf(other_keys_path, sizeof(other_keys_path), "%s/other-keys", work);
+    write_image_status(status_path);
     if (run_offline(NULL, "keys", keys_path, NULL) != 0)
     {
         fail("keys failed");

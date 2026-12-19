@@ -208,7 +208,7 @@ int main(void)
     check(sh("grep -Fq 'budget exhausted' '%s/bounded/notes.tsv' && test -s '%s/bounded/summary.md'", base, base) == 0, "bounded partial report");
     check(sh("CI_TIMINGS_MAX_REQUESTS=14 CI_TIMINGS_WORKFLOWS=9700x.yml '%s' '%s/shared' > /dev/null", worker_tool, base) == 0, "shared budget collection");
     check(sh("test \"$(grep -c '^runs-' '%s/shared/requests.tsv')\" -eq 10", base) == 0, "ten bounded read cohorts");
-    check(sh("for read in jobs-13-1-1 jobs-7-1-1 jobs-2-1-1 jobs-3-1-1; do grep -q '^'\"$read\"$'\\t1\\tok\\t' '%s/shared/requests.tsv' || exit 1; done", base) == 0, "newest runs read first");
+    check(sh("for read in jobs-13-1-1 jobs-7-1-1 jobs-2-1-1 jobs-3-1-1; do awk -F '\\t' -v read=\"$read\" '$1==read && $2==1 && $3==\"ok\" {found=1} END {exit !found}' '%s/shared/requests.tsv' || exit 1; done", base) == 0, "newest runs read first");
     check(sh("jq -e '[.[] | select(.collection_rank == 0) | .id] == [13, 7, 2, 3]' '%s/shared/selected-runs.json' > /dev/null", base) == 0, "rank order");
     check(sh("CI_TIMINGS_ATTEMPT_LIMIT=1 CI_TIMINGS_REPLAY='%s' '%s' '%s/attempt-bound' > /dev/null", replayed, worker_tool, base) == 0, "attempt bound replay");
     check(sh("awk -F '\\t' '$1==\"run\"&&$2==1&&$3==2&&$15==0 {found=1} END {exit !found}' '%s/attempt-bound/facts.tsv'", base) == 0, "truncated attempt incomplete");

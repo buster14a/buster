@@ -87,8 +87,8 @@ jobs:
         id: offline
         shell: bash
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-          "$RUNNER_TEMP/hosted-offline" keys >> "$GITHUB_OUTPUT"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          "$RUNNER_TEMP/hosted-offline-bin" keys >> "$GITHUB_OUTPUT"
       - name: Restore the apt closure resolved on this runner image
         id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -101,8 +101,8 @@ jobs:
       - name: Acquire missing offline inputs once and check each as the jobs read it
         shell: bash
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-          "$RUNNER_TEMP/hosted-offline" prepare "$RUNNER_TEMP/hosted-offline"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline"
       # Only when the cache didn't verify: the consumers read the cache first, and on a verified hit the 1.27 GB every
       # run used to upload, uncompressed, was never read (#2372). Kept a day: the run and its reruns read it, and #2276's
       # setup re-run comes within minutes; a later rerun reruns the workflow (docs/hosted-toolchain.md).

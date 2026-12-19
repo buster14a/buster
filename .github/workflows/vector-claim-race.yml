@@ -137,8 +137,8 @@ jobs:
           CONTROL: ${{ steps.control.outcome }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw"
-            GITHUB_ENV="$RUNNER_TEMP/race/env" "$RUNNER_TEMP/vector-draw" take 1 "$RACER" "$VERDICT" "$RUNNER_TEMP/race/record"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            GITHUB_ENV="$RUNNER_TEMP/race/env" "$RUNNER_TEMP/vector-draw-bin" take 1 "$RACER" "$VERDICT" "$RUNNER_TEMP/race/record"
             {
                 printf 'control\t%s\n' "$CONTROL"
                 printf 'took\t%s\n' "$(sed -n 's/^BUSTER_VECTOR_ITEM=//p' "$RUNNER_TEMP/race/env" 2> /dev/null)"
@@ -196,8 +196,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw"
-            "$RUNNER_TEMP/vector-draw" assign 1 16 4
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" assign 1 16 4
             cat "$RUNNER_TEMP/vector-assignment"
 
       - name: Publish the assignment

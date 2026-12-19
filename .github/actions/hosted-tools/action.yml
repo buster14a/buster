@@ -61,8 +61,8 @@ runs:
       if: inputs.artifact-name == ''
       shell: bash
       run: |
-        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-        "$RUNNER_TEMP/hosted-offline" keys >> "$GITHUB_OUTPUT"
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+        "$RUNNER_TEMP/hosted-offline-bin" keys >> "$GITHUB_OUTPUT"
     - name: Restore the apt closure resolved on this runner image
       if: inputs.artifact-name == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -74,8 +74,8 @@ runs:
       if: inputs.artifact-name == ''
       shell: bash
       run: |
-        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-        "$RUNNER_TEMP/hosted-offline" prepare "$RUNNER_TEMP/hosted-offline"
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+        "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline"
     - name: Restore this run's offline inputs
       if: inputs.artifact-name != ''
       uses: ./.github/actions/download-artifact-retry
@@ -88,6 +88,6 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline"
-        "$RUNNER_TEMP/hosted-offline" verify "$RUNNER_TEMP/hosted-offline"
+        clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+        "$RUNNER_TEMP/hosted-offline-bin" verify "$RUNNER_TEMP/hosted-offline"
         printf 'BUSTER_HOSTED_OFFLINE=%s\n' "$RUNNER_TEMP/hosted-offline" >> "$GITHUB_ENV"
