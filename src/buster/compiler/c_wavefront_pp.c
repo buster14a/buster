@@ -20888,146 +20888,148 @@ static __attribute__((noinline)) bool wf_pp_collect_va_args_soa(
     return ok;
 }
 
-// Arity-specialized variadic cm=3 template lookup, batch-cache/compile, and direct-SoA execution (va_argc = 1..8).
+// Arity-specialized variadic cm=3 template lookup, batch-cache/compile, and argument preparation (va_argc = 1..8).
+// Pure non-recursive leaf with respect to the macro execution SCC; caller invokes wf_pp_exec_tmpl_slow_cold.
 BUSTER_WF_COLD
-static __attribute__((noinline)) uint32_t wf_pp_exec_va_spec_cold(
+static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
     WfSoaCtx* ctx, uint32_t mid, WfMacro* mac,
-    const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end_flags)
+    const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end_flags,
+    WfPpTmpl* out_tmpl, uint32_t* arg_s, uint32_t* arg_e, uint16_t* out_arg_mac_mask,
+    uint32_t* out_next_i, uint32_t* out_pdep_slot)
 {
     WfEngine* const eng = ctx->eng;
     const bool src_is_body = (src_end_flags >> 31) != 0u;
     const uint32_t src_end = src_end_flags & UINT32_C(0x7fffffff);
-    uint32_t arg_s[16];
-    uint32_t arg_e[16];
     uint16_t arg_mac_mask = 0u;
     uint32_t total_argc = 0u;
     uint32_t rparen_i = 0u;
-    uint32_t res_next = UINT32_MAX;
+    bool ready = false;
 
-    if (!wf_pp_collect_va_args_soa(eng, src_k, src_d, in_i + 2u, src_end, src_is_body, ctx->kw_mac,
-                                   arg_s, arg_e, &arg_mac_mask, &total_argc, &rparen_i))
+    if (mac->param_count >= 1u && mac->param_count <= 16u && !wf_pp_mac_has_va_paste(eng, mac))
     {
-        if (rparen_i == UINT32_MAX && ctx->active_cnt == 0u && !ctx->p2->is_eof)
+        if (!wf_pp_collect_va_args_soa(eng, src_k, src_d, in_i + 2u, src_end, src_is_body, ctx->kw_mac,
+                                       arg_s, arg_e, &arg_mac_mask, &total_argc, &rparen_i))
         {
-            ctx->need_defer = true;
-        }
-    }
-    else
-    {
-        const uint32_t fixed_params = (uint32_t)(mac->param_count - 1u);
-        if (total_argc > fixed_params && total_argc <= 16u)
-        {
-            const uint32_t va_argc = total_argc - fixed_params;
-            if (va_argc >= 1u && va_argc <= 8u)
+            if (rparen_i == UINT32_MAX && ctx->active_cnt == 0u && !ctx->p2->is_eof)
             {
-                const uint32_t mac_gen = eng->pp_macro_gen;
-                uint32_t dir_idx = 0u;
-                bool have_dir = false;
-                if ((mac->cached_has_flt & BUSTER_WF_CF_VA_SPEC) != 0u)
+                ctx->need_defer = true;
+            }
+        }
+        else
+        {
+            const uint32_t fixed_params = (uint32_t)(mac->param_count - 1u);
+            if (total_argc > fixed_params && total_argc <= 16u)
+            {
+                const uint32_t va_argc = total_argc - fixed_params;
+                if (va_argc >= 1u && va_argc <= 8u)
                 {
-                    dir_idx = mac->param_start;
-                    have_dir = true;
-                }
-                else if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap || wf_grow_pp_tmpls_cold(eng))
-                {
-                    if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap)
+                    const uint32_t mac_gen = eng->pp_macro_gen;
+                    uint32_t dir_idx = 0u;
+                    bool have_dir = false;
+                    if ((mac->cached_has_flt & BUSTER_WF_CF_VA_SPEC) != 0u)
                     {
-                        dir_idx = eng->pp_tmpl_used;
-                        eng->pp_tmpl_used = dir_idx + 3u;
-                        memset(eng->pp_tmpls + dir_idx, 0, sizeof(WfPpVaDir));
-                        wf_note_mac_mut(eng, mid, 0u);
-                        mac->param_start = dir_idx;
-                        mac->cached_has_flt |= BUSTER_WF_CF_VA_SPEC;
+                        dir_idx = mac->param_start;
                         have_dir = true;
                     }
-                }
-
-                if (have_dir)
-                {
-                    const uint32_t k = va_argc - 1u;
-                    WfPpVaDir dir;
-                    memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
-                    uint16_t tmpl_idx = dir.tmpl_idx[k];
-                    uint8_t cf_flags = dir.cf_flags[k];
-                    uint32_t pdep_slot = dir.pdep_slot[k];
-
-                    if (tmpl_idx != 0u && dir.gen[k] != mac_gen)
+                    else if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap || wf_grow_pp_tmpls_cold(eng))
                     {
-                        if (wf_pp_va_pdep_valid_cold(eng, pdep_slot))
+                        if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap)
                         {
+                            dir_idx = eng->pp_tmpl_used;
+                            eng->pp_tmpl_used = dir_idx + 3u;
+                            memset(eng->pp_tmpls + dir_idx, 0, sizeof(WfPpVaDir));
+                            wf_note_mac_mut(eng, mid, 0u);
+                            mac->param_start = dir_idx;
+                            mac->cached_has_flt |= BUSTER_WF_CF_VA_SPEC;
+                            have_dir = true;
+                        }
+                    }
+
+                    if (have_dir)
+                    {
+                        const uint32_t k = va_argc - 1u;
+                        WfPpVaDir dir;
+                        memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
+                        uint16_t tmpl_idx = dir.tmpl_idx[k];
+                        uint8_t cf_flags = dir.cf_flags[k];
+                        uint32_t pdep_slot = dir.pdep_slot[k];
+
+                        if (tmpl_idx != 0u && dir.gen[k] != mac_gen)
+                        {
+                            if (wf_pp_va_pdep_valid_cold(eng, pdep_slot))
+                            {
+                                dir.gen[k] = mac_gen;
+                                memcpy(eng->pp_tmpls + dir_idx, &dir, sizeof(dir));
+                            }
+                            else
+                            {
+                                tmpl_idx = 0u;
+                            }
+                        }
+
+                        if (tmpl_idx == 0u)
+                        {
+                            const bool batch_elig = eng->batch_ident_persist && eng->hdr_pool != NULL &&
+                                                    mid != 0u && mid < BUSTER_WF_MAX_MACROS;
+                            const uint64_t def_hash = batch_elig ? eng->macro_def_hash[mid] : 0u;
+                            uint64_t spec_dh = def_hash != 0u ? (def_hash ^ ((uint64_t)va_argc << 24)) : 0u;
+                            if (def_hash != 0u && spec_dh == 0u)
+                            {
+                                spec_dh = UINT64_C(1);
+                            }
+                            const bool use_batch = (spec_dh != 0u);
+                            bool cache_hit = false;
+                            if (use_batch && wf_pp_batch_va_lookup_cold(eng, mac->ident_id, spec_dh, &tmpl_idx, &cf_flags, &pdep_slot))
+                            {
+                                cache_hit = true;
+                            }
+                            if (!cache_hit)
+                            {
+                                WfVaSpecOut va_out = {
+                                    .va_argc = va_argc,
+                                    .pdep_slot = UINT32_MAX,
+                                    .tmpl_idx = 0xffffu,
+                                    .nested_call_pmask = 0u,
+                                    .cf_flags = 0u,
+                                    .pad = { 0u, 0u, 0u },
+                                };
+                                wf_pp_compile_tmpl_complex_cold(eng, mid, mac, mac_gen, &va_out);
+                                tmpl_idx = va_out.tmpl_idx;
+                                cf_flags = va_out.cf_flags;
+                                pdep_slot = va_out.pdep_slot;
+                                if (use_batch)
+                                {
+                                    wf_pp_batch_va_store_cold(eng, mac, spec_dh, tmpl_idx, cf_flags, pdep_slot);
+                                }
+                            }
+                            memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
+                            dir.tmpl_idx[k] = tmpl_idx;
+                            dir.cf_flags[k] = cf_flags;
+                            dir.pdep_slot[k] = pdep_slot;
                             dir.gen[k] = mac_gen;
                             memcpy(eng->pp_tmpls + dir_idx, &dir, sizeof(dir));
                         }
-                        else
-                        {
-                            tmpl_idx = 0u;
-                        }
-                    }
 
-                    if (tmpl_idx == 0u)
-                    {
-                        const bool batch_elig = eng->batch_ident_persist && eng->hdr_pool != NULL &&
-                                                mid != 0u && mid < BUSTER_WF_MAX_MACROS;
-                        const uint64_t def_hash = batch_elig ? eng->macro_def_hash[mid] : 0u;
-                        uint64_t spec_dh = def_hash != 0u ? (def_hash ^ ((uint64_t)va_argc << 24)) : 0u;
-                        if (def_hash != 0u && spec_dh == 0u)
+                        if (tmpl_idx != 0u && tmpl_idx != 0xffffu)
                         {
-                            spec_dh = UINT64_C(1);
-                        }
-                        const bool use_batch = (spec_dh != 0u);
-                        bool cache_hit = false;
-                        if (use_batch && wf_pp_batch_va_lookup_cold(eng, mac->ident_id, spec_dh, &tmpl_idx, &cf_flags, &pdep_slot))
-                        {
-                            cache_hit = true;
-                        }
-                        if (!cache_hit)
-                        {
-                            WfVaSpecOut va_out = {
-                                .va_argc = va_argc,
-                                .pdep_slot = UINT32_MAX,
-                                .tmpl_idx = 0xffffu,
-                                .nested_call_pmask = 0u,
-                                .cf_flags = 0u,
-                                .pad = { 0u, 0u, 0u },
-                            };
-                            wf_pp_compile_tmpl_complex_cold(eng, mid, mac, mac_gen, &va_out);
-                            tmpl_idx = va_out.tmpl_idx;
-                            cf_flags = va_out.cf_flags;
-                            pdep_slot = va_out.pdep_slot;
-                            if (use_batch)
+                            const WfPpTmpl tmpl_local = eng->pp_tmpls[tmpl_idx];
+                            bool can_run = true;
+                            if (BUSTER_UNLIKELY(ctx->active_cnt != 0u))
                             {
-                                wf_pp_batch_va_store_cold(eng, mac, spec_dh, tmpl_idx, cf_flags, pdep_slot);
+                                if ((cf_flags & BUSTER_WF_CF_BLUE_PAINT) != 0u ||
+                                    ((tmpl_local.dep_bloom & ctx->active_bloom) != 0u &&
+                                     !wf_pp_va_pdep_disjoint_cold(eng, pdep_slot, ctx->active_ids, ctx->active_cnt)))
+                                {
+                                    can_run = false;
+                                }
                             }
-                        }
-                        memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
-                        dir.tmpl_idx[k] = tmpl_idx;
-                        dir.cf_flags[k] = cf_flags;
-                        dir.pdep_slot[k] = pdep_slot;
-                        dir.gen[k] = mac_gen;
-                        memcpy(eng->pp_tmpls + dir_idx, &dir, sizeof(dir));
-                    }
-
-                    if (tmpl_idx != 0u && tmpl_idx != 0xffffu)
-                    {
-                        const WfPpTmpl tmpl_local = eng->pp_tmpls[tmpl_idx];
-                        bool can_run = true;
-                        if (BUSTER_UNLIKELY(ctx->active_cnt != 0u))
-                        {
-                            if ((cf_flags & BUSTER_WF_CF_BLUE_PAINT) != 0u ||
-                                ((tmpl_local.dep_bloom & ctx->active_bloom) != 0u &&
-                                 !wf_pp_va_pdep_disjoint_cold(eng, pdep_slot, ctx->active_ids, ctx->active_cnt)))
+                            if (can_run)
                             {
-                                can_run = false;
-                            }
-                        }
-                        if (can_run)
-                        {
-                            res_next = wf_pp_exec_tmpl_slow_cold(
-                                ctx, mid, mac, &tmpl_local, src_k, src_d, src_end_flags, rparen_i + 1u,
-                                arg_s, arg_e, arg_mac_mask);
-                            if (res_next != UINT32_MAX && BUSTER_UNLIKELY(eng->hdr_rec_active))
-                            {
-                                wf_pp_replay_va_deps_cold(eng, mid, pdep_slot);
+                                *out_tmpl = tmpl_local;
+                                *out_arg_mac_mask = arg_mac_mask;
+                                *out_next_i = rparen_i + 1u;
+                                *out_pdep_slot = pdep_slot;
+                                ready = true;
                             }
                         }
                     }
@@ -21035,13 +21037,39 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_va_spec_cold(
             }
         }
     }
-    return res_next;
+    return ready;
 }
 
+// Resolve a WF_MAC_SINGLE alias pointing to a WF_MAC_FUNC when followed by '(' without recursion.
 BUSTER_WF_COLD
-static __attribute__((noinline)) uint32_t wf_pp_exec_cm3_m6_cold(
-    WfSoaCtx* ctx, uint32_t mid, WfMacro* mac,
-    const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end_flags);
+static __attribute__((noinline)) uint32_t wf_pp_resolve_single_func_alias_cold(WfSoaCtx* ctx, const WfMacro* mac)
+{
+    WfEngine* const eng = ctx->eng;
+    uint32_t tmid_out = 0u;
+    if (ctx->active_cnt < 15u &&
+        (mac->single_kind == WF_TOK_IDENT ||
+         (mac->single_kind >= WF_TOK_KW_FIRST && mac->single_kind <= WF_TOK_KW_LAST)) &&
+        wf_pp_id_is_macro_bit(eng, mac->single_data))
+    {
+        const uint32_t tid = mac->single_data;
+        const uint32_t tmid = eng->macro_of_ident[tid];
+        if (tmid != 0u && tid != mac->ident_id && !wf_pp_is_active_id(ctx, tid))
+        {
+            const WfMacro* const tmac = wf_pp_get_macro(eng, tmid);
+            if (tmac->mac_kind == WF_MAC_FUNC)
+            {
+                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+                {
+                    wf_hdr_rec_use_macro_cold(eng, tmid);
+                }
+                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
+                ctx->active_bloom |= (UINT64_C(1) << (mac->ident_id & 63u));
+                tmid_out = tmid;
+            }
+        }
+    }
+    return tmid_out;
+}
 
 // Unified compact SoA macro executor (6 register args, ~160B stack frame): handles fast object/func/template
 // bytecode directly and delegates prescan/paste/stringify to wf_pp_exec_tmpl_slow_cold.
@@ -21059,6 +21087,8 @@ static uint32_t wf_pp_exec_mac_soa(
     const uint32_t out_cap = ctx->out_cap;
     uint32_t res_next = UINT32_MAX;
     bool done = (BUSTER_UNLIKELY(ctx->active_cnt >= 16u) != 0);
+    const uint32_t alias_saved_cnt = ctx->active_cnt;
+    const uint64_t alias_saved_bloom = ctx->active_bloom;
     WfMacro* mac = NULL;
 
     if (!done)
@@ -21106,6 +21136,15 @@ static uint32_t wf_pp_exec_mac_soa(
                 res_next = in_i + 1u;
             }
             done = true;
+        }
+        else if (in_i + 1u < src_end && src_k[in_i + 1u] == WF_TOK_LPAREN)
+        {
+            const uint32_t tmid = wf_pp_resolve_single_func_alias_cold(ctx, mac);
+            if (tmid != 0u)
+            {
+                mid = tmid;
+                mac = wf_pp_get_macro(eng, tmid);
+            }
         }
     }
 
@@ -21478,53 +21517,30 @@ static uint32_t wf_pp_exec_mac_soa(
         done = true;
     }
 
-    if (BUSTER_UNLIKELY(!done && cm == 3u))
+    if (BUSTER_UNLIKELY(!done && cm == 3u && mac->mac_kind == WF_MAC_FUNC &&
+                        (mac->flags & BUSTER_WF_MAC_VARIADIC) != 0u))
     {
-        res_next = wf_pp_exec_cm3_m6_cold(ctx, mid, mac, src_k, src_d, in_i, src_end_flags);
-    }
-
-    return res_next;
-}
-
-BUSTER_WF_COLD
-static __attribute__((noinline)) uint32_t wf_pp_exec_cm3_m6_cold(
-    WfSoaCtx* ctx, uint32_t mid, WfMacro* mac,
-    const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end_flags)
-{
-    WfEngine* const eng = ctx->eng;
-    const uint32_t src_end = src_end_flags & UINT32_C(0x7fffffff);
-    uint32_t res_next = UINT32_MAX;
-
-    if (mac->mac_kind == WF_MAC_FUNC &&
-        (mac->flags & BUSTER_WF_MAC_VARIADIC) != 0u &&
-        mac->param_count >= 1u && mac->param_count <= 16u &&
-        !wf_pp_mac_has_va_paste(eng, mac))
-    {
-        res_next = wf_pp_exec_va_spec_cold(ctx, mid, mac, src_k, src_d, in_i, src_end_flags);
-    }
-    else if (mac->mac_kind == WF_MAC_SINGLE &&
-             in_i + 1u < src_end && src_k[in_i + 1u] == WF_TOK_LPAREN &&
-             (mac->single_kind == WF_TOK_IDENT ||
-              (mac->single_kind >= WF_TOK_KW_FIRST && mac->single_kind <= WF_TOK_KW_LAST)) &&
-             wf_pp_id_is_macro_bit(eng, mac->single_data))
-    {
-        const uint32_t tid = mac->single_data;
-        const uint32_t tmid = eng->macro_of_ident[tid];
-        if (tmid != 0u && tid != mac->ident_id && !wf_pp_is_active_id(ctx, tid))
+        WfPpTmpl va_tmpl;
+        uint32_t va_arg_s[16];
+        uint32_t va_arg_e[16];
+        uint32_t va_next_i = 0u;
+        uint32_t va_pdep_slot = 0u;
+        uint16_t va_mac_mask = 0u;
+        if (wf_pp_prepare_va_spec_cold(ctx, mid, mac, src_k, src_d, in_i, src_end_flags,
+                                       &va_tmpl, va_arg_s, va_arg_e, &va_mac_mask, &va_next_i, &va_pdep_slot))
         {
-            const WfMacro* const tmac = wf_pp_get_macro(eng, tmid);
-            if (tmac->mac_kind == WF_MAC_FUNC)
+            res_next = wf_pp_exec_tmpl_slow_cold(
+                ctx, mid, mac, &va_tmpl, src_k, src_d, src_end_flags, va_next_i,
+                va_arg_s, va_arg_e, va_mac_mask);
+            if (res_next != UINT32_MAX && BUSTER_UNLIKELY(eng->hdr_rec_active))
             {
-                const uint64_t prev_bloom = ctx->active_bloom;
-                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
-                res_next = wf_pp_exec_mac_soa(ctx, tmid, src_k, src_d, in_i, src_end_flags);
-                ctx->active_cnt -= 1u;
-                ctx->active_bloom = prev_bloom;
+                wf_pp_replay_va_deps_cold(eng, mid, va_pdep_slot);
             }
         }
     }
 
+    ctx->active_cnt = alias_saved_cnt;
+    ctx->active_bloom = alias_saved_bloom;
     return res_next;
 }
 
