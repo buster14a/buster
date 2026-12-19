@@ -7509,8 +7509,13 @@ static uint32_t wf_eval_call_multi_cold(
     return p;
 }
 
-// Depth-indexed scratch register stack padded to 32 entries with WF_REG_RAX (0) -> zero bounds branch!
-static const uint8_t wf_sreg[32] __attribute__((aligned(32))) = {
+// Depth-indexed scratch register stack padded with WF_REG_RAX (0) -> zero bounds branch!
+// The index is reg_base (at most 7) plus vsp. Every push of the value stack is paired with an operator
+// whose stack fails the compile at BUSTER_WF_EXPR_OSP_LIMIT, so vsp is at most 63 and the index at most
+// 71, with `[i]`'s second register (#5437).
+#define BUSTER_WF_EXPR_OSP_LIMIT 62u
+#define BUSTER_WF_SREG_COUNT 128u
+static const uint8_t wf_sreg[BUSTER_WF_SREG_COUNT] __attribute__((aligned(64))) = {
     WF_REG_R8, WF_REG_R9, WF_REG_R10, WF_REG_RSI, WF_REG_RDI, WF_REG_RDX, WF_REG_RCX, WF_REG_RAX,
 };
 
@@ -8396,7 +8401,7 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t slot = (slot_info >> 8) + (slot_info & 0xffu);
-    const uint8_t breg = wf_sreg[slot & 31u];
+    const uint8_t breg = wf_sreg[slot & (BUSTER_WF_SREG_COUNT - 1u)];
     uint32_t bd = 1u;
     uint32_t q = p + 1u;
     while (q < end && bd > 0u)
@@ -8411,7 +8416,7 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
         }
         q += 1u;
     }
-    vtop = wf_emit_index_complex(eng, vtop, p + 1u, q - 1u, breg, wf_sreg[(slot + 1u) & 31u], outer_live);
+    vtop = wf_emit_index_complex(eng, vtop, p + 1u, q - 1u, breg, wf_sreg[(slot + 1u) & (BUSTER_WF_SREG_COUNT - 1u)], outer_live);
     return (WfExprRes){ .v = vtop, .next_p = q };
 }
 
@@ -9669,9 +9674,22 @@ static WfVal wf_expr_tern_reduce_cold(WfEngine* eng, uint64_t saved, WfVal vtop)
     return result;
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ
-static void wf_expr_tern_push_cold(WfEngine* eng)
+// A push of one value and of the pending operator: false, with the compile failed, when either stack is full.
+// osp is a 6-bit field of d_osp, so an unchecked push past 63 used to carry into the flags above it (#5437).
+static inline __attribute__((always_inline)) bool wf_expr_push_room(WfEngine* eng, uint32_t vsp, uint32_t d_osp)
 {
+    const bool room = eng->expr_stk_top + vsp + 1u < BUSTER_WF_EXPR_STACK_CAP && (d_osp & 0x3fu) < BUSTER_WF_EXPR_OSP_LIMIT;
+    if (BUSTER_UNLIKELY(!room))
+    {
+        wf_fail_cold(eng, "expression stack capacity exceeded");
+    }
+    return room;
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_expr_tern_push_cold(WfEngine* eng)
+{
+    bool pushed = true;
     const WfTile* const tile = eng->tile;
     const uint32_t stk_base = eng->expr_stk_top;
     WfVal* const vstk = eng->expr_vstk + stk_base;
@@ -9689,7 +9707,11 @@ static void wf_expr_tern_push_cold(WfEngine* eng)
     const uint32_t sc_kind = push_op & 7u;
     if (sc_kind == 3u)
     {
-        if (p < end && tile->kind[p] == WF_TOK_COLON)
+        if (!wf_expr_push_room(eng, vsp, d_osp))
+        {
+            pushed = false;
+        }
+        else if (p < end && tile->kind[p] == WF_TOK_COLON)
         {
             const uint8_t rreg = (otop == 0u && (d_osp & 0xff000000u) == 0u) ? dst_reg : sreg[vsp];
             sc_meta[vsp] = wf_lower_cond_gnu_cold(eng, vtop, rreg);
@@ -9755,6 +9777,7 @@ static void wf_expr_tern_push_cold(WfEngine* eng)
             eng->expr_io[2] = d_osp;
         }
     }
+    return pushed;
 }
 
 BUSTER_WF_WARM_OZ
@@ -9868,13 +9891,14 @@ static void wf_expr_sc_test_rare_cold(WfEngine* eng, WfVal vtop, uint8_t treg)
 }
 
 BUSTER_WF_WARM_OZ
-static void wf_expr_sc_push_io_cold(WfEngine* eng)
+static bool wf_expr_sc_push_io_cold(WfEngine* eng)
 {
+    bool pushed = true;
     const uint32_t push_op = (uint32_t)eng->expr_io[5];
     const uint32_t sc_kind = push_op & 7u;
     if (BUSTER_UNLIKELY(sc_kind > 2u))
     {
-        wf_expr_tern_push_cold(eng);
+        pushed = wf_expr_tern_push_cold(eng);
     }
     else
     {
@@ -9888,23 +9912,31 @@ static void wf_expr_sc_push_io_cold(WfEngine* eng)
         const WfVal vtop = eng->expr_io[4];
         const uint8_t treg = wf_sreg[((d_osp >> 16) & 7u) + vsp];
         const bool chain = vsp > 0u && otop == (push_op & ~UINT32_C(0x8000));
-        const uint32_t lbl_sc = chain ? (uint32_t)sc_meta[vsp - 1u] : eng->label_count++;
-        wf_emit_sc_branch_warm(eng, vtop, (d_osp >> 12) & 15u, treg, sc_kind == 2u, lbl_sc);
-        if (!chain)
+        if (!chain && !wf_expr_push_room(eng, vsp, d_osp))
         {
-            const uint32_t jcc_idx = eng->mop_count - 1u;
-            sc_meta[vsp] = ((uint64_t)(eng->flush_gen & 0xffffu) << 48) | ((uint64_t)(jcc_idx & 0xffffu) << 32) | (uint64_t)lbl_sc;
-            vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
-            if (otop != 0u)
+            pushed = false;
+        }
+        else
+        {
+            const uint32_t lbl_sc = chain ? (uint32_t)sc_meta[vsp - 1u] : eng->label_count++;
+            wf_emit_sc_branch_warm(eng, vtop, (d_osp >> 12) & 15u, treg, sc_kind == 2u, lbl_sc);
+            if (!chain)
             {
-                ostk[d_osp & 0x3fu] = otop;
-                d_osp += 1u;
+                const uint32_t jcc_idx = eng->mop_count - 1u;
+                sc_meta[vsp] = ((uint64_t)(eng->flush_gen & 0xffffu) << 48) | ((uint64_t)(jcc_idx & 0xffffu) << 32) | (uint64_t)lbl_sc;
+                vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+                if (otop != 0u)
+                {
+                    ostk[d_osp & 0x3fu] = otop;
+                    d_osp += 1u;
+                }
+                eng->expr_io[1] = vsp;
+                eng->expr_io[2] = d_osp;
+                eng->expr_io[3] = push_op & ~UINT32_C(0x8000);
             }
-            eng->expr_io[1] = vsp;
-            eng->expr_io[2] = d_osp;
-            eng->expr_io[3] = push_op & ~UINT32_C(0x8000);
         }
     }
+    return pushed;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -10015,11 +10047,13 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
     if (rc == 1u)
     {
         const uint32_t cidx = (d_osp >> 20) & 15u;
-        if (BUSTER_LIKELY(cidx < 15u && eng->expr_cast_top + cidx < BUSTER_WF_CAST_STACK_CAP))
+        const uint32_t cur_otop = (uint32_t)eng->expr_io[4];
+        // A full cast stack, or a full operator stack under it, used to drop the cast silently; now it still drops
+        // it, as wf_eval_expr keeps d_osp and otop, but fails the compile (#5437).
+        if (BUSTER_LIKELY(cidx < 15u && eng->expr_cast_top + cidx < BUSTER_WF_CAST_STACK_CAP && (cur_otop == 0u || (d_osp & 0x3fu) < BUSTER_WF_EXPR_OSP_LIMIT)))
         {
             eng->expr_cast_tys[eng->expr_cast_top + cidx] = (uint32_t)eng->expr_io[1];
             uint32_t nd = d_osp + 0x100000u;
-            const uint32_t cur_otop = (uint32_t)eng->expr_io[4];
             if (cur_otop != 0u)
             {
                 eng->expr_ostk[eng->expr_stk_top + (nd & 0x3fu)] = cur_otop;
@@ -10027,6 +10061,10 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
             }
             eng->expr_io[2] = (uint64_t)nd;
             eng->expr_io[4] = (uint64_t)((nd & 0xff000000u) | 0xe0100u | 0xfeu);
+        }
+        else
+        {
+            wf_fail_cold(eng, "expression stack capacity exceeded");
         }
     }
     return rc;
@@ -10111,8 +10149,16 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 {
                     if (otop != 0u)
                     {
-                        eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
-                        d_osp += 1u;
+                        // A full operator stack fails the compile and drops the pending operator (#5437).
+                        if (BUSTER_UNLIKELY((d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT))
+                        {
+                            wf_fail_cold(eng, "expression stack capacity exceeded");
+                        }
+                        else
+                        {
+                            eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
+                            d_osp += 1u;
+                        }
                     }
                     otop = (d_osp & 0xff000000u) | 0xe0100u | (uint32_t)k;
                     p += 1u;
@@ -10425,7 +10471,11 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 eng->expr_io[4] = vtop;
                 eng->expr_io[5] = (uint64_t)push_op;
                 eng->mop_count = mc;
-                wf_expr_sc_push_io_cold(eng);
+                const bool pushed = wf_expr_sc_push_io_cold(eng);
+                if (BUSTER_UNLIKELY(!pushed))
+                {
+                    break;
+                }
                 p = (uint32_t)eng->expr_io[0];
                 vsp = (uint32_t)eng->expr_io[1];
                 d_osp = (uint32_t)eng->expr_io[2] & ~UINT32_C(0xf000);
@@ -10457,7 +10507,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 vtop = wf_expr_spill_vtop_io_cold(eng);
                 mc = eng->mop_count;
             }
-            if (BUSTER_UNLIKELY(sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= 62u))
+            if (BUSTER_UNLIKELY(sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT))
             {
                 wf_fail_cold(eng, "expression stack capacity exceeded");
                 break;
