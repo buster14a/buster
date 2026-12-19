@@ -366,6 +366,7 @@ static bool bench_campaign_condition(Text condition, Text* recipe)
         "machine",
         "object",
         "backend",
+        "wavefront",
     };
     bool valid = text_starts_with(condition, prefix) && condition.length >= sizeof(prefix) + sizeof(middle) + sizeof(suffix) - 3;
     if (valid)
@@ -737,7 +738,7 @@ static bool bench_sample(Text line, const char* prefix, double* wall)
     return valid && *cursor == 0;
 }
 
-static bool bench_report(Text text, bool compare, unsigned rounds, FILE* output)
+static bool bench_timing_report(Text text, bool compare, unsigned rounds, FILE* output)
 {
     const unsigned roles = compare ? 3 : 1;
     static const char* const names[] = { "head", "main", "main-again" };
@@ -825,6 +826,243 @@ static bool bench_report(Text text, bool compare, unsigned rounds, FILE* output)
     return valid;
 }
 
+#define BUSTER_BENCH_WAVEFRONT_CASES 16u
+
+typedef struct BenchWavefrontCase BenchWavefrontCase;
+struct BenchWavefrontCase
+{
+    char name[65];
+    bool summary;
+    uint32_t rounds;
+    uint32_t counts[3];
+    uint64_t rounds_seen[3];
+    double values[3][BUSTER_BENCH_ROUNDS];
+};
+
+static void bench_wavefront_case_stats(const BenchWavefrontCase* item, uint32_t arm, double stats[3], bool* valid)
+{
+    double sorted[BUSTER_BENCH_ROUNDS];
+    const uint32_t count = item->counts[arm];
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        sorted[i] = item->values[arm][i];
+    }
+    for (uint32_t i = 1; i < count; i += 1)
+    {
+        const double value = sorted[i];
+        uint32_t j = i;
+        while (j != 0 && sorted[j - 1] > value)
+        {
+            sorted[j] = sorted[j - 1];
+            j -= 1;
+        }
+        sorted[j] = value;
+    }
+    *valid = count > 0 && sorted[0] > 0.0 && sorted[count - 1] >= sorted[0];
+    if (*valid)
+    {
+        const double median = count % 2u == 1u ? sorted[count / 2u] : 0.5 * (sorted[count / 2u - 1u] + sorted[count / 2u]);
+        stats[0] = sorted[0] * 1e-6;
+        stats[1] = median * 1e-6;
+        stats[2] = sorted[count - 1] * 1e-6;
+        *valid = isfinite(stats[0]) && isfinite(stats[1]) && isfinite(stats[2]) && stats[0] <= stats[1] && stats[1] <= stats[2];
+    }
+}
+
+static void bench_wavefront_state(FILE* output, const char* name, uint32_t samples, const double stats[3])
+{
+    fprintf(output, "\"%s\":{\"samples\":%u,\"median\":%.6f,\"min\":%.6f,\"max\":%.6f}", name, samples, stats[1], stats[0], stats[2]);
+}
+
+static bool bench_wavefront_report(Text text, bool compare, FILE* output)
+{
+    BenchWavefrontCase cases[BUSTER_BENCH_WAVEFRONT_CASES];
+    memset(cases, 0, sizeof(cases));
+    uint32_t case_count = 0;
+    int current = -1;
+    bool valid = true;
+    size_t offset = 0;
+    Text line;
+    while (valid && text_next_line(text, &offset, &line))
+    {
+        if (text_starts_with(line, "wavefront-corpus "))
+        {
+            Text name = bench_trim((Text){ .data = line.data + strlen("wavefront-corpus "), .length = line.length - strlen("wavefront-corpus ") });
+            valid = case_count < BUSTER_BENCH_WAVEFRONT_CASES && name.length > 0 && name.length < sizeof(cases[0].name) && bench_identifier(name);
+            if (valid)
+            {
+                char buffer[sizeof(cases[0].name)];
+                memcpy(buffer, name.data, name.length);
+                buffer[name.length] = 0;
+                for (uint32_t i = 0; i < case_count; i += 1)
+                {
+                    valid = valid && strcmp(cases[i].name, buffer) != 0;
+                }
+                if (valid)
+                {
+                    current = (int)case_count;
+                    memcpy(cases[case_count].name, buffer, name.length + 1);
+                    case_count += 1;
+                }
+            }
+        }
+        else if (text_starts_with(line, "bench-run:"))
+        {
+            valid = false;
+        }
+        else if (text_starts_with(line, "pair | "))
+        {
+            const char* value = text_terminated(line);
+            unsigned rounds = 0;
+            valid = current >= 0 && !cases[current].summary && sscanf(value, "pair | rounds=%u", &rounds) == 1 && rounds > 0 && rounds <= BUSTER_BENCH_ROUNDS;
+            if (valid)
+            {
+                cases[current].summary = true;
+                cases[current].rounds = rounds;
+            }
+        }
+        else if (text_starts_with(line, "sample "))
+        {
+            const char* value = text_terminated(line);
+            unsigned round = 0;
+            char label[64];
+            char previous[64];
+            char state[16];
+            unsigned long long wall_ns = 0;
+            const int matched = sscanf(value, "sample round=%u slot=%*u label=%63s prev=%63s state=%15s wall_ns=%llu",
+                &round, label, previous, state, &wall_ns);
+            valid = current >= 0 && matched == 5 && round <= BUSTER_BENCH_ROUNDS && wall_ns > 0;
+            if (valid)
+            {
+                const int arm = strcmp(label, "main") == 0 ? 0 : strcmp(label, "head") == 0 ? 1 : strcmp(label, "main-again") == 0 ? 2 : -1;
+                valid = arm >= 0 && (compare || arm < 2) && (strcmp(state, "self") == 0 || strcmp(state, "other") == 0);
+                if (valid && strcmp(state, "self") == 0 && round > 0u)
+                {
+                    const uint64_t bit = (uint64_t)1u << (round - 1u);
+                    BenchWavefrontCase* item = &cases[current];
+                    valid = item->counts[arm] < BUSTER_BENCH_ROUNDS && (item->rounds_seen[arm] & bit) == 0;
+                    if (valid)
+                    {
+                        item->rounds_seen[arm] |= bit;
+                        item->values[arm][item->counts[arm]] = (double)wall_ns;
+                        item->counts[arm] += 1u;
+                    }
+                }
+            }
+        }
+    }
+    valid = valid && case_count > 0;
+    for (uint32_t i = 0; i < case_count && valid; i += 1)
+    {
+        const BenchWavefrontCase* item = &cases[i];
+        const uint32_t arms = compare ? 3u : 2u;
+        valid = item->summary && item->rounds > 0 && item->rounds == cases[0].rounds;
+        for (uint32_t arm = 0; arm < 3u && valid; arm += 1)
+        {
+            valid = arm < arms ? item->counts[arm] == item->rounds : item->counts[arm] == 0;
+        }
+    }
+    double sum[3][3] = { { 0 } };
+    if (valid)
+    {
+        for (uint32_t i = 0; i < case_count && valid; i += 1)
+        {
+            const uint32_t arms = compare ? 3u : 2u;
+            for (uint32_t arm = 0; arm < arms && valid; arm += 1)
+            {
+                double stats[3];
+                bool arm_valid = false;
+                bench_wavefront_case_stats(&cases[i], arm, stats, &arm_valid);
+                valid = arm_valid && isfinite(stats[0]) && isfinite(stats[1]) && isfinite(stats[2]);
+                if (valid)
+                {
+                    sum[arm][0] += stats[0];
+                    sum[arm][1] += stats[1];
+                    sum[arm][2] += stats[2];
+                }
+            }
+        }
+    }
+    if (valid)
+    {
+        for (uint32_t arm = 0; arm < (compare ? 3u : 2u) && valid; arm += 1)
+        {
+            valid = isfinite(sum[arm][0]) && isfinite(sum[arm][1]) && isfinite(sum[arm][2]) &&
+                sum[arm][0] > 0.0 && sum[arm][0] <= sum[arm][1] && sum[arm][1] <= sum[arm][2];
+        }
+    }
+    double delta = 0.0;
+    double control = 0.0;
+    if (valid && compare)
+    {
+        delta = (sum[1][1] / sum[0][1] - 1.0) * 100.0;
+        control = (sum[2][1] / sum[0][1] - 1.0) * 100.0;
+        valid = isfinite(delta) && isfinite(control);
+    }
+    if (valid)
+    {
+        fprintf(output, "{\"status\":\"complete\",\"metric\":\"wavefront paired compile time\",\"unit\":\"ms\","
+            "\"direction\":\"lower is better\",\"verdict\":\"descriptive_only\",\"values\":{");
+        bench_wavefront_state(output, "main", cases[0].rounds, sum[0]);
+        fputs(",", output);
+        bench_wavefront_state(output, "head", cases[0].rounds, sum[1]);
+        if (compare)
+        {
+            fputs(",", output);
+            bench_wavefront_state(output, "main-again", cases[0].rounds, sum[2]);
+            fprintf(output, "},\"delta_percent\":%.6f,\"control_delta_percent\":%.6f", delta, control);
+        }
+        else
+        {
+            fputs("}", output);
+        }
+        fputs(",\"cases\":[", output);
+        for (uint32_t i = 0; i < case_count; i += 1)
+        {
+            double stats[3];
+            bool arm_valid = false;
+            fprintf(output, "%s{\"name\":\"%s\",\"values\":{", i != 0 ? "," : "", cases[i].name);
+            bench_wavefront_case_stats(&cases[i], 0, stats, &arm_valid);
+            bench_wavefront_state(output, "main", cases[i].rounds, stats);
+            bench_wavefront_case_stats(&cases[i], 1, stats, &arm_valid);
+            fputs(",", output);
+            bench_wavefront_state(output, "head", cases[i].rounds, stats);
+            if (compare)
+            {
+                bench_wavefront_case_stats(&cases[i], 2, stats, &arm_valid);
+                fputs(",", output);
+                bench_wavefront_state(output, "main-again", cases[i].rounds, stats);
+            }
+            fputs("}}", output);
+            (void)arm_valid;
+        }
+        fputs("],\"limitations\":[\"Each corpus runs as an interleaved wf_bench pair round; values are the sum of the"
+            " corpora's after-itself medians in milliseconds\",\"Repeated processes share one build layout\","
+            "\"Host lock and sibling checks do not establish uninterrupted isolation\","
+            "\"The A/A difference is descriptive; no calibrated regression budget is applied\"]}\n", output);
+    }
+    if (!valid)
+    {
+        fputs("{\"status\":\"invalid_incomplete\",\"metric\":\"wavefront paired compile time\",\"unit\":\"ms\","
+            "\"direction\":\"lower is better\",\"verdict\":\"invalid_incomplete\",\"limitations\":[\"Incomplete or malformed"
+            " wavefront paired timing input\"]}\n", output);
+    }
+    return valid;
+}
+
+static bool bench_report(Text text, bool compare, unsigned rounds, FILE* output)
+{
+    bool wavefront = false;
+    size_t offset = 0;
+    Text line;
+    while (!wavefront && text_next_line(text, &offset, &line))
+    {
+        wavefront = text_starts_with(line, "wavefront-corpus ");
+    }
+    bool ok = wavefront ? bench_wavefront_report(text, compare, output) : bench_timing_report(text, compare, rounds, output);
+    return ok;
+}
+
 static Text bench_timing_fixture(bool compare, unsigned rounds)
 {
     Text result = text_c(compare ? "time-runs: completed warmups: rounds=1 slots=3\n" :
@@ -845,6 +1083,31 @@ static Text bench_timing_fixture(bool compare, unsigned rounds)
         }
     }
     result = text_concat(result, text_c("time-runs: done, 0 failed processes\n"));
+    return result;
+}
+
+static Text bench_wavefront_timing_fixture(bool compare)
+{
+    static const char* const labels[] = { "main", "head", "main-again" };
+    static const unsigned long long samples[3][3] = {
+        { 10000000ULL, 12000000ULL, 11000000ULL },
+        { 9000000ULL, 10000000ULL, 9500000ULL },
+        { 11000000ULL, 10000000ULL, 10500000ULL },
+    };
+    Text result = text_c("== Benchmark-Wavefront-throughput\nwavefront-corpus sqlite3\n"
+        "first label=main wall_ns=11000000 faults=1\n"
+        "warmup round=0 slot=0 label=main prev=- state=other wall_ns=11000000 faults=1 rss_kb=1\n");
+    for (unsigned round = 1; round <= 3; round += 1)
+    {
+        for (unsigned arm = 0; arm < (compare ? 3u : 2u); arm += 1)
+        {
+            char line[256];
+            snprintf(line, sizeof(line), "sample round=%u slot=%u label=%s prev=%s state=self wall_ns=%llu faults=1 rss_kb=1\n",
+                round, arm, labels[arm], labels[arm], samples[arm][round - 1]);
+            result = text_concat(result, text_c(line));
+        }
+    }
+    result = text_concat(result, text_c("pair | rounds=3 after warm-up round 0 | 2 runs of each arm in a row | no SMT sibling online\n"));
     return result;
 }
 
@@ -968,6 +1231,18 @@ static int bench_self_test(const char* root)
     checks += 2;
     failed += !bench_report_fixture(paired, true, 3, "\"delta_percent\":-9.900990");
     failed += !bench_report_fixture(single, false, 3, "\"median\":9.100000");
+    Text wavefront_two = bench_wavefront_timing_fixture(false);
+    Text wavefront_three = bench_wavefront_timing_fixture(true);
+    checks += 4;
+    failed += !bench_report_fixture(wavefront_two, false, 3, "\"median\":9.500000");
+    failed += !bench_report_fixture(wavefront_two, false, 3, "\"status\":\"complete\"");
+    failed += !bench_report_fixture(wavefront_three, true, 3, "\"delta_percent\":-13.636364");
+    failed += !bench_report_fixture(wavefront_three, true, 3, "\"control_delta_percent\":-4.545455");
+    checks += 2;
+    failed += bench_report_fixture(text_c("wavefront-corpus sqlite3\npair | rounds=3\n"),
+        false, 3, "\"status\":\"complete\"");
+    failed += bench_report_fixture(text_concat(wavefront_two, text_c("bench-run: observed-strays: 1\n")),
+        false, 3, "\"status\":\"complete\"");
     static const struct
     {
         const char* before;

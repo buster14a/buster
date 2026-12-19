@@ -467,6 +467,100 @@ static void make_lanes(Test *test)
     }
 }
 
+static void test_wavefront_recipe(Test *test, const char *plan)
+{
+    char workspace[TEST_PATH];
+    char path[TEST_PATH];
+    snprintf(workspace, sizeof(workspace), "%s/wavefront-workspace", test->work);
+    snprintf(path, sizeof(path), "%s/build", workspace);
+    check(test, make_dirs(path), "create wavefront workspace build");
+    const char *fake_bench =
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "cwd=$PWD\n"
+        "cmd=\n"
+        "expect_cwd=0\n"
+        "expect_cmd=0\n"
+        "pair=no\n"
+        "for arg in \"$@\"; do\n"
+        "    if [ \"$expect_cwd\" = 1 ]; then cwd=$arg; expect_cwd=0; continue; fi\n"
+        "    if [ \"$expect_cmd\" = 1 ]; then cmd=$arg; expect_cmd=0; continue; fi\n"
+        "    case \"$arg\" in\n"
+        "        -C) expect_cwd=1 ;;\n"
+        "        --) expect_cmd=1 ;;\n"
+        "        --pair) pair=yes ;;\n"
+        "    esac\n"
+        "done\n"
+        "case \"$cmd\" in /*) ;; *) printf 'compiler path is not absolute: %s\\n' \"$cmd\" >&2; exit 1 ;; esac\n"
+        "(cd \"$cwd\" && test -x \"$cmd\") || { printf 'compiler %s is not executable from %s\\n' \"$cmd\" \"$cwd\" >&2; exit 1; }\n"
+        "printf '%s\\t%s\\t%s\\n' \"$cwd\" \"$cmd\" \"$pair\" >> \"$WAVEFRONT_FIXTURE_LOG\"\n";
+    char bench[TEST_PATH];
+    char compiler[TEST_PATH];
+    path_join(bench, sizeof(bench), path, "wf_bench");
+    path_join(compiler, sizeof(compiler), path, "buster-wf-cc");
+    check(test, write_file(bench, fake_bench, strlen(fake_bench)) && chmod(bench, 0755) == 0, "write fake wavefront harness");
+    const char *fake_cc = "#!/usr/bin/env bash\nexit 0\n";
+    check(test, write_file(compiler, fake_cc, strlen(fake_cc)) && chmod(compiler, 0755) == 0, "write fake wavefront compiler");
+    snprintf(path, sizeof(path), "%s/lua", workspace);
+    check(test, make_dirs(path), "create fake lua corpus");
+    for (unsigned i = 0; i < 33; i += 1)
+    {
+        char file[TEST_PATH];
+        snprintf(file, sizeof(file), "%s/u%02u.c", path, i);
+        check(test, write_file(file, "", 0), "write fake lua unit");
+    }
+    snprintf(path, sizeof(path), "%s/ctest", workspace);
+    check(test, make_dirs(path), "create fake c-test corpus");
+    for (unsigned i = 0; i < 220; i += 1)
+    {
+        char file[TEST_PATH];
+        snprintf(file, sizeof(file), "%s/t%03u.c", path, i);
+        check(test, write_file(file, "", 0), "write fake c-test unit");
+    }
+    snprintf(path, sizeof(path), "%s/corpus/libc/musl/src/a/x86_64", workspace);
+    check(test, make_dirs(path), "create fake musl corpus");
+    for (unsigned i = 0; i < 1336; i += 1)
+    {
+        char file[TEST_PATH];
+        snprintf(file, sizeof(file), "%s/f%04u.c", path, i);
+        check(test, write_file(file, "", 0), "write fake musl unit");
+    }
+    snprintf(path, sizeof(path), "%s/rad/raddebugger/build", workspace);
+    check(test, make_dirs(path), "create fake RAD build directory");
+    char corpus[TEST_PATH];
+    char lua[TEST_PATH];
+    char ctest[TEST_PATH];
+    char rad[TEST_PATH];
+    char log[TEST_PATH];
+    char wrapper[TEST_PATH];
+    snprintf(corpus, sizeof(corpus), "%s/corpus", workspace);
+    snprintf(lua, sizeof(lua), "%s/lua", workspace);
+    snprintf(ctest, sizeof(ctest), "%s/ctest", workspace);
+    snprintf(rad, sizeof(rad), "%s/rad", workspace);
+    snprintf(log, sizeof(log), "%s/calls.log", workspace);
+    path_join(wrapper, sizeof(wrapper), plan, "wavefront.sh");
+    unlink(log);
+    setenv("BUSTER_WAVEFRONT_CORPUS", corpus, 1);
+    setenv("BUSTER_WAVEFRONT_LUA", lua, 1);
+    setenv("BUSTER_WAVEFRONT_CTEST", ctest, 1);
+    setenv("BUSTER_WAVEFRONT_RAD", rad, 1);
+    setenv("WAVEFRONT_FIXTURE_LOG", log, 1);
+    setenv("BENCH_PLAN_DIR", plan, 1);
+    unsetenv("BENCH_HEAD_BINARY");
+    unsetenv("BENCH_BASE_BINARY");
+    unsetenv("BENCH_WAVEFRONT_MODE");
+    unsetenv("BENCH_WAVEFRONT_REPS");
+    unsetenv("BUSTER_WAVEFRONT_REPS");
+    char *args[] = { "bash", wrapper, NULL };
+    check(test, proc(workspace, args, false, NULL, NULL) == 0, "wavefront recipe runs outside the checkout");
+    check(test, count_lines(log) == 7, "wavefront recipe runs each corpus once unpaired");
+    char expected_cc[TEST_PATH];
+    snprintf(expected_cc, sizeof(expected_cc), "%s/build/buster-wf-cc", workspace);
+    check(test, file_contains(log, expected_cc), "wavefront recipe resolves the compiler to an absolute path");
+    check(test, !file_contains(log, "./build/buster-wf-cc"), "wavefront recipe keeps no relative compiler path");
+    check(test, !file_contains(log, "\tyes\n"), "wavefront recipe stays unpaired without a request mode");
+}
+
 static void test_plan(Test *test)
 {
     char bench[TEST_PATH];
@@ -519,6 +613,21 @@ static void test_plan(Test *test)
     snprintf(path, sizeof(path), "%s/plan.tsv", baselines);
     check(test, file_contains(path, "Benchmark-the-floors"), "baseline plan");
 
+    char wavefront_sel[TEST_PATH];
+    char wavefront[TEST_PATH];
+    snprintf(wavefront_sel, sizeof(wavefront_sel), "%s/wavefront-selection", test->work);
+    char *wf_select_args[] = { bench_tool, "select", "--mode", "named", "--selector", "wavefront", "--output", wavefront_sel, NULL };
+    check(test, proc(NULL, select_args, false, NULL, NULL) == 0, "select baselines");
+    check(test, proc(NULL, wf_select_args, false, NULL, NULL) == 0, "select wavefront");
+    snprintf(wavefront, sizeof(wavefront), "%s/wavefront", test->work);
+    char *wf_plan_args[] = { bench, "plan", "--mode", "named", "--selection", wavefront_sel, "--workflow", workflow, "--directory", wavefront, NULL };
+    check(test, proc(NULL, wf_plan_args, false, NULL, NULL) == 0, "plan wavefront");
+    snprintf(path, sizeof(path), "%s/blocks.tsv", wavefront);
+    check(test, same_text(path, "block-0\twavefront\n"), "wavefront group");
+    check(test, dir_contains(wavefront, "./build/wf_bench"), "wavefront plan runs wf_bench");
+    check(test, dir_contains(wavefront, "wavefront-corpus"), "wavefront plan reports corpus markers");
+    test_wavefront_recipe(test, wavefront);
+
     snprintf(full, sizeof(full), "%s/full", test->work);
     char *full_args[] = { bench, "plan", "--mode", "full", "--selection", selection, "--workflow", workflow, "--directory", full, NULL };
     char *full_out = NULL;
@@ -527,7 +636,7 @@ static void test_plan(Test *test)
     snprintf(jq_full, sizeof(jq_full), "%s/full.json", test->work);
     check(test, full_status == 0 && full_out != NULL && write_file(jq_full, full_out, strlen(full_out)), "plan full");
     free(full_out);
-    check(test, jq_check(".include | length == 6", jq_full), "full include count");
+    check(test, jq_check(".include | length == 7", jq_full), "full include count");
     size_t lines = count_lines(full); (void)lines;
     char blocks_path[TEST_PATH], plan_path[TEST_PATH];
     snprintf(blocks_path, sizeof(blocks_path), "%s/blocks.tsv", full);
@@ -577,6 +686,28 @@ static void test_plan(Test *test)
     check(test, report_status != 0 && report_out != NULL && write_file(output, report_out, strlen(report_out)), "missing timing fails");
     check(test, report_out != NULL && jq_check(".status == \"invalid_incomplete\" and (has(\"values\") | not)", output), "missing timing status");
     free(report_out);
+    char wavefront_timing[TEST_PATH];
+    char wavefront_output[TEST_PATH];
+    snprintf(wavefront_timing, sizeof(wavefront_timing), "%s/wavefront-timing.txt", test->work);
+    snprintf(wavefront_output, sizeof(wavefront_output), "%s/wavefront-report.json", test->work);
+    const char *wavefront_text =
+        "== Benchmark-Wavefront-throughput\n"
+        "wavefront-corpus sqlite3\n"
+        "first label=main wall_ns=11000000 faults=1\n"
+        "sample round=1 slot=0 label=main prev=main state=self wall_ns=11000000 faults=1 rss_kb=1\n"
+        "sample round=1 slot=1 label=head prev=head state=self wall_ns=9000000 faults=1 rss_kb=1\n"
+        "sample round=1 slot=2 label=main-again prev=main-again state=self wall_ns=10000000 faults=1 rss_kb=1\n"
+        "sample round=2 slot=0 label=main prev=main state=self wall_ns=12000000 faults=1 rss_kb=1\n"
+        "sample round=2 slot=1 label=head prev=head state=self wall_ns=10000000 faults=1 rss_kb=1\n"
+        "sample round=2 slot=2 label=main-again prev=main-again state=self wall_ns=11000000 faults=1 rss_kb=1\n"
+        "pair | rounds=2 after warm-up round 0 | 2 runs of each arm in a row | no SMT sibling online\n";
+    check(test, write_file(wavefront_timing, wavefront_text, strlen(wavefront_text)), "write wavefront timing");
+    char *wf_report_args[] = { bench, "report", "--mode", "compare", "--timing", wavefront_timing, NULL };
+    char *wavefront_out = NULL;
+    int wavefront_status = proc(NULL, wf_report_args, true, &wavefront_out, NULL);
+    check(test, wavefront_status == 0 && wavefront_out != NULL && write_file(wavefront_output, wavefront_out, strlen(wavefront_out)), "wavefront report");
+    free(wavefront_out);
+    check(test, jq_check(".status == \"complete\" and .metric == \"wavefront paired compile time\" and .values.head.samples == 2 and .delta_percent < 0 and (.cases | length) == 1", wavefront_output), "wavefront report fields");
 }
 
 static void update_request(Test *test, const char *path, const char *source)

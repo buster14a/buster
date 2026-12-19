@@ -518,14 +518,29 @@ static bool bundle_resources(int root, const BundleTree* tree, const BundleIdent
         "records/base-target",
         "records/base-link-inputs"
     };
-    bool valid = bundle_require(tree, "head/build/compiler", true);
+    static const char* const executables[] = {
+        "head/build/compiler", "head/build/buster-ld", "head/build/buster-wf", "head/build/buster-wf-cc",
+        "head/build/wf_gates", "head/build/wf_bench"
+    };
+    static const char* const base_executables[] = {
+        "base/build/compiler", "base/build/buster-ld", "base/build/buster-wf", "base/build/buster-wf-cc",
+        "base/build/wf_gates", "base/build/wf_bench"
+    };
+    bool valid = true;
+    for (size_t i = 0; i < sizeof(executables) / sizeof(executables[0]) && valid; ++i)
+    {
+        valid = bundle_require(tree, executables[i], true);
+    }
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]) && valid; ++i)
     {
         valid = bundle_require(tree, required[i], false);
     }
     if (identity->base)
     {
-        valid = valid && bundle_require(tree, "base/build/compiler", true);
+        for (size_t i = 0; i < sizeof(base_executables) / sizeof(base_executables[0]) && valid; ++i)
+        {
+            valid = bundle_require(tree, base_executables[i], true);
+        }
         for (size_t i = 0; i < sizeof(base) / sizeof(base[0]) && valid; ++i)
         {
             valid = bundle_require(tree, base[i], false);

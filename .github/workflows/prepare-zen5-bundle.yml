@@ -58,11 +58,7 @@ jobs:
       - name: Prove sysroot isolation and target flag propagation
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-sysroot.c -o "$RUNNER_TEMP/zen5-sysroot-fixtures"
-          "$RUNNER_TEMP/zen5-sysroot-fixtures" --packages
-      # The producer installs afresh from verified archives. Do not retain an extra multi-GB fixture installation
-      # beside that installation, the normalized bundle, the build outputs and the archive being packed.
-      - name: Remove the completed fixture's disposable tool installation
-        run: rm -rf -- "$RUNNER_TEMP/buster-hosted-tools"
+          "$RUNNER_TEMP/zen5-sysroot-fixtures"
       - name: Name this successful attempt's immutable bundle
         id: name
         run: printf 'artifact=zen5-bundle-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -71,6 +67,7 @@ jobs:
         env:
           BASE: ${{ inputs.base }}
           BUSTER_BUNDLE_HEAD: ${{ inputs.head || github.sha }}
+          BUSTER_HOSTED_TOOLS: ${{ runner.temp }}/buster-hosted-tools
         run: |
           set -euo pipefail
           source=$PWD

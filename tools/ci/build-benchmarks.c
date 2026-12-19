@@ -405,6 +405,133 @@ static void config_id(const char* commit)
     free(value);
 }
 
+static bool wavefront_target(const char* path)
+{
+    bool ok = true;
+    const char* names[] = { "buster-ld", "buster-wf", "buster-wf-cc", "wf_gates", "wf_bench" };
+    for (size_t i = 0; ok && i < sizeof(names) / sizeof(names[0]); i += 1)
+    {
+        char output[4096];
+        format_text(output, sizeof(output), "%s/build/%s", path, names[i]);
+        ok = is_regular_file(output) && access(output, X_OK) == 0;
+    }
+    return ok;
+}
+
+static bool wavefront_output_directory(char* directory, size_t capacity)
+{
+    char* print_arguments[] = { "./build.sh", "print-output", "--config", "Release", NULL };
+    int status = 1;
+    char* binary = argv_text(&status, print_arguments, NULL);
+    bool ok = status == 0 && binary != NULL && binary[0] != 0;
+    if (ok)
+    {
+        char* slash = strrchr(binary, '/');
+        ok = slash != NULL && slash != binary && (size_t)(slash - binary) < capacity;
+        if (ok)
+        {
+            size_t length = (size_t)(slash - binary);
+            memcpy(directory, binary, length);
+            directory[length] = 0;
+        }
+    }
+    free(binary);
+    return ok;
+}
+
+static bool publish_wavefront_binary(const char* source, const char* name)
+{
+    char destination[4096];
+    format_text(destination, sizeof(destination), "build/%s", name);
+    struct stat source_info;
+    struct stat destination_info;
+    bool published = stat(source, &source_info) == 0 && stat(destination, &destination_info) == 0 &&
+                     source_info.st_dev == destination_info.st_dev && source_info.st_ino == destination_info.st_ino;
+    if (!published)
+    {
+        char* link_arguments[] = { "ln", "-f", "--", (char*)source, destination, NULL };
+        published = run_argv(link_arguments, NULL, NULL, NULL, false) == 0;
+        if (!published)
+        {
+            char* copy_arguments[] = { "cp", "-f", "--", (char*)source, destination, NULL };
+            published = run_argv(copy_arguments, NULL, NULL, NULL, false) == 0;
+        }
+        published = published && chmod(destination, 0755) == 0;
+    }
+    return published;
+}
+
+static bool build_wavefront_binary(const char* sysroot_argument, const char* gcc_argument, const char* directory,
+    const char* name, char** arguments, size_t count)
+{
+    char output[4096];
+    format_text(output, sizeof(output), "%s/%s", directory, name);
+    char* command[32];
+    size_t at = 0;
+    command[at++] = "clang";
+    if (sysroot_argument[0] != 0)
+    {
+        command[at++] = (char*)sysroot_argument;
+        command[at++] = (char*)gcc_argument;
+    }
+    for (size_t i = 0; i < count; i += 1)
+    {
+        command[at++] = arguments[i];
+    }
+    command[at++] = "-o";
+    command[at++] = output;
+    command[at] = NULL;
+    return run_argv(command, NULL, NULL, NULL, false) == 0;
+}
+
+static bool build_wavefront_binaries(const char* directory)
+{
+    bool ok = true;
+    const char* sysroot = getenv("BUSTER_SYSROOT");
+    const char* gcc_toolchain = getenv("BUSTER_GCC_TOOLCHAIN");
+    bool have_sysroot = sysroot != NULL && sysroot[0] != 0;
+    bool have_gcc = gcc_toolchain != NULL && gcc_toolchain[0] != 0;
+    ok = ok && have_sysroot == have_gcc;
+    char sysroot_argument[4096] = { 0 };
+    char gcc_argument[4096] = { 0 };
+    if (ok && have_sysroot)
+    {
+        format_text(sysroot_argument, sizeof(sysroot_argument), "--sysroot=%s", sysroot);
+        format_text(gcc_argument, sizeof(gcc_argument), "--gcc-toolchain=%s", gcc_toolchain);
+    }
+    char* driver[] = {
+        "-O3", "-march=znver5", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-static", "-Isrc",
+        "tools/wavefront/wf_driver.c", "-lm"
+    };
+    char* compact[] = {
+        "-O3", "-march=znver5", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror", "-static",
+        "-Wl,--wrap=__register_frame_info", "-Wl,--wrap=__deregister_frame_info", "-Wl,-e,wf_cc_start",
+        "-Isrc", "tools/wavefront/wf_cc.c"
+    };
+    char* gates[] = {
+        "-O2", "-march=znver5", "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_gates.c"
+    };
+    char* bench[] = {
+        "-O2", "-march=znver5", "-Wall", "-Wextra", "-Werror", "-static", "tools/wavefront/wf_bench.c", "-lm"
+    };
+    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "buster-wf", driver,
+        sizeof(driver) / sizeof(driver[0]));
+    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "buster-wf-cc", compact,
+        sizeof(compact) / sizeof(compact[0]));
+    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "wf_gates", gates,
+        sizeof(gates) / sizeof(gates[0]));
+    ok = ok && build_wavefront_binary(sysroot_argument, gcc_argument, directory, "wf_bench", bench,
+        sizeof(bench) / sizeof(bench[0]));
+    const char* names[] = { "buster-wf", "buster-wf-cc", "wf_gates", "wf_bench" };
+    for (size_t i = 0; ok && i < sizeof(names) / sizeof(names[0]); i += 1)
+    {
+        char source[4096];
+        format_text(source, sizeof(source), "%s/%s", directory, names[i]);
+        ok = publish_wavefront_binary(source, names[i]);
+    }
+    return ok && wavefront_target(".");
+}
+
 static void compiler_action(const char* path)
 {
     if (chdir(path) != 0)
@@ -417,6 +544,11 @@ static void compiler_action(const char* path)
     if (status != 0)
     {
         exit(status);
+    }
+    char directory[4096];
+    if (!wavefront_output_directory(directory, sizeof(directory)) || !build_wavefront_binaries(directory))
+    {
+        exit(1);
     }
 }
 
@@ -609,6 +741,11 @@ static void prepare_action(void)
             free(compiler);
             prepare_failure(1);
         }
+    }
+    if (!wavefront_target(root) || (base && !wavefront_target(base_path)))
+    {
+        free(compiler);
+        prepare_failure(1);
     }
     const char* environment_path = require_env("GITHUB_ENV");
     FILE* environment = fopen(environment_path, "ab");

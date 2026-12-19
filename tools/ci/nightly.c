@@ -874,6 +874,7 @@ static const char* const nightly_campaign_blocks[] = {
     "machine",
     "object",
     "backend",
+    "wavefront",
 };
 
 static bool nightly_campaign_job(const char* name)

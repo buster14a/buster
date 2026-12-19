@@ -322,7 +322,14 @@ first-parent state in the nightly window. The required aggregate passes a pull
 request on its hosted rows and says so. Hosted rows and full native runs share `tools/ci/correctness.tests`.
 A backlog state reusing its exact merge-queue candidate's successful full vector
 contract runs `tools/ci/znver5-smoke.tests` on the measured binary. Snapshot and
-manual full runs exercise the complete native inventory. Failed, cancelled or
+manual full runs exercise the complete native inventory. Benchmark preparation
+also runs the full `wf_gates` suite natively before any block, and the
+`wavefront` block tracks `wf_bench` on the pinned SQLite, Lua 33-unit, musl
+1,336-unit, c-testsuite 220-unit and RAD corpora with CPU pinning and the
+harness's SMT-sibling check. Native preparation and the Zen 5 bundle build
+`buster-ld`, `buster-wf`, `buster-wf-cc`, `wf_gates` and `wf_bench` alongside
+`build/compiler`. The `wavefront` benchmark in `changes_benchmarks` selects
+those recipes for Wavefront-only changes; linker-only changes skip it. Failed, cancelled or
 skipped hosted tests cannot queue the hardware job; failed native tests cannot
 start benchmarks. A pull request's run stops at its first failure: its test rows
 fail fast, each shard stops at its first failing command (`parallel
@@ -395,7 +402,7 @@ there at a time, so everything takes one lock:
   its tables and the workflow disagree: an output a step reads that it doesn't
   write, a `MEASURE` name that isn't a benchmark or a benchmark no step runs, a
   step that doesn't start its `MEASURE` name's `./build/compiler
-  benchmark-NAME` (or `measure-NAME`) on a line of its `run:` script, after
+  benchmark-NAME` (or `measure-NAME`, or `./build/wf_bench` for `wavefront`) on a line of its `run:` script, after
   only the line's indentation, a `run:` and a `taskset -c CPUS` (the selector
   finds a step's benchmarks by those lines alone, not in other keys' values,
   folded blocks, quotes, comments, joined lines, here-documents' bodies or
@@ -946,8 +953,11 @@ PR comments have a separate optional request path: exact commands, code
 trust, immutable identities, bounded native blocks and hosted reporting are in
 [Requested PR benchmarks](../ci.md#requested-pr-benchmarks). Its controller is
 `tools/ci/bench.c`; its API glue is `bench-request-worker.c`; `bench-run.c` extracts the
-existing native recipes and replays their `time-runs` evidence; `bench-run-worker.c`
-is the native worker and receipt glue.
+existing native recipes and replays their `time-runs` evidence, and also parses
+Wavefront recipes' paired `wf_bench` samples into the same metric/report shape
+(one metric object per group, with the corpora's medians summed in milliseconds);
+`bench-run-worker.c` is the native worker and receipt glue and runs the
+`wavefront` group as one paired `wf_bench` invocation per corpus.
 
 The [disabled integration-canary study](../performance/integration-canary.md)
 (#2042) adds an offline `paired canary` evaluator for frozen whole-suite

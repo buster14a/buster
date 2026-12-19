@@ -329,6 +329,8 @@ struct ChangesBenchmark
     const char* unit;
     // ERE alternatives of the files under src/buster/compiler/ that define the functions it calls, transitively.
     const char* sources;
+    // ERE alternatives of any repository path (repo-relative, no leading slash) whose change selects this benchmark.
+    const char* paths;
 };
 
 // The plain benchmarks, by the name their commands take after benchmark- or measure-, in strcmp's order (the
@@ -365,6 +367,11 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "link",
         .unit = "link_benchmark.c",
+    },
+    {
+        .name = "wavefront",
+        .sources = "c_wavefront[a-z0-9_]*",
+        .paths = "src/buster/compiler/c_wavefront[a-z0-9_]*\\.(c|h)|tools/wavefront/.*\\.(c|h)|tools/wavefront/wf_cc_glibc\\.allow",
     },
 };
 
@@ -650,6 +657,10 @@ static void changes_step_line(Text line, TextList* commands)
             cpus += 1;
         }
         rest = changes_skip((Text){ .data = rest.data + cpus, .length = rest.length - cpus }, " ");
+    }
+    if (text_starts_with(rest, "./build/wf_bench") && (rest.length == strlen("./build/wf_bench") || rest.data[strlen("./build/wf_bench")] == ' '))
+    {
+        list_append(commands, text_c("wavefront"));
     }
     const char* prefix = text_starts_with(rest, "./build/compiler benchmark-") ? "./build/compiler benchmark-" : "./build/compiler measure-";
     if (text_starts_with(rest, prefix))
@@ -1023,6 +1034,10 @@ static ChangesResult changes_decide(const ChangesInput* input)
             else
             {
                 changed = changes_files_match("src/buster/compiler/", benchmark->sources, "\\.c", files);
+            }
+            if (benchmark->paths != NULL)
+            {
+                changed = changed || changes_files_match("", benchmark->paths, "", files);
             }
             result.benchmarks[i] = changed || list_contains(&commands, text_c(benchmark->name));
         }
@@ -1615,7 +1630,7 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "documentation alone",
         .files = "docs/ci.md AGENTS.md docs/notes.txt",
         .outputs_false = "code performance baselines foreign",
-        .unmeasured = "link lanes",
+        .unmeasured = "link lanes wavefront",
     },
     {
         // #2053: runtime fixtures and their catalogs are under tests/, never Markdown, which counts as documentation.
@@ -1679,6 +1694,24 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/foreign_strings.c src/buster/compiler/c_wavefront.c tests/foreign/0001.c",
         .outputs_true = "code",
         .outputs_false = "glue performance",
+        .measured = "wavefront",
+        .unmeasured = "link lanes",
+    },
+    {
+        .name = "a Wavefront source change selects the Wavefront benchmark alone",
+        .files = "src/buster/compiler/c_wavefront_lex.c",
+        .outputs_true = "code",
+        .outputs_false = "glue performance baselines foreign",
+        .measured = "wavefront",
+        .unmeasured = "executable foreign foreign-strings import lanes link",
+    },
+    {
+        .name = "a Wavefront driver change selects the Wavefront benchmark",
+        .files = "tools/wavefront/wf_bench.c",
+        .outputs_true = "code",
+        .outputs_false = "performance baselines foreign",
+        .measured = "wavefront",
+        .unmeasured = "link lanes",
     },
     {
         .name = "documentation skips the glue fixtures",
@@ -1705,6 +1738,7 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_true = "baselines",
         .outputs_false = "foreign",
         .measured = "link",
+        .unmeasured = "wavefront",
     },
     {
         .name = "the floors' shared-libc discovery",
@@ -1722,6 +1756,7 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_true = "foreign",
         .outputs_false = "baselines",
         .measured = "foreign",
+        .unmeasured = "wavefront",
     },
     {
         .name = "zlib, which foreign debug sections are read through",
@@ -3032,7 +3067,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 9 && assigned == cases && groups.count == 3;
+    valid = valid && cases == 10 && assigned == cases && groups.count == 4;
     return valid;
 }
 

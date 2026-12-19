@@ -98,6 +98,13 @@ without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-ana
 it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
 and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
+`tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
+and `wf_bench` for `znver5` alongside the Release compiler and `buster-ld` on
+the 9700X; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
+binaries for its campaign consumers (#5469). The 9700X campaign runs `wf_gates`
+natively in `benchmark-prepare` and measures `wf_bench` on the pinned corpora in
+its `wavefront` block; `/bench wavefront` uses the same corpora in paired
+head/base `wf_bench --pair` runs ([CI guide](../ci.md#requested-pr-benchmarks)).
 
 The two `--wrap` flags send crtbegin's start-up registration of `.eh_frame` to no-op functions in `wf_cc.c`;
 without them libgcc classifies every FDE in each process (about 180 K instructions, 6 to 9 µs, #4961). Objects do

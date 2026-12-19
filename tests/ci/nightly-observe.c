@@ -414,7 +414,7 @@ static void write_campaign_jobs(const char* path, bool rerun)
     const char* last_start = rerun ? "2026-11-26T06:30:00Z" : "2026-11-26T06:54:00Z";
     const char* last_end = rerun ? "2026-11-26T06:35:00Z" : "2026-11-26T07:00:00Z";
     fprintf(file,
-        "{\"total_count\":5,\"jobs\":["
+        "{\"total_count\":6,\"jobs\":["
         "{\"id\":1001,\"run_id\":700,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"%s\","
         "\"name\":\"Native tests and benchmarks on Benchpress (Ryzen 7 9700X)\","
         "\"started_at\":\"%s\",\"completed_at\":\"%s\"},"
@@ -427,6 +427,9 @@ static void write_campaign_jobs(const char* path, bool rerun)
         "{\"id\":1102,\"run_id\":700,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"success\","
         "\"name\":\"Native measurement block (object)\","
         "\"started_at\":\"2026-11-26T02:01:00Z\",\"completed_at\":\"2026-11-26T02:02:00Z\"},"
+        "{\"id\":1104,\"run_id\":700,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"success\","
+        "\"name\":\"Native measurement block (wavefront)\","
+        "\"started_at\":\"2026-11-26T02:02:00Z\",\"completed_at\":\"2026-11-26T02:03:00Z\"},"
         "{\"id\":1103,\"run_id\":700,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"%s\","
         "\"name\":\"Native measurement block (backend)\","
         "\"started_at\":\"%s\",\"completed_at\":\"%s\"}]}\n",
@@ -944,9 +947,9 @@ int main(int argc, char** argv)
     expect_file(expected_path, "^attempt\t700\t2\t[0-9]+\t1100\t1795656000\t1795676400\tcomplete\tpresent\t",
         "rerun hardware timing retains the original preparation and current final block");
     snprintf(expected_path, sizeof(expected_path), "%s/campaign-rerun-complete/attempts/700-2.tsv", work);
-    if (count_lines_starting(expected_path, "job") != 5)
+    if (count_lines_starting(expected_path, "job") != 6)
     {
-        fail("rerun does not contain exactly the latest five hardware/aggregate jobs");
+        fail("rerun does not contain exactly the latest six hardware/aggregate jobs");
     }
     expect_file_contains(calls_path, "/attempts/1/jobs", "campaign rerun reads the first attempt independently");
     expect_file_contains(calls_path, "/attempts/2/jobs", "campaign rerun reads the latest attempt independently");
