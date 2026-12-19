@@ -3852,6 +3852,8 @@ struct WfCensus
     uint64_t fn_with_computed_goto;
     uint64_t fn_irreducible_goto_duff;
     uint64_t fn_acyclic;
+    uint64_t fn_cfg_unresolved_ind;
+    uint64_t fn_cfg_incomplete;
     uint64_t fn_leaf_true;
     uint64_t fn_leaf_explicit_only;
     uint64_t fn_acyclic_leaf;
@@ -3860,16 +3862,14 @@ struct WfCensus
     uint64_t cur_fn_implicit_calls;
     const char* cur_unit_name;
     void* fn_tsv_fp;
-    // Per-function exact lowered control-flow event capture (#5521 M0.3, #5535 review fix; trace-only).
+    // Per-function exact lowered control-flow event capture (#5521 M0.3, #5535/#5536 review fixes; trace-only).
     WfCfgEv* cfg_evs;
     uint32_t cfg_ev_count;
     uint32_t cfg_ev_cap;
-    uint32_t* cfg_addr_lbls;
-    uint32_t cfg_addr_lbl_count;
-    uint32_t cfg_addr_lbl_cap;
     uint32_t cfg_mop_cursor;
     uint8_t cfg_in_func;
     uint8_t cfg_had_non_label;
+    uint8_t cfg_oom;
 };
 
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
@@ -4038,7 +4038,6 @@ BUSTER_WF_PRESERVE_COLD static void wf_census_func_scan_cold(
     uint32_t nlocals, uint32_t nparams, uint32_t mop_delta);
 BUSTER_WF_PRESERVE_COLD static void wf_census_drain_mops_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_COLD static void wf_census_note_ind_jmp_cold(WfEngine* eng);
-BUSTER_WF_PRESERVE_COLD static void wf_census_note_addr_lbl_cold(WfEngine* eng, uint32_t lbl);
 BUSTER_WF_PRESERVE_COLD static void wf_census_release_cold(WfCensus* c);
 BUSTER_WF_PRESERVE_COLD static void wf_census_call_args_cold(
     WfEngine* eng, const uint32_t* arg_s, const uint32_t* arg_e, uint32_t nargs);
@@ -4060,11 +4059,9 @@ static inline void wf_census_note_call(WfEngine* eng, bool is_implicit)
 }
 #define BUSTER_WF_CENSUS_NOTE_CALL(eng, is_implicit) wf_census_note_call((eng), (is_implicit))
 #define BUSTER_WF_CENSUS_NOTE_IND_JMP(eng) do { if (BUSTER_UNLIKELY((eng)->census != NULL && (eng)->census->cfg_in_func != 0u)) { wf_census_note_ind_jmp_cold((eng)); } } while (0)
-#define BUSTER_WF_CENSUS_NOTE_ADDR_LBL(eng, lbl) do { if (BUSTER_UNLIKELY((eng)->census != NULL && (eng)->census->cfg_in_func != 0u)) { wf_census_note_addr_lbl_cold((eng), (lbl)); } } while (0)
 #else
 #define BUSTER_WF_CENSUS_NOTE_CALL(eng, is_implicit) ((void)0)
 #define BUSTER_WF_CENSUS_NOTE_IND_JMP(eng) ((void)0)
-#define BUSTER_WF_CENSUS_NOTE_ADDR_LBL(eng, lbl) ((void)0)
 #endif
 
 static inline bool wf_trace_active(const WfEngine* eng)
