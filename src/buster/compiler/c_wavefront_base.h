@@ -68,6 +68,7 @@
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
+#define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize, section(".text.unlikely.")))
 #else
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm_be")))
@@ -83,6 +84,7 @@
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
+#define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
 #endif
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
@@ -1449,14 +1451,29 @@ struct WfArrayInfo
 // about 2 * d * d tokens at depth d), which fails with a diagnostic.
 #define BUSTER_WF_PP_EXP_FRAMES_LOCAL 16u
 #define BUSTER_WF_PP_EXP_FRAMES_CAP 4096u
+#define BUSTER_WF_SIG_PLAN_MAX_PARAMS 13u
+#define BUSTER_WF_SIG_META_VARIADIC UINT8_C(0x01)
+#define BUSTER_WF_SIG_META_PLAN_MASK UINT8_C(0x06)
+#define BUSTER_WF_SIG_META_PLAN_OK UINT8_C(0x02)
+#define BUSTER_WF_SIG_META_PLAN_BAD UINT8_C(0x04)
+#define BUSTER_WF_SIG_META_NFP_SHIFT 3u
+
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
 {
     uint32_t param_types[BUSTER_WF_SIG_INLINE_PARAMS];
+    uint16_t plan_arg[BUSTER_WF_SIG_PLAN_MAX_PARAMS];
+    uint16_t ret_plan;
     uint16_t ext_off;
     uint8_t nparams;
-    bool is_variadic;
+    uint8_t abi_meta;
 };
+_Static_assert(sizeof(WfFnSig) == 64u, "WfFnSig must occupy one 64 B cache line");
+
+static inline __attribute__((always_inline)) bool wf_fn_sig_is_variadic(const WfFnSig* sig)
+{
+    return (sig->abi_meta & BUSTER_WF_SIG_META_VARIADIC) != 0u;
+}
 
 typedef struct WfInitFrame WfInitFrame;
 struct WfInitFrame
@@ -3409,7 +3426,8 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
         nparams = BUSTER_WF_MAX_PARAMS;
     }
     sig->nparams = (uint8_t)nparams;
-    sig->is_variadic = is_variadic;
+    sig->abi_meta = is_variadic ? BUSTER_WF_SIG_META_VARIADIC : 0u;
+    sig->ret_plan = 0u;
     sig->ext_off = 0u;
     const uint32_t n_in = nparams < BUSTER_WF_SIG_INLINE_PARAMS ? nparams : BUSTER_WF_SIG_INLINE_PARAMS;
     for (uint32_t i = 0u; i < n_in; i += 1u)
