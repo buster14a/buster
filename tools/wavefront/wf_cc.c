@@ -142,6 +142,7 @@ static int wf_cc_main(int argc, char** argv)
             single_fd = open(in_files[0], O_RDONLY);
             if (single_fd < 0)
             {
+                wf_cli_remove_failed_input(cli, in_files[0], out_path);
                 fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot open source file\n", in_files[0]);
                 result = 1;
                 done = true;
@@ -159,6 +160,7 @@ static int wf_cc_main(int argc, char** argv)
                 {
                     (void)close(single_fd);
                     single_fd = -1;
+                    wf_cli_remove_failed_input(cli, in_files[0], out_path);
                     fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot read source file\n", in_files[0]);
                     result = 1;
                     done = true;
@@ -178,6 +180,7 @@ static int wf_cc_main(int argc, char** argv)
                     {
                         (void)close(single_fd);
                         single_fd = -1;
+                        wf_cli_remove_failed_input(cli, in_files[0], out_path);
                         fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot stat source file\n", in_files[0]);
                         result = 1;
                         done = true;
@@ -217,6 +220,7 @@ static int wf_cc_main(int argc, char** argv)
                             single_fd = -1;
                             if (got < single_sz)
                             {
+                                wf_cli_remove_failed_input(cli, in_files[0], out_path);
                                 fprintf(stderr, "fatal error: wavefront compile failed (%s): short read\n", in_files[0]);
                                 result = 1;
                                 done = true;
@@ -296,6 +300,7 @@ static int wf_cc_main(int argc, char** argv)
                 {
                     (void)close(single_fd);
                 }
+                wf_cli_remove_failed_input(cli, in_count == 1u ? in_files[0] : NULL, out_path);
                 fprintf(stderr, "fatal error: wavefront engine init failed\n");
                 result = 1;
             }
@@ -354,11 +359,11 @@ static int wf_cc_main(int argc, char** argv)
                     }
                     if (!built || !wf_write_elf_file(&eng, dst_o) || (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
                     {
-                        wf_cli_remove_depfile(cli, dst_o);
                         if (eng.elf_map != NULL)
                         {
                             wf_elf_map_abort_cold(&eng, true);
                         }
+                        wf_cli_remove_failed_unit(cli, dst_o);
                         fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                                 eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
                         result = 1;

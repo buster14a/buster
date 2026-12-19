@@ -3375,13 +3375,13 @@ int main(int argc, char** argv)
                                                                     (!no_write && !wf_write_elf_file(&eng, dst_o)) ||
                                                                     (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
                                                                 {
-                                                                    if (dst_o != NULL)
-                                                                    {
-                                                                        wf_cli_remove_depfile(cli, dst_o);
-                                                                    }
                                                                     if (eng.elf_map != NULL)
                                                                     {
                                                                         wf_elf_map_abort_cold(&eng, true);
+                                                                    }
+                                                                    if (!no_write)
+                                                                    {
+                                                                        wf_cli_remove_failed_input(cli, in_files[fi], dst_o);
                                                                     }
                                                                     fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                                                                             eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
