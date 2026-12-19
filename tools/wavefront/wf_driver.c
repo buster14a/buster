@@ -2392,7 +2392,14 @@ static bool wf_br_batch(const char* const* units, const uint32_t* order, uint32_
     for (uint32_t k = 0u; ok && k < n; k += 1u)
     {
         const uint32_t u = order[k];
-        wf_engine_reset_warm(&eng);
+        if (k == 0u || mode == 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        else
+        {
+            eng.deferred_warm_reset = true;
+        }
         eng.pre_pool_off = mode == 0u || (mode == 2u && (k & 1u) != 0u);
         ok = wf_compile_unit_pooled(&eng, units[u], false);
         if (!ok)
@@ -2438,7 +2445,7 @@ static void wf_br_struct_diff(const char* path)
         memcpy(s1, &eng, sizeof(WfEngine));
         wf_engine_reset_warm(&eng);
         (void)wf_load_source_buf_into_slab(&eng, path, block, blen);
-        wf_pre_restore_cold(&eng, pool, ent);
+        wf_pre_restore_cold(&eng, pool, ent, NULL);
         memcpy(s2, &eng, sizeof(WfEngine));
         eng.pre_pool_off = false;
         const uint8_t* const a = (const uint8_t*)s1;
@@ -2585,7 +2592,7 @@ static void wf_br_record_bytes(const WfPrePool* pool, const WfPreEntry* ent)
         {
             sparse[tab] += r->len;
         }
-        else if (r->kind != WF_PRE_K_FIELD && r->kind != WF_PRE_K_SET && r->kind != WF_PRE_K_SRC)
+        else if (r->kind == WF_PRE_K_TABLE || r->kind == WF_PRE_K_ARR)
         {
             dense[tab] += r->len;
         }
@@ -2605,8 +2612,8 @@ static void wf_br_record_bytes(const WfPrePool* pool, const WfPreEntry* ent)
         p = (const uint8_t*)(r + 1) + ((r->len + 15u) & ~15u);
     }
     printf("record bytes: %u in %u records, payload %u (tables %u, fields %u, sparse %u, member sets %u, source %u)\n", ent->snap_len, records,
-           payload, by_kind[WF_PRE_K_TABLE] + by_kind[WF_PRE_K_ARR], by_kind[WF_PRE_K_FIELD], by_kind[WF_PRE_K_SPARSE], by_kind[WF_PRE_K_SET],
-           by_kind[WF_PRE_K_SRC]);
+           payload, by_kind[WF_PRE_K_TABLE] + by_kind[WF_PRE_K_ARR], by_kind[WF_PRE_K_FIELD] + by_kind[WF_PRE_K_SCALARS], by_kind[WF_PRE_K_SPARSE],
+           by_kind[WF_PRE_K_SET], by_kind[WF_PRE_K_SRC]);
     printf("record tables (dense+sparse payload):");
     for (uint32_t t = 0u; t < WF_PT_COUNT; t += 1u)
     {
@@ -2842,7 +2849,7 @@ static int wf_bench_restore_cmd(int argc, char** argv)
                 for (uint32_t r = 0u; r < rounds; r += 1u)
                 {
                     wf_engine_reset_warm(&eng);
-                    wf_pre_restore_cold(&eng, pool, best);
+                    wf_pre_restore_cold(&eng, pool, best, NULL);
                 }
                 uint64_t t1 = wf_now_ns();
                 const double ns_rr = (double)(t1 - t0) / (double)rounds;
@@ -3321,6 +3328,7 @@ int main(int argc, char** argv)
                                                         else
                                                         {
                                                             eng.batch_mode = file_count > 1u;
+                                                            eng.batch_large = file_count >= 256u;
                                                             // 1 warmup pass across all files to pre-fault slab + include dir FDs.
                                                             uint64_t total_src_bytes = 0u;
                                                             char obuf[1024];
@@ -3328,8 +3336,16 @@ int main(int argc, char** argv)
                                                             {
                                                                 if (fi != 0u)
                                                                 {
-                                                                    wf_engine_reset_warm(&eng);
+                                                                    if (eng.batch_mode && !eng.pre_pool_off)
+                                                                    {
+                                                                        eng.deferred_warm_reset = true;
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        wf_engine_reset_warm(&eng);
+                                                                    }
                                                                 }
+                                                                eng.batch_rem_plus1 = file_count - fi;
                                                                 if (!wf_compile_unit_pooled(&eng, files[fi], false))
                                                                 {
                                                                     fprintf(stderr, "batch warmup failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
@@ -3369,7 +3385,15 @@ int main(int argc, char** argv)
                                                                     }
                                                                     for (uint32_t fi = 0u; fi < file_count; fi += 1u)
                                                                     {
-                                                                        wf_engine_reset_warm(&eng);
+                                                                        if (fi == 0u || !eng.batch_mode || eng.pre_pool_off)
+                                                                        {
+                                                                            wf_engine_reset_warm(&eng);
+                                                                        }
+                                                                        else
+                                                                        {
+                                                                            eng.deferred_warm_reset = true;
+                                                                        }
+                                                                        eng.batch_rem_plus1 = file_count - fi;
                                                                         const bool ok = wf_compile_unit_pooled(&eng, files[fi], true);
                                                                         const uint64_t tw0 = wf_now_ns();
                                                                         bool wr = ok;
@@ -3515,6 +3539,7 @@ int main(int argc, char** argv)
                                                         else
                                                         {
                                                             eng.batch_mode = in_count > 1u;
+                                                            eng.batch_large = in_count >= 256u;
                                                             // The census and the recorder observe header processing, which a restored unit skips.
                                                             eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL;
                                                             if (do_census)
@@ -3548,12 +3573,20 @@ int main(int argc, char** argv)
                                                             {
                                                                 if (fi != 0u)
                                                                 {
-                                                                    wf_engine_reset_warm(&eng);
+                                                                    if (eng.batch_mode && !eng.pre_pool_off)
+                                                                    {
+                                                                        eng.deferred_warm_reset = true;
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        wf_engine_reset_warm(&eng);
+                                                                    }
                                                                 }
                                                                 if (do_census)
                                                                 {
                                                                     g_census.cur_unit_name = in_files[fi];
                                                                 }
+                                                                eng.batch_rem_plus1 = in_count - fi;
                                                                 const char* dst_o = out_path;
                                                                 if (dst_o == NULL && !no_write)
                                                                 {

@@ -326,4 +326,126 @@ done
 echo "hdr5272/5273 bitmask replay/validation fixtures: $hbad of 45 comparisons differ from alone"
 [ "$hbad" -eq 0 ]
 
+# Sticky warm reset (#5216): exercises undo_structs, undo_fn_sigs, undo_binds, undo_protos, saved_syms,
+# undo_undefs (including #undef + re-#define), post_memb_slots, sticky_src_hwm, pre_inl_emitted_dirty,
+# post-preamble macro/array/struct rollback, and sticky -> fallback same_ent -> sticky transitions.
+mkdir -p "$out/stk/batch" "$out/stk/batch_nopre" "$out/stk/batch_rev" "$out/stk/alone"
+cat > "$out/stk/stk_pre.h" <<'EOF'
+#ifndef STK_PRE_H
+#define STK_PRE_H
+#define STK_VAL 42
+#define STK_HELPER 7
+#define STK_CHAIN(x) ((x) + STK_HELPER)
+#define STK_SPLICE(x) \
+    ((x) + 100)
+struct StkLazy { int a; double b; };
+struct StkPair { long x; long y; };
+extern int stk_ext_fn(int x);
+extern double stk_fp_fn(double x, struct StkPair p);
+extern int stk_asm_fn(int x) __asm__("stk_real_name");
+static inline int stk_inl(int v) { return v * 3 + 1; }
+#endif
+EOF
+cat > "$out/stk/s1.c" <<'EOF'
+#include "stk_pre.h"
+int s1_fn(int k) { return STK_VAL + STK_CHAIN(k) + stk_inl(k); }
+EOF
+cat > "$out/stk/s2.c" <<'EOF'
+#include "stk_pre.h"
+#undef STK_VAL
+#define LOCAL_MAC 99
+struct LocalS { int m1; int m2; };
+int stk_ext_fn(int x) { return x + LOCAL_MAC; }
+double s2_fn(int k)
+{
+    int STK_VAL = k + 1;
+    struct StkLazy lz = { STK_VAL, 2.5 };
+    struct StkPair pr = { k, k + 2 };
+    struct LocalS ls = { 3, 4 };
+    int arr[7] = { 1, 2, 3, 4, 5, 6, 7 };
+    return stk_fp_fn(lz.b + (double)STK_SPLICE(lz.a + ls.m1 + arr[2] + stk_inl(k)), pr);
+}
+EOF
+cat > "$out/stk/s3.c" <<'EOF'
+#include "stk_pre.h"
+#undef STK_VAL
+#define STK_VAL 777
+double stk_fp_fn(double x, struct StkPair p) { return x + (double)(p.x + p.y + STK_VAL); }
+int s3_fn(int k)
+{
+    int LOCAL_MAC = 5;
+    return LOCAL_MAC + STK_VAL + STK_CHAIN(k) + stk_inl(k) + stk_ext_fn(k);
+}
+EOF
+cat > "$out/stk/s4.c" <<'EOF'
+#include "stk_pre.h"
+int s4_before(int k)
+{
+    struct StkLazy lz = { k, 1.5 };
+    return STK_VAL + STK_SPLICE(lz.a) + stk_ext_fn(k) + stk_asm_fn(k);
+}
+#define STK_VAL 888
+int s4_after(void) { return STK_VAL; }
+EOF
+cat > "$out/stk/s5.c" <<'EOF'
+#include "stk_pre.h"
+int s5_fn(int k)
+{
+    struct StkPair pr = { 1, k };
+    return STK_VAL + STK_SPLICE(k) + stk_inl(k) + (int)stk_fp_fn(1.0, pr);
+}
+EOF
+cat > "$out/stk/s6.c" <<'EOF'
+#include "stk_pre.h"
+int s6_fn(int k)
+{
+    struct StkLazy lz = { STK_VAL, 3.0 };
+    return lz.a + STK_CHAIN(k) + stk_inl(k) + stk_asm_fn(k);
+}
+EOF
+sunits="s1.c s2.c s3.c s4.c s5.c s6.c"
+sunits_rev="s6.c s5.c s4.c s3.c s2.c s1.c"
+(cd "$out/stk/batch" && "$cc" --preamble-stats -c -w "-I$out/stk" $(for u in $sunits; do printf '%s/stk/%s ' "$out" "$u"; done)) 2> "$out/stk/stats.txt"
+cat "$out/stk/stats.txt"
+grep -q "sticky=3 " "$out/stk/stats.txt"
+(cd "$out/stk/batch_nopre" && "$cc" --no-preamble-pool -c -w "-I$out/stk" $(for u in $sunits; do printf '%s/stk/%s ' "$out" "$u"; done))
+(cd "$out/stk/batch_rev" && "$cc" -c -w "-I$out/stk" $(for u in $sunits_rev; do printf '%s/stk/%s ' "$out" "$u"; done))
+sbad=0
+for u in $sunits; do
+    (cd "$out/stk/alone" && "$cc" -c -w "-I$out/stk" "$out/stk/$u")
+    b=${u%.c}.o
+    if ! cmp -s "$out/stk/batch/$b" "$out/stk/alone/$b"; then echo "stk5216 batch differs: $u"; sbad=$((sbad + 1)); fi
+    if ! cmp -s "$out/stk/batch_nopre/$b" "$out/stk/alone/$b"; then echo "stk5216 batch_nopre differs: $u"; sbad=$((sbad + 1)); fi
+    if ! cmp -s "$out/stk/batch_rev/$b" "$out/stk/alone/$b"; then echo "stk5216 batch_rev differs: $u"; sbad=$((sbad + 1)); fi
+done
+echo "sticky5216 rollback torture fixtures: $sbad of 18 comparisons differ from alone"
+[ "$sbad" -eq 0 ]
+
+# Trivial partial-prefix admission filter (#5216): a tiny Lua-like 1-header prefix (<=15 macros, 0 binds, 0 structs)
+# followed by distinct second headers is skipped rather than captured/restored, with byte-identical objects.
+mkdir -p "$out/triv/batch" "$out/triv/alone"
+cat > "$out/triv/triv_p.h" <<'EOF'
+#ifndef TRIV_P_H
+#define TRIV_P_H
+#define TP_A 1
+#define TP_B 2
+#define TP_C 3
+#define TP_D 4
+#endif
+EOF
+for k in 1 2 3 4; do
+    printf '#define T_%s %s\n' "$k" "$k" > "$out/triv/triv_$k.h"
+    printf '#include "triv_p.h"\n#include "triv_%s.h"\nint triv_fn_%s(void) { return TP_A + TP_D + T_%s; }\n' "$k" "$k" "$k" > "$out/triv/t$k.c"
+done
+(cd "$out/triv/batch" && "$cc" --preamble-stats -c -w "-I$out/triv" "$out/triv/t1.c" "$out/triv/t2.c" "$out/triv/t3.c" "$out/triv/t4.c") 2> "$out/triv/stats.txt"
+cat "$out/triv/stats.txt"
+grep -q "captured=0 " "$out/triv/stats.txt"
+tbad=0
+for k in 1 2 3 4; do
+    (cd "$out/triv/alone" && "$cc" -c -w "-I$out/triv" "$out/triv/t$k.c")
+    if ! cmp -s "$out/triv/batch/t$k.o" "$out/triv/alone/t$k.o"; then echo "triv5216 differs: t$k.c"; tbad=$((tbad + 1)); fi
+done
+echo "triv5216 partial-prefix filter fixtures: $tbad of 4 comparisons differ from alone"
+[ "$tbad" -eq 0 ]
+
 

@@ -2150,6 +2150,15 @@ struct WfEngine
     // a copy or an entry with no spelling (0) is not read. At the struct tail so hot field offsets stay unchanged.
     uint64_t* i64_src;
     uint64_t* f64_src;
+    // Cold #5216 deferred sticky warm reset state (at struct tail so hot field offsets stay unchanged).
+    uint32_t pre_hwm_lazy_proto;
+    uint32_t pre_mat_active_sid;
+    uint32_t batch_rem_plus1;
+    bool deferred_warm_reset;
+    bool batch_large;
+    bool pre_mac_cache_dirty;
+    bool pre_sticky_tainted;
+    bool pre_inl_emitted_dirty;
 };
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -2218,6 +2227,16 @@ static inline __attribute__((always_inline)) void wf_note_mac_mut(WfEngine* eng,
     if (BUSTER_UNLIKELY(mid != 0u && mid <= eng->pre_hwm_macro))
     {
         eng->pre_mac_dirty = true;
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_note_mac_cache_mut(WfEngine* eng, uint32_t mid, uint32_t id)
+{
+    wf_note_snap_mid(eng, mid);
+    wf_note_snap_id(eng, id);
+    if (BUSTER_UNLIKELY(mid != 0u && mid <= eng->pre_hwm_macro))
+    {
+        eng->pre_mac_cache_dirty = true;
     }
 }
 
@@ -2381,20 +2400,42 @@ static inline void wf_vfs_ino_put(WfEngine* eng, uint32_t vidx, uint64_t dev, ui
     }
 }
 
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_sym_cold(WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_tag_cold(WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_bind_cold(WfEngine* eng, uint32_t id, WfBind val);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_ty_extra_cold(WfEngine* eng, uint32_t id, uint8_t val);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_asm_cold(WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_proto_cold(WfEngine* eng, uint32_t id, uint16_t val);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_struct_cold(WfEngine* eng, uint32_t sid);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_fn_sig_cold(WfEngine* eng, uint32_t sig_idx);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_undef_cold(WfEngine* eng, uint32_t mid, uint32_t id);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, bool ins_empty);
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line);
+
 static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym_idx)
 {
     uint32_t* const syms = eng->ident_sym_idx;
-    if (BUSTER_UNLIKELY(eng->sym_dirty_count <= 2048u && sym_idx != 0u && syms[id] == 0u))
+    if (BUSTER_UNLIKELY(eng->sym_dirty_count <= 2048u))
     {
-        const uint32_t cnt = eng->sym_dirty_count;
-        if (cnt < 2048u)
+        if (BUSTER_LIKELY(syms[id] == 0u))
         {
-            eng->sym_dirty_ids[cnt] = id;
-            eng->sym_dirty_count = cnt + 1u;
+            if (BUSTER_LIKELY(sym_idx != 0u))
+            {
+                const uint32_t cnt = eng->sym_dirty_count;
+                if (BUSTER_LIKELY(cnt < 2048u))
+                {
+                    eng->sym_dirty_ids[cnt] = id;
+                    eng->sym_dirty_count = cnt + 1u;
+                }
+                else
+                {
+                    eng->sym_dirty_count = 2049u;
+                }
+            }
         }
-        else
+        else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
         {
-            eng->sym_dirty_count = 2049u;
+            wf_pre_undo_sym_cold(eng, id, sym_idx);
         }
     }
     syms[id] = sym_idx;
@@ -2403,17 +2444,27 @@ static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym
 static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t val)
 {
     uint32_t* const tags = eng->tag_struct_id;
-    if (BUSTER_UNLIKELY(eng->tag_dirty_count <= 1024u && val != 0u && tags[tid] == 0u))
+    if (BUSTER_UNLIKELY(eng->tag_dirty_count <= 1024u))
     {
-        const uint32_t cnt = eng->tag_dirty_count;
-        if (cnt < 1024u)
+        if (BUSTER_LIKELY(tags[tid] == 0u))
         {
-            eng->tag_dirty_ids[cnt] = tid;
-            eng->tag_dirty_count = cnt + 1u;
+            if (BUSTER_LIKELY(val != 0u))
+            {
+                const uint32_t cnt = eng->tag_dirty_count;
+                if (BUSTER_LIKELY(cnt < 1024u))
+                {
+                    eng->tag_dirty_ids[cnt] = tid;
+                    eng->tag_dirty_count = cnt + 1u;
+                }
+                else
+                {
+                    eng->tag_dirty_count = 1025u;
+                }
+            }
         }
-        else
+        else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
         {
-            eng->tag_dirty_count = 1025u;
+            wf_pre_undo_tag_cold(eng, tid, val);
         }
     }
     tags[tid] = val;
@@ -2422,17 +2473,27 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t va
 static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 {
     WfBind* const binds = eng->binds;
-    if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u && val != 0u && binds[id] == 0u))
+    if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u))
     {
-        const uint32_t cnt = eng->bind_dirty_count;
-        if (cnt < 4096u)
+        if (BUSTER_LIKELY(binds[id] == 0u))
         {
-            eng->bind_dirty_ids[cnt] = id;
-            eng->bind_dirty_count = cnt + 1u;
+            if (BUSTER_LIKELY(val != 0u))
+            {
+                const uint32_t cnt = eng->bind_dirty_count;
+                if (BUSTER_LIKELY(cnt < 4096u))
+                {
+                    eng->bind_dirty_ids[cnt] = id;
+                    eng->bind_dirty_count = cnt + 1u;
+                }
+                else
+                {
+                    eng->bind_dirty_count = 4097u;
+                }
+            }
         }
-        else
+        else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
         {
-            eng->bind_dirty_count = 4097u;
+            wf_pre_undo_bind_cold(eng, id, val);
         }
     }
     binds[id] = val;
@@ -2441,17 +2502,27 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
 {
     WfBind* const binds = eng->binds;
-    if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u && val != 0u && binds[id] == 0u))
+    if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u))
     {
-        const uint32_t cnt = eng->bind_dirty_count;
-        if (cnt < 4096u)
+        if (BUSTER_LIKELY(binds[id] == 0u))
         {
-            eng->bind_dirty_ids[cnt] = id;
-            eng->bind_dirty_count = cnt + 1u;
+            if (BUSTER_LIKELY(val != 0u))
+            {
+                const uint32_t cnt = eng->bind_dirty_count;
+                if (BUSTER_LIKELY(cnt < 4096u))
+                {
+                    eng->bind_dirty_ids[cnt] = id;
+                    eng->bind_dirty_count = cnt + 1u;
+                }
+                else
+                {
+                    eng->bind_dirty_count = 4097u;
+                }
+            }
         }
-        else
+        else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
         {
-            eng->bind_dirty_count = 4097u;
+            wf_pre_undo_bind_cold(eng, id, val);
         }
     }
     binds[id] = val;
@@ -2460,17 +2531,27 @@ static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* e
 static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 {
     uint8_t* const ty_extra = eng->ident_ty_extra;
-    if (BUSTER_UNLIKELY(eng->ty_extra_dirty_count <= 4096u && val != 0u && ty_extra[id] == 0u))
+    if (BUSTER_UNLIKELY(eng->ty_extra_dirty_count <= 4096u))
     {
-        const uint32_t cnt = eng->ty_extra_dirty_count;
-        if (cnt < 4096u)
+        if (BUSTER_LIKELY(ty_extra[id] == 0u))
         {
-            eng->ty_extra_dirty_ids[cnt] = id;
-            eng->ty_extra_dirty_count = cnt + 1u;
+            if (BUSTER_LIKELY(val != 0u))
+            {
+                const uint32_t cnt = eng->ty_extra_dirty_count;
+                if (BUSTER_LIKELY(cnt < 4096u))
+                {
+                    eng->ty_extra_dirty_ids[cnt] = id;
+                    eng->ty_extra_dirty_count = cnt + 1u;
+                }
+                else
+                {
+                    eng->ty_extra_dirty_count = 4097u;
+                }
+            }
         }
-        else
+        else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
         {
-            eng->ty_extra_dirty_count = 4097u;
+            wf_pre_undo_ty_extra_cold(eng, id, val);
         }
     }
     ty_extra[id] = val;
@@ -2479,20 +2560,40 @@ static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
 {
     uint32_t* const asm_off = eng->ident_asm_off;
-    if (BUSTER_UNLIKELY(eng->asm_dirty_count <= 1024u && off != 0u && asm_off[id] == 0u))
+    if (BUSTER_UNLIKELY(eng->asm_dirty_count <= 1024u))
     {
-        const uint32_t cnt = eng->asm_dirty_count;
-        if (cnt < 1024u)
+        if (BUSTER_LIKELY(asm_off[id] == 0u))
         {
-            eng->asm_dirty_ids[cnt] = id;
-            eng->asm_dirty_count = cnt + 1u;
+            if (BUSTER_LIKELY(off != 0u))
+            {
+                const uint32_t cnt = eng->asm_dirty_count;
+                if (BUSTER_LIKELY(cnt < 1024u))
+                {
+                    eng->asm_dirty_ids[cnt] = id;
+                    eng->asm_dirty_count = cnt + 1u;
+                }
+                else
+                {
+                    eng->asm_dirty_count = 1025u;
+                }
+            }
         }
-        else
+        else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
         {
-            eng->asm_dirty_count = 1025u;
+            wf_pre_undo_asm_cold(eng, id, off);
         }
     }
     asm_off[id] = off;
+}
+
+static inline __attribute__((always_inline)) void wf_set_fn_proto_idx(WfEngine* eng, uint32_t id, uint16_t val)
+{
+    const uint16_t old = eng->fn_proto_idx[id];
+    if (BUSTER_UNLIKELY(old != 0u && eng->last_pre_ent != NULL))
+    {
+        wf_pre_undo_proto_cold(eng, id, val);
+    }
+    eng->fn_proto_idx[id] = val;
 }
 
 typedef struct WfLazyStruct WfLazyStruct;
@@ -2592,7 +2693,7 @@ static inline __attribute__((always_inline)) void wf_pp_set_mac_fast(
 {
     if (BUSTER_LIKELY(mid != 0u && mid < BUSTER_WF_MAX_MACROS))
     {
-        wf_note_mac_mut(eng, mid, id);
+        wf_note_mac_cache_mut(eng, mid, id);
         eng->mac_fast[mid] = mf;
         if (BUSTER_LIKELY(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL))
         {
@@ -2601,31 +2702,45 @@ static inline __attribute__((always_inline)) void wf_pp_set_mac_fast(
     }
 }
 
+static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast_raw(WfEngine* eng, uint32_t mid, const WfMacro* m)
+{
+    const uint32_t id = m->ident_id;
+    uint64_t mf64 = 0u;
+    if (m->mac_kind == WF_MAC_EMPTY)
+    {
+        mf64 = 1u;
+    }
+    else if (m->mac_kind == WF_MAC_SINGLE)
+    {
+        const uint64_t tag = (m->flags & BUSTER_WF_MAC_ALWAYS_PLAIN) != 0u ? 2u : 3u;
+        mf64 = tag | ((uint64_t)m->single_kind << 8) | ((uint64_t)m->single_len << 16) | ((uint64_t)m->single_data << 32);
+    }
+    else if (m->mac_kind == WF_MAC_FUNC && m->tok_count == 0u)
+    {
+        mf64 = 4u;
+    }
+    memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
+    if (BUSTER_LIKELY(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL))
+    {
+        memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
+    }
+}
+
 static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* eng, uint32_t mid, const WfMacro* m)
 {
     if (!BUSTER_UNLIKELY(mid == 0u || mid >= BUSTER_WF_MAX_MACROS))
     {
-        const uint32_t id = m->ident_id;
-        wf_note_mac_mut(eng, mid, id);
-        uint64_t mf64 = 0u;
-        if (m->mac_kind == WF_MAC_EMPTY)
-        {
-            mf64 = 1u;
-        }
-        else if (m->mac_kind == WF_MAC_SINGLE)
-        {
-            const uint64_t tag = (m->flags & BUSTER_WF_MAC_ALWAYS_PLAIN) != 0u ? 2u : 3u;
-            mf64 = tag | ((uint64_t)m->single_kind << 8) | ((uint64_t)m->single_len << 16) | ((uint64_t)m->single_data << 32);
-        }
-        else if (m->mac_kind == WF_MAC_FUNC && m->tok_count == 0u)
-        {
-            mf64 = 4u;
-        }
-        memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
-        if (BUSTER_LIKELY(id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->mac_fast_id != NULL))
-        {
-            memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
-        }
+        wf_note_mac_mut(eng, mid, m->ident_id);
+        wf_pp_sync_mac_fast_raw(eng, mid, m);
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast_cache(WfEngine* eng, uint32_t mid, const WfMacro* m)
+{
+    if (!BUSTER_UNLIKELY(mid == 0u || mid >= BUSTER_WF_MAX_MACROS))
+    {
+        wf_note_mac_cache_mut(eng, mid, m->ident_id);
+        wf_pp_sync_mac_fast_raw(eng, mid, m);
     }
 }
 
@@ -3212,9 +3327,21 @@ _Static_assert(offsetof(WfHdrReplayPool, rec_stack) <= BUSTER_WF_HUGE_PAGE, "WfH
 #define BUSTER_WF_PRE_SEEN 1u
 #define BUSTER_WF_PRE_READY 2u
 #define BUSTER_WF_PRE_REFUSED 3u
+#define BUSTER_WF_PRE_SKIPPED 4u
 #define BUSTER_WF_PRE_MAX_REASONS 16u
 #define BUSTER_WF_PRE_BLOOM_WORDS 64u
 #define BUSTER_WF_PRE_MAX_HOIST 4u
+#define BUSTER_WF_PRE_UNDO_BINDS 256u
+#define BUSTER_WF_PRE_UNDO_PROTOS 256u
+#define BUSTER_WF_PRE_UNDO_SYMS 256u
+#define BUSTER_WF_PRE_UNDO_TAGS 128u
+#define BUSTER_WF_PRE_UNDO_TY_EXTRA 128u
+#define BUSTER_WF_PRE_UNDO_ASMS 64u
+#define BUSTER_WF_PRE_UNDO_STRUCTS 64u
+#define BUSTER_WF_PRE_UNDO_FN_SIGS 64u
+#define BUSTER_WF_PRE_UNDO_UNDEFS 32u
+#define BUSTER_WF_PRE_POST_MEMB_SLOTS 2048u
+#define BUSTER_WF_PRE_SAVED_SYMS 64u
 
 // One record: this header, then its payload padded to 16 bytes. arg is, by kind: the byte offset a table's bytes go
 // to, the engine offset of a field, the pair count of a sparse list, a member set's index, a source-arena offset, or
@@ -3230,6 +3357,151 @@ struct WfPreRec
     uint32_t pad;
 };
 _Static_assert(sizeof(WfPreRec) == 16u, "WfPreRec must be 16 bytes");
+
+typedef struct WfPreScalars WfPreScalars;
+struct WfPreScalars
+{
+    uint32_t macro_count;
+    uint32_t pp_tok_used;
+    uint32_t pp_param_used;
+    uint32_t pp_hs_used;
+    uint32_t pp_flat_dep_used;
+    uint32_t pp_plan_dep_used;
+    uint32_t pp_tmpl_used;
+    uint32_t pp_bc_used;
+    uint32_t i64_count;
+    uint32_t f64_count;
+    uint32_t struct_count;
+    uint32_t struct_field_count;
+    uint32_t arr_count;
+    uint32_t fn_sig_count;
+    uint32_t fn_sig_ext_used;
+    uint32_t vec_type_count;
+    uint32_t lazy_proto_count;
+    uint32_t lazy_tok_used;
+    uint32_t inl_def_count;
+    uint32_t inl_param_used;
+    uint32_t inl_tok_used;
+    uint32_t inl_data_used;
+    uint32_t hdr_cache_count;
+    uint32_t memb_dirty_count;
+    uint32_t sym_dirty_count;
+    uint32_t tag_dirty_count;
+    uint32_t sym_count;
+    uint32_t local_sym_count;
+    uint32_t pp_macro_gen;
+    uint32_t pp_counter;
+    uint32_t va_list_type;
+    uint32_t decl_vec_size;
+    uint32_t decl_attr_align;
+    uint32_t decl_alias_target_id;
+    uint32_t keep_fn_count;
+    uint32_t cond_ran_mask;
+    uint8_t pragma_pack;
+    uint8_t pragma_pack_sp;
+    uint8_t pragma_pack_stk[16];
+    uint8_t last_ty_extra;
+    uint8_t cond_active_cidx;
+    uint8_t cond_active_inc_depth;
+    bool has_macros;
+    bool has_defines;
+    bool has_asm_renames;
+    bool decl_is_weak;
+    bool decl_is_inline;
+    bool decl_is_gnu_inline;
+    bool decl_is_tls;
+    bool decl_is_packed;
+    uint64_t hdr_vfs_seen[16];
+    uint64_t hdr_vfs_po[16];
+};
+
+typedef struct WfPreUndoBind WfPreUndoBind;
+struct WfPreUndoBind
+{
+    uint32_t id;
+    uint32_t pad;
+    WfBind old;
+};
+
+typedef struct WfPreUndoU32 WfPreUndoU32;
+struct WfPreUndoU32
+{
+    uint32_t id;
+    uint32_t old;
+};
+
+typedef struct WfPreUndoU16 WfPreUndoU16;
+struct WfPreUndoU16
+{
+    uint32_t id;
+    uint16_t old;
+    uint16_t pad;
+};
+
+typedef struct WfPreUndoU8 WfPreUndoU8;
+struct WfPreUndoU8
+{
+    uint32_t id;
+    uint8_t old;
+    uint8_t pad[3];
+};
+
+typedef struct WfPreUndoStruct WfPreUndoStruct;
+struct WfPreUndoStruct
+{
+    uint32_t sid;
+    WfStructInfo info;
+};
+
+typedef struct WfPreUndoFnSig WfPreUndoFnSig;
+struct WfPreUndoFnSig
+{
+    uint32_t sig_idx;
+    uint32_t pad;
+    WfFnSig sig;
+};
+
+typedef struct WfPreUndoUndef WfPreUndoUndef;
+struct WfPreUndoUndef
+{
+    uint32_t id;
+    uint32_t mid;
+    WfMacFast mf;
+};
+
+typedef struct WfPreSticky WfPreSticky;
+struct WfPreSticky
+{
+    WfPreScalars hwm;
+    uint32_t hwm_bind_dirty;
+    uint32_t hwm_ty_extra_dirty;
+    uint32_t hwm_asm_dirty;
+    uint32_t hwm_asm_str_top;
+    uint32_t hwm_hdr_ang;
+    uint32_t sticky_src_hwm;
+    uint32_t sticky_bloom_adds;
+    uint32_t undo_bind_cnt;
+    uint32_t undo_proto_cnt;
+    uint32_t undo_sym_cnt;
+    uint32_t undo_tag_cnt;
+    uint32_t undo_ty_extra_cnt;
+    uint32_t undo_asm_cnt;
+    uint32_t undo_struct_cnt;
+    uint32_t undo_fn_sig_cnt;
+    uint32_t undo_undef_cnt;
+    uint32_t post_memb_cnt;
+    WfObjSym saved_syms[BUSTER_WF_PRE_SAVED_SYMS];
+    WfPreUndoBind undo_binds[BUSTER_WF_PRE_UNDO_BINDS];
+    WfPreUndoU16 undo_protos[BUSTER_WF_PRE_UNDO_PROTOS];
+    WfPreUndoU32 undo_syms[BUSTER_WF_PRE_UNDO_SYMS];
+    WfPreUndoU32 undo_tags[BUSTER_WF_PRE_UNDO_TAGS];
+    WfPreUndoU8 undo_ty_extras[BUSTER_WF_PRE_UNDO_TY_EXTRA];
+    WfPreUndoU32 undo_asms[BUSTER_WF_PRE_UNDO_ASMS];
+    WfPreUndoStruct undo_structs[BUSTER_WF_PRE_UNDO_STRUCTS];
+    WfPreUndoFnSig undo_fn_sigs[BUSTER_WF_PRE_UNDO_FN_SIGS];
+    WfPreUndoUndef undo_undefs[BUSTER_WF_PRE_UNDO_UNDEFS];
+    uint32_t post_memb_slots[BUSTER_WF_PRE_POST_MEMB_SLOTS];
+};
 
 typedef struct WfPreEntry WfPreEntry;
 struct WfPreEntry
@@ -3261,6 +3533,7 @@ struct WfPrePool
     uint32_t entry_count;
     uint32_t generation;
     uint32_t restored;
+    uint32_t sticky_hits;
     uint32_t captured;
     uint32_t refused;
     uint32_t first_sight;
@@ -3277,7 +3550,233 @@ struct WfPrePool
     uint64_t cap_id_bits[BUSTER_WF_MAX_IDENTS / 64u];
     uint16_t slots[2u * BUSTER_WF_PRE_MAX_ENTRIES];
     WfPreEntry entries[BUSTER_WF_PRE_MAX_ENTRIES];
+    WfPreSticky sticky;
 };
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_sym_cold(WfEngine* eng, uint32_t id, uint32_t val)
+{
+    const uint32_t old = eng->ident_sym_idx[id];
+    if (old != val)
+    {
+        WfPrePool* const pool = eng->pre_pool;
+        if (val != 0u && pool != NULL && pool->sticky.undo_sym_cnt < BUSTER_WF_PRE_UNDO_SYMS)
+        {
+            pool->sticky.undo_syms[pool->sticky.undo_sym_cnt++] = (WfPreUndoU32){
+                .id = id,
+                .old = old,
+            };
+        }
+        else
+        {
+            eng->pre_sticky_tainted = true;
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_tag_cold(WfEngine* eng, uint32_t id, uint32_t val)
+{
+    const uint32_t old = eng->tag_struct_id[id];
+    if (old != val)
+    {
+        WfPrePool* const pool = eng->pre_pool;
+        if (val != 0u && pool != NULL && pool->sticky.undo_tag_cnt < BUSTER_WF_PRE_UNDO_TAGS)
+        {
+            pool->sticky.undo_tags[pool->sticky.undo_tag_cnt++] = (WfPreUndoU32){
+                .id = id,
+                .old = old,
+            };
+        }
+        else
+        {
+            eng->pre_sticky_tainted = true;
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_bind_cold(WfEngine* eng, uint32_t id, WfBind val)
+{
+    const WfBind old = eng->binds[id];
+    if (old != val)
+    {
+        WfPrePool* const pool = eng->pre_pool;
+        if (val != 0u && pool != NULL && pool->sticky.undo_bind_cnt < BUSTER_WF_PRE_UNDO_BINDS)
+        {
+            pool->sticky.undo_binds[pool->sticky.undo_bind_cnt++] = (WfPreUndoBind){
+                .id = id,
+                .pad = 0u,
+                .old = old,
+            };
+        }
+        else
+        {
+            eng->pre_sticky_tainted = true;
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_ty_extra_cold(WfEngine* eng, uint32_t id, uint8_t val)
+{
+    const uint8_t old = eng->ident_ty_extra[id];
+    if (old != val)
+    {
+        WfPrePool* const pool = eng->pre_pool;
+        if (val != 0u && pool != NULL && pool->sticky.undo_ty_extra_cnt < BUSTER_WF_PRE_UNDO_TY_EXTRA)
+        {
+            pool->sticky.undo_ty_extras[pool->sticky.undo_ty_extra_cnt++] = (WfPreUndoU8){
+                .id = id,
+                .old = old,
+                .pad = { 0u, 0u, 0u },
+            };
+        }
+        else
+        {
+            eng->pre_sticky_tainted = true;
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_asm_cold(WfEngine* eng, uint32_t id, uint32_t val)
+{
+    const uint32_t old = eng->ident_asm_off[id];
+    if (old != val)
+    {
+        WfPrePool* const pool = eng->pre_pool;
+        if (val != 0u && pool != NULL && pool->sticky.undo_asm_cnt < BUSTER_WF_PRE_UNDO_ASMS)
+        {
+            pool->sticky.undo_asms[pool->sticky.undo_asm_cnt++] = (WfPreUndoU32){
+                .id = id,
+                .old = old,
+            };
+        }
+        else
+        {
+            eng->pre_sticky_tainted = true;
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_proto_cold(WfEngine* eng, uint32_t id, uint16_t val)
+{
+    const uint16_t old = eng->fn_proto_idx[id];
+    if (old != 0u && old != val && (uint32_t)old <= eng->pre_hwm_lazy_proto)
+    {
+        WfPrePool* const pool = eng->pre_pool;
+        if (pool != NULL && pool->sticky.undo_proto_cnt < BUSTER_WF_PRE_UNDO_PROTOS)
+        {
+            pool->sticky.undo_protos[pool->sticky.undo_proto_cnt++] = (WfPreUndoU16){
+                .id = id,
+                .old = old,
+                .pad = 0u,
+            };
+        }
+        else
+        {
+            eng->pre_sticky_tainted = true;
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line)
+{
+    if ((!saved_has_line && eng->pp_has_line_macros) || eng->failed)
+    {
+        eng->pre_mac_dirty = true;
+    }
+    else if (eng->src_arena_used != saved_src_used)
+    {
+        WfPrePool* const pool = eng->pre_pool;
+        if (eng->last_pre_ent != NULL && pool != NULL &&
+            saved_src_used >= BUSTER_WF_PRE_SRC_BASE &&
+            eng->src_arena_used <= BUSTER_WF_PRE_SRC_BASE + (16u << 20))
+        {
+            if (eng->src_arena_used > pool->sticky.sticky_src_hwm)
+            {
+                pool->sticky.sticky_src_hwm = eng->src_arena_used;
+            }
+        }
+        else
+        {
+            eng->pre_mac_dirty = true;
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_struct_cold(WfEngine* eng, uint32_t sid)
+{
+    WfPrePool* const pool = eng->pre_pool;
+    if (eng->last_pre_ent != NULL && pool != NULL && pool->sticky.undo_struct_cnt < BUSTER_WF_PRE_UNDO_STRUCTS)
+    {
+        pool->sticky.undo_structs[pool->sticky.undo_struct_cnt++] = (WfPreUndoStruct){
+            .sid = sid,
+            .info = eng->structs[sid],
+        };
+    }
+    else
+    {
+        eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_fn_sig_cold(WfEngine* eng, uint32_t sig_idx)
+{
+    WfPrePool* const pool = eng->pre_pool;
+    if (eng->last_pre_ent != NULL && pool != NULL && pool->sticky.undo_fn_sig_cnt < BUSTER_WF_PRE_UNDO_FN_SIGS)
+    {
+        pool->sticky.undo_fn_sigs[pool->sticky.undo_fn_sig_cnt++] = (WfPreUndoFnSig){
+            .sig_idx = sig_idx,
+            .pad = 0u,
+            .sig = eng->fn_sigs[sig_idx],
+        };
+    }
+    else
+    {
+        eng->pre_mut_mask |= BUSTER_WF_PMUT_FN_SIGS;
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_undef_cold(WfEngine* eng, uint32_t mid, uint32_t id)
+{
+    wf_note_snap_mid(eng, mid);
+    wf_note_snap_id(eng, id);
+    WfPrePool* const pool = eng->pre_pool;
+    if (eng->last_pre_ent != NULL && eng->batch_ident_persist && id != eng->line_ident_id &&
+        pool != NULL && pool->sticky.undo_undef_cnt < BUSTER_WF_PRE_UNDO_UNDEFS)
+    {
+        pool->sticky.undo_undefs[pool->sticky.undo_undef_cnt++] = (WfPreUndoUndef){
+            .id = id,
+            .mid = mid,
+            .mf = eng->mac_fast[mid],
+        };
+    }
+    else
+    {
+        eng->pre_mac_dirty = true;
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
+static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, bool ins_empty)
+{
+    WfPrePool* const pool = eng->pre_pool;
+    if (BUSTER_LIKELY(ins_empty && pool != NULL && pool->sticky.post_memb_cnt < BUSTER_WF_PRE_POST_MEMB_SLOTS))
+    {
+        pool->sticky.post_memb_slots[pool->sticky.post_memb_cnt++] = (idx << 2) | ins_w;
+    }
+    else
+    {
+        eng->pre_sticky_tainted = true;
+    }
+}
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline
