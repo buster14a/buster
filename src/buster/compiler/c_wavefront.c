@@ -7385,33 +7385,34 @@ static void wf_census_call_args_cold(WfEngine* eng, const uint32_t* arg_s, const
     }
 }
 
-// #5521 M0.3: Exact per-function CFG acyclicity, backward-goto, Duff's device, jump-into-loop,
-// and iterative Tarjan multi-entry SCC irreducibility analyzer (trace-only; excluded from buster-wf-cc).
-typedef struct WfCfgLbl WfCfgLbl;
-struct WfCfgLbl
+// #5521 M0.3 / #5535 review fix: Exact lowered-CFG acyclicity & Hecht-Ullman dominator-back-edge
+// reducibility analyzer over emitted control-flow micro-ops (trace-only; excluded from buster-wf-cc).
+typedef struct WfCfgLblMap WfCfgLblMap;
+struct WfCfgLblMap
+{
+    uint32_t lbl;
+    uint32_t bb;
+};
+
+typedef struct WfCfgEdge WfCfgEdge;
+struct WfCfgEdge
+{
+    uint32_t src;
+    uint32_t dst;
+};
+
+typedef struct WfCfgLblPos WfCfgLblPos;
+struct WfCfgLblPos
 {
     uint32_t id;
     uint32_t pos;
-    uint64_t loop_mask;
 };
 
-typedef struct WfCfgGoto WfCfgGoto;
-struct WfCfgGoto
+typedef struct WfCfgGotoPos WfCfgGotoPos;
+struct WfCfgGotoPos
 {
     uint32_t target_id;
     uint32_t pos;
-    uint32_t end_pos;
-    uint64_t loop_mask;
-    bool uncond;
-};
-
-typedef struct WfCfgScope WfCfgScope;
-struct WfCfgScope
-{
-    uint8_t kind; // 1 = loop (for/while), 2 = do-loop, 3 = switch
-    uint8_t bdepth;
-    bool single_stmt;
-    uint32_t bit_idx;
 };
 
 typedef struct WfCfgSummary WfCfgSummary;
@@ -7421,194 +7422,410 @@ struct WfCfgSummary
     uint32_t fwd_gotos;
     uint32_t bwd_gotos;
     uint32_t computed_gotos;
-    bool duff_case_into_loop;
-    bool goto_into_loop;
-    bool multi_entry_scc;
+    bool exact_acyclic;
+    bool exact_irreducible;
 };
 
-BUSTER_WF_COLD
-static uint32_t wf_cfg_find_u32_idx(const uint32_t* arr, uint32_t n, uint32_t key)
+BUSTER_WF_PRESERVE_COLD
+static void wf_census_push_cfg_ev_cold(WfCensus* c, uint8_t op, uint32_t lbl)
 {
+    if (c != NULL)
+    {
+        if (c->cfg_ev_count == c->cfg_ev_cap)
+        {
+            const uint32_t ncap = c->cfg_ev_cap != 0u ? (c->cfg_ev_cap * 2u) : 256u;
+            WfCfgEv* const nev = (WfCfgEv*)realloc(c->cfg_evs, (size_t)ncap * sizeof(WfCfgEv));
+            if (nev != NULL)
+            {
+                c->cfg_evs = nev;
+                c->cfg_ev_cap = ncap;
+            }
+        }
+        if (c->cfg_ev_count < c->cfg_ev_cap)
+        {
+            c->cfg_evs[c->cfg_ev_count++] = (WfCfgEv){
+                .lbl = lbl,
+                .op = op,
+                .pad = { 0u, 0u, 0u },
+            };
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_census_note_addr_lbl_cold(WfEngine* eng, uint32_t lbl)
+{
+    WfCensus* const c = eng->census;
+    if (c != NULL && c->cfg_in_func != 0u)
+    {
+        bool dup = false;
+        for (uint32_t i = 0u; i < c->cfg_addr_lbl_count; i += 1u)
+        {
+            if (c->cfg_addr_lbls[i] == lbl)
+            {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup)
+        {
+            if (c->cfg_addr_lbl_count == c->cfg_addr_lbl_cap)
+            {
+                const uint32_t ncap = c->cfg_addr_lbl_cap != 0u ? (c->cfg_addr_lbl_cap * 2u) : 32u;
+                uint32_t* const na = (uint32_t*)realloc(c->cfg_addr_lbls, (size_t)ncap * sizeof(uint32_t));
+                if (na != NULL)
+                {
+                    c->cfg_addr_lbls = na;
+                    c->cfg_addr_lbl_cap = ncap;
+                }
+            }
+            if (c->cfg_addr_lbl_count < c->cfg_addr_lbl_cap)
+            {
+                c->cfg_addr_lbls[c->cfg_addr_lbl_count++] = lbl;
+            }
+        }
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_census_drain_mops_cold(WfEngine* eng)
+{
+    WfCensus* const c = eng->census;
+    if (c != NULL && c->cfg_in_func != 0u)
+    {
+        const uint32_t start = c->cfg_mop_cursor;
+        const uint32_t end = eng->mop_count;
+        for (uint32_t i = start; i < end; i += 1u)
+        {
+            const uint64_t mop = eng->mops[i];
+            const uint32_t flags = (uint32_t)((mop >> 20) & 0xffu);
+            if ((flags & BUSTER_WF_MOP_FLAG_RAW) != 0u)
+            {
+                c->cfg_had_non_label = 1u;
+                continue;
+            }
+            const uint32_t op = (uint32_t)(mop & 0x3fu);
+            const uint32_t hi = (uint32_t)(mop >> 32);
+            if (op == WF_MOP_LABEL)
+            {
+                const uint8_t ev = c->cfg_had_non_label != 0u ? (uint8_t)WF_CFG_EV_LABEL_SPLIT : (uint8_t)WF_CFG_EV_LABEL_ALIAS;
+                wf_census_push_cfg_ev_cold(c, ev, hi);
+                c->cfg_had_non_label = 0u;
+            }
+            else if (op == WF_MOP_JMP_REL32)
+            {
+                wf_census_push_cfg_ev_cold(c, (uint8_t)WF_CFG_EV_JMP, hi);
+                c->cfg_had_non_label = 0u;
+            }
+            else if (op == WF_MOP_JCC_REL32)
+            {
+                wf_census_push_cfg_ev_cold(c, (uint8_t)WF_CFG_EV_JCC, hi);
+                c->cfg_had_non_label = 0u;
+            }
+            else if (op == WF_MOP_RET || op == WF_MOP_LEAVE_RET)
+            {
+                wf_census_push_cfg_ev_cold(c, (uint8_t)WF_CFG_EV_RET, 0u);
+                c->cfg_had_non_label = 0u;
+            }
+            else if (op == WF_MOP_LEA_RIP && (flags & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
+            {
+                wf_census_note_addr_lbl_cold(eng, hi);
+                c->cfg_had_non_label = 1u;
+            }
+            else if (op != WF_MOP_NOP)
+            {
+                c->cfg_had_non_label = 1u;
+            }
+        }
+        c->cfg_mop_cursor = end;
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_census_note_ind_jmp_cold(WfEngine* eng)
+{
+    WfCensus* const c = eng->census;
+    if (c != NULL && c->cfg_in_func != 0u)
+    {
+        wf_census_drain_mops_cold(eng);
+        wf_census_push_cfg_ev_cold(c, (uint8_t)WF_CFG_EV_IND_JMP, 0u);
+        c->cfg_had_non_label = 0u;
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_census_release_cold(WfCensus* c)
+{
+    if (c != NULL)
+    {
+        free(c->cfg_evs);
+        c->cfg_evs = NULL;
+        c->cfg_ev_count = 0u;
+        c->cfg_ev_cap = 0u;
+        free(c->cfg_addr_lbls);
+        c->cfg_addr_lbls = NULL;
+        c->cfg_addr_lbl_count = 0u;
+        c->cfg_addr_lbl_cap = 0u;
+    }
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_cfg_find_lbl_bb(const WfCfgLblMap* map, uint32_t n, uint32_t lbl)
+{
+    uint32_t found = UINT32_MAX;
     uint32_t lo = 0u;
     uint32_t hi = n;
     while (lo < hi)
     {
         const uint32_t mid = lo + ((hi - lo) >> 1);
-        if (arr[mid] < key)
+        if (map[mid].lbl < lbl)
         {
             lo = mid + 1u;
         }
-        else
+        else if (map[mid].lbl > lbl)
         {
             hi = mid;
         }
+        else
+        {
+            found = map[mid].bb;
+            break;
+        }
     }
-    return lo;
+    return found;
 }
 
 BUSTER_WF_COLD
-static bool wf_cfg_has_multi_entry_scc_cold(
-    uint32_t body_start, uint32_t body_end,
-    const WfCfgLbl* lbls, uint32_t nlbls,
-    const WfCfgGoto* gotos, uint32_t ngotos,
-    const uint32_t* ret_ends, uint32_t nrets)
+static bool wf_cfg_dom_dominates(const uint32_t* idom, uint32_t dom, uint32_t node)
 {
-    bool irreducible = false;
-    const uint32_t max_pts = 1u + nlbls + ngotos + nrets;
-    uint32_t* const pts = (uint32_t*)malloc((size_t)max_pts * sizeof(uint32_t));
-    if (pts != NULL)
+    uint32_t cur = node;
+    while (cur > dom)
     {
-        uint32_t np = 0u;
-        pts[np++] = body_start;
-        for (uint32_t i = 0u; i < nlbls; i += 1u)
+        cur = idom[cur];
+    }
+    return cur == dom;
+}
+
+// Exact CFG analysis over actual lowered control-flow events:
+//   1. Builds basic blocks directly from WF_MOP_LABEL / JMP / JCC / RET / IND_JMP events (zero token heuristics).
+//   2. Computes reachability + Reverse Post-Order (RPO) from entry block 0 via iterative DFS (zero recursion).
+//   3. Exact acyclicity via Kahn's topological sort over the reachable CFG.
+//   4. Exact reducibility via iterative Cooper-Harvey-Kennedy immediate dominators + Hecht-Ullman theorem:
+//      a reachable CFG is reducible iff deleting all dominator back-edges (u -> w where w dom u) yields a DAG.
+BUSTER_WF_COLD
+static void wf_census_analyze_lowered_cfg_cold(const WfCensus* c, bool* out_acyclic, bool* out_irreducible)
+{
+    bool acyclic = true;
+    bool irreducible = false;
+    const uint32_t nev = c != NULL ? c->cfg_ev_count : 0u;
+    if (nev > 0u)
+    {
+        uint32_t lbl_cap = nev + 1u;
+        uint32_t fall_cap = nev + 1u;
+        uint32_t br_cap = nev + 1u;
+        uint32_t ind_cap = 16u;
+        WfCfgLblMap* const lbl_map = (WfCfgLblMap*)malloc((size_t)lbl_cap * sizeof(WfCfgLblMap));
+        WfCfgEdge* const fall_edges = (WfCfgEdge*)malloc((size_t)fall_cap * sizeof(WfCfgEdge));
+        WfCfgEdge* const br_edges = (WfCfgEdge*)malloc((size_t)br_cap * sizeof(WfCfgEdge));
+        uint32_t* ind_blocks = (uint32_t*)malloc((size_t)ind_cap * sizeof(uint32_t));
+        uint32_t nlbl = 0u;
+        uint32_t nfall = 0u;
+        uint32_t nbr = 0u;
+        uint32_t nind = 0u;
+
+        if (lbl_map != NULL && fall_edges != NULL && br_edges != NULL && ind_blocks != NULL)
         {
-            pts[np++] = lbls[i].pos;
-        }
-        for (uint32_t i = 0u; i < ngotos; i += 1u)
-        {
-            if (gotos[i].end_pos < body_end)
+            uint32_t nb = 1u;
+            uint32_t cur = 0u;
+            bool prev_was_term = false;
+            bool at_empty_start = true;
+            for (uint32_t i = 0u; i < nev; i += 1u)
             {
-                pts[np++] = gotos[i].end_pos;
-            }
-        }
-        for (uint32_t i = 0u; i < nrets; i += 1u)
-        {
-            if (ret_ends[i] < body_end)
-            {
-                pts[np++] = ret_ends[i];
-            }
-        }
-        // Shell sort pts ascending and deduplicate.
-        for (uint32_t gap = np >> 1; gap > 0u; gap >>= 1)
-        {
-            for (uint32_t i = gap; i < np; i += 1u)
-            {
-                const uint32_t v = pts[i];
-                uint32_t j = i;
-                while (j >= gap && pts[j - gap] > v)
+                const WfCfgEv ev = c->cfg_evs[i];
+                if (ev.op == WF_CFG_EV_LABEL_ALIAS)
                 {
-                    pts[j] = pts[j - gap];
-                    j -= gap;
-                }
-                pts[j] = v;
-            }
-        }
-        uint32_t nv = 0u;
-        for (uint32_t i = 0u; i < np; i += 1u)
-        {
-            if (nv == 0u || pts[i] != pts[nv - 1u])
-            {
-                pts[nv++] = pts[i];
-            }
-        }
-        if (nv >= 2u)
-        {
-            // Build CSR adjacency list (each node has at most 1 fallthrough + its goto edges).
-            const uint32_t max_edges = nv + ngotos;
-            uint8_t* const no_fall = (uint8_t*)calloc(nv, 1u);
-            uint32_t* const deg = (uint32_t*)calloc(nv + 1u, sizeof(uint32_t));
-            uint32_t* const head = (uint32_t*)calloc(nv + 1u, sizeof(uint32_t));
-            uint32_t* const to = (uint32_t*)malloc((size_t)(max_edges > 0u ? max_edges : 1u) * sizeof(uint32_t));
-            uint32_t* const g_src = (uint32_t*)malloc((size_t)(ngotos > 0u ? ngotos : 1u) * sizeof(uint32_t));
-            uint32_t* const g_dst = (uint32_t*)malloc((size_t)(ngotos > 0u ? ngotos : 1u) * sizeof(uint32_t));
-            if (no_fall != NULL && deg != NULL && head != NULL && to != NULL && g_src != NULL && g_dst != NULL)
-            {
-                for (uint32_t i = 0u; i < nrets; i += 1u)
-                {
-                    uint32_t u = wf_cfg_find_u32_idx(pts, nv, ret_ends[i]);
-                    if (u > 0u)
+                    if (prev_was_term)
                     {
-                        no_fall[u - 1u] = 1u;
+                        cur = nb++;
+                        prev_was_term = false;
+                        at_empty_start = true;
                     }
-                }
-                uint32_t valid_g = 0u;
-                for (uint32_t i = 0u; i < ngotos; i += 1u)
-                {
-                    uint32_t target_v = UINT32_MAX;
-                    for (uint32_t li = 0u; li < nlbls; li += 1u)
+                    else if (!at_empty_start)
                     {
-                        if (lbls[li].id == gotos[i].target_id)
+                        const uint32_t nxt = nb++;
+                        fall_edges[nfall++] = (WfCfgEdge){ .src = cur, .dst = nxt };
+                        cur = nxt;
+                        at_empty_start = true;
+                    }
+                    lbl_map[nlbl++] = (WfCfgLblMap){ .lbl = ev.lbl, .bb = cur };
+                }
+                else if (ev.op == WF_CFG_EV_LABEL_SPLIT)
+                {
+                    const uint32_t nxt = nb++;
+                    if (!prev_was_term)
+                    {
+                        fall_edges[nfall++] = (WfCfgEdge){ .src = cur, .dst = nxt };
+                    }
+                    cur = nxt;
+                    prev_was_term = false;
+                    at_empty_start = true;
+                    lbl_map[nlbl++] = (WfCfgLblMap){ .lbl = ev.lbl, .bb = cur };
+                }
+                else if (ev.op == WF_CFG_EV_JMP)
+                {
+                    if (prev_was_term)
+                    {
+                        cur = nb++;
+                    }
+                    br_edges[nbr++] = (WfCfgEdge){ .src = cur, .dst = ev.lbl };
+                    prev_was_term = true;
+                    at_empty_start = false;
+                }
+                else if (ev.op == WF_CFG_EV_JCC)
+                {
+                    if (prev_was_term)
+                    {
+                        cur = nb++;
+                    }
+                    br_edges[nbr++] = (WfCfgEdge){ .src = cur, .dst = ev.lbl };
+                    const uint32_t nxt = nb++;
+                    fall_edges[nfall++] = (WfCfgEdge){ .src = cur, .dst = nxt };
+                    cur = nxt;
+                    prev_was_term = false;
+                    at_empty_start = true;
+                }
+                else if (ev.op == WF_CFG_EV_RET)
+                {
+                    if (prev_was_term)
+                    {
+                        cur = nb++;
+                    }
+                    prev_was_term = true;
+                    at_empty_start = false;
+                }
+                else if (ev.op == WF_CFG_EV_IND_JMP)
+                {
+                    if (prev_was_term)
+                    {
+                        cur = nb++;
+                    }
+                    if (nind == ind_cap)
+                    {
+                        ind_cap *= 2u;
+                        uint32_t* const ni = (uint32_t*)realloc(ind_blocks, (size_t)ind_cap * sizeof(uint32_t));
+                        if (ni != NULL)
                         {
-                            target_v = wf_cfg_find_u32_idx(pts, nv, lbls[li].pos);
-                            break;
+                            ind_blocks = ni;
                         }
                     }
-                    uint32_t u = wf_cfg_find_u32_idx(pts, nv, gotos[i].pos);
-                    if (u >= nv || pts[u] > gotos[i].pos)
+                    if (nind < ind_cap)
                     {
-                        u = u > 0u ? (u - 1u) : 0u;
+                        ind_blocks[nind++] = cur;
                     }
-                    if (gotos[i].uncond)
+                    prev_was_term = true;
+                    at_empty_start = false;
+                }
+            }
+
+            // Shell-sort label map by label ID for O(log nlbl) resolution.
+            for (uint32_t gap = nlbl >> 1; gap > 0u; gap >>= 1)
+            {
+                for (uint32_t i = gap; i < nlbl; i += 1u)
+                {
+                    const WfCfgLblMap tmp = lbl_map[i];
+                    uint32_t j = i;
+                    while (j >= gap && lbl_map[j - gap].lbl > tmp.lbl)
                     {
-                        no_fall[u] = 1u;
+                        lbl_map[j] = lbl_map[j - gap];
+                        j -= gap;
                     }
-                    if (target_v < nv)
+                    lbl_map[j] = tmp;
+                }
+            }
+
+            // Resolve branch and indirect-jump target blocks and count degrees.
+            uint32_t* const deg = (uint32_t*)calloc(nb + 1u, sizeof(uint32_t));
+            uint32_t* const br_dst_bb = (uint32_t*)malloc((size_t)(nbr > 0u ? nbr : 1u) * sizeof(uint32_t));
+            uint32_t* const ind_dst_bb = (uint32_t*)malloc((size_t)(c->cfg_addr_lbl_count > 0u ? c->cfg_addr_lbl_count : 1u) * sizeof(uint32_t));
+            if (deg != NULL && br_dst_bb != NULL && ind_dst_bb != NULL)
+            {
+                uint32_t total_edges = 0u;
+                for (uint32_t i = 0u; i < nfall; i += 1u)
+                {
+                    deg[fall_edges[i].src] += 1u;
+                    total_edges += 1u;
+                }
+                for (uint32_t i = 0u; i < nbr; i += 1u)
+                {
+                    const uint32_t dst = wf_cfg_find_lbl_bb(lbl_map, nlbl, br_edges[i].dst);
+                    br_dst_bb[i] = dst;
+                    if (dst < nb)
                     {
-                        g_src[valid_g] = u;
-                        g_dst[valid_g] = target_v;
-                        valid_g += 1u;
-                        deg[u] += 1u;
+                        deg[br_edges[i].src] += 1u;
+                        total_edges += 1u;
                     }
                 }
-                for (uint32_t u = 0u; u + 1u < nv; u += 1u)
+                uint32_t valid_addr_cnt = 0u;
+                for (uint32_t i = 0u; i < c->cfg_addr_lbl_count; i += 1u)
                 {
-                    if (no_fall[u] == 0u)
+                    const uint32_t dst = wf_cfg_find_lbl_bb(lbl_map, nlbl, c->cfg_addr_lbls[i]);
+                    if (dst < nb)
                     {
-                        deg[u] += 1u;
+                        ind_dst_bb[valid_addr_cnt++] = dst;
                     }
                 }
-                for (uint32_t u = 0u; u < nv; u += 1u)
+                for (uint32_t i = 0u; i < nind; i += 1u)
                 {
-                    head[u + 1u] = head[u] + deg[u];
+                    deg[ind_blocks[i]] += valid_addr_cnt;
+                    total_edges += valid_addr_cnt;
                 }
-                uint32_t* const cur = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
-                if (cur != NULL)
+
+                uint32_t* const head = (uint32_t*)calloc(nb + 1u, sizeof(uint32_t));
+                uint32_t* const to = (uint32_t*)malloc((size_t)(total_edges > 0u ? total_edges : 1u) * sizeof(uint32_t));
+                uint32_t* const fill = (uint32_t*)malloc((size_t)nb * sizeof(uint32_t));
+                if (head != NULL && to != NULL && fill != NULL)
                 {
-                    memcpy(cur, head, (size_t)nv * sizeof(uint32_t));
-                    for (uint32_t u = 0u; u + 1u < nv; u += 1u)
+                    for (uint32_t u = 0u; u < nb; u += 1u)
                     {
-                        if (no_fall[u] == 0u)
+                        head[u + 1u] = head[u] + deg[u];
+                    }
+                    memcpy(fill, head, (size_t)nb * sizeof(uint32_t));
+                    for (uint32_t i = 0u; i < nfall; i += 1u)
+                    {
+                        to[fill[fall_edges[i].src]++] = fall_edges[i].dst;
+                    }
+                    for (uint32_t i = 0u; i < nbr; i += 1u)
+                    {
+                        if (br_dst_bb[i] < nb)
                         {
-                            to[cur[u]++] = u + 1u;
+                            to[fill[br_edges[i].src]++] = br_dst_bb[i];
                         }
                     }
-                    for (uint32_t i = 0u; i < valid_g; i += 1u)
+                    for (uint32_t i = 0u; i < nind; i += 1u)
                     {
-                        to[cur[g_src[i]]++] = g_dst[i];
+                        const uint32_t u = ind_blocks[i];
+                        for (uint32_t j = 0u; j < valid_addr_cnt; j += 1u)
+                        {
+                            to[fill[u]++] = ind_dst_bb[j];
+                        }
                     }
 
-                    // Iterative Tarjan SCC (zero recursion).
-                    uint32_t* const disc = (uint32_t*)calloc(nv, sizeof(uint32_t));
-                    uint32_t* const low = (uint32_t*)calloc(nv, sizeof(uint32_t));
-                    uint32_t* const scc_id = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
-                    uint32_t* const scc_sz = (uint32_t*)calloc(nv, sizeof(uint32_t));
-                    uint32_t* const tstack = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
-                    uint8_t* const on_tstack = (uint8_t*)calloc(nv, 1u);
-                    uint32_t* const dfs_u = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
-                    uint32_t* const dfs_e = (uint32_t*)malloc((size_t)nv * sizeof(uint32_t));
-                    uint8_t* const self_loop = (uint8_t*)calloc(nv, 1u);
-                    if (disc != NULL && low != NULL && scc_id != NULL && scc_sz != NULL &&
-                        tstack != NULL && on_tstack != NULL && dfs_u != NULL && dfs_e != NULL && self_loop != NULL)
+                    // Iterative DFS from entry 0 -> reachable set + Reverse Post-Order (RPO).
+                    uint8_t* const vis = (uint8_t*)calloc(nb, 1u);
+                    uint32_t* const dfs_u = (uint32_t*)malloc((size_t)nb * sizeof(uint32_t));
+                    uint32_t* const dfs_e = (uint32_t*)malloc((size_t)nb * sizeof(uint32_t));
+                    uint32_t* const po = (uint32_t*)malloc((size_t)nb * sizeof(uint32_t));
+                    uint32_t* const rpo = (uint32_t*)malloc((size_t)nb * sizeof(uint32_t));
+                    uint32_t* const rpo_id = (uint32_t*)malloc((size_t)nb * sizeof(uint32_t));
+                    if (vis != NULL && dfs_u != NULL && dfs_e != NULL && po != NULL && rpo != NULL && rpo_id != NULL)
                     {
-                        for (uint32_t u = 0u; u < nv; u += 1u)
+                        for (uint32_t u = 0u; u < nb; u += 1u)
                         {
-                            scc_id[u] = UINT32_MAX;
-                            for (uint32_t e = head[u]; e < head[u + 1u]; e += 1u)
-                            {
-                                if (to[e] == u)
-                                {
-                                    self_loop[u] = 1u;
-                                }
-                            }
+                            rpo_id[u] = UINT32_MAX;
                         }
-                        uint32_t timer = 0u;
-                        uint32_t ttop = 0u;
-                        uint32_t nscc = 0u;
-                        // Only vertices reachable from entry node 0 participate in real execution.
                         uint32_t dtop = 0u;
-                        disc[0] = low[0] = ++timer;
-                        tstack[ttop++] = 0u;
-                        on_tstack[0] = 1u;
+                        uint32_t nr = 0u;
+                        vis[0] = 1u;
                         dfs_u[dtop] = 0u;
                         dfs_e[dtop] = head[0];
                         dtop += 1u;
@@ -7620,113 +7837,240 @@ static bool wf_cfg_has_multi_entry_scc_cold(
                             {
                                 dfs_e[dtop - 1u] = e + 1u;
                                 const uint32_t w = to[e];
-                                if (disc[w] == 0u)
+                                if (vis[w] == 0u)
                                 {
-                                    disc[w] = low[w] = ++timer;
-                                    tstack[ttop++] = w;
-                                    on_tstack[w] = 1u;
+                                    vis[w] = 1u;
                                     dfs_u[dtop] = w;
                                     dfs_e[dtop] = head[w];
                                     dtop += 1u;
-                                }
-                                else if (on_tstack[w] != 0u && disc[w] < low[u])
-                                {
-                                    low[u] = disc[w];
                                 }
                             }
                             else
                             {
                                 dtop -= 1u;
-                                if (dtop > 0u)
+                                po[nr++] = u;
+                            }
+                        }
+                        for (uint32_t i = 0u; i < nr; i += 1u)
+                        {
+                            const uint32_t u = po[nr - 1u - i];
+                            rpo[i] = u;
+                            rpo_id[u] = i;
+                        }
+
+                        // Build reachable CSR graph in RPO index space (0 .. nr-1).
+                        uint32_t* const rdeg = (uint32_t*)calloc(nr + 1u, sizeof(uint32_t));
+                        uint32_t* const pdeg = (uint32_t*)calloc(nr + 1u, sizeof(uint32_t));
+                        uint32_t* const indeg = (uint32_t*)calloc(nr, sizeof(uint32_t));
+                        uint32_t* const q = (uint32_t*)malloc((size_t)nr * sizeof(uint32_t));
+                        if (rdeg != NULL && pdeg != NULL && indeg != NULL && q != NULL)
+                        {
+                            uint32_t nre = 0u;
+                            for (uint32_t iu = 0u; iu < nr; iu += 1u)
+                            {
+                                const uint32_t u = rpo[iu];
+                                for (uint32_t e = head[u]; e < head[u + 1u]; e += 1u)
                                 {
-                                    const uint32_t p = dfs_u[dtop - 1u];
-                                    if (low[u] < low[p])
+                                    const uint32_t iw = rpo_id[to[e]];
+                                    if (iw < nr)
                                     {
-                                        low[p] = low[u];
+                                        rdeg[iu] += 1u;
+                                        pdeg[iw] += 1u;
+                                        indeg[iw] += 1u;
+                                        nre += 1u;
                                     }
                                 }
-                                if (low[u] == disc[u])
+                            }
+                            uint32_t* const rhead = (uint32_t*)calloc(nr + 1u, sizeof(uint32_t));
+                            uint32_t* const rto = (uint32_t*)malloc((size_t)(nre > 0u ? nre : 1u) * sizeof(uint32_t));
+                            uint32_t* const phead = (uint32_t*)calloc(nr + 1u, sizeof(uint32_t));
+                            uint32_t* const pred = (uint32_t*)malloc((size_t)(nre > 0u ? nre : 1u) * sizeof(uint32_t));
+                            uint32_t* const rfill = (uint32_t*)malloc((size_t)nr * sizeof(uint32_t));
+                            uint32_t* const pfill = (uint32_t*)malloc((size_t)nr * sizeof(uint32_t));
+                            if (rhead != NULL && rto != NULL && phead != NULL && pred != NULL && rfill != NULL && pfill != NULL)
+                            {
+                                for (uint32_t i = 0u; i < nr; i += 1u)
                                 {
-                                    const uint32_t cid = nscc++;
-                                    for (;;)
+                                    rhead[i + 1u] = rhead[i] + rdeg[i];
+                                    phead[i + 1u] = phead[i] + pdeg[i];
+                                }
+                                memcpy(rfill, rhead, (size_t)nr * sizeof(uint32_t));
+                                memcpy(pfill, phead, (size_t)nr * sizeof(uint32_t));
+                                for (uint32_t iu = 0u; iu < nr; iu += 1u)
+                                {
+                                    const uint32_t u = rpo[iu];
+                                    for (uint32_t e = head[u]; e < head[u + 1u]; e += 1u)
                                     {
-                                        const uint32_t w = tstack[--ttop];
-                                        on_tstack[w] = 0u;
-                                        scc_id[w] = cid;
-                                        scc_sz[cid] += 1u;
-                                        if (w == u)
+                                        const uint32_t iw = rpo_id[to[e]];
+                                        if (iw < nr)
                                         {
-                                            break;
+                                            rto[rfill[iu]++] = iw;
+                                            pred[pfill[iw]++] = iu;
                                         }
                                     }
                                 }
-                            }
-                        }
-                        // Count distinct entry vertices per non-trivial reachable SCC.
-                        uint8_t* const is_entry = (uint8_t*)calloc(nv, 1u);
-                        uint32_t* const scc_entries = (uint32_t*)calloc(nscc > 0u ? nscc : 1u, sizeof(uint32_t));
-                        if (is_entry != NULL && scc_entries != NULL)
-                        {
-                            if (scc_id[0] != UINT32_MAX)
-                            {
-                                is_entry[0] = 1u;
-                                scc_entries[scc_id[0]] += 1u;
-                            }
-                            for (uint32_t u = 0u; u < nv; u += 1u)
-                            {
-                                if (scc_id[u] == UINT32_MAX)
+
+                                // Exact acyclicity check via Kahn's topological sort over full reachable CFG.
+                                uint32_t qh = 0u;
+                                uint32_t qt = 0u;
+                                for (uint32_t i = 0u; i < nr; i += 1u)
                                 {
-                                    continue;
-                                }
-                                for (uint32_t e = head[u]; e < head[u + 1u]; e += 1u)
-                                {
-                                    const uint32_t w = to[e];
-                                    if (scc_id[w] != UINT32_MAX && scc_id[w] != scc_id[u] && is_entry[w] == 0u)
+                                    if (indeg[i] == 0u)
                                     {
-                                        is_entry[w] = 1u;
-                                        scc_entries[scc_id[w]] += 1u;
+                                        q[qt++] = i;
+                                    }
+                                }
+                                while (qh < qt)
+                                {
+                                    const uint32_t iu = q[qh++];
+                                    for (uint32_t e = rhead[iu]; e < rhead[iu + 1u]; e += 1u)
+                                    {
+                                        const uint32_t iw = rto[e];
+                                        indeg[iw] -= 1u;
+                                        if (indeg[iw] == 0u)
+                                        {
+                                            q[qt++] = iw;
+                                        }
+                                    }
+                                }
+                                acyclic = (qt == nr) && !(nind > 0u && valid_addr_cnt == 0u);
+
+                                // Exact reducibility check (Hecht & Ullman 1974): only cyclic CFGs can be irreducible.
+                                if (!acyclic)
+                                {
+                                    uint32_t* const idom = (uint32_t*)malloc((size_t)nr * sizeof(uint32_t));
+                                    if (idom != NULL)
+                                    {
+                                        idom[0] = 0u;
+                                        for (uint32_t i = 1u; i < nr; i += 1u)
+                                        {
+                                            idom[i] = UINT32_MAX;
+                                        }
+                                        bool changed = true;
+                                        while (changed)
+                                        {
+                                            changed = false;
+                                            for (uint32_t b = 1u; b < nr; b += 1u)
+                                            {
+                                                uint32_t new_idom = UINT32_MAX;
+                                                for (uint32_t e = phead[b]; e < phead[b + 1u]; e += 1u)
+                                                {
+                                                    const uint32_t p = pred[e];
+                                                    if (idom[p] != UINT32_MAX)
+                                                    {
+                                                        if (new_idom == UINT32_MAX)
+                                                        {
+                                                            new_idom = p;
+                                                        }
+                                                        else
+                                                        {
+                                                            uint32_t f1 = p;
+                                                            uint32_t f2 = new_idom;
+                                                            while (f1 != f2)
+                                                            {
+                                                                while (f1 > f2)
+                                                                {
+                                                                    f1 = idom[f1];
+                                                                }
+                                                                while (f2 > f1)
+                                                                {
+                                                                    f2 = idom[f2];
+                                                                }
+                                                            }
+                                                            new_idom = f1;
+                                                        }
+                                                    }
+                                                }
+                                                if (new_idom != UINT32_MAX && idom[b] != new_idom)
+                                                {
+                                                    idom[b] = new_idom;
+                                                    changed = true;
+                                                }
+                                            }
+                                        }
+                                        // Delete all dominator back-edges (iu -> iw where iw dom iu); check remaining DAG.
+                                        memset(indeg, 0, (size_t)nr * sizeof(uint32_t));
+                                        for (uint32_t iu = 0u; iu < nr; iu += 1u)
+                                        {
+                                            for (uint32_t e = rhead[iu]; e < rhead[iu + 1u]; e += 1u)
+                                            {
+                                                const uint32_t iw = rto[e];
+                                                if (!wf_cfg_dom_dominates(idom, iw, iu))
+                                                {
+                                                    indeg[iw] += 1u;
+                                                }
+                                            }
+                                        }
+                                        qh = 0u;
+                                        qt = 0u;
+                                        for (uint32_t i = 0u; i < nr; i += 1u)
+                                        {
+                                            if (indeg[i] == 0u)
+                                            {
+                                                q[qt++] = i;
+                                            }
+                                        }
+                                        while (qh < qt)
+                                        {
+                                            const uint32_t iu = q[qh++];
+                                            for (uint32_t e = rhead[iu]; e < rhead[iu + 1u]; e += 1u)
+                                            {
+                                                const uint32_t iw = rto[e];
+                                                if (!wf_cfg_dom_dominates(idom, iw, iu))
+                                                {
+                                                    indeg[iw] -= 1u;
+                                                    if (indeg[iw] == 0u)
+                                                    {
+                                                        q[qt++] = iw;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        irreducible = (qt < nr);
+                                        free(idom);
                                     }
                                 }
                             }
-                            for (uint32_t c = 0u; c < nscc; c += 1u)
-                            {
-                                if (scc_sz[c] > 1u && scc_entries[c] >= 2u)
-                                {
-                                    irreducible = true;
-                                    break;
-                                }
-                            }
+                            free(rhead);
+                            free(rto);
+                            free(phead);
+                            free(pred);
+                            free(rfill);
+                            free(pfill);
                         }
-                        free(is_entry);
-                        free(scc_entries);
+                        free(rdeg);
+                        free(pdeg);
+                        free(indeg);
+                        free(q);
                     }
-                    free(disc);
-                    free(low);
-                    free(scc_id);
-                    free(scc_sz);
-                    free(tstack);
-                    free(on_tstack);
+                    free(vis);
                     free(dfs_u);
                     free(dfs_e);
-                    free(self_loop);
-                    free(cur);
+                    free(po);
+                    free(rpo);
+                    free(rpo_id);
                 }
+                free(head);
+                free(to);
+                free(fill);
             }
-            free(no_fall);
             free(deg);
-            free(head);
-            free(to);
-            free(g_src);
-            free(g_dst);
+            free(br_dst_bb);
+            free(ind_dst_bb);
         }
-        free(pts);
+        free(lbl_map);
+        free(fall_edges);
+        free(br_edges);
+        free(ind_blocks);
     }
-    return irreducible;
+    *out_acyclic = acyclic;
+    *out_irreducible = irreducible;
 }
 
+// Syntactic structured-loop and goto-direction summary counts paired with exact lowered-CFG acyclicity/irreducibility.
 BUSTER_WF_COLD
 static void wf_census_analyze_cfg_cold(
-    const WfTile* tile, uint32_t body_start, uint32_t body_end, WfCfgSummary* out)
+    const WfCensus* c, const WfTile* tile, uint32_t body_start, uint32_t body_end, WfCfgSummary* out)
 {
     memset(out, 0, sizeof(*out));
     const uint8_t* const kinds = tile->kind;
@@ -7736,22 +8080,18 @@ static void wf_census_analyze_cfg_cold(
 
     uint32_t lbl_cap = 64u;
     uint32_t goto_cap = 64u;
-    uint32_t ret_cap = 64u;
     uint32_t nlbls = 0u;
     uint32_t ngotos = 0u;
-    uint32_t nrets = 0u;
-    WfCfgLbl* lbls = (WfCfgLbl*)malloc((size_t)lbl_cap * sizeof(WfCfgLbl));
-    WfCfgGoto* gotos = (WfCfgGoto*)malloc((size_t)goto_cap * sizeof(WfCfgGoto));
-    uint32_t* ret_ends = (uint32_t*)malloc((size_t)ret_cap * sizeof(uint32_t));
+    WfCfgLblPos* lbls = (WfCfgLblPos*)malloc((size_t)lbl_cap * sizeof(WfCfgLblPos));
+    WfCfgGotoPos* gotos = (WfCfgGotoPos*)malloc((size_t)goto_cap * sizeof(WfCfgGotoPos));
 
-    WfCfgScope scopes[256];
-    uint32_t nscopes = 0u;
-    uint32_t next_loop_bit = 0u;
-    uint64_t active_loop_mask = 0u;
+    // Track `do` loops only to avoid double-counting the trailing `while (cond);`.
+    uint8_t do_bdepths[128];
+    uint8_t do_single[128];
+    uint32_t ndo = 0u;
     bool stmt_start = true;
-    uint8_t prev_k = WF_TOK_LBRACE;
 
-    if (lbls != NULL && gotos != NULL && ret_ends != NULL)
+    if (lbls != NULL && gotos != NULL)
     {
         for (uint32_t i = body_start; i < body_end; i += 1u)
         {
@@ -7761,19 +8101,11 @@ static void wf_census_analyze_cfg_cold(
 
             if (k == WF_TOK_RBRACE)
             {
-                while (nscopes > 0u && !scopes[nscopes - 1u].single_stmt && bd < scopes[nscopes - 1u].bdepth)
+                while (ndo > 0u && do_single[ndo - 1u] == 0u && bd < do_bdepths[ndo - 1u])
                 {
-                    const WfCfgScope popped = scopes[--nscopes];
-                    if (popped.kind == 1u || popped.kind == 2u)
+                    ndo -= 1u;
+                    if (i + 1u < body_end && kinds[i + 1u] == WF_TOK_KW_WHILE)
                     {
-                        if (popped.bit_idx < 64u)
-                        {
-                            active_loop_mask &= ~(UINT64_C(1) << popped.bit_idx);
-                        }
-                    }
-                    if (popped.kind == 2u && i + 1u < body_end && kinds[i + 1u] == WF_TOK_KW_WHILE)
-                    {
-                        // Skip trailing `while (cond);` of `do { ... } while (cond);` so it isn't double-counted.
                         uint32_t q = i + 2u;
                         if (q < body_end && kinds[q] == WF_TOK_LPAREN)
                         {
@@ -7794,19 +8126,11 @@ static void wf_census_analyze_cfg_cold(
                         }
                     }
                 }
-                while (nscopes > 0u && scopes[nscopes - 1u].single_stmt && bd <= scopes[nscopes - 1u].bdepth)
+                while (ndo > 0u && do_single[ndo - 1u] != 0u && bd <= do_bdepths[ndo - 1u])
                 {
-                    const WfCfgScope popped = scopes[--nscopes];
-                    if (popped.kind == 1u || popped.kind == 2u)
-                    {
-                        if (popped.bit_idx < 64u)
-                        {
-                            active_loop_mask &= ~(UINT64_C(1) << popped.bit_idx);
-                        }
-                    }
+                    ndo -= 1u;
                 }
                 stmt_start = true;
-                prev_k = k;
                 continue;
             }
 
@@ -7815,7 +8139,7 @@ static void wf_census_analyze_cfg_cold(
                 if (nlbls == lbl_cap)
                 {
                     lbl_cap *= 2u;
-                    WfCfgLbl* const nl = (WfCfgLbl*)realloc(lbls, (size_t)lbl_cap * sizeof(WfCfgLbl));
+                    WfCfgLblPos* const nl = (WfCfgLblPos*)realloc(lbls, (size_t)lbl_cap * sizeof(WfCfgLblPos));
                     if (nl != NULL)
                     {
                         lbls = nl;
@@ -7823,84 +8147,44 @@ static void wf_census_analyze_cfg_cold(
                 }
                 if (nlbls < lbl_cap)
                 {
-                    lbls[nlbls++] = (WfCfgLbl){
-                        .id = datas[i],
-                        .pos = i,
-                        .loop_mask = active_loop_mask,
-                    };
+                    lbls[nlbls++] = (WfCfgLblPos){ .id = datas[i], .pos = i };
                 }
                 i += 1u;
                 stmt_start = true;
-                prev_k = WF_TOK_COLON;
                 continue;
             }
 
-            if (k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT)
+            if (k == WF_TOK_KW_FOR || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_DO)
             {
-                // Duff's device: case/default inside a structured loop whose enclosing switch lies outside that loop.
-                int last_loop = -1;
-                int last_switch = -1;
-                for (uint32_t si = 0u; si < nscopes; si += 1u)
+                out->struct_loops += 1u;
+                if (k == WF_TOK_KW_DO)
                 {
-                    if (scopes[si].kind == 1u || scopes[si].kind == 2u)
+                    if (ndo < 128u && i + 1u < body_end)
                     {
-                        last_loop = (int)si;
-                    }
-                    else if (scopes[si].kind == 3u)
-                    {
-                        last_switch = (int)si;
+                        const bool braced = (kinds[i + 1u] == WF_TOK_LBRACE);
+                        do_bdepths[ndo] = braced ? bdepths[i + 1u] : bd;
+                        do_single[ndo] = braced ? 0u : 1u;
+                        ndo += 1u;
                     }
                 }
-                if (last_switch >= 0 && last_loop > last_switch)
+                else if (i + 1u < body_end && kinds[i + 1u] == WF_TOK_LPAREN)
                 {
-                    out->duff_case_into_loop = true;
-                }
-            }
-            else if (k == WF_TOK_KW_FOR || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH)
-            {
-                const bool is_loop = (k != WF_TOK_KW_SWITCH);
-                if (is_loop)
-                {
-                    out->struct_loops += 1u;
-                }
-                uint32_t body_tok = i + 1u;
-                if (k != WF_TOK_KW_DO && body_tok < body_end && kinds[body_tok] == WF_TOK_LPAREN)
-                {
-                    const uint8_t lp_pd = pdepths[body_tok];
-                    body_tok += 1u;
-                    while (body_tok < body_end && !(kinds[body_tok] == WF_TOK_RPAREN && pdepths[body_tok] == lp_pd - 1u))
+                    uint32_t q = i + 1u;
+                    const uint8_t lp_pd = pdepths[q];
+                    q += 1u;
+                    while (q < body_end && !(kinds[q] == WF_TOK_RPAREN && pdepths[q] == lp_pd - 1u))
                     {
-                        body_tok += 1u;
+                        q += 1u;
                     }
-                    if (body_tok < body_end)
+                    if (q < body_end)
                     {
-                        body_tok += 1u;
+                        i = q;
                     }
-                }
-                if (nscopes < 256u && body_tok < body_end)
-                {
-                    const uint32_t bbit = is_loop ? (next_loop_bit++ & 63u) : 64u;
-                    const bool braced = (kinds[body_tok] == WF_TOK_LBRACE);
-                    scopes[nscopes++] = (WfCfgScope){
-                        .kind = k == WF_TOK_KW_SWITCH ? 3u : (k == WF_TOK_KW_DO ? 2u : 1u),
-                        .bdepth = braced ? bdepths[body_tok] : bd,
-                        .single_stmt = !braced,
-                        .bit_idx = bbit,
-                    };
-                    if (is_loop && bbit < 64u)
-                    {
-                        active_loop_mask |= UINT64_C(1) << bbit;
-                    }
-                }
-                if (k != WF_TOK_KW_DO && body_tok > i + 1u)
-                {
-                    i = body_tok - 1u;
                 }
                 stmt_start = true;
-                prev_k = WF_TOK_RPAREN;
                 continue;
             }
-            else if (k == WF_TOK_KW_IF && i + 1u < body_end && kinds[i + 1u] == WF_TOK_LPAREN)
+            if (k == WF_TOK_KW_IF && i + 1u < body_end && kinds[i + 1u] == WF_TOK_LPAREN)
             {
                 uint32_t q = i + 1u;
                 const uint8_t lp_pd = pdepths[q];
@@ -7914,16 +8198,14 @@ static void wf_census_analyze_cfg_cold(
                     i = q;
                 }
                 stmt_start = true;
-                prev_k = WF_TOK_RPAREN;
                 continue;
             }
-            else if (k == WF_TOK_KW_ELSE)
+            if (k == WF_TOK_KW_ELSE)
             {
                 stmt_start = true;
-                prev_k = WF_TOK_KW_ELSE;
                 continue;
             }
-            else if (k == WF_TOK_KW_GOTO)
+            if (k == WF_TOK_KW_GOTO)
             {
                 if (i + 1u < body_end && kinds[i + 1u] == WF_TOK_STAR)
                 {
@@ -7934,7 +8216,7 @@ static void wf_census_analyze_cfg_cold(
                     if (ngotos == goto_cap)
                     {
                         goto_cap *= 2u;
-                        WfCfgGoto* const ng = (WfCfgGoto*)realloc(gotos, (size_t)goto_cap * sizeof(WfCfgGoto));
+                        WfCfgGotoPos* const ng = (WfCfgGotoPos*)realloc(gotos, (size_t)goto_cap * sizeof(WfCfgGotoPos));
                         if (ng != NULL)
                         {
                             gotos = ng;
@@ -7942,64 +8224,35 @@ static void wf_census_analyze_cfg_cold(
                     }
                     if (ngotos < goto_cap)
                     {
-                        uint32_t ep = i + 2u;
-                        if (ep < body_end && kinds[ep] == WF_TOK_SEMI)
-                        {
-                            ep += 1u;
-                        }
-                        const bool uncond = (prev_k == WF_TOK_SEMI || prev_k == WF_TOK_LBRACE ||
-                                             prev_k == WF_TOK_RBRACE || prev_k == WF_TOK_COLON);
-                        gotos[ngotos++] = (WfCfgGoto){
-                            .target_id = datas[i + 1u],
-                            .pos = i,
-                            .end_pos = ep,
-                            .loop_mask = active_loop_mask,
-                            .uncond = uncond,
-                        };
-                    }
-                }
-            }
-            else if (k == WF_TOK_KW_RETURN && pd == 0u)
-            {
-                const bool uncond = (prev_k == WF_TOK_SEMI || prev_k == WF_TOK_LBRACE ||
-                                     prev_k == WF_TOK_RBRACE || prev_k == WF_TOK_COLON);
-                if (uncond)
-                {
-                    uint32_t ep = i + 1u;
-                    while (ep < body_end && !(kinds[ep] == WF_TOK_SEMI && pdepths[ep] == 0u))
-                    {
-                        ep += 1u;
-                    }
-                    if (ep < body_end)
-                    {
-                        ep += 1u;
-                    }
-                    if (nrets == ret_cap)
-                    {
-                        ret_cap *= 2u;
-                        uint32_t* const nr = (uint32_t*)realloc(ret_ends, (size_t)ret_cap * sizeof(uint32_t));
-                        if (nr != NULL)
-                        {
-                            ret_ends = nr;
-                        }
-                    }
-                    if (nrets < ret_cap)
-                    {
-                        ret_ends[nrets++] = ep;
+                        gotos[ngotos++] = (WfCfgGotoPos){ .target_id = datas[i + 1u], .pos = i };
                     }
                 }
             }
 
             if (k == WF_TOK_SEMI && pd == 0u)
             {
-                while (nscopes > 0u && scopes[nscopes - 1u].single_stmt && bd <= scopes[nscopes - 1u].bdepth)
+                while (ndo > 0u && do_single[ndo - 1u] != 0u && bd <= do_bdepths[ndo - 1u])
                 {
-                    const WfCfgScope popped = scopes[--nscopes];
-                    if (popped.kind == 1u || popped.kind == 2u)
+                    ndo -= 1u;
+                    if (i + 1u < body_end && kinds[i + 1u] == WF_TOK_KW_WHILE)
                     {
-                        if (popped.bit_idx < 64u)
+                        uint32_t q = i + 2u;
+                        if (q < body_end && kinds[q] == WF_TOK_LPAREN)
                         {
-                            active_loop_mask &= ~(UINT64_C(1) << popped.bit_idx);
+                            const uint8_t target_pd = pdepths[q];
+                            q += 1u;
+                            while (q < body_end && !(kinds[q] == WF_TOK_RPAREN && pdepths[q] == target_pd - 1u))
+                            {
+                                q += 1u;
+                            }
+                            if (q < body_end)
+                            {
+                                q += 1u;
+                            }
+                            if (q < body_end && kinds[q] == WF_TOK_SEMI)
+                            {
+                                i = q;
+                            }
                         }
                     }
                 }
@@ -8013,7 +8266,6 @@ static void wf_census_analyze_cfg_cold(
             {
                 stmt_start = false;
             }
-            prev_k = k;
         }
 
         for (uint32_t gi = 0u; gi < ngotos; gi += 1u)
@@ -8030,22 +8282,14 @@ static void wf_census_analyze_cfg_cold(
                     {
                         out->fwd_gotos += 1u;
                     }
-                    if ((lbls[li].loop_mask & ~gotos[gi].loop_mask) != 0u)
-                    {
-                        out->goto_into_loop = true;
-                    }
                     break;
                 }
             }
         }
-        if (out->bwd_gotos > 0u && nlbls > 0u)
-        {
-            out->multi_entry_scc = wf_cfg_has_multi_entry_scc_cold(body_start, body_end, lbls, nlbls, gotos, ngotos, ret_ends, nrets);
-        }
     }
     free(lbls);
     free(gotos);
-    free(ret_ends);
+    wf_census_analyze_lowered_cfg_cold(c, &out->exact_acyclic, &out->exact_irreducible);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -8068,9 +8312,9 @@ static void wf_census_func_scan_cold(
         c->fn_total_mops += mop_delta;
 
         WfCfgSummary cfg;
-        wf_census_analyze_cfg_cold(tile, body_start, body_end, &cfg);
-        const bool irred = cfg.duff_case_into_loop || cfg.goto_into_loop || cfg.multi_entry_scc;
-        const bool is_acyclic = (cfg.struct_loops == 0u && cfg.bwd_gotos == 0u && cfg.computed_gotos == 0u && !irred);
+        wf_census_analyze_cfg_cold(c, tile, body_start, body_end, &cfg);
+        const bool irred = cfg.exact_irreducible;
+        const bool is_acyclic = cfg.exact_acyclic;
         const uint64_t exp_calls = c->cur_fn_explicit_calls;
         const uint64_t imp_calls = c->cur_fn_implicit_calls;
         const bool is_leaf = (exp_calls == 0u && imp_calls == 0u);

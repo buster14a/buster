@@ -421,59 +421,109 @@ static bool wob_run_shell(const char* cmd, uint64_t* wall_ns_out)
     return wob_run_argv(av, NULL, "/dev/null", "/dev/null", wall_ns_out) == 0;
 }
 
+typedef struct WobRoundPair WobRoundPair;
+struct WobRoundPair
+{
+    uint32_t round;
+    double ms_a;
+    double ms_b;
+    bool has_a;
+    bool has_b;
+};
+
+static int wob_cmp_round_pair(const void* a, const void* b)
+{
+    const uint32_t ra = ((const WobRoundPair*)a)->round;
+    const uint32_t rb = ((const WobRoundPair*)b)->round;
+    return (ra < rb) ? -1 : (ra > rb ? 1 : 0);
+}
+
+static bool wob_parse_u32_field(const char* line, const char* key, uint32_t* val_out)
+{
+    bool ok = false;
+    const size_t klen = strlen(key);
+    const char* p = line;
+    while (p != NULL && *p != '\0')
+    {
+        const char* const hit = strstr(p, key);
+        if (hit == NULL)
+        {
+            break;
+        }
+        if (hit == line || hit[-1] == ' ' || hit[-1] == '\t')
+        {
+            const char* const num = hit + klen;
+            if (num[0] >= '0' && num[0] <= '9')
+            {
+                char* end = NULL;
+                const unsigned long v = strtoul(num, &end, 10);
+                if (end != num && (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r' || *end == '\0') && v <= UINT32_MAX)
+                {
+                    *val_out = (uint32_t)v;
+                    ok = true;
+                }
+            }
+            break;
+        }
+        p = hit + 1;
+    }
+    return ok;
+}
+
 static bool wob_parse_wf_bench_raw(const char* path, WobStats* stats_out, char* arm0_out, size_t arm0_cap, char* arm1_out, size_t arm1_cap)
 {
     bool ok = false;
     FILE* const f = fopen(path, "r");
     if (f != NULL)
     {
-        double a_vals[BUSTER_WOB_MAX_SAMPLES];
-        double b_vals[BUSTER_WOB_MAX_SAMPLES];
-        uint32_t na = 0u;
-        uint32_t nb = 0u;
+        WobRoundPair pairs[BUSTER_WOB_MAX_SAMPLES];
+        uint32_t npairs = 0u;
+        bool valid = true;
         arm0_out[0] = '\0';
         arm1_out[0] = '\0';
         char line[1024];
-        while (fgets(line, sizeof(line), f) != NULL)
+        while (valid && fgets(line, sizeof(line), f) != NULL)
         {
             // Exact wf_bench --pair --raw line format (tools/wavefront/wf_bench.c):
             //   sample round=N slot=S label=LABEL prev=PREV state=self wall_ns=NS faults=F rss_kb=R
             // Skip "first ...", "warmup ...", and "state=other".
-            if (strncmp(line, "sample ", 7u) != 0 || strstr(line, "state=self") == NULL)
+            if (strncmp(line, "sample ", 7u) != 0 || strstr(line, " state=self") == NULL)
             {
                 continue;
             }
-            const char* const lbl_p = strstr(line, "label=");
-            const char* const ns_p = strstr(line, "wall_ns=");
-            if (lbl_p == NULL || ns_p == NULL)
+            uint32_t round = 0u;
+            const char* const lbl_p = strstr(line, " label=");
+            const char* const ns_p = strstr(line, " wall_ns=");
+            if (!wob_parse_u32_field(line, "round=", &round) || round == 0u || lbl_p == NULL || ns_p == NULL)
             {
-                continue;
+                valid = false;
+                break;
             }
             char arm[128];
-            const char* q = lbl_p + 6;
+            const char* const q = lbl_p + 7;
             size_t len = 0u;
-            while (q[len] != '\0' && q[len] != ' ' && q[len] != '\t' && q[len] != '\n' && len + 1u < sizeof(arm))
+            while (q[len] != '\0' && q[len] != ' ' && q[len] != '\t' && q[len] != '\n' && q[len] != '\r' && len + 1u < sizeof(arm))
             {
                 arm[len] = q[len];
                 len += 1u;
             }
             arm[len] = '\0';
-            const double wall_ns = strtod(ns_p + 8, NULL);
+            char* ns_end = NULL;
+            const double wall_ns = strtod(ns_p + 9, &ns_end);
             const double ms = wall_ns * 1e-6;
-            if (ms <= 0.0)
+            if (len == 0u || ns_end == ns_p + 9 || !isfinite(ms) || ms <= 0.0)
             {
-                continue;
+                valid = false;
+                break;
             }
+            int arm_idx = -1;
             if (arm0_out[0] == '\0' || strcmp(arm, arm0_out) == 0)
             {
                 if (arm0_out[0] == '\0')
                 {
                     snprintf(arm0_out, arm0_cap, "%s", arm);
                 }
-                if (na < BUSTER_WOB_MAX_SAMPLES)
-                {
-                    a_vals[na++] = ms;
-                }
+                arm_idx = 0;
             }
             else if (arm1_out[0] == '\0' || strcmp(arm, arm1_out) == 0)
             {
@@ -481,17 +531,107 @@ static bool wob_parse_wf_bench_raw(const char* path, WobStats* stats_out, char* 
                 {
                     snprintf(arm1_out, arm1_cap, "%s", arm);
                 }
-                if (nb < BUSTER_WOB_MAX_SAMPLES)
+                arm_idx = 1;
+            }
+            else
+            {
+                // More than two distinct arm labels in a paired A/A raw file.
+                valid = false;
+                break;
+            }
+
+            uint32_t slot = npairs;
+            for (uint32_t i = 0u; i < npairs; i += 1u)
+            {
+                if (pairs[i].round == round)
                 {
-                    b_vals[nb++] = ms;
+                    slot = i;
+                    break;
                 }
+            }
+            if (slot == npairs)
+            {
+                if (npairs >= BUSTER_WOB_MAX_SAMPLES)
+                {
+                    valid = false;
+                    break;
+                }
+                pairs[npairs++] = (WobRoundPair){
+                    .round = round,
+                    .ms_a = 0.0,
+                    .ms_b = 0.0,
+                    .has_a = false,
+                    .has_b = false,
+                };
+            }
+            if (arm_idx == 0)
+            {
+                if (pairs[slot].has_a)
+                {
+                    // Duplicate (round, arm0) entry.
+                    valid = false;
+                    break;
+                }
+                pairs[slot].has_a = true;
+                pairs[slot].ms_a = ms;
+            }
+            else
+            {
+                if (pairs[slot].has_b)
+                {
+                    // Duplicate (round, arm1) entry.
+                    valid = false;
+                    break;
+                }
+                pairs[slot].has_b = true;
+                pairs[slot].ms_b = ms;
             }
         }
         fclose(f);
-        const uint32_t n = na < nb ? na : nb;
-        if (n > 0u)
+        if (valid && npairs > 0u)
         {
-            ok = wob_compute_stats(a_vals, b_vals, n, stats_out);
+            qsort(pairs, npairs, sizeof(WobRoundPair), wob_cmp_round_pair);
+            double a_vals[BUSTER_WOB_MAX_SAMPLES];
+            double b_vals[BUSTER_WOB_MAX_SAMPLES];
+            for (uint32_t i = 0u; i < npairs; i += 1u)
+            {
+                if (!pairs[i].has_a || !pairs[i].has_b)
+                {
+                    // Incomplete round: never shift later pairs to fill a missing sample.
+                    valid = false;
+                    break;
+                }
+                a_vals[i] = pairs[i].ms_a;
+                b_vals[i] = pairs[i].ms_b;
+            }
+            if (valid)
+            {
+                ok = wob_compute_stats(a_vals, b_vals, npairs, stats_out);
+            }
+        }
+    }
+    return ok;
+}
+
+static bool wob_write_temp_raw(const char* content, char* path_out, size_t cap)
+{
+    bool ok = false;
+    char tmpl[] = "/tmp/wob_selftest_XXXXXX";
+    const int fd = mkstemp(tmpl);
+    if (fd >= 0)
+    {
+        FILE* const fp = fdopen(fd, "w");
+        if (fp != NULL)
+        {
+            fputs(content, fp);
+            fclose(fp);
+            snprintf(path_out, cap, "%s", tmpl);
+            ok = true;
+        }
+        else
+        {
+            close(fd);
+            unlink(tmpl);
         }
     }
     return ok;
@@ -575,54 +715,97 @@ static bool wob_self_test(void)
         fprintf(stderr, "self-test FAIL: geomean\n");
         ok = false;
     }
-    // 5. wf_bench --raw parser test
-    char tmp_raw[] = "/tmp/wob_selftest_XXXXXX";
-    const int fd = mkstemp(tmp_raw);
-    if (fd >= 0)
+    // 5. wf_bench --raw parser test: out-of-order rounds still pair strictly by round=.
+    char tmp_raw[128];
+    char arm0[64];
+    char arm1[64];
+    WobStats raw_st;
+    if (!wob_write_temp_raw(
+            "first label=a0 wall_ns=9999000 faults=100\n"
+            "first label=a1 wall_ns=9998000 faults=100\n"
+            "warmup round=0 slot=0 label=a0 prev=a1 state=other wall_ns=8900000 faults=100 rss_kb=1000\n"
+            "warmup round=0 slot=1 label=a0 prev=a0 state=self wall_ns=8800000 faults=100 rss_kb=1000\n"
+            "sample round=2 slot=1 label=a0 prev=a0 state=self wall_ns=9000000 faults=100 rss_kb=1000\n"
+            "sample round=1 slot=1 label=a0 prev=a0 state=self wall_ns=8000000 faults=100 rss_kb=1000\n"
+            "sample round=1 slot=3 label=a1 prev=a1 state=self wall_ns=8000000 faults=100 rss_kb=1000\n"
+            "sample round=2 slot=3 label=a1 prev=a1 state=self wall_ns=9000000 faults=100 rss_kb=1000\n",
+            tmp_raw, sizeof(tmp_raw)))
     {
-        FILE* const fp = fdopen(fd, "w");
-        if (fp != NULL)
+        ok = false;
+    }
+    else
+    {
+        // Paired by round: (8.0, 8.0) and (9.0, 9.0) -> identical pairs, max_abs_pct == 0.0, p == 1.0!
+        if (!wob_parse_wf_bench_raw(tmp_raw, &raw_st, arm0, sizeof(arm0), arm1, sizeof(arm1)) ||
+            raw_st.n != 2u || strcmp(arm0, "a0") != 0 || strcmp(arm1, "a1") != 0 ||
+            fabs(raw_st.med_a - 8.5) > 1e-9 || fabs(raw_st.med_b - 8.5) > 1e-9 ||
+            raw_st.max_abs_pct > 1e-9 || fabs(raw_st.wilcoxon_p - 1.0) > 1e-9)
         {
-            fprintf(fp,
-                    "first label=a0 wall_ns=9999000 faults=100\n"
-                    "first label=a1 wall_ns=9998000 faults=100\n"
-                    "warmup round=0 slot=0 label=a0 prev=a1 state=other wall_ns=8900000 faults=100 rss_kb=1000\n"
-                    "warmup round=0 slot=1 label=a0 prev=a0 state=self wall_ns=8800000 faults=100 rss_kb=1000\n"
-                    "sample round=1 slot=0 label=a0 prev=a1 state=other wall_ns=8600000 faults=100 rss_kb=1000\n"
-                    "sample round=1 slot=1 label=a0 prev=a0 state=self wall_ns=8500000 faults=100 rss_kb=1000\n"
-                    "sample round=1 slot=2 label=a1 prev=a0 state=other wall_ns=8610000 faults=100 rss_kb=1000\n"
-                    "sample round=1 slot=3 label=a1 prev=a1 state=self wall_ns=8510000 faults=100 rss_kb=1000\n"
-                    "sample round=2 slot=0 label=a0 prev=a1 state=other wall_ns=8620000 faults=100 rss_kb=1000\n"
-                    "sample round=2 slot=1 label=a0 prev=a0 state=self wall_ns=8520000 faults=100 rss_kb=1000\n"
-                    "sample round=2 slot=2 label=a1 prev=a0 state=other wall_ns=8630000 faults=100 rss_kb=1000\n"
-                    "sample round=2 slot=3 label=a1 prev=a1 state=self wall_ns=8530000 faults=100 rss_kb=1000\n");
-            fclose(fp);
-            char arm0[64];
-            char arm1[64];
-            WobStats raw_st;
-            if (!wob_parse_wf_bench_raw(tmp_raw, &raw_st, arm0, sizeof(arm0), arm1, sizeof(arm1)) ||
-                raw_st.n != 2u || strcmp(arm0, "a0") != 0 || strcmp(arm1, "a1") != 0 ||
-                fabs(raw_st.med_a - 8.51) > 1e-9 || fabs(raw_st.med_b - 8.52) > 1e-9)
-            {
-                fprintf(stderr, "self-test FAIL: wf_bench raw parser n=%u med_a=%.4f med_b=%.4f\n",
-                        raw_st.n, raw_st.med_a, raw_st.med_b);
-                ok = false;
-            }
-        }
-        else
-        {
-            close(fd);
+            fprintf(stderr, "self-test FAIL: wf_bench round-matched raw parser n=%u med_a=%.4f med_b=%.4f max_pct=%.4f p=%.4f\n",
+                    raw_st.n, raw_st.med_a, raw_st.med_b, raw_st.max_abs_pct, raw_st.wilcoxon_p);
             ok = false;
         }
         unlink(tmp_raw);
     }
-    else
+    // 6. Missing row on one arm must be rejected (cannot silently shift round 2 onto round 1).
+    if (!wob_write_temp_raw(
+            "sample round=1 slot=1 label=a0 prev=a0 state=self wall_ns=8000000 faults=100 rss_kb=1000\n"
+            "sample round=2 slot=1 label=a0 prev=a0 state=self wall_ns=9000000 faults=100 rss_kb=1000\n"
+            "sample round=2 slot=3 label=a1 prev=a1 state=self wall_ns=9000000 faults=100 rss_kb=1000\n"
+            "sample round=3 slot=1 label=a0 prev=a0 state=self wall_ns=8500000 faults=100 rss_kb=1000\n"
+            "sample round=3 slot=3 label=a1 prev=a1 state=self wall_ns=8500000 faults=100 rss_kb=1000\n",
+            tmp_raw, sizeof(tmp_raw)))
     {
         ok = false;
     }
+    else
+    {
+        if (wob_parse_wf_bench_raw(tmp_raw, &raw_st, arm0, sizeof(arm0), arm1, sizeof(arm1)))
+        {
+            fprintf(stderr, "self-test FAIL: missing arm row in round 1 was not rejected\n");
+            ok = false;
+        }
+        unlink(tmp_raw);
+    }
+    // 7. Duplicate (round, label) row must be rejected.
+    if (!wob_write_temp_raw(
+            "sample round=1 slot=1 label=a0 prev=a0 state=self wall_ns=8000000 faults=100 rss_kb=1000\n"
+            "sample round=1 slot=2 label=a0 prev=a0 state=self wall_ns=8100000 faults=100 rss_kb=1000\n"
+            "sample round=1 slot=3 label=a1 prev=a1 state=self wall_ns=8000000 faults=100 rss_kb=1000\n",
+            tmp_raw, sizeof(tmp_raw)))
+    {
+        ok = false;
+    }
+    else
+    {
+        if (wob_parse_wf_bench_raw(tmp_raw, &raw_st, arm0, sizeof(arm0), arm1, sizeof(arm1)))
+        {
+            fprintf(stderr, "self-test FAIL: duplicate (round, label) row was not rejected\n");
+            ok = false;
+        }
+        unlink(tmp_raw);
+    }
+    // 8. >2 distinct arm labels must be rejected.
+    if (!wob_write_temp_raw(
+            "sample round=1 slot=1 label=a0 prev=a0 state=self wall_ns=8000000 faults=100 rss_kb=1000\n"
+            "sample round=1 slot=2 label=a1 prev=a1 state=self wall_ns=8000000 faults=100 rss_kb=1000\n"
+            "sample round=1 slot=3 label=a2 prev=a2 state=self wall_ns=8000000 faults=100 rss_kb=1000\n",
+            tmp_raw, sizeof(tmp_raw)))
+    {
+        ok = false;
+    }
+    else
+    {
+        if (wob_parse_wf_bench_raw(tmp_raw, &raw_st, arm0, sizeof(arm0), arm1, sizeof(arm1)))
+        {
+            fprintf(stderr, "self-test FAIL: third distinct arm label was not rejected\n");
+            ok = false;
+        }
+        unlink(tmp_raw);
+    }
     if (ok)
     {
-        printf("wf_opt_bench --self-test: PASS (5/5)\n");
+        printf("wf_opt_bench --self-test: PASS (8/8)\n");
     }
     return ok;
 }

@@ -14895,6 +14895,7 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
             if (p + 1u < limit && kinds[p] == WF_TOK_LAND && kinds[p + 1u] == WF_TOK_IDENT)
             {
                 const uint32_t lbl = wf_get_goto_label_cold(eng, datas[p + 1u]);
+                BUSTER_WF_CENSUS_NOTE_ADDR_LBL(eng, lbl);
                 p += 2u;
                 const uint32_t ridx = wf_add_data_reloc_cold(eng, data_off, UINT32_C(0x80000001), 0, R_X86_64_64);
                 if (ridx < BUSTER_WF_MAX_DATA_RELOCS && eng->label_data_fixup_count < BUSTER_WF_MAX_LABEL_DATA_FIXUPS)
@@ -20083,6 +20084,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                                     const WfVal tv = wf_lower_expr_slice(eng, es, semi, WF_REG_RAX);
                                                     wf_emit_load_lval(eng, tv, WF_REG_RAX);
                                                     static const uint8_t jmp_rax[2] = { 0xFFu, 0xE0u };
+                                                    BUSTER_WF_CENSUS_NOTE_IND_JMP(eng);
                                                     wf_emit_raw_cold(eng, jmp_rax, 2u);
                                                 }
                                                 p = semi;
@@ -21597,6 +21599,11 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         {
             eng->census->cur_fn_explicit_calls = 0u;
             eng->census->cur_fn_implicit_calls = 0u;
+            eng->census->cfg_ev_count = 0u;
+            eng->census->cfg_addr_lbl_count = 0u;
+            eng->census->cfg_mop_cursor = eng->mop_count;
+            eng->census->cfg_in_func = 1u;
+            eng->census->cfg_had_non_label = 0u;
         }
         if (eng->rec != NULL)
         {
@@ -21678,6 +21685,8 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         }
         if (eng->census != NULL)
         {
+            wf_census_drain_mops_cold(eng);
+            eng->census->cfg_in_func = 0u;
             wf_census_func_scan_cold(eng, fn_id, body_start + 1u, body_end, nloc, nparams, mop_delta);
         }
     }
