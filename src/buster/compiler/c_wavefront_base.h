@@ -69,6 +69,7 @@
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize, section(".text.unlikely.")))
+#define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most, section(".text.unlikely.")))
 #else
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm_be")))
@@ -85,6 +86,7 @@
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
+#define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #endif
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
@@ -1042,6 +1044,9 @@ struct WfFnSymFixup
     uint32_t end_lbl;
 };
 
+#define BUSTER_WF_STRUCT_HAS_OVERLAP 0x01u
+#define BUSTER_WF_STRUCT_HAS_ANON 0x02u
+
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
 {
@@ -1053,7 +1058,7 @@ struct WfStructInfo
     uint8_t complete; // bit 0 = complete, bit 1 = x87 16B long-double struct
     bool is_vector;
     bool has_lazy;
-    bool has_overlap;
+    uint8_t overlap_flags;
 };
 _Static_assert(sizeof(WfStructInfo) == 24u, "WfStructInfo must stay 24 bytes to match wf_baked_struct1_raw");
 
