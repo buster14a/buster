@@ -12,15 +12,28 @@
 #                                      version or need at least at a version the release's own doesn't reach (carried:
 #                                      see pinned_outside and floors_outside), and what MANIFEST records of them and of
 #                                      the image's own packages.
+#   ROOT/ci                            The wavefront set's alone (BUSTER_HOSTED_SET=wavefront, below): BUSTER_CI_CACHE's
+#                                      layout, as on the 9700X, for tools/ci/fetch-wavefront.sh's corpora: its scripts'
+#                                      downloads/DIGEST (the frozen corpus, Lua) and NAME.git mirrors holding
+#                                      refs/pinned/COMMIT (c-testsuite, the RAD Debugger).
 #
-#   hosted-offline.sh keys             The bundle's cache key, for GITHUB_OUTPUT: apt-key, from the package list and this
-#                                      runner's image (ImageOS, ImageVersion).
+# BUSTER_HOSTED_SET chooses the bundle (#5466): `base`, by default, every hosted job's, or `wavefront`, the wavefront
+# gates' item's (9700x.yml's `wavefront` job, through drawn.yml), whose package list adds the RAD Debugger's Linux build
+# packages and which also holds ROOT/ci. It is a bundle of its own, in its own ROOT, prepared beside the base one and
+# handed off as its own artifact, so that no other job installs or downloads what only the wavefront gates read.
+#
+#   hosted-offline.sh keys             The bundle's cache keys, for GITHUB_OUTPUT: apt-key, from the package list and this
+#                                      runner's image (ImageOS, ImageVersion), and the wavefront set's ci-key, from the
+#                                      scripts that pin its corpora (their URLs, commits and SHA-256 digests).
 #   hosted-offline.sh prepare ROOT     Keeps the apt bundle that ROOT already holds when it checks out without the
 #                                      network, and acquires it otherwise, once, with retries: the package lists and
-#                                      the closure's .debs on this runner. Logs the input's source.
+#                                      the closure's .debs on this runner; the wavefront set's corpora likewise, by
+#                                      running fetch-wavefront.sh offline against ROOT/ci and, when that fails, allowed
+#                                      to fetch, which also proves that each extracts. Logs every input's source.
 #   hosted-offline.sh verify ROOT      A consumer's check of the handoff before anything is installed: the manifest's
 #                                      format, its package list, this runner's release and architecture, every .deb's
-#                                      SHA-256, and no file in ROOT/apt that the manifest doesn't list.
+#                                      SHA-256, and no file in ROOT/apt that the manifest doesn't list. ROOT/ci's corpora
+#                                      are checked on use, by the scripts that read them (BUSTER_CI_OFFLINE=1).
 #   hosted-offline.sh apt-install ROOT setup-hosted.sh's install: the manifest's .debs by apt-get --no-download, resolved
 #                                      against the installed packages alone (no package lists), then every recorded
 #                                      version compared with dpkg's. The step summary lists them. On another image of
@@ -42,6 +55,13 @@ format='buster-hosted-apt 3'
 # nothing hosted has run it since the scalar host went (#2924), and its libc6-dbg pins the image's libc6 exactly, which
 # dropped merge-queue candidates during an image rollout (#2974).
 packages=(gcc g++ binutils libc6-dev gdb zstd linux-perf libzstd-dev libxml2-dev zlib1g-dev)
+# The wavefront set's additions (#5466): pkg-config and the development packages the RAD Debugger's Linux build names
+# (its build.sh's list), whose X11, Xext, Xfixes, Xrandr, GL, EGL and FreeType headers wf_gates' rad, tile and san gates
+# compile raddbg against and link it with (--rad-system-headers), as test-raddebugger did before #5156.
+wavefront_packages=(pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev)
+# The scripts that pin the wavefront set's corpora, whose contents name its ci-key.
+ci_scripts=(fetch-wavefront.sh fetch-corpus.sh fetch-c-testsuite.sh fetch-raddebugger.sh cached-download.sh)
+here=$(cd -- "$(dirname -- "$0")" && pwd)
 # The pause before a failed acquisition's next attempt, times the attempt's number: 20 and 40 s. The fixtures set it
 # to 0.
 retry_seconds=${BUSTER_HOSTED_RETRY_SECONDS:-20}
@@ -63,6 +83,13 @@ die()
     printf '::error title=Offline hosted inputs::%s\n' "$*" >&2
     exit 1
 }
+
+bundle_set=${BUSTER_HOSTED_SET:-base}
+case "$bundle_set" in
+    base) ;;
+    wavefront) packages+=("${wavefront_packages[@]}") ;;
+    *) die "BUSTER_HOSTED_SET must be base or wavefront, not $bundle_set" ;;
+esac
 
 warn()
 {
@@ -329,6 +356,9 @@ keys()
     read -r image_os image_version _ <<< "$runner"
     list=$(printf '%s\n' "${packages[@]}" | sha256sum | cut -c 1-16)
     printf 'apt-key=hosted-apt-v%s-%s-%s-%s\n' "${format##* }" "$image_os" "$image_version" "$list"
+    if [ "$bundle_set" = wavefront ]; then
+        printf 'ci-key=hosted-wavefront-ci-v1-%s\n' "$(cd -- "$here" && cat -- "${ci_scripts[@]}" | sha256sum | cut -c 1-16)"
+    fi
 }
 
 # Checks the apt bundle in DIRECTORY. MODE `prepare` requires this runner's image; `consume` accepts another image of
@@ -584,20 +614,65 @@ prepare_apt()
     apt_detail="$count .debs, $bytes bytes, runner image $(sed -n 's/^runner //p' "$directory/MANIFEST")"
 }
 
+# The wavefront set's corpora (#5466), read as a consumer reads them: fetch-wavefront.sh against ROOT/ci, offline, into
+# scratch. Only when that fails are they acquired, by the same script allowed to fetch, up to 3 times (cached-download.sh
+# retries each download for 240 s too), each attempt checked again as a consumer reads it.
+run_ci()
+{
+    local cache=$1 offline=$2 scratch=$3
+    rm -rf -- "$scratch"
+    BUSTER_CI_CACHE=$cache BUSTER_CI_OFFLINE=$offline bash "$here/fetch-wavefront.sh" "$scratch" > "$scratch.log" 2>&1
+}
+
+prepare_ci()
+{
+    local cache="$1/ci" attempt=1 reason
+    mkdir -p -- "$cache"
+    temporary=$(mktemp -d)
+    if run_ci "$cache" 1 "$temporary/read"; then
+        log 'input=wavefront-corpora source=cache'
+        ci_source=cache
+    else
+        reason=$(tail -n 1 "$temporary/read.log")
+        log "input=wavefront-corpora source=network reason=$reason"
+        ci_source=network
+        pin_unresolved_apt_hosts
+        until run_ci "$cache" 0 "$temporary/fetch" && run_ci "$cache" 1 "$temporary/read"; do
+            sed 's/^/    /' "$temporary/fetch.log" >&2
+            [ "$attempt" -lt 3 ] || die 'acquiring the wavefront corpora failed 3 times'
+            log "acquiring the wavefront corpora failed (attempt $attempt of 3); retrying in $((attempt * retry_seconds)) s"
+            sleep "$((attempt * retry_seconds))"
+            attempt=$((attempt + 1))
+            pin_unresolved_apt_hosts
+        done
+    fi
+    rm -rf -- "$temporary"
+    temporary=''
+    # The scripts' lock files are theirs to create; the bundle holds the inputs alone.
+    find "$cache" -maxdepth 2 -type f -name '*.lock' -delete
+    ci_detail="$(du -sb -- "$cache" | cut -f 1) bytes"
+}
+
 prepare()
 {
     local root=$1 start=$SECONDS
-    apt_source='' apt_detail=''
+    apt_source='' apt_detail='' ci_source='' ci_detail=''
     mkdir -p -- "$root"
     prepare_apt "$root"
+    if [ "$bundle_set" = wavefront ]; then
+        prepare_ci "$root"
+    fi
     log "prepared=$root seconds=$((SECONDS - start)) bytes=$(du -sb -- "$root" | cut -f 1)"
-    summary '### Offline inputs'
+    summary "### Offline inputs ($bundle_set)"
     summary ''
     summary 'Every hosted job installs these from this bundle, with no network (tools/ci/hosted-offline.sh).'
     summary ''
     summary '| Input | Source |'
     summary '| --- | --- |'
     summary "| apt ($apt_detail) | $apt_source |"
+    if [ "$bundle_set" = wavefront ]; then
+        summary "| wavefront corpora ($ci_detail) | $ci_source |"
+    fi
     summary ''
 }
 
@@ -605,6 +680,9 @@ verify()
 {
     local root=$1 reason
     reason=$(check_apt "$root/apt" consume) || die "the offline bundle at $root can't be used: $reason. Nothing is fetched in its place: rerun the workflow, whose preparation job acquires the inputs"
+    if [ "$bundle_set" = wavefront ]; then
+        [ -d "$root/ci" ] && [ ! -L "$root/ci" ] || die "the wavefront bundle at $root has no ci directory"
+    fi
     log "verified $root: $(grep -c '^bundle ' "$root/apt/MANIFEST" || true) .debs; prepared on runner image $(sed -n 's/^runner //p' "$root/apt/MANIFEST")"
 }
 

@@ -22,8 +22,8 @@
 # or `native`, the native plain row, which draws AVX-512 CPUs too (#2924) and whose every item builds its own compiler
 # for the CPU it drew, so it has no product. A job that needs an AVX-512 CPU and isn't a row (the build's regressions
 # and the fuzz campaigns; #2924) draws the same way, through .github/workflows/drawn.yml: its PREFIX is BUSTER_DRAW_ROW,
-# the job's name in the table below, and its items are the job's (one, the fuzz campaigns' too since #4616; the build's
-# regressions three, its shards since #4618), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
+# the job's name in the table below, and its items are the job's (one, the fuzz campaigns' too since #4616 and the
+# wavefront gates' since #5466; the build's regressions three, its shards since #4618), which run its own steps. The row is one pool of items across its configurations (its sanitizers,
 # BUSTER_VECTOR_CONFIGURATIONS, whose initials differ): an item is a configuration's initial and one of its shards, `m2`
 # for memory's shard 2 of its items' count. BUSTER_VECTOR_ITEMS lists every item the costliest first, and the row's
 # items are those of its configurations, in that order. Artifact names are not claims: of 16 jobs that upload one name
@@ -80,6 +80,7 @@ if [ -n "$draw_row" ]; then
     case "$draw_row" in
         regressions) configurations=(regressions) every_item=(r1 r2 r3) ;;
         fuzz) configurations=(fuzz) every_item=(f1) ;;
+        wavefront) configurations=(wavefront) every_item=(w1) ;;
         *) printf 'vector-draw: BUSTER_DRAW_ROW=%s is no drawn job\n' "$draw_row" >&2; exit 1 ;;
     esac
     row_arch=job

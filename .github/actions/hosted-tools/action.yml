@@ -1,9 +1,13 @@
 name: Verified hosted release inputs
-description: Restore exact inputs or use the preparation job's run-scoped handoff, and its offline inputs (the apt closure), which every later step installs with no network. Only a single-job workflow (empty artifact-name) acquires missing inputs itself.
+description: Restore exact inputs or use the preparation job's run-scoped handoff, and its offline inputs (the apt closure, and the wavefront item's corpora), which every later step installs and reads with no network. Only a single-job workflow (empty artifact-name) acquires missing inputs itself.
 inputs:
   artifact-name:
     description: Immutable handoff produced by the successful preparation attempt; empty makes this job its workflow's only acquisition.
     required: true
+  wavefront-inputs:
+    description: The wavefront gates' offline bundle (prepare-hosted-tools.yml's wavefront-artifact-name, #5466), which this job installs and reads in place of ARTIFACT-NAME-offline; empty for every other job.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -69,16 +73,34 @@ runs:
       shell: bash
       run: bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/hosted-offline"
     - name: Restore this run's offline inputs
-      if: inputs.artifact-name != ''
+      if: inputs.artifact-name != '' && inputs.wavefront-inputs == ''
       uses: ./.github/actions/download-artifact-retry
       with:
         name: ${{ inputs.artifact-name }}-offline
         path: ${{ runner.temp }}/hosted-offline
+    # The wavefront gates' item: its own bundle (BUSTER_HOSTED_SET=wavefront), whose apt closure adds the RAD Debugger's
+    # build packages and whose ci directory holds the corpora, which fetch-wavefront.sh then reads from it alone
+    # (BUSTER_CI_CACHE, BUSTER_CI_OFFLINE): a missing or altered input fails, and is never fetched again.
+    - name: Restore this run's wavefront inputs
+      if: inputs.wavefront-inputs != ''
+      uses: ./.github/actions/download-artifact-retry
+      with:
+        name: ${{ inputs.wavefront-inputs }}
+        path: ${{ runner.temp }}/hosted-offline
+    - name: Set up every later wavefront input's offline read from the bundle
+      if: inputs.wavefront-inputs != ''
+      shell: bash
+      run: |
+        {
+            printf 'BUSTER_HOSTED_SET=wavefront\n'
+            printf 'BUSTER_CI_CACHE=%s\n' "$RUNNER_TEMP/hosted-offline/ci"
+            printf 'BUSTER_CI_OFFLINE=1\n'
+        } >> "$GITHUB_ENV"
     # From here on, setup-hosted.sh installs the apt closure with no download: a missing or altered .deb fails, and is
     # never fetched again.
     - name: Verify the offline inputs before anything installs them
       shell: bash
       run: |
         set -euo pipefail
-        bash tools/ci/hosted-offline.sh verify "$RUNNER_TEMP/hosted-offline"
+        BUSTER_HOSTED_SET=${{ inputs.wavefront-inputs != '' && 'wavefront' || 'base' }} bash tools/ci/hosted-offline.sh verify "$RUNNER_TEMP/hosted-offline"
         printf 'BUSTER_HOSTED_OFFLINE=%s\n' "$RUNNER_TEMP/hosted-offline" >> "$GITHUB_ENV"

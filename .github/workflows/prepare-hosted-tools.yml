@@ -1,7 +1,7 @@
 name: Prepare pinned hosted tools
-# Its own daily run on main seeds the caches every branch's preparation restores (the release inputs and this image's
-# apt closure, whose key changes with each runner image): main's pushes run nothing (#1430), and a merge-queue
-# candidate's caches would be its branch's alone.
+# Its own daily run on main seeds the caches every branch's preparation restores (the release inputs, this image's apt
+# closures, whose keys change with each runner image, and the wavefront corpora): main's pushes run nothing (#1430), and
+# a merge-queue candidate's caches would be its branch's alone.
 on:
   schedule:
     - cron: '41 5 * * *'
@@ -17,10 +17,18 @@ on:
         type: boolean
         required: false
         default: true
+      wavefront:
+        description: Also prepare the wavefront gates' own offline bundle (BUSTER_HOSTED_SET=wavefront, #5466), in a job beside the main one, for a caller that runs them.
+        type: boolean
+        required: false
+        default: false
     outputs:
       artifact-name:
         description: Use this successful attempt's artifact even when only a failed consumer is rerun. The run's offline inputs are its companion, ARTIFACT-NAME-offline.
         value: ${{ jobs.prepare.outputs.artifact-name }}
+      wavefront-artifact-name:
+        description: The wavefront gates' offline bundle (its apt closure and corpora), when the wavefront input asked for it; otherwise empty.
+        value: ${{ jobs.prepare-wavefront.outputs.artifact-name }}
 # Inherit the caller's read permissions. The merge queue and pull requests grant actions:read for the optional parent lookup.
 jobs:
   prepare:
@@ -139,3 +147,71 @@ jobs:
         with:
           path: ${{ runner.temp }}/hosted-offline/apt
           key: ${{ steps.offline.outputs.apt-key }}
+
+  # The wavefront gates' offline bundle (#5466; tools/ci/hosted-offline.sh, BUSTER_HOSTED_SET=wavefront): the apt closure
+  # of setup-hosted.sh's packages and the RAD Debugger's build packages, and fetch-wavefront.sh's corpora (the frozen
+  # corpus, c-testsuite, Lua and the RAD Debugger), each through its pin. A bundle of its own, beside the main job's,
+  # so that no other job downloads or installs it; about 25 MB of corpora. Main's daily run seeds its caches too.
+  prepare-wavefront:
+    if: inputs.wavefront || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.workflow == 'Prepare pinned hosted tools')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      artifact-name: ${{ steps.identity.outputs.artifact-name }}
+    env:
+      BUSTER_HOSTED_SET: wavefront
+    steps:
+      - name: Check out the exact caller revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Name the immutable handoff
+        id: identity
+        shell: bash
+        run: printf 'artifact-name=wavefront-inputs-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Name the wavefront bundle's caches
+        id: offline
+        shell: bash
+        run: bash tools/ci/hosted-offline.sh keys >> "$GITHUB_OUTPUT"
+      - name: Restore the wavefront apt closure resolved on this runner image
+        id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/wavefront-offline/apt
+          key: ${{ steps.offline.outputs.apt-key }}
+      - name: Restore the pinned wavefront corpora
+        id: ci-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/wavefront-offline/ci
+          key: ${{ steps.offline.outputs.ci-key }}
+      # On a hit, every input checks out offline and nothing external is contacted; a miss acquires each input once,
+      # with retries, and checks it as the wavefront item will read it.
+      - name: Acquire missing wavefront inputs once and check each as the item reads it
+        shell: bash
+        run: bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/wavefront-offline"
+      - name: Publish this attempt's wavefront bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.identity.outputs.artifact-name }}
+          path: ${{ runner.temp }}/wavefront-offline/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+      - name: Seed the wavefront apt closure's cache from the trusted default branch only
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/wavefront-offline/apt
+          key: ${{ steps.offline.outputs.apt-key }}
+      - name: Seed the wavefront corpora's cache from the trusted default branch only
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.ci-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/wavefront-offline/ci
+          key: ${{ steps.offline.outputs.ci-key }}

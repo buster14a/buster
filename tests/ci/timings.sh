@@ -124,6 +124,15 @@ awk '/^  policy:$/ {p=1; next} p && /^  [^ #]/ {exit} p && /^      - name: / {su
 test "$(wc -l < "$work/policy-steps")" -ge 5
 "$work/timings" --classify < "$work/policy-steps" > "$work/policy-phases"
 awk -F '\t' 'NR==1 {ok=$1=="setup"&&$2~/^Check out /; next} $1!="correctness" {print "policy check not classified as correctness: " $1 ": " $2 > "/dev/stderr"; ok=0} END {exit !ok}' "$work/policy-phases"
+# The wavefront item's own steps (#5466): its corpora's read is setup, the gates correctness, a failed run's directory
+# an upload, so that its time lands in its phases.
+printf '%s\n' 'Read the wavefront corpora from the offline bundle' 'Run the wavefront gates' \
+    "Preserve the failed wavefront gates' logs and reproducers" 'Acquire missing wavefront inputs once and check each as the item reads it' |
+    "$work/timings" --classify > "$work/wavefront-phases"
+printf 'setup\ncorrectness\nupload\nsetup\n' | cmp - <(cut -f 1 "$work/wavefront-phases")
+for name in 'Read the wavefront corpora from the offline bundle' 'Run the wavefront gates' "Preserve the failed wavefront gates' logs and reproducers"; do
+    grep -qxF "      - name: $name" .github/workflows/drawn.yml
+done
 # List, without failing, every workflow step name that no prefix classifies.
 grep -rhE '^ *- name: ' .github | sed -E "s/^ *- name: *//; s/^\"(.*)\"\$/\\1/; s/^'(.*)'\$/\\1/" | sort -u | "$work/timings" --classify > "$work/workflow-phases"
 awk -F '\t' '$1=="unclassified" {n++; names=names "\n  " $2} END {printf "timings: %d workflow step names unclassified%s\n", n, names}' "$work/workflow-phases"

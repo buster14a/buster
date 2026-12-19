@@ -294,6 +294,13 @@ BUSTER_HOSTED_RELEASES="$work/real-inputs" bash "$work/tools/install-hosted-tool
 [ -f "$("$work/installed tree/llvm-23.1.4/bin/clang" -print-runtime-dir)/libclang_rt.fuzzer_no_main.a" ] || fail 'relocated runtime missing'
 [ -f "$work/installed tree/llvm-23.1.4/lib/libLLVMfixture.a" ] && [ -f "$work/installed tree/llvm-23.1.4/lib/libPollyfixture.a" ] || fail 'LLVM libraries missing'
 [ ! -e "$work/installed tree/llvm-23.1.4/lib/libclangfixture.a" ] && [ ! -e "$work/installed tree/llvm-23.1.4/lib/libclang-cpp.so.23" ] || fail 'clang libraries nothing links were extracted'
+# The wavefront gates' item leaves LLVM's static libraries out (#5466), and an unknown setting is refused.
+BUSTER_HOSTED_LLVM_LIBRARIES=0 BUSTER_HOSTED_RELEASES="$work/real-inputs" bash "$work/tools/install-hosted-tools.sh" "$work/no-libraries"
+[ ! -e "$work/no-libraries/llvm-23.1.4/lib/libLLVMfixture.a" ] && [ ! -e "$work/no-libraries/llvm-23.1.4/lib/libPollyfixture.a" ] || fail 'LLVM libraries were extracted without them'
+[ "$("$work/no-libraries/llvm-23.1.4/bin/clang" -dumpversion)" = 23.1.4 ] || fail 'the compiler is missing without the libraries'
+if BUSTER_HOSTED_LLVM_LIBRARIES=2 BUSTER_HOSTED_RELEASES="$work/real-inputs" bash "$work/tools/install-hosted-tools.sh" "$work/bad-libraries" 2> /dev/null; then
+    fail 'an unknown BUSTER_HOSTED_LLVM_LIBRARIES was accepted'
+fi
 # The tree as installed is the hosted toolchain to hosted-product.sh, whose product identity and object-cache identity
 # hash it (toolchain-digest): a change to where the installation puts clang or its lock, which would hide it from that
 # check, fails here, as does a clang outside it.

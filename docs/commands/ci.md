@@ -216,8 +216,9 @@ build configuration such as libFuzzer needs its own analysis invocation.
 The same job then compiles and links the wavefront drivers (`buster-wf`,
 `buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and the flags in
 [the wavefront guide](wavefront.md#build-commands-zen-5--benchpress), even when
-the analysis failed. They are no `build.sh` units, so this is their only CI
-build. It builds them for `znver5` and does not run them.
+the analysis failed. They are no `build.sh` units. It builds them for `znver5`
+and does not run them; the `wavefront` job runs them, built for the vector
+target, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).
 
 ## Sharing the 9700X
 
@@ -444,6 +445,20 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
 
   The corpus, Lua's archive and the c-testsuite and SQLite mirrors it also held,
   and their cache, went with the C compile path's tests (#5156).
+- **Wavefront inputs** (#5466): a second bundle, `wavefront-inputs-RUN-ATTEMPT`,
+  which `prepare-hosted-tools.yml`'s `prepare-wavefront` job makes beside the
+  main one when its caller passes `wavefront: true` (`hosted-offline.sh` with
+  `BUSTER_HOSTED_SET=wavefront`). Its apt closure adds the RAD Debugger's build
+  packages to `setup-hosted.sh`'s, and its `ci` directory holds
+  `tools/ci/fetch-wavefront.sh`'s corpora (the frozen corpus, c-testsuite, Lua
+  5.4.8 and the RAD Debugger, each through its pin) as `BUSTER_CI_CACHE` lays
+  them out. Two caches keep it (`apt-key`, and `ci-key` from the pinning
+  scripts), seeded by main's daily run. Only the wavefront item reads it: the
+  hosted-tools action's `wavefront-inputs` input installs and verifies it in
+  place of the companion artifact, and sets `BUSTER_CI_CACHE` and
+  `BUSTER_CI_OFFLINE=1`, under which the fetch scripts and
+  `cached-download.sh` read the bundle alone or fail. [CI
+  guide](../ci.md#wavefront-gates-on-hosted-runners).
 
   The preparation keeps the closure in a cache keyed by the package list and
   the image (`ImageOS`, `ImageVersion`; `hosted-offline.sh keys`). On a hit it
@@ -711,7 +726,8 @@ never ones that failed, so green keeps meaning the tests passed.
   | `Set up job` | GitHub's own: the runner, the actions' downloads |
   | `Check out triggering commit`, `Check out the triggering commit and its parents`, `Check out the run's commit and its first parent`, `Check out the exact caller revision`, `Check out the qualification policy`, `Check out reviewed first-party performance fixtures and acceptance harnesses`, `Fetch the vector draw's script from this commit` | the checkouts |
   | `Restore verified hosted release inputs` | `.github/actions/hosted-tools` |
-  | `Acquire missing inputs once and verify the complete set`, `Acquire missing offline inputs once and check each as the jobs read it` | `prepare-hosted-tools.yml`'s acquisitions |
+  | `Acquire missing inputs once and verify the complete set`, `Acquire missing offline inputs once and check each as the jobs read it`, `Acquire missing wavefront inputs once and check each as the item reads it` | `prepare-hosted-tools.yml`'s acquisitions |
+  | `Read the wavefront corpora from the offline bundle` | the wavefront item's read of its bundle (#5466) |
   | `Install official Clang 23.1.4 and test tools`, `Install official Clang, sanitizer and libFuzzer runtimes` (the fuzz campaigns' before #2924) | `tools/ci/setup-hosted.sh` |
   | `Fetch generic baseline startup objects and runtime for emulation` (historical: the scalar host's, gone with #2924) | the scalar host's baseline runtime script, removed |
 

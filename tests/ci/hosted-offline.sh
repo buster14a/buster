@@ -7,9 +7,11 @@
 # They cover a cold preparation (a cache miss, through retried failures), a warm one (a hit, with the archive gone), a
 # consumer through an artifact-shaped copy, a missing file, a bad hash, a changed runner image, the image's packages
 # that the closure pins exactly (carried, and moved on another image, #2974), those it needs above the release's
-# versions (floors, carried, lifting an older image and leaving a newer one as it is, #4650) and a changed package list.
-# apt-get, apt-cache, dpkg-query, sudo, getent and curl are stand-ins; the .debs are real ones that dpkg-deb builds and
-# reads.
+# versions (floors, carried, lifting an older image and leaving a newer one as it is, #4650), a changed package list, and
+# the wavefront set's bundle (#5466): its keys, its corpora acquired through a failed download and from the cache, and
+# read offline by fetch-wavefront.sh, a missing one failing. apt-get, apt-cache, dpkg-query, sudo, getent and curl are
+# stand-ins; the .debs are real ones that dpkg-deb builds and reads, and the mirrors real Git repositories behind
+# file:// upstreams.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 work=$(mktemp -d)
@@ -49,6 +51,10 @@ image_status()
 {
     local name
     for name in gcc g++ binutils libc6-dev libzstd-dev libxml2-dev zlib1g-dev; do
+        printf '%s %s 1.0\n' "$name" "$native"
+    done
+    # The wavefront set's RAD Debugger packages (#5466), which this image has.
+    for name in pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev; do
         printf '%s %s 1.0\n' "$name" "$native"
     done
     printf 'zstd %s 1.0\nlibimage %s 1.0\n' "$native" "$native"
@@ -98,7 +104,7 @@ installed_at()
 }
 
 # Stand-ins: sudo runs its command; getent resolves every name but FIXTURE/unresolvable's, unless pinned; curl answers DNS
-# over HTTPS with 192.0.2.7 and refuses anything else; dpkg-query reads
+# over HTTPS with 192.0.2.7, serves FIXTURE/upstream's files and refuses anything else; dpkg-query reads
 # FIXTURE/status; apt-cache madison lists the archive's versions; apt-get updates (failing FIXTURE/fail-update times
 # first), downloads a closure from the archive or NAME=VERSION .debs into the working directory, or installs .debs given
 # by path, checking their dependencies against the status and each other, the installed packages' versioned
@@ -128,7 +134,14 @@ if [[ "$url" = https://cloudflare-dns.com/dns-query\?* ]]; then
     printf '{"Status":0,"Answer":[{"name":"x","type":1,"data": "192.0.2.7"}]}\n'
     exit 0
 fi
-exit 22
+# The wavefront set's pinned downloads (#5466), failing FIXTURE/fail-curl times first.
+count=$(cat "$FIXTURE/fail-curl" 2> /dev/null || echo 0)
+if [ "$count" -gt 0 ]; then
+    echo $((count - 1)) > "$FIXTURE/fail-curl"
+    exit 7
+fi
+[ -n "$output" ] && [ -f "$FIXTURE/upstream/${url##*/}" ] || exit 22
+cp "$FIXTURE/upstream/${url##*/}" "$output"
 SH
 cat > "$work/bin/dpkg-query" << 'SH'
 #!/usr/bin/env bash
@@ -600,4 +613,110 @@ grep -q 'cloudflare-dns.com/dns-query?name=archive.ubuntu.com&type=A' "$work/cur
 printf '127.0.0.1 localhost\n# pinned\n192.0.2.7 archive.ubuntu.com mirror.example # pin\n198.51.100.1 GitHub.com\n' > "$work/drill-hosts"
 BUSTER_HOSTS_FILE="$work/drill-hosts" bash "$root/tools/ci/hosts-down.sh" archive.ubuntu.com github.com || fail 'the drill could not edit its table'
 [ "$(cat "$work/drill-hosts")" = "$(printf '127.0.0.1 localhost\n# pinned\n192.0.2.7 mirror.example # pin\n127.0.0.1 archive.ubuntu.com\n::1 archive.ubuntu.com\n127.0.0.1 github.com\n::1 github.com')" ] || { cat "$work/drill-hosts" >&2; fail 'the drill left an earlier address for a host it took down'; }
-printf 'hosted-offline: cold (retried) and warm preparation, the consumer'"'"'s offline install, missing files, bad hashes, image and package-list changes, carried exact pins and floors on images that moved them, repairs and DNS-over-HTTPS pins checked\n'
+# The wavefront set (#5466): its own bundle, whose package list adds the RAD Debugger's packages, and whose ROOT/ci holds
+# fetch-wavefront.sh's corpora. The real fetch-wavefront.sh, cached-download.sh and Git mirror scripts, with fixture
+# pins: a stand-in fetch-corpus.sh that reads its archive through cached-download.sh, Lua's URL and digest replaced in
+# the copied fetch-wavefront.sh, and c-testsuite's and the RAD Debugger's upstreams as file:// repositories.
+cp "$root/tools/ci/fetch-wavefront.sh" "$root/tools/ci/cached-download.sh" "$root/tools/ci/fetch-c-testsuite.sh" \
+    "$root/tools/ci/fetch-raddebugger.sh" "$work/tools/ci/"
+mkdir -p "$work/upstream" "$work/sources" "$work/corpus-tree" "$work/lua-tree/lua-5.4.8/src"
+printf 'int x;\n' > "$work/corpus-tree/a.c"
+tar -cf "$work/upstream/corpus.tar" -C "$work/corpus-tree" .
+corpus_digest=$(sha256sum "$work/upstream/corpus.tar" | cut -c 1-64)
+cat > "$work/tools/ci/fetch-corpus.sh" << SCRIPT
+#!/usr/bin/env bash
+set -euo pipefail
+archive=\$(mktemp)
+trap 'rm -f "\$archive"' EXIT
+bash "\$(dirname "\$0")/cached-download.sh" https://fixture.invalid/corpus.tar $corpus_digest "\$archive"
+mkdir -p "\$1"
+tar -xf "\$archive" -C "\$1"
+test -f "\$1/a.c"
+SCRIPT
+printf 'int lua_fixture;\n' > "$work/lua-tree/lua-5.4.8/src/lua.c"
+tar -czf "$work/upstream/lua-5.4.8.tar.gz" -C "$work/lua-tree" lua-5.4.8
+lua_digest=$(sha256sum "$work/upstream/lua-5.4.8.tar.gz" | cut -c 1-64)
+sed -i "s|https://www.lua.org/ftp/lua-5.4.8.tar.gz|https://fixture.invalid/lua-5.4.8.tar.gz|; s/4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae/$lua_digest/" \
+    "$work/tools/ci/fetch-wavefront.sh"
+git_upstream()
+{
+    local directory=$1 file
+    shift
+    git init -q -b main "$directory"
+    for file in "$@"; do
+        mkdir -p "$directory/$(dirname "$file")"
+        printf 'int unit;\n' > "$directory/$file"
+    done
+    git -C "$directory" add -A
+    git -C "$directory" -c user.name=t -c user.email=t@example.com commit -q -m tree
+    git -C "$directory" config uploadpack.allowAnySHA1InWant true
+}
+mapfile -t suite_files < <(for n in $(seq -w 1 220); do printf 'tests/single-exec/00%s.c\n' "$n"; done)
+git_upstream "$work/sources/c-testsuite" "${suite_files[@]}"
+git_upstream "$work/sources/raddebugger" src/raddbg/raddbg_main.c src/radbin/radbin_main.c src/raddbg_server/raddbg_server_main.c \
+    src/linker/lnk.c src/metagen/metagen_main.c src/third_party/blake3/blake3_avx512_x86-64_unix.S
+export BUSTER_C_TESTSUITE_URL="file://$work/sources/c-testsuite" BUSTER_C_TESTSUITE_COMMIT=$(git -C "$work/sources/c-testsuite" rev-parse HEAD)
+export BUSTER_RADDEBUGGER_URL="file://$work/sources/raddebugger" BUSTER_RADDEBUGGER_COMMIT=$(git -C "$work/sources/raddebugger" rev-parse HEAD)
+image_status > "$work/status"
+export BUSTER_HOSTED_SET=wavefront
+# Its keys: the apt key names the longer list, and the ci key the pinning scripts.
+wkeys=$(bash "$offline" keys)
+grep -qx 'ci-key=hosted-wavefront-ci-v1-[0-9a-f]\{16\}' <<< "$wkeys" || fail "unexpected wavefront ci key: $wkeys"
+[ "$(grep '^apt-key=' <<< "$wkeys")" != "$keys" ] || fail 'the wavefront set has the base apt key'
+[ "$(ImageVersion=20261108.2 bash "$offline" keys | grep '^ci-key=')" = "$(grep '^ci-key=' <<< "$wkeys")" ] || fail 'the image changed the ci key'
+cp "$work/tools/ci/fetch-wavefront.sh" "$work/fetch-wavefront.pinned"
+sed -i 's|https://fixture.invalid/lua-5.4.8.tar.gz|https://fixture.invalid/changed.tar.gz|' "$work/tools/ci/fetch-wavefront.sh"
+[ "$(bash "$offline" keys | grep '^ci-key=')" != "$(grep '^ci-key=' <<< "$wkeys")" ] || fail 'the Lua pin did not change the ci key'
+cp "$work/fetch-wavefront.pinned" "$work/tools/ci/fetch-wavefront.sh"
+if BUSTER_HOSTED_SET=other bash "$offline" keys > /dev/null 2>&1; then fail 'an unknown set was accepted'; fi
+# A cache miss: the closure and the corpora acquired once, the corpora through a failed download.
+echo 1 > "$work/fail-curl"
+reset_requests
+wbundle="$work/wavefront"
+bash "$offline" prepare "$wbundle" 2> "$work/log" || { cat "$work/log" >&2; fail 'a cold wavefront preparation failed'; }
+grep -q 'input=apt source=network' "$work/log" && grep -q 'input=wavefront-corpora source=network' "$work/log" || fail 'the wavefront inputs were not acquired'
+grep -q 'acquiring the wavefront corpora failed (attempt 1 of 3)' "$work/log" || fail 'the failed download was not retried'
+grep -qx "request $packages pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev libegl-dev" "$wbundle/apt/MANIFEST" ||
+    fail 'the wavefront manifest does not record its package list'
+grep -qx "image libx11-dev:$native 1.0" "$wbundle/apt/MANIFEST" || fail "the image's libx11-dev is not recorded"
+test -f "$wbundle/ci/downloads/$corpus_digest" && test -f "$wbundle/ci/downloads/$lua_digest" || fail 'a download is not in the bundle'
+git -C "$wbundle/ci/c-testsuite.git" cat-file -e "refs/pinned/$BUSTER_C_TESTSUITE_COMMIT^{commit}" || fail 'the c-testsuite mirror lacks its commit'
+git -C "$wbundle/ci/raddebugger.git" cat-file -e "refs/pinned/$BUSTER_RADDEBUGGER_COMMIT^{commit}" || fail 'the RAD Debugger mirror lacks its commit'
+[ -z "$(find "$wbundle/ci" -name '*.lock' -print -quit)" ] || fail 'lock files were published'
+# The base set's preparation holds no corpora, and its verify doesn't read a wavefront bundle's list.
+[ ! -e "$bundle/ci" ] || fail 'the base bundle holds corpora'
+if BUSTER_HOSTED_SET=base bash "$offline" verify "$wbundle" 2> /dev/null; then fail 'the base set accepted the wavefront bundle'; fi
+# A cache hit: with every source gone, nothing is requested and every input is the cache's.
+hide_sources
+mv "$work/upstream" "$work/upstream.hidden"
+mv "$work/sources" "$work/sources.hidden"
+reset_requests
+bash "$offline" prepare "$wbundle" 2> "$work/log" || { cat "$work/log" >&2; fail 'a warm wavefront preparation failed'; }
+grep -q 'input=apt source=cache' "$work/log" && grep -q 'input=wavefront-corpora source=cache' "$work/log" || fail 'the wavefront inputs did not come from the cache'
+[ "$(requests apt-requests)" = 0 ] && [ "$(requests curl-requests)" = 0 ] || fail 'a warm wavefront preparation made a request'
+# A consumer reads every corpus from the bundle alone, with the sources still gone.
+rm -rf -- "$work/prepared"
+cp -a "$wbundle" "$work/prepared"
+consume
+bash "$offline" verify "$work/consumer" 2> "$work/log" || { cat "$work/log" >&2; fail 'a consumer rejected the wavefront handoff'; }
+BUSTER_CI_CACHE="$work/consumer/ci" BUSTER_CI_OFFLINE=1 bash "$work/tools/ci/fetch-wavefront.sh" "$work/read" > /dev/null 2> "$work/log" ||
+    { cat "$work/log" >&2; fail 'a consumer could not read the corpora offline'; }
+test -f "$work/read/corpus/a.c" && test -f "$work/read/lua/src/lua.c" && test -f "$work/read/raddebugger/src/linker/lnk.c" &&
+    test -f "$work/read/c-testsuite/tests/single-exec/00220.c" || fail 'a corpus was not read'
+[ "$(requests curl-requests)" = 0 ] || fail 'a consumer downloaded'
+# A missing download or mirror fails the consumer, and nothing is fetched in its place.
+rm "$work/consumer/ci/downloads/$lua_digest"
+if BUSTER_CI_CACHE="$work/consumer/ci" BUSTER_CI_OFFLINE=1 bash "$work/tools/ci/fetch-wavefront.sh" "$work/read-missing" > /dev/null 2> "$work/log"; then
+    fail 'a missing Lua archive was read around'
+fi
+grep -q 'forbids downloading it' "$work/log" || fail 'the missing Lua archive was not reported'
+rm -rf "$work/consumer/ci"
+if bash "$offline" verify "$work/consumer" 2> "$work/log"; then fail 'a wavefront bundle without corpora was accepted'; fi
+grep -q 'has no ci directory' "$work/log" || fail 'the missing corpora were not the reason'
+[ "$(requests curl-requests)" = 0 ] || fail 'a consumer downloaded'
+restore_sources
+mv "$work/upstream.hidden" "$work/upstream"
+mv "$work/sources.hidden" "$work/sources"
+unset BUSTER_HOSTED_SET BUSTER_C_TESTSUITE_URL BUSTER_C_TESTSUITE_COMMIT BUSTER_RADDEBUGGER_URL BUSTER_RADDEBUGGER_COMMIT
+
+printf 'hosted-offline: cold (retried) and warm preparation, the consumer'"'"'s offline install, missing files, bad hashes, image and package-list changes, carried exact pins and floors on images that moved them, repairs, DNS-over-HTTPS pins and the wavefront set'"'"'s corpora checked\n'

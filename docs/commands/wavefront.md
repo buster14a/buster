@@ -285,7 +285,34 @@ compiled them all.
   ```sh
   ./build/wf_gates
   ```
-  Optional filters: `--only build|self|tile|ctest|sqlite|lua|musl|rad|san`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`, `--clang`, `--linker`, `--tmp`, `--keep-tmp`.
+  Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
+  `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
+  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--tmp`, `--keep-tmp`. An
+  unknown option or gate name fails (#5466).
+
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`
+  item, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
+  ```sh
+  bash tools/ci/fetch-wavefront.sh /tmp/wf-inputs
+  ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
+  ```
+  `--arch NAME` builds the drivers and `buster-ld` for `BUSTER_HOST_ARCH=NAME ./build.sh print-host-flags` (`vector`,
+  CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither keeps the 9700X's
+  `-march=znver5`. `--inputs DIR` reads `tools/ci/fetch-wavefront.sh`'s layout: `DIR/corpus` (the frozen SQLite and
+  musl archive), `DIR/c-testsuite`, `DIR/lua` (Lua 5.4.8) and `DIR/raddebugger` (the RAD Debugger at `5b0d5f6`), each
+  fetched through its pin. The Lua scripts default to `tests/wavefront/lua`. The RAD Debugger's tree is `--rad`'s
+  `raddebugger/` (the 9700X's, beside its frozen `headers/`) or `--rad` itself (a checkout); without `headers/gui` the
+  gates compile it against this host's headers (`--rad-system-headers`): `-nostdinc` with `pkg-config --cflags
+  freetype2`, clang's resource directory, `/usr/include/x86_64-linux-gnu` and `/usr/include`, the same for wavefront and
+  clang (Ubuntu: `pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev
+  libegl-dev`). Every input a selected gate reads is checked before any gate runs: a missing corpus, script, tree or
+  c-testsuite `.expected` file fails, never skips. The engine takes clang's builtin headers from `/usr/lib/clang/N/include` (N its
+  build's clang major version), so that directory must be the oracle clang's resource directory: on a host whose
+  oracle is a staged toolchain without a system clang N, link it there first, as CI's `w1` item does, or the driver
+  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and leaves the
+  ASan+UBSan driver (its longest compile) running for the `san` gate, its only user; the `self` gate runs `--test` and
+  its fixture scripts at once. All nine gates took 59.0 s in a 4-CPU container (108.8 s before), most of it the
+  sanitizer driver's compile overlapping `self`.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
   `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). Its

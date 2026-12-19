@@ -9,7 +9,9 @@
 // whether the 9700X job was admitted. On a pull request and a merge-queue
 // candidate, Clang Static Analyzer must pass too, and so must the CI glue
 // fixtures on a candidate and on a pull request whose change selects them;
-// the performance readers' job must pass wherever it is selected (#5464).
+// the performance readers' job must pass wherever it is selected (#5464). The
+// wavefront gates' item runs wherever the hosted rows run, and counts as
+// one of them (#5466).
 // They run beside the hosted rows. A pull request, draft or ready, skips the
 // 9700X (#2055), and the context says that
 // native correctness and measurements run on its merged state in the nightly
@@ -138,6 +140,14 @@ static Result qualification_evidence(Result evidence, Result glue, bool glue_sel
     const Result performance_expected = performance_selected ? RESULT_SUCCESS : RESULT_SKIPPED;
     const bool jobs = glue == glue_expected && analyzer == expected && performance == performance_expected;
     return jobs ? evidence : RESULT_FAILURE;
+}
+
+// The hosted rows' result with the wavefront gates' item's (#5466), which runs wherever the rows run and is skipped
+// wherever they are: they agree, and their shared result stands, or they are a failure. A wavefront item skipped beside
+// rows that ran, or run beside rows that were skipped, can't pass.
+static Result qualification_tests(Result tests, Result wavefront)
+{
+    return tests == wavefront ? tests : RESULT_FAILURE;
 }
 
 // A selector output selects its job unless it is `false`.
@@ -323,6 +333,17 @@ static int qualification_test(void)
         checks += 1;
         failures += qualification_evidence(evidence, glue, glue_selected, analyzer, performance, performance_selected, event) != want;
     }
+    // The wavefront item stands with the rows only when both have the same result.
+    for (uint32_t combination = 0; combination < RESULT_COUNT * RESULT_COUNT; combination += 1)
+    {
+        const Result tests = (Result)(combination % RESULT_COUNT);
+        const Result wavefront = (Result)(combination / RESULT_COUNT);
+        const Result want = tests == wavefront ? tests : RESULT_FAILURE;
+        checks += 1;
+        failures += qualification_tests(tests, wavefront) != want;
+    }
+    failures += qualification_tests(RESULT_SUCCESS, RESULT_SKIPPED) != RESULT_FAILURE;
+    failures += qualification_tests(RESULT_SKIPPED, RESULT_SKIPPED) != RESULT_SKIPPED;
     printf("qualification --self-test: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }
@@ -357,7 +378,7 @@ int main(int argc, char** argv)
             .size = qualification_result("SIZE_RESULT"),
             .hooks = qualification_result("DCO_RESULT"),
             .evidence = qualification_evidence(qualification_result("EVIDENCE_RESULT"), qualification_result("GLUE_RESULT"), qualification_selected("GLUE_SELECTED"), qualification_result("ANALYZER_RESULT"), qualification_result("PERFORMANCE_RESULT"), qualification_selected("PERFORMANCE_SELECTED"), event),
-            .tests = qualification_result("TEST_RESULT"),
+            .tests = qualification_tests(qualification_result("TEST_RESULT"), qualification_result("WAVEFRONT_RESULT")),
             .fuzz = qualification_result("FUZZ_RESULT"),
             .native = qualification_result("BENCHMARK_RESULT"),
             .coverage = qualification_result("COVERAGE_RESULT"),
@@ -370,11 +391,11 @@ int main(int argc, char** argv)
         }
         else if (passed && input.event == EVENT_MERGE_GROUP)
         {
-            puts("The merge-queue candidate passed the full hosted contract: every row and sanitizer, the vector pool and the fuzz campaigns, checked job by job. The 9700X wasn't used (#1430): native correctness and measurements run on its first-parent state in the nightly window.");
+            puts("The merge-queue candidate passed the full hosted contract: every row and sanitizer, the vector pool, the wavefront gates and the fuzz campaigns, checked job by job. The 9700X wasn't used (#1430): native correctness and measurements run on its first-parent state in the nightly window.");
         }
         else if (passed && input.event == EVENT_PR)
         {
-            puts("Hosted correctness and Clang Static Analyzer passed. Pull requests don't use the 9700X (#2055): native correctness and measurements were NOT run here; they run on the merged first-parent state in the nightly window.");
+            puts("Hosted correctness, the wavefront gates and Clang Static Analyzer passed. Pull requests don't use the 9700X (#2055): native correctness and measurements were NOT run here; they run on the merged first-parent state in the nightly window.");
         }
         else if (passed)
         {
