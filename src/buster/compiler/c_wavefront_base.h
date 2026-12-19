@@ -97,14 +97,14 @@
 
 // Length-Partitioned Open-Addressed T1 Interner (#5103, 9700X-tuned):
 //   T1S: 1..8B 4-way SoA cache-line sets (64 B/set, 256 KB default = 16,384 slots, zero t1_gen).
-//   T1M: 9..24B 2-way cache-line sets (64 B/set, 1 MB default = 32,768 slots; 4 MB unity = 131,072 slots).
+//   T1M: 9..24B 2-way cache-line sets (64 B/set, 1 MB default = 32,768 slots; 2 MB unity = 65,536 slots).
 //   T1L: direct-mapped 25..56B ZMM cache (128 KB default = 2,048 entries; 512 KB unity = 8,192 entries).
 //   L2:  compact 256 KB 8-way AVX2 table exclusively for >24B identifiers (4,096 sets * 64 B, 32,768 slots).
 #define BUSTER_WF_T1S_DEFAULT_SHIFT 12u
 #define BUSTER_WF_T1S_UNITY_SHIFT 13u
 #define BUSTER_WF_T1_DEFAULT_SHIFT 14u
-#define BUSTER_WF_T1_UNITY_SHIFT 16u
-#define BUSTER_WF_T1_GROW_PCT 70u
+#define BUSTER_WF_T1_UNITY_SHIFT 15u
+#define BUSTER_WF_T1_GROW_PCT 75u
 
 #ifndef BUSTER_WF_L2_SETS
 #define BUSTER_WF_L2_SETS 4096u
@@ -3473,6 +3473,108 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint32_t off = eng->ident_str_off[id];
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
+}
+
+// Compact inline fixed-width byte store for 1..8 B values (exact [0, len) bounds, ASan/UBSan/MSan safe).
+static inline void wf_store_u64_le8(uint8_t* restrict dst, uint64_t val, uint32_t len)
+{
+    if (len == 8u)
+    {
+        memcpy(dst, &val, 8u);
+    }
+    else if (len >= 4u)
+    {
+        const uint32_t lo = (uint32_t)val;
+        const uint32_t hi = (uint32_t)(val >> ((len - 4u) * 8u));
+        memcpy(dst, &lo, 4u);
+        memcpy(dst + len - 4u, &hi, 4u);
+    }
+    else if (len >= 2u)
+    {
+        const uint16_t lo = (uint16_t)val;
+        memcpy(dst, &lo, 2u);
+        dst[len - 1u] = (uint8_t)(val >> ((len - 1u) * 8u));
+    }
+    else if (len == 1u)
+    {
+        dst[0] = (uint8_t)val;
+    }
+}
+
+// Compact GPR-only inline copy for <= 16 B non-overlapping spans (exact [0, len) bounds, zero masked-store STLF stalls).
+static inline void wf_copy_small_16(uint8_t* restrict dst, const uint8_t* restrict src, uint32_t len)
+{
+    if (BUSTER_LIKELY(len <= 16u))
+    {
+        if (len >= 8u)
+        {
+            uint64_t lo;
+            uint64_t hi;
+            memcpy(&lo, src, 8u);
+            memcpy(&hi, src + len - 8u, 8u);
+            memcpy(dst, &lo, 8u);
+            memcpy(dst + len - 8u, &hi, 8u);
+        }
+        else if (len >= 4u)
+        {
+            uint32_t lo;
+            uint32_t hi;
+            memcpy(&lo, src, 4u);
+            memcpy(&hi, src + len - 4u, 4u);
+            memcpy(dst, &lo, 4u);
+            memcpy(dst + len - 4u, &hi, 4u);
+        }
+        else if (len >= 2u)
+        {
+            uint16_t lo;
+            memcpy(&lo, src, 2u);
+            memcpy(dst, &lo, 2u);
+            dst[len - 1u] = src[len - 1u];
+        }
+        else if (len == 1u)
+        {
+            dst[0] = src[0];
+        }
+    }
+    else
+    {
+        memcpy(dst, src, len);
+    }
+}
+
+// Inline fixed-width byte copy for 9..128 B non-overlapping spans (exact [0, len) bounds, zero memmove calls).
+static inline void wf_copy_small_9_128(uint8_t* restrict dst, const uint8_t* restrict src, uint32_t len)
+{
+    if (len >= 64u)
+    {
+        const __m512i lo = _mm512_loadu_si512((const void*)src);
+        const __m512i hi = _mm512_loadu_si512((const void*)(src + len - 64u));
+        _mm512_storeu_si512((void*)dst, lo);
+        _mm512_storeu_si512((void*)(dst + len - 64u), hi);
+    }
+    else if (len >= 32u)
+    {
+        const __m256i lo = _mm256_loadu_si256((const __m256i*)src);
+        const __m256i hi = _mm256_loadu_si256((const __m256i*)(src + len - 32u));
+        _mm256_storeu_si256((__m256i*)dst, lo);
+        _mm256_storeu_si256((__m256i*)(dst + len - 32u), hi);
+    }
+    else if (len >= 16u)
+    {
+        const __m128i lo = _mm_loadu_si128((const __m128i*)src);
+        const __m128i hi = _mm_loadu_si128((const __m128i*)(src + len - 16u));
+        _mm_storeu_si128((__m128i*)dst, lo);
+        _mm_storeu_si128((__m128i*)(dst + len - 16u), hi);
+    }
+    else
+    {
+        uint64_t lo;
+        uint64_t hi;
+        memcpy(&lo, src, 8u);
+        memcpy(&hi, src + len - 8u, 8u);
+        memcpy(dst, &lo, 8u);
+        memcpy(dst + len - 8u, &hi, 8u);
+    }
 }
 
 // ---------------------------------------------------------------------------

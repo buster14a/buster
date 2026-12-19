@@ -866,8 +866,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
     const uint32_t t1l_size = is_unity ? BUSTER_WF_T1L_UNITY_SIZE : BUSTER_WF_T1L_SIZE;
     const uint64_t t1l_bytes = (uint64_t)t1l_size * sizeof(WfT1LongEntry);
-    // Keep hot_slab at EXACTLY 1 single 2 MB THP (default) or 3 x 2 MB = 6 MB THP (unity):
-    // Aux + L2 = member_l1 (16K) + l2 (256K) + members (512K) + vfs_ht (32K) + label_off (128K) = 944 KB.
+    // Keep hot_slab at EXACTLY 1 single 2 MB THP (default) or 2 x 2 MB = 4 MB THP (unity):
+    // Aux + L2 = member_l1 (64K) + l2 (256K) + members (512K) + vfs_ht (32K) + label_off (128K) = 992 KB.
     const bool aux_in_hot = (t1_total_bytes <= (UINT64_C(1310720))) || is_unity;
     const uint64_t unity_aux_bytes = (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache) +
                                      (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set) +
