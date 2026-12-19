@@ -17,7 +17,7 @@ uint32_t ap_const_static(int32_t a, const uint8_t t[const static 16], size_t i, 
 uint32_t ap_restrict_static(int32_t a, const uint8_t t[restrict static 24], size_t i, uint32_t b);
 uint32_t ap_static_volatile_const(int32_t a, const uint8_t t[static volatile const 16], size_t i, uint32_t b);
 uint32_t ap_static_expr(int32_t a, const uint8_t t[static sizeof(uint64_t) * 2], size_t i, uint32_t b);
-uint32_t ap_unnamed(int32_t a, const uint8_t [static 16], size_t i, uint32_t b);
+uint32_t ap_unnamed_caller(int32_t a, const uint8_t* t, size_t i, uint32_t b);
 uint32_t ap_2d(int32_t a, const uint8_t t[static 8][4], size_t i, uint32_t b);
 uint32_t ap_multi(int32_t a, const uint8_t x[static 16], int32_t b, const int16_t y[const 12], size_t i, const uint32_t z[restrict static 10], uint64_t tail);
 uint64_t ap_many(const uint8_t t[static 16], int32_t a, uint32_t b, int64_t c, uint32_t d, uint32_t e, uint32_t f, size_t i, uint64_t g);
@@ -34,6 +34,11 @@ uint32_t ap_star_callee(int32_t a, const uint8_t t[16], size_t i, uint32_t b)
 uint32_t ap_const_star_callee(int32_t a, const uint8_t t[16], size_t i, uint32_t b)
 {
     return (uint32_t)t[i & 15u] * 79u + (uint32_t)a * 3u + (uint32_t)(i & 7u) * 5u + b;
+}
+
+uint32_t ap_unnamed_callee(int32_t a, const uint8_t t[16], size_t i, uint32_t b)
+{
+    return (uint32_t)t[i & 15u] * 83u + (uint32_t)a * 3u + (uint32_t)(i & 7u) * 5u + b;
 }
 
 int main(void)
@@ -87,7 +92,7 @@ int main(void)
                ap_restrict_static(a, bytes, i, b),
                ap_static_volatile_const(a, bytes, i, b),
                ap_static_expr(a, bytes, i, b),
-               ap_unnamed(a, bytes, i, b),
+               ap_unnamed_caller(a, bytes, i, b),
                ap_2d(a, grid, i, b));
         printf("seed %d multi %u many %llu mix %.17g ptr %u proto %u star %u\n",
                seed,

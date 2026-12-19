@@ -65,9 +65,10 @@ uint32_t ap_static_expr(int32_t a, const uint8_t t[static sizeof(uint64_t) * 2],
     return (uint32_t)t[i & 15u] * 47u + (uint32_t)a * 3u + (uint32_t)(i & 7u) * 5u + b;
 }
 
-uint32_t ap_unnamed(int32_t a, const uint8_t [static 16], size_t i, uint32_t b)
+uint32_t ap_unnamed_callee(int32_t a, const uint8_t [static 16], size_t i, uint32_t b);
+uint32_t ap_unnamed_caller(int32_t a, const uint8_t* t, size_t i, uint32_t b)
 {
-    return (uint32_t)a * 3u + (uint32_t)(i & 7u) * 5u + b;
+    return ap_unnamed_callee(a, t, i, b) + (uint32_t)(i & 7u) * 3u;
 }
 
 uint32_t ap_2d(int32_t a, const uint8_t t[static 8][4], size_t i, uint32_t b)
