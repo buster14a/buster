@@ -175,22 +175,47 @@ for unit in $units; do
             ;;
     esac
 done
+# The units, and later the tile targets, are independent: they run in one background stripe per CPU (#5466), each
+# unit's messages kept in its own file and printed in the list's order, so the output is the same as one by one.
+stripes=$(nproc 2> /dev/null || echo 4)
+value_unit()
+{
+    unit=$1
+    {
+        "$clang" -w -c "$(src "$unit")" -o "$out/$unit-clang.o" &&
+            "$clang" -w -c "$here/${unit%_crlf}_main.c" -o "$out/$unit-main.o" &&
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang" &&
+            "$out/$unit-clang" > "$out/$unit-clang.txt" &&
+            "$cc" -c -w "$(src "$unit")" -o "$out/$unit-wf.o" &&
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
+    } > "$out/$unit.msg" 2>&1 || { echo "$unit: a build or the clang run failed" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; }
+    if ! "$out/$unit-wf" > "$out/$unit-wf.txt"; then echo "$unit: the wavefront build exited non-zero" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; fi
+    if ! cmp -s "$out/$unit-clang.txt" "$out/$unit-wf.txt"; then
+        {
+            echo "$unit: values differ from clang's (clang <, wavefront >):"
+            diff "$out/$unit-clang.txt" "$out/$unit-wf.txt" | head -20 || true
+        } >> "$out/$unit.msg"
+        echo 1 > "$out/$unit.bad"
+    fi
+}
+stripe=0
+while [ "$stripe" -lt "$stripes" ]; do
+    (
+        i=0
+        for unit in $units; do
+            if [ $((i % stripes)) -eq "$stripe" ]; then value_unit "$unit"; fi
+            i=$((i + 1))
+        done
+    ) &
+    stripe=$((stripe + 1))
+done
+wait
 bad=0
 count=0
 for unit in $units; do
     count=$((count + 1))
-    "$clang" -w -c "$(src "$unit")" -o "$out/$unit-clang.o"
-    "$clang" -w -c "$here/${unit%_crlf}_main.c" -o "$out/$unit-main.o"
-    "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
-    "$out/$unit-clang" > "$out/$unit-clang.txt"
-    "$cc" -c -w "$(src "$unit")" -o "$out/$unit-wf.o"
-    "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
-    if ! "$out/$unit-wf" > "$out/$unit-wf.txt"; then echo "$unit: the wavefront build exited non-zero"; bad=$((bad + 1)); continue; fi
-    if ! cmp -s "$out/$unit-clang.txt" "$out/$unit-wf.txt"; then
-        echo "$unit: values differ from clang's (clang <, wavefront >):"
-        diff "$out/$unit-clang.txt" "$out/$unit-wf.txt" | head -20 || true
-        bad=$((bad + 1))
-    fi
+    cat "$out/$unit.msg"
+    if [ -e "$out/$unit.bad" ]; then bad=$((bad + 1)); fi
 done
 if command -v nm > /dev/null 2>&1; then
     for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do
@@ -739,15 +764,30 @@ for depth in 254 255 256 257 300 511 512 1000; do
         fi
     done
 done
+stripe=0
+while [ "$stripe" -lt "$stripes" ]; do
+    (
+        t=$((16 + stripe))
+        while [ "$t" -le 80 ]; do
+            for unit in $tiled; do
+                "$cc" --tile-target "$t" -c -w "$(src "$unit")" -o "$out/$unit-$t.o" 2>> "$out/tile-$t.msg" || true
+                if ! cmp -s "$out/$unit-$t.o" "$out/$unit-wf.o"; then echo "$unit.c: tile target $t gives another object" >> "$out/tile-$t.msg"; echo >> "$out/tile-$t.bad"; fi
+            done
+            t=$((t + stripes))
+        done
+    ) &
+    stripe=$((stripe + 1))
+done
+wait
 targets=0
 builds=0
 t=16
 while [ "$t" -le 80 ]; do
     for unit in $tiled; do
         builds=$((builds + 1))
-        "$cc" --tile-target "$t" -c -w "$(src "$unit")" -o "$out/$unit-$t.o"
-        if ! cmp -s "$out/$unit-$t.o" "$out/$unit-wf.o"; then echo "$unit.c: tile target $t gives another object"; targets=$((targets + 1)); fi
     done
+    if [ -e "$out/tile-$t.msg" ]; then cat "$out/tile-$t.msg"; fi
+    if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
 echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $expr_bad expression depth cases fail; $targets of $builds tile builds differ from the default"
