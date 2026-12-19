@@ -711,8 +711,9 @@ compiled them all.
     138,240-literal case checks that. Batch macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name
     one unit's source, and header recording restores them before copying tokens.
   - `line.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): direct and macro-expanded `#line` operands
-    are parsed as decimal digit sequences from their expanded spelling, so leading-zero spellings (`0007`, `0010`,
-    `0009`) set lines 7, 10 and 9 rather than octal values or pp-numbers, matching clang.
+    are parsed as decimal digit sequences from their full expanded spelling, so leading-zero spellings (`0007`,
+    `0010`, `0009`, and a 70-zero operand) set lines 7, 10 and 9 rather than octal values or pp-numbers, matching
+    clang.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
     integer or character constant from a replacement list) keeps its exact spelling at every macro level. The pool

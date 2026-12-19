@@ -5,6 +5,7 @@
 #define LN7 0007
 #define LN10 0010
 #define LN9 0009
+#define LN70 00000000000000000000000000000000000000000000000000000000000000000000007
 
 int line_direct_7(void)
 {
@@ -39,5 +40,17 @@ int line_direct_9(void)
 int line_macro_9(void)
 {
 #line LN9
+    return __LINE__;
+}
+
+int line_direct_long(void)
+{
+#line 00000000000000000000000000000000000000000000000000000000000000000000007
+    return __LINE__;
+}
+
+int line_macro_long(void)
+{
+#line LN70
     return __LINE__;
 }

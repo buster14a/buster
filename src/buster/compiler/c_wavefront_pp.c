@@ -13772,24 +13772,21 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
     }
 }
 
-// A C #line operand is a decimal digit sequence, not a C integer constant (#5448): check the expanded token's whole
-// spelling, so leading-zero spellings such as 0010 and 0009 are decimal 10 and 9, not octal or pp-numbers.
+// Parses text[0..len) as a nonempty decimal digit sequence into *out (#5448).
 BUSTER_WF_COLD
-static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out)
+static bool wf_pp_line_digits_cold(const uint8_t* text, uint32_t len, int32_t* out)
 {
-    uint8_t sp[64];
-    const uint32_t sl = wf_pp_spell_tok_cold(eng, t, sp, (uint32_t)sizeof(sp) - 1u);
-    bool ok = sl != 0u;
+    bool ok = len != 0u;
     uint64_t val = 0u;
-    for (uint32_t i = 0u; ok && i < sl; i += 1u)
+    for (uint32_t i = 0u; ok && i < len; i += 1u)
     {
-        if ((uint8_t)(sp[i] - '0') > 9u)
+        if ((uint8_t)(text[i] - '0') > 9u)
         {
             ok = false;
         }
         else
         {
-            val = val * 10u + (uint64_t)(sp[i] - '0');
+            val = val * 10u + (uint64_t)(text[i] - '0');
             if (val > (uint64_t)INT32_MAX)
             {
                 val = (uint64_t)INT32_MAX;
@@ -13799,6 +13796,45 @@ static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out
     if (ok)
     {
         *out = (int32_t)val;
+    }
+    return ok;
+}
+
+// A C #line operand is a decimal digit sequence, not a C integer constant (#5448): validate and parse the expanded
+// token's whole spelling, including long leading-zero spellings that do not fit a small scratch buffer.
+BUSTER_WF_COLD
+static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out)
+{
+    bool ok = false;
+    if (t->kind == WF_TOK_SPELL)
+    {
+        const uint8_t* const src = eng->src;
+        const uint64_t lim = eng->src_arena_cap;
+        if (t->data < lim)
+        {
+            uint64_t p = t->data;
+            while (p < lim && (uint8_t)(src[p] - '0') <= 9u)
+            {
+                p += 1u;
+            }
+            const uint32_t len = (uint32_t)(p - t->data);
+            const bool whole = p >= lim || (wf_ident_char_lut[src[p]] == 0u && src[p] != '.' && src[p] != '$');
+            ok = whole && wf_pp_line_digits_cold(src + t->data, len, out);
+        }
+    }
+    else if (t->kind == WF_TOK_PP_NUMBER)
+    {
+        const uint32_t id = t->data;
+        if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
+        {
+            ok = wf_pp_line_digits_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], out);
+        }
+    }
+    else if (t->kind == WF_TOK_INT || t->kind == WF_TOK_INT64)
+    {
+        uint8_t sp[64];
+        const uint32_t sl = wf_pp_spell_tok_cold(eng, t, sp, (uint32_t)sizeof(sp) - 1u);
+        ok = sl != 0u && sl < sizeof(sp) - 1u && wf_pp_line_digits_cold(sp, sl, out);
     }
     return ok;
 }
