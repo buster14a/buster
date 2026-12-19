@@ -1,6 +1,6 @@
 name: Hosted release-input outage drill
 
-# Rehearses the source outages of tools/ci/hosted-release.sh on real hosted runners (#1767, #1768), with no Actions
+# Rehearses the source outages of tools/ci/hosted-release.c on real hosted runners (#1767, #1768), with no Actions
 # cache: upstream down (the pinned GHCR mirror must supply every input), the mirror down (upstream must rebuild the same
 # installed tree), and both down (preparation must fail within its bound). A host is taken down through /etc/hosts, so
 # every request to it is refused. The weekly run also catches a pinned mirror publication that has gone missing.
@@ -11,18 +11,18 @@ name: Hosted release-input outage drill
 on:
   pull_request:
     paths:
-      - tools/ci/hosted-release.sh
+      - tools/ci/hosted-release.c
       - tools/ci/hosted-tools.lock
-      - tools/ci/install-hosted-tools.sh
-      - tools/ci/setup-build-tools.sh
-      - tools/ci/hosted-offline.sh
-      - tools/ci/hosts-down.sh
-      - tools/ci/setup-hosted.sh
+      - tools/ci/install-hosted-tools.c
+      - tools/ci/setup-build-tools.c
+      - tools/ci/hosted-offline.c
+      - tools/ci/hosts-down.c
+      - tools/ci/setup-hosted.c
       - tools/ci/fetch-wavefront.sh
       - tools/ci/fetch-corpus.sh
       - tools/ci/fetch-c-testsuite.sh
       - tools/ci/fetch-raddebugger.sh
-      - tools/ci/cached-download.sh
+      - tools/ci/cached-download.c
       - .github/actions/hosted-tools/action.yml
       - .github/workflows/prepare-hosted-tools.yml
       - .github/workflows/hosted-inputs-drill.yml
@@ -57,7 +57,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the extraction tools
-        # Retried as tools/ci/setup-hosted.sh's apt-get is: a runner's resolver or the mirrors can fail for a few minutes.
+        # Retried as tools/ci/setup-hosted.c's apt-get is: a runner's resolver or the mirrors can fail for a few minutes.
         run: |
           set -euo pipefail
           for attempt in 1 2 3 4 5; do
@@ -93,7 +93,8 @@ jobs:
           set -euo pipefail
           start=$SECONDS
           status=0
-          bash tools/ci/hosted-release.sh prepare "$RUNNER_TEMP/inputs" 2> >(tee "$RUNNER_TEMP/prepare.log" >&2) || status=$?
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/inputs" 2> >(tee "$RUNNER_TEMP/prepare.log" >&2) || status=$?
           sleep 1
           printf 'status=%s\nseconds=%s\n' "$status" "$((SECONDS - start))" >> "$GITHUB_OUTPUT"
 
@@ -131,7 +132,8 @@ jobs:
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/tree"
-          BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/inputs" bash tools/ci/install-hosted-tools.sh "$root"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          BUSTER_SOURCE_ROOT="$PWD" BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/inputs" "$RUNNER_TEMP/install-hosted-tools" "$root"
           llvm=$(echo "$root"/llvm-*)
           printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/probe.c"
           "$llvm/bin/clang" -fuse-ld=lld "$RUNNER_TEMP/probe.c" -o "$RUNNER_TEMP/probe-lld" && "$RUNNER_TEMP/probe-lld"
@@ -196,9 +198,9 @@ jobs:
           persist-credentials: false
 
       - name: Take Ubuntu's mirrors and GitHub's release and package hosts down
-        run: >-
-          bash tools/ci/hosts-down.sh --apt packages.microsoft.com objects.githubusercontent.com
-          release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com objects.githubusercontent.com release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com
 
       - name: Restore the run's verified inputs
         uses: ./.github/actions/hosted-tools
@@ -206,10 +208,14 @@ jobs:
           artifact-name: ${{ needs.offline-prepare.outputs.artifact-name }}
 
       - name: Take github.com's git and release host down too
-        run: bash tools/ci/hosts-down.sh github.com codeload.github.com
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" github.com codeload.github.com
 
       - name: Install official Clang 23.1.4 and test tools
-        run: bash tools/ci/setup-hosted.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
 
       - name: Run the installed tools
         run: |
@@ -240,9 +246,11 @@ jobs:
           persist-credentials: false
 
       - name: Take Ubuntu's mirrors, Lua's host and GitHub's release and package hosts down
-        run: >-
-          bash tools/ci/hosts-down.sh --apt packages.microsoft.com objects.githubusercontent.com
-          release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com www.lua.org
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com objects.githubusercontent.com \
+              release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com www.lua.org
 
       - name: Restore the run's verified inputs
         uses: ./.github/actions/hosted-tools
@@ -251,10 +259,16 @@ jobs:
           wavefront-inputs: ${{ needs.offline-prepare.outputs.wavefront-artifact-name }}
 
       - name: Take github.com's git and release host down too
-        run: bash tools/ci/hosts-down.sh github.com codeload.github.com
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" github.com codeload.github.com
 
       - name: Install official Clang 23.1.4 and test tools
-        run: bash tools/ci/setup-hosted.sh
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
 
       - name: Read the wavefront corpora from the offline bundle
         run: |
@@ -286,13 +300,14 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/cold.log" || status=$?
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/cold.log" || status=$?
           cat "$RUNNER_TEMP/cold.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=apt source=network" "$RUNNER_TEMP/cold.log" || { echo "::error::the apt closure was not acquired"; exit 1; }
           # The wavefront bundle too (#5466): its own closure and its corpora.
           status=0
-          BUSTER_HOSTED_SET=wavefront bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/wavefront-offline" 2> "$RUNNER_TEMP/cold-wavefront.log" || status=$?
+          BUSTER_HOSTED_SET=wavefront "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/wavefront-offline" 2> "$RUNNER_TEMP/cold-wavefront.log" || status=$?
           cat "$RUNNER_TEMP/cold-wavefront.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=wavefront-corpora source=network" "$RUNNER_TEMP/cold-wavefront.log" || { echo "::error::the wavefront corpora were not acquired"; exit 1; }
@@ -309,7 +324,8 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf -- "$RUNNER_TEMP/hosted-offline" "$RUNNER_TEMP/wavefront-offline"
-          bash tools/ci/hosts-down.sh --apt packages.microsoft.com github.com codeload.github.com objects.githubusercontent.com \
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosts-down.c -o "$RUNNER_TEMP/hosts-down"
+          "$RUNNER_TEMP/hosts-down" --apt packages.microsoft.com github.com codeload.github.com objects.githubusercontent.com \
               release-assets.githubusercontent.com raw.githubusercontent.com ghcr.io pkg-containers.githubusercontent.com www.lua.org
 
       - name: Restore the inputs
@@ -325,17 +341,18 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/warm.log" || status=$?
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline" 2> "$RUNNER_TEMP/warm.log" || status=$?
           cat "$RUNNER_TEMP/warm.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=apt source=cache" "$RUNNER_TEMP/warm.log" || { echo "::error::the apt closure did not come from the cache"; exit 1; }
           ! grep -q 'source=network' "$RUNNER_TEMP/warm.log" || { echo '::error::the warm preparation fetched an input'; exit 1; }
-          bash tools/ci/hosted-offline.sh verify "$RUNNER_TEMP/hosted-offline"
+          "$RUNNER_TEMP/hosted-offline-bin" verify "$RUNNER_TEMP/hosted-offline"
           status=0
-          BUSTER_HOSTED_SET=wavefront bash tools/ci/hosted-offline.sh prepare "$RUNNER_TEMP/wavefront-offline" 2> "$RUNNER_TEMP/warm-wavefront.log" || status=$?
+          BUSTER_HOSTED_SET=wavefront "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/wavefront-offline" 2> "$RUNNER_TEMP/warm-wavefront.log" || status=$?
           cat "$RUNNER_TEMP/warm-wavefront.log" >&2
           [ "$status" -eq 0 ] || exit "$status"
           grep -q "input=wavefront-corpora source=cache" "$RUNNER_TEMP/warm-wavefront.log" || { echo "::error::the wavefront corpora did not come from the cache"; exit 1; }
           ! grep -q 'source=network' "$RUNNER_TEMP/warm-wavefront.log" || { echo '::error::the warm wavefront preparation fetched an input'; exit 1; }
-          BUSTER_HOSTED_SET=wavefront bash tools/ci/hosted-offline.sh verify "$RUNNER_TEMP/wavefront-offline"
+          BUSTER_HOSTED_SET=wavefront "$RUNNER_TEMP/hosted-offline-bin" verify "$RUNNER_TEMP/wavefront-offline"
           printf 'A warm preparation reached no external host: the apt closures and the wavefront corpora came from the cache.\n' | tee -a "$GITHUB_STEP_SUMMARY"

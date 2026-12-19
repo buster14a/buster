@@ -188,7 +188,7 @@ The job keeps its verified setup inputs in the runner's private cache
 on every use, published atomically, and replaced when stale or corrupt:
 
 - **buster-performance's pinned records (#2629):** a bare mirror holding each
-  pinned commit the job reads, shallow (`tools/ci/fetch-performance.sh`): the
+  pinned commit the job reads, shallow (`tools/ci/fetch-performance.c`): the
   branch-sizing qualification's harness (`a00d16e4`; Tier 1's Lua scripts,
   `818cfbbc`, and the frozen corpus went with the C compile path, #5156). A
   step checks out its directory alone from the mirror, through
@@ -196,14 +196,14 @@ on every use, published atomically, and replaced when stale or corrupt:
   fetched it from GitHub on every run.
 
 Everything else the job uses is on the host: the official Clang release above,
-CMake and Ninja (`setup-build-tools.sh`, in the same cache), and the host's
+CMake and Ninja (`setup-build-tools.c`, in the same cache), and the host's
 packages (`gcc`, its clang, `perf`). Beyond the commits it measures, the run's and its pull
-request's base (`build-benchmarks.sh` and the branch-sizing comparison fetch
+request's base (`build-benchmarks` and the branch-sizing comparison fetch
 the base, shallow), the job downloads nothing a run before it already did.
 
 The staged Clang release itself has a content manifest
-(`tools/ci/tree-manifest.sh`): the SHA-256 of every file and the target of
-every link, written when `setup-benchpress.sh` publishes the tree. Every use
+(`tools/ci/tree-manifest.c`): the SHA-256 of every file and the target of
+every link, written when `setup-benchpress.c` publishes the tree. Every use
 checks the tree against it (about 0.15 s for 600 MB, in 8 processes, when it
 was measured; the tree is 1.6 GB with LLVM's archives) and stages it afresh
 from the verified archive when anything differs. A tree staged before the
@@ -219,7 +219,7 @@ The build's critical path was one unit, `main_unit_checker.c` (35 s), until
 unit's preprocessed input repeats. That needs a compiler launcher, which
 `build.sh` deliberately clears, so it is left as an open item. Native
 correctness (about 110 s) and the runner hook (1 to 92 s, including lock waits)
-are the other costs. `tests/ci/caches.sh` tests each cache's hit, miss,
+are the other costs. `tests/ci/evidence-fixtures.c` caches tests each cache's hit, miss,
 corruption and changed input.
 
 The hosted `qualification` job is the ruleset's required context,
@@ -279,7 +279,7 @@ fast, and its tests wait for the policy job (`Measurement storage policy`: the
 measurement storage, agent-guide size and DCO/hook checks in one job, #2334), which
 uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook
 and tailnet-hook fixtures in parallel while scheduled and dispatched runs
-also keep `build-scenarios.sh qualify` there, and tests don't start when it fails. A
+also keep `build-scenarios.c qualify` there, and tests don't start when it fails. A
 merge-queue candidate's run does the same, and its fuzz campaigns fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test
@@ -287,7 +287,7 @@ whatever those checks report: their sanitizer rows and fuzz campaigns are main's
 coverage, and one detector's failure must not hide what the others find.
 The CI glue's fixtures are the exception (#2658): the scripts the evidence,
 record and 9700X jobs run, the vector row's draws and the setup re-run's
-decisions, against fixtures, plus `build-scenarios.sh qualify`, in a job of
+decisions, against fixtures, plus `build-scenarios.c qualify`, in a job of
 their own beside the rows, run in parallel across the runner's CPUs with isolated
 temporary directories, which the required aggregate waits for. In the evidence job they held every row back by
 about 4 minutes (merge-queue run 43481767714: 236 s of its 246 s, the rows
@@ -301,7 +301,7 @@ fixtures build); every candidate runs it, so main never skips it. On PR run
 Its fixtures' CPU time, about 400 s on that run, bounds the job on a 4-CPU
 runner near 100 s however they are parallelized, so #5464's 70 s target is out
 of reach without dropping fixtures. #5464 cut what was repeated instead:
-`bench-request.sh`'s cases compiled the controller's recipe reader (`bench-run.c`
+`bench-request.c`'s cases compiled the controller's recipe reader (`bench-run.c`
 with `changes.c`) once each, 17 of its report cases alone 63 s of its 109 s on a
 4-CPU VM; the fixtures now build it once per controller (`BENCH_READER_CACHE`,
 keyed by the sources' SHA-256; unset in the workflows), and the sanitized `bench.c`
@@ -353,10 +353,10 @@ its item 1's holder, on a CPU its probe qualified. The x86-64 rows' `compiler`
 job, which built a portable row's compiler once for its shards, is gone with the
 scalar host (#2924). The test job calls `.github/workflows/hosted-correctness.yml`
 for each row; the builder sets its runner up as every item does (the verified
-hosted inputs, `setup-hosted.sh`, the sanitizer host report, the fatal policy and
+hosted inputs, `setup-hosted.c`, the sanitizer host report, the fatal policy and
 detector proofs). The build's settings are the workflow's environment, the same
 for the builder and the other items. It then builds and packs the product in
-four steps, three of them `tools/ci/hosted-product.sh`'s:
+four steps, three of them `tools/ci/hosted-product.c`'s:
 
 - `build`: `./build.sh --config Release --jobs "$(nproc)"`, with the build
   step's checks of `build/compiler`, and its path exported. A native row's
@@ -377,7 +377,7 @@ four steps, three of them `tools/ci/hosted-product.sh`'s:
 
 It publishes the archive as this run's artifact
 `vector-product-OOPT-ATTEMPT-CONFIGURATION-SHA256`, kept 7 days, whose name
-holds the archive's SHA-256 (`tools/ci/vector-draw.sh`).
+holds the archive's SHA-256 (`tools/ci/vector-draw.c`).
 
 The product's identity is what the build and every item compute with the same
 function and compare byte for byte:
@@ -407,9 +407,9 @@ they could between its shards when each built its own compiler, so a shard
 reports where the image, glibc or packages differ from its own.
 
 A configuration's other items build nothing. After the usual setup, sanitizer
-probes and host report, they wait for its product (`vector-draw.sh product`),
+probes and host report, they wait for its product (`vector-draw.c product`),
 fail without one, download the artifact by its name, and
-`hosted-product.sh install` checks it. The wait ends only when
+`hosted-product.c install` checks it. The wait ends only when
 `download-artifact`'s own lookup, the Results service's `ListArtifacts` by
 name (the runtime helper's `find`), serves the product, polled every 2 s for at
 most 3 minutes, not when the run's listing first names it: on 2026-11-22 the
@@ -446,8 +446,8 @@ selector's row policy (`changes_row_policy`) pins this with counterexamples.
 A failed build, or a builder that ends without publishing, fails its
 configuration's other items (see "The vector row"). A missing (expired),
 truncated or altered archive, a partial extraction or a mismatched configuration
-fails the item and says why: nothing rebuilds or refetches by itself. `bash
-tests/ci/hosted-product.sh`, which the CI glue job runs (the x86-64 rows' build
+fails the item and says why: nothing rebuilds or refetches by itself.
+`tests/ci/hosted-product.c`, which the CI glue job runs (the x86-64 rows' build
 job did before #2924), checks each of these refusals and the inventory's skip
 on a fake checkout, toolchain and build.
 
@@ -494,7 +494,7 @@ runners as the vector row does (the owner's choice on 2026-11-17): the same
 probe, items `n1` to `n4` (the `none` configuration), 3 candidates per item in
 the first draw, collectors and a verdict. It differs in two ways. Each of its
 items builds its own compiler for the CPU it drew, as its shards did, so it
-has no shared product (`vector-draw.sh take` makes no native item a builder,
+has no shared product (`vector-draw.c take` makes no native item a builder,
 and its evidence records the compiler it built). Its artifacts are named
 by the row (`native-OOPT-ATTEMPT-...`, the vector row's `vector-OOPT-...`), so
 the two rows' draws in one run never meet. Until #5156 its items alone also ran
@@ -517,7 +517,7 @@ one item, `f1`, that runs the default entry's campaign, the ELF override and
 the crash-replay proof in one tree; see "In-process coverage-guided fuzzing").
 The `bootstrap`, `tier1-problem` and `sqlite-full` rows went with the C compile
 path (#5156). The row is a
-row of `vector-draw.sh`'s table (`BUSTER_DRAW_ROW`), which gives its
+row of `vector-draw.c`'s table (`BUSTER_DRAW_ROW`), which gives its
 configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
 meet a hosted row's or another job's. The draws are the rows': 3 candidates per
@@ -565,14 +565,14 @@ candidates for 16 items falls short in 10.9% of runs, where four rows' draws of
 12 for 4 items each would leave at least one short in 60%.
 
 **Draws** (`.github/workflows/hosted-correctness.yml`, `draw-1` to `draw-4`, and
-`tools/ci/vector-draw.sh`). A hosted VM belongs to the job it runs, so the
+`tools/ci/vector-draw.c`). A hosted VM belongs to the job it runs, so the
 candidate that probes is the one that works. Each draw starts generic
 candidates, which run the shards' own steps (`*row-steps`), each step gated on
 the item the candidate holds:
 
 1. **Probe**, before the checkout but the draw's own (the script and the
    probe, by a sparse checkout of this commit): `tools/ci/vector-probe.c`,
-   built by `vector-draw.sh probe` with the image's `cc` and the target's
+   built by `vector-draw.c probe` with the image's `cc` and the target's
    flags, whose `#if` is the predicate itself, asks
    `__builtin_cpu_supports` for `x86-64-v4` and each predicate feature. It
    reads what the OS enables too, so a VM that masks AVX-512 fails it, whatever
@@ -672,25 +672,25 @@ and, by the same model, for the pool's 16 items:
 
 **One product per configuration** (#2032). The build is checked by running the
 executable, so it needs a qualifying CPU too. The holder of
-a configuration's item 1 builds it (`hosted-product.sh build`), checks unity
+a configuration's item 1 builds it (`hosted-product.c build`), checks unity
 fixture ownership on the build's tree, rejects any sanitizer report so far,
-packs it with its identity (`hosted-product.sh pack`) and publishes it as
+packs it with its identity (`hosted-product.c pack`) and publishes it as
 `vector-product-OOPT-ATTEMPT-CONFIGURATION-SHA256`, kept 7 days, before its own
 suite. The configuration's other items build nothing. After their own setup
 (the checkout, the hosted toolchain, the detectors' proofs, the corpus) they
-wait for it (`vector-draw.sh product`, polling every 4 s — cut from 30 s to 10 s in #2658
+wait for it (`vector-draw.c product`, polling every 4 s — cut from 30 s to 10 s in #2658
 and then to 4 s, with first-draw `assign` and `take` using progressive 3, 3, 5, 5, 10 s
 early polls before reverting to the steady cadence — since waiting after publication sits on
 the run's longest path, and backing off as the draws do), in the attempt its holder last ran in (in a rerun of the failed
 jobs that didn't rerun the holder, the latest earlier attempt's: the API lists
 such a job with the rerun's number, #2276), download it by that name and
 install it by the SHA-256 the
-name holds (`hosted-product.sh install`), as a portable row's shard does. Every
+name holds (`hosted-product.c install`), as a portable row's shard does. Every
 item's suite, item 1's too, skips the inventory's ownership heading on the
 product's record of its pass (`BUSTER_PRODUCT`, which the install exports, and
 the pack, for item 1, whose tree the identity's `./build.sh configure` leaves
 out of date: a check there failed in #2033's first full run). An
-explicit target is shared only where it runs: `hosted-product.sh` packs or
+explicit target is shared only where it runs: `hosted-product.c` packs or
 installs a vector product only where the row's probe (`BUSTER_VECTOR_PROBE`),
 run again, passes, and the identity holds the target's flags
 (`./build.sh print-host-flags`), `host_isa.h`'s macros with them and the
@@ -771,7 +771,7 @@ A ledger is its job's last upload, and the verdict job starts as the last job
 ends, sooner than the run's listing names what that job uploaded: on
 2026-11-24 a merge-queue verdict's download listed 31 of the fuzz row's 32
 records, all but the last candidate's ledger, and failed. So before its
-download the verdict job waits (`vector-draw.sh settle`, through the runtime
+download the verdict job waits (`vector-draw.c settle`, through the runtime
 action, listing every 2 s for at most 180 s) until the listing names every
 ledger the verdict requires of the records it lists; past that it warns, and
 the verdict fails what is still missing.
@@ -805,7 +805,7 @@ builds that each test their own binary.
 
 **Evidence and verdict.** Before its suite, an item's candidate confirms that
 `host_isa.h` takes the build's target and runs the vector kernel check
-(`tools/ci/vector-kernels.sh`): `test-link`'s checks of the link
+(`tools/ci/vector-kernels.c`): `test-link`'s checks of the link
 representation, whose programs' objects the vector import reads (the vector
 encoder encoded them until #5396 deleted it), which must pass on
 this CPU (`test-x86-encoder` until #5383 deleted it; until #5156 deleted the
@@ -814,7 +814,7 @@ Once every step passed, it uploads its evidence
 (`-evidence-ITEM`): the probe's verdict and CPU, its decision, the target,
 `host-vector 1` (`host_isa.h` took it), the kernels' run, its item and configuration, the
 product it built (item 1) or installed, with its SHA-256, and the suite's pass.
-The `verdict` job (`vector-draw.sh verdict`) requires exactly one passing
+The `verdict` job (`vector-draw.c verdict`) requires exactly one passing
 qualified execution of each item by the candidate its assignment names, item 1
 with the product it built and the others with one they installed. Its summary
 lists every candidate's CPU and decision and every item's configuration,
@@ -835,7 +835,7 @@ draws all passed: re-run all jobs to draw again.
 **Permissions and the race fixture.** Nothing needs write access: every record
 is the run's own artifact, which a fork's pull request can upload too.
 `.github/workflows/vector-claim-race.yml`, on pull requests that change the
-draws (the row workflow, `tools/ci/vector-draw.sh`, the runtime action or its
+draws (the row workflow, `tools/ci/vector-draw.c`, the runtime action or its
 fixtures) or the race fixture and on
 dispatch, runs 16 racers, each on its own runner, as one draw's candidates at
 one instant, through the same script: about half qualify (by a hash of the
@@ -844,7 +844,7 @@ racer and the run), the collector assigns the 4 items of its one configuration
 each assigned item taken by exactly the racer its assignment names, only by a
 qualifying racer, no racer taking two, and min(4, qualifying racers) items
 assigned. Its control round uploads one name from every racer at once and
-reports how many succeeded. `bash tests/ci/vector-draw.sh` tests the script's
+reports how many succeeded. The C fixture `tests/ci/vector-draw.c` tests the tool's
 collector, candidates (reruns among them), a pool's order, the product waits
 (an earlier attempt's product, a rerun builder's, a builder that ended without
 one, an item 1 no draw can assign), request budgets, quota guards, back-off,
@@ -853,13 +853,13 @@ REST services. The PR's `evidence` job
 runs it and `node tests/ci/vector-runtime.cjs`, which verifies the runtime
 wire contract, duplicate/all-attempt semantics, malformed responses,
 completeness bound, secret-safe errors and shell action hand-off.
-`bash tests/ci/hosted-product.sh` tests a vector
+The C fixture `tests/ci/hosted-product.c` tests a vector
 product's install on a qualifying runner and its refusals.
 
 ## CI latency baseline
 
 The hosted-only `CI latency report` workflow runs at 08:37 Europe/Madrid and
-on manual dispatch. Its collector, `tools/ci/timings.sh`, reads Actions
+on manual dispatch. Its collector, `tools/ci/timings-worker.c`, reads Actions
 metadata; `tools/ci/timings.c --accounting` owns phase classification, interval
 accounting and statistics. It covers the integration workflow's PR, queue,
 historical main-push, scheduled and dispatched runs, plus the build,
@@ -1024,7 +1024,7 @@ age as though it were a fresh observation.
 Run the network-free C and API-boundary regressions with:
 
 ```sh
-bash tests/ci/timings.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/timings.c -o /tmp/timings-test && /tmp/timings-test
 ```
 
 The dispatch form accepts `split_at`, `run_limit`, `hosted_capacity`
@@ -1040,11 +1040,11 @@ GITHUB_REPOSITORY=buster14a/buster \
 CI_TIMINGS_SPLIT_AT=2026-11-17T00:00:00Z \
 CI_TIMINGS_SINCE=2026-11-15T00:00:00Z \
 CI_TIMINGS_UNTIL=2026-11-18T00:00:00Z \
-bash tools/ci/timings.sh build/ci-accounting
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o /tmp/timings-worker && /tmp/timings-worker build/ci-accounting
 
 GITHUB_REPOSITORY=buster14a/buster \
 CI_TIMINGS_REPLAY=build/ci-accounting \
-bash tools/ci/timings.sh build/ci-accounting-replay
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o /tmp/timings-worker && /tmp/timings-worker build/ci-accounting-replay
 ```
 
 Replay uses saved JSON and filtered log evidence without network calls;
@@ -1168,11 +1168,11 @@ on 2026-11-10). It works like this:
   drill showed. When it drops a candidate, or rebuilds the entries behind a
   failed one, it deletes the candidate's branch, or points the branch at the
   rebuild when the base is the same. So each candidate's `stale` job
-  (`nightly.sh stale`, which `nightly stale` decides) cancels the workflow's
+  (`nightly-worker.c stale`, which `nightly stale` decides) cancels the workflow's
   unfinished `merge_group` runs whose branch no longer names their commit and
   whose commit isn't on main. A rebuild starts a candidate, so the runs it
   replaces go as it starts. `.github/workflows/cancel-destroyed-queue.yml` also
-  runs `nightly.sh stale` on `merge_group: [destroyed]` (when `reason != 'merged'`)
+  runs `nightly-worker.c stale` on `merge_group: [destroyed]` (when `reason != 'merged'`)
   so a candidate dropped from the end of the queue is cancelled promptly too
   (#4537). The job never gates, a read that fails cancels nothing, and neither
   does a merged run, which may still be uploading its record.
@@ -1180,7 +1180,7 @@ on 2026-11-10). It works like this:
   It passes only when the hosted rows, the fuzz campaigns, the policy job and
   the coverage step all succeeded and the 9700X was skipped. There is no
   documentation exemption.
-  - The coverage step (`nightly.sh coverage`, `nightly coverage`) reads the
+  - The coverage step (`nightly-worker.c coverage`, `nightly coverage`) reads the
     run's own jobs, because a test job's result alone stays green when a shard
     or a row is skipped. It validates every API page and reconciles the
     complete declared job count before emitting facts. An omitted failed
@@ -1213,7 +1213,7 @@ on 2026-11-10). It works like this:
   - `deferred` when the aggregate passed it: its hardware is the window's;
   - `blocked-hosted` when a hosted job failed;
   - `interrupted` otherwise.
-- **Accounting.** `ci-timings.yml`'s daily report (`timings.sh`,
+- **Accounting.** `ci-timings.yml`'s daily report (`timings-worker.c`,
   `timings --accounting`, #2034) samples queue runs separately from other
   events, including unfinished runs and every collected attempt. It reports
   outcomes separately from merged/live/confirmed-invalidated/unknown fate,
@@ -1537,7 +1537,7 @@ native correctness failed can't be probed again, and is reported as
 Until #5156, generated-program quality (c078) compared a probe's `targeted`
 profile, not the snapshot's `nightly` one, and neither it nor the paired SQLite
 checker (c050) compared a pair whose compilers' build recipes differed
-(`build-benchmarks.sh config-id`, `BUSTER_PAIRED_INCOMPARABLE`, #4476).
+(`build-benchmarks config-id`, `BUSTER_PAIRED_INCOMPARABLE`, #4476).
 
 States move between `not-required`, `complete`, `covered`, `moved`,
 `in-flight`, `ready`, `preparing`, `needs-preparation`, `awaiting-pair`,
@@ -1790,7 +1790,7 @@ runners at 10:17, 14:17 and 20:17 Europe/Madrid, and on manual dispatch. Its
 schedule and concurrency group are separate from the coordinator's; a green,
 failed, cancelled or missing coordinator does not decide its result. It reads
 the existing ledger, coverage artifacts and Actions run/job evidence through
-`tools/ci/nightly-observe.sh`; `nightly observe` makes the calendar and verdict
+`tools/ci/nightly-observe.c`; `nightly observe` makes the calendar and verdict
 decisions in C. It dispatches no work, changes no ledger row, and holds no
 hardware lock. Incomplete and unavailable observations remain visible in its
 job result, summary and retained artifacts.
@@ -1995,7 +1995,7 @@ checking comparison of the compiler's own `main.c` and its `-c` compiles, which
 needed more memory than a hosted runner has, went with the C compile path
 (#5156).
 
-`tools/ci/sanitizers.sh` replaces inherited runtime options with a fixed fatal
+`tools/ci/sanitizers.c` replaces inherited runtime options with a fixed fatal
 policy and matching symbolizer. Deliberate faults prove each enabled detector,
 its failure exit code and source symbolization before the full suite starts.
 These proofs use a separate directory. An unconditional report audit rejects
@@ -2006,8 +2006,8 @@ suppression file is used, and every command runs in every row. Reports,
 detector proofs and compile commands are
 retained as workflow artifacts.
 
-Every sanitizer row and fuzz campaign first runs `tools/ci/sanitizers.sh host`,
-after `tools/ci/setup-hosted.sh` and before the build, so that a report caused
+Every sanitizer row and fuzz campaign first runs `tools/ci/sanitizers.c host`,
+after `tools/ci/setup-hosted.c` and before the build, so that a report caused
 by the runner can be traced to its host (#2060). It logs `uname -r`, one CPU's
 model name and `flags` line, the `Seccomp:`, `Seccomp_filters:` and
 `NoNewPrivs:` lines of `/proc/self/status`, `kernel.yama.ptrace_scope`, and the
@@ -2100,7 +2100,7 @@ with origins over `--test`, every corpus and the preamble pool's fixtures) and `
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
 against `buster-wf-cc`). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 7 items
 (21 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
-`tools/ci/sanitizers.sh host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report auditing
+`tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report auditing
 apply as on the linker sanitizer items. The `w1` item builds `wf_gates` with the pinned Clang and runs it whole:
 
 ```sh
@@ -2116,8 +2116,8 @@ coverage](hosted-coverage.md)). The item installs no LLVM static libraries (`BUS
 with clang alone, never the compiler's CMake tree.
 
 Its inputs are the preparation's wavefront bundle (`prepare-hosted-tools.yml`'s `prepare-wavefront` job, beside the
-main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.sh` with `BUSTER_HOSTED_SET=wavefront`):
-the apt closure of setup-hosted.sh's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
+main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.c` with `BUSTER_HOSTED_SET=wavefront`):
+the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), and in its `ci` directory the corpora `fetch-wavefront.sh` reads through their pins (the
 frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
@@ -2238,7 +2238,7 @@ real shared lock between blocks. There is no nested-lock release or new
 priority controller.
 
 Each block uses the existing pinned Clang 23.1.4/toolchain staging,
-`build-benchmarks.sh` CPU-budgeted preparation, explicit `znver5` target and
+`build-benchmarks` CPU-budgeted preparation, explicit `znver5` target and
 AVX-512 eligibility check, and native smoke inventory for both binaries. Base and candidate are built once per block. The existing
 9700X recipes retain their CPU placement, internal repetitions, conditioning,
 reference tools and checks. Both sides run in the same pinned controller
@@ -2329,9 +2329,9 @@ Run the network-free request/selection, workflow-boundary, evidence-replay and
 recipe fixtures locally or in the existing hosted CI glue job:
 
 ```sh
-bash tests/ci/bench-request.sh
-bash tests/ci/bench-run.sh
-bash tests/ci/build-benchmarks.sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-request.c -o /tmp/bench-request-test && /tmp/bench-request-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-run.c -o /tmp/bench-run-test && /tmp/bench-run-test
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o /tmp/evidence-fixtures-test && /tmp/evidence-fixtures-test build-benchmarks
 ```
 
 The first two build their C tools with warnings as errors and exercise malformed

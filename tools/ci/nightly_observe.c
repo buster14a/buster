@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Included by nightly.c. The independent calendar observer (#3627) reads the coordinator's existing ledger and
 // immutable coverage records; it never repairs them, admits work or creates a second completion ledger. The thin
-// nightly-observe.sh collector supplies bounded, per-attempt API facts and receipts. Calendar enumeration is here,
+// nightly-observe.c collector supplies bounded, per-attempt API facts and receipts. Calendar enumeration is here,
 // not inferred from whichever pins, workflow runs or reports happened to survive collection.
 
 #define BUSTER_NIGHTLY_OBSERVER_SINCE "2026-11-07"

@@ -195,7 +195,7 @@ jobs:
                   --base-workflow "$RUNNER_TEMP/base.yml" --workflow "$workflow" --output "$GITHUB_OUTPUT"
           fi
 
-  # What this run may reuse, and whether its 9700X job is admitted (tools/ci/nightly.c through tools/ci/nightly.sh; docs/ci.md,
+  # What this run may reuse, and whether its 9700X job is admitted (tools/ci/nightly.c through tools/ci/nightly-worker.c; docs/ci.md,
   # "Nightly main measurements"). A pull request, draft or ready: never admitted (#2055); its plain hosted rows
   # qualify it, and its merged first-parent state gets native correctness and measurements in the nightly window. A
   # push: its own hosted rows, plain alone in the nightly mode (#2057), which defers its 9700X work to the window; before
@@ -298,11 +298,13 @@ jobs:
           EVIDENCE_SNAPSHOT: ${{ inputs.snapshot }}
           EVIDENCE_OVERRIDE: ${{ inputs.override }}
           EVIDENCE_NIGHTLY: ${{ vars.BUSTER_NIGHTLY }}
-        run: bash tools/ci/nightly.sh evidence "$RUNNER_TEMP/evidence"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          "$RUNNER_TEMP/nightly-worker" evidence "$RUNNER_TEMP/evidence"
 
   # The CI glue's fixtures, on pull requests and merge-queue candidates: the scripts the evidence job, the record job
-  # and the 9700X job run, the hosted vector row's draws (tools/ci/vector-draw.sh) and the setup re-run's decisions on
-  # recorded runs (tools/ci/rerun.sh, .github/workflows/rerun.yml), without network access (tools/ci/nightly.c's own
+  # and the 9700X job run, the hosted vector row's draws (tools/ci/vector-draw.c) and the setup re-run's decisions on
+  # recorded runs (tools/ci/rerun.c, .github/workflows/rerun.yml), without network access (tools/ci/nightly.c's own
   # self-test runs in `changes`). A candidate runs them on main and its pull request merged (#1430). They hold nothing
   # back: the rows start once the evidence job decides, and the required aggregate requires these to have passed
   # (tools/ci/qualification.c's `qualification_evidence`). In the evidence job, before the rows, they held every row
@@ -340,26 +342,27 @@ jobs:
           trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
 
           # Ordered longest-first (LPT) so 4-way execution minimizes tail latency while keeping every fixture identical.
-          # build-scenarios.sh qualify runs here on PRs and merge-queue candidates so policy does not wait 24 s for it.
+          # build-scenarios.c qualify runs here on PRs and merge-queue candidates so policy does not wait 24 s for it.
           fixtures=(
-            'nightly|bash tests/ci/nightly.sh'
-            'bench-request|bash tests/ci/bench-request.sh'
-            'vector-draw|bash tests/ci/vector-draw.sh'
-            'build-scenarios|bash tools/ci/build-scenarios.sh qualify'
-            'campaign|bash tests/ci/campaign.sh'
-            'campaign-transport|bash tests/ci/campaign-transport.sh'
-            'zen5-qualify|bash tests/ci/zen5-qualify.sh'
-            'hosted-offline|bash tests/ci/hosted-offline.sh'
-            'caches|bash tests/ci/caches.sh'
-            'hosted-tools|bash tests/ci/hosted-tools.sh'
-            'hosted-product|bash tests/ci/hosted-product.sh'
-            'bench-run|bash tests/ci/bench-run.sh'
-            'build-benchmarks|bash tests/ci/build-benchmarks.sh'
-            'measurement-bundle|bash tests/ci/measurement-bundle.sh'
-            'parent-objects|bash tests/ci/parent-objects.sh'
-            'rerun|bash tests/ci/rerun.sh'
-            'feedback|bash tests/ci/feedback.sh'
-            'zen5-capabilities|bash tests/ci/zen5-capabilities.sh'
+            'nightly|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-nightly" && "$RUNNER_TEMP/evidence-fixtures-nightly" nightly'
+            'bench-request|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-request.c -o "$RUNNER_TEMP/bench-request-fixtures" && "$RUNNER_TEMP/bench-request-fixtures"'
+            'vector-draw|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-fixtures" && "$RUNNER_TEMP/vector-draw-fixtures"'
+            'build-scenarios|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/build-scenarios.c -o "$RUNNER_TEMP/build-scenarios-fixtures" && "$RUNNER_TEMP/build-scenarios-fixtures" qualify'
+            'campaign|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-run.c -o "$RUNNER_TEMP/campaign-fixtures" && "$RUNNER_TEMP/campaign-fixtures"'
+            'campaign-transport|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-transport.c -o "$RUNNER_TEMP/campaign-transport-fixtures" && "$RUNNER_TEMP/campaign-transport-fixtures"'
+            'zen5-qualify|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify-fixtures" && "$RUNNER_TEMP/zen5-qualify-fixtures"'
+            'hosted-offline|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-fixtures" && "$RUNNER_TEMP/hosted-offline-fixtures"'
+            'caches|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-caches" && "$RUNNER_TEMP/evidence-fixtures-caches" caches'
+            'hosted-tools|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-tools.c -o "$RUNNER_TEMP/hosted-tools-fixtures" && "$RUNNER_TEMP/hosted-tools-fixtures"'
+            'hosted-product|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/hosted-product.c -o "$RUNNER_TEMP/hosted-product-fixtures" && "$RUNNER_TEMP/hosted-product-fixtures"'
+            'bench-run|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/bench-run.c -o "$RUNNER_TEMP/bench-run-fixtures" && "$RUNNER_TEMP/bench-run-fixtures"'
+            'build-benchmarks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/evidence-fixtures.c -o "$RUNNER_TEMP/evidence-fixtures-build" && "$RUNNER_TEMP/evidence-fixtures-build" build-benchmarks'
+            'measurement-bundle|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/measurement-bundle.c -o "$RUNNER_TEMP/measurement-bundle-fixtures" && "$RUNNER_TEMP/measurement-bundle-fixtures"'
+            'parent-objects|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects-fixtures" && "$RUNNER_TEMP/parent-objects-fixtures"'
+            'rerun|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/rerun.c -o "$RUNNER_TEMP/rerun-fixtures" && "$RUNNER_TEMP/rerun-fixtures"'
+            'feedback|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/feedback.c -o "$RUNNER_TEMP/feedback-fixtures" && "$RUNNER_TEMP/feedback-fixtures"'
+            'performance-dev|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/performance-dev.c -o "$RUNNER_TEMP/performance-dev-fixtures" && "$RUNNER_TEMP/performance-dev-fixtures"'
+            'zen5-capabilities|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/zen5-capabilities.c -o "$RUNNER_TEMP/zen5-capabilities-fixtures" && "$RUNNER_TEMP/zen5-capabilities-fixtures"'
             'paired|cc -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror tools/performance/paired.c -lm -o "$RUNNER_TEMP/paired-fixtures" && "$RUNNER_TEMP/paired-fixtures" --self-test'
             'vector-runtime|node tests/ci/vector-runtime.cjs'
           )
@@ -425,7 +428,7 @@ jobs:
           for name in "${names[@]}"; do
               status=$(cat "$run_dir/$name.status" 2>/dev/null || echo missing)
               secs=$(cat "$run_dir/$name.seconds" 2>/dev/null || echo '?')
-              # Plain headers (never nested ::group::, because evidence-fixtures.sh emits its own).
+              # Plain headers (never nested ::group::, because evidence-fixtures.c emits its own).
               printf '\n=== CI glue fixture: %s (status=%s, %ss) ===\n' "$name" "$status" "$secs"
               cat "$run_dir/$name.log" 2>/dev/null || true
               if [ "$status" != 0 ]; then
@@ -457,13 +460,16 @@ jobs:
         run: |
           set -euo pipefail
           export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
-          bash tools/ci/hosted-release.sh verify "$BUSTER_HOSTED_RELEASES" ||
-              bash tools/ci/hosted-release.sh prepare "$BUSTER_HOSTED_RELEASES"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          "$RUNNER_TEMP/hosted-release" verify "$BUSTER_HOSTED_RELEASES" ||
+              "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
           root="$RUNNER_TEMP/buster-hosted-tools"
-          bash tools/ci/install-hosted-tools.sh "$root"
-          version=$(bash tools/ci/hosted-release.sh version llvm)
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-build-tools.c -o "$RUNNER_TEMP/setup-build-tools"
+          BUSTER_SOURCE_ROOT="$PWD" "$RUNNER_TEMP/install-hosted-tools" "$root"
+          version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
-          bash tools/ci/setup-build-tools.sh "$root/build-tools" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/setup-build-tools" "$root/build-tools" >> "$GITHUB_PATH"
       # Each Release compiler translation unit, buster-ld's (src/buster/compiler/buster_ld.c, the same flags) and the
       # wavefront engine's two drivers (tools/wavefront/wf_cc.c and wf_driver.c, with docs/commands/wavefront.md's
       # flags), analyzed at once, one unit per CPU (#5465).
@@ -597,11 +603,13 @@ jobs:
         run: |
           set -euo pipefail
           export BUSTER_HOSTED_RELEASES="$RUNNER_TEMP/hosted-release-inputs"
-          bash tools/ci/hosted-release.sh verify "$BUSTER_HOSTED_RELEASES" ||
-              bash tools/ci/hosted-release.sh prepare "$BUSTER_HOSTED_RELEASES"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          "$RUNNER_TEMP/hosted-release" verify "$BUSTER_HOSTED_RELEASES" ||
+              "$RUNNER_TEMP/hosted-release" prepare "$BUSTER_HOSTED_RELEASES"
           root="$RUNNER_TEMP/buster-hosted-tools"
-          bash tools/ci/install-hosted-tools.sh "$root"
-          version=$(bash tools/ci/hosted-release.sh version llvm)
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          BUSTER_SOURCE_ROOT="$PWD" "$RUNNER_TEMP/install-hosted-tools" "$root"
+          version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
 
       - name: Check out reviewed first-party performance fixtures and acceptance harnesses
@@ -623,7 +631,8 @@ jobs:
           reader_root=build/performance-reader-evidence
           reader_fixture="$reader_root/docs/measurements/performance-format-2026-10-24"
           reader_harness="$reader_root/docs/measurements/performance-first-party-2026-10-25"
-          bash tools/performance/build.sh
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/performance/build.c -o "$RUNNER_TEMP/performance-build"
+          "$RUNNER_TEMP/performance-build"
           build/performance/bmf --self-test
           build/performance/paired --self-test
           build/performance/build-work --self-test
@@ -876,7 +885,7 @@ jobs:
           # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
           # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
           # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
-          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/nightly.sh runs the
+          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/evidence-fixtures.c runs the
           # lines from here to the identity's end against stand-in tools.
           kernel=$(uname -r 2> /dev/null || true)
           microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
@@ -1006,15 +1015,26 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Build the campaign step supervisor
+        run: |
+          mkdir -p "$RUNNER_TEMP/campaign-step-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
+
+
       - name: Open or resume the immutable campaign preparation
         id: campaign_tree
         env:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
-        run: bash tools/ci/campaign.sh prepare-tree
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          "$RUNNER_TEMP/campaign-worker" prepare-tree
 
       - name: Stage official Clang 23.1.4 in the private runner cache
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: bash tools/ci/setup-benchpress.sh
+        shell: campaign-step {0}
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-benchpress.c -o "$RUNNER_TEMP/setup-benchpress"
+          "$RUNNER_TEMP/setup-benchpress"
 
       - name: Download the successfully prepared measurement bundle
         if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')
@@ -1022,7 +1042,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ needs.prepare-zen5.outputs.artifact }}
-        run: bash tools/ci/zen5-bundle.sh download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
+          "$RUNNER_TEMP/zen5-bundle" download "$ARTIFACT" "$RUNNER_TEMP/zen5-download"
 
       - name: Verify the bundle before executing any of its programs
         if: needs.evidence.outputs.bundle == 'qualify' || (env.BUSTER_CAMPAIGN_BUNDLE == 'yes' && steps.campaign_tree.outputs.prepare != 'false')
@@ -1035,16 +1057,17 @@ jobs:
           BUSTER_BUNDLE_BASE: none
         run: |
           set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-bundle.c -o "$RUNNER_TEMP/zen5-bundle"
           arguments=("$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed")
           if [ "$BUSTER_CAMPAIGN_BUNDLE" = yes ]; then
-              bash tools/ci/zen5-bundle.sh install-runtime "${arguments[@]}" "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
+              "$RUNNER_TEMP/zen5-bundle" install-runtime "${arguments[@]}" "$BUSTER_CAMPAIGN_TREE" "$BUSTER_CAMPAIGN_DIRECTORY/bundle-runtime"
               rm -rf -- "$RUNNER_TEMP/zen5-download" "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-installed.verification.tsv"
           else
-              bash tools/ci/zen5-bundle.sh install "${arguments[@]}"
+              "$RUNNER_TEMP/zen5-bundle" install "${arguments[@]}"
           fi
 
       - name: Require the complete native vector feature set
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           # host_isa.h refuses a target without every feature its predicate names (#2924).
           if ! clang -march="$BUSTER_HOST_ARCH" -Isrc -E -include src/buster/compiler/host_isa.h -x c /dev/null -o /dev/null; then
@@ -1058,8 +1081,10 @@ jobs:
         id: compiler_builds
         # Under the physical-core budget's supervisor, which finishes every process before measurements. See
         # docs/ci-builds.md.
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: bash tools/ci/build-benchmarks.sh
+        shell: campaign-step {0}
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/build-benchmarks.c -o "$RUNNER_TEMP/build-benchmarks"
+          "$RUNNER_TEMP/build-benchmarks"
 
       - name: Capture hosted and host-built compiler behavior under the existing lock
         if: needs.evidence.outputs.bundle == 'qualify'
@@ -1070,8 +1095,10 @@ jobs:
           BUSTER_REFERENCE_PREPARATION_SECONDS: ${{ steps.compiler_builds.outputs.preparation_seconds }}
         # Compare against the campaign's source and binaries, including a resumed preparation. The artifact stays
         # in this job's temporary directory; campaign-step gives the capture its own persistent scratch directory.
-        shell: bash tools/ci/campaign-step.sh {0}
-        run: bash tools/ci/zen5-qualify.sh capture "$BUNDLE" "$CAPTURE"
+        shell: campaign-step {0}
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify"
+          "$RUNNER_TEMP/zen5-qualify" capture "$BUNDLE" "$CAPTURE"
 
       - name: Preserve complete or interrupted bundle qualification evidence
         if: ${{ always() && needs.evidence.outputs.bundle == 'qualify' }}
@@ -1089,7 +1116,7 @@ jobs:
         # Backlog states with exact full vector evidence run the measured binary's smoke. All other admitted
         # states run the complete inventory. Both must pass before any measurement.
         if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           # The record tells a correctness failure here (started, never passed) from a measurement's after it.
           printf 'native=started\n' >> "$GITHUB_OUTPUT"
@@ -1107,7 +1134,9 @@ jobs:
         env:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
           BUSTER_CAMPAIGN_NATIVE: ${{ steps.native.outputs.native }}
-        run: bash tools/ci/campaign.sh save
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          "$RUNNER_TEMP/campaign-worker" save
 
       - name: Retain immutable campaign preparation
         if: always()
@@ -1202,7 +1231,7 @@ jobs:
           # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
           # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
           # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
-          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/nightly.sh runs the
+          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/evidence-fixtures.c runs the
           # lines from here to the identity's end against stand-in tools.
           kernel=$(uname -r 2> /dev/null || true)
           microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
@@ -1328,17 +1357,28 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Build the campaign step supervisor
+        run: |
+          mkdir -p "$RUNNER_TEMP/campaign-step-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
+
+
       - name: Use the runner's verified input cache for this block
         run: printf 'BUSTER_CI_CACHE=%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci" >> "$GITHUB_ENV"
 
       - name: Stage the pinned toolchain from its verified cache
-        run: bash tools/ci/setup-benchpress.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-benchpress.c -o "$RUNNER_TEMP/setup-benchpress"
+          "$RUNNER_TEMP/setup-benchpress"
 
       - name: Verify the prepared tree and begin only an incomplete block
         id: campaign_begin
         env:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
-        run: bash tools/ci/campaign.sh begin "$BUSTER_CAMPAIGN_BLOCK"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          "$RUNNER_TEMP/campaign-worker" begin "$BUSTER_CAMPAIGN_BLOCK"
 
       - name: Benchmark the lanes
         id: c013
@@ -1346,7 +1386,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c013
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: ./build/compiler benchmark-lanes
 
       - name: Benchmark the import path
@@ -1354,7 +1394,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',import,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c020
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-import
@@ -1364,7 +1404,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',executable,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c022
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-executable
@@ -1376,7 +1416,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.foreign != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c024
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign --linkers
@@ -1387,7 +1427,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.foreign == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c025
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign
@@ -1397,7 +1437,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign-strings,')) }}
         env:
           BUSTER_CAMPAIGN_CASE: c026
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign-strings --counts 64,4096 --runs 3
@@ -1411,7 +1451,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c027
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-link --cpus "$cpu" --no-linker-fork
@@ -1423,7 +1463,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
         env:
           BUSTER_CAMPAIGN_CASE: c028
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-link --cpus "$cpu" --linkers link-foreign
@@ -1435,7 +1475,7 @@ jobs:
         if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines != 'false') }}
         env:
           BUSTER_CAMPAIGN_CASE: c029
-        shell: bash tools/ci/campaign-step.sh {0}
+        shell: campaign-step {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-floors --cpu "$cpu"
@@ -1450,7 +1490,8 @@ jobs:
           BUSTER_CAMPAIGN_CHECKOUT: ${{ steps.campaign_checkout.outcome }}
         run: |
           if [ "$BUSTER_CAMPAIGN_CHECKOUT" = success ]; then
-              bash tools/ci/campaign.sh finish "$BUSTER_CAMPAIGN_BLOCK" "$BUSTER_CAMPAIGN_OUTCOMES"
+              clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+              "$RUNNER_TEMP/campaign-worker" finish "$BUSTER_CAMPAIGN_BLOCK" "$BUSTER_CAMPAIGN_OUTCOMES"
           else
               # Window/host refusal precedes checkout. Record it without executing a stale workspace's controller.
               mkdir -p "$RUNNER_TEMP/campaign-block"
@@ -1502,7 +1543,9 @@ jobs:
 
       - name: Verify complete campaign coverage on the hosted runner
         id: campaign_collect
-        run: bash tools/ci/campaign.sh collect "$RUNNER_TEMP/campaign-evidence"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
+          "$RUNNER_TEMP/campaign-worker" collect "$RUNNER_TEMP/campaign-evidence"
 
       - name: Name the measures that moved past their band
         # #4428: the campaign's moves, its cases' `BUSTER_MOVE` lines, for the coverage record.
@@ -1548,7 +1591,8 @@ jobs:
           BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}
         run: |
           set -o pipefail
-          bash tools/ci/zen5-qualify.sh report "$RUNNER_TEMP/zen5-qualification" | tee "$RUNNER_TEMP/zen5-qualification-report.tsv" >> "$GITHUB_STEP_SUMMARY"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/zen5-qualify.c -o "$RUNNER_TEMP/zen5-qualify"
+          "$RUNNER_TEMP/zen5-qualify" report "$RUNNER_TEMP/zen5-qualification" | tee "$RUNNER_TEMP/zen5-qualification-report.tsv" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain the report and differences for the rollout review
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1582,6 +1626,27 @@ jobs:
           filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
           persist-credentials: false
 
+      # A custom workflow shell is resolved from PATH, not the checkout directory. Build the campaign's supervisor
+      # into a directory added to GITHUB_PATH and exercise it through an actual shell: field on this hosted runner,
+      # as the campaign preparation and measurement jobs do.
+      - name: Build the campaign step supervisor for PATH resolution
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/campaign-step-bin"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/campaign-step.c -o "$RUNNER_TEMP/campaign-step-bin/campaign-step"
+          printf '%s\n' "$RUNNER_TEMP/campaign-step-bin" >> "$GITHUB_PATH"
+
+      - name: Exercise the campaign step supervisor through a workflow shell
+        shell: campaign-step {0}
+        env:
+          BUSTER_CAMPAIGN_TREE: ${{ github.workspace }}
+          BUSTER_CAMPAIGN_DIRECTORY: ${{ runner.temp }}/campaign-step-smoke
+        run: |
+          test "$PWD" = "$BUSTER_CAMPAIGN_TREE"
+          test "$RUNNER_TEMP" = "$BUSTER_CAMPAIGN_DIRECTORY/prepare-tmp"
+          mkdir -p "$RUNNER_TEMP"
+          printf 'campaign-step shell smoke\n' > "$RUNNER_TEMP/smoke.txt"
+
       - name: Keep measurement evidence in buster-performance
         shell: bash
         run: |
@@ -1593,11 +1658,13 @@ jobs:
               exit 1
           fi
 
-      # Pull requests and merge-queue candidates run build-scenarios.sh qualify inside the parallel `glue` job so
+      # Pull requests and merge-queue candidates run build-scenarios.c qualify inside the parallel `glue` job so
       # `policy` does not hold back `test` or `fuzz` by ~24 s; scheduled and dispatched runs still qualify here.
       - name: Qualify pinned build scenarios and receipt controls
         if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
-        run: bash tools/ci/build-scenarios.sh qualify
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/build-scenarios.c -o "$RUNNER_TEMP/build-scenarios"
+          "$RUNNER_TEMP/build-scenarios" qualify
 
       # The guide budget, in the required contexts, so that no separate required check is needed.
       - name: Keep automatically loaded instructions bounded
@@ -1713,8 +1780,8 @@ jobs:
           trap 'rm -rf -- "$run_dir" "$tmp_root"' EXIT
 
           checks=(
-            'git-hooks|sh .githooks/test-sign-off.sh'
-            'tailnet-hook|bash .claude/hooks/test-join-tailnet.sh'
+            'git-hooks|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .githooks/test-sign-off.c -o "$RUNNER_TEMP/test-sign-off-fixtures" && "$RUNNER_TEMP/test-sign-off-fixtures"'
+            'tailnet-hook|clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .claude/hooks/test-join-tailnet.c -o "$RUNNER_TEMP/join-tailnet-fixtures" && "$RUNNER_TEMP/join-tailnet-fixtures"'
           )
 
           idx=0
@@ -1768,7 +1835,7 @@ jobs:
   # pull request is dequeued, or the entry ahead fails) or rebuilds it, it deletes the candidate's branch or points it
   # at the rebuild, and the old run would burn the whole contract. So each candidate, as it starts, cancels the
   # workflow's unfinished merge-queue runs whose branch no longer names their commit and whose commit isn't on main
-  # (tools/ci/nightly.sh's `stale`; nightly.c decides). A rebuild is a new candidate, so the runs it replaces go as it
+  # (tools/ci/nightly-worker.c's `stale`; nightly.c decides). A rebuild is a new candidate, so the runs it replaces go as it
   # starts. A failed read cancels nothing, and this job never gates the candidate.
   stale:
     name: Cancel invalidated merge-queue candidates
@@ -1790,7 +1857,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci/nightly.sh stale "$RUNNER_TEMP/stale"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          "$RUNNER_TEMP/nightly-worker" stale "$RUNNER_TEMP/stale"
 
   # A merge-queue candidate stops at its first failure (#1430, the owner's choice on 2026-11-12), but GitHub's fail-fast
   # works within one matrix alone: after a row failed, the aggregate still waited for the fuzz campaigns (about 21
@@ -1928,7 +1997,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           AUXILIARY: ${{ needs.changes.outputs.auxiliary }}
-        run: bash tools/ci/nightly.sh coverage "$RUNNER_TEMP/coverage"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          "$RUNNER_TEMP/nightly-worker" coverage "$RUNNER_TEMP/coverage"
       - name: Require hosted and native correctness before successful qualification
         if: ${{ !cancelled() }}
         env:
@@ -2020,7 +2091,9 @@ jobs:
           # gates paired with its first parent, so that the coordinator reads a backlog run with a base as a probe.
           RECORD_MOVES: ${{ needs.benchmarks.outputs.moves }}
           RECORD_PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '') && needs.evidence.outputs.paired_base || '' }}
-        run: bash tools/ci/nightly.sh record "$RUNNER_TEMP/coverage-record"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          "$RUNNER_TEMP/nightly-worker" record "$RUNNER_TEMP/coverage-record"
 
       - name: Keep the coverage record
         if: ${{ !cancelled() && steps.record.outcome == 'success' }}

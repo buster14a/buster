@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The decisions of main's nightly measurement backlog (#1207), as one fail-closed tool that both workflows run:
 // .github/workflows/9700x.yml's `evidence` and `record` jobs and its 9700X job's window step, and
-// .github/workflows/nightly-backfill.yml's coordinator (tools/ci/nightly.sh is the API and git glue around it).
+// .github/workflows/nightly-backfill.yml's coordinator (tools/ci/nightly-worker.c is the API and git glue around it).
 //
 //   nightly window --now EPOCH --bound SECONDS [--override REASON]   02:00-08:00 Europe/Madrid admission
 //   nightly window-times --now EPOCH                                  the cycle's date, window start and deadline
@@ -20,7 +20,7 @@
 //                                                                     independent closed-calendar-cycle observation
 //   nightly --self-test [--root DIR]
 //
-// FACTS are tab-separated lines that tools/ci/nightly.sh extracts from the Actions API with jq: `run`, `job` and `pr`
+// FACTS are tab-separated lines that tools/ci/nightly-worker.c extracts from the Actions API with jq: `run`, `job` and `pr`
 // lines (nightly_facts_parse). A record is one run's `key<TAB>value` lines in nightly_record_keys' order, written by
 // its `record` job and uploaded as the coverage-record-ATTEMPT artifact; the ledger is the coordinator's rows, one per
 // harvested run attempt and one per cycle's pinned snapshot. Every input is data: each field is checked against its
@@ -652,7 +652,7 @@ static long nightly_eu_offset(int64_t utc)
     return utc >= edges[0] && utc < edges[1] ? 7200 : 3600;
 }
 
-// --- Facts: the Actions API's runs, jobs and pull requests, as nightly.sh's jq writes them ---
+// --- Facts: the Actions API's runs, jobs and pull requests, as nightly-worker.c's jq writes them ---
 
 typedef struct NightlyRun NightlyRun;
 struct NightlyRun

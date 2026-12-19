@@ -1,7 +1,7 @@
-# The fixtures of tests/ci/rerun.sh (#2276): tests/ci/rerun/NAME.json, recorded on 2026-11-11 by tests/ci/rerun/record.sh
+# The fixtures of tests/ci/rerun.c (#2276): tests/ci/rerun/NAME.json, recorded on 2026-11-11 by tests/ci/rerun.c --record
 # from buster14a/buster's run RUN, attempt ATTEMPT, an EVENT run of 9700x.yml ("Tests and Zen 5 benchmarks"), but for
 # `timeout`; the decision tools/ci/rerun.c must reach; and what the run shows. NAME.expected and NAME.md are the
-# classifier's report and Markdown for it, which `bash tests/ci/rerun.sh --update` writes.
+# classifier's report and Markdown for it, which `tests/ci/rerun.c --update` writes.
 # name	run	attempt	event	decision	what
 outage-push	43033518877	1	push	rerun	#2194's merge, in the DNS outage of 2026-11-11: the portable row's build and the native row's shards failed in setup-hosted.sh's apt-get, the portable row's shards for want of the build's product; no test ran. Recorded 20 jobs a page: two pages.
 outage-pull-request	43032684469	1	pull_request	rerun	A pull request's run in the same outage: a vector candidate failed in setup, fail-fast cancelled the others in setup or before they started, and the vector verdict and the required aggregate followed.

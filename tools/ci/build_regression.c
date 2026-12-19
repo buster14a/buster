@@ -150,6 +150,7 @@ static char release[BUSTER_REGRESSION_PATH];
 static char debug[BUSTER_REGRESSION_PATH];
 static char develop[BUSTER_REGRESSION_PATH];
 static char ninja_log[PATH_MAX];
+static char session_toolchain_tool[PATH_MAX];
 // The source a check edits, a unit of its own that Develop builds too, and its copy, which is put back however the
 // program ends.
 static const char* const edited_unit = "src/buster/compiler/floors_benchmark.c";
@@ -2226,12 +2227,34 @@ static void capture_last_line(char* const* argv, char* line, size_t size)
 // CI's toolchain, which build.sh builds with unless BUSTER_TOOLCHAIN=path (docs/commands/build.md, "The toolchain"),
 // first on this program's PATH too, so that the trees it configures itself (the flags' fresh trees, the presets) use
 // the clang build.sh's do: a preset configured with another would start build.sh's tree afresh.
+static void ensure_session_toolchain(void)
+{
+    if (session_toolchain_tool[0] == 0)
+    {
+        snprintf(session_toolchain_tool, sizeof(session_toolchain_tool), "%s/session-toolchain", work);
+        char log[PATH_MAX];
+        snprintf(log, sizeof(log), "%s/session-toolchain-build.log", work);
+        char* compile[] = {
+            "clang", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-strict-aliasing",
+            "tools/ci/session-toolchain.c", "-o", session_toolchain_tool, 0
+        };
+        if (run(log, 0, compile) != 0)
+        {
+            fputs(read_file(log).data, stderr);
+            fail("can't compile tools/ci/session-toolchain.c");
+        }
+    }
+}
+
 static void align_toolchain(void)
 {
     const char* setting = getenv("BUSTER_TOOLCHAIN");
     if (setting == 0 || setting[0] == 0 || strcmp(setting, "ci") == 0)
     {
-        char* identity_argv[] = { "bash", "tools/ci/session-toolchain.sh", "identity", 0 };
+        ensure_session_toolchain();
+        char source_env[PATH_MAX + 32];
+        snprintf(source_env, sizeof(source_env), "BUSTER_SOURCE_ROOT=%s", root);
+        char* identity_argv[] = { "env", source_env, session_toolchain_tool, "identity", 0 };
         char* version_argv[] = { "sh", "-c", "clang --version 2> /dev/null | head -n 1", 0 };
         char identity[512];
         char version[512];
@@ -2239,7 +2262,7 @@ static void align_toolchain(void)
         capture_line(version_argv, version, sizeof(version));
         if (strcmp(identity, version) != 0)
         {
-            char* stage_argv[] = { "bash", "tools/ci/session-toolchain.sh", "stage", 0 };
+            char* stage_argv[] = { "env", source_env, session_toolchain_tool, "stage", 0 };
             char directories[4 * PATH_MAX];
             capture_last_line(stage_argv, directories, sizeof(directories));
             const char* path = getenv("PATH");
@@ -2269,6 +2292,37 @@ static void align_toolchain(void)
 // staging's last step. A stand-in plays the release there: a clang that reports the release's identity and runs the
 // real one, beside the real CMake and Ninja, in a cache of its own. Each run has a curl that fails, so that a wrong
 // decision to stage fails at once rather than downloading the release.
+static void format_text(char* out, size_t capacity, const char* format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(out, capacity, format, arguments);
+    va_end(arguments);
+    if (length < 0 || (size_t)length >= capacity)
+    {
+        fail("formatted path or command too long");
+    }
+}
+
+static void link_bootstrap_tool(const char* directory, const char* name, const char* command_name)
+{
+    char which_command[128];
+    format_text(which_command, sizeof(which_command), "command -v %s", command_name);
+    char* which_argv[] = { "sh", "-c", which_command, 0 };
+    char target[PATH_MAX];
+    capture_line(which_argv, target, sizeof(target));
+    if (target[0] == 0)
+    {
+        fail("the GCC bootstrap fixture needs %s on PATH", command_name);
+    }
+    char link_path[PATH_MAX + 64];
+    format_text(link_path, sizeof(link_path), "%s/%s", directory, name);
+    if (symlink(target, link_path) != 0)
+    {
+        fail("can't link %s into the GCC bootstrap fixture", command_name);
+    }
+}
+
 static void check_toolchain(void)
 {
     char log[PATH_MAX];
@@ -2281,8 +2335,11 @@ static void check_toolchain(void)
         fail("BUSTER_TOOLCHAIN=bogus wasn't refused");
     }
 
+    ensure_session_toolchain();
+    char source_env[PATH_MAX + 32];
+    snprintf(source_env, sizeof(source_env), "BUSTER_SOURCE_ROOT=%s", root);
     char identity[512];
-    char* identity_argv[] = { "bash", "tools/ci/session-toolchain.sh", "identity", 0 };
+    char* identity_argv[] = { "env", source_env, session_toolchain_tool, "identity", 0 };
     capture_line(identity_argv, identity, sizeof(identity));
     char real_clang[PATH_MAX];
     char real_cmake[PATH_MAX];
@@ -2318,12 +2375,12 @@ static void check_toolchain(void)
     // linkers').
     char staged_home[PATH_MAX + 32];
     snprintf(staged_home, sizeof(staged_home), "XDG_CACHE_HOME=%s", staged_cache);
-    const char* const staged_environment[] = { staged_home, 0 };
-    char* layout_argv[] = { "bash", "tools/ci/session-toolchain.sh", "layout", 0 };
+    const char* const staged_environment[] = { staged_home, source_env, 0 };
+    char* layout_argv[] = { session_toolchain_tool, "layout", 0 };
     if (run(log, staged_environment, layout_argv) != 0)
     {
         fputs(read_file(log).data, stderr);
-        fail("session-toolchain.sh layout failed");
+        fail("session-toolchain layout failed");
     }
     Text layout = read_file(log);
     char* root = layout.data;
@@ -2332,7 +2389,7 @@ static void check_toolchain(void)
     char* end = directories != 0 ? strchr(directories + 1, '\n') : 0;
     if (end == 0)
     {
-        fail("session-toolchain.sh layout didn't print a root, a key and directories: %s", layout.data);
+        fail("session-toolchain layout didn't print a root, a key and directories: %s", layout.data);
     }
     *key++ = 0;
     *directories++ = 0;
@@ -2342,7 +2399,7 @@ static void check_toolchain(void)
     char* linkers = llvm != 0 ? strchr(llvm + 1, ':') : 0;
     if (linkers == 0)
     {
-        fail("session-toolchain.sh layout's directories aren't three: %s", directories);
+        fail("session-toolchain layout's directories aren't three: %s", directories);
     }
     *llvm++ = 0;
     *linkers++ = 0;
@@ -2387,7 +2444,7 @@ static void check_toolchain(void)
         fputs(read_file(log).data, stderr);
         fail("build.sh didn't take PATH's release clang as it was");
     }
-    char* staged_anything[] = { "find", empty_cache, "-mindepth", "1", "-print", "-quit", 0 };
+    char* staged_anything[] = { "find", empty_cache, "-mindepth", "1", "!", "-path", "*/ci-tools/*", "!", "-type", "d", "-print", "-quit", 0 };
     Text left = capture(staged_anything);
     if (left.length != 0)
     {
@@ -2420,6 +2477,53 @@ static void check_toolchain(void)
     }
     free(layout.data);
     pass("BUSTER_TOOLCHAIN refuses unknown values; CI's toolchain is PATH's release as it is, or else the staged one once marked");
+
+    // An empty cache with GCC on PATH and no Clang: build.sh selects the bootstrap compiler and passes it to every
+    // helper session-toolchain.c compiles, so staging gets through compiling hosted-release to acquisition; the failing
+    // curl stops it before any download.
+    char gcc_bin[PATH_MAX];
+    char gcc_cache[PATH_MAX];
+    format_text(gcc_bin, sizeof(gcc_bin), "%s/toolchain-gcc-bin", work);
+    format_text(gcc_cache, sizeof(gcc_cache), "%s/toolchain-gcc-cache", work);
+    if (mkdir(gcc_bin, 0755) != 0 || mkdir(gcc_cache, 0755) != 0)
+    {
+        fail("can't make the GCC bootstrap fixture's directories");
+    }
+    link_bootstrap_tool(gcc_bin, "cc", "gcc");
+    link_bootstrap_tool(gcc_bin, "gcc", "gcc");
+    static const char* const bootstrap_tools[] = {
+        "bash", "cat", "dirname", "mkdir", "mktemp", "rm", "mv", "as", "ld", "zstd", "tar", "sha256sum", "flock", "sleep"
+    };
+    for (uint32_t i = 0; i < sizeof(bootstrap_tools) / sizeof(bootstrap_tools[0]); i += 1)
+    {
+        link_bootstrap_tool(gcc_bin, bootstrap_tools[i], bootstrap_tools[i]);
+    }
+    char gcc_curl[PATH_MAX + 64];
+    format_text(gcc_curl, sizeof(gcc_curl), "%s/curl", gcc_bin);
+    write_file(gcc_curl, "#!/bin/sh\necho 'curl: the GCC bootstrap fixture downloads nothing' >&2\nexit 6\n", 0755);
+    char gcc_path[PATH_MAX + 32];
+    char gcc_home[PATH_MAX + 64];
+    format_text(gcc_path, sizeof(gcc_path), "PATH=%s", gcc_bin);
+    format_text(gcc_home, sizeof(gcc_home), "XDG_CACHE_HOME=%s", gcc_cache);
+    const char* const gcc_environment[] = { "BUSTER_TOOLCHAIN=ci", gcc_path, gcc_home, 0 };
+    char* gcc_build[] = { "./build.sh", "--config", "Release", 0 };
+    if (run(log, gcc_environment, gcc_build) == 0)
+    {
+        fputs(read_file(log).data, stderr);
+        fail("build.sh with GCC on PATH and no Clang built a compiler through a download-free fixture");
+    }
+    Text gcc_log = read_file(log);
+    char helper_path[PATH_MAX + 64];
+    format_text(helper_path, sizeof(helper_path), "%s/buster/ci-tools/hosted-release", gcc_cache);
+    if (strstr(gcc_log.data, "couldn't compile hosted-release") != 0 ||
+        strstr(gcc_log.data, "couldn't acquire the release inputs") == 0 || access(helper_path, X_OK) != 0)
+    {
+        fputs(gcc_log.data, stderr);
+        free(gcc_log.data);
+        fail("build.sh with GCC on PATH and no Clang didn't reach acquisition with a compiled hosted-release helper");
+    }
+    free(gcc_log.data);
+    pass("an empty cache with GCC on PATH and no Clang compiles the staging helpers");
 }
 
 static void check_failures(void)
@@ -3929,7 +4033,7 @@ static void build_release(void)
 }
 
 // The full run, in its order, and the item of build.yml's regressions row (drawn.yml's r1 to r3,
-// tools/ci/vector-draw.sh) that runs each step under --shard K/3: 0 for every item. An item runs its own steps in this
+// tools/ci/vector-draw.c) that runs each step under --shard K/3: 0 for every item. An item runs its own steps in this
 // order, so every check runs once over the three, and a step that one before it set up keeps its item (#4618). In
 // merge-queue run 49324264206, before #5156 deleted the C compile path's units and the self-built checks, the full run
 // took 1,624 s on one runner: the fixtures 24 s; the fresh tree, clean --all, the incremental checks (a fresh Release

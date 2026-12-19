@@ -13,7 +13,7 @@
 #   ./build.sh shifts [--config C] [--jobs N] DIRECTORY SOURCE SHIFT...
 #
 # It builds with CI's toolchain, the official LLVM release, CMake and Ninja that tools/ci/hosted-tools.lock pins: PATH's
-# when its clang is the release's, or else tools/ci/session-toolchain.sh's, staged once in the user's cache (#2628);
+# when its clang is the release's, or else tools/ci/session-toolchain.c's, staged once in the user's cache (#2628);
 # BUSTER_TOOLCHAIN=path builds with PATH's as found.
 #
 # A build configures build/cmake/VARIANT, Ninja Multi-Config's tree for the BUSTER_* environment's host ISA,
@@ -68,7 +68,7 @@ now()
     printf -v "$1" %s "${EPOCHREALTIME//[!0-9]/}"
 }
 
-# Optional receipts for tools/performance/dev.sh. The caller supplies a new results
+# Optional receipts for tools/performance/dev.c. The caller supplies a new results
 # directory. Sample phases in this process so tree and publication waits are visible.
 timings="${BUSTER_BUILD_TIMINGS_DIR:-}"
 phase()
@@ -152,8 +152,31 @@ esac
 
 # The toolchain (#2628): CI's unless BUSTER_TOOLCHAIN=path, which takes PATH's as found. CI's is the official LLVM
 # release, CMake and Ninja that tools/ci/hosted-tools.lock pins: PATH's when its clang is the release's (CI's own setup
-# puts them first), or else tools/ci/session-toolchain.sh's, staged once in the user's cache and put first on PATH.
-toolchain_identity="$(bash "$root/tools/ci/session-toolchain.sh" identity)" || die "can't read CI's toolchain from tools/ci/hosted-tools.lock"
+# puts them first), or else tools/ci/session-toolchain.c's, staged once in the user's cache and put first on PATH.
+# Its C helpers compile with the bootstrap compiler selected here: cc when present, else clang.
+bootstrap_compiler="$(command -v cc || command -v clang || true)"
+if [ -n "$bootstrap_compiler" ]; then
+    export BUSTER_BOOTSTRAP_COMPILER="$bootstrap_compiler"
+fi
+session_toolchain()
+{
+    local source="$root/tools/ci/session-toolchain.c" output temp
+    output="${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci-tools/session-toolchain"
+    if [ ! -x "$output" ] || [ "$source" -nt "$output" ]; then
+        [ -n "$bootstrap_compiler" ] || return 1
+        mkdir -p -- "${output%/*}" || return 1
+        temp="$(mktemp "${output%/*}/.session-toolchain.XXXXXXXX")" || return 1
+        rm -f -- "$temp"
+        if ! "$bootstrap_compiler" -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$source" -o "$temp"; then
+            rm -f -- "$temp"
+            return 1
+        fi
+        mv -f -- "$temp" "$output" || return 1
+    fi
+    printf '%s\n' "$output"
+}
+toolchain_tool="$(session_toolchain)" || die "can't compile tools/ci/session-toolchain.c"
+toolchain_identity="$(BUSTER_SOURCE_ROOT="$root" "$toolchain_tool" identity)" || die "can't read CI's toolchain from tools/ci/hosted-tools.lock"
 # The first line of $1's --version, or nothing.
 first_line()
 {
@@ -164,7 +187,7 @@ first_line()
 case "${BUSTER_TOOLCHAIN:-ci}" in
     ci)
         if [ "$(first_line clang)" != "$toolchain_identity" ]; then
-            directories="$(bash "$root/tools/ci/session-toolchain.sh" stage)" || die "can't stage CI's toolchain; BUSTER_TOOLCHAIN=path builds with PATH's"
+            directories="$(BUSTER_SOURCE_ROOT="$root" "$toolchain_tool" stage)" || die "can't stage CI's toolchain; BUSTER_TOOLCHAIN=path builds with PATH's"
             PATH="$directories:$PATH"
             [ "$(first_line clang)" = "$toolchain_identity" ] || die "the staged clang isn't CI's ($toolchain_identity)"
         fi
@@ -404,7 +427,7 @@ tools="$(command -v nm llvm-nm llvm-split llvm-objcopy readelf llvm-readelf wild
 # another file, or a file replaced in place, configures again (#4212). PATH's linkers and an absolute BUSTER_LINKER, by
 # the file each resolves to and its size and modification time; none of them runs. Not by device or inode: CI unpacks
 # the same tools on each runner, with their times, and a shard checks that the product it installs, built on another
-# runner, has its own configuration (tools/ci/hosted-product.sh).
+# runner, has its own configuration (tools/ci/hosted-product.c).
 linker_files=()
 while IFS= read -r linker_file; do
     linker_files+=("$linker_file")

@@ -2,14 +2,14 @@ name: Drawn AVX-512 job
 
 # A job that builds the compiler for its runner's CPU, or runs code built for it, on a GitHub-hosted runner: since the
 # compiler's host is AVX-512 alone (#2924), only some hosted CPUs run it (41 to 59%), so the job draws its runner as the
-# hosted correctness rows do (docs/ci.md, "The vector row"; tools/ci/vector-draw.sh). Each candidate of a draw probes
+# hosted correctness rows do (docs/ci.md, "The vector row"; tools/ci/vector-draw.c). Each candidate of a draw probes
 # its own CPU first (tools/ci/vector-probe.c) and publishes its verdict; the draw's collector, one job, assigns the
 # job's items to the qualifying candidates by rank; a candidate runs the item it was assigned, and the others end within
 # seconds, successfully, as redraws. 3 candidates per item in the first draw, then 4, 5 and 5 per item still missing; 4
 # draws are unrolled here, each with its collector, and the verdict requires one passing qualified execution of each
 # item: an item without a holder after the last fails it as incomplete, not as a test failure.
 #
-# The job is its caller's `row` input, a row of tools/ci/vector-draw.sh's table, whose name is its records' and its
+# The job is its caller's `row` input, a row of tools/ci/vector-draw.c's table, whose name is its records' and its
 # jobs': `regressions` (build.yml's, three items, each a shard of build_regression.c's checks; #4618), `fuzz`
 # (9700x.yml's three campaigns, one item that runs them in one tree) and `wavefront` (9700x.yml's wavefront gates: w1,
 # that runs tools/wavefront/wf_gates.c's nine gates, #5466; and, where the caller's `configurations` adds them, m1 and
@@ -20,7 +20,7 @@ on:
   workflow_call:
     inputs:
       row:
-        description: The job, a row of tools/ci/vector-draw.sh's table (regressions, fuzz or wavefront)
+        description: The job, a row of tools/ci/vector-draw.c's table (regressions, fuzz or wavefront)
         type: string
         required: true
       hosted-tools:
@@ -80,7 +80,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             tools/ci/vector-probe.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
@@ -89,7 +89,9 @@ jobs:
       # predicate names. A runner that doesn't qualify publishes its verdict and ends, successfully, as a redraw.
       - name: Probe this runner's CPU for the explicit vector target
         id: probe
-        run: bash .vector-draw-script/tools/ci/vector-draw.sh probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
+        run: |
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+          "$RUNNER_TEMP/vector-draw-bin" probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
 
       # The verdict's artifact, which the draw's collector counts: an artifact's name is no claim, so the candidates
       # publish their verdicts and the collector, one job, assigns the items.
@@ -112,8 +114,7 @@ jobs:
           VERDICT: ${{ steps.probe.outputs.verdict }}
         with:
           script: |
-            cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
-            bash "$RUNNER_TEMP/vector-draw.sh" take "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE" "$VERDICT" "$RUNNER_TEMP/vector-draw/record"
+            "$RUNNER_TEMP/vector-draw-bin" take "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE" "$VERDICT" "$RUNNER_TEMP/vector-draw/record"
             cat "$RUNNER_TEMP/vector-draw/record"
 
       # Every candidate's record, which the verdict reports: its CPU, the probe's verdict and its decision.
@@ -142,7 +143,7 @@ jobs:
                   ;;
               # The wavefront gates build with clang alone, for the explicit vector target, never the compiler's CMake
               # tree, so LLVM's static libraries stay in the archive (#5466). A sanitizer item's configuration is its
-              # sanitizer (#5467), whose detector tools/ci/sanitizers.sh probes.
+              # sanitizer (#5467), whose detector tools/ci/sanitizers.c probes.
               wavefront)
                   settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)
                   if [ "$BUSTER_DRAW_CONFIGURATION" != wavefront ]; then settings+=("BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION"); fi
@@ -170,7 +171,9 @@ jobs:
 
       - name: Install official Clang 23.1.4 and test tools
         if: env.BUSTER_SHARD != ''
-        run: bash tools/ci/setup-hosted.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
 
       # --- The build's regressions (build.yml) ---
       # Each item runs its shard of the checks (#4618): r1 the fresh tree's, incremental, configuration, failure, preset
@@ -195,13 +198,16 @@ jobs:
       - name: Report sanitizer host kernel, CPU, seccomp and ptrace state
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         continue-on-error: true
-        run: bash tools/ci/sanitizers.sh host
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" host
 
       - name: Set fatal sanitizer policy and verify detectors
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz'
         run: |
-          bash tools/ci/sanitizers.sh configure "$RUNNER_TEMP/sanitizer-reports"
-          bash tools/ci/sanitizers.sh probe "$RUNNER_TEMP/sanitizer-probes"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
+          "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
       # The default entry (src/buster/compiler/fuzz.c): the input as an ELF file, through the import's bounded header
       # reader, as a relocatable object and as a shared library.
@@ -304,7 +310,9 @@ jobs:
 
       - name: Reject every unexpected sanitizer diagnostic
         if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz' }}
-        run: bash tools/ci/sanitizers.sh audit "$RUNNER_TEMP/sanitizer-reports"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" audit "$RUNNER_TEMP/sanitizer-reports"
 
       # What every run keeps: each campaign's inputs, crashes, logs and build log, and the reports and detector proofs.
       - name: Preserve every campaign's corpus, crash inputs, logs and reports
@@ -376,18 +384,21 @@ jobs:
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       # The sanitizer items (#5467), m1 and t1, on the runs that run the sanitizer rows: each runs its one gate under the
-      # fatal policy that tools/ci/sanitizers.sh sets for the whole job (its reports in files, exit 86), after the
+      # fatal policy that tools/ci/sanitizers.c sets for the whole job (its reports in files, exit 86), after the
       # detector's own symbolized proof, and its audit fails the item on any report, a child process's included.
       - name: Report sanitizer host kernel, CPU, seccomp and ptrace state of the wavefront item
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront'
         continue-on-error: true
-        run: bash tools/ci/sanitizers.sh host
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" host
 
       - name: Set fatal sanitizer policy and verify the wavefront item's detector
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront'
         run: |
-          bash tools/ci/sanitizers.sh configure "$RUNNER_TEMP/sanitizer-reports"
-          bash tools/ci/sanitizers.sh probe "$RUNNER_TEMP/sanitizer-probes"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
+          "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
       # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures.
       - name: Run the wavefront gates under MemorySanitizer
@@ -408,7 +419,9 @@ jobs:
 
       - name: Reject every unexpected sanitizer diagnostic of the wavefront gates
         if: ${{ !cancelled() && env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront' }}
-        run: bash tools/ci/sanitizers.sh audit "$RUNNER_TEMP/sanitizer-reports"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/sanitizers.c -o "$RUNNER_TEMP/sanitizers"
+          "$RUNNER_TEMP/sanitizers" audit "$RUNNER_TEMP/sanitizer-reports"
 
       # A failed run keeps its working directory (wf_gates removes it only when every gate passed): the gates' logs, the
       # executables they built and the objects they compared, which reproduce the failure on a CPU that passes the
@@ -463,7 +476,7 @@ jobs:
   # Each collector starts with its draw and polls the runtime artifacts (the candidates' verdicts), until as many
   # candidates qualified as items are missing, or every candidate published its verdict or ended; then it assigns, by
   # rank, and publishes the assignment as an artifact whose name holds it. Its outputs size the next draw. A collector's
-  # job name is what tools/ci/vector-draw.sh looks for in a rerun.
+  # job name is what tools/ci/vector-draw.c looks for in a rerun.
   collect-1:
     name: Vector draw 1's assignment (${{ inputs.row }})
     runs-on: ubuntu-26.04
@@ -489,7 +502,7 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             .github/actions/vector-runtime
           sparse-checkout-cone-mode: false
 
@@ -500,8 +513,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
-            bash "$RUNNER_TEMP/vector-draw.sh" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
             cat "$RUNNER_TEMP/vector-assignment"
 
       # One upload, by the one job that decides: its name is the assignment.
@@ -675,17 +688,19 @@ jobs:
           path: .vector-draw-script
           persist-credentials: false
           sparse-checkout: |
-            tools/ci/vector-draw.sh
+            tools/ci/vector-draw.c
             .github/actions/vector-runtime
             .github/actions/download-artifact-retry
           sparse-checkout-cone-mode: false
 
       # This job starts as the last draw's job ends, sooner than the run's listing names what that job uploaded last
-      # (tools/ci/vector-draw.sh settle): the download lists the run's artifacts once.
+      # (tools/ci/vector-draw.c settle): the download lists the run's artifacts once.
       - name: Wait until the run's listing names the request ledgers the verdict requires
         uses: ./.vector-draw-script/.github/actions/vector-runtime
         with:
-          script: bash .vector-draw-script/tools/ci/vector-draw.sh settle
+          script: |
+            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+            "$RUNNER_TEMP/vector-draw-bin" settle
 
       # Every attempt's: a rerun of the failed jobs keeps its earlier attempt's assignments.
       - name: Download the vector row's draws, assignments and evidence
@@ -698,6 +713,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp -- "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.sh" "$RUNNER_TEMP/vector-draw.sh"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
           rm -rf -- "$GITHUB_WORKSPACE/.vector-draw-script"
-          bash "$RUNNER_TEMP/vector-draw.sh" verdict "$RUNNER_TEMP/vector-records"
+          "$RUNNER_TEMP/vector-draw-bin" verdict "$RUNNER_TEMP/vector-records"

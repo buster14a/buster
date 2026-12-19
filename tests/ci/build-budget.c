@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-// Pure planning fixtures and subprocess probes used by build-benchmarks.sh's isolated integration tests.
+// Pure planning fixtures and subprocess probes used by build-benchmarks.c's isolated integration tests.
 #define main build_budget_program
 #include "../../tools/ci/build-budget.c"
 #undef main

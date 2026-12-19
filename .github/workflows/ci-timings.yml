@@ -63,7 +63,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test bounded statistics and API extraction without network calls
-        run: bash tests/ci/timings.sh
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/timings.c -o "$RUNNER_TEMP/timings-fixture"
+          "$RUNNER_TEMP/timings-fixture"
 
   report:
     needs: test
@@ -92,7 +94,9 @@ jobs:
           CI_TIMINGS_WORKFLOWS: ${{ inputs.workflows }}
           CI_TIMINGS_HOSTED_CAPACITY: ${{ inputs.hosted_capacity || vars.CI_TIMINGS_HOSTED_CAPACITY }}
           CI_TIMINGS_CAPACITY_SOURCE: ${{ inputs.capacity_source || (!inputs.hosted_capacity && vars.CI_TIMINGS_CAPACITY_SOURCE) || '' }}
-        run: bash tools/ci/timings.sh "$RUNNER_TEMP/ci-timings"
+        run: |
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/timings-worker.c -o "$RUNNER_TEMP/timings-worker"
+          "$RUNNER_TEMP/timings-worker" "$RUNNER_TEMP/ci-timings"
       - name: Publish summary
         if: always()
         run: |

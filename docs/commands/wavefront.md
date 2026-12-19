@@ -309,7 +309,7 @@ compiled them all.
     the pipeline actually spawns its frontend thread, and runs `--test` plus `--wf-pipe` on SQLite (default and 4,096 /
     24,576 / 49,152 tile targets), Lua 33u alone and RAD `raddbg_main.c`, asserting every object is byte-identical to
     `buster-wf-cc`.
-  Both honor pre-set `MSAN_OPTIONS`/`TSAN_OPTIONS` (CI's `tools/ci/sanitizers.sh configure` fatal policy and report
+  Both honor pre-set `MSAN_OPTIONS`/`TSAN_OPTIONS` (CI's `tools/ci/sanitizers.c configure` fatal policy and report
   audit).
   `--arch NAME` builds the drivers and `buster-ld` for `BUSTER_HOST_ARCH=NAME ./build.sh print-host-flags` (`vector`,
   CI's explicit target; `native`); `--host-flags FLAGS` gives the flags verbatim; neither keeps the 9700X's

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 # Frozen test inputs, independent of the physical benchmark host. With BUSTER_CI_CACHE (the 9700X's private cache) the
-# verified archive is reused from there (tools/ci/cached-download.sh); every file is verified after extraction either way.
+# verified archive is reused from there (tools/ci/cached-download.c); every file is verified after extraction either way.
 set -euo pipefail
 verify=false
 if [ "${1:-}" = --verify ]; then verify=true; shift; fi
@@ -10,8 +10,10 @@ root=${1:?usage: fetch-corpus.sh [--verify] DESTINATION}
 test "$#" -eq 1
 if [ "$verify" = false ]; then
     archive=$(mktemp)
-    trap 'rm -f "$archive"' EXIT
-    bash "$(dirname "$0")/cached-download.sh" \
+    download=$(mktemp)
+    trap 'rm -f "$archive" "$download"' EXIT
+    clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$(dirname "$0")/cached-download.c" -o "$download"
+    "$download" \
         https://github.com/buster14a/buster-performance/releases/download/ci-corpora-preprocessor-391e729af658/preprocessor-391e729af658-ci.tar.zst \
         ceb39bf938cd7a7469bbb53646c3318d0cbfdac4d37b6d05b183c4fd0b9898c2 "$archive"
     printf '%s  %s\n' ceb39bf938cd7a7469bbb53646c3318d0cbfdac4d37b6d05b183c4fd0b9898c2 "$archive" | sha256sum --check --status

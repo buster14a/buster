@@ -5,30 +5,42 @@
 // re-run (rerun-failed-jobs) only when every job that stopped did so in setup, before any test ran, so that green keeps
 // meaning the tests passed. A job stops at its first step that didn't pass: one that failed, or one that was cancelled
 // or left running (the job's timeout, a lost runner, fail-fast). That step must be a setup step of the allowlist below
-// (rerun_steps: GitHub's own "Set up job", the checkouts, the hosted tools and setup-hosted.sh), or a step that fails only because a setup failure stopped another job (its row's compiler build,
+// (rerun_steps: GitHub's own "Set up job", the checkouts, the hosted tools and setup-hosted.c), or a step that fails only because a setup failure stopped another job (its row's compiler build,
 // its row's draws, the required aggregate's needs). The jobs API reports a job that its timeout stopped exactly as one
 // that fail-fast cancelled, a cancelled job whose step was cancelled; only the job's annotations tell them apart. A job
 // that fail-fast cancelled, by its annotation, stopped nothing of its own, wherever it was. Everything else keeps the
 // run as it is: a test step, the build, a timeout outside setup, a cancellation without fail-fast's annotation, a
 // self-hosted job, a step this list doesn't name.
 //
-// tools/ci/rerun.sh is the API glue (fetching the jobs, the request, the notes), .github/workflows/rerun.yml the
-// trigger, and docs/commands/ci.md ("Setup failures re-run once") the rule. --self-test --root DIR also checks the
-// allowlist against the workflow files: every name it holds is a step of the workflows the trigger watches or of those
-// they call, and the trigger watches exactly the workflows that call hosted-correctness.yml. tests/ci/rerun.sh runs it
-// on runs recorded from the API.
+// `rerun run RUN DIRECTORY` is the API glue (fetching the jobs, the request, the notes), .github/workflows/rerun.yml
+// the trigger, and docs/commands/ci.md ("Setup failures re-run once") the rule. --self-test --root DIR also checks
+// the allowlist against the workflow files: every name it holds is a step of the workflows the trigger watches or of
+// those they call, and the trigger watches exactly the workflows that call hosted-correctness.yml.
+// tests/ci/rerun.c runs it on runs recorded from the API.
 //
 // Layout: rerun_steps (the allowlist); rerun_json_* and rerun_read (the API's JSON, read without recursion: the jobs'
 // pages, one document each, then a document {"job_id": ID, "message": TEXT} per annotation); rerun_classify (the rule);
 // rerun_print_report and rerun_print_markdown (its outputs); rerun_policy (the workflow files); rerun_cases and
-// rerun_test (the self-test); main. Administrative tooling, outside the compiler's hot paths.
+// rerun_test (the self-test); rerun_process and rerun_glue (the hosted API and Git glue); main. Administrative tooling,
+// outside the compiler's hot paths.
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define BUSTER_RERUN_INPUT_LIMIT ((size_t)64 << 20)
 #define BUSTER_RERUN_JOB_LIMIT 4096u
@@ -137,7 +149,7 @@ static const SetupStep rerun_steps[] = {
         .name = "Read the wavefront corpora from the offline bundle",
         .kind = STEP_SETUP,
     },
-    // tools/ci/setup-hosted.sh: the rows' and the fuzz jobs'.
+    // tools/ci/setup-hosted.c: the rows' and the fuzz jobs'.
     {
         .name = "Install official Clang 23.1.4 and test tools",
         .kind = STEP_SETUP,
@@ -1292,8 +1304,8 @@ static bool rerun_interrupted(const Run* run, const Outcome* outcomes, uint32_t 
 
 // Whether job `index`'s annotations could change the run's decision, as classified without them: it is interrupted
 // outside setup, a job stopped in setup, and no other job keeps the run. Annotations can only excuse such a job, so no
-// other run needs any. tools/ci/rerun.sh fetches no others: every run shares the Actions token's hourly API quota,
-// which the vector draws' calls exhausted on 2026-11-11.
+// other run needs any. The glue fetches no others: every run shares the Actions token's hourly API quota, which the
+// vector draws' calls exhausted on 2026-11-11.
 static bool rerun_needs_annotations(const Run* run, const Outcome* outcomes, Decision decision, uint32_t index)
 {
     uint32_t interrupted = 0;
@@ -1714,7 +1726,7 @@ struct Case
 #define BUSTER_RERUN_JOB(id, name, conclusion, steps) "{\"id\":" #id ",\"name\":\"" name "\",\"status\":\"completed\",\"conclusion\":" conclusion ",\"labels\":[\"ubuntu-26.04\"],\"steps\":[" steps "]}"
 #define BUSTER_RERUN_STEP(name, conclusion) "{\"name\":\"" name "\",\"status\":\"completed\",\"conclusion\":" conclusion ",\"number\":1}"
 #define BUSTER_RERUN_PAGE(total, jobs) "{\"total_count\":" #total ",\"jobs\":[" jobs "]}"
-// One annotation of job ID, as tools/ci/rerun.sh writes it: MESSAGE is JSON string content.
+// One annotation of job ID, as the glue writes it: MESSAGE is JSON string content.
 #define BUSTER_RERUN_ANNOTATION(id, message) "{\"job_id\":" #id ",\"message\":\"" message "\"}\n"
 #define BUSTER_RERUN_SETUP BUSTER_RERUN_STEP("Set up job", "\"success\"")
 #define BUSTER_RERUN_ROW "Tests on Ubuntu 26.04 (x86-64, none, O3) / "
@@ -2083,7 +2095,7 @@ static int rerun_test(const char* root, Run* run, Outcome* outcomes)
     uint32_t needed_count = 0;
     for (uint32_t i = 0; fail_fast_read && i < run->job_count; i += 1)
     {
-        // Without the annotations, as tools/ci/rerun.sh asks before it fetches them.
+        // Without the annotations, as the glue asks before it fetches them.
         run->jobs[i].fail_fast = false;
         run->jobs[i].timeout = false;
     }
@@ -2133,6 +2145,1224 @@ static int rerun_test(const char* root, Run* run, Outcome* outcomes)
     return policy.failures != 0;
 }
 
+typedef struct RerunText RerunText;
+struct RerunText
+{
+    char* bytes;
+    size_t length;
+    size_t capacity;
+};
+
+typedef struct RerunProcess RerunProcess;
+struct RerunProcess
+{
+    int status;
+    int exec_errno;
+    int spawn_errno;
+};
+
+static void rerun_text_free(RerunText* text)
+{
+    free(text->bytes);
+    text->bytes = NULL;
+    text->length = 0;
+    text->capacity = 0;
+}
+
+static void rerun_text_clear(RerunText* text)
+{
+    text->length = 0;
+    if (text->bytes != NULL)
+    {
+        text->bytes[0] = 0;
+    }
+}
+
+static bool rerun_text_reserve(RerunText* text, size_t extra)
+{
+    bool result = false;
+    if (extra <= SIZE_MAX - text->length && text->length <= SIZE_MAX - extra - 1)
+    {
+        const size_t required = text->length + extra + 1;
+        if (required > text->capacity)
+        {
+            size_t capacity = text->capacity == 0 ? 256 : text->capacity;
+            while (capacity < required && capacity <= SIZE_MAX / 2)
+            {
+                capacity *= 2;
+            }
+            if (capacity < required)
+            {
+                capacity = required;
+            }
+            char* grown = realloc(text->bytes, capacity);
+            if (grown != NULL)
+            {
+                text->bytes = grown;
+                text->capacity = capacity;
+            }
+        }
+        if (text->capacity >= required)
+        {
+            text->bytes[text->length] = 0;
+            result = true;
+        }
+    }
+    return result;
+}
+
+static bool rerun_text_append(RerunText* text, const void* bytes, size_t length)
+{
+    bool result = rerun_text_reserve(text, length);
+    if (result)
+    {
+        if (length != 0)
+        {
+            memcpy(text->bytes + text->length, bytes, length);
+        }
+        text->length += length;
+        text->bytes[text->length] = 0;
+    }
+    return result;
+}
+
+static bool rerun_text_append_char(RerunText* text, char value)
+{
+    bool result = rerun_text_append(text, &value, 1);
+    return result;
+}
+
+static bool rerun_text_append_format(RerunText* text, const char* format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    va_list copy;
+    va_copy(copy, arguments);
+    const int count = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    bool result = count >= 0 && rerun_text_reserve(text, (size_t)count);
+    if (result)
+    {
+        vsnprintf(text->bytes + text->length, (size_t)count + 1, format, arguments);
+        text->length += (size_t)count;
+    }
+    va_end(arguments);
+    return result;
+}
+
+static bool rerun_write_bytes(const char* path, const char* bytes, size_t length, bool append)
+{
+    FILE* file = fopen(path, append ? "ab" : "wb");
+    bool result = file != NULL;
+    if (file != NULL)
+    {
+        result = length == 0 || fwrite(bytes, 1, length, file) == length;
+        result = fclose(file) == 0 && result;
+    }
+    return result;
+}
+
+static bool rerun_make_directories(const char* path)
+{
+    bool result = path[0] != 0 && strlen(path) < BUSTER_RERUN_PATH_LIMIT;
+    if (result)
+    {
+        char buffer[BUSTER_RERUN_PATH_LIMIT];
+        const size_t length = strlen(path);
+        memcpy(buffer, path, length + 1);
+        for (size_t i = 1; result && i <= length; i += 1)
+        {
+            if (i == length || buffer[i] == '/')
+            {
+                const char saved = buffer[i];
+                buffer[i] = 0;
+                if (buffer[0] != 0 && mkdir(buffer, 0755) != 0 && errno != EEXIST)
+                {
+                    result = false;
+                }
+                buffer[i] = saved;
+            }
+        }
+    }
+    return result;
+}
+
+static bool rerun_join_path(char* path, size_t capacity, const char* directory, const char* name)
+{
+    const int count = snprintf(path, capacity, "%s/%s", directory, name);
+    bool result = count > 0 && (size_t)count < capacity;
+    return result;
+}
+
+static void rerun_close_descriptor(int* descriptor)
+{
+    if (*descriptor >= 0)
+    {
+        close(*descriptor);
+        *descriptor = -1;
+    }
+}
+
+static bool rerun_process(char** argv, RerunText* output, RerunProcess* process)
+{
+    *process = (RerunProcess) { 0 };
+    if (output != NULL)
+    {
+        rerun_text_clear(output);
+    }
+    bool result = false;
+    int output_pipe[2] = { -1, -1 };
+    int exec_pipe[2] = { -1, -1 };
+    int null_fd = -1;
+    bool pipes_ok = pipe2(exec_pipe, O_CLOEXEC) == 0;
+    if (pipes_ok && output != NULL)
+    {
+        pipes_ok = pipe2(output_pipe, O_CLOEXEC) == 0;
+    }
+    if (pipes_ok && output == NULL)
+    {
+        null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        pipes_ok = null_fd >= 0;
+    }
+    if (!pipes_ok)
+    {
+        process->spawn_errno = errno != 0 ? errno : EIO;
+    }
+    const pid_t child = pipes_ok ? fork() : -1;
+    if (pipes_ok && child < 0)
+    {
+        process->spawn_errno = errno;
+    }
+    if (child == 0)
+    {
+        signal(SIGPIPE, SIG_DFL);
+        const int target = output != NULL ? output_pipe[1] : null_fd;
+        bool redirected = false;
+        if (target == STDOUT_FILENO)
+        {
+            const int flags = fcntl(target, F_GETFD);
+            redirected = flags >= 0 && fcntl(target, F_SETFD, flags & ~FD_CLOEXEC) == 0;
+        }
+        else
+        {
+            redirected = dup2(target, STDOUT_FILENO) >= 0;
+        }
+        if (output != NULL)
+        {
+            if (output_pipe[0] != STDOUT_FILENO)
+            {
+                close(output_pipe[0]);
+            }
+            if (output_pipe[1] != STDOUT_FILENO)
+            {
+                close(output_pipe[1]);
+            }
+        }
+        else if (null_fd != STDOUT_FILENO)
+        {
+            close(null_fd);
+        }
+        close(exec_pipe[0]);
+        if (redirected)
+        {
+            execvp(argv[0], argv);
+        }
+        const int code = redirected ? errno : EIO;
+        const ssize_t written = write(exec_pipe[1], &code, sizeof(code));
+        (void)written;
+        close(exec_pipe[1]);
+        _exit(127);
+    }
+    if (pipes_ok && child > 0)
+    {
+        if (output != NULL)
+        {
+            rerun_close_descriptor(&output_pipe[1]);
+        }
+        else
+        {
+            rerun_close_descriptor(&null_fd);
+        }
+        rerun_close_descriptor(&exec_pipe[1]);
+        bool read_ok = true;
+        if (output != NULL)
+        {
+            char buffer[65536];
+            bool done = false;
+            while (!done && read_ok)
+            {
+                const ssize_t got = read(output_pipe[0], buffer, sizeof(buffer));
+                if (got > 0)
+                {
+                    read_ok = rerun_text_append(output, buffer, (size_t)got);
+                }
+                else if (got == 0)
+                {
+                    done = true;
+                }
+                else if (errno != EINTR)
+                {
+                    read_ok = false;
+                }
+            }
+            rerun_close_descriptor(&output_pipe[0]);
+        }
+        int status = 0;
+        pid_t waited = -1;
+        do
+        {
+            waited = waitpid(child, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+        if (waited == child)
+        {
+            if (WIFEXITED(status))
+            {
+                process->status = WEXITSTATUS(status);
+            }
+            else if (WIFSIGNALED(status))
+            {
+                process->status = -WTERMSIG(status);
+            }
+            else
+            {
+                process->status = -1;
+            }
+        }
+        if (exec_pipe[0] >= 0)
+        {
+            int code = 0;
+            const ssize_t got = read(exec_pipe[0], &code, sizeof(code));
+            if (got == (ssize_t)sizeof(code))
+            {
+                process->exec_errno = code;
+            }
+        }
+        result = read_ok && waited == child;
+    }
+    rerun_close_descriptor(&output_pipe[0]);
+    rerun_close_descriptor(&output_pipe[1]);
+    rerun_close_descriptor(&exec_pipe[0]);
+    rerun_close_descriptor(&exec_pipe[1]);
+    rerun_close_descriptor(&null_fd);
+    return result;
+}
+
+static bool rerun_gh_api(const char* gh, const char* method, const char* endpoint, const char* form, RerunText* output)
+{
+    char* arguments[8];
+    int count = 0;
+    arguments[count++] = (char*)gh;
+    arguments[count++] = "api";
+    if (method != NULL)
+    {
+        arguments[count++] = "-X";
+        arguments[count++] = (char*)method;
+    }
+    arguments[count++] = (char*)endpoint;
+    if (form != NULL)
+    {
+        arguments[count++] = "-F";
+        arguments[count++] = (char*)form;
+    }
+    arguments[count] = NULL;
+    RerunProcess process = { 0 };
+    const bool spawned = rerun_process(arguments, output, &process);
+    bool result = spawned && process.exec_errno == 0 && process.status == 0;
+    if (!result)
+    {
+        if (!spawned)
+        {
+            fprintf(stderr, "rerun: %s: %s\n", gh, strerror(process.spawn_errno != 0 ? process.spawn_errno : EIO));
+        }
+        else if (process.exec_errno != 0)
+        {
+            fprintf(stderr, "rerun: %s: %s\n", gh, strerror(process.exec_errno));
+        }
+        else
+        {
+            fprintf(stderr, "rerun: %s exited with status %d\n", gh, process.status);
+        }
+    }
+    return result;
+}
+
+static bool rerun_json_skip_space(const char* bytes, size_t length, size_t* position, bool result)
+{
+    bool continue_scan = result;
+    while (continue_scan && *position < length)
+    {
+        const char c = bytes[*position];
+        continue_scan = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+        if (continue_scan)
+        {
+            *position += 1;
+        }
+    }
+    return result;
+}
+
+static bool rerun_json_skip_string(const char* bytes, size_t length, size_t* position)
+{
+    bool result = *position < length && bytes[*position] == '"';
+    if (result)
+    {
+        *position += 1;
+        bool closed = false;
+        while (result && !closed)
+        {
+            if (*position >= length)
+            {
+                result = false;
+            }
+            else
+            {
+                const unsigned char c = (unsigned char)bytes[*position];
+                if (c < 0x20)
+                {
+                    result = false;
+                }
+                else if (c == '\\')
+                {
+                    *position += 2;
+                    result = *position <= length;
+                }
+                else if (c == '"')
+                {
+                    *position += 1;
+                    closed = true;
+                }
+                else
+                {
+                    *position += 1;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static bool rerun_json_skip_value(const char* bytes, size_t length, size_t* position)
+{
+    bool result = rerun_json_skip_space(bytes, length, position, true);
+    if (result && *position < length)
+    {
+        const char c = bytes[*position];
+        if (c == '"')
+        {
+            result = rerun_json_skip_string(bytes, length, position);
+        }
+        else if (c == '{' || c == '[')
+        {
+            char stack[128];
+            size_t depth = 0;
+            bool done = false;
+            while (result && !done)
+            {
+                if (*position >= length)
+                {
+                    result = false;
+                }
+                else
+                {
+                    const char at = bytes[*position];
+                    if (at == '"')
+                    {
+                        result = rerun_json_skip_string(bytes, length, position);
+                    }
+                    else
+                    {
+                        if (at == '{' || at == '[')
+                        {
+                            result = depth < sizeof(stack);
+                            if (result)
+                            {
+                                stack[depth] = at == '{' ? '}' : ']';
+                                depth += 1;
+                            }
+                        }
+                        else if (at == '}' || at == ']')
+                        {
+                            result = depth != 0 && stack[depth - 1] == at;
+                            depth -= result ? 1 : 0;
+                            done = result && depth == 0;
+                        }
+                        *position += 1;
+                    }
+                }
+            }
+        }
+        else
+        {
+            const size_t start = *position;
+            while (*position < length)
+            {
+                const char at = bytes[*position];
+                if (at == ',' || at == '}' || at == ']' || at == ' ' || at == '\t' || at == '\n' || at == '\r')
+                {
+                    break;
+                }
+                *position += 1;
+            }
+            result = *position > start;
+        }
+    }
+    else
+    {
+        result = false;
+    }
+    return result;
+}
+
+static bool rerun_json_field(const char* bytes, size_t length, const char* key, size_t* value_start, size_t* value_end, bool* found)
+{
+    *found = false;
+    size_t position = 0;
+    bool result = rerun_json_skip_space(bytes, length, &position, true) && position < length && bytes[position] == '{';
+    if (result)
+    {
+        position += 1;
+        bool done = false;
+        bool closed = false;
+        result = rerun_json_skip_space(bytes, length, &position, true);
+        if (result && position < length && bytes[position] == '}')
+        {
+            position += 1;
+            closed = true;
+            done = true;
+        }
+        const size_t key_length = strlen(key);
+        while (result && !done)
+        {
+            result = rerun_json_skip_space(bytes, length, &position, true) && position < length && bytes[position] == '"';
+            const size_t key_start = position;
+            if (result)
+            {
+                result = rerun_json_skip_string(bytes, length, &position);
+            }
+            const size_t key_end = position;
+            result = result && rerun_json_skip_space(bytes, length, &position, true) && position < length && bytes[position] == ':';
+            if (result)
+            {
+                position += 1;
+                result = rerun_json_skip_space(bytes, length, &position, true) && position < length;
+                const size_t start = position;
+                if (result)
+                {
+                    result = rerun_json_skip_value(bytes, length, &position);
+                }
+                if (result)
+                {
+                    const size_t end = position;
+                    const bool same = key_end >= key_start + 2 && key_end - key_start - 2 == key_length && memcmp(bytes + key_start + 1, key, key_length) == 0;
+                    if (same && !*found)
+                    {
+                        *value_start = start;
+                        *value_end = end;
+                        *found = true;
+                    }
+                    result = rerun_json_skip_space(bytes, length, &position, true) && position < length;
+                    if (result && bytes[position] == ',')
+                    {
+                        position += 1;
+                    }
+                    else if (result && bytes[position] == '}')
+                    {
+                        position += 1;
+                        closed = true;
+                        done = true;
+                    }
+                    else
+                    {
+                        result = false;
+                    }
+                }
+            }
+        }
+        result = result && closed;
+    }
+    return result;
+}
+
+static bool rerun_json_parse_uint(const char* bytes, size_t start, size_t end, uint64_t* value)
+{
+    bool result = end > start;
+    uint64_t parsed = 0;
+    for (size_t i = start; result && i < end; i += 1)
+    {
+        const char c = bytes[i];
+        result = c >= '0' && c <= '9';
+        if (result)
+        {
+            const unsigned int digit = (unsigned int)(c - '0');
+            result = parsed <= (UINT64_MAX - digit) / 10;
+            if (result)
+            {
+                parsed = parsed * 10 + digit;
+            }
+        }
+    }
+    if (result)
+    {
+        *value = parsed;
+    }
+    return result;
+}
+
+static bool rerun_json_string_text(const char* bytes, size_t start, size_t end, RerunText* out)
+{
+    rerun_text_clear(out);
+    bool result = start < end;
+    if (result && bytes[start] == '"' && bytes[end - 1] == '"' && end >= start + 2)
+    {
+        for (size_t i = start + 1; result && i + 1 < end; i += 1)
+        {
+            if (bytes[i] != '\\')
+            {
+                result = rerun_text_append_char(out, bytes[i]);
+            }
+            else
+            {
+                const char escaped = bytes[i + 1];
+                const char decoded = escaped == 'n' ? '\n' : escaped == 'r' ? '\r' : escaped == 't' ? '\t' : escaped == 'b' ? '\b' : escaped == 'f' ? '\f' : escaped;
+                if (escaped == 'u' && i + 5 < end)
+                {
+                    for (size_t j = 0; result && j < 4; j += 1)
+                    {
+                        const char digit = bytes[i + 2 + j];
+                        result = (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f') || (digit >= 'A' && digit <= 'F');
+                    }
+                    if (result)
+                    {
+                        result = rerun_text_append_char(out, '?');
+                    }
+                    i += 4;
+                }
+                else
+                {
+                    result = rerun_text_append_char(out, decoded);
+                }
+                i += 1;
+            }
+        }
+    }
+    else
+    {
+        result = false;
+    }
+    return result;
+}
+
+static bool rerun_json_value_text(const char* bytes, size_t length, const char* key, bool null_as_default, RerunText* out)
+{
+    rerun_text_clear(out);
+    size_t start = 0;
+    size_t end = 0;
+    bool found = false;
+    bool result = rerun_json_field(bytes, length, key, &start, &end, &found);
+    if (result && found && end >= start + 4 && memcmp(bytes + start, "null", 4) == 0)
+    {
+        result = rerun_text_append(out, null_as_default ? "-" : "null", null_as_default ? 1 : 4);
+    }
+    else if (result && found && start < end && bytes[start] == '"')
+    {
+        result = rerun_json_string_text(bytes, start, end, out);
+    }
+    else if (result && found)
+    {
+        result = rerun_text_append(out, bytes + start, end - start);
+    }
+    else if (result)
+    {
+        result = rerun_text_append(out, null_as_default ? "-" : "null", null_as_default ? 1 : 4);
+    }
+    return result;
+}
+
+static bool rerun_json_array_count(const char* bytes, size_t length, uint64_t* count)
+{
+    size_t position = 0;
+    bool result = rerun_json_skip_space(bytes, length, &position, true) && position < length && bytes[position] == '[';
+    uint64_t total = 0;
+    if (result)
+    {
+        position += 1;
+        result = rerun_json_skip_space(bytes, length, &position, true);
+        if (result && position < length && bytes[position] == ']')
+        {
+            position += 1;
+        }
+        else
+        {
+            bool done = false;
+            while (result && !done)
+            {
+                result = rerun_json_skip_value(bytes, length, &position);
+                if (result)
+                {
+                    total += 1;
+                    result = rerun_json_skip_space(bytes, length, &position, true) && position < length;
+                    if (result && bytes[position] == ',')
+                    {
+                        position += 1;
+                    }
+                    else if (result && bytes[position] == ']')
+                    {
+                        position += 1;
+                        done = true;
+                    }
+                    else
+                    {
+                        result = false;
+                    }
+                }
+            }
+        }
+    }
+    if (result)
+    {
+        *count = total;
+    }
+    return result;
+}
+
+static bool rerun_json_array_messages(const char* bytes, size_t length, uint64_t job, RerunText* out)
+{
+    size_t position = 0;
+    bool result = rerun_json_skip_space(bytes, length, &position, true) && position < length && bytes[position] == '[';
+    if (result)
+    {
+        position += 1;
+        result = rerun_json_skip_space(bytes, length, &position, true);
+        if (result && position < length && bytes[position] == ']')
+        {
+            position += 1;
+        }
+        else
+        {
+            bool done = false;
+            while (result && !done)
+            {
+                result = rerun_json_skip_space(bytes, length, &position, true);
+                const size_t start = position;
+                if (result)
+                {
+                    result = rerun_json_skip_value(bytes, length, &position);
+                }
+                const size_t end = position;
+                if (result)
+                {
+                    result = rerun_text_append_format(out, "{\"job_id\":%llu,\"message\":", (unsigned long long)job);
+                }
+                size_t message_start = 0;
+                size_t message_end = 0;
+                bool message_found = false;
+                if (result)
+                {
+                    result = rerun_json_field(bytes + start, end - start, "message", &message_start, &message_end, &message_found);
+                }
+                if (result)
+                {
+                    if (message_found)
+                    {
+                        result = rerun_text_append(out, bytes + start + message_start, message_end - message_start);
+                    }
+                    else
+                    {
+                        result = rerun_text_append(out, "null", 4);
+                    }
+                }
+                if (result)
+                {
+                    result = rerun_text_append(out, "}\n", 2);
+                }
+                if (result)
+                {
+                    result = rerun_json_skip_space(bytes, length, &position, true) && position < length;
+                    if (result && bytes[position] == ',')
+                    {
+                        position += 1;
+                    }
+                    else if (result && bytes[position] == ']')
+                    {
+                        position += 1;
+                        done = true;
+                    }
+                    else
+                    {
+                        result = false;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+static bool rerun_glue_fetch_pages(const char* directory, const char* gh, const char* repository, const char* run, uint64_t per_page, RerunText* pages)
+{
+    bool result = true;
+    uint64_t page = 1;
+    uint64_t page_count = 1;
+    RerunText response = { 0 };
+    while (result && page <= page_count)
+    {
+        RerunText endpoint = { 0 };
+        result = rerun_text_append_format(&endpoint, "repos/%s/actions/runs/%s/attempts/1/jobs?per_page=%llu&page=%llu", repository, run, (unsigned long long)per_page, (unsigned long long)page);
+        if (result)
+        {
+            result = rerun_gh_api(gh, NULL, endpoint.bytes, NULL, &response);
+        }
+        if (result)
+        {
+            char name[64];
+            char path[BUSTER_RERUN_PATH_LIMIT];
+            const int name_size = snprintf(name, sizeof(name), "jobs-%02llu.json", (unsigned long long)page);
+            result = name_size > 0 && (size_t)name_size < sizeof(name) && rerun_join_path(path, sizeof(path), directory, name) && rerun_write_bytes(path, response.bytes, response.length, false);
+        }
+        if (result)
+        {
+            size_t start = 0;
+            size_t end = 0;
+            bool found = false;
+            uint64_t total = 0;
+            result = rerun_json_field(response.bytes, response.length, "total_count", &start, &end, &found);
+            result = result && found && rerun_json_parse_uint(response.bytes, start, end, &total);
+            if (result)
+            {
+                result = total <= UINT64_MAX - (per_page - 1);
+                if (result)
+                {
+                    page_count = (total + per_page - 1) / per_page;
+                    if (page_count > 99)
+                    {
+                        fprintf(stderr, "rerun: %llu jobs, more than the classifier reads\n", (unsigned long long)total);
+                        result = false;
+                    }
+                }
+            }
+            else
+            {
+                fprintf(stderr, "rerun: invalid jobs API response: missing total_count\n");
+            }
+        }
+        if (result)
+        {
+            result = rerun_text_append(pages, response.bytes, response.length) && rerun_text_append_char(pages, '\n');
+        }
+        rerun_text_free(&endpoint);
+        page += 1;
+    }
+    rerun_text_free(&response);
+    return result;
+}
+
+static bool rerun_glue_collect_annotations(const char* directory, const char* gh, const char* repository, Run* run, Step* steps, Outcome* outcomes, Annotation* annotations, const RerunText* pages, RerunText* annotation_docs, RerunText* needed)
+{
+    run->steps = steps;
+    run->annotations = annotations;
+    const char* error = NULL;
+    bool result = rerun_read(run, pages->bytes, pages->length, &error);
+    if (!result)
+    {
+        fprintf(stderr, "rerun: invalid jobs API response: %s\n", error != NULL ? error : "unreadable");
+    }
+    if (result)
+    {
+        const Decision decision = rerun_classify(run, outcomes);
+        for (uint32_t i = 0; i < run->job_count; i += 1)
+        {
+            if (rerun_needs_annotations(run, outcomes, decision, i))
+            {
+                result = rerun_text_append_format(needed, "%llu\n", (unsigned long long)run->jobs[i].id);
+            }
+        }
+    }
+    if (result)
+    {
+        char path[BUSTER_RERUN_PATH_LIMIT];
+        result = rerun_join_path(path, sizeof(path), directory, "annotate.txt") && rerun_write_bytes(path, needed->bytes, needed->length, false);
+    }
+    rerun_text_clear(annotation_docs);
+    size_t position = 0;
+    while (result && position < needed->length)
+    {
+        const size_t line_start = position;
+        while (position < needed->length && needed->bytes[position] != '\n')
+        {
+            position += 1;
+        }
+        uint64_t job = 0;
+        result = rerun_json_parse_uint(needed->bytes, line_start, position, &job);
+        if (position < needed->length)
+        {
+            position += 1;
+        }
+        if (!result)
+        {
+            fprintf(stderr, "rerun: not a job ID\n");
+        }
+        uint64_t annotation_page = 1;
+        uint64_t count = 100;
+        while (result && count == 100)
+        {
+            RerunText endpoint = { 0 };
+            RerunText response = { 0 };
+            result = rerun_text_append_format(&endpoint, "repos/%s/check-runs/%llu/annotations?per_page=100&page=%llu", repository, (unsigned long long)job, (unsigned long long)annotation_page);
+            if (result)
+            {
+                result = rerun_gh_api(gh, NULL, endpoint.bytes, NULL, &response);
+            }
+            if (result)
+            {
+                char path[BUSTER_RERUN_PATH_LIMIT];
+                result = rerun_join_path(path, sizeof(path), directory, "annotation-page.json") && rerun_write_bytes(path, response.bytes, response.length, false);
+            }
+            if (result)
+            {
+                result = rerun_json_array_count(response.bytes, response.length, &count);
+            }
+            if (result && count != 0)
+            {
+                result = rerun_json_array_messages(response.bytes, response.length, job, annotation_docs);
+            }
+            if (!result)
+            {
+                fprintf(stderr, "rerun: invalid annotations API response\n");
+            }
+            rerun_text_free(&endpoint);
+            rerun_text_free(&response);
+            annotation_page += 1;
+        }
+    }
+    if (result)
+    {
+        char path[BUSTER_RERUN_PATH_LIMIT];
+        result = rerun_join_path(path, sizeof(path), directory, "annotations.json") && rerun_write_bytes(path, annotation_docs->bytes, annotation_docs->length, false);
+    }
+    return result;
+}
+
+static bool rerun_glue_write_classification(const char* directory, Run* run, Outcome* outcomes, Decision* decision_out)
+{
+    bool result = run->total == run->job_count;
+    if (result)
+    {
+        char report_path[BUSTER_RERUN_PATH_LIMIT];
+        char markdown_path[BUSTER_RERUN_PATH_LIMIT];
+        result = rerun_join_path(report_path, sizeof(report_path), directory, "report.tsv") && rerun_join_path(markdown_path, sizeof(markdown_path), directory, "jobs.md");
+        const Decision decision = rerun_classify(run, outcomes);
+        if (result)
+        {
+            FILE* report = fopen(report_path, "w");
+            result = report != NULL;
+            if (result)
+            {
+                rerun_print_report(report, run, outcomes, decision);
+                result = fclose(report) == 0;
+            }
+        }
+        if (result)
+        {
+            FILE* markdown = fopen(markdown_path, "w");
+            result = markdown != NULL;
+            if (result)
+            {
+                rerun_print_markdown(markdown, run, outcomes);
+                result = fclose(markdown) == 0;
+            }
+        }
+        if (result)
+        {
+            *decision_out = decision;
+        }
+    }
+    return result;
+}
+
+static bool rerun_glue_publish_summary(const char* summary, size_t summary_length)
+{
+    bool result = (summary_length == 0 || fwrite(summary, 1, summary_length, stdout) == summary_length) && fflush(stdout) == 0;
+    const char* target = getenv("GITHUB_STEP_SUMMARY");
+    if (result && target != NULL && target[0] != 0)
+    {
+        result = rerun_write_bytes(target, summary, summary_length, true);
+    }
+    return result;
+}
+
+static bool rerun_glue_write_summary(const char* directory, const RerunText* summary)
+{
+    char path[BUSTER_RERUN_PATH_LIMIT];
+    bool result = rerun_join_path(path, sizeof(path), directory, "summary.md") &&
+                  rerun_write_bytes(path, summary->bytes, summary->length, false) &&
+                  rerun_glue_publish_summary(summary->bytes, summary->length);
+    return result;
+}
+
+static bool rerun_glue_kept(const char* directory, const RerunText* link, Decision decision, const char* jobs, size_t jobs_length)
+{
+    RerunText summary = { 0 };
+    bool result = rerun_text_append_format(&summary, "### Kept %s as it is\n\nOf its %u stopped jobs, %u stopped in setup and %u elsewhere: a run is re-run automatically only when every job that stopped did so in setup, before any test ran (#2276).\n\n", link->bytes, (unsigned int)decision.stopped, (unsigned int)decision.setup, (unsigned int)decision.keep) &&
+                  rerun_text_append(&summary, jobs, jobs_length);
+    if (result)
+    {
+        result = rerun_glue_write_summary(directory, &summary);
+    }
+    rerun_text_free(&summary);
+    return result;
+}
+
+static bool rerun_glue_no_rerun(const char* directory, const RerunText* link, const RerunText* attempt, const RerunText* current, const RerunText* conclusion)
+{
+    RerunText summary = { 0 };
+    bool result = rerun_text_append_format(&summary, "### No automatic re-run of %s\n\nIts jobs stopped in setup, but it is at attempt %s now (%s, %s): only a failed first attempt is re-run, once.\n", link->bytes, attempt->bytes, current->bytes, conclusion->bytes);
+    if (result)
+    {
+        result = rerun_glue_write_summary(directory, &summary);
+    }
+    rerun_text_free(&summary);
+    return result;
+}
+
+static bool rerun_glue_current(const char* gh, const char* repository, const char* run, RerunText* attempt, RerunText* current, RerunText* conclusion)
+{
+    RerunText endpoint = { 0 };
+    RerunText response = { 0 };
+    bool result = rerun_text_append_format(&endpoint, "repos/%s/actions/runs/%s", repository, run) &&
+                  rerun_gh_api(gh, NULL, endpoint.bytes, NULL, &response);
+    if (result)
+    {
+        result = rerun_json_value_text(response.bytes, response.length, "run_attempt", false, attempt) &&
+                 rerun_json_value_text(response.bytes, response.length, "status", false, current) &&
+                 rerun_json_value_text(response.bytes, response.length, "conclusion", true, conclusion);
+    }
+    rerun_text_free(&response);
+    rerun_text_free(&endpoint);
+    return result;
+}
+
+static bool rerun_glue_rerun(const char* directory, const char* gh, const char* repository, const char* run, const RerunText* link, const RerunText* self, Decision decision, const char* jobs, size_t jobs_length)
+{
+    RerunText endpoint = { 0 };
+    RerunText summary = { 0 };
+    RerunText note = { 0 };
+    bool result = rerun_text_append_format(&endpoint, "repos/%s/actions/runs/%s/rerun-failed-jobs", repository, run) &&
+                  rerun_gh_api(gh, "POST", endpoint.bytes, NULL, NULL);
+    if (result)
+    {
+        result = rerun_text_append_format(&summary, "### Re-ran the failed jobs of %s, once\n\nEvery job that stopped did so in setup, before any test ran (#2276; docs/commands/ci.md, \"Setup failures re-run once\"). The %u stopped jobs, by the step they stopped in:\n\n", link->bytes, (unsigned int)decision.stopped) &&
+                 rerun_text_append(&summary, jobs, jobs_length);
+        if (result)
+        {
+            result = rerun_glue_write_summary(directory, &summary);
+        }
+    }
+    char note_path[BUSTER_RERUN_PATH_LIMIT] = { 0 };
+    if (result)
+    {
+        result = rerun_text_append_format(&note, "Hosted CI re-ran the failed jobs of %s once, automatically: every job that stopped did so in setup, before any test ran (#2276). The %u stopped jobs, by the step they stopped in:\n\n", link->bytes, (unsigned int)decision.stopped) &&
+                 rerun_text_append(&note, jobs, jobs_length) &&
+                 rerun_text_append_format(&note, "\nFrom [Re-run hosted setup failures](%s). A failure in this second attempt stays red.\n", self->bytes) &&
+                 rerun_join_path(note_path, sizeof(note_path), directory, "note.md") &&
+                 rerun_write_bytes(note_path, note.bytes, note.length, false);
+    }
+    if (result)
+    {
+        const char* event = getenv("RERUN_EVENT");
+        const char* pull = getenv("RERUN_PULL_REQUEST");
+        const char* sha = getenv("RERUN_SHA");
+        bool pull_ok = event != NULL && strcmp(event, "pull_request") == 0 && pull != NULL && pull[0] != 0;
+        for (size_t i = 0; pull_ok && pull[i] != 0; i += 1)
+        {
+            pull_ok = pull[i] >= '0' && pull[i] <= '9';
+        }
+        bool commit_ok = sha != NULL && strlen(sha) == 40;
+        for (size_t i = 0; commit_ok && sha[i] != 0; i += 1)
+        {
+            commit_ok = (sha[i] >= '0' && sha[i] <= '9') || (sha[i] >= 'a' && sha[i] <= 'f');
+        }
+        rerun_text_clear(&endpoint);
+        if (pull_ok)
+        {
+            result = rerun_text_append_format(&endpoint, "repos/%s/issues/%s/comments", repository, pull);
+        }
+        else if (commit_ok)
+        {
+            result = rerun_text_append_format(&endpoint, "repos/%s/commits/%s/comments", repository, sha);
+        }
+        if (result && (pull_ok || commit_ok))
+        {
+            RerunText form = { 0 };
+            result = rerun_text_append_format(&form, "body=@%s", note_path) &&
+                     rerun_gh_api(gh, "POST", endpoint.bytes, form.bytes, NULL);
+            rerun_text_free(&form);
+        }
+    }
+    rerun_text_free(&note);
+    rerun_text_free(&summary);
+    rerun_text_free(&endpoint);
+    return result;
+}
+
+static int rerun_glue(const char* run, const char* directory)
+{
+    int status = 1;
+    bool ok = true;
+    bool valid = run != NULL && directory != NULL && run[0] != 0;
+    for (size_t i = 0; valid && run[i] != 0; i += 1)
+    {
+        valid = run[i] >= '0' && run[i] <= '9';
+    }
+    if (!valid)
+    {
+        fprintf(stderr, "rerun: not a run ID: %s\n", run != NULL ? run : "");
+        status = 2;
+        ok = false;
+    }
+    const char* repository = getenv("GITHUB_REPOSITORY");
+    const char* gh_value = getenv("GH");
+    const char* gh = gh_value != NULL && gh_value[0] != 0 ? gh_value : "gh";
+    const char* per_page_value = getenv("RERUN_PER_PAGE");
+    uint64_t per_page = 100;
+    bool per_page_ok = per_page_value == NULL || per_page_value[0] == 0 || rerun_json_parse_uint(per_page_value, 0, strlen(per_page_value), &per_page);
+    per_page_ok = per_page_ok && per_page > 0;
+    if (ok && !per_page_ok)
+    {
+        fprintf(stderr, "rerun: invalid per-page count\n");
+        status = 2;
+        ok = false;
+    }
+    if (ok && (repository == NULL || repository[0] == 0))
+    {
+        fprintf(stderr, "rerun: GITHUB_REPOSITORY is required\n");
+        status = 2;
+        ok = false;
+    }
+    Run* run_state = calloc(1, sizeof(Run));
+    Step* steps = calloc(BUSTER_RERUN_STEP_LIMIT, sizeof(Step));
+    Outcome* outcomes = calloc(BUSTER_RERUN_JOB_LIMIT, sizeof(Outcome));
+    Annotation* annotations = calloc(BUSTER_RERUN_ANNOTATION_LIMIT, sizeof(Annotation));
+    RerunText pages = { 0 };
+    RerunText annotation_docs = { 0 };
+    RerunText needed = { 0 };
+    RerunText combined = { 0 };
+    RerunText link = { 0 };
+    RerunText self = { 0 };
+    char* jobs_markdown = NULL;
+    size_t jobs_markdown_length = 0;
+    if (ok && (run_state == NULL || steps == NULL || outcomes == NULL || annotations == NULL))
+    {
+        fprintf(stderr, "rerun: out of memory\n");
+        ok = false;
+    }
+    if (ok && !rerun_make_directories(directory))
+    {
+        fprintf(stderr, "rerun: cannot create %s\n", directory);
+        ok = false;
+    }
+    if (ok)
+    {
+        ok = rerun_glue_fetch_pages(directory, gh, repository, run, per_page, &pages);
+    }
+    if (ok)
+    {
+        ok = rerun_glue_collect_annotations(directory, gh, repository, run_state, steps, outcomes, annotations, &pages, &annotation_docs, &needed);
+    }
+    if (ok)
+    {
+        ok = rerun_text_append(&combined, pages.bytes, pages.length) && rerun_text_append(&combined, annotation_docs.bytes, annotation_docs.length);
+    }
+    Decision decision = { 0 };
+    if (ok)
+    {
+        run_state->steps = steps;
+        run_state->annotations = annotations;
+        const char* error = NULL;
+        ok = rerun_read(run_state, combined.bytes, combined.length, &error);
+        if (!ok)
+        {
+            fprintf(stderr, "rerun: invalid jobs API response: %s\n", error != NULL ? error : "unreadable");
+        }
+    }
+    if (ok)
+    {
+        ok = rerun_glue_write_classification(directory, run_state, outcomes, &decision);
+    }
+    if (ok)
+    {
+        char path[BUSTER_RERUN_PATH_LIMIT];
+        ok = rerun_join_path(path, sizeof(path), directory, "jobs.md");
+        if (ok)
+        {
+            jobs_markdown = rerun_read_file(path, &jobs_markdown_length);
+            ok = jobs_markdown != NULL;
+        }
+    }
+    if (ok)
+    {
+        const char* url = getenv("RERUN_URL");
+        const char* number = getenv("RERUN_NUMBER");
+        const char* server = getenv("GITHUB_SERVER_URL");
+        const char* run_id = getenv("GITHUB_RUN_ID");
+        if (server == NULL || server[0] == 0)
+        {
+            server = "https://github.com";
+        }
+        if (run_id == NULL || run_id[0] == 0)
+        {
+            run_id = "0";
+        }
+        ok = rerun_text_append_format(&link, "[run %s](%s)", number != NULL ? number : "", url != NULL ? url : "") &&
+             rerun_text_append_format(&self, "%s/%s/actions/runs/%s", server, repository, run_id);
+    }
+    if (ok && !decision.rerun)
+    {
+        ok = rerun_glue_kept(directory, &link, decision, jobs_markdown, jobs_markdown_length);
+    }
+    if (ok && decision.rerun)
+    {
+        RerunText attempt = { 0 };
+        RerunText current = { 0 };
+        RerunText conclusion = { 0 };
+        ok = rerun_glue_current(gh, repository, run, &attempt, &current, &conclusion);
+        if (ok)
+        {
+            const bool first_failure = strcmp(attempt.bytes, "1") == 0 && strcmp(current.bytes, "completed") == 0 && strcmp(conclusion.bytes, "failure") == 0;
+            if (first_failure)
+            {
+                ok = rerun_glue_rerun(directory, gh, repository, run, &link, &self, decision, jobs_markdown, jobs_markdown_length);
+            }
+            else
+            {
+                ok = rerun_glue_no_rerun(directory, &link, &attempt, &current, &conclusion);
+            }
+        }
+        rerun_text_free(&attempt);
+        rerun_text_free(&current);
+        rerun_text_free(&conclusion);
+    }
+    if (ok)
+    {
+        status = 0;
+    }
+    free(jobs_markdown);
+    rerun_text_free(&combined);
+    rerun_text_free(&needed);
+    rerun_text_free(&annotation_docs);
+    rerun_text_free(&pages);
+    rerun_text_free(&self);
+    rerun_text_free(&link);
+    free(annotations);
+    free(outcomes);
+    free(steps);
+    if (run_state != NULL)
+    {
+        free(run_state->arena);
+    }
+    free(run_state);
+    return status;
+}
+
 int main(int argc, char** argv)
 {
     int status = 2;
@@ -2153,6 +3383,10 @@ int main(int argc, char** argv)
     else if (argc >= 2 && strcmp(argv[1], "--self-test") == 0 && (argc == 2 || (argc == 4 && strcmp(argv[2], "--root") == 0)))
     {
         status = rerun_test(argc == 4 ? argv[3] : NULL, run, outcomes);
+    }
+    else if (argc == 4 && strcmp(argv[1], "run") == 0)
+    {
+        status = rerun_glue(argv[2], argv[3]);
     }
     else if (argc >= 3 && (strcmp(argv[1], "classify") == 0 || strcmp(argv[1], "annotations") == 0))
     {
@@ -2227,7 +3461,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fputs("usage: rerun --self-test [--root DIR] | rerun classify [--markdown FILE] PAGE.json... | rerun annotations PAGE.json...\n", stderr);
+        fputs("usage: rerun --self-test [--root DIR] | rerun classify [--markdown FILE] PAGE.json... | rerun annotations PAGE.json... | rerun run RUN DIRECTORY\n", stderr);
     }
     if (run != NULL)
     {

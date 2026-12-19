@@ -39,14 +39,14 @@ vector evidence of `-march=native` builds on whichever qualifying CPU models
 the draw found.
 
 Each drawn item records its target and predicate, then runs
-the vector kernel check (`tools/ci/vector-kernels.sh`): `test-link`'s
+the vector kernel check (`tools/ci/vector-kernels.c`): `test-link`'s
 checks of the link representation, whose programs' objects the vector import reads,
 which must pass on that CPU (`test-x86-encoder` until #5383 deleted it). This is
 direct execution evidence for those kernels, not a counter proving that every
 vector implementation ran. Until #5156 deleted the lexer, the check was
 `benchmark-lexer` over `x86_64_encoder.c`. The verdict
 requires a passing qualified execution of every item. The plain vector
-builder also runs the [seeded failure fixture](../tests/ci/vector-seeds.sh): a
+builder also runs the [seeded failure fixture](../tests/ci/vector-seeds.c): a
 one-item draw through the real evidence producer and verdict, with a stand-in
 compiler whose `test-link` passes, then reports a difference and fails,
 then crashes. Only the passing run may record the item's kernels and pass the
@@ -60,7 +60,7 @@ clang -O0's, on c-testsuite, SQLite, Lua, musl and the RAD Debugger, the ASan+UB
 test job runs the sanitizer configurations (merge-queue candidates and the full scope), the `wavefront` row adds
 `m1` (MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures) and `t1`
 (ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking
-bit-identical objects against `buster-wf-cc`), each with `sanitizers.sh` probe and report audit (#5467). As with
+bit-identical objects against `buster-wf-cc`), each with `sanitizers.c` probe and report audit (#5467). As with
 `test-link`, this is direct execution evidence for the engine's kernels on that CPU, not a per-kernel counter.
 
 The full suites use the same inventory, sharded by row-specific costs: four

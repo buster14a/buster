@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Bounded offline CI latency summary. Input is job-id, event class, metric and
-// integer seconds, separated by tabs. API collection belongs to timings.sh;
+// integer seconds, separated by tabs. API collection belongs to timings-worker.c;
 // unavailable timestamps produce no observation, never an invented zero.
 // Administrative statistics are outside the compiler and measurement hot paths.
 //

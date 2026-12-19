@@ -29,7 +29,7 @@
 // A LOG is a hosted row's job log as GitHub serves it (`gh api repos/O/R/actions/jobs/ID/logs`), or any part of it that
 // keeps the lines read here: the job's name (`Complete job name:`), the runner's CPU (`model name`, which the job's
 // "Report host CPU" step prints), the revision it checked out (actions/checkout's first `git checkout --progress --force
-// SHA`), the runner's memory where its host report gives it (`memory: N kB`, the sanitizer rows' tools/ci/sanitizers.sh
+// SHA`), the runner's memory where its host report gives it (`memory: N kB`, the sanitizer rows' tools/ci/sanitizers.c
 // host, before the runner's report), and the runner's report (`parallel: shard K of N, ...`, the commands' headings,
 // with their peak memory since #2031, and the summary). A log is data:
 // nothing here runs or interpolates what it reads, and a log that lacks a line it needs, or holds one twice, is
@@ -537,7 +537,7 @@ struct CostsLog
     bool summarized;
     // The runner's own time for the shard's commands, its summary's `N commands in X s`, in tenths of a second.
     uint64_t step_tenths;
-    // The runner's memory in MiB, its host report's `memory: N kB` (tools/ci/sanitizers.sh host), 0 without one.
+    // The runner's memory in MiB, its host report's `memory: N kB` (tools/ci/sanitizers.c host), 0 without one.
     uint64_t memory;
     CostsSample* samples;
     uint32_t sample_count;
@@ -842,7 +842,7 @@ static bool costs_log_shard(CostsLog* log, CostsSlice rest)
     return valid;
 }
 
-// A vector draw's item, `Vector item ITEM: SANITIZER, shard K of N` (tools/ci/vector-draw.sh take), after its first two
+// A vector draw's item, `Vector item ITEM: SANITIZER, shard K of N` (tools/ci/vector-draw.c take), after its first two
 // words: ITEM the sanitizer's initial and K, the sanitizer one of the draw's configurations.
 static bool costs_log_item(CostsLog* log, CostsSlice rest)
 {
@@ -987,7 +987,7 @@ static CostsLog costs_log_parse(const CostsList* list, CostsText text)
             log.error = !log.draw ? "a vector item outside a vector draw" : log.itemized ? "two vector items" : !costs_log_item(&log, costs_after(content, 12)) ? "a vector item that isn't one of its draw's items" : NULL;
             log.itemized = true;
         }
-        else if (log.draw && !log.reported && skip != 0 && costs_starts(content, "##[group]Run bash tools/ci/vector-kernels.sh "))
+        else if (log.draw && !log.reported && skip != 0 && costs_starts(content, "##[group]Run clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-kernels.c "))
         {
             log.product_ready = stamp;
         }
@@ -2756,7 +2756,7 @@ static void costs_test_draw_first(CostsTest* test, const CostsList* list)
     const char* names[] = { "builder", "waiter" };
     for (uint32_t i = 0; i < 2; i += 1)
     {
-        CostsText started = costs_test_replace(&(CostsBuffer){ .data = texts[i].data, .length = texts[i].length }, "Before the report: 9.9 s, 9.9 s of CPU", "Run bash tools/ci/vector-kernels.sh encoder.c draw");
+        CostsText started = costs_test_replace(&(CostsBuffer){ .data = texts[i].data, .length = texts[i].length }, "Before the report: 9.9 s, 9.9 s of CPU", "Run clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/vector-kernels.c encoder.c draw");
         CostsText finished = costs_test_replace(&(CostsBuffer){ .data = started.data, .length = started.length }, "Cleaning up orphan processes",
                                                 "suite\tpassed\n2026-11-11T01:18:20.0000000Z Cleaning up orphan processes");
         logs[i] = costs_log_parse(list, finished);

@@ -2995,7 +2995,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     return result;
 }
 
-// The sanitizer's options for the msan and tsan gates' drivers: the job's own when it set them (tools/ci/sanitizers.sh
+// The sanitizer's options for the msan and tsan gates' drivers: the job's own when it set them (tools/ci/sanitizers.c
 // configure's fatal policy, whose reports its audit reads), else DEFAULTS. Returns the count of ENV's entries.
 static uint32_t wf_sanitizer_env(const char* name, const char* defaults, const char** env)
 {
