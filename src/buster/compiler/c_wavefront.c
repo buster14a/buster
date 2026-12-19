@@ -694,6 +694,9 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
 #include <buster/compiler/c_wavefront_pp.c>
 #include <buster/compiler/c_wavefront_encode.c>
 #include <buster/compiler/c_wavefront_lower.c>
+#if BUSTER_WF_OPT
+#include <buster/compiler/c_wavefront_opt.c>
+#endif
 
 static inline uint64_t wf_now_ns(void)
 {
@@ -1404,6 +1407,9 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_engine_destroy(WfEngine* eng)
 {
+#if BUSTER_WF_OPT
+    wf_opt_destroy_cold(eng);
+#endif
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
         wf_elf_map_abort_cold(eng, false);
@@ -1515,6 +1521,15 @@ BUSTER_WF_COLD
 static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
 {
     uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0));
+#if BUSTER_WF_OPT
+    if (eng->opt != NULL && eng->opt->cfg.opt_active)
+    {
+        h = (h ^ (uint64_t)eng->opt->cfg.opt_level ^ ((uint64_t)eng->opt->cfg.fast_math << 8) ^
+             ((uint64_t)eng->opt->cfg.no_math_errno << 9)) *
+            UINT64_C(0x100000001b3);
+        h = (h ^ eng->opt->cfg.isa_mask) * UINT64_C(0x100000001b3);
+    }
+#endif
     h = (h ^ (uint64_t)eng->cli_define_count) * UINT64_C(0x100000001b3);
     for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)
     {
@@ -1682,6 +1697,9 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
 BUSTER_WF_COLD
 static void wf_engine_reset_warm(WfEngine* eng)
 {
+#if BUSTER_WF_OPT
+    wf_opt_reset_unit_cold(eng);
+#endif
     eng->warm_reset_count += 1u;
     eng->deferred_warm_reset = false;
     eng->pre_sticky_tainted = false;
@@ -2087,6 +2105,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
+    eng->pragma_visibility = STV_DEFAULT;
+    eng->pragma_visibility_sp = 0u;
     eng->undo_count = 0u;
     if (eng->rodata_used != 0u)
     {
@@ -2150,6 +2170,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->carry_paren = 0u;
     eng->failed = false;
     eng->fail_reason = NULL;
+    eng->saw_stray = false;
     memset(&eng->stats, 0, sizeof(eng->stats));
 
     eng->pp_hs_used = 0u;
@@ -3294,6 +3315,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
     eng->pp_pragma_pending = false;
+    eng->saw_stray = false;
     eng->pragma_weak_count = 0u;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
@@ -3820,6 +3842,10 @@ static void* wf_pipe_fe_thread(void* arg)
         const bool has_defer = !fe->failed && fe->pp_deferred_macro && fe->pp_deferred_pos < fill;
         const uint32_t lower_end = has_defer ? fe->pp_deferred_pos : fill;
         const uint32_t defer_n = fill - lower_end;
+        if (BUSTER_UNLIKELY(fe->saw_stray && lower_end > 0u))
+        {
+            wf_reject_stray_tile_cold(fe, tile, lower_end);
+        }
 
         if (!fe->failed && fill > 0u && lower_end == 0u && !true_eof)
         {
@@ -4275,6 +4301,9 @@ static void wf_pop_unity_data_cold(WfEngine* eng)
 static bool wf_compile_memory(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);
+#if BUSTER_WF_OPT
+    wf_opt_begin_unit_cold(eng);
+#endif
     uint32_t fill = 0u;
     uint32_t pending_exp = 0u;
     // The default tile holds 49,152 expanded tokens. Each tile runs lexing, interning and preprocessing before the
@@ -4623,6 +4652,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
+#if BUSTER_WF_OPT
+                    && !wf_opt_should_capture(eng)
+#endif
                     && wf_pipe_has_two_cpus() && wf_compile_memory_pipe_cold(eng, rem_lower, lower_end, defer_n, timed))
                 {
                     break;
@@ -4671,6 +4703,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
+#if BUSTER_WF_OPT
+                    && !wf_opt_should_capture(eng)
+#endif
                     && wf_pipe_has_two_cpus() && wf_compile_memory_pipe_cold(eng, 0u, 0u, 0u, timed))
                 {
                     break;
@@ -4678,6 +4713,18 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             }
         }
     }
+
+#if BUSTER_WF_OPT
+    if (!eng->failed && wf_opt_should_capture(eng))
+    {
+        const uint64_t to0 = timed ? wf_now_ns() : 0u;
+        wf_opt_finish_unit_cold(eng);
+        if (timed)
+        {
+            eng->stats.lower_ns += wf_now_ns() - to0;
+        }
+    }
+#endif
 
     if (!eng->failed && eng->inl_def_count > 0u)
     {
@@ -4703,7 +4750,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         c->fs_struct_def += eng->struct_count > 1u ? (eng->struct_count - 1u) : 0u;
         for (uint32_t si = 1u; si < eng->sym_count; si += 1u)
         {
-            const uint8_t st = eng->syms[si].type;
+            const uint8_t st = wf_sym_type(&eng->syms[si]);
             if (st == STT_FUNC)
             {
                 c->fs_fn_used += 1u;
@@ -5522,6 +5569,9 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
     memcpy(out->pragma_pack_stk, eng->pragma_pack_stk, sizeof(out->pragma_pack_stk));
+    out->pragma_visibility = eng->pragma_visibility;
+    out->pragma_visibility_sp = eng->pragma_visibility_sp;
+    memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
     out->last_ty_extra = eng->last_ty_extra;
     out->cond_active_cidx = eng->cond_active_cidx;
     out->cond_active_inc_depth = eng->cond_active_inc_depth;
@@ -5595,6 +5645,12 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     if (sc->pragma_pack_sp != 0u)
     {
         memcpy(eng->pragma_pack_stk, sc->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
+    }
+    eng->pragma_visibility = sc->pragma_visibility;
+    eng->pragma_visibility_sp = sc->pragma_visibility_sp;
+    if (sc->pragma_visibility_sp != 0u)
+    {
+        memcpy(eng->pragma_visibility_stk, sc->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
     eng->last_ty_extra = sc->last_ty_extra;
     eng->cond_active_cidx = sc->cond_active_cidx;
@@ -5692,6 +5748,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     else if (eng->pp_dyn_unit_bound)
     {
         why = "the preamble expanded __DATE__, __TIME__ or __BASE_FILE__";
+    }
+    else if (eng->saw_stray)
+    {
+        why = "the preamble materialized a stray byte token";
     }
     else if (!eng->batch_ident_persist || eng->memb_dirty_count > 2048u || eng->sym_dirty_count > 2048u || eng->tag_dirty_count > 1024u)
     {
@@ -6253,7 +6313,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                 {
                     for (uint32_t i = 0u; i < n; i += 1u)
                     {
-                        wf_set_ty_extra(eng, ids[i], vals[i]);
+                        wf_set_ty_extra_full(eng, ids[i], vals[i]);
                     }
                 }
                 else
@@ -6905,6 +6965,12 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     {
         memcpy(eng->pragma_pack_stk, hwm->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
     }
+    eng->pragma_visibility = hwm->pragma_visibility;
+    eng->pragma_visibility_sp = hwm->pragma_visibility_sp;
+    if (hwm->pragma_visibility_sp != 0u)
+    {
+        memcpy(eng->pragma_visibility_stk, hwm->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
+    }
     eng->last_ty_extra = hwm->last_ty_extra;
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
@@ -7080,7 +7146,12 @@ static inline uint32_t wf_pre_find_slot(const WfPrePool* pool, const uint8_t* ca
 BUSTER_WF_COLD
 static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
 {
-    const bool pool_active = wf_pre_pool_active(eng);
+    const bool pool_active = wf_pre_pool_active(eng)
+#if BUSTER_WF_OPT
+                             && !(eng->opt != NULL && eng->opt->cfg.opt_active &&
+                                  (eng->opt->cfg.opt_level != WF_OPT_O0 || eng->opt->cfg.force_capture))
+#endif
+        ;
     if (eng->deferred_warm_reset && (eng->failed || !pool_active || eng->cli_include_count != 0u))
     {
         wf_engine_reset_warm(eng);
@@ -8078,7 +8149,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 .aux = aux,
                 .val = val,
                 .kind = kind,
-                .flags = eng->ident_ty_extra[id],
+                .flags = (uint8_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
                 .pad = 0u,
             };
         }

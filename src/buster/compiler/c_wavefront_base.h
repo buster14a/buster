@@ -39,6 +39,15 @@
 #define BUSTER_WF_CHECK_LABELS 0
 #endif
 
+// Optimizing path seam (#5520, #5522 Opt-1): 0 in -O0 production builds (zero code/struct growth),
+// 1 in buster-wf-opt and wf_opt_test.
+#ifndef BUSTER_WF_OPT
+#define BUSTER_WF_OPT 0
+#endif
+#if BUSTER_WF_OPT
+#include <buster/compiler/c_wavefront_opt.h>
+#endif
+
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
@@ -301,9 +310,29 @@ enum WfTokKind
     WF_TOK_PRAGMA_PACK = 149,
     WF_TOK_RAW_BYTES = 150,
     WF_TOK_PRAGMA_OP = 151, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 152, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
+
+// The diagnostic for a stray byte that begins no C token (#5450).
+static inline const char* wf_stray_reason(uint8_t c)
+{
+    const char* reason = "non-ASCII character outside a literal or comment is not supported";
+    if (c == '@')
+    {
+        reason = "stray '@' in program";
+    }
+    else if (c == '`')
+    {
+        reason = "stray '`' in program";
+    }
+    else if (c == '\\')
+    {
+        reason = "stray '\\' in program";
+    }
+    return reason;
+}
 
 #define BUSTER_WF_KW_COUNT 93u
 
@@ -1017,8 +1046,32 @@ struct WfObjSym
     uint32_t size;
     uint16_t shndx;
     uint8_t bind;
-    uint8_t type;
+    uint8_t type; // STT_* (bits 0-3) and STV_* visibility (bits 4-5, #5303)
 };
+
+// The ELF symbol type and visibility share WfObjSym.type: STT_* fits in four bits, STV_* in two (#5303).
+#define BUSTER_WF_SYM_TYPE_MASK 0x0fu
+#define BUSTER_WF_SYM_VIS_SHIFT 4u
+static inline uint8_t wf_sym_type(const WfObjSym* s)
+{
+    return (uint8_t)(s->type & BUSTER_WF_SYM_TYPE_MASK);
+}
+static inline uint8_t wf_sym_vis(const WfObjSym* s)
+{
+    return (uint8_t)(s->type >> BUSTER_WF_SYM_VIS_SHIFT);
+}
+static inline uint8_t wf_sym_type_vis(uint8_t type, uint8_t vis)
+{
+    return (uint8_t)((type & BUSTER_WF_SYM_TYPE_MASK) | (vis << BUSTER_WF_SYM_VIS_SHIFT));
+}
+static inline void wf_sym_set_type(WfObjSym* s, uint8_t type)
+{
+    s->type = (uint8_t)((s->type & ~BUSTER_WF_SYM_TYPE_MASK) | (type & BUSTER_WF_SYM_TYPE_MASK));
+}
+static inline void wf_sym_set_vis(WfObjSym* s, uint8_t vis)
+{
+    s->type = (uint8_t)((s->type & BUSTER_WF_SYM_TYPE_MASK) | ((vis & 3u) << BUSTER_WF_SYM_VIS_SHIFT));
+}
 
 typedef struct WfObjReloc WfObjReloc;
 struct WfObjReloc
@@ -1409,6 +1462,7 @@ struct WfSymAlias
     uint32_t alias_id;
     uint32_t target_id;
     uint8_t bind;
+    uint8_t vis;
 };
 
 typedef struct WfSwitchCase WfSwitchCase;
@@ -2141,6 +2195,11 @@ struct WfEngine
 #define BUSTER_WF_MAX_PRAGMA_WEAK 64u
 // A WF_TOK_PRAGMA_PACK whose code has this bit is a #pragma weak, with NAME's ident id below it.
 #define BUSTER_WF_PRAGMA_WEAK_BIT 0x80000000u
+// A WF_TOK_PRAGMA_PACK whose code has this bit is #pragma GCC visibility push/pop (#5303): op in bits 16-17
+// (1 push, 2 pop), visibility in bits 0-1.
+#define BUSTER_WF_PRAGMA_VIS_BIT 0x40000000u
+#define BUSTER_WF_PRAGMA_VIS_PUSH 1u
+#define BUSTER_WF_PRAGMA_VIS_POP 2u
     uint32_t pragma_weak_count;
     uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
@@ -2160,7 +2219,38 @@ struct WfEngine
     bool pre_mac_cache_dirty;
     bool pre_sticky_tainted;
     bool pre_inl_emitted_dirty;
+    // `#pragma GCC visibility` state (#5303): current STV_* for global declarations/definitions, its push stack.
+    uint8_t pragma_visibility;
+    uint8_t pragma_visibility_sp;
+    uint8_t pragma_visibility_stk[16];
+    // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
+    // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
+    bool saw_stray;
+#if BUSTER_WF_OPT
+    // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
+    WfOptCtx* opt;
+#endif
 };
+
+#if BUSTER_WF_OPT
+static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
+static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
+static inline bool wf_opt_should_capture(const WfEngine* eng);
+BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
+BUSTER_WF_COLD static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next);
+BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
+static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t start, uint32_t end);
+static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, uint32_t typedef_id, uint32_t sid, bool is_union);
+static void wf_opt_record_struct_fields_cold(
+    WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
+    uint32_t body_start, uint32_t body_end);
+static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
+static bool wf_opt_capture_fn_cold(
+    WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
+    const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
+    bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
+    bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len);
+#endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
@@ -2498,6 +2588,9 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
         }
     }
     binds[id] = val;
+#if BUSTER_WF_OPT
+    wf_opt_bind_log_record(eng, id, val);
+#endif
 }
 
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
@@ -2527,9 +2620,12 @@ static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* e
         }
     }
     binds[id] = val;
+#if BUSTER_WF_OPT
+    wf_opt_bind_log_record(eng, id, val);
+#endif
 }
 
-static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
+static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint8_t val)
 {
     uint8_t* const ty_extra = eng->ident_ty_extra;
     if (BUSTER_UNLIKELY(eng->ty_extra_dirty_count <= 4096u))
@@ -2556,6 +2652,33 @@ static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
         }
     }
     ty_extra[id] = val;
+}
+
+// The low five bits are type metadata; bits 5-6 keep the first non-default `#pragma GCC visibility` a declaration
+// gave the identifier (#5303), so a later definition or reference in another visibility scope keeps it.
+#define BUSTER_WF_IDENT_VIS_SHIFT 5u
+#define BUSTER_WF_IDENT_TY_MASK 0x1fu
+static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
+{
+    const uint8_t old = eng->ident_ty_extra[id];
+    wf_set_ty_extra_full(eng, id, (uint8_t)((old & 0xe0u) | (val & BUSTER_WF_IDENT_TY_MASK)));
+}
+
+static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
+{
+    return (uint8_t)((eng->ident_ty_extra[id] >> BUSTER_WF_IDENT_VIS_SHIFT) & 3u);
+}
+
+static inline void wf_note_ident_vis(WfEngine* eng, uint32_t id, uint8_t vis)
+{
+    if (vis != STV_DEFAULT && id != 0u && id < BUSTER_WF_MAX_IDENTS)
+    {
+        const uint8_t old = eng->ident_ty_extra[id];
+        if (((old >> BUSTER_WF_IDENT_VIS_SHIFT) & 3u) == STV_DEFAULT)
+        {
+            wf_set_ty_extra_full(eng, id, (uint8_t)((old & BUSTER_WF_IDENT_TY_MASK) | (vis << BUSTER_WF_IDENT_VIS_SHIFT)));
+        }
+    }
 }
 
 static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
@@ -3401,6 +3524,9 @@ struct WfPreScalars
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
     uint8_t pragma_pack_stk[16];
+    uint8_t pragma_visibility;
+    uint8_t pragma_visibility_sp;
+    uint8_t pragma_visibility_stk[16];
     uint8_t last_ty_extra;
     uint8_t cond_active_cidx;
     uint8_t cond_active_inc_depth;

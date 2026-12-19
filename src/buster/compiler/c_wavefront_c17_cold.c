@@ -2939,7 +2939,7 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
             {
                 aty = wf_val_type(b);
                 // C17 6.5.1.1p2: lvalue conversion strips top-level const (bit 3) and volatile (bit 4), keeps pointee const (bit 0)!
-                const uint8_t raw_ex = eng->ident_ty_extra[id];
+                const uint8_t raw_ex = (uint8_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK);
                 aex = (uint8_t)(raw_ex & ~24u);
                 if ((aty & BUSTER_WF_TY_ARRAY) != 0u)
                 {

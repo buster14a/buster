@@ -2,7 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // `#` on a literal keeps its exact spelling (C17 6.10.3.2), at every macro level (#5448): suffixed and wide integers,
 // floating constants and character constants that the engine keeps in its literal pools (u, U, negative), written in
-// an argument, in a replacement list and through an expanded operand, in a global initializer and in a function.
+// an argument, in a replacement list, through an expanded operand and through a suffix token paste, in a global
+// initializer and in a function.
 #define STR(a) #a
 #define XSTR(a) STR(a)
 #define ID(a) a
@@ -11,6 +12,7 @@
 #define FLT 1.5e-3f
 #define FHEX 0x1p-3
 #define UWIDE u'\x41'
+#define CAT(a, b) a##b
 
 const char* sl_strs[] = {
     STR(1u),
@@ -38,6 +40,9 @@ const char* sl_strs[] = {
     XSTR(ID(HEXUL)),
     XSTR(ID(FLT)),
     XSTR(ID(UWIDE)),
+    XSTR(CAT(1, u)),
+    XSTR(CAT(1, LL)),
+    XSTR(CAT(0x10, ul)),
 };
 unsigned long sl_count = sizeof(sl_strs) / sizeof(sl_strs[0]);
 

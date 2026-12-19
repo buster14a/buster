@@ -10,9 +10,12 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 
 | Tool | Source | Purpose |
 | --- | --- | --- |
-| `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`) |
+| `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`) |
+| `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract, batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/ASan+UBSan, runs `--test`, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220, SQLite0/14, Lua 33u x 3 link orders, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
+| `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 16 negative verifier tests, 4x complexity scaling guards, and `M1a` `wf_opt_interp` with host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
@@ -24,7 +27,7 @@ Both drivers read their gcc/clang options through `tools/wavefront/wf_cli.c` (`w
 
 | Class | Options | Behaviour |
 | --- | --- | --- |
-| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | As clang |
+| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
 | Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mcx16`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
 | Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-ansi`, `-std=c89`/`c23`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
 
@@ -76,19 +79,88 @@ musl's in the kernel writing 1,337 depfiles (9700X, #5368). The disk cache (`--h
 `dev`/`ino`/size/mtime only for the files the recording created, and the files a variant keeps would need records of
 their own. Objects are the same with and without a depfile.
 
+### Batch manifest (#5307)
+
+Both drivers accept `@FILE`, `@-` (standard input), `--manifest FILE` or `--manifest=FILE` for one
+short-lived batch submission, and `--manifest-report FILE` (`-` for standard output) for a machine-readable report. One
+validated option set applies to every entry; a manifest cannot be combined with positional inputs, `-o`, `-MF`, `-MT` or
+`-MQ`. Each entry names its own source, object, depfile destination, depfile make target and request ID, so two source
+directories with the same basename (`d1/a.c` and `d2/a.c`) write their own objects. A nonempty depfile destination or
+target writes that entry's depfile (even without `-MD`); `-MD`/`-MMD` also write a depfile for every entry, using the
+object path with `.d` when its destination is empty, and `-MP` applies globally. Targets are quoted as `-MQ` quotes them.
+The engine uses the #5301 per-unit dependency logic, including preamble-pool hits.
+
+The binary manifest is little-endian and length-delimited: an 8-byte magic `WFMAN001`, `u32 job_count`, `u32 reserved`
+(zero), then one record per job: `u32 record_len`, then five fields each as `u32 length` followed by that many bytes:
+source path, object path, depfile destination, depfile make target, request ID. Paths and IDs are arbitrary bytes except
+NUL; an empty depfile destination and target mean "none" unless `-MD`/`-MMD` is given, and an empty target with a
+nonempty destination defaults to the object path. The text manifest starts with a first nonblank line
+`#buster-wf-manifest-v1`; blank lines are ignored and each job is five lines in order:
+
+```text
+job <request ID>
+src <source path>
+obj <object path>
+dep <depfile destination>
+target <depfile make target>
+```
+
+The rest of each line after its key and one space is literal, so spaces, `$`, `#` and other shell characters need no
+escaping; paths containing newlines must use the binary form. Both forms are bounded to 16 MiB, 16,384 jobs, 4,095-byte
+paths and 1,024-byte request IDs. Before anything is opened for writing, destination preflight checks entry objects,
+depfiles and a non-stdout `--manifest-report` path against duplicate destinations, against each other and against input
+paths (the manifest file and entry sources), including lexical aliases (`out/a.o`, `./out/a.o`, `sub/../out/a.o`),
+symlinked parent directories and existing file inodes. No shell or environment evaluation is performed.
+
+GNU Make 4.0 or later can write the text manifest directly, truncating it during Makefile parsing and using the depfiles
+to drive header edits. Serialize appends (`make -j1` or `.NOTPARALLEL` for the collector) or write per-rule manifests;
+the example uses stamp targets so an edited header re-submits only its dependents and a no-op run never invokes the
+compiler. Ninja launches one process per edge and remains the case for #5249's persistent server; MSBuild's `ClCompile`
+is the other build-tool precedent for submitting one batch of ready compiles with explicit per-unit outputs. An optional
+`#5228` `--archive-out` library writer can compose with these entry destinations separately.
+
+```make
+MANIFEST := batch.manifest
+JOBS := job/a.stamp job/b.stamp job/c.stamp
+$(file >$(MANIFEST),#buster-wf-manifest-v1)
+all: .batch
+job/%.stamp: src/%.c
+	@mkdir -p job
+	$(file >>$(MANIFEST),job job/$*.stamp)
+	$(file >>$(MANIFEST),src $<)
+	$(file >>$(MANIFEST),obj out/$*.o)
+	$(file >>$(MANIFEST),dep out/$*.o.d)
+	$(file >>$(MANIFEST),target job/$*.stamp)
+	@touch $@
+.batch: $(JOBS)
+	@$(CC) -Isrc -MD @$(MANIFEST) --manifest-report report.bin || { rm -f $(JOBS); exit 1; }
+	@touch $@
+-include out/a.o.d out/b.o.d out/c.o.d
+```
+
+The report starts with the 8-byte magic `WFREP001` and `u32 job_count`, then one record per manifest entry: `u32 body_len`,
+`u32 request_id_len`, request ID bytes, `u32 status` (`0` ok, `1` failed, `2` unstarted), `u32 diagnostic_len` and
+diagnostic bytes. Entries compile in manifest order in one engine. On a compile, object-write or depfile-write failure,
+the failed unit's object and depfile are removed (including stale files from an earlier build), later entries stay
+`unstarted`, the report records the status and diagnostic, stderr prints a framed `fail request` line, and the process
+exits nonzero. A missing depfile is never treated as success. Callers that do not use a manifest keep the existing
+single, multi-input and option behaviour unchanged.
+
 **Tests:** `tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
 rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
 `-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, depfile file sets against clang's
 `-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
 installed, objects unchanged by `-MD`, and, where `/dev/shm` is tmpfs, an advanced mtime after a large object is
-rewritten in place at the same size.
+rewritten in place at the same size, plus binary/text/stdin manifests, report framing, alias rejection, bounds,
+failure statuses, depfiles through the manifest and the GNU Make `$(file >>manifest)` replay.
 
 ## Build commands (Zen 5 / `benchpress`)
 
 ```sh
 clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
 clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
@@ -602,8 +674,10 @@ compiled them all.
     elements read it zero-extended), so a negative one, `'\377'`, is an `int` `WF_TOK_INT64`. `check.sh` also
     compiles one-line units clang refuses, which must fail with a diagnostic (an escape or character too large for
     its type, a bad universal character name, several characters in a prefixed constant, `u8'\x61'` before C23),
-    and unused macro bodies holding them, which compile. Verified against clang and at every tile target from 16 to
-    80.
+    and unused macro bodies holding them, which compile. An empty constant, `'''` (a quote between quotes), a raw
+    newline between quotes, or a constant cut short at a newline or the end fails with a diagnostic in code, macro
+    bodies and `#if`, while an unused macro body or skipped group keeps it; the 3-byte path's `wf_char3_mid_lut`
+    sends those shapes to the rare path. Verified against clang and at every tile target from 16 to 80.
   - `char_residual.c` ([#5451](https://github.com/buster14a/buster/issues/5451)): `u'a'` and `U'a'` in expressions,
     `sizeof`, `_Generic`, case labels, static initializers, enumerators and `#if`. The lexer's 3-byte path
     (`wf_lex_tile_core`) takes one byte between quotes only when the quote follows no word character, so a prefixed
@@ -623,9 +697,12 @@ compiled them all.
     phase 2 joins (#5312, #5308): #5312's table, chained splices, character constants and literal
     prefixes, pp-numbers, `<<=` `...` `##`, `/\⏎/` and `/\⏎*`, a multi-line `#define`, a function-like macro's
     name cut before `(`, `#if`/`#ifdef`/`#elif`/`#undef` lines, spliced `#endif`/`#else`/`#elif` in skipped
-    groups, splices between tokens and in strings, `__LINE__` on and after each kind, and 64 records of each of
-    four kinds whose splices reach every lane of a 64-byte block. `check.sh` also builds `splice_token_crlf`, a CRLF
-    copy it writes, with the same harness; both run at every tile target from 16 to 80.
+    groups, comments between `#` and a directive name (active and skipped, including one across lines and one
+    around a spliced name), splices between tokens and in strings, `__LINE__` on and after each kind, and 64 records
+    of each of four kinds whose splices reach every lane of a 64-byte block. `check.sh` also builds
+    `splice_token_crlf`, a CRLF copy it writes, with the same harness; both run at every tile target from 16 to 80.
+    Its `splice_5308` cases compile with the wavefront driver, clang and gcc and compare exit status and global symbol
+    sets (#5308).
   - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
     arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
     two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
@@ -753,22 +830,37 @@ compiled them all.
     `disp0`/`disp8`/`imm8`/`0x0(%r13)`/`(%rsp)` SIB encodings, zero `%[abcd]h` misencodings), and verifies tile
     invariance from 16 to 80; `san` compiles `compact_encode.c` under ASan+UBSan.
   - `str_char.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a character constant gives its
-    exact spelling (plain, escaped, `L`/`u`/`U`, multi-character, inside larger operands, in a replacement list and
-    through nested expanded operands), not its value. In an argument the stringizer reads the constant from the
-    current file right after the punctuator before it (`wf_pp_spell_char_src_cold`) and keeps it when its value
-    matches. A plain or `L` character constant in a macro body is a `WF_TOK_SPELL` token whose data is the source
-    offset of its spelling; a `u` or `U` constant stays a `WF_TOK_INT64` pool entry for its type, with the spelling
-    in `eng->i64_src`. `wf_restore_spelled_ints` decodes a `WF_TOK_SPELL` token to `WF_TOK_INT` with its value before
+    exact spelling (plain, escaped, `L`/`u`/`U`, multi-character, inside larger operands, in a replacement list,
+    through nested expanded operands and through an identity macro argument), not its value. In an argument the
+    stringizer reads the constant from the current file right after the punctuator before it
+    (`wf_pp_spell_char_src_cold`) and keeps it when its value matches. A nonnegative plain or `L` character constant
+    in source or in a macro body is a `WF_TOK_SPELL` token whose data is the source offset of its spelling; a `u` or
+    `U` constant or a negative one stays a `WF_TOK_INT64` pool entry for its value and type, with the spelling in
+    `eng->i64_src`. `wf_restore_spelled_ints` decodes a `WF_TOK_SPELL` token to `WF_TOK_INT` with its value before
     lowering so it takes the unchanged INT path and uses no i64 pool entry.
   - `str_int.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a hex, octal or binary constant
     written in an argument right after a punctuator keeps its spelling: `wf_pp_spell_int_src_cold` reads it from the
-    source when its value matches the token's, which holds only the value. A hex, octal or binary constant in a macro
-    body or directive buffer becomes a `WF_TOK_SPELL` token naming its source offset (`wf_pp_parse_num_tok_cold`) and
-    is restored to `WF_TOK_INT` before lowering, also through nested expanded operands. The fast `#define` classifiers
-    send a multi-byte leading-zero value to the lazy body parser (`BUSTER_WF_DEF_KIND_LAZY`) so that spelling stays,
-    and ordinary 32-bit macro-body literals never consume the fixed i64 pool; the generated non-stringizing
-    138,240-literal case checks that. Batch macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name
-    one unit's source, and header recording restores them before copying tokens.
+    source when its value matches the token's, which holds only the value. A leading-zero, hex, octal, binary or
+    incomplete `0x`/`0b` constant in source, a macro body or a directive buffer becomes a `WF_TOK_SPELL` token naming
+    its source offset (the source lexer, its fast 2-digit SWAR path, the hex bursts and `wf_pp_parse_num_tok_cold`
+    emit it) and is restored to `WF_TOK_INT` before lowering; it stays spelled through macro arguments and nested
+    expanded operands. An incomplete `0x`/`0b` pp-number keeps its spelling through `#` and paste, but one that
+    survives into code or `#if` is refused with clang's diagnostic instead of becoming zero
+    (`wf_pp_spell_lit_value_cold`, reached before `wf_restore_spelled_ints` converts tokens). A token paste spells its
+    operands and lexes the result back with the spelling recorded (`wf_pp_paste_pair_cold`; the suffix
+    `INT##(u|L|LL|ul)` fast path records `eng->i64_src`), so `XSTR(CAT(0x,10))` and `XSTR(CAT(1,11))` keep `0x10`
+    and `1LL`. The fast `#define` classifiers send a multi-byte leading-zero value
+    to the lazy body parser (`BUSTER_WF_DEF_KIND_LAZY`) so that spelling stays, and ordinary 32-bit macro-body
+    literals never consume the fixed i64 pool; the generated non-stringizing 138,240-literal case checks that. Batch
+    macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name one unit's source, and header recording
+    restores them before copying tokens. `wf_pp_spell_lit_value_cold` decodes the common one-character/simple-escape
+    constants and 2-digit octal / short `0x` hex spellings before its cold fallback.
+  - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
+    pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
+    integer or character constant from a replacement list) keeps its exact spelling at every macro level, including a
+    suffix pasted onto an integer by `CAT(1,u)` or `CAT(1,LL)`. The pool entry records where the literal is spelled
+    (`eng->i64_src`, `eng->f64_src`, tagged with the unit that wrote it), and `wf_pp_spell_tok_cold` copies it from
+    there.
   - `line.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): direct and macro-expanded `#line` operands
     are parsed as decimal digit sequences from their full expanded spelling, so leading-zero spellings (`0007`,
     `0010`, `0009`, and a 70-zero operand) set lines 7, 10 and 9 rather than octal values or pp-numbers, matching
@@ -777,11 +869,6 @@ compiled them all.
     line stays wide and is clamped only when `__LINE__` is returned, so forward saturation followed by a backward
     lookup agrees with a fresh lookup, as `--test` checks together with restoring that wide line from a saved
     include-point anchor.
-  - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
-    pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
-    integer or character constant from a replacement list) keeps its exact spelling at every macro level. The pool
-    entry records where the literal is spelled (`eng->i64_src`, `eng->f64_src`, tagged with the unit that wrote it),
-    and `wf_pp_spell_tok_cold` copies it from there.
   - `str_prefix.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a string literal keeps its
     `L`, `u`, `U` or `u8` prefix and the operand's spacing, at every macro level, from an argument or a replacement
     list (`#define U8STR u8"y"` then `XSTR(U8STR)`). The lexer drops the prefix token, so `wf_pp_str_prefix_cold`
@@ -992,6 +1079,12 @@ keeps the physical line clang gives `__LINE__`, and every handler sees an unbrok
 source is made writable first (`MAP_PRIVATE`). A file without a joining splice is never written. Digraphs (`%\⏎:`, #5303), a splice inside `*/`
 that no rewrite reaches, and #5293's continuation lines in skipped groups are not covered.
 
+Between a directive's `#` and its name phases 2 and 3 leave horizontal whitespace (space, tab, form feed and vertical
+tab), splices and block comments (whose newlines phase 3 replaces with a space). `wf_skip_hash_gap_cold` skips those
+out of line, on a skipped group's candidate or a slow active directive that has one of the rare bytes after its `#`.
+`wf_splice_rewrite_cold` uses the same gap before moving a name splice in front of the `#` (#5308). An unterminated
+block comment in that gap fails with `unterminated comment` instead of reading as an empty directive at end of file.
+
 The lexer round's end also stops a round that gave back every token it lexed (`wf_lex_tile`, as at a directive):
 before #5312's fix a round with one slot left that held only `10` of `10\⏎;` or `7` of `7 /` gave it back forever.
 `int v = 10\⏎;` repeated hung `buster-wf-cc` at tile targets 19, 24, 29, 34 and 39, and `int v = 7 / 1;` at
@@ -1064,14 +1157,35 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   one fails, as in clang. Lowering takes a function body after the declarations that follow it in its tile, so a
   `#pragma weak` in a body whose name is declared later fails too. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
   inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
-- **`GCC visibility`**: `push(default)` and `pop` change nothing. `push(hidden)`, `push(protected)` and `push(internal)`
-  fail, since the engine writes every symbol `STV_DEFAULT`.
+- **`GCC visibility`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_VIS_BIT | op | vis` (op 1 push, 2 pop) in
+  the token stream; lowering keeps a 16-deep push stack (`wf_apply_pragma_visibility_cold`) in token order and an
+  unmatched `pop` fails. Clang ignores a visibility pragma missing `)`, naming an unknown visibility, or with
+  trailing tokens (its ignored-pragmas warnings), leaving the stack unchanged; `wf_pp_pragma_object_cold` validates the
+  whole `push(name)` operand and trailing whitespace before emitting a token and likewise ignores the rest. Clang maps
+  `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
+  `STV_PROTECTED` and `push(default)` to `STV_DEFAULT`; `pop` restores the previous visibility. At file scope, the
+  first non-default visibility a declaration gives an identifier sticks in bits 5-6 of `ident_ty_extra` (a later
+  default declaration does not clear it and a later non-default one does not replace it, as clang keeps the first
+  explicit visibility), so a later definition or reference in another scope keeps it (`wf_note_ident_vis`,
+  `wf_ident_vis_get`). `WfObjSym.type` keeps
+  STT_* in bits 0-3 and the symbol's `STV_*` in bits 4-5; global symbols get their identifier's visibility in
+  `wf_add_sym_id` and declaration updates, aliases keep their own declaration's visibility, and `wf_build_elf` writes
+  `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
+  function body changes the visibility of the file-scope declarations that follow it, as in clang. Preamble pool
+  snapshots carry the visibility stack in `WfPreScalars`.
 - **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
 - **Fixtures:** `tests/wavefront/pragma/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate.
   - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a
     macro), give clang's `readelf -s` binding, visibility and section kind, and the program linked with `-no-pie`
     prints clang's value.
-  - 14 refused units each fail with a diagnostic and leave no object.
+  - `visibility.c`: hidden, protected and default objects and functions, nested `push`/`pop` including `push(default)`
+    inside hidden, `_Pragma` and macro forms, hidden declarations whose definition or reference comes later, a
+    function referenced before a later hidden prototype (the undefined symbol stays `STV_DEFAULT`, as clang's),
+    tentative declarations, weak plus hidden, aliases, and a body's unbalanced push, give clang's `readelf -s` binding
+    and visibility; linking it with `visibility_main.c` (which defines the hidden externs) prints clang's values.
+  - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
+    `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
+  - 12 refused units each fail with a diagnostic and leave no object.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 

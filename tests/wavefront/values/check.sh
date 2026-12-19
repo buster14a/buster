@@ -48,9 +48,11 @@
 # that ordinary 32-bit macro-body literals do not consume the fixed i64 pool.
 # str_prefix.c stringizes string literals, which keep their encoding prefix and spacing, in arguments and replacement
 # lists (#5448).
-# stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them; each stray refusal row (printf %b, so \\n
-# ends a line) puts one in active code or in a used macro's body, clang refuses it, and the engine must fail with its
-# stray diagnostic; a non-ASCII byte in an identifier, which clang accepts, must fail with the engine's own (#5450).
+# stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them, including discarded, stringized and
+# expanded macro arguments and a '\' in a replacement list; each stray refusal row (printf %b, so \\n ends a line) puts
+# one in active code, a used macro's body, a macro argument that survives, or a #if line, clang refuses it, and the
+# engine must fail with its stray diagnostic; a non-ASCII byte in an identifier or a used macro argument must fail with
+# the engine's own (#5450).
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
@@ -65,7 +67,9 @@
 # clang refuses (#5429). Each must fail with a diagnostic instead of compiling.
 # char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
 # (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
-# list compiles under clang and must compile, since a constant clang refuses in an unused macro body is never decoded.
+# list compiles under clang and must compile, since a constant clang refuses in an unused macro body or a skipped
+# #if group is never decoded. The refusal list includes an empty constant, ''', a raw newline between quotes, and
+# constants cut short at a newline.
 # char_residual.c (#5451), checked at every tile target too, holds u'a' and U'a' where the lexer's 3-byte path read
 # them, and negative constants of macro bodies in long arrays and #if; prefixed constants holding one byte that is not
 # UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
@@ -74,6 +78,8 @@
 # array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
 # creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
+# The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
+# exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
 # member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
@@ -244,6 +250,73 @@ for unit in $units; do
     cat "$out/$unit.msg"
     if [ -e "$out/$unit.bad" ]; then bad=$((bad + 1)); fi
 done
+# #5308: directive names after phase-2 splices and after phase-3 whitespace or comments between '#' and the name, in
+# skipped and active groups, LF and CRLF. Compiling with the wavefront driver must match clang and gcc in both exit
+# status and global symbol set.
+if command -v gcc > /dev/null 2>&1 && command -v nm > /dev/null 2>&1; then
+    splice_dir="$out/splice_5308"
+    mkdir -p "$splice_dir"
+    splice_check()
+    {
+        name=$1
+        text=$2
+        printf '%b' "$text" > "$splice_dir/$name.c"
+        crlf "$splice_dir/$name.c" "$splice_dir/${name}_crlf.c"
+        for variant in "$name" "${name}_crlf"; do
+            for tool in wf clang gcc; do
+                case "$tool" in
+                    wf) exe="$cc" ;;
+                    clang) exe="$clang" ;;
+                    gcc) exe=gcc ;;
+                esac
+                rc=0
+                "$exe" -std=c17 -w -c "$splice_dir/$variant.c" -o "$splice_dir/$variant.$tool.o" > "$splice_dir/$variant.$tool.log" 2>&1 || rc=$?
+                printf '%s\n' "$rc" > "$splice_dir/$variant.$tool.rc"
+                if [ "$rc" -eq 0 ]; then
+                    nm -g --defined-only "$splice_dir/$variant.$tool.o" | awk '{print $NF}' | LC_ALL=C sort > "$splice_dir/$variant.$tool.syms"
+                else
+                    : > "$splice_dir/$variant.$tool.syms"
+                fi
+            done
+            if ! cmp -s "$splice_dir/$variant.wf.rc" "$splice_dir/$variant.clang.rc" ||
+               ! cmp -s "$splice_dir/$variant.wf.syms" "$splice_dir/$variant.clang.syms" ||
+               ! cmp -s "$splice_dir/$variant.wf.rc" "$splice_dir/$variant.gcc.rc" ||
+               ! cmp -s "$splice_dir/$variant.wf.syms" "$splice_dir/$variant.gcc.syms"; then
+                echo "splice_5308 $variant: exit status or defined symbols differ from clang/gcc"
+                echo "  statuses: wavefront $(cat "$splice_dir/$variant.wf.rc") clang $(cat "$splice_dir/$variant.clang.rc") gcc $(cat "$splice_dir/$variant.gcc.rc")"
+                echo "  symbols: wavefront [$(tr '\n' ' ' < "$splice_dir/$variant.wf.syms")] clang [$(tr '\n' ' ' < "$splice_dir/$variant.clang.syms")] gcc [$(tr '\n' ' ' < "$splice_dir/$variant.gcc.syms")]"
+                bad=$((bad + 1))
+            fi
+        done
+    }
+    splice_check split '#if 0\n#endi\\\nf\nint good;\n'
+    splice_check split_hash '#if 0\n#\\\nendif\nint good;\n'
+    splice_check split_else '#if 0\nint bad;\n#el\\\nse\nint good;\n#endif\n'
+    splice_check split_elif '#if 0\nint bad;\n#e\\\nlif 1\nint good;\n#endif\n'
+    splice_check split_nested '#if 0\n#if 1\nint bad;\n#endi\\\nf\nint bad2;\n#el\\\nse\nint good;\n#endif\n'
+    splice_check split_double '#if 0\n#en\\\n\\\ndif\nint good;\n'
+    splice_check split_double_hash '#if 0\n#\\\n\\\nendif\nint good;\n'
+    splice_check split_spaced '#if 0\n  #  endi\\\nf\nint good;\n'
+    splice_check split_ifdef '#if 0\n#ifd\\\nef X\nint bad;\n#endif\nint good;\n'
+    splice_check split_boundary '#if 0\n/*.....................................................*/\n#endi\\\nf\nint good;\n'
+    splice_check split_boundary_hash '#if 0\n/*..........................................................*/\n#endi\\\nf\nint good;\n'
+    splice_check negative_5293 '#if 0\n#define X 1 \\\n#endif\nint bad;\n#endif\nint good;\n'
+    splice_check positive_5293 '#if 0\n  /* c */ \\\n  #endif\nint good;\n'
+    splice_check gap_ff '#if 0\n#\fendif\nint good;\n'
+    splice_check gap_vt '#if 0\n#\vendif\nint good;\n'
+    splice_check gap_comment '#if 0\n#/* c */endif\nint good;\n'
+    splice_check gap_comment_ml '#if 0\n#/* c\nd */endif\nint good;\n'
+    splice_check gap_comment_else '#if 0\nint bad;\n#\f/* c */el\\\nif 1\nint good;\n#endif\n'
+    splice_check gap_comment_nested '#if 0\n#/* c */if 1\nint bad;\n#/* c */endi\\\nf\nint bad2;\n#/* c */el\\\nse\nint good;\n#endif\n'
+    splice_check gap_comment_splice '#if 0\n#/\\\n*c*/endif\nint good;\n'
+    splice_check gap_line_comment '#if 0\n#// endif\n#endif\nint good;\n'
+    splice_check active_comment_if '#/* c */if 1\nint good;\n#\f/* c */endif\n'
+    splice_check active_comment_define '#/* c */define X 1\nint good = X;\n'
+    splice_check active_split_comment '#/* c */def\\\nine X 1\nint good = X;\n'
+    splice_check negative_unterminated_comment 'int good;\n#/* unterminated\n'
+    splice_check negative_unterminated_comment_eof 'int good;\n#/* unterminated'
+    splice_check negative_unterminated_comment_splice 'int good;\n#\\\n/* unterminated\n'
+fi
 if command -v nm > /dev/null 2>&1; then
     for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do
         if ! nm "$out/unity-wf.o" | grep -q " t $kept\$"; then echo "unity: $kept must be STB_LOCAL in the object"; bad=$((bad + 1)); fi
@@ -614,14 +687,52 @@ int x = u8'\x61';
 int x = u8'a';
 int x = u'\xffffa';
 int x = '\x41' + '\xff\xffa';
+int x = '';
+int x = ''';
+int x = 'a;
+int x = 'a\';
+int x = '@@';
 void f(void) { switch (0) { case L'ab': break; } }
 long x[] = { 1, u'\x12345' };
 #if u'ab'@@#endif
 #if 1 + '\x100'@@#endif
+#if '''@@#endif
+#if 'a@@#endif
 #define B u'ab'@@int x = B;
 #define B '\x1\@@00'@@int x = B;
+#define B '''@@int x = B;
+#define B 'a@@int x = B;
 UNITS
 if [ "$cc_refused" -ne "$cc_nrefuse" ]; then bad=$((bad + 1)); fi
+# An incomplete 0x/0b pp-number is valid only in preprocessing (#5448): stringizing keeps its spelling
+# (str_int.c), but one that survives into code or #if is refused as clang refuses it.
+num_refused=0
+num_nrefuse=0
+while IFS= read -r body; do
+    num_nrefuse=$((num_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/num_refuse.c"
+    rm -f "$out/num_refuse.o"
+    if "$clang" -w -c "$out/num_refuse.c" -o "$out/num_refuse.o" 2> /dev/null; then
+        echo "incomplete pp-number refusal $num_nrefuse: clang accepts it: $body"
+    elif rm -f "$out/num_refuse.o"; "$cc" -c -w "$out/num_refuse.c" -o "$out/num_refuse.o" > "$out/num_refuse.txt" 2>&1; then
+        echo "incomplete pp-number refusal $num_nrefuse compiled, and must fail: $body"
+    elif ! grep -Eq 'invalid suffix|invalid digit' "$out/num_refuse.txt" || [ -e "$out/num_refuse.o" ]; then
+        echo "incomplete pp-number refusal $num_nrefuse failed without its diagnostic: $body"
+        cat "$out/num_refuse.txt"
+    else
+        num_refused=$((num_refused + 1))
+    fi
+done <<'UNITS'
+int x = 0x;
+int x = 0b;
+int x = 0X;
+int x = 0B;
+#if 0x@@#endif
+#if 0b@@#endif
+#define B 0x@@int x = B;
+#define B 0b@@int x = B;
+UNITS
+if [ "$num_refused" -ne "$num_nrefuse" ]; then bad=$((bad + 1)); fi
 printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
 if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
 for p in u U L; do
@@ -678,7 +789,12 @@ while IFS= read -r body; do
 done <<'UNITS'
 #define B '\x100'@@int x;
 #define B u'ab'@@int y = 1;
+#define B '''@@int y = 1;
+#define B 'a@@int y = 1;
 #if 0@@int x = u'ab';@@#endif@@int y;
+#if 0@@int x = '';@@#endif@@int y;
+#if 0@@int x = ''';@@#endif@@int y;
+#if 0@@int x = 'a;@@#endif@@int y;
 UNITS
 stray_bad=0
 nstray=0
@@ -710,6 +826,14 @@ int f(int a) { return (a @ 1); }
 #define A 1 @ 2\n#if A\n#endif
 #define E(x)\nint x = E(1) @;
 int x = 1;\n\\ int y;
+#define ID(x) x\nint f(void) { return ID(1 @ 2); }
+#define ID(x) x\nint f(void) { return ID(1 ` 2); }
+#define ID(x) x\nint f(void) { return ID(1 \\ 2); }
+#define P(x) x\n#define O P(@)\nint x = O;
+#if 1 @ 2\n#endif
+#define ID(x) x\n#if ID(1 @ 2)\n#endif
+#define C(a,b) a##b\nint x = C(1, @);
+#line 1 @\nint x;
 UNITS
 if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
 printf 'int caf\303\251 = 1;\n' > "$out/stray.c"
@@ -717,6 +841,13 @@ status=0
 "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
 if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
     echo "stray: a non-ASCII identifier was not refused with the engine's diagnostic (exit $status)"
+    bad=$((bad + 1))
+fi
+printf '#define ID(x) x\nint x = ID(\303\251);\n' > "$out/stray.c"
+status=0
+"$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "non-ASCII character" "$out/stray.txt"; then
+    echo "stray: a non-ASCII macro argument was not refused with the engine's diagnostic (exit $status)"
     bad=$((bad + 1))
 fi
 # A leading-zero or character literal in a macro body must keep its spelling without charging the fixed i64 pool
@@ -950,5 +1081,5 @@ while [ "$t" -le 80 ]; do
     if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$targets" -eq 0 ]

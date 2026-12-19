@@ -502,4 +502,65 @@ done
 echo "brk5216 adaptive breaker fixtures: $bbad of 40 comparisons differ from alone"
 [ "$bbad" -eq 0 ]
 
+# Stray byte in a preamble macro body (#5450 review): the preamble pseudo-unit parses a macro body whose stray byte
+# is discarded; a later TU redefines the discarding macro and expands the parsed body into active code. The preamble
+# must not be cached with a replayable WF_TOK_STRAY while the per-unit scan flag resets, so the pooled batch and the
+# standalone later TU both fail with the stray diagnostic. The header's #pragma pack keeps the header recorder from
+# replaying the header, so the preamble pseudo-unit lexes it and materializes STRAY_BODY's body.
+mkdir -p "$out/stray/batch" "$out/stray/batch_nopre" "$out/stray/alone"
+cat > "$out/stray/stray_pre.h" <<'EOF'
+#ifndef STRAY_PRE_H
+#define STRAY_PRE_H
+#define STRAY_DROP(x)
+#define STRAY_BODY STRAY_DROP(@)
+#pragma pack(push, 1)
+struct StrayPack { char c; int x; };
+#pragma pack(pop)
+extern int stray_pre_probe STRAY_BODY;
+#endif
+EOF
+cat > "$out/stray/stray_1.c" <<'EOF'
+#include "stray_pre.h"
+int stray_1_fn(void) { return stray_pre_probe; }
+EOF
+cat > "$out/stray/stray_1b.c" <<'EOF'
+#include "stray_pre.h"
+int stray_1b_fn(void) { return stray_pre_probe + 1; }
+EOF
+cat > "$out/stray/stray_2.c" <<'EOF'
+#include "stray_pre.h"
+#undef STRAY_DROP
+#define STRAY_DROP(x) x
+int stray_2_fn(void) { return STRAY_BODY; }
+EOF
+spbad=0
+if ! (cd "$out/stray/alone" && "$cc" -c -w "-I$out/stray" "$out/stray/stray_1.c" > "$out/stray/s1.txt" 2>&1); then
+    echo "stray preamble: standalone first TU failed: $(head -1 "$out/stray/s1.txt")"
+    spbad=$((spbad + 1))
+fi
+(cd "$out/stray/batch" && "$cc" --preamble-stats -c -w "-I$out/stray" "$out/stray/stray_1.c" "$out/stray/stray_1b.c") 2> "$out/stray/stats.txt"
+if ! grep -q "captured=0 " "$out/stray/stats.txt"; then
+    echo "stray preamble: a preamble with a materialized stray token was captured"
+    cat "$out/stray/stats.txt"
+    spbad=$((spbad + 1))
+fi
+sstatus=0
+(cd "$out/stray/alone" && "$cc" -c -w "-I$out/stray" "$out/stray/stray_2.c") > "$out/stray/alone.txt" 2>&1 || sstatus=$?
+if [ "$sstatus" -eq 0 ] || ! grep -q "stray '@' in program" "$out/stray/alone.txt"; then
+    echo "stray preamble: standalone later TU was not refused with the stray diagnostic (exit $sstatus)"
+    spbad=$((spbad + 1))
+fi
+for mode in batch batch_nopre; do
+    opts=""
+    if [ "$mode" = batch_nopre ]; then opts="--no-preamble-pool"; fi
+    sstatus=0
+    (cd "$out/stray/$mode" && "$cc" $opts -c -w "-I$out/stray" "$out/stray/stray_1.c" "$out/stray/stray_2.c") > "$out/stray/$mode.txt" 2>&1 || sstatus=$?
+    if [ "$sstatus" -eq 0 ] || ! grep -q "stray '@' in program" "$out/stray/$mode.txt"; then
+        echo "stray preamble: pooled $mode later TU was not refused with the stray diagnostic (exit $sstatus)"
+        spbad=$((spbad + 1))
+    fi
+done
+echo "stray preamble fixtures: $spbad of 4 checks failed"
+[ "$spbad" -eq 0 ]
+
 

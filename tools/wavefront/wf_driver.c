@@ -3685,8 +3685,50 @@ int main(int argc, char** argv)
                                                         const char* const out_path = cli->out_path;
                                                         if (!wf_cli_check(cli))
                                                         {
-                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--record out.wfr] [--no-write] -c input.c [-o output.o]\n");
+                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--record out.wfr] [--no-write] -c input.c [-o output.o] [@manifest]\n");
                                                             result = 1;
+                                                        }
+                                                        else if (cli->manifest_path != NULL)
+                                                        {
+                                                            if (do_census || record_path != NULL || no_write)
+                                                            {
+                                                                fprintf(stderr, "buster-wf: error: a manifest cannot be combined with --census, --record or --no-write\n");
+                                                                result = 1;
+                                                            }
+                                                            else
+                                                            {
+                                                                WfManifest manifest;
+                                                                if (!wf_manifest_load(cli, &manifest))
+                                                                {
+                                                                    result = 1;
+                                                                }
+                                                                else
+                                                                {
+                                                                    eng.batch_mode = manifest.job_count > 1u;
+                                                                    eng.batch_large = manifest.job_count >= 256u;
+                                                                    eng.pre_pool_off = !preamble_pool;
+                                                                    if (manifest.any_dep)
+                                                                    {
+                                                                        eng.dep_track = true;
+                                                                        eng.hdr_cache_enabled = false;
+                                                                    }
+                                                                    if (!wf_manifest_run(&eng, cli, &manifest))
+                                                                    {
+                                                                        result = 1;
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        if (preamble_stats)
+                                                                        {
+                                                                            wf_pre_pool_report(&eng, stderr);
+                                                                        }
+                                                                        wf_manifest_destroy(&manifest);
+                                                                        fflush(stdout);
+                                                                        _exit(0);
+                                                                    }
+                                                                    wf_manifest_destroy(&manifest);
+                                                                }
+                                                            }
                                                         }
                                                         else
                                                         {

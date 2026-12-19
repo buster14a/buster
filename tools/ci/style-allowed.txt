@@ -2,6 +2,4 @@
 # `rule path count`, the most breaks of the rule the file may have. A file off this list passes every rule. The list
 # only shrinks: an entry whose file passes its rule fails the check, as does a file with more breaks than its entry.
 # `git ls-files -z | style list` prints the current counts in this format.
-goto src/buster/compiler/c_wavefront_lex.c 3
-goto src/buster/compiler/c_wavefront_lower.c 17
-goto src/buster/compiler/c_wavefront_pp.c 1
+# Empty: every tracked C source and header passes every rule.

@@ -10,9 +10,14 @@
 #     no depfile;
 #  5. where ninja is installed, editing a transitive header rebuilds exactly the objects that include it;
 #  6. objects are the same with and without a depfile;
-#  7. on tmpfs, rewriting a large object in place with one of the same size advances its mtime (#5399).
+#  7. on tmpfs, rewriting a large object in place with one of the same size advances its mtime (#5399);
+#  8. VFS/I/O invariants (symlinked include directories, fresh vs overwrite, boundary sizes, #include_next);
+#  9. batch manifests (#5307): length-delimited binary and GNU Make text forms, explicit destinations, per-unit
+#     depfiles and preamble hits, alias/duplicate rejection, bounds, failure status/report framing and a GNU Make
+#     $(file >>manifest) clean/header-edit/no-op replay.
 set -eu
 wf="$1"; cc="$2"; clang="${3:-clang}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 # The script works in a temporary directory: name the drivers from anywhere.
 wf="$(cd "$(dirname "$wf")" && pwd)/$(basename "$wf")"
 cc="$(cd "$(dirname "$cc")" && pwd)/$(basename "$cc")"
@@ -435,6 +440,270 @@ for drv in "$cc" "$wf"; do
         "$clang" main.o "nx_out/b/n$i.o" -o run/nx && [ "$(./run/nx)" = "$((42 + i))" ] || fail "$name #include_next batch n$i.o wrong value"
     done
 done
+
+# 9. Batch manifest protocol (#5307).
+"$clang" -std=c17 -O2 -Wall -Wextra -Werror "$script_dir/manifest_tool.c" -o "$out/manifest_tool"
+mt="$out/manifest_tool"
+mkdir -p mf/d1 mf/d2 mf/inc mf/out mf/newout mf/sp\ ace\$\#dir mf/make/src mf/make/out
+printf 'int a1(void) { return 11; }\n' > mf/d1/a.c
+printf 'int a2(void) { return 22; }\n' > mf/d2/a.c
+printf '#ifndef H_H\n#define H_H\n#define HVAL 7\n#endif\n' > mf/inc/h.h
+printf '#include "h.h"\nint hf(void) { return HVAL; }\n' > 'mf/h src.c'
+printf 'int zf(void) { return 29; }\n' > 'mf/sp ace$#dir/z c.c'
+printf 'int a1(void); int a2(void); int hf(void); int zf(void);\nint main(void) { return a1() + a2() + hf() + zf() == 69 ? 0 : 1; }\n' > mf/main.c
+printf '#error boom\n' > mf/bad.c
+printf '%s\t%s\t%s\t%s\t%s\n' \
+    'd1/a.c' 'out/a1.o' 'out/a1.d' 'out/a1-alt.o' 'r1' \
+    'd2/a.c' 'out/a2.o' 'out/a2.d' '' 'r2' \
+    'h src.c' 'out/h $#.o' 'out/h $#.d' 'out/h $#.o' 'r3' \
+    'sp ace$#dir/z c.c' 'out/z $#.o' 'out/z $#.d' 'out/z $#.o' 'r4' | "$mt" write mf/batch.bin
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    rm -f mf/out/a1.o mf/out/a1.d mf/out/a2.o mf/out/a2.d 'mf/out/h $#.o' 'mf/out/h $#.d' 'mf/out/z $#.o' 'mf/out/z $#.d' mf/report.bin
+    (cd mf && "$drv" -Iinc -MD @batch.bin --manifest-report report.bin) || fail "$name manifest batch failed"
+    (cd mf && "$mt" report report.bin > report.txt)
+    cat > mf/want_report.txt << 'EOF'
+r1	ok	
+r2	ok	
+r3	ok	
+r4	ok	
+EOF
+    cmp -s mf/report.txt mf/want_report.txt || { fail "$name manifest report differs"; diff mf/want_report.txt mf/report.txt || true; }
+    grep -q '^out/a1-alt\.o: d1/a\.c$' mf/out/a1.d || fail "$name manifest custom depfile target missing"
+    grep -q '^out/a2\.o: d2/a\.c$' mf/out/a2.d || fail "$name manifest default depfile target missing"
+    for f in 'out/a1.o' 'out/a2.o' 'out/h $#.o' 'out/z $#.o'; do
+        [ -s "mf/$f" ] || fail "$name manifest did not write $f"
+    done
+    (cd mf && "$clang" main.c out/a1.o out/a2.o 'out/h $#.o' 'out/z $#.o' -o prog && ./prog) || fail "$name manifest objects do not link or run"
+done
+(cd mf && rm -f prog && "$cc" -Iinc -MD @batch.bin --manifest-report report_cc.bin) || fail "manifest cc rerun failed"
+cat > mf/names.txt << 'EOF'
+out/a1.o
+out/a1.d
+out/a2.o
+out/a2.d
+out/h $#.o
+out/h $#.d
+out/z $#.o
+out/z $#.d
+EOF
+(cd mf && while IFS= read -r f; do sha256sum "$f" || exit 1; done < names.txt | sort > cc.hash) || fail "manifest cc hash failed"
+[ "$(wc -l < mf/cc.hash)" -eq 8 ] || fail "manifest cc hash list has $(wc -l < mf/cc.hash) entries, not 8"
+rm -f mf/out/a1.o mf/out/a2.o mf/out/a1.d mf/out/a2.d 'mf/out/h $#.o' 'mf/out/h $#.d' 'mf/out/z $#.o' 'mf/out/z $#.d' mf/report_wf.bin
+(cd mf && "$wf" -Iinc -MD @batch.bin --manifest-report report_wf.bin) || fail "manifest wf rerun failed"
+(cd mf && while IFS= read -r f; do sha256sum "$f" || exit 1; done < names.txt | sort > wf.hash) || fail "manifest wf hash failed"
+[ "$(wc -l < mf/wf.hash)" -eq 8 ] || fail "manifest wf hash list has $(wc -l < mf/wf.hash) entries, not 8"
+cmp -s mf/cc.hash mf/wf.hash || fail "manifest objects/depfiles differ between buster-wf-cc and buster-wf"
+cmp -s mf/report_cc.bin mf/report_wf.bin || fail "manifest reports differ between buster-wf-cc and buster-wf"
+# A text manifest is line-oriented and ignores blank lines; spaces and shell metacharacters are literal.
+cat > mf/text.manifest << 'EOF'
+
+#buster-wf-manifest-v1
+job t1
+src h src.c
+obj out/t1.o
+dep out/t1.d
+target out/t1.o
+
+job t2
+src d1/a.c
+obj out/t2.o
+dep out/t2.d
+target out/t2.o
+EOF
+(cd mf && "$cc" -Iinc -MD @text.manifest --manifest-report text.report && "$mt" report text.report > text.txt)
+grep -q '^t1	ok	$' mf/text.txt && grep -q '^t2	ok	$' mf/text.txt || fail "text manifest report wrong"
+[ -s mf/out/t1.o ] && [ -s mf/out/t1.d ] && [ -s mf/out/t2.o ] || fail "text manifest outputs missing"
+rm -f mf/out/t1.o mf/out/t1.d mf/out/t2.o mf/out/t2.d mf/stdin.report
+(cd mf && "$cc" -Iinc -MD @- --manifest-report=- < text.manifest > stdin.report) || fail "manifest stdin or --manifest-report=- failed"
+(cd mf && "$mt" report stdin.report > stdin.txt)
+cmp -s mf/stdin.txt mf/text.txt || fail "stdin manifest report differs"
+(cd mf && "$cc" -Iinc -MD --manifest text.manifest --manifest-report=text2.report) || fail "--manifest alias failed"
+(cd mf && "$mt" report text2.report > text2.txt)
+cmp -s mf/text2.txt mf/text.txt || fail "--manifest alias report differs"
+# A manifest batch restores the preamble pool and lists clang's files, including system headers under -MD and not under -MMD.
+mkdir -p man
+for mode in -MD -MMD; do
+    mkdir -p "clang-mf$mode"
+    for u in u1 u2 u3 u4 u5 u6; do
+        "$clang" -c "$mode" -Iinc -isystem sys "$u.c" -o "clang-mf$mode/$u.o"
+    done
+done
+printf '%s\t%s\t%s\t%s\t%s\n' \
+    u1.c man/u1.o man/u1.d '' m1 u2.c man/u2.o man/u2.d '' m2 u3.c man/u3.o man/u3.d '' m3 \
+    u4.c man/u4.o man/u4.d '' m4 u5.c man/u5.o man/u5.d '' m5 u6.c man/u6.o man/u6.d '' m6 | "$mt" write man.bin
+"$cc" -MD -Iinc -isystem sys @man.bin --preamble-stats --manifest-report man.report 2> man.stats
+grep -q 'restored=[1-9]' man.stats || fail "manifest batch did not restore a preamble: $(cat man.stats)"
+for u in u1 u2 u3 u4 u5 u6; do
+    files "clang-mf-MD/$u.d" > want.txt
+    files "man/$u.d" > got.txt
+    cmp -s want.txt got.txt || { fail "manifest -MD $u differs from clang"; diff want.txt got.txt || true; }
+done
+mkdir -p man2
+printf '%s\t%s\t%s\t%s\t%s\n' \
+    u1.c man2/u1.o man2/u1.d '' n1 u2.c man2/u2.o man2/u2.d '' n2 u3.c man2/u3.o man2/u3.d '' n3 \
+    u4.c man2/u4.o man2/u4.d '' n4 u5.c man2/u5.o man2/u5.d '' n5 u6.c man2/u6.o man2/u6.d '' n6 | "$mt" write man2.bin
+"$wf" -MMD -Iinc -isystem sys @man2.bin || fail "manifest -MMD failed"
+for u in u1 u2 u3 u4 u5 u6; do
+    files "clang-mf-MMD/$u.d" > want.txt
+    files "man2/$u.d" > got.txt
+    cmp -s want.txt got.txt || { fail "manifest -MMD $u differs from clang"; diff want.txt got.txt || true; }
+done
+# Duplicate destinations, including lexical, directory-symlink and inode aliases, are rejected before compiling.
+ln -s out mf/linkout
+mkdir -p dup
+cat > dup/want_none << 'EOF'
+EOF
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/dup.o out/dup.d '' d1 d2/a.c out/../out/dup.o out/dup2.d '' d2 | "$mt" write dup/lex.bin
+if (cd mf && "$cc" -Iinc -MD @../dup/lex.bin 2> ../dup/lex.err); then fail "manifest accepted lexically duplicate destinations"; fi
+grep -q 'duplicate output destination' dup/lex.err || fail "duplicate diagnostic missing: $(cat dup/lex.err)"
+[ ! -e mf/out/dup.o ] && [ ! -e mf/out/dup.d ] || fail "duplicate manifest wrote an output"
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/sym.o out/sym1.d '' s1 d2/a.c linkout/sym.o out/sym2.d '' s2 | "$mt" write dup/sym.bin
+if (cd mf && "$cc" -Iinc -MD @../dup/sym.bin 2> ../dup/sym.err); then fail "manifest accepted symlink parent duplicate"; fi
+grep -q 'duplicate output destination' dup/sym.err || fail "symlink duplicate diagnostic missing"
+[ ! -e mf/out/sym.o ] || fail "symlink duplicate manifest wrote an output"
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/col.o out/col.d '' c1 d2/a.c out/col.d out/col2.d '' c2 | "$mt" write dup/objdep.bin
+if (cd mf && "$cc" -Iinc -MD @../dup/objdep.bin 2> ../dup/objdep.err); then fail "manifest accepted object/depfile collision"; fi
+grep -q 'duplicate output destination' dup/objdep.err || fail "object/depfile collision diagnostic missing"
+[ ! -e mf/out/col.o ] && [ ! -e mf/out/col.d ] || fail "object/depfile collision manifest wrote an output"
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/d1.o out/shared.d '' x1 d2/a.c out/d2.o out/shared.d '' x2 | "$mt" write dup/deps.bin
+if (cd mf && "$cc" -Iinc -MD @../dup/deps.bin 2> ../dup/deps.err); then fail "manifest accepted duplicate depfile destinations"; fi
+grep -q 'duplicate output destination' dup/deps.err || fail "duplicate depfile destination diagnostic missing"
+printf 'int old(void) { return 1; }\n' > mf/out/exist1.o
+ln -s exist1.o mf/out/exist2.o
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/exist1.o '' '' e1 d2/a.c out/exist2.o '' '' e2 | "$mt" write dup/inode.bin
+if (cd mf && "$cc" -Iinc @../dup/inode.bin 2> ../dup/inode.err); then fail "manifest accepted inode alias destinations"; fi
+grep -q 'duplicate output destination' dup/inode.err || fail "inode alias diagnostic missing"
+rm -f mf/out/exist1.o mf/out/exist2.o
+# The report path joins preflight: it must not alias outputs, depfiles, inputs or the manifest itself.
+mkdir -p repcol
+printf 'sentinel\n' > mf/out/rcol.o
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/rcol.o out/rcol.d '' rc1 | "$mt" write repcol/obj.bin
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/rc2.o out/rc2.d '' src1 | "$mt" write repcol/src.bin
+if (cd mf && "$cc" -Iinc -MD @../repcol/obj.bin --manifest-report out/rcol.o 2> ../repcol/obj.err); then fail "accepted report path alias of an object"; fi
+grep -q 'duplicate output destination' repcol/obj.err || fail "report/object collision diagnostic missing: $(cat repcol/obj.err)"
+[ "$(cat mf/out/rcol.o)" = "sentinel" ] || fail "report collision overwrote the object path"
+[ ! -e mf/out/rcol.d ] || fail "report collision compiled outputs"
+if (cd mf && "$cc" -Iinc -MD @../repcol/obj.bin --manifest-report out/rcol.d 2> ../repcol/dep.err); then fail "accepted report path alias of a depfile"; fi
+grep -q 'duplicate output destination' repcol/dep.err || fail "report/depfile collision diagnostic missing"
+[ ! -e mf/out/rcol.d ] || fail "report/depfile collision wrote a depfile"
+[ "$(cat mf/out/rcol.o)" = "sentinel" ] || fail "report/depfile collision overwrote the object path"
+src_hash=$(sha256sum mf/d1/a.c)
+if (cd mf && "$cc" -Iinc -MD @../repcol/src.bin --manifest-report ./d1/a.c 2> ../repcol/src.err); then fail "accepted report path alias of an input source"; fi
+grep -q 'collides with an input path' repcol/src.err || fail "report/source collision diagnostic missing: $(cat repcol/src.err)"
+[ "$(sha256sum mf/d1/a.c)" = "$src_hash" ] || fail "report/source collision overwrote the source"
+[ ! -e mf/out/rc2.o ] && [ ! -e mf/out/rc2.d ] || fail "report/source collision compiled outputs"
+cp repcol/src.bin mf/repcol.manifest
+man_hash=$(sha256sum mf/repcol.manifest)
+if (cd mf && "$cc" -Iinc -MD @repcol.manifest --manifest-report ./repcol.manifest 2> ../repcol/man.err); then fail "accepted report path alias of the manifest"; fi
+grep -q 'collides with an input path' repcol/man.err || fail "report/manifest collision diagnostic missing: $(cat repcol/man.err)"
+[ "$(sha256sum mf/repcol.manifest)" = "$man_hash" ] || fail "report/manifest collision overwrote the manifest"
+# Malformed manifests, bounded fields and incompatible options.
+: > dup/empty.bin
+if "$cc" @dup/empty.bin 2> dup/empty.err; then fail "accepted empty manifest"; fi
+printf 'WFMAN001' > dup/short.bin
+if "$cc" @dup/short.bin 2> dup/short.err; then fail "accepted truncated binary manifest"; fi
+printf 'not a manifest\n' > dup/bad.txt
+if "$cc" @dup/bad.txt 2> dup/bad.err; then fail "accepted bad text manifest"; fi
+printf '#buster-wf-manifest-v1\njob t\nsrc t.c\nobj o.o\n' > dup/truncated.txt
+if "$cc" @dup/truncated.txt 2> dup/truncated.err; then fail "accepted truncated text manifest"; fi
+long=$(awk 'BEGIN { for (i = 0; i < 4100; i += 1) printf "a" }')
+{
+    printf '#buster-wf-manifest-v1\njob l\nsrc t.c\nobj %s.o\n' "$long"
+    printf 'dep o.d\ntarget o.o\n'
+} > dup/long.txt
+if "$cc" @dup/long.txt 2> dup/long.err; then fail "accepted overlong manifest path"; fi
+printf '#buster-wf-manifest-v1\njob l\nsrc t.c\nobj o.o\ndep o.d\ntarget o.o\n' > dup/oktext.txt
+if "$cc" @dup/oktext.txt t.c 2> dup/mix.err; then fail "accepted manifest mixed with input"; fi
+if "$cc" -o o.o @dup/oktext.txt 2> dup/out.err; then fail "accepted -o with manifest"; fi
+if "$cc" -MF x.d @dup/oktext.txt 2> dup/mf.err; then fail "accepted -MF with manifest"; fi
+if "$cc" @dup/oktext.txt @dup/oktext.txt 2> dup/two.err; then fail "accepted two manifests"; fi
+if "$cc" -c t.c --manifest-report r.bin 2> dup/rep.err; then fail "accepted --manifest-report without manifest"; fi
+# Failure outcomes: prior unit OK, failed unit loses stale outputs, later units stay UNSTARTED, report and stderr frame it.
+printf 'stale\n' > mf/out/f2.o
+printf 'stale\n' > mf/out/f2.d
+rm -f mf/out/f3.o mf/out/f3.d mf/out/f1.o mf/out/f1.d mf/fail.report
+printf '%s\t%s\t%s\t%s\t%s\n' \
+    d1/a.c out/f1.o out/f1.d '' f1 bad.c out/f2.o out/f2.d '' f2 d2/a.c out/f3.o out/f3.d '' f3 | "$mt" write mf/fail.bin
+if (cd mf && "$cc" -Iinc -MD @fail.bin --manifest-report fail.report 2> ../fail.err); then fail "manifest failure returned success"; fi
+[ -s mf/out/f1.o ] && [ -s mf/out/f1.d ] || fail "manifest failed entry dropped its prior OK output"
+[ ! -e mf/out/f2.o ] && [ ! -e mf/out/f2.d ] || fail "manifest failed entry left stale object or depfile"
+[ ! -e mf/out/f3.o ] && [ ! -e mf/out/f3.d ] || fail "manifest compiled an UNSTARTED entry"
+(cd mf && "$mt" report fail.report > fail.txt)
+awk -F '\t' 'NR == 1 { if ($1 != "f1" || $2 != "ok") exit 1 } NR == 2 { if ($1 != "f2" || $2 != "failed" || $3 !~ /#error/) exit 1 } NR == 3 { if ($1 != "f3" || $2 != "unstarted" || $3 != "") exit 1 } END { if (NR != 3) exit 1 }' mf/fail.txt || fail "manifest failure report statuses wrong: $(cat mf/fail.txt)"
+grep -q '\[request f2\].*#error' fail.err || fail "manifest failure stderr missing framed request: $(cat fail.err)"
+# A depfile write failure removes the object and reports FAILED, never success.
+printf '%s\t%s\t%s\t%s\t%s\n' d1/a.c out/df.o missingdir/df.d '' df | "$mt" write mf/depfail.bin
+rm -f mf/out/df.o
+if (cd mf && "$cc" -Iinc -MD @depfail.bin --manifest-report depfail.report 2> ../depfail.err); then fail "manifest returned success when depfile write failed"; fi
+[ ! -e mf/out/df.o ] || fail "manifest left an object after depfile failure"
+(cd mf && "$mt" report depfail.report > depfail.txt)
+awk -F '\t' 'NR == 1 { if ($1 != "df" || $2 != "failed" || $3 !~ /depfile/) exit 1 }' mf/depfail.txt || fail "depfile failure report wrong: $(cat mf/depfail.txt)"
+# GNU Make $(file >>manifest) replay: clean build, header edit rebuilds only dependents, no-op writes no report.
+if command -v make >/dev/null 2>&1 && make --version 2>/dev/null | head -1 | grep -q '^GNU Make 4\.\|^GNU Make [5-9]\.'; then
+    printf '#include "h.h"\nint m1(void) { return HV; }\n' > mf/make/src/a.c
+    printf '#include "h.h"\nint m2(void) { return HV + 1; }\n' > mf/make/src/b.c
+    printf 'int m3(void) { return 3; }\n' > mf/make/src/c.c
+    printf '#ifndef H_H\n#define H_H\n#define HV 5\n#endif\n' > mf/make/src/h.h
+    {
+        printf 'CC := %s\n' "$cc"
+        cat << 'MK'
+MANIFEST := batch.manifest
+SRCS := src/a.c src/b.c src/c.c
+OBJS := out/a.o out/b.o out/c.o
+JOBS := job/a.stamp job/b.stamp job/c.stamp
+$(file >$(MANIFEST),#buster-wf-manifest-v1)
+all: .batch
+job/%.stamp: src/%.c
+	@mkdir -p job
+	$(file >>$(MANIFEST),job job/$*.stamp)
+	$(file >>$(MANIFEST),src $<)
+	$(file >>$(MANIFEST),obj out/$*.o)
+	$(file >>$(MANIFEST),dep out/$*.o.d)
+	$(file >>$(MANIFEST),target job/$*.stamp)
+	@touch $@
+.batch: $(JOBS)
+	@$(CC) -Isrc -MD @$(MANIFEST) --manifest-report report.bin || { rm -f $(JOBS); exit 1; }
+	@touch $@
+-include $(addsuffix .d,$(OBJS))
+MK
+    } > mf/make/Makefile
+    (cd mf/make && make -s all) || fail "GNU Make manifest clean build failed"
+    [ -s mf/make/out/a.o ] && [ -s mf/make/out/b.o ] && [ -s mf/make/out/c.o ] || fail "GNU Make manifest clean build missed objects"
+    (cd mf/make && "$mt" report report.bin > report.txt)
+    [ "$(awk -F '\t' '$2 == "ok"' mf/make/report.txt | wc -l)" -eq 3 ] || fail "GNU Make manifest clean report wrong: $(cat mf/make/report.txt)"
+    c_before=$(stat -c %Y mf/make/out/c.o)
+    sleep 1
+    touch mf/make/src/h.h
+    (cd mf/make && make -s all) || fail "GNU Make manifest header-edit build failed"
+    (cd mf/make && "$mt" report report.bin > report.txt)
+    [ "$(awk -F '\t' '$2 == "ok"' mf/make/report.txt | wc -l)" -eq 2 ] || fail "GNU Make manifest header edit rebuilt wrong count: $(cat mf/make/report.txt)"
+    grep -q '^job/a\.stamp	ok	$' mf/make/report.txt && grep -q '^job/b\.stamp	ok	$' mf/make/report.txt || fail "GNU Make header edit missed dependent unit"
+    [ "$(stat -c %Y mf/make/out/c.o)" = "$c_before" ] || fail "GNU Make header edit rebuilt independent unit c.o"
+    rm -f mf/make/report.bin
+    (cd mf/make && make -s all) || fail "GNU Make manifest no-op build failed"
+    [ ! -e mf/make/report.bin ] || fail "GNU Make no-op build invoked the compiler"
+else
+    echo "GNU Make 4 is not installed: the manifest Makefile replay is skipped"
+fi
+
+# Literal option operands spelled "--wf-opt" must stay on ordinary buster-wf-cc even without sibling buster-wf-opt (#5522).
+mkdir -p iso_opt
+cp "$cc" iso_opt/buster-wf-cc
+chmod +x iso_opt/buster-wf-cc
+(cd iso_opt && ./buster-wf-cc -c ../t.c -o --wf-opt) || fail "ordinary buster-wf-cc -o --wf-opt failed"
+[ -s iso_opt/--wf-opt ] || fail "ordinary buster-wf-cc -o --wf-opt did not write object"
+"$clang" main.o iso_opt/--wf-opt -o iso_opt/prog && [ "$(./iso_opt/prog)" = "5" ] || fail "ordinary buster-wf-cc -o --wf-opt object did not run"
+(cd iso_opt && ./buster-wf-cc -c ../t.c -MD -MF dep.d -MT --wf-opt -o mt.o) || fail "ordinary buster-wf-cc -MT --wf-opt failed"
+grep -q '^--wf-opt:' iso_opt/dep.d || fail "ordinary buster-wf-cc -MT --wf-opt depfile target missing"
+if (cd iso_opt && ./buster-wf-cc -c ../t.c -Xclang --wf-opt 2> xclang.err); then
+    fail "ordinary buster-wf-cc accepted -Xclang --wf-opt"
+elif ! grep -qF -- "unsupported option '-Xclang'" iso_opt/xclang.err; then
+    fail "ordinary buster-wf-cc -Xclang --wf-opt misrouted: $(cat iso_opt/xclang.err)"
+fi
+printf '#buster-wf-manifest-v1\njob lit\nsrc ../t.c\nobj lit.o\ndep \ntarget \n' > iso_opt/--wf-opt
+(cd iso_opt && ./buster-wf-cc --manifest --wf-opt) || fail "ordinary buster-wf-cc --manifest --wf-opt failed"
+[ -s iso_opt/lit.o ] || fail "ordinary buster-wf-cc --manifest --wf-opt did not write lit.o"
 
 wait "$s13" || true
 cat s13.log

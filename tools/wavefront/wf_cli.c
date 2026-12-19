@@ -5,8 +5,9 @@
 // wf_cli_take reads one argument, and the operand of an option that has one. Each option is supported, ignored or
 // rejected:
 //  - supported: -c, -o, -I, -D, -U, -include, -iquote, -isystem, -idirafter (joined and separate), -nostdinc,
-//    -pthread (_REENTRANT), -std= (C99, C11 and C17 values), -ffreestanding, -x c, and the depfile options
-//    -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile);
+//    -pthread (_REENTRANT), -std= (C99, C11 and C17 values), -ffreestanding, -x c, the depfile options
+//    -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile), and the batch manifest @FILE, --manifest FILE,
+//    --manifest-report FILE (wf_manifest.c);
 //  - ignored, because this compiler's object does not depend on them: wf_cli_ignored_exact and
 //    wf_cli_ignored_prefix (-O0..3/s/z/g, -g*, -W*, -march=, -mtune=, and the -f flags listed there);
 //  - rejected with a diagnostic naming the option: every other one, -E, -S, -M, -m32 and -funsigned-char among them.
@@ -15,6 +16,7 @@
 // wf_cli_apply copies the options into the engine, with the include directories in gcc's search order: -iquote,
 // -I, -isystem, the system directories, -idirafter (c_wavefront_pp.c's wf_pp_init_sys_dirs_cold).
 // wf_cli_write_depfile writes one make rule for a compiled unit from the engine's header table.
+// wf_manifest.c parses a length-delimited binary manifest or the GNU Make text manifest and runs the jobs.
 //
 // These run once per process over argv or once per unit over its header list: scalar code, off the compile path.
 
@@ -30,6 +32,8 @@
 #define BUSTER_WF_CLI_DIR_KINDS 4u
 // clang breaks a depfile's lines before 75 columns; so does wf_cli_write_depfile.
 #define BUSTER_WF_CLI_DEP_COLUMNS 75u
+// Paths from a manifest and the temp-file suffix stay within this size (#5307).
+#define BUSTER_WF_CLI_PATH_MAX 4096u
 
 // The fields every compile touches come first, on one page; the lists after them are touched only when used.
 // The input files stay in argv: wf_cli_take moves each to the front of argv, at in_files[0..in_count).
@@ -41,6 +45,8 @@ struct WfCli
     uint32_t in_count;
     uint32_t error_count;
     const char* out_path;
+    const char* manifest_path;
+    const char* manifest_report_path;
     const char* std_define;
     const char* dep_path;
     uint32_t dir_count;
@@ -368,11 +374,39 @@ BUSTER_WF_COLD static bool wf_cli_take_rejected_operand(WfCli* cli, int argc, ch
     return found;
 }
 
+// Sets the sole manifest path from @FILE, --manifest FILE or --manifest=FILE.
+BUSTER_WF_COLD static void wf_cli_set_manifest(WfCli* cli, const char* path, const char* option)
+{
+    if (path == NULL || path[0] == '\0')
+    {
+        wf_cli_error(cli, "missing argument to", option);
+    }
+    else if (cli->manifest_path != NULL)
+    {
+        wf_cli_error(cli, "more than one manifest, at", option);
+    }
+    else
+    {
+        cli->manifest_path = path;
+    }
+}
+
 // Reads argv[*io_i], which no driver-specific option matched, and leaves *io_i on its last argument.
 BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* io_i)
 {
     char* const a = argv[*io_i];
-    if (a[0] != '-')
+    if (a[0] == '@')
+    {
+        if (a[1] == '\0')
+        {
+            wf_cli_error(cli, "missing argument to", "@");
+        }
+        else
+        {
+            wf_cli_set_manifest(cli, a + 1, a);
+        }
+    }
+    else if (a[0] != '-')
     {
         // Each input moves to argv[1 + in_count], which is at or before *io_i, so no argument still to be read is
         // overwritten.
@@ -383,6 +417,45 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     else if (a[1] == '\0')
     {
         wf_cli_error(cli, "unsupported input (standard input)", a);
+    }
+    else if (strcmp(a, "--manifest") == 0 || strncmp(a, "--manifest=", 11u) == 0)
+    {
+        if (a[10] == '=')
+        {
+            wf_cli_set_manifest(cli, a + 11, "--manifest");
+        }
+        else
+        {
+            const char* const path = wf_cli_operand(cli, argc, argv, io_i, 10u);
+            if (path != NULL)
+            {
+                wf_cli_set_manifest(cli, path, "--manifest");
+            }
+        }
+    }
+    else if (strcmp(a, "--manifest-report") == 0 || strncmp(a, "--manifest-report=", 18u) == 0)
+    {
+        const char* path = NULL;
+        if (a[17] == '=')
+        {
+            path = a + 18;
+        }
+        else
+        {
+            path = wf_cli_operand(cli, argc, argv, io_i, 17u);
+        }
+        if (path != NULL && path[0] == '\0')
+        {
+            wf_cli_error(cli, "missing argument to", "--manifest-report");
+        }
+        else if (path != NULL && cli->manifest_report_path != NULL)
+        {
+            wf_cli_error(cli, "more than one --manifest-report, at", a);
+        }
+        else if (path != NULL)
+        {
+            cli->manifest_report_path = path;
+        }
     }
     else if (a[1] == 'c' && a[2] == '\0')
     {
@@ -554,7 +627,30 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
 {
     if (cli->error_count == 0u)
     {
-        if (cli->in_count == 0u)
+        if (cli->manifest_path != NULL)
+        {
+            if (cli->in_count != 0u)
+            {
+                fprintf(stderr, "%s: error: cannot combine a manifest with input files\n", cli->tool);
+                cli->error_count += 1u;
+            }
+            else if (cli->out_path != NULL)
+            {
+                fprintf(stderr, "%s: error: cannot specify '-o' with a manifest\n", cli->tool);
+                cli->error_count += 1u;
+            }
+            else if (cli->dep_path != NULL || cli->dep_target_count != 0u)
+            {
+                fprintf(stderr, "%s: error: cannot specify '-MF', '-MT' or '-MQ' with a manifest\n", cli->tool);
+                cli->error_count += 1u;
+            }
+        }
+        else if (cli->manifest_report_path != NULL)
+        {
+            fprintf(stderr, "%s: error: '--manifest-report' requires a manifest\n", cli->tool);
+            cli->error_count += 1u;
+        }
+        else if (cli->in_count == 0u)
         {
             fprintf(stderr, "%s: error: no input files\n", cli->tool);
             cli->error_count += 1u;
@@ -791,10 +887,15 @@ BUSTER_WF_COLD static uint32_t wf_cli_dep_escaped_len(const char* s, uint32_t le
     return written;
 }
 
-// The depfile of a unit whose object is obj_path: -MF's, or the object's path with its suffix replaced by .d.
-BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_path, char* out, uint32_t cap)
+// The depfile of a unit whose object is obj_path: an explicit manifest destination, -MF's, or the object's path
+// with its suffix replaced by .d.
+BUSTER_WF_COLD static void wf_cli_dep_path_ex(const WfCli* cli, const char* obj_path, const char* explicit_path, char* out, uint32_t cap)
 {
-    if (cli->dep_path != NULL)
+    if (explicit_path != NULL && explicit_path[0] != '\0')
+    {
+        (void)wf_str_put(out, cap, 0u, explicit_path, (uint32_t)strlen(explicit_path));
+    }
+    else if (cli->dep_path != NULL)
     {
         (void)wf_str_put(out, cap, 0u, cli->dep_path, (uint32_t)strlen(cli->dep_path));
     }
@@ -813,6 +914,11 @@ BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_pat
         }
         (void)wf_str_put(out, cap, wf_str_put(out, cap, 0u, obj_path, stem), ".d", 2u);
     }
+}
+
+BUSTER_WF_COLD static void wf_cli_dep_path(const WfCli* cli, const char* obj_path, char* out, uint32_t cap)
+{
+    wf_cli_dep_path_ex(cli, obj_path, NULL, out, cap);
 }
 
 // Entry fi of a unit's depfile list: 0 is the main file (in_len bytes), 1 to hdr_cache_count the files it entered,
@@ -946,7 +1052,7 @@ BUSTER_WF_COLD static void wf_cli_remove_depfile(const WfCli* cli, const char* o
 {
     if (cli->dep_write)
     {
-        char path[1024];
+        char path[BUSTER_WF_CLI_PATH_MAX + 32u];
         wf_cli_dep_path(cli, obj_path, path, (uint32_t)sizeof(path));
         wf_cli_unlink_regular(path);
     }
@@ -1002,12 +1108,12 @@ BUSTER_WF_COLD static void wf_cli_remove_failed_input(const WfCli* cli, const ch
 // hdr_cache and dep_extra hold every such file, including those the preamble pool restored and those a replayed
 // variant stands for (its guard effects and its kept files, #5368). The rule goes to a temporary file that is renamed
 // over the depfile, so a reader never sees part of one. True when it was written.
-BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
+BUSTER_WF_COLD static bool wf_cli_write_depfile_ex(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path, const char* explicit_path, const char* explicit_target)
 {
     bool result = false;
-    char path[1024];
-    char tmp[1100];
-    wf_cli_dep_path(cli, obj_path, path, (uint32_t)sizeof(path));
+    char path[BUSTER_WF_CLI_PATH_MAX + 32u];
+    char tmp[BUSTER_WF_CLI_PATH_MAX + 64u];
+    wf_cli_dep_path_ex(cli, obj_path, explicit_path, path, (uint32_t)sizeof(path));
     char digits[10];
     const uint32_t digit_count = wf_str_u32(digits, (uint32_t)getpid());
     const uint32_t path_len = (uint32_t)strlen(path);
@@ -1021,6 +1127,8 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
     const bool dep_exists = stat(path, &dep_st) == 0;
     const bool writable = !dep_exists || access(path, W_OK) == 0;
     const bool direct = dep_exists && !S_ISREG(dep_st.st_mode);
+    const bool one_target = explicit_target != NULL && explicit_target[0] != '\0';
+    const uint32_t target_count = one_target ? 0u : cli->dep_target_count;
     if (!known)
     {
         fprintf(stderr, "%s: error: cannot write depfile %s: a header of %s has no recorded path\n", cli->tool, path, in_file);
@@ -1036,12 +1144,16 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
         w->used = 0u;
         w->ok = w->fd >= 0;
         uint32_t columns = 0u;
-        if (cli->dep_target_count == 0u)
+        if (one_target)
+        {
+            columns = wf_cli_dep_escaped(w, explicit_target, (uint32_t)strlen(explicit_target), false);
+        }
+        else if (target_count == 0u)
         {
             columns = wf_cli_dep_escaped(w, obj_path, (uint32_t)strlen(obj_path), false);
         }
         bool have_target = false;
-        for (uint32_t t = 0u; t < cli->dep_target_count; t += 1u)
+        for (uint32_t t = 0u; t < target_count; t += 1u)
         {
             const char* const target = cli->dep_targets[t];
             const uint32_t len = (uint32_t)strlen(target);
@@ -1128,3 +1240,12 @@ BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine
     }
     return result;
 }
+
+BUSTER_WF_COLD static bool wf_cli_write_depfile(const WfCli* cli, const WfEngine* eng, const char* in_file, const char* obj_path)
+{
+    return wf_cli_write_depfile_ex(cli, eng, in_file, obj_path, NULL, NULL);
+}
+
+#if !BUSTER_WF_OPT
+#include "wf_manifest.c"
+#endif
