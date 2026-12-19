@@ -127,8 +127,56 @@ static int wf_cc_main(int argc, char** argv)
     const char* const out_path = cli->out_path;
     if (!wf_cli_check(cli))
     {
-        fprintf(stderr, "usage: buster-wf-cc [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o]\n");
+        fprintf(stderr, "usage: buster-wf-cc [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o] [@manifest]\n");
         result = 1;
+    }
+    else if (cli->manifest_path != NULL)
+    {
+        WfManifest manifest;
+        if (!wf_manifest_load(cli, &manifest))
+        {
+            result = 1;
+        }
+        else
+        {
+            const uint32_t manifest_init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (manifest.job_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+            if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, manifest_init_flags))
+            {
+                fprintf(stderr, "fatal error: wavefront engine init failed\n");
+                result = 1;
+            }
+            else
+            {
+                eng.elf_direct_data = true;
+                eng.hdr_cache_dir = hdr_cache_dir;
+                eng.hdr_cache_enabled = hdr_cache_enabled;
+                wf_cli_apply(cli, &eng);
+                if (manifest.any_dep)
+                {
+                    eng.dep_track = true;
+                    eng.hdr_cache_enabled = false;
+                }
+                eng.tile_target = tile_target;
+                eng.pipe_mode = pipe_mode;
+                eng.hdr_compose = hdr_compose;
+                eng.batch_mode = manifest.job_count > 1u;
+                eng.batch_large = manifest.job_count >= 256u;
+                eng.pre_pool_off = !preamble_pool;
+                if (!wf_manifest_run(&eng, cli, &manifest))
+                {
+                    result = 1;
+                }
+                else
+                {
+                    if (preamble_stats)
+                    {
+                        wf_pre_pool_report(&eng, stderr);
+                    }
+                    _exit(0);
+                }
+            }
+            wf_manifest_destroy(&manifest);
+        }
     }
     else
     {

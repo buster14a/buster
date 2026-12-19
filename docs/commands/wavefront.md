@@ -24,7 +24,7 @@ Both drivers read their gcc/clang options through `tools/wavefront/wf_cli.c` (`w
 
 | Class | Options | Behaviour |
 | --- | --- | --- |
-| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP` | As clang |
+| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
 | Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mcx16`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
 | Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-ansi`, `-std=c89`/`c23`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
 
@@ -76,13 +76,81 @@ musl's in the kernel writing 1,337 depfiles (9700X, #5368). The disk cache (`--h
 `dev`/`ino`/size/mtime only for the files the recording created, and the files a variant keeps would need records of
 their own. Objects are the same with and without a depfile.
 
+### Batch manifest (#5307)
+
+Both drivers accept `@FILE`, `@-` (standard input), `--manifest FILE` or `--manifest=FILE` for one
+short-lived batch submission, and `--manifest-report FILE` (`-` for standard output) for a machine-readable report. One
+validated option set applies to every entry; a manifest cannot be combined with positional inputs, `-o`, `-MF`, `-MT` or
+`-MQ`. Each entry names its own source, object, depfile destination, depfile make target and request ID, so two source
+directories with the same basename (`d1/a.c` and `d2/a.c`) write their own objects. A nonempty depfile destination or
+target writes that entry's depfile (even without `-MD`); `-MD`/`-MMD` also write a depfile for every entry, using the
+object path with `.d` when its destination is empty, and `-MP` applies globally. Targets are quoted as `-MQ` quotes them.
+The engine uses the #5301 per-unit dependency logic, including preamble-pool hits.
+
+The binary manifest is little-endian and length-delimited: an 8-byte magic `WFMAN001`, `u32 job_count`, `u32 reserved`
+(zero), then one record per job: `u32 record_len`, then five fields each as `u32 length` followed by that many bytes:
+source path, object path, depfile destination, depfile make target, request ID. Paths and IDs are arbitrary bytes except
+NUL; an empty depfile destination and target mean "none" unless `-MD`/`-MMD` is given, and an empty target with a
+nonempty destination defaults to the object path. The text manifest starts with a first nonblank line
+`#buster-wf-manifest-v1`; blank lines are ignored and each job is five lines in order:
+
+```text
+job <request ID>
+src <source path>
+obj <object path>
+dep <depfile destination>
+target <depfile make target>
+```
+
+The rest of each line after its key and one space is literal, so spaces, `$`, `#` and other shell characters need no
+escaping; paths containing newlines must use the binary form. Both forms are bounded to 16 MiB, 16,384 jobs, 4,095-byte
+paths and 1,024-byte request IDs. Before anything is opened for writing, destination preflight checks entry objects,
+depfiles and a non-stdout `--manifest-report` path against duplicate destinations, against each other and against input
+paths (the manifest file and entry sources), including lexical aliases (`out/a.o`, `./out/a.o`, `sub/../out/a.o`),
+symlinked parent directories and existing file inodes. No shell or environment evaluation is performed.
+
+GNU Make 4.0 or later can write the text manifest directly, truncating it during Makefile parsing and using the depfiles
+to drive header edits. Serialize appends (`make -j1` or `.NOTPARALLEL` for the collector) or write per-rule manifests;
+the example uses stamp targets so an edited header re-submits only its dependents and a no-op run never invokes the
+compiler. Ninja launches one process per edge and remains the case for #5249's persistent server; MSBuild's `ClCompile`
+is the other build-tool precedent for submitting one batch of ready compiles with explicit per-unit outputs. An optional
+`#5228` `--archive-out` library writer can compose with these entry destinations separately.
+
+```make
+MANIFEST := batch.manifest
+JOBS := job/a.stamp job/b.stamp job/c.stamp
+$(file >$(MANIFEST),#buster-wf-manifest-v1)
+all: .batch
+job/%.stamp: src/%.c
+	@mkdir -p job
+	$(file >>$(MANIFEST),job job/$*.stamp)
+	$(file >>$(MANIFEST),src $<)
+	$(file >>$(MANIFEST),obj out/$*.o)
+	$(file >>$(MANIFEST),dep out/$*.o.d)
+	$(file >>$(MANIFEST),target job/$*.stamp)
+	@touch $@
+.batch: $(JOBS)
+	@$(CC) -Isrc -MD @$(MANIFEST) --manifest-report report.bin || { rm -f $(JOBS); exit 1; }
+	@touch $@
+-include out/a.o.d out/b.o.d out/c.o.d
+```
+
+The report starts with the 8-byte magic `WFREP001` and `u32 job_count`, then one record per manifest entry: `u32 body_len`,
+`u32 request_id_len`, request ID bytes, `u32 status` (`0` ok, `1` failed, `2` unstarted), `u32 diagnostic_len` and
+diagnostic bytes. Entries compile in manifest order in one engine. On a compile, object-write or depfile-write failure,
+the failed unit's object and depfile are removed (including stale files from an earlier build), later entries stay
+`unstarted`, the report records the status and diagnostic, stderr prints a framed `fail request` line, and the process
+exits nonzero. A missing depfile is never treated as success. Callers that do not use a manifest keep the existing
+single, multi-input and option behaviour unchanged.
+
 **Tests:** `tests/wavefront/driver/check.sh BUSTER_WF BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
 rejected options (separate and joined, with and without `-o`), ignored options (byte-identical objects), values of
 `-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, depfile file sets against clang's
 `-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
 installed, objects unchanged by `-MD`, and, where `/dev/shm` is tmpfs, an advanced mtime after a large object is
-rewritten in place at the same size.
+rewritten in place at the same size, plus binary/text/stdin manifests, report framing, alias rejection, bounds,
+failure statuses, depfiles through the manifest and the GNU Make `$(file >>manifest)` replay.
 
 ## Build commands (Zen 5 / `benchpress`)
 

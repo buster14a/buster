@@ -1234,7 +1234,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
-        { "driver", "self-driver.log", 300u, "driver options (rejected, ignored, include order, depfiles, ninja) PASS against clang" },
+        { "driver", "self-driver.log", 300u, "driver options (rejected, ignored, include order, depfiles, manifest batch, ninja) PASS against clang" },
     };
     char script[6][PATH_MAX];
     char log[6][PATH_MAX];
