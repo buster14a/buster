@@ -314,6 +314,7 @@ static int wf_cc_main(int argc, char** argv)
                 eng.pipe_mode = pipe_mode;
                 eng.hdr_compose = hdr_compose;
                 eng.batch_mode = in_count > 1u;
+                eng.batch_large = in_count >= 256u;
                 eng.pre_pool_off = !preamble_pool;
 
                 char obuf[1024];
@@ -321,8 +322,16 @@ static int wf_cc_main(int argc, char** argv)
                 {
                     if (fi != 0u)
                     {
-                        wf_engine_reset_warm(&eng);
+                        if (eng.batch_mode && !eng.pre_pool_off)
+                        {
+                            eng.deferred_warm_reset = true;
+                        }
+                        else
+                        {
+                            wf_engine_reset_warm(&eng);
+                        }
                     }
+                    eng.batch_rem_plus1 = in_count - fi;
                     const char* dst_o = out_path;
                     if (dst_o == NULL)
                     {

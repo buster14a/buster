@@ -584,7 +584,7 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                 }
                 if (sid <= eng->pre_hwm_struct)
                 {
-                    eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
+                    wf_pre_undo_struct_cold(eng, sid);
                 }
                 WfStructInfo* const si_out = &eng->structs[sid];
                 si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));

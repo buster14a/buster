@@ -1679,6 +1679,36 @@ BUSTER_WF_COLD
 static void wf_engine_reset_warm(WfEngine* eng)
 {
     eng->warm_reset_count += 1u;
+    eng->deferred_warm_reset = false;
+    eng->pre_sticky_tainted = false;
+    eng->pre_mat_active_sid = 0u;
+    if (eng->pre_pool != NULL)
+    {
+        WfPreSticky* const st = &eng->pre_pool->sticky;
+        if (st->undo_struct_cnt != 0u)
+        {
+            eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
+        }
+        if (st->undo_fn_sig_cnt != 0u)
+        {
+            eng->pre_mut_mask |= BUSTER_WF_PMUT_FN_SIGS;
+        }
+        if (st->undo_undef_cnt != 0u)
+        {
+            eng->pre_mac_dirty = true;
+        }
+        st->sticky_bloom_adds = 0u;
+        st->undo_bind_cnt = 0u;
+        st->undo_proto_cnt = 0u;
+        st->undo_sym_cnt = 0u;
+        st->undo_tag_cnt = 0u;
+        st->undo_ty_extra_cnt = 0u;
+        st->undo_asm_cnt = 0u;
+        st->undo_struct_cnt = 0u;
+        st->undo_fn_sig_cnt = 0u;
+        st->undo_undef_cnt = 0u;
+        st->post_memb_cnt = 0u;
+    }
 #if BUSTER_WF_CHECK_LABELS
     memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
 #endif
@@ -1709,8 +1739,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->pre_hwm_fn_sig = 0u;
         eng->pre_hwm_inl = 0u;
         eng->pre_hwm_hdr = 0u;
+        eng->pre_hwm_lazy_proto = 0u;
         eng->pre_mut_mask = 0u;
         eng->pre_mac_dirty = true;
+        eng->pre_mac_cache_dirty = true;
+        eng->pre_inl_emitted_dirty = false;
     }
     const bool snap_mac_clean = persist_idents && use_snap && eng->snap_arenas_ptr == snap &&
                                 !eng->failed && !eng->snap_mac_dirty;
@@ -1747,7 +1780,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
             const uint32_t snap_mc = use_snap ? snap->macro_count : 0u;
             const uint32_t m_start = snap_mc + 1u;
             const bool need_imv = (eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL);
-            const uint32_t keep_mac = (eng->last_pre_ent != NULL && !eng->pre_mac_dirty && eng->pre_hwm_macro >= snap_mc)
+            const uint32_t keep_mac = (eng->last_pre_ent != NULL && !eng->pre_mac_dirty && !eng->pre_mac_cache_dirty &&
+                                       eng->pre_hwm_macro >= snap_mc)
                                           ? eng->pre_hwm_macro
                                           : snap_mc;
             if (use_snap && need_imv)
@@ -4704,6 +4738,7 @@ enum
     WF_PRE_K_SET = 4,
     WF_PRE_K_SRC = 5,
     WF_PRE_K_ARR = 6,
+    WF_PRE_K_SCALARS = 7,
 };
 
 enum
@@ -5069,7 +5104,15 @@ static uint32_t wf_pre_block_scan_ex(const WfEngine* eng, const WfPrePool* pool,
                         const uint32_t nh = wf_pre_name_hash(s + name, nlen);
                         const bool tested = pool != NULL && wf_pre_bloom_has(pool->hdr_tested_bloom, nh, nlen);
                         const uint32_t eid = wf_lookup_ident_ro_len_hash(eng, s + name, nlen, nh);
-                        const bool is_predef = eid != 0u && (((eng->is_defined_bits[eid >> 6] >> (eid & 63u)) & 1u) != 0u);
+                        const WfPredefSnap* const ps_scan = eng != NULL ? eng->predef_snap : NULL;
+                        const uint64_t* const def_bits = (ps_scan != NULL && ps_scan->valid)
+                                                             ? ps_scan->is_defined_bits
+                                                             : (eng != NULL ? eng->is_defined_bits : NULL);
+                        const uint32_t def_lim = (ps_scan != NULL && ps_scan->valid)
+                                                     ? (ps_scan->ident_count + 1u)
+                                                     : BUSTER_WF_MAX_IDENTS;
+                        const bool is_predef = def_bits != NULL && eid != 0u && eid < def_lim &&
+                                               (((def_bits[eid >> 6] >> (eid & 63u)) & 1u) != 0u);
                         if (!tested && !is_predef)
                         {
                             hoists[hcnt++] = (WfPreHoist){
@@ -5432,6 +5475,184 @@ static bool wf_pre_put_over_snap(WfPrePool* pool, uint8_t tab, const uint8_t* cu
 
 #define BUSTER_WF_PRE_FIELD(pool, eng, f) wf_pre_put((pool), WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, f), &(eng)->f, (uint32_t)sizeof((eng)->f))
 
+BUSTER_WF_COLD
+static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
+{
+    memset(out, 0, sizeof(*out));
+    out->macro_count = eng->macro_count;
+    out->pp_tok_used = eng->pp_tok_used;
+    out->pp_param_used = eng->pp_param_used;
+    out->pp_hs_used = eng->pp_hs_used;
+    out->pp_flat_dep_used = eng->pp_flat_dep_used;
+    out->pp_plan_dep_used = eng->pp_plan_dep_used;
+    out->pp_tmpl_used = eng->pp_tmpl_used;
+    out->pp_bc_used = eng->pp_bc_used;
+    out->i64_count = eng->i64_count;
+    out->f64_count = eng->f64_count;
+    out->struct_count = eng->struct_count;
+    out->struct_field_count = eng->struct_field_count;
+    out->arr_count = eng->arr_count;
+    out->fn_sig_count = eng->fn_sig_count;
+    out->fn_sig_ext_used = eng->fn_sig_ext_used;
+    out->vec_type_count = eng->vec_type_count;
+    out->lazy_proto_count = eng->lazy_proto_count;
+    out->lazy_tok_used = eng->lazy_tok_used;
+    out->inl_def_count = eng->inl_def_count;
+    out->inl_param_used = eng->inl_param_used;
+    out->inl_tok_used = eng->inl_tok_used;
+    out->inl_data_used = eng->inl_data_used;
+    out->hdr_cache_count = eng->hdr_cache_count;
+    out->memb_dirty_count = eng->memb_dirty_count;
+    out->sym_dirty_count = eng->sym_dirty_count;
+    out->tag_dirty_count = eng->tag_dirty_count;
+    out->sym_count = eng->sym_count;
+    out->local_sym_count = eng->local_sym_count;
+    out->pp_macro_gen = eng->pp_macro_gen;
+    out->pp_counter = eng->pp_counter;
+    out->va_list_type = eng->va_list_type;
+    out->decl_vec_size = eng->decl_vec_size;
+    out->decl_attr_align = eng->decl_attr_align;
+    out->decl_alias_target_id = eng->decl_alias_target_id;
+    out->keep_fn_count = eng->keep_fn_count;
+    out->cond_ran_mask = eng->cond_ran_mask;
+    out->pragma_pack = eng->pragma_pack;
+    out->pragma_pack_sp = eng->pragma_pack_sp;
+    memcpy(out->pragma_pack_stk, eng->pragma_pack_stk, sizeof(out->pragma_pack_stk));
+    out->last_ty_extra = eng->last_ty_extra;
+    out->cond_active_cidx = eng->cond_active_cidx;
+    out->cond_active_inc_depth = eng->cond_active_inc_depth;
+    out->has_macros = eng->has_macros;
+    out->has_defines = eng->has_defines;
+    out->has_asm_renames = eng->has_asm_renames;
+    out->decl_is_weak = eng->decl_is_weak;
+    out->decl_is_inline = eng->decl_is_inline;
+    out->decl_is_gnu_inline = eng->decl_is_gnu_inline;
+    out->decl_is_tls = eng->decl_is_tls;
+    out->decl_is_packed = eng->decl_is_packed;
+    const uint32_t hcc = eng->hdr_cache_count;
+    const WfHdrCacheEntry* const hc = eng->hdr_cache;
+    for (uint32_t ci = 0u; ci < hcc; ci += 1u)
+    {
+        const int16_t vi = hc[ci].vfs_idx;
+        if (vi >= 0 && vi < 1024)
+        {
+            const uint32_t uvi = (uint32_t)vi;
+            const uint64_t b = UINT64_C(1) << (uvi & 63u);
+            out->hdr_vfs_seen[uvi >> 6] |= b;
+            if (hc[ci].pragma_once)
+            {
+                out->hdr_vfs_po[uvi >> 6] |= b;
+            }
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
+{
+    eng->macro_count = sc->macro_count;
+    eng->pp_tok_used = sc->pp_tok_used;
+    eng->pp_param_used = sc->pp_param_used;
+    eng->pp_hs_used = sc->pp_hs_used;
+    eng->pp_flat_dep_used = sc->pp_flat_dep_used;
+    eng->pp_plan_dep_used = sc->pp_plan_dep_used;
+    eng->pp_tmpl_used = sc->pp_tmpl_used;
+    eng->pp_bc_used = sc->pp_bc_used;
+    eng->i64_count = sc->i64_count;
+    eng->f64_count = sc->f64_count;
+    eng->struct_count = sc->struct_count;
+    eng->struct_field_count = sc->struct_field_count;
+    eng->arr_count = sc->arr_count;
+    eng->fn_sig_count = sc->fn_sig_count;
+    eng->fn_sig_ext_used = sc->fn_sig_ext_used;
+    eng->vec_type_count = sc->vec_type_count;
+    eng->lazy_proto_count = sc->lazy_proto_count;
+    eng->lazy_tok_used = sc->lazy_tok_used;
+    eng->inl_def_count = sc->inl_def_count;
+    eng->inl_param_used = sc->inl_param_used;
+    eng->inl_tok_used = sc->inl_tok_used;
+    eng->inl_data_used = sc->inl_data_used;
+    eng->hdr_cache_count = sc->hdr_cache_count;
+    eng->memb_dirty_count = sc->memb_dirty_count;
+    eng->sym_dirty_count = sc->sym_dirty_count;
+    eng->tag_dirty_count = sc->tag_dirty_count;
+    eng->sym_count = sc->sym_count;
+    eng->local_sym_count = sc->local_sym_count;
+    eng->pp_macro_gen = sc->pp_macro_gen;
+    eng->pp_counter = sc->pp_counter;
+    eng->va_list_type = sc->va_list_type;
+    eng->decl_vec_size = sc->decl_vec_size;
+    eng->decl_attr_align = sc->decl_attr_align;
+    eng->decl_alias_target_id = sc->decl_alias_target_id;
+    eng->keep_fn_count = sc->keep_fn_count;
+    eng->cond_ran_mask = sc->cond_ran_mask;
+    eng->pragma_pack = sc->pragma_pack;
+    eng->pragma_pack_sp = sc->pragma_pack_sp;
+    if (sc->pragma_pack_sp != 0u)
+    {
+        memcpy(eng->pragma_pack_stk, sc->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
+    }
+    eng->last_ty_extra = sc->last_ty_extra;
+    eng->cond_active_cidx = sc->cond_active_cidx;
+    eng->cond_active_inc_depth = sc->cond_active_inc_depth;
+    eng->has_macros = sc->has_macros;
+    eng->has_defines = sc->has_defines;
+    eng->has_asm_renames = sc->has_asm_renames;
+    eng->decl_is_weak = sc->decl_is_weak;
+    eng->decl_is_inline = sc->decl_is_inline;
+    eng->decl_is_gnu_inline = sc->decl_is_gnu_inline;
+    eng->decl_is_tls = sc->decl_is_tls;
+    eng->decl_is_packed = sc->decl_is_packed;
+    const uint32_t vc = eng->vfs_count < 1024u ? eng->vfs_count : 1024u;
+    const size_t vfs_bw = (size_t)((vc + 63u) >> 6) * sizeof(uint64_t);
+    if (vfs_bw != 0u)
+    {
+        memcpy(eng->hdr_vfs_seen, sc->hdr_vfs_seen, vfs_bw);
+        memcpy(eng->hdr_vfs_po, sc->hdr_vfs_po, vfs_bw);
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_pre_snapshot_sticky_hwm_cold(WfEngine* eng, WfPrePool* pool, bool pack_scalars)
+{
+    WfPreSticky* const st = &pool->sticky;
+    if (pack_scalars)
+    {
+        wf_pre_pack_scalars_cold(eng, &st->hwm);
+    }
+    st->hwm_bind_dirty = eng->bind_dirty_count;
+    st->hwm_ty_extra_dirty = eng->ty_extra_dirty_count;
+    st->hwm_asm_dirty = eng->asm_dirty_count;
+    st->hwm_asm_str_top = eng->asm_str_top;
+    st->hwm_hdr_ang = eng->hdr_ang_count;
+    st->sticky_src_hwm = eng->last_pre_ent != NULL ? eng->last_pre_ent->src_hwm : 0u;
+    st->sticky_bloom_adds = 0u;
+    st->undo_bind_cnt = 0u;
+    st->undo_proto_cnt = 0u;
+    st->undo_sym_cnt = 0u;
+    st->undo_tag_cnt = 0u;
+    st->undo_ty_extra_cnt = 0u;
+    st->undo_asm_cnt = 0u;
+    st->undo_struct_cnt = 0u;
+    st->undo_fn_sig_cnt = 0u;
+    st->undo_undef_cnt = 0u;
+    st->post_memb_cnt = 0u;
+    eng->pre_hwm_lazy_proto = eng->lazy_proto_count;
+    eng->pre_sticky_tainted = false;
+    eng->pre_mat_active_sid = 0u;
+    if (eng->sym_count <= BUSTER_WF_PRE_SAVED_SYMS)
+    {
+        if (eng->sym_count > 1u)
+        {
+            memcpy(st->saved_syms, eng->syms, (size_t)eng->sym_count * sizeof(WfObjSym));
+        }
+    }
+    else
+    {
+        eng->pre_sticky_tainted = true;
+    }
+}
+
 // The capture of a compiled preamble pseudo-unit. Refuses (returns why) when the preamble left anything a restore cannot
 // stand for. Ends with the engine reset, which the identifier diff needs.
 BUSTER_WF_COLD
@@ -5554,8 +5775,6 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_TAG_DIRTY, 0u, eng->tag_dirty_ids, eng->tag_dirty_count * 4u);
         // Undefined symbols of extern declarations; their names live in the persistent string pool.
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_SYMS, 0u, eng->syms, eng->sym_count * (uint32_t)sizeof(WfObjSym));
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, sym_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, local_sym_count);
         for (uint32_t i = 0u; ok && i < eng->memb_dirty_count; i += 1u)
         {
             const uint32_t set = eng->memb_dirty_sets[i];
@@ -5563,59 +5782,16 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         }
         ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, memb_dirty_sets), eng->memb_dirty_sets, eng->memb_dirty_count * 2u);
         ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, vec_type_cache), eng->vec_type_cache, eng->vec_type_count * 4u);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, macro_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_tok_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_param_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_hs_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_flat_dep_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_plan_dep_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_tmpl_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_bc_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, i64_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, f64_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, struct_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, struct_field_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, arr_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, fn_sig_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, fn_sig_ext_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, vec_type_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, lazy_proto_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, lazy_tok_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_def_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_param_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_tok_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, inl_data_used);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, hdr_cache_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, memb_dirty_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, sym_dirty_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, tag_dirty_count);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, has_macros);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, has_defines);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, has_asm_renames);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_macro_gen);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pp_counter);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pragma_pack);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pragma_pack_sp);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, pragma_pack_stk);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, va_list_type);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, last_ty_extra);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_is_weak);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_is_inline);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_is_gnu_inline);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_is_tls);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_is_packed);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_vec_size);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_attr_align);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, decl_alias_target_id);
+        {
+            WfPreScalars sc;
+            wf_pre_pack_scalars_cold(eng, &sc);
+            ok = ok && wf_pre_put(pool, WF_PRE_K_SCALARS, 0u, 0u, &sc, (uint32_t)sizeof(sc));
+        }
         if (eng->keep_fn_count != 0u)
         {
-            ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, keep_fn_count);
             const uint32_t nk = eng->keep_fn_count < 32u ? eng->keep_fn_count : 32u;
             ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, keep_fn_ids), eng->keep_fn_ids, nk * 4u);
         }
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, cond_ran_mask);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, cond_active_cidx);
-        ok = ok && BUSTER_WF_PRE_FIELD(pool, eng, cond_active_inc_depth);
         // A conditional header's #define/#undef state is read only under its bit of cond_ran_mask, and written in full
         // when the bit is set: only the rows of set bits matter.
         if (eng->cond_ran_mask != 0u)
@@ -5884,10 +6060,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
 
 // Writes a captured preamble's records back over a reset engine whose unit source is loaded.
 BUSTER_WF_COLD
-static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPreEntry* ent)
+static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPreEntry* ent, WfPreScalars* out_sc)
 {
     const bool same_ent = (eng->last_pre_ent == ent && eng->last_pre_gen == pool->generation);
-    const bool pre_mac_clean = same_ent && !eng->pre_mac_dirty;
+    const bool pre_mac_clean = same_ent && !eng->pre_mac_dirty && !eng->pre_mac_cache_dirty;
     const uint32_t pm = eng->predef_snap != NULL ? (eng->predef_snap->macro_count + 1u) : 0u;
     const uint32_t pmut = eng->pre_mut_mask;
     uint64_t skip_mask = 0u;
@@ -6023,6 +6199,20 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                 ht[slots[i]] = (uint16_t)i;
             }
         }
+        else if (r->kind == WF_PRE_K_SCALARS)
+        {
+            if (out_sc != NULL)
+            {
+                memcpy(out_sc, pay, sizeof(WfPreScalars));
+                wf_pre_apply_scalars_cold(eng, out_sc);
+            }
+            else
+            {
+                WfPreScalars sc;
+                memcpy(&sc, pay, sizeof(sc));
+                wf_pre_apply_scalars_cold(eng, &sc);
+            }
+        }
         else if (r->kind == WF_PRE_K_FIELD)
         {
             uint8_t* const dst = (uint8_t*)eng + r->arg;
@@ -6089,6 +6279,17 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                         mfid[id] = mf[mid];
                         i += 1u;
                     }
+                    const uint32_t pf_lim = n > 8u ? (n - 8u) : 0u;
+                    for (; i < pf_lim; i += 1u)
+                    {
+                        const uint32_t pid = ids[i + 8u];
+                        __builtin_prefetch(&b[pid], 1, 1);
+                        __builtin_prefetch(&mfid[pid], 1, 1);
+                        const uint32_t id = ids[i];
+                        const uint16_t mid = v[i];
+                        b[id] = mid;
+                        mfid[id] = mf[mid];
+                    }
                     for (; i < n; i += 1u)
                     {
                         const uint32_t id = ids[i];
@@ -6130,11 +6331,13 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                 const uint64_t* const restrict v = (const uint64_t*)vals;
                 if (r->tab == WF_PT_BINDS)
                 {
+                    const uint32_t sid_hwm = eng->snap_id_hwm;
                     uint32_t bdc = eng->bind_dirty_count;
                     uint32_t* const restrict bids = eng->bind_dirty_ids;
                     if (BUSTER_LIKELY(bdc + n <= 4096u))
                     {
-                        for (uint32_t i = 0u; i < n; i += 1u)
+                        uint32_t i = 0u;
+                        while (i < n && ids[i] <= sid_hwm)
                         {
                             const uint32_t id = ids[i];
                             const uint64_t val = v[i];
@@ -6142,6 +6345,21 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                             bids[bdc] = id;
                             bdc += add;
                             b[id] = val;
+                            i += 1u;
+                        }
+                        const uint32_t pf_lim = n > 8u ? (n - 8u) : 0u;
+                        for (; i < pf_lim; i += 1u)
+                        {
+                            __builtin_prefetch(&b[ids[i + 8u]], 1, 1);
+                            const uint32_t id = ids[i];
+                            bids[bdc++] = id;
+                            b[id] = v[i];
+                        }
+                        for (; i < n; i += 1u)
+                        {
+                            const uint32_t id = ids[i];
+                            bids[bdc++] = id;
+                            b[id] = v[i];
                         }
                     }
                     else
@@ -6211,19 +6429,13 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
     {
         eng->src_arena_used = ent->src_hwm;
     }
-    const uint32_t hcc = eng->hdr_cache_count;
-    for (uint32_t ci = 0u; ci < hcc; ci += 1u)
+    if (same_ent && eng->pre_inl_emitted_dirty && (pmut & BUSTER_WF_PMUT_INL_DEFS) == 0u && eng->inl_defs != NULL)
     {
-        const int16_t vi = eng->hdr_cache[ci].vfs_idx;
-        if (vi >= 0 && vi < 1024)
+        WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+        const uint32_t ninl = eng->inl_def_count;
+        for (uint32_t di = 0u; di < ninl; di += 1u)
         {
-            const uint32_t uvi = (uint32_t)vi;
-            const uint64_t b = UINT64_C(1) << (uvi & 63u);
-            eng->hdr_vfs_seen[uvi >> 6] |= b;
-            if (eng->hdr_cache[ci].pragma_once)
-            {
-                eng->hdr_vfs_po[uvi >> 6] |= b;
-            }
+            defs[di].emitted = false;
         }
     }
     eng->pre_hwm_macro = eng->macro_count;
@@ -6232,8 +6444,554 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
     eng->pre_hwm_fn_sig = eng->fn_sig_count;
     eng->pre_hwm_inl = eng->inl_def_count;
     eng->pre_hwm_hdr = eng->hdr_cache_count;
+    eng->pre_hwm_lazy_proto = eng->lazy_proto_count;
     eng->pre_mut_mask = 0u;
     eng->pre_mac_dirty = false;
+    eng->pre_mac_cache_dirty = false;
+    eng->pre_inl_emitted_dirty = false;
+    eng->pre_sticky_tainted = false;
+}
+
+// #5216: O(post-preamble dirty) sticky warm reset when unit U+1 shares the exact ready preamble of unit U.
+// Leaves the entire preamble state resident in place (zero preamble restore, zero preamble wipe) and rolls back
+// only post-preamble deltas plus any logged in-place mutations.
+BUSTER_WF_COLD
+static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const WfPreEntry* ent, bool timed, uint64_t read_ns)
+{
+    WfPreSticky* const st = &pool->sticky;
+    const WfPreScalars* const hwm = &st->hwm;
+    eng->warm_reset_count += 1u;
+#if BUSTER_WF_CHECK_LABELS
+    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+#endif
+    eng->deferred_warm_reset = false;
+    eng->pre_mat_active_sid = 0u;
+    eng->id_lazy_mode = 0u;
+    eng->pp_baked_lazy = false;
+    eng->hdr_rec_active = false;
+    eng->hdr_rec = NULL;
+    eng->hdr_replay_var = NULL;
+    if (eng->hdr_pool != NULL)
+    {
+        while (eng->hdr_pool->rec_depth > 0u)
+        {
+            eng->hdr_pool->rec_depth -= 1u;
+            wf_hdr_rec_clear_tables_cold(&eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth]);
+        }
+    }
+
+    // 1. Roll back post-preamble macros [hwm->macro_count + 1 .. eng->macro_count].
+    const uint32_t hwm_mac = hwm->macro_count;
+    const uint32_t old_mac = eng->macro_count;
+    if (old_mac > hwm_mac)
+    {
+        const WfPredefSnap* const snap = eng->predef_snap;
+        const uint32_t snap_nid = snap != NULL ? snap->ident_count : 0u;
+        const uint64_t* const snap_idb = snap != NULL ? snap->is_defined_bits : NULL;
+        const bool has_pdep = (eng->pp_plan_dep_used != 0u);
+        const uint32_t* const restrict mac_ids = eng->macro_ident_id;
+        uint16_t* const restrict moi = eng->macro_of_ident;
+        WfMacFast* const restrict mfid = eng->mac_fast_id;
+        uint64_t* const restrict imb = eng->is_macro_bits;
+        uint64_t* const restrict idb = eng->is_defined_bits;
+        if (BUSTER_UNLIKELY(has_pdep))
+        {
+            const uint64_t* const restrict pdep_bits = eng->pp_plan_dep_bits;
+            uint32_t* const restrict imv = eng->ident_mac_ver;
+            for (uint32_t m = hwm_mac + 1u; m <= old_mac; m += 1u)
+            {
+                const uint32_t mid_id = mac_ids[m];
+                if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
+                {
+                    continue;
+                }
+                moi[mid_id] = 0u;
+                memset(&mfid[mid_id], 0, sizeof(WfMacFast));
+                const uint32_t word = mid_id >> 6;
+                const uint64_t bit = UINT64_C(1) << (mid_id & 63u);
+                imb[word] &= ~bit;
+                if (BUSTER_UNLIKELY(snap_idb != NULL && mid_id <= snap_nid && (snap_idb[word] & bit) != 0u))
+                {
+                    idb[word] |= bit;
+                }
+                else
+                {
+                    idb[word] &= ~bit;
+                }
+                if ((pdep_bits[word] & bit) != 0u)
+                {
+                    imv[mid_id] += 1u;
+                }
+            }
+            memset(eng->macro_pdep + hwm_mac + 1u, 0, (size_t)(old_mac - hwm_mac) * sizeof(uint32_t));
+        }
+        else
+        {
+            for (uint32_t m = hwm_mac + 1u; m <= old_mac; m += 1u)
+            {
+                const uint32_t mid_id = mac_ids[m];
+                if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
+                {
+                    continue;
+                }
+                moi[mid_id] = 0u;
+                memset(&mfid[mid_id], 0, sizeof(WfMacFast));
+                const uint32_t word = mid_id >> 6;
+                const uint64_t bit = UINT64_C(1) << (mid_id & 63u);
+                imb[word] &= ~bit;
+                if (BUSTER_UNLIKELY(snap_idb != NULL && mid_id <= snap_nid && (snap_idb[word] & bit) != 0u))
+                {
+                    idb[word] |= bit;
+                }
+                else
+                {
+                    idb[word] &= ~bit;
+                }
+            }
+        }
+        memset(eng->mac_fast + hwm_mac + 1u, 0, (size_t)(old_mac - hwm_mac) * sizeof(WfMacFast));
+        eng->pp_macro_gen += 1u;
+        st->sticky_bloom_adds += (old_mac - hwm_mac);
+        eng->macro_count = hwm_mac;
+    }
+    if (st->undo_undef_cnt != 0u)
+    {
+        const bool has_pdep = (eng->pp_plan_dep_used != 0u);
+        uint16_t* const restrict moi = eng->macro_of_ident;
+        WfMacFast* const restrict mf = eng->mac_fast;
+        WfMacFast* const restrict mfid = eng->mac_fast_id;
+        uint64_t* const restrict imb = eng->is_macro_bits;
+        uint64_t* const restrict idb = eng->is_defined_bits;
+        const uint64_t* const restrict pdep_bits = eng->pp_plan_dep_bits;
+        uint32_t* const restrict imv = eng->ident_mac_ver;
+        for (uint32_t i = st->undo_undef_cnt; i > 0u; i -= 1u)
+        {
+            const WfPreUndoUndef* const u = &st->undo_undefs[i - 1u];
+            const uint32_t uid = u->id;
+            const uint32_t word = uid >> 6;
+            const uint64_t bit = UINT64_C(1) << (uid & 63u);
+            moi[uid] = (uint16_t)u->mid;
+            mf[u->mid] = u->mf;
+            mfid[uid] = u->mf;
+            imb[word] |= bit;
+            idb[word] |= bit;
+            if (BUSTER_UNLIKELY(has_pdep && (pdep_bits[word] & bit) != 0u))
+            {
+                imv[uid] += 1u;
+            }
+        }
+        st->undo_undef_cnt = 0u;
+        eng->pp_macro_gen += 1u;
+    }
+
+    // 2. Clear member_l1 dirty slots and roll back post-preamble member hash slots.
+    if (eng->struct_field_count != 0u || eng->memb_dirty_count != 0u)
+    {
+        WfMemberCache* const ml1 = eng->member_l1;
+        uint64_t* const md = eng->member_l1_dirty;
+        const __m512i vz = _mm512_setzero_si512();
+        for (uint32_t w = 0u; w < (BUSTER_WF_MEMB_L1_SIZE / 64u); w += 8u)
+        {
+            const __m512i vw = _mm512_loadu_si512((const void*)(md + w));
+            uint32_t nz = (uint32_t)_mm512_test_epi64_mask(vw, vw);
+            if (BUSTER_UNLIKELY(nz != 0u))
+            {
+                uint64_t tmp[8] __attribute__((aligned(64)));
+                _mm512_store_si512((void*)tmp, vw);
+                _mm512_storeu_si512((void*)(md + w), vz);
+                while (nz != 0u)
+                {
+                    const uint32_t j = (uint32_t)__builtin_ctz(nz);
+                    nz &= nz - 1u;
+                    uint64_t bits = tmp[j];
+                    const uint32_t base = (w + j) << 6;
+                    while (bits != 0u)
+                    {
+                        ml1[base + (uint32_t)__builtin_ctzll(bits)].full_key = 0u;
+                        bits &= bits - 1u;
+                    }
+                }
+            }
+        }
+        if (st->post_memb_cnt != 0u)
+        {
+            WfMemberSet* const ms = eng->members;
+            const uint32_t nms = st->post_memb_cnt;
+            const uint32_t* const slots = st->post_memb_slots;
+            for (uint32_t i = 0u; i < nms; i += 1u)
+            {
+                const uint32_t pk = slots[i];
+                WfMemberSet* const set = ms + (pk >> 2);
+                const uint32_t w = pk & 3u;
+                set->full_key[w] = 0u;
+                set->byte_off[w] = 0u;
+                set->field_type[w] = 0u;
+                set->field_idx[w] = 0u;
+            }
+            st->post_memb_cnt = 0u;
+        }
+        eng->memb_dirty_count = hwm->memb_dirty_count;
+    }
+
+    // 3. Undo lazy-materialized or ABI-cached preamble WfStructInfo and WfFnSig entries.
+    if (st->undo_struct_cnt != 0u)
+    {
+        for (uint32_t i = st->undo_struct_cnt; i > 0u; i -= 1u)
+        {
+            const WfPreUndoStruct* const u = &st->undo_structs[i - 1u];
+            eng->structs[u->sid] = u->info;
+        }
+        st->undo_struct_cnt = 0u;
+    }
+    if (st->undo_fn_sig_cnt != 0u)
+    {
+        for (uint32_t i = st->undo_fn_sig_cnt; i > 0u; i -= 1u)
+        {
+            const WfPreUndoFnSig* const u = &st->undo_fn_sigs[i - 1u];
+            eng->fn_sigs[u->sig_idx] = u->sig;
+        }
+        st->undo_fn_sig_cnt = 0u;
+    }
+
+    // 4. Reset preamble static-inline emitted flags.
+    if (eng->pre_inl_emitted_dirty && eng->inl_defs != NULL)
+    {
+        WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+        const uint32_t ninl = hwm->inl_def_count;
+        for (uint32_t di = 0u; di < ninl; di += 1u)
+        {
+            defs[di].emitted = false;
+        }
+        eng->pre_inl_emitted_dirty = false;
+    }
+
+    // 5. Undo in-place mutations FIRST, then zero post-preamble newly-dirtied ident slots.
+    if (st->undo_bind_cnt != 0u)
+    {
+        WfBind* const restrict bs = eng->binds;
+        for (uint32_t i = st->undo_bind_cnt; i > 0u; i -= 1u)
+        {
+            bs[st->undo_binds[i - 1u].id] = st->undo_binds[i - 1u].old;
+        }
+        st->undo_bind_cnt = 0u;
+    }
+    if (eng->bind_dirty_count > st->hwm_bind_dirty)
+    {
+        WfBind* const restrict bs = eng->binds;
+        const uint32_t* const restrict bids = eng->bind_dirty_ids;
+        const uint32_t nb = eng->bind_dirty_count;
+        for (uint32_t i = st->hwm_bind_dirty; i < nb; i += 1u)
+        {
+            bs[bids[i]] = 0u;
+        }
+        eng->bind_dirty_count = st->hwm_bind_dirty;
+    }
+
+    if (st->undo_sym_cnt != 0u)
+    {
+        uint32_t* const restrict isi = eng->ident_sym_idx;
+        for (uint32_t i = st->undo_sym_cnt; i > 0u; i -= 1u)
+        {
+            isi[st->undo_syms[i - 1u].id] = st->undo_syms[i - 1u].old;
+        }
+        st->undo_sym_cnt = 0u;
+    }
+    if (eng->sym_dirty_count > hwm->sym_dirty_count)
+    {
+        uint32_t* const restrict isi = eng->ident_sym_idx;
+        const uint32_t* const restrict sids = eng->sym_dirty_ids;
+        const uint32_t ns = eng->sym_dirty_count;
+        for (uint32_t i = hwm->sym_dirty_count; i < ns; i += 1u)
+        {
+            isi[sids[i]] = 0u;
+        }
+        eng->sym_dirty_count = hwm->sym_dirty_count;
+    }
+
+    if (st->undo_tag_cnt != 0u)
+    {
+        uint32_t* const restrict tsi = eng->tag_struct_id;
+        for (uint32_t i = st->undo_tag_cnt; i > 0u; i -= 1u)
+        {
+            tsi[st->undo_tags[i - 1u].id] = st->undo_tags[i - 1u].old;
+        }
+        st->undo_tag_cnt = 0u;
+    }
+    if (eng->tag_dirty_count > hwm->tag_dirty_count)
+    {
+        uint32_t* const restrict tsi = eng->tag_struct_id;
+        const uint32_t* const restrict tids = eng->tag_dirty_ids;
+        const uint32_t nt = eng->tag_dirty_count;
+        for (uint32_t i = hwm->tag_dirty_count; i < nt; i += 1u)
+        {
+            tsi[tids[i]] = 0u;
+        }
+        eng->tag_dirty_count = hwm->tag_dirty_count;
+    }
+
+    if (st->undo_ty_extra_cnt != 0u)
+    {
+        uint8_t* const restrict te = eng->ident_ty_extra;
+        for (uint32_t i = st->undo_ty_extra_cnt; i > 0u; i -= 1u)
+        {
+            te[st->undo_ty_extras[i - 1u].id] = st->undo_ty_extras[i - 1u].old;
+        }
+        st->undo_ty_extra_cnt = 0u;
+    }
+    if (eng->ty_extra_dirty_count > st->hwm_ty_extra_dirty)
+    {
+        uint8_t* const restrict te = eng->ident_ty_extra;
+        const uint32_t* const restrict tids = eng->ty_extra_dirty_ids;
+        const uint32_t nte = eng->ty_extra_dirty_count;
+        for (uint32_t i = st->hwm_ty_extra_dirty; i < nte; i += 1u)
+        {
+            te[tids[i]] = 0u;
+        }
+        eng->ty_extra_dirty_count = st->hwm_ty_extra_dirty;
+    }
+
+    if (eng->has_asm_renames || st->undo_asm_cnt != 0u || eng->asm_dirty_count > st->hwm_asm_dirty)
+    {
+        if (st->undo_asm_cnt != 0u)
+        {
+            uint32_t* const restrict iao = eng->ident_asm_off;
+            for (uint32_t i = st->undo_asm_cnt; i > 0u; i -= 1u)
+            {
+                iao[st->undo_asms[i - 1u].id] = st->undo_asms[i - 1u].old;
+            }
+            st->undo_asm_cnt = 0u;
+        }
+        if (eng->asm_dirty_count > st->hwm_asm_dirty)
+        {
+            uint32_t* const restrict iao = eng->ident_asm_off;
+            const uint32_t* const restrict aids = eng->asm_dirty_ids;
+            const uint32_t na = eng->asm_dirty_count;
+            for (uint32_t i = st->hwm_asm_dirty; i < na; i += 1u)
+            {
+                iao[aids[i]] = 0u;
+            }
+            eng->asm_dirty_count = st->hwm_asm_dirty;
+        }
+        eng->has_asm_renames = hwm->has_asm_renames;
+        eng->asm_str_top = st->hwm_asm_str_top;
+    }
+
+    // 6. Roll back fn_proto_idx: zero post-preamble lazy_protos FIRST, then undo overwritten preamble protos.
+    if (eng->lazy_proto_count > hwm->lazy_proto_count)
+    {
+        uint16_t* const restrict fpi = eng->fn_proto_idx;
+        const WfLazyProto* const restrict lps = eng->lazy_protos;
+        const uint32_t lpc = eng->lazy_proto_count;
+        for (uint32_t i = hwm->lazy_proto_count + 1u; i <= lpc; i += 1u)
+        {
+            fpi[lps[i].name_id] = 0u;
+        }
+    }
+    if (st->undo_proto_cnt != 0u)
+    {
+        uint16_t* const restrict fpi = eng->fn_proto_idx;
+        for (uint32_t i = st->undo_proto_cnt; i > 0u; i -= 1u)
+        {
+            fpi[st->undo_protos[i - 1u].id] = st->undo_protos[i - 1u].old;
+        }
+        st->undo_proto_cnt = 0u;
+    }
+    eng->lazy_proto_count = hwm->lazy_proto_count;
+
+    // 7. Roll back arr_ht and header hash tables past HWM.
+    if (eng->arr_count > hwm->arr_count)
+    {
+        uint16_t* const restrict aht = eng->arr_ht;
+        const uint16_t* const restrict aslots = eng->arr_ht_slots;
+        const uint32_t ac = eng->arr_count;
+        for (uint32_t i = hwm->arr_count + 1u; i <= ac; i += 1u)
+        {
+            aht[aslots[i]] = 0u;
+        }
+        eng->arr_count = hwm->arr_count;
+    }
+    if (eng->hdr_cache_count > hwm->hdr_cache_count)
+    {
+        uint16_t* const ht = eng->hdr_ino_ht;
+        const uint16_t* const sl = eng->hdr_ino_slots;
+        const uint32_t hc = eng->hdr_cache_count;
+        for (uint32_t i = hwm->hdr_cache_count; i < hc; i += 1u)
+        {
+            ht[sl[i]] = 0u;
+        }
+        eng->hdr_cache_count = hwm->hdr_cache_count;
+    }
+    if (eng->hdr_ang_count > st->hwm_hdr_ang)
+    {
+        uint16_t* const ht = eng->hdr_ang_ht;
+        const uint16_t* const sl = eng->hdr_ang_slots;
+        const uint32_t ac = eng->hdr_ang_count;
+        for (uint32_t i = st->hwm_hdr_ang; i < ac; i += 1u)
+        {
+            ht[sl[i]] = 0u;
+        }
+        eng->hdr_ang_count = st->hwm_hdr_ang;
+    }
+    {
+        const uint32_t vc = eng->vfs_count < 1024u ? eng->vfs_count : 1024u;
+        const size_t vfs_bw = (size_t)((vc + 63u) >> 6) * sizeof(uint64_t);
+        if (vfs_bw != 0u)
+        {
+            memcpy(eng->hdr_vfs_seen, hwm->hdr_vfs_seen, vfs_bw);
+            memcpy(eng->hdr_vfs_po, hwm->hdr_vfs_po, vfs_bw);
+        }
+    }
+
+    // 8. Restore preamble syms and clear ELF section buffers.
+    if (hwm->sym_count > 1u)
+    {
+        memcpy(eng->syms, st->saved_syms, (size_t)hwm->sym_count * sizeof(WfObjSym));
+    }
+    eng->sym_count = hwm->sym_count;
+    eng->local_sym_count = hwm->local_sym_count;
+    if (eng->rodata_used != 0u)
+    {
+        memset(eng->rodata, 0, eng->rodata_used);
+    }
+    if (eng->data_used != 0u)
+    {
+        memset(eng->data_sec, 0, eng->data_used);
+    }
+    if (eng->tdata_used != 0u)
+    {
+        memset(eng->tdata, 0, eng->tdata_used);
+    }
+    eng->text_used = 0u;
+    eng->rodata_used = 0u;
+    eng->data_used = 0u;
+    eng->bss_used = 0u;
+    eng->tdata_used = 0u;
+    eng->tbss_used = 0u;
+    eng->stream_init.active = false;
+    eng->reloc_count = 0u;
+    eng->data_reloc_count = 0u;
+    eng->data_reloc_max_off = 0u;
+    eng->elf_out_size = 0u;
+    if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
+    {
+        wf_elf_map_abort_cold(eng, false);
+    }
+
+    // 9. Restore preamble scalar HWMs (keeping monotonic PP/literal pools intact) and clear transient state.
+    eng->struct_count = hwm->struct_count;
+    eng->struct_field_count = hwm->struct_field_count;
+    eng->fn_sig_count = hwm->fn_sig_count;
+    eng->fn_sig_ext_used = hwm->fn_sig_ext_used;
+    eng->vec_type_count = hwm->vec_type_count;
+    eng->lazy_tok_used = hwm->lazy_tok_used;
+    eng->inl_def_count = hwm->inl_def_count;
+    eng->inl_param_used = hwm->inl_param_used;
+    eng->inl_tok_used = hwm->inl_tok_used;
+    eng->inl_data_used = hwm->inl_data_used;
+    eng->pp_counter = hwm->pp_counter;
+    eng->va_list_type = hwm->va_list_type;
+    eng->decl_vec_size = hwm->decl_vec_size;
+    eng->decl_attr_align = hwm->decl_attr_align;
+    eng->decl_alias_target_id = hwm->decl_alias_target_id;
+    eng->keep_fn_count = hwm->keep_fn_count;
+    eng->cond_ran_mask = hwm->cond_ran_mask;
+    eng->pragma_pack = hwm->pragma_pack;
+    eng->pragma_pack_sp = hwm->pragma_pack_sp;
+    if (hwm->pragma_pack_sp != 0u)
+    {
+        memcpy(eng->pragma_pack_stk, hwm->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
+    }
+    eng->last_ty_extra = hwm->last_ty_extra;
+    eng->cond_active_cidx = hwm->cond_active_cidx;
+    eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
+    eng->has_macros = hwm->has_macros;
+    eng->has_defines = hwm->has_defines;
+    eng->decl_is_weak = hwm->decl_is_weak;
+    eng->decl_is_inline = hwm->decl_is_inline;
+    eng->decl_is_gnu_inline = hwm->decl_is_gnu_inline;
+    eng->decl_is_tls = hwm->decl_is_tls;
+    eng->decl_is_packed = hwm->decl_is_packed;
+
+    eng->pp_if_depth = 0u;
+    eng->mop_count = 0u;
+    eng->flush_gen = 0u;
+    eng->expr_stk_top = 0u;
+    eng->expr_cast_top = 0u;
+    eng->expr_outer_live = 0u;
+    eng->expr_ol_top = 0u;
+    eng->call_leaf_top = 0u;
+    eng->expr_cond_false_lbl = 0u;
+    eng->qfn_count = 0u;
+    eng->qfn_pused = 0u;
+    eng->label_count = 0u;
+    eng->patch_count = 0u;
+    eng->fn_fixup_count = 0u;
+    eng->label_data_fixup_count = 0u;
+    eng->sym_alias_count = 0u;
+    eng->decl_keep_fn = false;
+    eng->emitting_deferred = false;
+    eng->undo_count = 0u;
+    eng->lex_pos = 0u;
+    eng->raw_bytes_count = 0u;
+    eng->raw_byte_buf_used = 0u;
+    eng->lex_in_raw_init = false;
+    eng->lex_raw_need_comma = false;
+    eng->lazy_tile_used = 0u;
+    eng->carry_brace = 0u;
+    eng->carry_paren = 0u;
+    eng->failed = false;
+    eng->fail_reason = NULL;
+    eng->pp_macro_sp = 0u;
+    eng->inc_depth = 0u;
+    eng->dep_extra_count = 0u;
+    eng->dep_seen_epoch += 1u;
+    eng->pp_deferred_macro = false;
+    eng->pp_deferred_pos = 0u;
+    eng->pp_has_line_macros = false;
+    eng->tile->dyn_line_count = 0u;
+    eng->lex_stopped_at_dir = false;
+    eng->pp_if_counter_stop = false;
+    eng->pp_elif_resume = false;
+    eng->pp_dep_capture_cnt = 0u;
+    eng->pp_dep_capture_on = 0u;
+    eng->tile->kind = eng->tile->kind_buf0;
+    eng->tile->tok_len = eng->tile->tok_len_buf0;
+    eng->tile->data = eng->tile->data_buf0;
+    eng->tile->alt_kind = eng->tile->buf1_kind;
+    eng->tile->alt_data = eng->tile->buf1_data;
+    eng->cur_src_start = 0u;
+    eng->cur_src_end = (uint32_t)eng->src_len;
+    eng->inc_stack[0].line_off = 0u;
+    eng->inc_stack[0].line_num = 1;
+    eng->inc_stack[0].virt_file_off = eng->inc_stack[0].file_path_off;
+    eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
+    eng->inc_stack[0].quoted_file_len = 0u;
+    eng->src = eng->src_arena;
+    const uint32_t keep_src_hwm = st->sticky_src_hwm > ent->src_hwm ? st->sticky_src_hwm : ent->src_hwm;
+    if (keep_src_hwm != 0u)
+    {
+        eng->src_arena_used = keep_src_hwm;
+    }
+    memset(&eng->stats, 0, sizeof(eng->stats));
+    if (timed)
+    {
+        eng->stats.io_read_ns = read_ns;
+    }
+}
+
+BUSTER_WF_COLD
+static bool wf_pre_pool_ensure_scratch_cold(WfPrePool* pool)
+{
+    if (pool->scratch == NULL)
+    {
+        void* const xm = mmap(NULL, (size_t)BUSTER_WF_MAX_IDENTS * 40u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (xm != MAP_FAILED)
+        {
+            (void)madvise(xm, (size_t)BUSTER_WF_MAX_IDENTS * 40u, MADV_NOHUGEPAGE);
+            pool->scratch = (uint8_t*)xm;
+        }
+    }
+    return pool->scratch != NULL;
 }
 
 BUSTER_WF_COLD
@@ -6246,30 +7004,30 @@ static WfPrePool* wf_pre_pool_get_cold(WfEngine* eng)
         const uint64_t need_bytes = store_off + (uint64_t)BUSTER_WF_PRE_STORE_BYTES;
         const uint64_t map_sz = need_bytes + BUSTER_WF_HUGE_PAGE;
         void* const raw = mmap(NULL, (size_t)map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        void* const xm = mmap(NULL, (size_t)BUSTER_WF_MAX_IDENTS * 40u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (raw != MAP_FAILED && xm != MAP_FAILED)
+        if (raw != MAP_FAILED)
         {
             const uintptr_t aligned = ((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+            // Large batches (>=256 units, e.g. musl) use THPs across the whole pool+store to avoid 4 KiB
+            // minor faults and dTLB pressure; small batches (Lua, c-testsuite) keep the first 2 MiB on 4 KiB
+            // pages so they never zero a 2 MiB THP for a <256 KiB store.
             (void)madvise(raw, (size_t)map_sz, MADV_NOHUGEPAGE);
-            (void)madvise((void*)aligned, (size_t)need_bytes, MADV_HUGEPAGE);
-            (void)madvise(xm, (size_t)BUSTER_WF_MAX_IDENTS * 40u, MADV_NOHUGEPAGE);
+            if (eng->batch_large)
+            {
+                (void)madvise((void*)aligned, (size_t)need_bytes, MADV_HUGEPAGE);
+            }
+            else if (need_bytes > BUSTER_WF_HUGE_PAGE)
+            {
+                (void)madvise((void*)(aligned + BUSTER_WF_HUGE_PAGE), (size_t)(need_bytes - BUSTER_WF_HUGE_PAGE), MADV_HUGEPAGE);
+            }
             pool = (WfPrePool*)aligned;
             pool->map_raw = raw;
             pool->map_sz = map_sz;
             pool->store = (uint8_t*)aligned + store_off;
-            pool->scratch = (uint8_t*)xm;
+            pool->scratch = NULL;
             eng->pre_pool = pool;
         }
         else
         {
-            if (raw != MAP_FAILED)
-            {
-                (void)munmap(raw, (size_t)map_sz);
-            }
-            if (xm != MAP_FAILED)
-            {
-                (void)munmap(xm, (size_t)BUSTER_WF_MAX_IDENTS * 40u);
-            }
             eng->pre_pool_off = true;
         }
     }
@@ -6279,12 +7037,15 @@ static WfPrePool* wf_pre_pool_get_cold(WfEngine* eng)
 BUSTER_WF_COLD
 static void wf_pre_pool_clear_cold(WfPrePool* pool)
 {
-    pool->entry_count = 0u;
-    pool->generation += 1u;
-    pool->store_used = 0u;
-    pool->any_hoisted = false;
-    memset(pool->slots, 0, sizeof(pool->slots));
-    memset(pool->hdr_tested_bloom, 0, sizeof(pool->hdr_tested_bloom));
+    if (pool != NULL)
+    {
+        pool->entry_count = 0u;
+        pool->generation += 1u;
+        pool->store_used = 0u;
+        pool->any_hoisted = false;
+        memset(pool->slots, 0, sizeof(pool->slots));
+        memset(pool->hdr_tested_bloom, 0, sizeof(pool->hdr_tested_bloom));
+    }
 }
 
 // Keep the index at most half full. Slots hold entry numbers plus one so
@@ -6307,14 +7068,26 @@ static inline uint32_t wf_pre_find_slot(const WfPrePool* pool, const uint8_t* ca
     return slot;
 }
 
-// Compiles one unit of a batch through the preamble pool. The caller resets the engine between units, as without it.
+// Compiles one unit of a batch through the preamble pool. Callers may either call wf_engine_reset_warm
+// beforehand or set eng->deferred_warm_reset = true to allow O(post-preamble dirty) sticky warm resets.
 BUSTER_WF_COLD
 static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
 {
+    if (eng->deferred_warm_reset && (eng->failed || !eng->batch_mode || eng->pre_pool_off || eng->cli_include_count != 0u))
+    {
+        wf_engine_reset_warm(eng);
+    }
     const uint64_t tr0 = timed ? wf_now_ns() : 0u;
     bool ok = wf_read_source_into_slab(eng, path);
     const uint64_t read_ns = timed ? (wf_now_ns() - tr0) : 0u;
-    if (timed)
+    if (!ok && eng->deferred_warm_reset)
+    {
+        const char* const fr = eng->fail_reason;
+        wf_engine_reset_warm(eng);
+        eng->fail_reason = fr;
+        eng->failed = true;
+    }
+    if (timed && !eng->deferred_warm_reset)
     {
         eng->stats.io_read_ns += read_ns;
     }
@@ -6470,84 +7243,118 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                     pool->full += 1u;
                 }
             }
-            if (seen_ent != NULL && seen_idx > ready_idx && eng->batch_ident_persist)
+            if (seen_ent != NULL && seen_idx > ready_idx && eng->batch_ident_persist && eng->batch_rem_plus1 != 1u)
             {
-                eng->last_pre_ent = NULL;
-                const uint64_t saved_len = eng->src_len;
-                const uint64_t scratch_off = (uint64_t)BUSTER_WF_MAX_IDENTS * 12u;
-                const uint64_t scratch_cap = (uint64_t)BUSTER_WF_MAX_IDENTS * 40u - scratch_off;
-                const bool saved_in_mem = saved_len <= scratch_cap;
-                if (saved_in_mem && saved_len > 0u)
+                if (eng->deferred_warm_reset)
                 {
-                    memcpy(pool->scratch + scratch_off, eng->src, (size_t)saved_len);
-                }
-                if (wf_load_source_buf_into_slab(eng, path, pool->store + seen_ent->block_off, seen_ent->block_len) &&
-                    eng->src_arena_used <= BUSTER_WF_PRE_SRC_BASE)
-                {
-                    eng->src_arena_used = BUSTER_WF_PRE_SRC_BASE;
-                    const bool track_touched = pool->any_hoisted;
-                    const bool can_chain = ready_ent != NULL && ready_ent->state == BUSTER_WF_PRE_READY &&
-                                           ready_ent->epoch == eng->batch_ident_epoch &&
-                                           ready_ent->block_len < seen_ent->block_len &&
-                                           (!track_touched || ready_ent->touched_off != UINT64_MAX);
-                    if (track_touched)
+                    wf_engine_reset_warm(eng);
+                    if (timed)
                     {
-                        memset(pool->cap_id_bits, 0, sizeof(pool->cap_id_bits));
+                        eng->stats.io_read_ns = read_ns;
+                    }
+                }
+                if (eng->batch_ident_persist && wf_pre_pool_ensure_scratch_cold(pool))
+                {
+                    eng->last_pre_ent = NULL;
+                    const uint64_t saved_len = eng->src_len;
+                    const uint64_t scratch_off = (uint64_t)BUSTER_WF_MAX_IDENTS * 12u;
+                    const uint64_t scratch_cap = (uint64_t)BUSTER_WF_MAX_IDENTS * 40u - scratch_off;
+                    const bool saved_in_mem = saved_len <= scratch_cap;
+                    if (saved_in_mem && saved_len > 0u)
+                    {
+                        memcpy(pool->scratch + scratch_off, eng->src, (size_t)saved_len);
+                    }
+                    if (wf_load_source_buf_into_slab(eng, path, pool->store + seen_ent->block_off, seen_ent->block_len) &&
+                        eng->src_arena_used <= BUSTER_WF_PRE_SRC_BASE)
+                    {
+                        eng->src_arena_used = BUSTER_WF_PRE_SRC_BASE;
+                        const bool track_touched = pool->any_hoisted;
+                        const bool can_chain = ready_ent != NULL && ready_ent->state == BUSTER_WF_PRE_READY &&
+                                               ready_ent->epoch == eng->batch_ident_epoch &&
+                                               ready_ent->block_len < seen_ent->block_len &&
+                                               (!track_touched || ready_ent->touched_off != UINT64_MAX);
+                        if (track_touched)
+                        {
+                            memset(pool->cap_id_bits, 0, sizeof(pool->cap_id_bits));
+                            if (can_chain)
+                            {
+                                memcpy(pool->cap_touched_bloom, pool->store + ready_ent->touched_off, sizeof(pool->cap_touched_bloom));
+                            }
+                            else
+                            {
+                                memset(pool->cap_touched_bloom, 0, sizeof(pool->cap_touched_bloom));
+                            }
+                        }
                         if (can_chain)
                         {
-                            memcpy(pool->cap_touched_bloom, pool->store + ready_ent->touched_off, sizeof(pool->cap_touched_bloom));
+                            wf_pre_restore_cold(eng, pool, ready_ent, NULL);
+                            eng->pre_skip = ready_ent->block_len;
+                        }
+                        eng->last_pre_ent = NULL;
+                        eng->pre_hwm_macro = 0u;
+                        eng->pre_hwm_struct = 0u;
+                        eng->pre_hwm_sf = 0u;
+                        eng->pre_hwm_fn_sig = 0u;
+                        eng->pre_hwm_inl = 0u;
+                        eng->pre_hwm_hdr = 0u;
+                        eng->pre_hwm_lazy_proto = 0u;
+                        eng->pre_mut_mask = 0u;
+                        eng->pre_mac_dirty = true;
+                        eng->pre_mac_cache_dirty = true;
+                        eng->pre_inl_emitted_dirty = false;
+                        eng->pre_capturing = track_touched;
+                        const bool built = wf_compile_memory(eng, false);
+                        eng->pre_capturing = false;
+                        const bool partial_prefix = seen_idx < (int32_t)bounds.count - 1;
+                        const WfPredefSnap* const ps_chk = eng->predef_snap;
+                        const uint32_t ps_mc = (ps_chk != NULL && ps_chk->valid) ? ps_chk->macro_count : 0u;
+                        const bool trivial_partial = built && partial_prefix &&
+                                                     eng->macro_count <= ps_mc + 15u &&
+                                                     eng->bind_dirty_count == 0u &&
+                                                     eng->struct_count <= 1u &&
+                                                     eng->hdr_cache_count <= 1u;
+                        if (trivial_partial)
+                        {
+                            seen_ent->state = BUSTER_WF_PRE_SKIPPED;
+                            wf_engine_reset_warm(eng);
                         }
                         else
                         {
-                            memset(pool->cap_touched_bloom, 0, sizeof(pool->cap_touched_bloom));
+                            const char* const why = built ? wf_pre_capture_cold(eng, pool, seen_ent) : "the preamble did not compile alone";
+                            if (!built)
+                            {
+                                wf_engine_reset_warm(eng);
+                            }
+                            if (why == NULL)
+                            {
+                                seen_ent->state = BUSTER_WF_PRE_READY;
+                                seen_ent->hits = 0u;
+                                pool->captured += 1u;
+                                ready_ent = seen_ent;
+                                ready_idx = seen_idx;
+                                cap_ent = seen_ent;
+                                cap_live = true;
+                            }
+                            else
+                            {
+                                seen_ent->state = BUSTER_WF_PRE_REFUSED;
+                                wf_pre_note_refusal(pool, why);
+                            }
                         }
-                    }
-                    if (can_chain)
-                    {
-                        wf_pre_restore_cold(eng, pool, ready_ent);
-                        eng->pre_skip = ready_ent->block_len;
-                    }
-                    eng->last_pre_ent = NULL;
-                    eng->pre_hwm_macro = 0u;
-                    eng->pre_hwm_struct = 0u;
-                    eng->pre_hwm_sf = 0u;
-                    eng->pre_hwm_fn_sig = 0u;
-                    eng->pre_hwm_inl = 0u;
-                    eng->pre_hwm_hdr = 0u;
-                    eng->pre_mut_mask = 0u;
-                    eng->pre_mac_dirty = true;
-                    eng->pre_capturing = track_touched;
-                    const bool built = wf_compile_memory(eng, false);
-                    eng->pre_capturing = false;
-                    const char* const why = built ? wf_pre_capture_cold(eng, pool, seen_ent) : "the preamble did not compile alone";
-                    if (!built)
-                    {
-                        wf_engine_reset_warm(eng);
-                    }
-                    if (why == NULL)
-                    {
-                        seen_ent->state = BUSTER_WF_PRE_READY;
-                        seen_ent->hits = 0u;
-                        pool->captured += 1u;
-                        ready_ent = seen_ent;
-                        ready_idx = seen_idx;
-                        cap_ent = seen_ent;
-                        cap_live = true;
                     }
                     else
                     {
                         seen_ent->state = BUSTER_WF_PRE_REFUSED;
-                        wf_pre_note_refusal(pool, why);
+                        wf_pre_note_refusal(pool, "the preamble could not be loaded alone");
+                        wf_engine_reset_warm(eng);
+                    }
+                    ok = saved_in_mem ? wf_load_source_buf_into_slab(eng, path, pool->scratch + scratch_off, saved_len)
+                                      : wf_read_source_into_slab(eng, path);
+                    if (timed)
+                    {
+                        eng->stats.io_read_ns = read_ns;
                     }
                 }
-                else
-                {
-                    seen_ent->state = BUSTER_WF_PRE_REFUSED;
-                    wf_pre_note_refusal(pool, "the preamble could not be loaded alone");
-                    wf_engine_reset_warm(eng);
-                }
-                ok = saved_in_mem ? wf_load_source_buf_into_slab(eng, path, pool->scratch + scratch_off, saved_len)
-                                  : wf_read_source_into_slab(eng, path);
             }
             if (ready_ent != NULL && ready_idx >= 0)
             {
@@ -6583,7 +7390,35 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                 }
                 if (hoist_ok)
                 {
-                    if (cap_live && ent == cap_ent)
+                    const WfPredefSnap* const ps_st = eng->predef_snap;
+                    const bool sticky_ok = eng->deferred_warm_reset && !cap_live &&
+                                           eng->last_pre_ent == ent && eng->last_pre_gen == pool->generation &&
+                                           !eng->failed && eng->batch_ident_persist &&
+                                           ps_st != NULL && ps_st->valid && eng->snap_arenas_ptr == ps_st &&
+                                           eng->ident_count < 196608u && eng->str_pool_used < (5u << 20) && eng->t1_gen < 0x7ff0u &&
+                                           !eng->pre_mac_dirty && eng->pre_mut_mask == 0u && !eng->pre_sticky_tainted &&
+                                           !eng->batch_has_dyn_line_override && !eng->pp_has_line_macros && !eng->dep_track &&
+                                           eng->bind_dirty_count <= 4096u && eng->sym_dirty_count <= 2048u &&
+                                           eng->tag_dirty_count <= 1024u && eng->ty_extra_dirty_count <= 4096u &&
+                                           eng->asm_dirty_count <= 1024u && eng->memb_dirty_count <= 2048u &&
+                                           eng->pp_tok_used < (eng->pp_tok_cap * 3u) / 4u &&
+                                           eng->pp_param_used < (eng->pp_param_cap * 3u) / 4u &&
+                                           eng->pp_hs_used < (eng->pp_hs_cap * 3u) / 4u &&
+                                           eng->pp_flat_dep_used < (eng->pp_flat_dep_cap * 3u) / 4u &&
+                                           eng->pp_plan_dep_used < (eng->pp_plan_dep_cap * 3u) / 4u &&
+                                           eng->pp_tmpl_used < (eng->pp_tmpl_cap * 3u) / 4u &&
+                                           eng->pp_bc_used < (eng->pp_bc_cap * 3u) / 4u &&
+                                           eng->i64_count < (BUSTER_WF_MAX_I64_POOL * 3u) / 4u &&
+                                           eng->f64_count < (BUSTER_WF_MAX_F64_POOL * 3u) / 4u &&
+                                           eng->pp_macro_gen < 60000u &&
+                                           pool->sticky.sticky_bloom_adds < 512u;
+                    if (sticky_ok)
+                    {
+                        wf_engine_reset_sticky_cold(eng, pool, ent, timed, read_ns);
+                        pool->sticky_hits += 1u;
+                        did_restore = true;
+                    }
+                    else if (cap_live && ent == cap_ent)
                     {
                         // Reuse the just-captured live preamble state directly (zero reset, zero restore!).
                         if (ent->src_hwm != 0u)
@@ -6637,37 +7472,48 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                         eng->pre_hwm_fn_sig = eng->fn_sig_count;
                         eng->pre_hwm_inl = eng->inl_def_count;
                         eng->pre_hwm_hdr = eng->hdr_cache_count;
+                        eng->pre_hwm_lazy_proto = eng->lazy_proto_count;
                         eng->pre_mut_mask = 0u;
                         eng->pre_mac_dirty = false;
+                        eng->pre_mac_cache_dirty = false;
+                        eng->pre_inl_emitted_dirty = false;
                         eng->last_pre_ent = ent;
                         eng->last_pre_gen = pool->generation;
+                        wf_pre_snapshot_sticky_hwm_cold(eng, pool, true);
                         cap_live = false;
                         did_restore = true;
                     }
                     else
                     {
-                        if (cap_live)
+                        if (eng->deferred_warm_reset || cap_live)
                         {
                             wf_engine_reset_warm(eng);
                             if (timed)
                             {
-                                eng->stats.io_read_ns += read_ns;
+                                eng->stats.io_read_ns = read_ns;
                             }
                             cap_live = false;
                         }
-                        wf_pre_restore_cold(eng, pool, ent);
-                        eng->last_pre_ent = ent;
-                        eng->last_pre_gen = pool->generation;
-                        did_restore = true;
+                        if (eng->batch_ident_persist && ent->epoch == eng->batch_ident_epoch)
+                        {
+                            wf_pre_restore_cold(eng, pool, ent, &pool->sticky.hwm);
+                            eng->last_pre_ent = ent;
+                            eng->last_pre_gen = pool->generation;
+                            wf_pre_snapshot_sticky_hwm_cold(eng, pool, false);
+                            did_restore = true;
+                        }
                     }
-                    for (uint32_t hi = 0u; hi < hoist_cnt; hi += 1u)
+                    if (did_restore)
                     {
-                        wf_register_define_empty(eng, eng->src + hoists[hi].off, hoists[hi].len);
+                        for (uint32_t hi = 0u; hi < hoist_cnt; hi += 1u)
+                        {
+                            wf_register_define_empty(eng, eng->src + hoists[hi].off, hoists[hi].len);
+                        }
+                        eng->pre_skip = skip;
+                        ent->hits += 1u;
+                        pool->restored += 1u;
+                        action = sticky_ok ? "sticky" : (ent->block_len < blen ? "prefix" : "restored");
                     }
-                    eng->pre_skip = skip;
-                    ent->hits += 1u;
-                    pool->restored += 1u;
-                    action = ent->block_len < blen ? "prefix" : "restored";
                 }
                 else
                 {
@@ -6680,12 +7526,12 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                 action = "far-source";
             }
         }
-        if (cap_live)
+        if (eng->deferred_warm_reset || cap_live)
         {
             wf_engine_reset_warm(eng);
             if (timed)
             {
-                eng->stats.io_read_ns += read_ns;
+                eng->stats.io_read_ns = read_ns;
             }
         }
         if (!did_restore)
@@ -6697,8 +7543,17 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
             eng->pre_hwm_fn_sig = 0u;
             eng->pre_hwm_inl = 0u;
             eng->pre_hwm_hdr = 0u;
+            eng->pre_hwm_lazy_proto = 0u;
             eng->pre_mut_mask = 0u;
             eng->pre_mac_dirty = true;
+            eng->pre_mac_cache_dirty = true;
+            eng->pre_inl_emitted_dirty = false;
+            eng->pre_sticky_tainted = false;
+        }
+        if (eng->batch_rem_plus1 != 0u && eng->batch_rem_plus1 <= 24u && pool->first_sight >= 16u && pool->restored == 0u)
+        {
+            // Small batch with 16+ consecutive unique preambles and <24 units remaining cannot amortize capture + scratch startup.
+            eng->pre_pool_off = true;
         }
         if (eng->pre_trace)
         {
@@ -6708,6 +7563,14 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
     }
     else
     {
+        if (eng->deferred_warm_reset)
+        {
+            wf_engine_reset_warm(eng);
+            if (timed)
+            {
+                eng->stats.io_read_ns = read_ns;
+            }
+        }
         eng->last_pre_ent = NULL;
         eng->pre_hwm_macro = 0u;
         eng->pre_hwm_struct = 0u;
@@ -6715,8 +7578,12 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
         eng->pre_hwm_fn_sig = 0u;
         eng->pre_hwm_inl = 0u;
         eng->pre_hwm_hdr = 0u;
+        eng->pre_hwm_lazy_proto = 0u;
         eng->pre_mut_mask = 0u;
         eng->pre_mac_dirty = true;
+        eng->pre_mac_cache_dirty = true;
+        eng->pre_inl_emitted_dirty = false;
+        eng->pre_sticky_tainted = false;
     }
     if (ok)
     {
@@ -6736,8 +7603,8 @@ static void wf_pre_pool_report(const WfEngine* eng, FILE* out)
     if (pool != NULL)
     {
         fprintf(out,
-                "preamble pool: restored=%u captured=%u refused=%u first_sight=%u no_block=%u full=%u stale=%u far_source=%u entries=%u store=%llu bytes\n",
-                pool->restored, pool->captured, pool->refused, pool->first_sight, pool->no_block, pool->full, pool->stale, pool->far_source,
+                "preamble pool: restored=%u sticky=%u captured=%u refused=%u first_sight=%u no_block=%u full=%u stale=%u far_source=%u entries=%u store=%llu bytes\n",
+                pool->restored, pool->sticky_hits, pool->captured, pool->refused, pool->first_sight, pool->no_block, pool->full, pool->stale, pool->far_source,
                 pool->entry_count, (unsigned long long)pool->store_used);
         for (uint32_t i = 0u; i < pool->reason_count; i += 1u)
         {

@@ -2642,21 +2642,37 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
             if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
             {
                 wf_note_snap_id(eng, id);
-                eng->is_defined_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
-                if (eng->has_macros && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
+                const uint64_t bit = UINT64_C(1) << (id & 63u);
+                const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
+                eng->is_defined_bits[id >> 6] &= ~bit;
+                if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
                 {
                     const uint32_t old_mid = eng->macro_of_ident[id];
-                    wf_note_mac_mut(eng, old_mid, id);
+                    if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
+                    {
+                        wf_pre_undo_undef_cold(eng, old_mid, id);
+                    }
+                    else
+                    {
+                        wf_note_mac_mut(eng, old_mid, id);
+                    }
                     if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
                     {
                         eng->mac_fast[old_mid].fast_tag = 0u;
                     }
                     wf_pp_mac_fast_id_clear_slot(eng, id);
-                    eng->is_macro_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
+                    eng->is_macro_bits[id >> 6] &= ~bit;
                     eng->macro_of_ident[id] = 0u;
                     wf_pp_bump_macro_ver(eng, id);
-                    const uint8_t base_k = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
-                    wf_caches_install_baked(eng, name, name_len, id, base_k);
+                    if (!eng->batch_ident_persist)
+                    {
+                        const uint8_t base_k = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
+                        wf_caches_install_baked(eng, name, name_len, id, base_k);
+                    }
+                }
+                else if (BUSTER_UNLIKELY(was_def))
+                {
+                    eng->pre_mac_dirty = true;
                 }
             }
         }

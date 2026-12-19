@@ -771,20 +771,33 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             wf_hdr_rec_mac_eff_cold(eng, id, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], 0u, 0u, 0u, 0u);
         }
         wf_note_snap_id(eng, id);
-        eng->is_defined_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
-        if (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
+        const uint64_t bit = UINT64_C(1) << (id & 63u);
+        const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
+        eng->is_defined_bits[id >> 6] &= ~bit;
+        if ((eng->is_macro_bits[id >> 6] & bit) != 0u)
         {
             const uint32_t old_mid = eng->macro_of_ident[id];
-            wf_note_mac_mut(eng, old_mid, id);
+            if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
+            {
+                wf_pre_undo_undef_cold(eng, old_mid, id);
+            }
+            else
+            {
+                wf_note_mac_mut(eng, old_mid, id);
+            }
             if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
             {
                 eng->mac_fast[old_mid].fast_tag = 0u;
             }
             wf_pp_mac_fast_id_clear_slot(eng, id);
-            eng->is_macro_bits[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
+            eng->is_macro_bits[id >> 6] &= ~bit;
             eng->macro_of_ident[id] = 0u;
             wf_pp_bump_macro_ver(eng, id);
             wf_pp_update_ident_caches(eng, id, wf_pp_base_kind_for_id(id));
+        }
+        else if (BUSTER_UNLIKELY(was_def))
+        {
+            eng->pre_mac_dirty = true;
         }
     }
 }
@@ -845,7 +858,7 @@ static bool wf_pp_save_plan_deps_cold(
     bool ok = false;
     if (mid != 0u && mid < BUSTER_WF_MAX_MACROS)
     {
-        wf_note_mac_mut(eng, mid, 0u);
+        wf_note_mac_cache_mut(eng, mid, 0u);
         if (overflow || dep_cnt > 255u)
         {
             eng->macro_pdep[mid] = UINT32_MAX;
@@ -1038,7 +1051,7 @@ static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
     bool done = false;
     if (!(!(eng->batch_mode || eng->hdr_cache_enabled) || mid == 0u || mid >= BUSTER_WF_MAX_MACROS))
     {
-        wf_note_mac_mut(eng, mid, 0u);
+        wf_note_mac_cache_mut(eng, mid, 0u);
         if (dep_cnt == 0u)
         {
             eng->macro_flat_dep[mid] = 0u;
@@ -1135,7 +1148,12 @@ static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
                         const uint32_t s = eng->pp_flat_dep_used;
                         for (uint32_t i = 0u; i < mcnt; i += 1u)
                         {
-                            eng->pp_flat_deps[s + i] = merged[i];
+                            const uint32_t dm = merged[i];
+                            eng->pp_flat_deps[s + i] = dm;
+                            if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro && dm > eng->pre_hwm_macro))
+                            {
+                                eng->pre_mac_dirty = true;
+                            }
                         }
                         eng->pp_flat_dep_used = s + mcnt;
                         eng->macro_flat_dep[mid] = (s << 8) | mcnt;
@@ -8453,7 +8471,7 @@ static bool wf_pp_batch_pmac_lookup_cold(WfEngine* eng, uint32_t mid, uint32_t i
                         m.tok_start = dst_off;
                     }
                     eng->macros[mid] = m;
-                    wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
+                    wf_pp_sync_mac_fast_cache(eng, mid, &eng->macros[mid]);
                     hit = true;
                 }
                 break;
@@ -9431,7 +9449,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             }
 
             *slot = m;
-            wf_pp_sync_mac_fast(eng, mid, slot);
+            wf_pp_sync_mac_fast_cache(eng, mid, slot);
             if (eng->batch_ident_persist && eng->hdr_pool != NULL && def_hash != 0u)
             {
                 wf_pp_batch_pmac_store_cold(eng, slot, def_hash);
@@ -9443,8 +9461,14 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 BUSTER_WF_WARM_FE
 static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
 {
-    wf_note_mac_mut(eng, mid, 0u);
+    wf_note_mac_cache_mut(eng, mid, 0u);
+    const uint32_t saved_src_used = eng->src_arena_used;
+    const bool saved_has_line = eng->pp_has_line_macros;
     wf_pp_parse_macro_body_cold(eng, mid, false);
+    if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
+    {
+        wf_pre_note_mat_macro_cold(eng, saved_src_used, saved_has_line);
+    }
 }
 
 BUSTER_WF_WARM_FE
@@ -12058,7 +12082,7 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     }
     if (!ce->pragma_once && !ce->guard_checked)
     {
-        if ((uint32_t)hit < eng->pre_hwm_hdr)
+        if ((uint32_t)hit < eng->pre_hwm_hdr && !eng->batch_ident_persist)
         {
             eng->pre_mut_mask |= BUSTER_WF_PMUT_HDR_CACHE;
         }
@@ -13416,6 +13440,11 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             if (eng->hdr_pool != NULL && cidx < eng->hdr_pool->cond_count)
             {
                 const WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
+                if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL && eng->pre_pool != NULL &&
+                                    (eng->pre_pool->sticky.hwm.cond_ran_mask & (UINT32_C(1) << cidx)) != 0u))
+                {
+                    eng->pre_sticky_tainted = true;
+                }
                 uint16_t dmask = 0u;
                 for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
                 {
@@ -19077,7 +19106,7 @@ BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     WfEngine* eng, uint32_t mid, WfMacro* mac, uint32_t mac_gen)
 {
-    wf_pp_sync_mac_fast(eng, mid, mac);
+    wf_pp_sync_mac_fast_cache(eng, mid, mac);
     const bool is_func = (mac->mac_kind == WF_MAC_FUNC);
     bool done = false;
     const bool batch_cache_elig = eng->batch_ident_persist && eng->hdr_pool != NULL;
@@ -21645,7 +21674,7 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                             dir_idx = eng->pp_tmpl_used;
                             eng->pp_tmpl_used = dir_idx + 3u;
                             memset(eng->pp_tmpls + dir_idx, 0, sizeof(WfPpVaDir));
-                            wf_note_mac_mut(eng, mid, 0u);
+                            wf_note_mac_cache_mut(eng, mid, 0u);
                             mac->param_start = dir_idx;
                             mac->cached_has_flt |= BUSTER_WF_CF_VA_SPEC;
                             have_dir = true;
