@@ -347,6 +347,12 @@ jobs:
         run: |
           set -euo pipefail
           printf 'CPU: %s, %s CPUs\n' "$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2-)" "$(nproc)"
+          # The engine takes clang's builtin headers from /usr/lib/clang/23/include, its build's clang major version
+          # (wf_pp_init_sys_dirs_cold), where a system clang 23 puts them. The image has none there, so the engine fell
+          # back to an older clang's, without clang 23's endian.h wrapper, and every depfile the driver fixtures compare
+          # lacked the file clang's lists (#5466). The oracle is the pinned clang: its resource directory is the engine's.
+          if [ ! -e /usr/lib/clang/23 ]; then sudo mkdir -p /usr/lib/clang && sudo ln -s "$BUSTER_CLANG_RESOURCE_DIR" /usr/lib/clang/23; fi
+          test "$(realpath /usr/lib/clang/23/include)" = "$(realpath "$BUSTER_CLANG_RESOURCE_DIR/include")"
           clang -std=c17 -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$RUNNER_TEMP/wf_gates"
           "$RUNNER_TEMP/wf_gates" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"

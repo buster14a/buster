@@ -306,7 +306,10 @@ compiled them all.
   freetype2`, clang's resource directory, `/usr/include/x86_64-linux-gnu` and `/usr/include`, the same for wavefront and
   clang (Ubuntu: `pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libgl-dev
   libegl-dev`). Every input a selected gate reads is checked before any gate runs: a missing corpus, script, tree or
-  c-testsuite `.expected` file fails, never skips. The `build` gate compiles its four executables at once and leaves the
+  c-testsuite `.expected` file fails, never skips. The engine takes clang's builtin headers from `/usr/lib/clang/N/include` (N its
+  build's clang major version), so that directory must be the oracle clang's resource directory: on a host whose
+  oracle is a staged toolchain without a system clang N, link it there first, as CI's `w1` item does, or the driver
+  fixtures' depfiles miss clang 23's `endian.h` wrapper (#5466). The `build` gate compiles its four executables at once and leaves the
   ASan+UBSan driver (its longest compile) running for the `san` gate, its only user; the `self` gate runs `--test` and
   its fixture scripts at once. All nine gates took 59.0 s in a 4-CPU container (108.8 s before), most of it the
   sanitizer driver's compile overlapping `self`.
