@@ -2083,6 +2083,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
+    eng->pragma_visibility = STV_DEFAULT;
+    eng->pragma_visibility_sp = 0u;
     eng->undo_count = 0u;
     if (eng->rodata_used != 0u)
     {
@@ -4699,7 +4701,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         c->fs_struct_def += eng->struct_count > 1u ? (eng->struct_count - 1u) : 0u;
         for (uint32_t si = 1u; si < eng->sym_count; si += 1u)
         {
-            const uint8_t st = eng->syms[si].type;
+            const uint8_t st = wf_sym_type(&eng->syms[si]);
             if (st == STT_FUNC)
             {
                 c->fs_fn_used += 1u;
@@ -5518,6 +5520,9 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
     memcpy(out->pragma_pack_stk, eng->pragma_pack_stk, sizeof(out->pragma_pack_stk));
+    out->pragma_visibility = eng->pragma_visibility;
+    out->pragma_visibility_sp = eng->pragma_visibility_sp;
+    memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
     out->last_ty_extra = eng->last_ty_extra;
     out->cond_active_cidx = eng->cond_active_cidx;
     out->cond_active_inc_depth = eng->cond_active_inc_depth;
@@ -5591,6 +5596,12 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     if (sc->pragma_pack_sp != 0u)
     {
         memcpy(eng->pragma_pack_stk, sc->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
+    }
+    eng->pragma_visibility = sc->pragma_visibility;
+    eng->pragma_visibility_sp = sc->pragma_visibility_sp;
+    if (sc->pragma_visibility_sp != 0u)
+    {
+        memcpy(eng->pragma_visibility_stk, sc->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
     eng->last_ty_extra = sc->last_ty_extra;
     eng->cond_active_cidx = sc->cond_active_cidx;
@@ -6249,7 +6260,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                 {
                     for (uint32_t i = 0u; i < n; i += 1u)
                     {
-                        wf_set_ty_extra(eng, ids[i], vals[i]);
+                        wf_set_ty_extra_full(eng, ids[i], vals[i]);
                     }
                 }
                 else
@@ -6900,6 +6911,12 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     if (hwm->pragma_pack_sp != 0u)
     {
         memcpy(eng->pragma_pack_stk, hwm->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
+    }
+    eng->pragma_visibility = hwm->pragma_visibility;
+    eng->pragma_visibility_sp = hwm->pragma_visibility_sp;
+    if (hwm->pragma_visibility_sp != 0u)
+    {
+        memcpy(eng->pragma_visibility_stk, hwm->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
     eng->last_ty_extra = hwm->last_ty_extra;
     eng->cond_active_cidx = hwm->cond_active_cidx;
@@ -8074,7 +8091,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 .aux = aux,
                 .val = val,
                 .kind = kind,
-                .flags = eng->ident_ty_extra[id],
+                .flags = (uint8_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK),
                 .pad = 0u,
             };
         }
