@@ -332,9 +332,10 @@ request on its hosted rows and says so. Hosted rows and full native runs share `
 A backlog state reusing its exact merge-queue candidate's successful full vector
 contract runs `tools/ci/znver5-smoke.tests` on the measured binary. Snapshot and
 manual full runs exercise the complete native inventory. Benchmark preparation
-also runs the full `wf_gates` suite natively before any block, and the
-`wavefront` block tracks `wf_bench` on the pinned SQLite, Lua 33-unit, musl
-1,336-unit, c-testsuite 220-unit and RAD corpora with CPU pinning and the
+stages the pinned Wavefront corpora in the campaign directory and runs the full
+`wf_gates --inputs` suite natively before any block; the `wavefront` block reads
+the same staged inputs to track `wf_bench` on the pinned SQLite, Lua 33-unit,
+musl 1,336-unit, c-testsuite 220-unit and RAD corpora with CPU pinning and the
 harness's SMT-sibling check. Native preparation and the Zen 5 bundle build
 `buster-ld`, `buster-wf`, `buster-wf-cc`, `wf_gates` and `wf_bench` alongside
 `build/compiler`. The `wavefront` benchmark in `changes_benchmarks` selects
