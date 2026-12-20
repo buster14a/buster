@@ -3964,8 +3964,16 @@ static bool wf_eval_extra_builtin_cold(
         }
         else
         {
-            if ((blen == 8u && memcmp(bname, "prefetch", 8u) == 0) ||
-                (blen == 6u && memcmp(bname, "assume", 6u) == 0))
+            if (blen == 8u && memcmp(bname, "prefetch", 8u) == 0)
+            {
+                for (uint32_t a = 0u; a < nargs; a += 1u)
+                {
+                    (void)wf_lower_expr_slice_ex(eng, arg_s[a], arg_e[a], dst_reg, outer_live);
+                }
+                *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_void(), 0);
+                result = true;
+            }
+            else if (blen == 6u && memcmp(bname, "assume", 6u) == 0)
             {
                 *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_void(), 0);
                 result = true;

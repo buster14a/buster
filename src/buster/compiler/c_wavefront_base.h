@@ -1469,6 +1469,7 @@ typedef struct WfSwitchCase WfSwitchCase;
 struct WfSwitchCase
 {
     int64_t val;
+    int64_t hi;
     uint32_t label_id;
 };
 

@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// GNU case ranges `case LOW ... HIGH:` (#5569): every controlling value in the inclusive range reaches its label,
+// values outside it fall to the next case or default, and signed, unsigned, promoted and 64-bit switch types keep
+// their comparisons.
+enum
+{
+    CR_ELO = 3,
+    CR_EHI = 6,
+};
+
+int cr_int(int v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 1 ... 4: r = 10; break;
+    case 10 ... 12: r = 20; break;
+    case 20: r = 30; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_neg(int v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case -5 ... -2: r = 1; break;
+    case -1: r = 2; break;
+    case 0 ... 0: r = 3; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_const(int v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case CR_ELO - 1 ... CR_EHI + 1: r = 1; break;
+    case 'a' ... 'c': r = 2; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_multi(int v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 0 ... 2:
+        r += 1;
+        /* fall through */
+    case 3 ... 4:
+        r += 10;
+        break;
+    case 5:
+        r += 100;
+        break;
+    default:
+        r = -1;
+        break;
+    }
+    return r;
+}
+
+int cr_uint(unsigned v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 0u ... 3u: r = 1; break;
+    case 4000000000u ... 4000000005u: r = 2; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_long(long v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 5000000000L ... 5000000010L: r = 1; break;
+    case -5000000010L ... -5000000000L: r = 2; break;
+    case 0x100000000L ... 0x100000002L: r = 3; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_ulong(unsigned long v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 0xfffffffeUL ... 0xffffffffUL: r = 1; break;
+    case 0x100000000UL ... 0x100000005UL: r = 2; break;
+    case 0xfffffffffffffffeUL ... 0xffffffffffffffffUL: r = 3; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_uchar(unsigned char v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 250 ... 253: r = 1; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_schar(signed char v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case -10 ... -5: r = 1; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_large(int v)
+{
+    int r = 0;
+    switch (v)
+    {
+    case 1000 ... 1000000: r = 1; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_nested(int a, int b)
+{
+    int r = 0;
+    switch (a)
+    {
+    case 1 ... 2:
+        switch (b)
+        {
+        case 10 ... 12:
+            r = 1;
+            break;
+        case 20 ... 22:
+            r = 2;
+            break;
+        default:
+            r = 3;
+            break;
+        }
+        break;
+    case 3 ... 4:
+        r = 4;
+        break;
+    default:
+        r = 5;
+        break;
+    }
+    return r;
+}
