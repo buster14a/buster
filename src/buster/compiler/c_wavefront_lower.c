@@ -5804,8 +5804,7 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                                 wf_set_ident_sym_idx(eng, d, sym_idx);
                             }
                             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
-                            result = wf_val_pack(scratch_reg, 0u,
-                                                 wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b)), 0);
+                            result = wf_val_pack(scratch_reg, 0u, wf_ty_fnptr_fn_bind_cold(eng, d, b), 0);
                             done = true;
                         }
                     }
@@ -10171,7 +10170,7 @@ static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv)
         wf_em_raw(eng, WF_MOP_LEA_RIP | (3u << 6) | ((uint32_t)sv << 8) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
         if (bk == WF_SYM_FUNC)
         {
-            result = wf_val_pack(sv, 0u, wf_ty_fnptr_sig_cold(eng, bty, wf_bind_fn_sig(bv)), 0);
+            result = wf_val_pack(sv, 0u, wf_ty_fnptr_fn_bind_cold(eng, id, bv), 0);
         }
         else
         {
@@ -13040,10 +13039,9 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         {
             if (fk0 == WF_TOK_IDENT)
             {
-                const WfBind b = eng->binds[datas[fs]];
-                ty = (wf_bind_sym_kind(b) == WF_SYM_FUNC)
-                         ? wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b))
-                         : wf_val_type(b);
+                const uint32_t id = datas[fs];
+                const WfBind b = eng->binds[id];
+                ty = (wf_bind_sym_kind(b) == WF_SYM_FUNC) ? wf_ty_fnptr_fn_bind_cold(eng, id, b) : wf_val_type(b);
                 fast_done = true;
             }
             else if (fk0 == WF_TOK_INT || fk0 == WF_TOK_CHAR)
@@ -13076,10 +13074,10 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             if (is + 1u == ie && kinds[is] == WF_TOK_IDENT)
             {
-                const WfBind b = eng->binds[datas[is]];
-                const uint32_t bty = (wf_bind_sym_kind(b) == WF_SYM_FUNC)
-                                         ? wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b))
-                                         : wf_val_type(b);
+                const uint32_t id = datas[is];
+                const WfBind b = eng->binds[id];
+                const uint32_t bty = (wf_bind_sym_kind(b) == WF_SYM_FUNC) ? wf_ty_fnptr_fn_bind_cold(eng, id, b)
+                                                                          : wf_val_type(b);
                 ty = wf_ty_deref_ext(eng, bty);
                 fast_done = true;
             }
@@ -13618,7 +13616,8 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             else if (kinds[cur_s] == WF_TOK_IDENT)
             {
-                const WfBind b = eng->binds[datas[cur_s]];
+                const uint32_t id = datas[cur_s];
+                const WfBind b = eng->binds[id];
                 const uint32_t sk = wf_bind_sym_kind(b);
                 post_start = cur_s + 1u;
                 if (sk == WF_SYM_FUNC)
@@ -13643,7 +13642,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     }
                     else
                     {
-                        ty = wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b));
+                        ty = wf_ty_fnptr_fn_bind_cold(eng, id, b);
                     }
                 }
                 else
@@ -25170,6 +25169,148 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
 }
 
 BUSTER_WF_COLD
+static void wf_bind_func_plain_slow_cold(
+    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, uint32_t nparams,
+    uint32_t p64_mask, uint64_t linkage_bits)
+{
+    const WfBind prev = eng->binds[name_id];
+    const bool prev_is_fn = (wf_bind_sym_kind(prev) == WF_SYM_FUNC);
+    const uint64_t kept_linkage =
+        (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
+    bool compact = false;
+    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_MAX_PARAMS && wf_fn_sig_ext_ensure_cold(eng)))
+    {
+        const uint32_t used = eng->fn_sig_ext_used;
+        if (used < 0x8000u && nparams <= 0x8000u - used)
+        {
+            if (nparams != 0u)
+            {
+                memcpy(eng->fn_sig_ext_types + used, param_types, (size_t)nparams * sizeof(uint32_t));
+            }
+            eng->fn_sig_ext_used = used + nparams;
+            wf_set_bind(eng, name_id, wf_bind_func_plain_sig(ret_type, used, nparams, p64_mask) | kept_linkage);
+            compact = true;
+        }
+    }
+    if (!compact)
+    {
+        const uint32_t prev_sig = prev_is_fn && !wf_bind_fn_has_plain_sig(prev) ? wf_bind_fn_sig(prev) : 0u;
+        uint32_t sig_idx = 0u;
+        if (BUSTER_LIKELY(nparams <= BUSTER_WF_SIG_INLINE_PARAMS))
+        {
+            if (prev_sig != 0u && prev_sig <= eng->fn_sig_count)
+            {
+                if (prev_sig <= eng->pre_hwm_fn_sig)
+                {
+                    wf_pre_undo_fn_sig_cold(eng, prev_sig);
+                }
+                sig_idx = prev_sig;
+            }
+            else if (nparams != 0u)
+            {
+                if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
+                {
+                    (void)wf_grow_fn_sigs_cold(eng);
+                }
+                if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
+                {
+                    wf_fail_cold(eng, "function signature table capacity exceeded");
+                    sig_idx = 0u;
+                }
+                else
+                {
+                    sig_idx = ++eng->fn_sig_count;
+                }
+            }
+            if (sig_idx != 0u)
+            {
+                WfFnSig* const sig = &eng->fn_sigs[sig_idx];
+                sig->nparams = (uint8_t)nparams;
+                sig->abi_meta = 0u;
+                sig->ret_plan = 0u;
+                sig->ext_off = 0u;
+                for (uint32_t i = 0u; i < nparams; i += 1u)
+                {
+                    sig->param_types[i] = param_types[i];
+                }
+            }
+        }
+        else
+        {
+            if (prev_sig != 0u && prev_sig <= eng->fn_sig_count)
+            {
+                if (prev_sig <= eng->pre_hwm_fn_sig)
+                {
+                    wf_pre_undo_fn_sig_cold(eng, prev_sig);
+                }
+                sig_idx = prev_sig;
+                wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], param_types, nparams, false);
+            }
+            else if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
+            {
+                (void)wf_grow_fn_sigs_cold(eng);
+            }
+            if (sig_idx == 0u)
+            {
+                if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
+                {
+                    wf_fail_cold(eng, "function signature table capacity exceeded");
+                }
+                else
+                {
+                    sig_idx = ++eng->fn_sig_count;
+                    wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], param_types, nparams, false);
+                }
+            }
+        }
+        wf_set_bind(eng, name_id, wf_bind_func(ret_type, sig_idx, false, p64_mask) | kept_linkage);
+    }
+}
+
+BUSTER_WF_COLD
+static bool wf_bind_func_plain_fast_cold(
+    WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, uint32_t nparams,
+    uint32_t p64_mask, uint64_t linkage_bits)
+{
+    bool done = false;
+    const WfBind prev = eng->binds[name_id];
+    const bool prev_is_fn = (wf_bind_sym_kind(prev) == WF_SYM_FUNC);
+    const uint32_t used = eng->fn_sig_ext_used;
+    uint32_t* const ext = eng->fn_sig_ext_types;
+    if (BUSTER_LIKELY(ext != NULL && nparams != 0u && nparams <= BUSTER_WF_MAX_PARAMS && used < 0x8000u &&
+                      nparams <= 0x8000u - used && (prev == 0u || eng->last_pre_ent == NULL)))
+    {
+        for (uint32_t i = 0u; i < nparams; i += 1u)
+        {
+            ext[used + i] = param_types[i];
+        }
+        eng->fn_sig_ext_used = used + nparams;
+        const uint64_t kept_linkage =
+            (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
+        const WfBind val = wf_bind_func_plain_sig(ret_type, used, nparams, p64_mask) | kept_linkage;
+        if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u) && BUSTER_LIKELY(prev == 0u))
+        {
+            const uint32_t cnt = eng->bind_dirty_count;
+            if (BUSTER_LIKELY(cnt < 4096u))
+            {
+                eng->bind_dirty_ids[cnt] = name_id;
+                eng->bind_dirty_count = cnt + 1u;
+            }
+            else
+            {
+                eng->bind_dirty_count = 4097u;
+            }
+        }
+        eng->binds[name_id] = val;
+#if BUSTER_WF_OPT
+        wf_opt_bind_log_record(eng, name_id, val);
+#endif
+        done = true;
+    }
+    return done;
+}
+
+BUSTER_WF_COLD
 static void wf_bind_func_sig_cold(
     WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, uint32_t nparams, bool is_variadic,
     uint64_t linkage_bits)
@@ -26829,9 +26970,18 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
         const WfBind cur_b = eng->binds[name_id];
         const bool cur_is_fn = (wf_bind_sym_kind(cur_b) == WF_SYM_FUNC);
         const uint64_t kept_linkage = cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
-        if (pr.has_special || pr.record_sig || (cur_is_fn && wf_bind_fn_sig(cur_b) != 0u))
+        if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
         {
             wf_bind_func_sig_cold(eng, name_id, lp.ret_type, eng->param_types_ext, pr.nparams, pr.is_variadic, kept_linkage);
+        }
+        else if (pr.nparams != 0u || (cur_is_fn && wf_bind_fn_sig(cur_b) != 0u))
+        {
+            if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, lp.ret_type, eng->param_types_ext,
+                                                              pr.nparams, pr.p64_mask, kept_linkage)))
+            {
+                wf_bind_func_plain_slow_cold(eng, name_id, lp.ret_type, eng->param_types_ext, pr.nparams, pr.p64_mask,
+                                             kept_linkage);
+            }
         }
         else
         {
@@ -27097,9 +27247,17 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     {
         wf_set_fn_proto_idx(eng, name, 0u);
     }
-    if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || (prev_is_fn && wf_bind_fn_sig(prev_b) != 0u)))
+    if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
     {
         wf_bind_func_sig_cold(eng, name, ret_ty, eng->param_types_ext, pr.nparams, pr.is_variadic, keep_hi);
+    }
+    else if (pr.nparams != 0u || (prev_is_fn && wf_bind_fn_sig(prev_b) != 0u))
+    {
+        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name, ret_ty, eng->param_types_ext, pr.nparams,
+                                                          pr.p64_mask, keep_hi)))
+        {
+            wf_bind_func_plain_slow_cold(eng, name, ret_ty, eng->param_types_ext, pr.nparams, pr.p64_mask, keep_hi);
+        }
     }
     else
     {
@@ -28436,10 +28594,17 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         // while the body keeps the declared parameter types (and float receives promoted double).
                         wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, true, keep_hi);
                     }
-                    else if (BUSTER_UNLIKELY(has_special_param || record_sig ||
-                                             (prev_fb_is_fn && wf_bind_fn_sig(prev_fb) != 0u)))
+                    else if (BUSTER_UNLIKELY(has_special_param || record_sig || is_variadic))
                     {
                         wf_bind_func_sig_cold(eng, name_id, base_ty, dst_ptys, nparams, is_variadic, keep_hi);
+                    }
+                    else if (nparams != 0u || (prev_fb_is_fn && wf_bind_fn_sig(prev_fb) != 0u))
+                    {
+                        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, base_ty, dst_ptys, nparams, p64_mask,
+                                                                          keep_hi)))
+                        {
+                            wf_bind_func_plain_slow_cold(eng, name_id, base_ty, dst_ptys, nparams, p64_mask, keep_hi);
+                        }
                     }
                     else
                     {
@@ -28787,9 +28952,18 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         const bool pb_is_fn = (wf_bind_sym_kind(pb) == WF_SYM_FUNC);
                         const uint64_t pb_linkage = pb_is_fn ? (pb & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
                         wf_set_fn_proto_idx(eng, d->name_id, 0u);
-                        if (pr.has_special || pr.record_sig || (pb_is_fn && wf_bind_fn_sig(pb) != 0u))
+                        if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
                         {
                             wf_bind_func_sig_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext, pr.nparams, pr.is_variadic, pb_linkage);
+                        }
+                        else if (pr.nparams != 0u || (pb_is_fn && wf_bind_fn_sig(pb) != 0u))
+                        {
+                            if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext,
+                                                                              pr.nparams, pr.p64_mask, pb_linkage)))
+                            {
+                                wf_bind_func_plain_slow_cold(eng, d->name_id, d->ret_ty, eng->param_types_ext, pr.nparams,
+                                                             pr.p64_mask, pb_linkage);
+                            }
                         }
                         else
                         {

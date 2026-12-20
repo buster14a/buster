@@ -8175,7 +8175,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                 break;
             }
             const uint32_t ty = wf_val_type(b);
-            const uint32_t aux = kind == WF_SYM_FUNC ? wf_bind_fn_sig(b) : eng->ident_sym_idx[id];
+            const uint32_t aux = kind == WF_SYM_FUNC ? wf_bind_fn_call_sig(b) : eng->ident_sym_idx[id];
             const int64_t val = (b & BUSTER_WF_VAL_IMM) != 0u ? (int64_t)wf_val_disp(b) : 0;
             rec->syms[rec->sym_count++] = (WfRecSym){
                 .unit_id = uid,

@@ -3049,6 +3049,30 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
 }
 
 BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind)
+{
+    uint32_t result;
+    WfBind b = bind;
+    if (BUSTER_UNLIKELY(eng->fn_proto_idx[id] != 0u))
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+        b = eng->binds[id];
+    }
+    const uint32_t ret_ty = wf_val_type(b);
+    if (BUSTER_UNLIKELY(wf_bind_fn_has_plain_sig(b)))
+    {
+        const uint32_t np = wf_bind_fn_plain_nparams(b);
+        const uint32_t off = wf_bind_fn_plain_off(b);
+        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, eng->fn_sig_ext_types + off, np, false);
+    }
+    else
+    {
+        result = wf_ty_fnptr_sig_cold(eng, ret_ty, wf_bind_fn_sig(b));
+    }
+    return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
 static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
 {
     const WfTile* const tile = eng->tile;
@@ -3206,7 +3230,7 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
             if (sk == WF_SYM_FUNC)
             {
                 // Function designator decays to function pointer!
-                aty = wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b));
+                aty = wf_ty_fnptr_fn_bind_cold(eng, id, b);
                 if (!have && i == e)
                 {
                     *out_fnptr = true;
