@@ -7546,8 +7546,12 @@ struct WfPpExpFrame
     uint32_t pre_param;
     uint32_t pre_start[64];
     uint32_t pre_len[64];
+    uint32_t va_gap_off;
+    uint32_t va_gap_len;
+    uint32_t va_pred_bi;
     bool is_prescan;
     bool pending_space;
+    bool is_va_pred;
 };
 
 // The Prosser expander, instantiated twice (#5378): wf_pp_expand_stream_local runs it on
@@ -7628,8 +7632,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].arg_tok_base = 0u;
         frames[0].pre_done = 0u;
         frames[0].pre_param = 0u;
+        frames[0].va_gap_off = 0u;
+        frames[0].va_gap_len = 0u;
+        frames[0].va_pred_bi = 0u;
         frames[0].is_prescan = false;
         frames[0].pending_space = false;
+        frames[0].is_va_pred = false;
 
         uint32_t scr_used = 0u;
         uint64_t work = 0u;
@@ -7691,8 +7699,85 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             {
                                 fr->pending_space = true;
                             }
-                            const uint32_t va_pi = (uint32_t)m->param_count - 1u;
-                            const bool va_empty = !(m->param_count > 0u && va_pi < fr->arg_count && fr->arg_len[va_pi] != 0u);
+                            const uint32_t va_pi = m->param_count > 0u ? (uint32_t)m->param_count - 1u : UINT32_MAX;
+                            const uint32_t va_as = (va_pi < fr->arg_count) ? fr->arg_start[va_pi] : 0u;
+                            const uint32_t va_al = (va_pi < fr->arg_count) ? fr->arg_len[va_pi] : 0u;
+                            bool va_empty = true;
+                            if (va_pi != UINT32_MAX && va_al > 0u)
+                            {
+                                const bool va_known = va_pi < 64u && ((fr->pre_done >> va_pi) & 1u) != 0u;
+                                if (va_known)
+                                {
+                                    va_empty = fr->pre_len[va_pi] == 0u;
+                                }
+                                else
+                                {
+                                    bool has_mac = false;
+                                    for (uint32_t k = 0u; k < va_al; k += 1u)
+                                    {
+                                        if (scratch[va_as + k].kind == WF_TOK_MACRO_IDENT)
+                                        {
+                                            has_mac = true;
+                                            break;
+                                        }
+                                    }
+                                    if (!has_mac)
+                                    {
+                                        va_empty = false;
+                                    }
+                                    else if (fp + 1u >= frame_cap)
+                                    {
+                                        if (deep)
+                                        {
+                                            wf_fail_cold(eng, "macro arguments nested too deeply");
+                                        }
+                                        else
+                                        {
+                                            frames[0].out_cnt = UINT32_MAX;
+                                        }
+                                        break;
+                                    }
+                                    else
+                                    {
+                                        const uint32_t child_in_base = fr->in_sp;
+                                        if (child_in_base + va_al <= stk_cap)
+                                        {
+                                            for (uint32_t k = 0u; k < va_al; k += 1u)
+                                            {
+                                                stk[child_in_base + k] = scratch[va_as + va_al - 1u - k];
+                                            }
+                                            fp += 1u;
+                                            frames[fp].in_base = child_in_base;
+                                            frames[fp].in_sp = child_in_base + va_al;
+                                            frames[fp].out_base = su;
+                                            frames[fp].out_cnt = 0u;
+                                            frames[fp].subst_base = 0u;
+                                            frames[fp].macro_id = 0u;
+                                            frames[fp].hs_off = 0u;
+                                            frames[fp].hs_len = 0u;
+                                            frames[fp].inv_flags = 0u;
+                                            frames[fp].inv_src_off = 0u;
+                                            frames[fp].cur_body_i = 0u;
+                                            frames[fp].arg_count = 0u;
+                                            frames[fp].arg_tok_base = 0u;
+                                            frames[fp].pre_done = 0u;
+                                            frames[fp].pre_param = 0u;
+                                            frames[fp].va_gap_off = 0u;
+                                            frames[fp].va_gap_len = 0u;
+                                            frames[fp].va_pred_bi = 0u;
+                                            frames[fp].is_prescan = true;
+                                            frames[fp].pending_space = false;
+                                            frames[fp].is_va_pred = true;
+                                            fr->pre_param = va_pi;
+                                            fr->va_pred_bi = bi;
+                                            paused_for_prescan = true;
+                                            break;
+                                        }
+                                        wf_fail_cold(eng, "macro argument expansion capacity exceeded");
+                                        break;
+                                    }
+                                }
+                            }
                             if (va_empty)
                             {
                                 uint32_t vi = cur_bi;
@@ -7892,8 +7977,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].arg_tok_base = 0u;
                                         frames[fp].pre_done = 0u;
                                         frames[fp].pre_param = 0u;
+                                        frames[fp].va_gap_off = 0u;
+                                        frames[fp].va_gap_len = 0u;
+                                        frames[fp].va_pred_bi = 0u;
                                         frames[fp].is_prescan = true;
                                         frames[fp].pending_space = false;
+                                        frames[fp].is_va_pred = false;
                                         fr->pre_param = pi;
                                         paused_for_prescan = true;
                                         break;
@@ -7957,6 +8046,19 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     continue;
                 }
                 fr->pending_space = false;
+                if (fr->va_gap_len != 0u)
+                {
+                    const uint32_t gap_off = fr->va_gap_off;
+                    const uint32_t gap_len = fr->va_gap_len;
+                    const uint32_t gap_end = gap_off + gap_len;
+                    const uint32_t tail = scr_used > gap_end ? (scr_used - gap_end) : 0u;
+                    if (tail > 0u)
+                    {
+                        memmove(scratch + gap_off, scratch + gap_end, (size_t)tail * sizeof(WfPpTok));
+                    }
+                    scr_used = gap_off + tail;
+                    fr->va_gap_len = 0u;
+                }
 
                 // Body substitution complete! Only run ## pasting pass when macro actually uses ##!
                 uint32_t w = scr_used;
@@ -8181,22 +8283,31 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     break;
                 }
                 // Finish prescan child frame: its output is already sitting at scratch[fr->out_base .. fr->out_base + fr->out_cnt)!
-                if (fr->out_cnt > 0u)
-                {
-                    scratch[fr->out_base].flags = (uint8_t)((scratch[fr->out_base].flags & ~BUSTER_WF_PP_SPACE) | (fr->inv_flags & BUSTER_WF_PP_SPACE));
-                }
-                scr_used = fr->out_base + fr->out_cnt;
                 WfPpExpFrame* const parent = &frames[fp - 1u];
-                if (fr->out_cnt > 0u)
+                if (!fr->is_va_pred)
                 {
-                    if (BUSTER_UNLIKELY(parent->pending_space))
+                    if (fr->out_cnt > 0u)
                     {
-                        parent->pending_space = false;
+                        scratch[fr->out_base].flags = (uint8_t)((scratch[fr->out_base].flags & ~BUSTER_WF_PP_SPACE) | (fr->inv_flags & BUSTER_WF_PP_SPACE));
+                    }
+                    if (fr->out_cnt > 0u)
+                    {
+                        if (BUSTER_UNLIKELY(parent->pending_space))
+                        {
+                            parent->pending_space = false;
+                        }
+                    }
+                    else if ((fr->inv_flags & BUSTER_WF_PP_SPACE) != 0u)
+                    {
+                        parent->pending_space = true;
                     }
                 }
-                else if ((fr->inv_flags & BUSTER_WF_PP_SPACE) != 0u)
+                scr_used = fr->out_base + fr->out_cnt;
+                if (fr->is_va_pred)
                 {
-                    parent->pending_space = true;
+                    parent->va_gap_off = fr->out_base;
+                    parent->va_gap_len = fr->out_cnt;
+                    parent->cur_body_i = (uint16_t)parent->va_pred_bi;
                 }
                 const uint32_t pp = parent->pre_param;
                 parent->pre_start[pp & 63u] = fr->out_base;
@@ -8385,6 +8496,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         fr->inv_flags = tok.flags;
                         fr->inv_src_off = tok.src_off;
                         fr->cur_body_i = 0u;
+                        fr->va_gap_len = 0u;
                         fr->pending_space = false;
                     }
                     continue;
@@ -8631,6 +8743,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     fr->inv_flags = tok.flags;
                     fr->inv_src_off = tok.src_off;
                     fr->cur_body_i = 0u;
+                    fr->va_gap_len = 0u;
                     fr->pending_space = false;
                     continue;
                 }

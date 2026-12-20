@@ -12,6 +12,7 @@
 #define VO_A 9
 #define VO_B 8
 #define VO_E
+#define VO_ID(x) x
 
 int vo_sink(const char* fmt, ...);
 
@@ -34,6 +35,8 @@ int vo_logs(void)
 #define VO_F9(x, ...) __VA_OPT__(VO_A x)
 #define VO_F10(x, ...) __VA_OPT__(VO_A) x
 #define VO_F11(a, ...) __VA_OPT__((a) + (a))
+#define VO_DUP(...) __VA_OPT__(__VA_ARGS__ __VA_ARGS__)
+#define VO_PRED(...) (1 __VA_OPT__(+ 40))
 
 const char* const vo_strings[] = {
     VO_XSTR(VO_F1(1)),
@@ -63,6 +66,12 @@ const char* const vo_strings[] = {
     VO_XSTR(VO_F10(1, 2)),
     VO_XSTR(VO_F11(2)),
     VO_XSTR(VO_F11(2, 1)),
+    VO_XSTR(VO_F3(VO_E)),
+    VO_XSTR(VO_F3(VO_ID(VO_E))),
+    VO_XSTR(VO_F3(VO_E, 1)),
+    VO_XSTR(VO_DUP()),
+    VO_XSTR(VO_DUP(VO_E)),
+    VO_XSTR(VO_DUP(1)),
 };
 const int vo_string_count = (int)(sizeof(vo_strings) / sizeof(vo_strings[0]));
 
@@ -96,6 +105,7 @@ const char* const vo_paste_strings[] = {
     VO_XSTR(VO_P8(1, 2)),
     VO_XSTR(VO_P9(1, 2)),
     VO_XSTR(VO_P9(1)),
+    VO_XSTR(VO_P9(x, VO_E)),
     VO_XSTR(VO_P10(1)),
     VO_XSTR(VO_P10()),
 };
@@ -165,6 +175,8 @@ int vo_values[] = {
     VO_CALL(VO_ADD, 4),
 };
 int vo_one[] = { VO_ONE(1), VO_ONE(2, 3) };
+int vo_pred[] = { VO_PRED(), VO_PRED(VO_E), VO_PRED(VO_ID(VO_E)), VO_PRED(1), VO_PRED(VO_E, 1) };
+int vo_pred_count = (int)(sizeof(vo_pred) / sizeof(vo_pred[0]));
 
 // A discarded `__VA_OPT__` content is not expanded; a retained one is.
 #define VO_CTR(...) __VA_OPT__(__COUNTER__)
@@ -173,6 +185,9 @@ int vo_c1 = 0 VO_CTR();
 int vo_c2 = __COUNTER__;
 int vo_c3 = VO_CTR(1) + 0;
 int vo_c4 = __COUNTER__;
+int vo_pc0 = __COUNTER__;
+int vo_pc1 = VO_PRED(__COUNTER__);
+int vo_pc2 = __COUNTER__;
 
 // A parameter used in two retained places is macro-replaced once.
 #define VO_TWICE(x, ...) ((x) __VA_OPT__(+ (x)))

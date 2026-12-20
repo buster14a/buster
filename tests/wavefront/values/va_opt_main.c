@@ -16,11 +16,16 @@ extern const int vo_mix_count;
 extern int vo_if_ok;
 extern int vo_values[];
 extern int vo_one[];
+extern int vo_pred[];
+extern int vo_pred_count;
 extern int vo_c0;
 extern int vo_c1;
 extern int vo_c2;
 extern int vo_c3;
 extern int vo_c4;
+extern int vo_pc0;
+extern int vo_pc1;
+extern int vo_pc2;
 extern int vo_twice;
 int vo_logs(void);
 
@@ -61,7 +66,12 @@ int main(void)
         printf("value %d %d\n", i, vo_values[i]);
     }
     printf("one %d %d\n", vo_one[0], vo_one[1]);
+    for (int i = 0; i < vo_pred_count; i += 1)
+    {
+        printf("pred %d %d\n", i, vo_pred[i]);
+    }
     printf("counter %d %d %d %d %d\n", vo_c0, vo_c1, vo_c2, vo_c3, vo_c4);
+    printf("predctr %d %d %d\n", vo_pc0, vo_pc1, vo_pc2);
     printf("twice %d\n", vo_twice);
     return 0;
 }
