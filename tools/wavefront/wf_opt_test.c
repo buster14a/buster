@@ -991,6 +991,41 @@ static bool test_opt1_cli_predefs_and_fallback(void)
         }
     }
 
+    // Fallback Compatibility Contract (#5567): unknown __builtin_* names must refuse before emitting undefined calls,
+    // while supported -O0 builtins stay accepted.
+    {
+        const char* const unknown_builtin_cases[2] = {
+            "int f(int x) { return __builtin_constant_p(x); }\n",
+            "int f(void) { return __builtin_reduce_add(0); }\n",
+        };
+        const char* const unknown_builtin_names[2] = {
+            "__builtin_constant_p",
+            "__builtin_reduce_add",
+        };
+        const WfOptCfg bcfg = wf_opt_test_default_cfg();
+        for (uint32_t bi = 0u; bi < 2u; bi += 1u)
+        {
+            const bool compiled_bad = wf_opt_test_compile_mem(unknown_builtin_cases[bi], &bcfg, 0u);
+            if (compiled_bad || t_eng.fail_reason == NULL ||
+                strstr(t_eng.fail_reason, unknown_builtin_names[bi]) == NULL ||
+                strstr(t_eng.fail_reason, "fallback") == NULL)
+            {
+                fprintf(stderr, "FAIL [builtin_fallback %s]: compiled=%d reason='%s'\n",
+                        unknown_builtin_names[bi], compiled_bad ? 1 : 0,
+                        t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
+                ok = false;
+            }
+        }
+        const char* const supported_builtins =
+            "int f(int x) { return __builtin_clz(x) + __builtin_popcount(x) + __builtin_expect(x, 1); }\n";
+        if (!wf_opt_test_compile_mem(supported_builtins, &bcfg, 0u))
+        {
+            fprintf(stderr, "FAIL [builtin_fallback supported]: compile failed: %s\n",
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+            ok = false;
+        }
+    }
+
     // CLI parser unit checks: valid flags + invalid -march / --bisect-fn diagnostics.
     WfCli cli;
     WfOptCfg ccfg;
@@ -1022,7 +1057,7 @@ static bool test_opt1_cli_predefs_and_fallback(void)
 
     if (ok)
     {
-        printf("  [opt1_cli_predefs_and_fallback] PASS (8 predef profiles + 8 fallback/strict/bisect + CLI)\n");
+        printf("  [opt1_cli_predefs_and_fallback] PASS (8 predef profiles + 8 fallback/strict/bisect + 2 unknown-builtin refusals + CLI)\n");
     }
     return ok;
 }

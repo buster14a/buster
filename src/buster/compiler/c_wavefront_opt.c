@@ -920,6 +920,8 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         opt->cur_fenv_access = 0u;
         opt->capture_active = false;
         opt->unit_finished = false;
+        opt->emitting_fallback = false;
+        opt->fallback_diag[0] = '\0';
         memset(&opt->stats, 0, sizeof(opt->stats));
     }
 }
@@ -933,6 +935,8 @@ static void wf_opt_begin_unit_cold(WfEngine* eng)
     {
         opt->capture_active = (opt->cfg.opt_level != WF_OPT_O0 || opt->cfg.force_capture);
         opt->unit_finished = false;
+        opt->emitting_fallback = false;
+        opt->fallback_diag[0] = '\0';
         if (opt->capture_active)
         {
             // Promote packed token store to 2 MB THP on large single-TU compiles (>= 1 MB source) to cut minor faults.
@@ -4167,7 +4171,9 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         const uint8_t saved_pack = eng->pragma_pack;
         eng->pragma_pack = fn->pragma_pack;
         eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
+        opt->emitting_fallback = true;
         wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
+        opt->emitting_fallback = false;
         if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
         {
             wf_flush_and_patch_tile(eng);

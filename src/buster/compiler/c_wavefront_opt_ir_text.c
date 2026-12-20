@@ -2554,6 +2554,7 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                     s->param_off = poff;
                     s->param_count = pcnt;
                     s->is_variadic = is_var ? 1u : 0u;
+                    s->flags |= BUSTER_WF_IR_SYM_SIGNATURE_KNOWN;
                 }
                 else if (wf_ir_consume_kw(&lx, "global"))
                 {
@@ -2805,6 +2806,7 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                 s->param_off = poff;
                 s->param_count = pcnt;
                 s->is_variadic = is_var ? 1u : 0u;
+                s->flags |= BUSTER_WF_IR_SYM_SIGNATURE_KNOWN;
                 if ((fn_flags & BUSTER_WF_IR_FN_STATIC) != 0u)
                 {
                     s->flags |= BUSTER_WF_IR_SYM_STATIC;
