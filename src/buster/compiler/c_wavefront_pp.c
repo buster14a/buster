@@ -7374,7 +7374,11 @@ static inline bool wf_pp_mac_has_va_paste(const WfEngine* eng, const WfMacro* ma
 {
     bool result;
     bool done = false;
-    if (BUSTER_LIKELY((mac->flags & (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_VARIADIC)) !=
+    if ((mac->flags & BUSTER_WF_MAC_VA_OPT) != 0u)
+    {
+        result = true;
+    }
+    else if (BUSTER_LIKELY((mac->flags & (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_VARIADIC)) !=
                              (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_VARIADIC)))
     {
         result = false;
@@ -7543,6 +7547,7 @@ struct WfPpExpFrame
     uint32_t pre_start[64];
     uint32_t pre_len[64];
     bool is_prescan;
+    bool pending_space;
 };
 
 // The Prosser expander, instantiated twice (#5378): wf_pp_expand_stream_local runs it on
@@ -7624,6 +7629,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].pre_done = 0u;
         frames[0].pre_param = 0u;
         frames[0].is_prescan = false;
+        frames[0].pending_space = false;
 
         uint32_t scr_used = 0u;
         uint64_t work = 0u;
@@ -7668,13 +7674,74 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 uint32_t cur_bi = fr->cur_body_i;
                 uint32_t su = scr_used;
                 bool paused_for_prescan = false;
+                const bool mac_va_opt = (m->flags & BUSTER_WF_MAC_VA_OPT) != 0u;
 
                 while (cur_bi < bcount && frames[0].out_cnt != UINT32_MAX)
                 {
                     const uint32_t bi = cur_bi++;
                     const uint8_t tk = bks[bi];
-                    const uint8_t tfl = bfls[bi];
+                    uint8_t tfl = bfls[bi];
                     const uint32_t td = bds[bi];
+
+                    if (BUSTER_UNLIKELY(mac_va_opt))
+                    {
+                        if (tk == WF_TOK_PP_VA_OPT_OPEN)
+                        {
+                            if ((tfl & BUSTER_WF_PP_SPACE) != 0u || fr->pending_space)
+                            {
+                                fr->pending_space = true;
+                            }
+                            const uint32_t va_pi = (uint32_t)m->param_count - 1u;
+                            const bool va_empty = !(m->param_count > 0u && va_pi < fr->arg_count && fr->arg_len[va_pi] != 0u);
+                            if (va_empty)
+                            {
+                                uint32_t vi = cur_bi;
+                                uint32_t vd = 1u;
+                                while (vi < bcount && vd != 0u)
+                                {
+                                    if (bks[vi] == WF_TOK_PP_VA_OPT_OPEN)
+                                    {
+                                        vd += 1u;
+                                    }
+                                    else if (bks[vi] == WF_TOK_PP_VA_OPT_CLOSE)
+                                    {
+                                        vd -= 1u;
+                                    }
+                                    vi += 1u;
+                                }
+                                if (vd != 0u)
+                                {
+                                    wf_fail_cold(eng, "unterminated __VA_OPT__ in macro body");
+                                    break;
+                                }
+                                cur_bi = vi;
+                                const bool prev_paste = (su > fr->subst_base && scratch[su - 1u].kind == WF_TOK_PP_PASTE);
+                                const bool next_paste = (cur_bi < bcount && bks[cur_bi] == WF_TOK_PP_PASTE);
+                                if ((prev_paste || next_paste) && su < scr_cap)
+                                {
+                                    scratch[su++] = (WfPpTok){
+                                        .kind = WF_TOK_PP_PLACEMARKER,
+                                        .len = 0u,
+                                        .flags = (uint8_t)(fr->pending_space ? BUSTER_WF_PP_SPACE : 0u),
+                                        .hs_len = 0u,
+                                        .data = 0u,
+                                        .src_off = inv_soff,
+                                        .hs_off = 0u,
+                                    };
+                                    fr->pending_space = false;
+                                }
+                            }
+                            continue;
+                        }
+                        if (tk == WF_TOK_PP_VA_OPT_CLOSE)
+                        {
+                            continue;
+                        }
+                    }
+                    if (BUSTER_UNLIKELY(fr->pending_space))
+                    {
+                        tfl |= BUSTER_WF_PP_SPACE;
+                    }
 
                     if (tk == WF_TOK_PP_PARAM)
                     {
@@ -7688,6 +7755,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             if (su < scr_cap)
                             {
                                 scratch[su++] = wf_pp_stringify_cold(eng, scratch + as, al, inv_soff, tfl & BUSTER_WF_PP_SPACE);
+                                if (BUSTER_UNLIKELY(fr->pending_space))
+                                {
+                                    fr->pending_space = false;
+                                }
                             }
                         }
                         else if ((tfl & BUSTER_WF_PP_PARAM_RAW) != 0u)
@@ -7708,6 +7779,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 {
                                     WfPpTok pm = { .kind = WF_TOK_PP_PLACEMARKER, .len = 0u, .flags = tfl & BUSTER_WF_PP_SPACE, .hs_len = 0u, .data = 0u, .src_off = inv_soff, .hs_off = 0u };
                                     scratch[su++] = pm;
+                                    if (BUSTER_UNLIKELY(fr->pending_space))
+                                    {
+                                        fr->pending_space = false;
+                                    }
                                 }
                                 continue;
                             }
@@ -7724,6 +7799,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
                                 scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
                                 su += cp;
+                                if (BUSTER_UNLIKELY(fr->pending_space))
+                                {
+                                    fr->pending_space = false;
+                                }
                             }
                         }
                         else
@@ -7743,6 +7822,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                     wf_copy_pp_toks_small(scratch + su, scratch + fr->pre_start[pi], cp);
                                     scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
                                     su += cp;
+                                    if (BUSTER_UNLIKELY(fr->pending_space))
+                                    {
+                                        fr->pending_space = false;
+                                    }
                                 }
                             }
                             else if (al > 0u)
@@ -7777,6 +7860,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
                                         scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
                                         su += cp;
+                                        if (BUSTER_UNLIKELY(fr->pending_space))
+                                        {
+                                            fr->pending_space = false;
+                                        }
                                     }
                                 }
                                 else
@@ -7806,6 +7893,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].pre_done = 0u;
                                         frames[fp].pre_param = 0u;
                                         frames[fp].is_prescan = true;
+                                        frames[fp].pending_space = false;
                                         fr->pre_param = pi;
                                         paused_for_prescan = true;
                                         break;
@@ -7845,6 +7933,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             .src_off = inv_soff,
                             .hs_off = 0u,
                         };
+                        if (BUSTER_UNLIKELY(fr->pending_space))
+                        {
+                            fr->pending_space = false;
+                        }
                     }
                 }
                 fr->cur_body_i = cur_bi;
@@ -7864,6 +7956,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 {
                     continue;
                 }
+                fr->pending_space = false;
 
                 // Body substitution complete! Only run ## pasting pass when macro actually uses ##!
                 uint32_t w = scr_used;
@@ -7900,6 +7993,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 }
 
                 const uint32_t sub_cnt = w - fr->subst_base;
+                if (sub_cnt == 0u && (fr->inv_flags & BUSTER_WF_PP_SPACE) != 0u)
+                {
+                    fr->pending_space = true;
+                }
                 if (sub_cnt > 0u)
                 {
                     work += (uint64_t)sub_cnt;
@@ -8027,6 +8124,12 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 continue;
             }
 
+            if (BUSTER_UNLIKELY(fr->pending_space) && fr->in_sp > fr->in_base && stk[fr->in_sp - 1u].kind != WF_TOK_MACRO_IDENT)
+            {
+                stk[fr->in_sp - 1u].flags |= BUSTER_WF_PP_SPACE;
+                fr->pending_space = false;
+            }
+
             // Tight 16-byte XMM non-macro drain loop (eliminates 4B partial-STLF stalls + per-token outer-loop dispatch!):
             {
                 uint32_t sp = fr->in_sp;
@@ -8084,6 +8187,17 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 }
                 scr_used = fr->out_base + fr->out_cnt;
                 WfPpExpFrame* const parent = &frames[fp - 1u];
+                if (fr->out_cnt > 0u)
+                {
+                    if (BUSTER_UNLIKELY(parent->pending_space))
+                    {
+                        parent->pending_space = false;
+                    }
+                }
+                else if ((fr->inv_flags & BUSTER_WF_PP_SPACE) != 0u)
+                {
+                    parent->pending_space = true;
+                }
                 const uint32_t pp = parent->pre_param;
                 parent->pre_start[pp & 63u] = fr->out_base;
                 parent->pre_len[pp & 63u] = fr->out_cnt;
@@ -8093,6 +8207,11 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
             }
 
             WfPpTok tok = stk[--fr->in_sp];
+            if (BUSTER_UNLIKELY(fr->pending_space))
+            {
+                tok.flags |= BUSTER_WF_PP_SPACE;
+                fr->pending_space = false;
+            }
             if (tok.kind == WF_TOK_MACRO_IDENT)
             {
                 const uint32_t id = tok.data;
@@ -8128,6 +8247,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 WfMacro* const m = wf_pp_get_macro(eng, mid);
                 if (m->mac_kind == WF_MAC_EMPTY)
                 {
+                    if ((tok.flags & BUSTER_WF_PP_SPACE) != 0u)
+                    {
+                        fr->pending_space = true;
+                    }
                     continue;
                 }
 
@@ -8262,6 +8385,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         fr->inv_flags = tok.flags;
                         fr->inv_src_off = tok.src_off;
                         fr->cur_body_i = 0u;
+                        fr->pending_space = false;
                     }
                     continue;
                 }
@@ -8473,6 +8597,10 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     if (m->tok_count == 0u)
                     {
                         scr_used = saved_scr;
+                        if ((tok.flags & BUSTER_WF_PP_SPACE) != 0u)
+                        {
+                            fr->pending_space = true;
+                        }
                         continue;
                     }
 
@@ -8503,6 +8631,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     fr->inv_flags = tok.flags;
                     fr->inv_src_off = tok.src_off;
                     fr->cur_body_i = 0u;
+                    fr->pending_space = false;
                     continue;
                 }
             }
@@ -9095,6 +9224,9 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         const uint32_t base_off = (uint32_t)(after_name + body_p);
         uint32_t p = 0u;
         bool had_space = false;
+        bool in_va_opt = false;
+        uint32_t va_opt_parens = 0u;
+        uint32_t va_opt_open_tok = 0u;
 
         while (p < body_bytes)
         {
@@ -9228,6 +9360,90 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 const uint32_t s = p;
                 p = wf_pp_scan_ident_end_padded(bp, p + 1u, body_bytes);
                 const uint32_t ilen = p - s;
+                if (BUSTER_UNLIKELY(ilen == 10u && memcmp(bp + s, "__VA_OPT__", 10u) == 0))
+                {
+                    if (in_va_opt)
+                    {
+                        wf_fail_cold(eng, "__VA_OPT__ cannot be nested within its own replacement tokens");
+                        aborted = true;
+                        break;
+                    }
+                    if (!(is_func && is_variadic))
+                    {
+                        wf_fail_cold(eng, "__VA_OPT__ can only appear in a variadic macro");
+                        aborted = true;
+                        break;
+                    }
+                    uint32_t q = p;
+                    bool found_paren = false;
+                    bool scanning = true;
+                    while (q < body_bytes && scanning)
+                    {
+                        const uint8_t ch = bp[q];
+                        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v')
+                        {
+                            q += 1u;
+                        }
+                        else if (ch == '/' && q + 1u < body_bytes && bp[q + 1u] == '*')
+                        {
+                            q += 2u;
+                            bool closed = false;
+                            while (q + 1u < body_bytes && !closed)
+                            {
+                                if (bp[q] == '*' && bp[q + 1u] == '/')
+                                {
+                                    q += 2u;
+                                    closed = true;
+                                }
+                                else
+                                {
+                                    q += 1u;
+                                }
+                            }
+                            if (!closed)
+                            {
+                                q = body_bytes;
+                            }
+                        }
+                        else if (ch == '/' && q + 1u < body_bytes && bp[q + 1u] == '/')
+                        {
+                            q = body_bytes;
+                        }
+                        else if (ch == '(')
+                        {
+                            found_paren = true;
+                            scanning = false;
+                        }
+                        else
+                        {
+                            scanning = false;
+                        }
+                    }
+                    if (!found_paren)
+                    {
+                        wf_fail_cold(eng, "missing '(' following __VA_OPT__");
+                        aborted = true;
+                        break;
+                    }
+                    if (BUSTER_UNLIKELY(tw >= tok_cap))
+                    {
+                        wf_fail_cold(eng, "macro token pool exhausted");
+                        aborted = true;
+                        break;
+                    }
+                    tk[tw] = WF_TOK_PP_VA_OPT_OPEN;
+                    tl[tw] = 0u;
+                    tfl[tw] = fl;
+                    td[tw] = cur_off;
+                    va_opt_open_tok = tw;
+                    tw += 1u;
+                    m.flags |= BUSTER_WF_MAC_VA_OPT | BUSTER_WF_MAC_USES_PARAMS;
+                    in_va_opt = true;
+                    va_opt_parens = 0u;
+                    p = q + 1u;
+                    had_space = false;
+                    continue;
+                }
                 int32_t pmatch = -1;
                 uint64_t k8 = 0u;
                 if (ilen <= 8u)
@@ -9502,6 +9718,51 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 continue;
             }
 
+            if (BUSTER_UNLIKELY(in_va_opt && (c == '(' || c == ')')))
+            {
+                if (BUSTER_UNLIKELY(tw >= tok_cap))
+                {
+                    wf_fail_cold(eng, "macro token pool exhausted");
+                    aborted = true;
+                    break;
+                }
+                if (c == '(')
+                {
+                    tk[tw] = WF_TOK_LPAREN;
+                    tl[tw] = 1u;
+                    tfl[tw] = fl;
+                    td[tw] = cur_off;
+                    tw += 1u;
+                    va_opt_parens += 1u;
+                }
+                else if (va_opt_parens != 0u)
+                {
+                    tk[tw] = WF_TOK_RPAREN;
+                    tl[tw] = 1u;
+                    tfl[tw] = fl;
+                    td[tw] = cur_off;
+                    tw += 1u;
+                    va_opt_parens -= 1u;
+                }
+                else
+                {
+                    if (tw > va_opt_open_tok + 1u && tk[tw - 1u] == WF_TOK_PP_PASTE)
+                    {
+                        wf_fail_cold(eng, "'##' cannot appear at end of __VA_OPT__ argument");
+                        aborted = true;
+                        break;
+                    }
+                    tk[tw] = WF_TOK_PP_VA_OPT_CLOSE;
+                    tl[tw] = 0u;
+                    tfl[tw] = 0u;
+                    td[tw] = cur_off;
+                    tw += 1u;
+                    in_va_opt = false;
+                }
+                p += 1u;
+                continue;
+            }
+
             const uint8_t c1 = (p + 1u < body_bytes) ? bp[p + 1u] : 0u;
             // A second byte in BUSTER_WF_PP_SLOW_SECOND (a digraph's among them, #5303), or a doubled byte, takes the
             // multi-character path below.
@@ -9608,6 +9869,12 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
                 if (k == WF_TOK_PP_PASTE)
                 {
+                    if (BUSTER_UNLIKELY(in_va_opt && tw == va_opt_open_tok + 1u))
+                    {
+                        wf_fail_cold(eng, "'##' cannot appear at start of __VA_OPT__ argument");
+                        aborted = true;
+                        break;
+                    }
                     m.flags |= BUSTER_WF_MAC_HAS_PASTE;
                     if (tw > tstart && tk[tw - 1u] == WF_TOK_PP_PARAM && (tfl[tw - 1u] & BUSTER_WF_PP_PARAM_STR) == 0u)
                     {
@@ -9631,6 +9898,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             p += step;
         }
 
+        if (!aborted && in_va_opt)
+        {
+            wf_fail_cold(eng, "missing ')' after identifier");
+            aborted = true;
+        }
         if (!aborted && is_func)
         {
             for (uint32_t i = tstart; i < tw; i += 1u)
@@ -20130,12 +20402,14 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     const bool use_batch_cache = def_hash != 0u;
     bool done = false;
     bool cache_hit = false;
-    if (use_batch_cache && wf_pp_batch_tmpl_lookup_cold(eng, mid, mac, mac_gen, def_hash))
+    if (use_batch_cache && (mac->flags & BUSTER_WF_MAC_VA_OPT) == 0u &&
+        wf_pp_batch_tmpl_lookup_cold(eng, mid, mac, mac_gen, def_hash))
     {
         done = true;
         cache_hit = true;
     }
-    if (!done && ((mac->mac_kind != WF_MAC_SINGLE && mac->mac_kind != WF_MAC_OBJECT && !is_func) ||
+    if (!done && ((mac->flags & BUSTER_WF_MAC_VA_OPT) != 0u ||
+                  (mac->mac_kind != WF_MAC_SINGLE && mac->mac_kind != WF_MAC_OBJECT && !is_func) ||
                   (is_func && (mac->param_count > 16u || wf_pp_mac_has_va_paste(eng, mac))) ||
                   (mac->mac_kind != WF_MAC_SINGLE && mac->tok_count > 1024u)))
     {
@@ -20596,7 +20870,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     {
         wf_pp_compile_tmpl_complex_cold(eng, mid, mac, mac_gen, NULL);
     }
-    if (use_batch_cache && !cache_hit)
+    if (use_batch_cache && !cache_hit && (mac->flags & BUSTER_WF_MAC_VA_OPT) == 0u)
     {
         wf_pp_batch_tmpl_store_cold(eng, mid, mac, def_hash);
     }
@@ -22848,7 +23122,7 @@ static uint32_t wf_pp_exec_mac_soa(
     if (!done)
     {
         mac = wf_pp_get_macro(eng, mid);
-        if (BUSTER_UNLIKELY(wf_pp_is_active_id(ctx, mac->ident_id)))
+        if (BUSTER_UNLIKELY((mac->flags & BUSTER_WF_MAC_VA_OPT) != 0u || wf_pp_is_active_id(ctx, mac->ident_id)))
         {
             done = true;
         }
