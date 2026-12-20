@@ -193,6 +193,56 @@ static bool file_contains(const char* path, const char* needle)
     return found;
 }
 
+static bool workflow_observer_paths(const char* workflow, char* executable, size_t executable_capacity,
+    char* invoked, size_t invoked_capacity, char* output, size_t output_capacity)
+{
+    char* text = slurp(workflow);
+    bool ok = false;
+    if (text != NULL)
+    {
+        regex_t expression;
+        static const char pattern[] =
+            "tools/ci/nightly-observe\\.c -o \"([^\"\n]+)\"\n[ \t]*\"([^\"\n]+)\" \"([^\"\n]+)\"";
+        if (regcomp(&expression, pattern, REG_EXTENDED | REG_NEWLINE) == 0)
+        {
+            regmatch_t matches[4];
+            if (regexec(&expression, text, 4, matches, 0) == 0 &&
+                matches[1].rm_so >= 0 && matches[2].rm_so >= 0 && matches[3].rm_so >= 0)
+            {
+                const regmatch_t* groups[3] = { &matches[1], &matches[2], &matches[3] };
+                char* destinations[3] = { executable, invoked, output };
+                size_t capacities[3] = { executable_capacity, invoked_capacity, output_capacity };
+                ok = true;
+                for (size_t i = 0; i < 3; i += 1)
+                {
+                    size_t length = (size_t)(groups[i]->rm_eo - groups[i]->rm_so);
+                    ok = ok && length > 0 && length < capacities[i];
+                    if (ok)
+                    {
+                        memcpy(destinations[i], text + groups[i]->rm_so, length);
+                        destinations[i][length] = 0;
+                    }
+                }
+            }
+            regfree(&expression);
+        }
+        free(text);
+    }
+    return ok;
+}
+
+static bool runner_temp_path(const char* path, char* output, size_t capacity, const char* runner_temp)
+{
+    static const char prefix[] = "$RUNNER_TEMP/";
+    bool ok = strncmp(path, prefix, strlen(prefix)) == 0;
+    if (ok)
+    {
+        int length = snprintf(output, capacity, "%s/%s", runner_temp, path + strlen(prefix));
+        ok = length > 0 && (size_t)length < capacity;
+    }
+    return ok;
+}
+
 static bool regex_matches(const char* text, const char* pattern)
 {
     regex_t expression;
@@ -978,6 +1028,64 @@ int main(int argc, char** argv)
     expect_file_contains(workflow, "actions: read", "observer must read Actions evidence");
     expect_file_not_matching(workflow, "actions: write|contents: write|runs-on:.*self-hosted|workflow_run:|needs:.*(prepare|window)",
         "observer depends on coordinator or can mutate work");
+    char workflow_executable[PATH_MAX];
+    char workflow_invoked[PATH_MAX];
+    char workflow_output[PATH_MAX];
+    if (!workflow_observer_paths(workflow, workflow_executable, sizeof(workflow_executable),
+            workflow_invoked, sizeof(workflow_invoked), workflow_output, sizeof(workflow_output)))
+    {
+        fail("observer workflow compile and invocation paths are not parseable");
+    }
+    if (strcmp(workflow_executable, workflow_invoked) != 0)
+    {
+        fail("observer workflow does not invoke its compiled tool: %s", workflow_invoked);
+    }
+    size_t executable_length = strlen(workflow_executable);
+    size_t output_length = strlen(workflow_output);
+    if (strcmp(workflow_executable, workflow_output) == 0 ||
+        (executable_length > output_length && strncmp(workflow_executable, workflow_output, output_length) == 0 &&
+         workflow_executable[output_length] == '/') ||
+        (output_length > executable_length && strncmp(workflow_output, workflow_executable, executable_length) == 0 &&
+         workflow_output[executable_length] == '/'))
+    {
+        fail("observer executable path collides with its report output directory: %s", workflow_output);
+    }
+    char report_reference[PATH_MAX + 32];
+    int report_length = snprintf(report_reference, sizeof(report_reference), "%s/report.md", workflow_output);
+    if (report_length < 0 || (size_t)report_length >= sizeof(report_reference) || !file_contains(workflow, report_reference))
+    {
+        fail("observer workflow does not read its report from the output directory");
+    }
+    char runner_temp[PATH_MAX];
+    char workflow_tool_path[PATH_MAX];
+    char workflow_output_dir[PATH_MAX];
+    snprintf(runner_temp, sizeof(runner_temp), "%s/runner-temp", work);
+    if (!runner_temp_path(workflow_executable, workflow_tool_path, sizeof(workflow_tool_path), runner_temp) ||
+        !runner_temp_path(workflow_output, workflow_output_dir, sizeof(workflow_output_dir), runner_temp))
+    {
+        fail("observer workflow paths are not rooted at RUNNER_TEMP");
+    }
+    run_checked("mkdir -p '%s' && cp -- '%s' '%s' && : > '%s'", runner_temp, tool, workflow_tool_path, calls_path);
+    char workflow_log[PATH_MAX];
+    snprintf(workflow_log, sizeof(workflow_log), "%s/workflow-paths.log", work);
+    const char* environment_path = getenv("PATH");
+    int workflow_status = run(
+        "PATH='%s/sleeping:%s' FIXTURES='%s' CASE='complete' GITHUB_REPOSITORY=buster14a/buster "
+        "NIGHTLY_OBSERVE_GH='%s' NIGHTLY_OBSERVE_SINCE=2026-11-26 NIGHTLY_OBSERVE_NOW='%s' "
+        "NIGHTLY_OBSERVE_MAX_PAGES=1 NIGHTLY_OBSERVE_TEST_TOOL='%s' '%s' '%s' > '%s' 2>&1",
+        work, environment_path != NULL ? environment_path : "", fixtures, gh, snapshot_value, nightly,
+        workflow_tool_path, workflow_output_dir, workflow_log);
+    if (workflow_status != 0)
+    {
+        char* log = slurp(workflow_log);
+        fail("workflow-shaped observer invocation returned %d\n%s", workflow_status, log != NULL ? log : "");
+    }
+    char workflow_report[PATH_MAX];
+    snprintf(workflow_report, sizeof(workflow_report), "%s/report.md", workflow_output_dir);
+    if (!nonempty_file(workflow_report))
+    {
+        fail("workflow-shaped observer invocation left no report");
+    }
     char* workflow_text = slurp(workflow);
     if (workflow_text == NULL || count_occurrences(workflow_text, "timezone: Europe/Madrid") != 3)
     {

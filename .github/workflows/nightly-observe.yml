@@ -64,8 +64,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_OBSERVE_SINCE: ${{ inputs.since || '2026-11-07' }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-observe.c -o "$RUNNER_TEMP/nightly-observe"
-          "$RUNNER_TEMP/nightly-observe" "$RUNNER_TEMP/nightly-observe"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly-observe.c -o "$RUNNER_TEMP/nightly-observe-bin"
+          "$RUNNER_TEMP/nightly-observe-bin" "$RUNNER_TEMP/nightly-observe"
       - name: Publish independent cycle verdicts
         if: always()
         run: |
