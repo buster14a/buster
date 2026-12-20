@@ -291,10 +291,13 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign* 
                 }
                 if (name.length > 12 && memcmp(name.pointer, ".init_array.", 12) == 0)
                 {
-                    // The link's priorities are in the atoms' order, after record 0.
+                    // The link's priorities are in the atoms' order, after record 0, and borrow the name's digits.
                     prioritized += 1;
+                    const LinkPriorityRef* priority = prioritized < link->priorities.count ? &link->priorities.priority[prioritized] : 0;
+                    const uint64_t digits = name.length - 12;
                     priorities_agree = priorities_agree && prioritized < link->priorities.count && link->priorities.atom[prioritized] == atom &&
-                                       link->priorities.priority[prioritized] == (uint32_t)strtoul(name.pointer + 12, 0, 10);
+                                       priority->length == digits && priority->flags == 0 && priority->digits != 0 &&
+                                       memcmp(priority->digits, name.pointer + 12, digits) == 0;
                 }
                 matched += object->name_matches != 0 ? 1 : 0;
                 foreign_test_expect(tally, named && (object->name_matches == 0 || object->name_matches[section] == expected), "the header pass keeps what a section's name matches", name.pointer);

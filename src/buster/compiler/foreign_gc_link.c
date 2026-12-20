@@ -800,7 +800,9 @@ static ForeignLinkResult foreign_gc_link_copy(ForeignLink* output, const Foreign
     for (uint32_t i = 1; result.error == FOREIGN_LINK_ERROR_NONE && i < original->priorities.count; i += 1)
     {
         const AtomId atom = state->atoms[original->priorities.atom[i]];
-        if (atom != 0 && !link_add_priority(link, atom, original->priorities.priority[i]))
+        const LinkPriorityRef priority = original->priorities.priority[i];
+        if (atom != 0 && !link_add_priority_digits(link, atom, priority.digits, priority.length,
+                                                   (priority.flags & BUSTER_LINK_PRIORITY_COMPLEMENT) != 0))
         {
             result.error = FOREIGN_LINK_ERROR_LINK;
         }

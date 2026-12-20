@@ -69,7 +69,7 @@ static const ForeignLinkTestSource foreign_stack_test_sources[] = {
         .name = "fstack_retry_before",
         .text =
             ".text\n.globl fstack_retry\n.type fstack_retry,@function\nfstack_retry:\nret\n.size fstack_retry,.-fstack_retry\n"
-            ".section .init_array.65536,\"aw\",@init_array\n.balign 8\n.quad 0\n"
+            ".section .init_array.1x,\"aw\",@init_array\n.balign 8\n.quad 0\n"
             ".section .note.GNU-stack,\"x\",@progbits\n",
     },
     {
@@ -77,7 +77,7 @@ static const ForeignLinkTestSource foreign_stack_test_sources[] = {
         .text =
             ".text\n.globl fstack_retry\n.type fstack_retry,@function\nfstack_retry:\nret\n.size fstack_retry,.-fstack_retry\n"
             ".section .note.GNU-stack,\"x\",@progbits\n"
-            ".section .init_array.65536,\"aw\",@init_array\n.balign 8\n.quad 0\n",
+            ".section .init_array.1x,\"aw\",@init_array\n.balign 8\n.quad 0\n",
     },
 };
 
@@ -439,8 +439,8 @@ static void foreign_stack_test_case(ForeignTestTally* tally, const char* directo
     arena_pop_to(arena, saved);
 }
 
-// A priority outside the importer's range is detected after the vector batch records the stack marker. Scalar
-// retry must clear that speculative metadata, then retain only requests preceding the failing section in order.
+// A malformed priority name is detected after the vector batch records the stack marker. Scalar retry must clear that
+// speculative metadata, then retain only requests preceding the failing section in order.
 static void foreign_stack_test_retry(ForeignTestTally* tally, const char* directory, bool before, Arena* arena)
 {
     const uint64_t saved = arena->length;
@@ -458,18 +458,18 @@ static void foreign_stack_test_retry(ForeignTestTally* tally, const char* direct
             Foreign foreign;
             foreign_run(&foreign, &command, foreign_test_lanes[l], 0);
             char detail[128];
-            snprintf(detail, sizeof(detail), "invalid priority %s stack, %s on %u lanes", before ? "before" : "after",
+            snprintf(detail, sizeof(detail), "malformed priority %s stack, %s on %u lanes", before ? "before" : "after",
                      path == 0 ? "exact" : "vector", foreign_test_lanes[l]);
             const bool resolved = foreign.failure.error == FOREIGN_ERROR_NONE && foreign.object_count == 2;
             foreign_test_expect(tally, resolved, "resolve section retry fixture", detail);
             if (resolved)
             {
                 const ForeignObject* input = &foreign.objects[1];
-                const uint32_t priority = foreign_stack_test_section(input, ".init_array.65536");
+                const uint32_t priority = foreign_stack_test_section(input, ".init_array.1x");
                 const uint32_t stack = foreign_stack_test_section(input, ".note.GNU-stack");
                 foreign_test_expect(tally, priority != 0 && stack != 0 && (priority < stack) == before &&
                                     priority / BUSTER_IMPORT_BATCH == stack / BUSTER_IMPORT_BATCH,
-                                    "place the invalid priority and request in one vector batch", detail);
+                                    "place the malformed priority and request in one vector batch", detail);
                 ImportObject objects[2] = { 0 };
                 ForeignLink converted = {
                     .objects = objects,

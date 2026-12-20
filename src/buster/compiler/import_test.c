@@ -187,7 +187,10 @@ static bool import_test_same_tables(const Link* a, const Link* b)
     result = result && a->priorities.count == b->priorities.count;
     for (uint32_t entry = 1; result && entry < a->priorities.count; entry += 1)
     {
-        result = a->priorities.atom[entry] == b->priorities.atom[entry] && a->priorities.priority[entry] == b->priorities.priority[entry];
+        const LinkPriorityRef* x = &a->priorities.priority[entry];
+        const LinkPriorityRef* y = &b->priorities.priority[entry];
+        result = a->priorities.atom[entry] == b->priorities.atom[entry] && x->length == y->length && x->flags == y->flags &&
+                 (x->length == 0 || (x->digits != 0 && y->digits != 0 && memcmp(x->digits, y->digits, x->length) == 0));
     }
     return result;
 }
@@ -1161,11 +1164,16 @@ static void import_test_object_check(ImportTestTally* tally, const ImportTestObj
               object.group_sections[groups[0].first + 1] == IMPORT_TEST_RELA_GROUP_DATA;
     grouped = grouped && import_test_name_is((const uint8_t*)groups[1].signature.pointer, (uint32_t)groups[1].signature.length, ".stapsdt.base") &&
               groups[1].comdat && groups[1].count == 1 && object.group_sections[groups[1].first] == IMPORT_TEST_BASE;
-    // The priorities, by atom: .init_array.00101's, then .fini_array.42's.
+    // The priorities, by atom: .init_array.00101's, then .fini_array.42's, each its name's digits.
     const LinkPriorities* priorities = &link.priorities;
+    const LinkPriorityRef* init_priority_ref = imported && priorities->count == 3 ? &priorities->priority[1] : 0;
+    const LinkPriorityRef* fini_priority_ref = imported && priorities->count == 3 ? &priorities->priority[2] : 0;
+    const bool init_priority_ok = init_priority_ref != 0 && init_priority_ref->length == 5 && init_priority_ref->flags == 0 &&
+                                  init_priority_ref->digits != 0 && memcmp(init_priority_ref->digits, "00101", 5) == 0;
+    const bool fini_priority_ok = fini_priority_ref != 0 && fini_priority_ref->length == 2 && fini_priority_ref->flags == 0 &&
+                                  fini_priority_ref->digits != 0 && memcmp(fini_priority_ref->digits, "42", 2) == 0;
     const bool prioritized = imported && priorities->count == 3 && priorities->atom[1] == object.section_atoms[IMPORT_TEST_INIT_PRIORITY] &&
-                             priorities->priority[1] == BUSTER_IMPORT_TEST_INIT_PRIORITY && priorities->atom[2] == object.section_atoms[IMPORT_TEST_FINI_PRIORITY] &&
-                             priorities->priority[2] == BUSTER_IMPORT_TEST_FINI_PRIORITY;
+                             init_priority_ok && priorities->atom[2] == object.section_atoms[IMPORT_TEST_FINI_PRIORITY] && fini_priority_ok;
     if (result.error != IMPORT_ERROR_NONE && tally->failures < BUSTER_IMPORT_TEST_REPORTED)
     {
         printf("  %s: %s: ", tally->check, what);
@@ -1653,11 +1661,11 @@ static bool import_test_objects(Arena* arena)
         const uint64_t init_priority = f->headers[IMPORT_TEST_INIT_PRIORITY];
         const ImportResult init_unsupported = import_test_result(IMPORT_ERROR_UNSUPPORTED, init_priority, IMPORT_TEST_INIT_PRIORITY, 0, 0, SHT_INIT_ARRAY);
         import_test_case(&tally, o, f, "a priority past 65535", init_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_PRIORITY_HIGH],
-                         init_unsupported, arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         import_test_case(&tally, o, f, "a priority with a letter", init_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_PRIORITY_LETTER],
                          init_unsupported, arena);
         import_test_case(&tally, o, f, "a priority of six digits", init_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_PRIORITY_DIGITS],
-                         init_unsupported, arena);
+                         import_test_result(IMPORT_ERROR_NONE, 0, 0, 0, 0, 0), arena);
         const uint64_t fini_priority = f->headers[IMPORT_TEST_FINI_PRIORITY];
         import_test_case(&tally, o, f, "a priority without digits", fini_priority + offsetof(Elf64_Shdr, sh_name), 4, f->spare_names[IMPORT_TEST_NAME_PRIORITY_EMPTY],
                          import_test_result(IMPORT_ERROR_UNSUPPORTED, fini_priority, IMPORT_TEST_FINI_PRIORITY, 0, 0, SHT_FINI_ARRAY), arena);
@@ -1901,7 +1909,7 @@ static bool import_test_stack(Arena* arena)
         ImportTestSection sections[4] = { 0 };
         const uint32_t invalid = first == 0 ? 1 : 2;
         const uint32_t note = first == 0 ? 2 : 1;
-        sections[invalid] = import_test_section(".init_array.65536", SHT_INIT_ARRAY, SHF_ALLOC | SHF_WRITE, 8, 8, 0, 0, 0, 0);
+        sections[invalid] = import_test_section(".init_array.1x", SHT_INIT_ARRAY, SHF_ALLOC | SHF_WRITE, 8, 8, 0, 0, 0, 0);
         sections[note] = import_test_section(".note.GNU-stack", SHT_PROGBITS, SHF_EXECINSTR, 1, 0, 0, 0, 0, 0);
         sections[3] = import_test_section(".comment", SHT_PROGBITS, 0, 1, 0, 0, 0, 0, 0);
         ImportTestFile file;
@@ -3719,8 +3727,9 @@ static ImportTestFile import_test_names_last(const ImportTestFile* base, Arena* 
 // PLTOFF64 now read as fixups of the new kinds where the reader refused the type before (#4948), and the
 // small-field kinds and GOT32 read as fixups too (#5030), and the TLSDESC kinds read as fixups (#4944), and a
 // writable+executable section reads unsupported (#5022), a non-alloc section carrying defined symbols
-// keeps its atom (#5069), and .preinit_array sections read as contents (#5027).
-#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x489f9b8d46c5aa33ull
+// keeps its atom (#5069), and .preinit_array sections read as contents (#5027), and init/fini array priorities are
+// arbitrary-length decimal digit slices (#5580).
+#define BUSTER_IMPORT_TEST_OBJECT_MUTATIONS_DIGEST 0x7a162066ed658605ull
 // How many records of each table a changed object gets room for when import_object_capacity can't count them.
 #define BUSTER_IMPORT_TEST_OBJECT_ROOM 4096
 
@@ -3790,8 +3799,11 @@ static uint64_t import_test_object_digest(ImportResult result, const Link* link,
         digest = import_test_mix(digest, link->priorities.count);
         for (uint32_t entry = 1; entry < link->priorities.count; entry += 1)
         {
+            const LinkPriorityRef* priority = &link->priorities.priority[entry];
             digest = import_test_mix(digest, link->priorities.atom[entry]);
-            digest = import_test_mix(digest, link->priorities.priority[entry]);
+            digest = import_test_mix(digest, priority->length);
+            digest = import_test_mix(digest, priority->flags);
+            digest = import_test_mix(digest, priority->length != 0 ? link_hash(priority->digits, priority->length) : 0);
         }
         digest = import_test_mix(digest, object->section_count);
         for (uint32_t section = 0; section < object->section_count; section += 1)

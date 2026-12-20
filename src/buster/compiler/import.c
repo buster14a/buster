@@ -18,8 +18,9 @@
 //     bytes, which the caller keeps for as long as the link and lets the link write: an executable patches atoms in
 //     place. Unallocated sections, notes and .sframe are dropped: GCC 16's crt objects have an .sframe, which lld copies
 //     and GNU ld merges, and which the representation has no class for (libc.a's .gnu.warning.* and .note.stapsdt go
-//     too). An init or fini array's .init_array.N or .fini_array.N gets priority N (link_add_priority), as a
-//     legacy .ctors.N/.dtors.N gets 65535-N in its array class (#5028; the conversion reverses their entries).
+//     too). An init or fini array's .init_array.N or .fini_array.N gets priority N of any decimal length
+//     (link_add_priority_digits), as a legacy .ctors.N/.dtors.N gets 65535-N in its array class (#5028; the
+//     conversion reverses their entries).
 //     A SHT_PREINIT_ARRAY section's entries keep link order in the preinit class, with no priorities (buster#5027).
 //     SHT_REL sections are unsupported.
 //   - Groups (libc.a's DW.ref.__gcc_personality_v0 and .stapsdt.base are COMDAT): each becomes an ImportGroup with
@@ -1112,37 +1113,37 @@ static const uint8_t import_section_pattern_masks[IMPORT_PATTERNS][BUSTER_IMPORT
     [IMPORT_PATTERN_NOTE] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".note") - 1),
 };
 
-// A section without an init or fini array's priority.
-#define BUSTER_IMPORT_NO_PRIORITY UINT32_MAX
-
-// An init or fini array's priority from its section's name: none for `base` itself (.init_array), N for base.N with N
-// of 1 to 5 decimal digits up to 65535 (GCC's .init_array.00101, clang's .init_array.101), and false for any other name.
-static bool import_array_priority(String8 name, const char* base, uint32_t* priority)
+// An init or fini array's priority from its section's name: no priority for `base` itself (.init_array), digits for
+// base.N with N any decimal length (GCC's .init_array.00101, clang's .init_array.101), and false for any other name.
+// Legacy .ctors.N/.dtors.N keep the supported range up to 65535 for 65535-N.
+static bool import_array_priority(String8 name, const char* base, bool complement, LinkPriorityRef* priority)
 {
     const uint64_t length = strlen(base);
     bool result = import_starts_with(name, base);
-    uint32_t value = 0;
-    *priority = BUSTER_IMPORT_NO_PRIORITY;
+    *priority = (LinkPriorityRef){ 0 };
     if (result && name.length > length)
     {
         const uint64_t digits = name.length - length - 1;
-        result = name.pointer[length] == '.' && digits >= 1 && digits <= 5;
-        for (uint64_t i = 0; result && i < digits; i += 1)
+        result = name.pointer[length] == '.' && digits >= 1 && digits <= UINT32_MAX;
+        if (result)
         {
-            const char digit = name.pointer[length + 1 + i];
-            result = digit >= '0' && digit <= '9';
-            value = value * 10 + (uint32_t)(digit - '0');
+            priority->digits = (const uint8_t*)name.pointer + length + 1;
+            priority->length = (uint32_t)digits;
+            priority->flags = complement ? BUSTER_LINK_PRIORITY_COMPLEMENT : 0;
+            result = link_priority_digits_valid(priority->digits, priority->length, complement);
         }
-        result = result && value <= UINT16_MAX;
-        *priority = result ? value : BUSTER_IMPORT_NO_PRIORITY;
+        if (!result)
+        {
+            *priority = (LinkPriorityRef){ 0 };
+        }
     }
     return result;
 }
 
 // The class lld would give an input section's output section, from its type, flags and name, or
 // BUSTER_LINK_CLASS_NONE for one that is dropped (a group's own SHT_GROUP section among them); *supported is false for
-// one that can't be imported, and *priority is an init or fini array's priority, or BUSTER_IMPORT_NO_PRIORITY.
-static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool* supported, uint32_t* priority)
+// one that can't be imported, and *priority is an init or fini array's priority (no digits for an unnumbered array).
+static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool* supported, LinkPriorityRef* priority)
 {
     const uint64_t flags = header->sh_flags;
     const uint32_t type = header->sh_type;
@@ -1150,7 +1151,7 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     const bool contents = type == SHT_PROGBITS || type == SHT_NOBITS || type == SHT_INIT_ARRAY || type == SHT_FINI_ARRAY || type == SHT_PREINIT_ARRAY || type == SHT_X86_64_UNWIND;
     uint8_t result = BUSTER_LINK_CLASS_NONE;
     *supported = true;
-    *priority = BUSTER_IMPORT_NO_PRIORITY;
+    *priority = (LinkPriorityRef){ 0 };
     if ((flags & SHF_EXCLUDE) != 0)
     {
         result = BUSTER_LINK_CLASS_NONE;
@@ -1181,24 +1182,22 @@ static uint8_t import_section_class(const Elf64_Shdr* header, String8 name, bool
     // as priority 65535-N by SORT_BY_INIT_PRIORITY. The conversion reverses their entries (foreign_link.c).
     else if ((type == SHT_PROGBITS || type == SHT_INIT_ARRAY) && import_section_family(name, import_section_patterns[IMPORT_PATTERN_CTORS]))
     {
-        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_CTORS], priority);
-        *priority = *priority == BUSTER_IMPORT_NO_PRIORITY ? *priority : UINT16_MAX - *priority;
+        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_CTORS], true, priority);
         result = BUSTER_LINK_CLASS_INIT_ARRAY;
     }
     else if ((type == SHT_PROGBITS || type == SHT_FINI_ARRAY) && import_section_family(name, import_section_patterns[IMPORT_PATTERN_DTORS]))
     {
-        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_DTORS], priority);
-        *priority = *priority == BUSTER_IMPORT_NO_PRIORITY ? *priority : UINT16_MAX - *priority;
+        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_DTORS], true, priority);
         result = BUSTER_LINK_CLASS_FINI_ARRAY;
     }
     else if (type == SHT_INIT_ARRAY)
     {
-        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_INIT_ARRAY], priority);
+        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_INIT_ARRAY], false, priority);
         result = BUSTER_LINK_CLASS_INIT_ARRAY;
     }
     else if (type == SHT_FINI_ARRAY)
     {
-        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_FINI_ARRAY], priority);
+        *supported = import_array_priority(name, import_section_patterns[IMPORT_PATTERN_FINI_ARRAY], false, priority);
         result = BUSTER_LINK_CLASS_FINI_ARRAY;
     }
     else if (type == SHT_PREINIT_ARRAY)
@@ -1413,7 +1412,7 @@ static BUSTER_MAYBE_UNUSED ImportResult import_sections(Link* link, const Import
         const uint64_t header_offset = elf->section_offset + (uint64_t)index * sizeof(Elf64_Shdr);
         String8 name = { 0 };
         bool supported = true;
-        uint32_t priority = BUSTER_IMPORT_NO_PRIORITY;
+        LinkPriorityRef priority = { 0 };
         const bool named = import_section_name(elf, &header, &name);
         const uint8_t class = named ? import_section_class(&header, name, &supported, &priority) : BUSTER_LINK_CLASS_NONE;
         const uint64_t alignment = header.sh_addralign == 0 ? 1 : header.sh_addralign;
@@ -1437,7 +1436,9 @@ static BUSTER_MAYBE_UNUSED ImportResult import_sections(Link* link, const Import
             const bool kept = discarded == 0 || discarded[index] == 0;
             const AtomId atom = zero_fill_matches && kept ? link_add_atom(link, class, (uint8_t)alignment_log2, header.sh_size, section_bytes, unit) : 0;
             const bool sectioned = atom != 0 && (!import_section_name_is_kept(name) || link_set_atom_section(link, atom, name));
-            const bool prioritized = sectioned && (priority == BUSTER_IMPORT_NO_PRIORITY || link_add_priority(link, atom, priority));
+            const bool prioritized = sectioned && (priority.digits == 0 ||
+                                                   link_add_priority_digits(link, atom, priority.digits, priority.length,
+                                                                            (priority.flags & BUSTER_LINK_PRIORITY_COMPLEMENT) != 0));
             if (kept ? atom == 0 || !prioritized : !zero_fill_matches)
             {
                 result = import_fail(zero_fill_matches ? IMPORT_ERROR_LINK : IMPORT_ERROR_UNSUPPORTED, header_offset);
@@ -2635,7 +2636,7 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
         class = _mm512_mask_mov_epi64(class, (__mmask8)(left & merged_strings), _mm512_set1_epi64(BUSTER_LINK_CLASS_STRINGS));
         const uint32_t zero_fill = (tls | data) & nobits;
         uint32_t prioritized = 0;
-        uint32_t priorities[BUSTER_IMPORT_BATCH] = { 0 };
+        LinkPriorityRef priorities[BUSTER_IMPORT_BATCH] = { 0 };
         uint32_t classless = 0;
         uint32_t kept = active;
         if (!fast_skip)
@@ -2660,11 +2661,7 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
                                    (init_arrays >> lane & 1) != 0 ? import_section_patterns[IMPORT_PATTERN_INIT_ARRAY] :
                                                                    import_section_patterns[IMPORT_PATTERN_FINI_ARRAY];
                 String8 name = { 0 };
-                const bool numbered = import_section_name(elf, &header, &name) && import_array_priority(name, base, &priorities[lane]);
-                if (numbered && (ctor || dtor) && priorities[lane] != BUSTER_IMPORT_NO_PRIORITY)
-                {
-                    priorities[lane] = UINT16_MAX - priorities[lane];
-                }
+                const bool numbered = import_section_name(elf, &header, &name) && import_array_priority(name, base, ctor || dtor, &priorities[lane]);
                 numberless |= numbered ? 0 : 1u << lane;
             }
             classless = active & (unsupported | no_contents | read_only_nobits | mismatched | numberless);
@@ -2742,7 +2739,9 @@ static bool import_vector_sections_mode(Link* link, const ImportElf* elf, uint32
                 String8 name = { 0 };
                 const AtomId atom = at + (AtomId)__builtin_popcount(kept & ((1u << lane) - 1));
                 bool taken = import_section_name(elf, &header, &name) && ((named_atoms >> lane & 1) == 0 || link_set_atom_section(link, atom, name));
-                taken = taken && ((prioritized >> lane & 1) == 0 || link_add_priority(link, atom, priorities[lane]));
+                taken = taken && ((prioritized >> lane & 1) == 0 ||
+                                  link_add_priority_digits(link, atom, priorities[lane].digits, priorities[lane].length,
+                                                           (priorities[lane].flags & BUSTER_LINK_PRIORITY_COMPLEMENT) != 0));
                 if (!taken)
                 {
                     // The sections before it stay, and their atoms.

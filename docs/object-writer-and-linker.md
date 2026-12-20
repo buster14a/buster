@@ -1736,10 +1736,11 @@ link of the same object runs, and with `--cross-check` as lld's.
   takes it as it takes `CALL_GOT`. A chunk boundary never splits a sequence,
   which starts before its fixup's field.
 - **Prioritized arrays** (`.init_array.N` and `.fini_array.N`, from the
-  priorities table): their atoms go first in their sections, by priority and
-  in id order for equal ones, as GNU ld and lld put them, then the others in
-  id order. The count leaves them out of the buckets, and lane 0 places them
-  after the other lanes' atoms by a stable radix sort.
+  priorities table, N any decimal value with leading zeros ignored): their
+  atoms go first in their sections, by priority and in id order for equal
+  ones, as GNU ld and lld put them, then the unnumbered ones in id order. The
+  count leaves them out of the buckets, and lane 0 places them after the other
+  lanes' atoms by a stable merge sort.
 - **Names:** besides the arrays' bounds and `_GLOBAL_OFFSET_TABLE_`, the
   linker defines the names `libc.a`'s startup looks for: `__ehdr_start` and
   `__executable_start` (the ELF header), `__preinit_array_start` and
@@ -1785,10 +1786,10 @@ programs (one lane, medians of 41 runs):
   kind anyway. The accesses are few: none in the generated programs or in
   hello; the decimal program, which reaches the most, has 47, in five atoms,
   whose 340 fixups the patch takes in 0.89 µs of its 125 µs write.
-- **The arrays' sort** is lane 0's, before the chunks: a stable radix sort of
-  the prioritized entries, three passes of eight bits. The static runtime's
-  2,622 members have two, and a program a few: the priorities program's six
-  take 0.24 µs of its 99.5 µs write.
+- **The arrays' sort** is lane 0's, before the chunks: a stable merge sort of
+  the prioritized entries. The static runtime's 2,622 members have two, and a
+  program a few: the priorities program's six take well under a microsecond of
+  its write.
 
 `benchmark-executable` writes the generated programs bound against the
 static runtime as static executables, with the static ones without libc and
@@ -4915,7 +4916,7 @@ Where the decisions stand:
 | A static executable's IFUNCs and stubs (the writer's count) | the fixups' targets, against tens of IFUNCs | a filter by two hashes in four registers, 16 targets at a time: one hash took a 46th of them for IFUNCs (done: count 1,309 against 1,588 µs for 2.35 million fixups; "The static executable with libc") |
 | Relaxing general- and local-dynamic TLS accesses | a compare and a copy per access | scalar, in the patch's path for the other kinds: the most a test program has is 47 accesses, whose five atoms' patching takes 0.89 µs of a 125 µs write |
 | Every executable's loads and calls through the GOT that relax (the count, and the patch) | which of a link's reads of slots may relax, and which targets need a slot | compares of 64 kinds and addends find the candidates, marked in a bitset of their own that the reduction ANDs with the relaxable symbols 64 at a time (those a symbols' pass finds 64 at a time from the source and type columns, or a PIE's RELATIVE bitset); each is rewritten in the patch's path for the other kinds, a byte or two (done: the count 2.01 against 2.40 ms with gathers of the bitset's words for 180,000 workers; "The static PIE" and "GOT relaxation in every executable") |
-| Ordering prioritized init and fini arrays | a few entries | scalar on lane 0, a stable radix sort: six entries take 0.24 µs of a 99.5 µs write |
+| Ordering prioritized init and fini arrays | a few entries | scalar on lane 0, a stable merge sort: the static runtime has two entries and a program a few |
 | Decompressing foreign objects' zlib debug sections (DEFLATE) | each code's table lookup, which waits for the one before: a stream is one chain | scalar within a stream, the streams over the lanes, costliest first; the fast loop keeps its state in registers, takes up to three literals per refill and leaves codes past 11 bits to a cold function (done: SQLite's shell at `-g`, the DWARF's build 6.84 against 9.68 ms on one lane; "Foreign executables, as built") |
 | Their Adler-32 | arithmetic | 64 bytes at a time, `vpsadbw` for the bytes' sums and `vpdpbusd` for the weighted ones (done; its byte-loop twin was deleted by #2924) |
 | Applying foreign debug relocations | each relocation's symbol, its section's place and the link's symbol | 8 at a time with one gather from a table of what each object's symbols mean, scatters for the fields and compresses for the writer's records, the exact pass for a batch with an `R_X86_64_NONE` or a refused relocation: four dependent gathers per batch were barely faster than the exact pass (1.30 against 1.41 ms), and plain stores in lane order lost to the scatters (done: 0.96 against 1.40 ms for SQLite's uncompressed DWARF). The check's batch takes fields out of order as any others (our own objects' `.rela.debug_info` has one, #4353: 118 ticks a batch one at a time, 28 in the batch), with the last field's end in a register between batches and read from the records (0.971 to 1.006 of the check before on sections of 1 to 4,096 relocations). A rare batch's rules as masks over its lanes lost where it is short (40 ticks against 14 for one relocation and 27 for two, ahead from four), so it stays one at a time |

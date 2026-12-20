@@ -361,7 +361,8 @@ and `runtime.c`'s search:
   `.comment`), every kind of symbol (an IFUNC and absolute ones among them)
   and every relocation type the representation has, out of order, with
   `R_X86_64_NONE` and addends past int32, a COMDAT group and prioritized init
-  and fini arrays: each section, symbol, fixup, group and priority imported
+  and fini arrays, whose `.init_array.N`/`.fini_array.N` priorities can be any
+  decimal length: each section, symbol, fixup, group and priority imported
   exactly, the atoms' bytes in place in the file; among them `GOTPCRELX` and
   `REX_GOTPCRELX` relocations on a `call`, a `jmp` and a `mov` through the GOT,
   which import as `CALL_GOT` and `LOAD_GOT`, and on a `push`, an `add` and a

@@ -220,7 +220,10 @@ static void foreign_gc_link_test_structure(ForeignTestTally* tally, const Foreig
         for (uint32_t p = 1; ordered && p < priorities->count; p += 1)
         {
             const AtomId atom = priorities->atom[p];
-            ordered = atom != 0 && atom < output->link.atoms.count && priorities->priority[p] == (p == 1 ? 123 : 456) &&
+            const LinkPriorityRef* priority = &priorities->priority[p];
+            const char* digits = p == 1 ? "123" : "456";
+            ordered = atom != 0 && atom < output->link.atoms.count && priority->length == 3 && priority->flags == 0 &&
+                      priority->digits != 0 && memcmp(priority->digits, digits, 3) == 0 &&
                       output->link.atoms.class[atom] == (p == 1 ? BUSTER_LINK_CLASS_INIT_ARRAY : BUSTER_LINK_CLASS_FINI_ARRAY);
         }
         foreign_test_expect(tally, ordered, "array priorities retain their order and compact atom IDs", 0);
@@ -254,7 +257,10 @@ static bool foreign_gc_link_test_same(const Foreign* foreign, const ForeignLink*
                 left->link.priorities.count == right->link.priorities.count;
     for (uint32_t p = 1; same && p < left->link.priorities.count; p += 1)
     {
-        same = left->link.priorities.atom[p] == right->link.priorities.atom[p] && left->link.priorities.priority[p] == right->link.priorities.priority[p];
+        const LinkPriorityRef* x = &left->link.priorities.priority[p];
+        const LinkPriorityRef* y = &right->link.priorities.priority[p];
+        same = left->link.priorities.atom[p] == right->link.priorities.atom[p] && x->length == y->length && x->flags == y->flags &&
+               (x->length == 0 || (x->digits != 0 && y->digits != 0 && memcmp(x->digits, y->digits, x->length) == 0));
     }
     for (uint32_t id = 1; same && id < foreign->object_count; id += 1)
     {
