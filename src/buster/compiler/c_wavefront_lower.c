@@ -27845,6 +27845,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     wf_apply_pragma_pack(eng, datas[p++]);
                     continue;
                 }
+                if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_ASM))
+                {
+                    p = wf_fail_file_scope_asm_cold(eng, p, count);
+                    continue;
+                }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_EXTENSION))
                 {
                     p += 1u;
