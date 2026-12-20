@@ -1043,7 +1043,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->syms = (WfObjSym*)wf_slab_alloc(ds, (uint64_t)eng->sym_cap * sizeof(WfObjSym), 64u);
         eng->sym_remap = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->sym_cap * sizeof(uint32_t), 64u);
         eng->struct_fields = (WfStructField*)wf_slab_alloc(ds, (uint64_t)eng->struct_field_cap * sizeof(WfStructField), 64u);
-        eng->pp_tmpl_buf = (WfFlatTok*)wf_slab_alloc(med_s, (uint64_t)2048u * sizeof(WfFlatTok), 64u);
+        eng->pp_tmpl_buf = (WfFlatSoA*)wf_slab_alloc(med_s, 2u * (uint64_t)sizeof(WfFlatSoA), 64u);
         // Each pool's second half holds its entries' spellings (eng->i64_src, eng->f64_src, #5448).
         eng->i64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * 2u * sizeof(uint64_t), 64u);
         eng->i64_src = eng->i64_pool + BUSTER_WF_MAX_I64_POOL;

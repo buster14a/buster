@@ -1572,6 +1572,10 @@ struct WfStreamInit
 #define BUSTER_WF_EXPR_STACK_CAP 512u
 #define BUSTER_WF_CAST_STACK_CAP 128u
 
+#define BUSTER_WF_FLAT_MAX 1024u
+#define BUSTER_WF_FLAT_PAD 64u
+#define BUSTER_WF_FLAT_CAP (BUSTER_WF_FLAT_MAX + BUSTER_WF_FLAT_PAD)
+
 typedef struct WfFlatTok WfFlatTok;
 struct WfFlatTok
 {
@@ -1581,6 +1585,17 @@ struct WfFlatTok
     uint8_t pad;
     uint32_t hs_mask;
     uint32_t data;
+};
+
+typedef struct WfFlatSoA WfFlatSoA;
+struct WfFlatSoA
+{
+    uint8_t kind[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
+    uint8_t len[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
+    uint8_t flags[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
+    uint8_t pad[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
+    uint32_t hs_mask[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
 };
 
 typedef struct WfPhase2State WfPhase2State;
@@ -1991,7 +2006,7 @@ struct WfEngine
     uint32_t pp_bc_cap;
     uint32_t pp_bc_used;
     struct WfMacFast* mac_fast_id;
-    WfFlatTok* pp_tmpl_buf;
+    WfFlatSoA* pp_tmpl_buf;
     WfPhase2State pp_p2_state;
     bool hdr_rec_active;
     bool batch_mode;
