@@ -140,10 +140,17 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc)
         {
-            iters = (uint32_t)strtoul(argv[++i], NULL, 10);
-            if (iters == 0u)
+            const char* const is = argv[++i];
+            char* end = NULL;
+            const unsigned long v = strtoul(is, &end, 10);
+            if (is[0] == '\0' || end == NULL || *end != '\0' || v == 0ul || v > 1000000ul)
             {
-                iters = 1u;
+                fprintf(stderr, "wf_opt_b2_test: invalid --iters '%s' (expected 1..1000000)\n", is);
+                arg_ok = false;
+            }
+            else
+            {
+                iters = (uint32_t)v;
             }
         }
         else if (strcmp(argv[i], "--only-fn") == 0 && i + 1 < argc)
@@ -175,9 +182,37 @@ int main(int argc, char** argv)
 
     if (arg_ok && dump_path == NULL)
     {
-        fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all] "
+        fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all|ra] "
                         "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] [--quiet]\n");
         arg_ok = false;
+    }
+    if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
+    {
+        fprintf(stderr, "wf_opt_b2_test: --only-fn requires a non-empty function name\n");
+        arg_ok = false;
+    }
+    if (arg_ok && dump_mop_path != NULL)
+    {
+        if (dump_mop_path[0] == '\0')
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop requires a non-empty output path\n");
+            arg_ok = false;
+        }
+        else if (load_only)
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop is incompatible with --load-only\n");
+            arg_ok = false;
+        }
+        else if ((kernel_mask & WF_B2_K_RA) == 0u)
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop requires --kernel all or ra\n");
+            arg_ok = false;
+        }
+        else if (iters != 1u)
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop is incompatible with --iters %u (requires --iters 1)\n", iters);
+            arg_ok = false;
+        }
     }
 
     size_t bin_len = 0u;
@@ -246,12 +281,13 @@ int main(int argc, char** argv)
 
                 WfOptMopDumpWriter mop_wr;
                 bool writing_mop = false;
-                if (dump_mop_path != NULL && (kernel_mask & WF_B2_K_RA) != 0u)
+                if (dump_mop_path != NULL)
                 {
                     writing_mop = wf_b2_mop_writer_begin(&mop_wr, &mod);
                     all_ok = writing_mop;
                 }
 
+                uint32_t matched_fns = 0u;
                 for (uint32_t fi = 0u; fi < mod.func_count && all_ok && err.ok; fi += 1u)
                 {
                     const WfOptFunc* const fn = &mod.funcs[fi];
@@ -259,6 +295,7 @@ int main(int argc, char** argv)
                     {
                         continue;
                     }
+                    matched_fns += 1u;
                     WfOptB2FuncOut out;
                     memset(&out, 0, sizeof(out));
 
@@ -310,7 +347,13 @@ int main(int argc, char** argv)
                             (int)sym->name_len, mod.str_pool + sym->name_off, err.bb_idx, err.item_idx, err.msg);
                     all_ok = false;
                 }
-                else if (all_ok)
+                else if (all_ok && only_fn != NULL && matched_fns == 0u)
+                {
+                    fprintf(stderr, "wf_opt_b2_test: --only-fn '%s' matched no function in '%s'\n", only_fn, dump_path);
+                    all_ok = false;
+                }
+
+                if (all_ok)
                 {
                     if (!quiet)
                     {
@@ -320,7 +363,11 @@ int main(int argc, char** argv)
                     {
                         size_t wbytes = 0u;
                         all_ok = wf_b2_mop_writer_finish(&mop_wr, dump_mop_path, &wbytes);
-                        if (all_ok && !quiet)
+                        if (!all_ok)
+                        {
+                            fprintf(stderr, "wf_opt_b2_test: failed to write WFMOP1 '%s'\n", dump_mop_path);
+                        }
+                        else if (!quiet)
                         {
                             printf("dumped WFMOP1 -> %s (%zu B)\n", dump_mop_path, wbytes);
                         }
@@ -335,7 +382,7 @@ int main(int argc, char** argv)
             {
                 WfOptMopDumpWriter mop_wr;
                 bool writing_mop = false;
-                if (dump_mop_path != NULL && (kernel_mask & WF_B2_K_RA) != 0u && iters == 1u)
+                if (dump_mop_path != NULL)
                 {
                     writing_mop = wf_b2_mop_writer_begin(&mop_wr, &mod);
                     all_ok = writing_mop;
@@ -344,6 +391,7 @@ int main(int argc, char** argv)
                 if (all_ok)
                 {
                     uint64_t sink = 0u;
+                    uint32_t matched_fns = 0u;
                     const uint64_t t0 = b2_now_ns();
                     for (uint32_t it = 0u; it < iters && all_ok; it += 1u)
                     {
@@ -354,6 +402,10 @@ int main(int argc, char** argv)
                             {
                                 continue;
                             }
+                            if (it == 0u)
+                            {
+                                matched_fns += 1u;
+                            }
                             WfOptB2FuncOut out;
                             all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, kernel_mask, false, &out);
                             sink += out.pmop_count + out.edge_mop_count + out.live_inst_count;
@@ -362,6 +414,12 @@ int main(int argc, char** argv)
                                 wf_b2_mop_writer_add_func(&mop_wr, fn, &out);
                             }
                         }
+                    }
+                    if (all_ok && only_fn != NULL && matched_fns == 0u)
+                    {
+                        fprintf(stderr, "wf_opt_b2_test: --only-fn '%s' matched no function in '%s'\n", only_fn,
+                                dump_path);
+                        all_ok = false;
                     }
                     const double ms = (double)(b2_now_ns() - t0) / 1e6 / (double)iters;
                     if (!quiet && all_ok)
@@ -375,7 +433,11 @@ int main(int argc, char** argv)
                 {
                     size_t wbytes = 0u;
                     all_ok = wf_b2_mop_writer_finish(&mop_wr, dump_mop_path, &wbytes);
-                    if (all_ok && !quiet)
+                    if (!all_ok)
+                    {
+                        fprintf(stderr, "wf_opt_b2_test: failed to write WFMOP1 '%s'\n", dump_mop_path);
+                    }
+                    else if (!quiet)
                     {
                         printf("dumped WFMOP1 -> %s (%zu B)\n", dump_mop_path, wbytes);
                     }

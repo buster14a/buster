@@ -1565,12 +1565,17 @@ static bool wf_b2_mop_writer_begin(WfOptMopDumpWriter* wr, const WfOptModule* mo
     wr->hdr.magic0 = BUSTER_WF_MOP_BIN_MAGIC0;
     wr->hdr.magic1 = BUSTER_WF_MOP_BIN_MAGIC1;
     wr->hdr.version = BUSTER_WF_MOP_BIN_VERSION;
-    wr->hdr.func_count = mod->func_count;
+    wr->hdr.func_count = 0u;
     wr->hdr.sym_count = mod->sym_count;
     wr->hdr.str_used = mod->str_used;
     wf_b2_mop_writer_append(wr, &wr->hdr, sizeof(wr->hdr));
     wf_b2_mop_writer_append(wr, mod->syms, (size_t)mod->sym_count * sizeof(WfOptSymbol));
     wf_b2_mop_writer_append(wr, mod->str_pool, (size_t)mod->str_used);
+    if (!wr->ok)
+    {
+        free(wr->buf);
+        memset(wr, 0, sizeof(*wr));
+    }
     return wr->ok;
 }
 
@@ -1587,6 +1592,7 @@ static void wf_b2_mop_writer_add_func(WfOptMopDumpWriter* wr, const WfOptFunc* f
         fh.spill_slot_count = out->spill_slot_count;
         fh.frame_bytes = out->frame_bytes;
         fh.flags = fn->flags;
+        wr->hdr.func_count += 1u;
         wr->hdr.total_blocks += fn->block_count;
         wr->hdr.total_pmops += out->pmop_count;
         wr->hdr.total_edge_mops += out->edge_mop_count;
@@ -1613,8 +1619,9 @@ static bool wf_b2_mop_writer_finish(WfOptMopDumpWriter* wr, const char* path, si
         if (fp != NULL)
         {
             const size_t n = fwrite(wr->buf, 1u, wr->used, fp);
-            fclose(fp);
-            if (n == wr->used)
+            const bool write_ok = (n == wr->used) && (ferror(fp) == 0);
+            const int close_rc = fclose(fp);
+            if (write_ok && close_rc == 0)
             {
                 *out_bytes = wr->used;
                 ok = true;
