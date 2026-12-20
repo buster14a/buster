@@ -326,11 +326,17 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
     {
         WfOptMopDumpWriter wr_nv;
         WfOptMopDumpWriter wr_v;
+        memset(&wr_nv, 0, sizeof(wr_nv));
+        memset(&wr_v, 0, sizeof(wr_v));
         const bool wr_ok = wf_b2_mop_writer_begin(&wr_nv, &mod) && wf_b2_mop_writer_begin(&wr_v, &mod);
         bool all_ok = wr_ok;
         WfOptB2VerifyErr err;
         memset(&err, 0, sizeof(err));
         err.ok = true;
+        if (!wr_ok)
+        {
+            fprintf(stderr, "wf_opt_b2_test: self-test WFMOP1 writer initialization failed\n");
+        }
 
         // Saved edge-move streams for fn 0 (ord01) to assert exact ordinal swap against fn 1 (ord10).
         WfOptPhysMop fn0_e0[16];
@@ -351,6 +357,10 @@ static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
             {
                 wf_b2_mop_writer_add_func(&wr_nv, fn, &out_nv);
                 all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, WF_B2_K_ALL, true, &out_v);
+            }
+            if (!all_ok)
+            {
+                wf_b2v_fail(&err, fi, 0u, 0u, "SelfTest-Run", "wf_b2_soa_run_func returned false (arena/cap OOM)");
             }
             if (all_ok)
             {
