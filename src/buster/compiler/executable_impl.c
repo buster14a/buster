@@ -424,6 +424,11 @@ BUSTER_INLINE FixupId executable_patch_mixed(ExecutablePatch patch, uint8_t* byt
         const SymbolId target = patch.targets[i];
         const int32_t addend = patch.addends[i];
         const bool relaxed = patch.relaxed != 0 && target == patch.relaxed;
+        if (relaxed && executable_relaxed_call(&patch, atom_begin, i))
+        {
+            // The TLS access's relaxation consumed this call and wrote the whole sequence.
+            continue;
+        }
         if ((kind == BUSTER_LINK_FIXUP_CALL || kind == BUSTER_LINK_FIXUP_PC32) && !relaxed)
         {
             const uint32_t value = patch.reference[target] + (uint32_t)addend - (address + offset);
@@ -4053,27 +4058,28 @@ static uint32_t executable_bound_bucket(const LinkAtoms* atoms, AtomId atom, con
 }
 
 // A priority belongs to an init or fini array atom. Each class occupies one bucket, both retain input
-// order within their bucket, and init precedes fini. Compact the remapped entries in that order.
-static void executable_remap_priorities(LinkPriorities* priorities, const AtomId* new_id, AtomId init_end, AtomId* fini_atoms, uint16_t* fini_priorities)
+// order within their bucket, and init precedes fini. Compact the remapped entries in that order: there are a few,
+// so each moves with its atom.
+static void executable_remap_priorities(LinkPriorities* priorities, const AtomId* new_id, AtomId init_end, AtomId* fini_atoms, LinkPriorityRef* fini_priorities)
 {
     uint32_t init = 1;
     uint32_t fini = 0;
-    for (uint64_t first = 1; first < priorities->count; first += 8)
+    for (uint32_t entry = 1; entry < priorities->count; entry += 1)
     {
-        const uint64_t count = priorities->count - first;
-        const __mmask8 valid = count >= 8 ? 0xff : (__mmask8)((1u << count) - 1);
-        const __m512i old = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(valid, priorities->atom + first));
-        const __m256i atom = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), valid, old, new_id, sizeof(*new_id));
-        const __m128i priority = _mm_maskz_loadu_epi16(valid, priorities->priority + first);
-        const __mmask8 inits = _mm256_mask_cmplt_epu32_mask(valid, atom, _mm256_set1_epi32((int)init_end));
-        const __mmask8 finis = valid ^ inits;
-        // The init stream only overwrites entries already loaded. Append the saved fini stream after it.
-        _mm256_mask_compressstoreu_epi32(priorities->atom + init, inits, atom);
-        _mm_mask_compressstoreu_epi16(priorities->priority + init, inits, priority);
-        _mm256_mask_compressstoreu_epi32(fini_atoms + fini, finis, atom);
-        _mm_mask_compressstoreu_epi16(fini_priorities + fini, finis, priority);
-        init += (uint32_t)__builtin_popcount(inits);
-        fini += (uint32_t)__builtin_popcount(finis);
+        const AtomId atom = new_id[priorities->atom[entry]];
+        const LinkPriorityRef priority = priorities->priority[entry];
+        if (atom < init_end)
+        {
+            priorities->atom[init] = atom;
+            priorities->priority[init] = priority;
+            init += 1;
+        }
+        else
+        {
+            fini_atoms[fini] = atom;
+            fini_priorities[fini] = priority;
+            fini += 1;
+        }
     }
     if (fini != 0)
     {
@@ -4384,6 +4390,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         uint32_t* order = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atoms->count);
         uint32_t* current = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atoms->count);
         uint32_t* buckets = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atoms->count);
+        LinkPriorityRef* fini_priorities = BUSTER_ARENA_PUSH_ARRAY(arena, LinkPriorityRef, link->priorities.count);
         uint32_t* group_bucket = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, group_count);
         uint32_t* starts = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, keys);
         uint8_t* bound = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, atoms->count);
@@ -4392,7 +4399,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         uint64_t* group_end = bound_tail != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, BUSTER_EXECUTABLE_BUCKETS) : 0;
         AtomId* last_marked = group_end != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, BUSTER_EXECUTABLE_BUCKETS) : 0;
         uint32_t* last_group = last_marked != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, BUSTER_EXECUTABLE_BUCKETS) : 0;
-        fits = by_group != 0 && order != 0 && current != 0 && buckets != 0 && group_bucket != 0 && starts != 0 && bound != 0 &&
+        fits = by_group != 0 && order != 0 && current != 0 && buckets != 0 && fini_priorities != 0 && group_bucket != 0 && starts != 0 && bound != 0 &&
                bound_pad != 0 && bound_tail != 0 && group_end != 0 && last_marked != 0 && last_group != 0;
         if (fits)
         {
@@ -4597,7 +4604,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             }
             // The scatter advanced each bucket cursor to its exclusive end. The permutation and bucket scratch are free.
             const uint32_t init_bucket = executable_bucket(BUSTER_LINK_CLASS_INIT_ARRAY, BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2);
-            executable_remap_priorities(&link->priorities, by_group, starts[init_bucket], current, (uint16_t*)buckets);
+            executable_remap_priorities(&link->priorities, by_group, starts[init_bucket], current, fini_priorities);
             shared->bound = bound;
             shared->bound_pad = bound_pad;
             shared->bound_tail = bound_tail;
@@ -6792,12 +6799,22 @@ static Range64 executable_written_pieces(const ExecutableLayout* layout)
     return result;
 }
 
+// Whether priority entry `left` precedes `right`: its array (init before fini), then its numeric priority.
+static bool executable_priority_before(const LinkPriorities* priorities, const LinkAtoms* atoms, uint32_t left, uint32_t right)
+{
+    const uint32_t left_array = executable_array_index(atoms->class[priorities->atom[left]]);
+    const uint32_t right_array = executable_array_index(atoms->class[priorities->atom[right]]);
+    bool result = left_array != right_array ? left_array < right_array
+                                            : link_priority_compare(&priorities->priority[left], &priorities->priority[right]) < 0;
+    return result;
+}
+
 // Lane 0: the prioritized init and fini array atoms (link->priorities), which the lanes' runs leave out. Each array's go
 // first in its section, as GNU ld and lld put .init_array.N and .fini_array.N before .init_array and .fini_array: by
-// priority, and in id order for equal ones (a stable LSD radix sort of the entries, 8 bits a pass over the array's
-// index above the priority), one after another from ExecutableLayout.prioritized_address, with their pieces from
-// prioritized_piece. One lane sorts them: a program has a few (two of the static runtime's 2,622 members have one, and
-// each constructor a program gives a priority). Returns false if the arena has no room for the sort.
+// priority, and in id order for equal ones (a stable bottom-up merge sort of the entries by array and priority), one
+// after another from ExecutableLayout.prioritized_address, with their pieces from prioritized_piece. One lane sorts
+// them: a program has a few (two of the static runtime's 2,622 members have one, and each constructor a program gives a
+// priority). Returns false if the arena has no room for the sort.
 static bool executable_place_prioritized(Link* link, const ExecutableLayout* layout, ExecutablePiece* placed, Arena* arena)
 {
     const LinkPriorities* priorities = &link->priorities;
@@ -6811,24 +6828,28 @@ static bool executable_place_prioritized(Link* link, const ExecutableLayout* lay
     {
         from[e] = e + 1;
     }
-    for (uint32_t pass = 0; result && count != 0 && pass < 3; pass += 1)
+    for (uint64_t width = 1; result && width < count; width <<= 1)
     {
-        uint32_t starts[257] = { 0 };
-        const uint32_t shift = 8 * pass;
-        for (uint32_t e = 0; e < count; e += 1)
+        for (uint64_t start = 0; start < count; start += 2 * width)
         {
-            const uint32_t key = executable_array_index(atoms->class[priorities->atom[from[e]]]) << 16 | priorities->priority[from[e]];
-            starts[(key >> shift & 0xff) + 1] += 1;
-        }
-        for (uint32_t digit = 0; digit < 256; digit += 1)
-        {
-            starts[digit + 1] += starts[digit];
-        }
-        for (uint32_t e = 0; e < count; e += 1)
-        {
-            const uint32_t key = executable_array_index(atoms->class[priorities->atom[from[e]]]) << 16 | priorities->priority[from[e]];
-            to[starts[key >> shift & 0xff]] = from[e];
-            starts[key >> shift & 0xff] += 1;
+            const uint32_t left = (uint32_t)start;
+            const uint32_t middle = (uint32_t)(start + width < count ? start + width : count);
+            const uint32_t end = (uint32_t)(start + 2 * width < count ? start + 2 * width : count);
+            uint32_t l = left;
+            uint32_t r = middle;
+            uint32_t out = left;
+            while (l < middle && r < end)
+            {
+                to[out++] = executable_priority_before(priorities, atoms, from[r], from[l]) ? from[r++] : from[l++];
+            }
+            while (l < middle)
+            {
+                to[out++] = from[l++];
+            }
+            while (r < end)
+            {
+                to[out++] = from[r++];
+            }
         }
         uint32_t* swapped = from;
         from = to;

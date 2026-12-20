@@ -226,7 +226,9 @@ static ForeignLinkResult foreign_unwind_dedup_link_copy(ForeignUnwindDedupLink* 
     }
     for (uint32_t i = 1; result.error == FOREIGN_LINK_ERROR_NONE && i < before->priorities.count; i += 1)
     {
-        if (!link_add_priority(after, plan->atoms[before->priorities.atom[i]], before->priorities.priority[i]))
+        const LinkPriorityRef priority = before->priorities.priority[i];
+        if (!link_add_priority_digits(after, plan->atoms[before->priorities.atom[i]], priority.digits, priority.length,
+                                     (priority.flags & BUSTER_LINK_PRIORITY_COMPLEMENT) != 0))
         {
             result.error = FOREIGN_LINK_ERROR_LINK;
         }

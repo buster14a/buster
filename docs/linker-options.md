@@ -28,8 +28,10 @@ GNU ld gives `-R FILE` the `--just-symbols` meaning and only treats a directory
 as `--rpath`; lld treats `-R` as an alias for `--rpath`. Buster accepts `-R` for
 a path that is absent or a directory, and refuses an existing non-directory so
 that the GNU form is never silently reinterpreted. Use `-rpath` when the
-runtime search path contains a file-like name. Static executables and static
-PIEs have no dynamic loader, so they refuse runtime paths.
+runtime search path contains a file-like name. Static executables have no
+dynamic section and emit no runtime path tag; static PIEs accept the option
+and may retain the tag in `.dynamic`, but have no dynamic loader to interpret
+it. GNU ld and lld behave the same way.
 
 Entry selection does not convert a C function into a process-entry ABI. A
 custom entry must implement that ABI.
@@ -59,8 +61,9 @@ when no path is wanted.
 
 [`link-foreign`](foreign-driver.md) takes these options with its other input
 and output options. Runtime paths apply to dynamic PIE and shared-library
-output. It refuses them for static executables and static PIE, which have no
-dynamic loader to interpret the path.
+output. Static executables emit no runtime path tag; static PIEs accept the
+option and may retain the tag without an interpreter or dynamic loader to
+interpret it, as GNU ld and lld do.
 
 `ExecutableDynamic.runpath` is a borrowed bounded slice retained until writing
 finishes. A null pointer with zero length means no tag; a non-null pointer with

@@ -93,6 +93,7 @@ typedef enum ForeignDriverTestFixture
     FOREIGN_DRIVER_TEST_GROUP_CHECK,
     FOREIGN_DRIVER_TEST_GROUP_GC,
     FOREIGN_DRIVER_TEST_CTORS,
+    FOREIGN_DRIVER_TEST_INIT_PRIORITIES,
     FOREIGN_DRIVER_TEST_SMALLRELOC,
     FOREIGN_DRIVER_TEST_SMALLRELOC_END,
     FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
@@ -380,6 +381,52 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
                 ".section .ctors,\"aw\",@progbits\n.quad fnA\n.quad fnB\n"
                 ".section .dtors,\"aw\",@progbits\n.quad fnX\n.quad fnY\n"
                 ".data\nbuf:\n.space 8\npos:\n.quad 0\nexpect:\n.ascii \"PIBAyx\"\n"
+                ".section .note.GNU-stack,\"\",@progbits\n",
+    },
+    // .init_array and .fini_array priorities of any decimal value (#5580): _start walks both arrays and exits 42
+    // only in numeric order, leading zeros ignored and the unnumbered arrays last ("ABCDEFGHabcde"); 9 before 10 and
+    // 100 before 65535 distinguish numeric from lexicographic order.
+    [FOREIGN_DRIVER_TEST_INIT_PRIORITIES] = {
+        .name = "fdriver_init_priorities",
+        .text = ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
+                "lea __init_array_start(%rip),%rbx\nlea __init_array_end(%rip),%rcx\n"
+                "1:\ncmp %rcx,%rbx\njae 2f\ncall *(%rbx)\nadd $8,%rbx\njmp 1b\n"
+                "2:\nlea __fini_array_start(%rip),%rbx\nlea __fini_array_end(%rip),%rcx\n"
+                "3:\ncmp %rcx,%rbx\njae 4f\ncall *(%rbx)\nadd $8,%rbx\njmp 3b\n"
+                "4:\nlea buf(%rip),%rsi\nlea expect(%rip),%rdi\nmov $13,%ecx\n"
+                "5:\ntest %ecx,%ecx\njz 6f\nmov (%rsi),%al\ncmp %al,(%rdi)\njne 7f\ninc %rsi\ninc %rdi\ndec %ecx\njmp 5b\n"
+                "6:\nmov $42,%edi\njmp 8f\n"
+                "7:\nmov $1,%edi\n"
+                "8:\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
+                ".section .text.init_priorities_fns,\"ax\",@progbits\n"
+                "fnA:\nmovb $65,%al\njmp fn_out\n"
+                "fnB:\nmovb $66,%al\njmp fn_out\n"
+                "fnC:\nmovb $67,%al\njmp fn_out\n"
+                "fnD:\nmovb $68,%al\njmp fn_out\n"
+                "fnE:\nmovb $69,%al\njmp fn_out\n"
+                "fnF:\nmovb $70,%al\njmp fn_out\n"
+                "fnG:\nmovb $71,%al\njmp fn_out\n"
+                "fnH:\nmovb $72,%al\njmp fn_out\n"
+                "fna:\nmovb $97,%al\njmp fn_out\n"
+                "fnb:\nmovb $98,%al\njmp fn_out\n"
+                "fnc:\nmovb $99,%al\njmp fn_out\n"
+                "fnd:\nmovb $100,%al\njmp fn_out\n"
+                "fne:\nmovb $101,%al\n"
+                "fn_out:\nlea buf(%rip),%r8\nmov pos(%rip),%r9\nmov %al,(%r8,%r9)\nincq pos(%rip)\nret\n"
+                ".section .init_array.9,\"aw\",@init_array\n.quad fnA\n"
+                ".section .init_array.10,\"aw\",@init_array\n.quad fnB\n"
+                ".section .init_array.000000000000000000000100,\"aw\",@init_array\n.quad fnC\n"
+                ".section .init_array.65535,\"aw\",@init_array\n.quad fnD\n"
+                ".section .init_array.65537,\"aw\",@init_array\n.quad fnE\n"
+                ".section .init_array.70000,\"aw\",@init_array\n.quad fnF\n"
+                ".section .init_array.999999999999999999999999999999999999,\"aw\",@init_array\n.quad fnG\n"
+                ".section .init_array,\"aw\",@init_array\n.quad fnH\n"
+                ".section .fini_array.9,\"aw\",@fini_array\n.quad fna\n"
+                ".section .fini_array.10,\"aw\",@fini_array\n.quad fnb\n"
+                ".section .fini_array.65537,\"aw\",@fini_array\n.quad fnc\n"
+                ".section .fini_array.70000,\"aw\",@fini_array\n.quad fnd\n"
+                ".section .fini_array,\"aw\",@fini_array\n.quad fne\n"
+                ".data\nbuf:\n.space 16\npos:\n.quad 0\nexpect:\n.ascii \"ABCDEFGHabcde\"\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
     // The small-field and GOT32 relocations (#5030): _start exits 42 only if every field holds its value.
@@ -2224,8 +2271,29 @@ static void foreign_driver_test_dynamic(ForeignTestTally* tally, const char* dir
                             "PIE defaults to shared library with different result from same-name archive", name);
     }
     {
-        char* static_arguments[] = { (char*)"-static", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_CALL] };
-        foreign_driver_test_invoke(tally, directory, "static_rpath_refused", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), false, 0, arena);
+        // -rpath on a static link matches GNU ld and lld (#5612): a static executable has no dynamic section or tag,
+        // while a static PIE accepts it and may retain the tag with no interpreter to use it.
+        char* static_arguments[] = { (char*)"-static", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_START] };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "static_rpath_ignored", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), true, 42, arena);
+        foreign_driver_test_structure(tally, linked, ET_EXEC, (String8){ 0 }, "static_rpath_ignored");
+        const ExecutableTestImage static_image = executable_test_image_of(linked, ET_EXEC);
+        foreign_test_expect(tally, static_image.valid && executable_test_segment(&static_image, PT_DYNAMIC) == 0,
+                            "a static executable has no dynamic section or runtime search path", "static_rpath_ignored");
+        char* static_pie_arguments[] = { (char*)"-static", (char*)"-pie", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_START] };
+        const String8 static_pie = foreign_driver_test_invoke(tally, directory, "static_pie_rpath_ignored", "-o", static_pie_arguments, BUSTER_ARRAY_LENGTH(static_pie_arguments), true, 42, arena);
+        foreign_driver_test_structure(tally, static_pie, ET_DYN, (String8){ 0 }, "static_pie_rpath_ignored");
+        const DynamicTestImage pie_image = dynamic_test_image(static_pie);
+        uint64_t pie_runpath = 0;
+        const Elf64_Shdr* pie_strings = dynamic_test_section(&pie_image, ".dynstr");
+        bool pie_interpreted = false;
+        for (uint32_t p = 0; pie_image.valid && p < pie_image.header->e_phnum; p += 1)
+        {
+            pie_interpreted = pie_interpreted || pie_image.program_headers[p].p_type == PT_INTERP;
+        }
+        const bool pie_tagged = pie_image.valid && dynamic_test_tag(&pie_image, DT_RUNPATH, &pie_runpath) && pie_strings != 0 &&
+                                pie_runpath + sizeof("$ORIGIN") <= pie_strings->sh_size &&
+                                memcmp(pie_image.file.pointer + pie_strings->sh_offset + pie_runpath, "$ORIGIN", sizeof("$ORIGIN")) == 0;
+        foreign_test_expect(tally, pie_tagged && !pie_interpreted, "a static PIE keeps the runtime search-path tag with no interpreter", "static_pie_rpath_ignored");
         char* file_arguments[] = { (char*)"-pie", (char*)"-R", files->objects[FOREIGN_DRIVER_TEST_CALL] };
         foreign_driver_test_invoke(tally, directory, "just_symbols_refused", "-o", file_arguments, BUSTER_ARRAY_LENGTH(file_arguments), false, 0, arena);
     }
@@ -3718,6 +3786,29 @@ static void foreign_driver_test_ctors(ForeignTestTally* tally, const char* direc
             files->objects[FOREIGN_DRIVER_TEST_CTORS],
         };
         foreign_driver_test_invoke(tally, directory, "ctors_pie", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+    }
+}
+
+// .init_array and .fini_array priorities of any decimal length (#5580), including an unnumbered array last;
+// linked with no transformation, on one lane and under section GC.
+static void foreign_driver_test_init_priorities(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
+{
+    static const char* const names[] = { "init_priorities", "init_priorities_one_lane", "init_priorities_gc" };
+    for (uint32_t mode = 0; mode < BUSTER_ARRAY_LENGTH(names); mode += 1)
+    {
+        char* arguments[4];
+        uint32_t count = 0;
+        if (mode == 1)
+        {
+            arguments[count++] = (char*)"--lanes=1";
+        }
+        else if (mode == 2)
+        {
+            arguments[count++] = (char*)"--gc-sections";
+        }
+        arguments[count++] = files->objects[FOREIGN_DRIVER_TEST_INIT_PRIORITIES];
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, names[mode], "-o", arguments, count, true, 42, arena);
+        foreign_driver_test_structure(tally, bytes, ET_EXEC, (String8){ 0 }, names[mode]);
     }
 }
 
@@ -7638,7 +7729,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
 
 // A static input may define __tls_get_addr as an ordinary function. Its unwind/debug references, direct calls,
 // address and non-relaxable GOT slot must survive, while genuine GD/LD sequences still relax, even beside those
-// calls. The original freestanding TLS entry installs its own one-word TLS block and TCB, without a C runtime.
+// calls, through the PLT and GOT forms (the GOT form's call follows a TLSLD access's relaxation). The original
+// freestanding TLS entry installs its own one-word TLS block and TCB, without a C runtime.
 static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, bool cross_check, String8 interpreter, const ForeignTestSystem* system)
 {
     static const ForeignDriverTestSource sources[] = {
@@ -7667,7 +7759,7 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
                     "test %eax,%eax\njne 1f\n"
                     "data16 lea driver_tls_value@TLSGD(%rip),%rdi\n.value 0x6666\nrex64 call __tls_get_addr@PLT\n"
                     "cmpq $41,(%rax)\njne 1f\n"
-                    "lea driver_tls_value@TLSLD(%rip),%rdi\ncall __tls_get_addr@PLT\n"
+                    "lea driver_tls_value@TLSLD(%rip),%rdi\ncall *__tls_get_addr@GOTPCREL(%rip)\n"
                     "cmpq $41,driver_tls_value@DTPOFF(%rax)\njne 1f\n"
                     "mov $42,%edi\njmp 2f\n1: mov $1,%edi\n2: mov $60,%eax\nsyscall\n.size driver_tls_entry,.-driver_tls_entry\n"
                     ".section .tdata,\"awT\",@progbits\n.balign 8\n.type driver_tls_value,@tls_object\ndriver_tls_value:\n.quad 41\n.size driver_tls_value,8\n"
@@ -7881,6 +7973,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_execstack(&tally, directory, &files, arena);
         foreign_driver_test_plain_groups(&tally, directory, &files, arena);
         foreign_driver_test_ctors(&tally, directory, &files, arena);
+        foreign_driver_test_init_priorities(&tally, directory, &files, arena);
         foreign_driver_test_smallreloc(&tally, directory, &files, arena);
         foreign_driver_test_max_page(&tally, directory, &files, arena);
         foreign_driver_test_abi_tag(&tally, directory, &files, arena);

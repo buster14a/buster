@@ -1010,7 +1010,7 @@ static bool link_test_rules(void)
         link.fixups.target[link.fixups.count - 1] = shared[i].kind == BUSTER_LINK_FIXUP_TPOFF32 || shared[i].kind == BUSTER_LINK_FIXUP_GOTTPOFF ? variable : defined;
         link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_NONE, "link_check after retargeting", i);
     }
-    // Priorities: an init or fini array atom's each, after the atoms that have one, up to 65535.
+    // Priorities: an init or fini array atom's each, after the atoms that have one, of any decimal length.
     const AtomId init_array = link_add_atom(&link, BUSTER_LINK_CLASS_INIT_ARRAY, 3, 8, bytes, 0);
     const AtomId fini_array = link_add_atom(&link, BUSTER_LINK_CLASS_FINI_ARRAY, 3, 8, bytes, 0);
     const AtomId last_array = link_add_atom(&link, BUSTER_LINK_CLASS_INIT_ARRAY, 3, 8, bytes, 0);
@@ -1018,15 +1018,32 @@ static bool link_test_rules(void)
     link_test_expect(&tally, !link_add_priority(&link, 0, 1) && link_test_failed(&link, LINK_ERROR_ID), "a priority of atom 0", 0);
     link_test_expect(&tally, !link_add_priority(&link, link.atoms.count, 1) && link_test_failed(&link, LINK_ERROR_ID), "a priority of an atom that doesn't exist", 0);
     link_test_expect(&tally, !link_add_priority(&link, data, 1) && link_test_failed(&link, LINK_ERROR_RECORD), "a priority of an atom that isn't an array's", 0);
-    link_test_expect(&tally, !link_add_priority(&link, init_array, UINT16_MAX + 1) && link_test_failed(&link, LINK_ERROR_RECORD), "a priority past 65535", 0);
-    link_test_expect(&tally, link_add_priority(&link, init_array, UINT16_MAX), "an init array's priority", 0);
+    link_test_expect(&tally, link_add_priority(&link, init_array, UINT16_MAX + 1), "an init array's priority above 65535", 0);
     link_test_expect(&tally, !link_add_priority(&link, init_array, 1) && link_test_failed(&link, LINK_ERROR_RECORD), "a second priority of the same atom", 0);
     link_test_expect(&tally, link_add_priority(&link, fini_array, 0), "a fini array's priority", 0);
     link_test_expect(&tally, !link_add_priority(&link, last_array, 1) && link_test_failed(&link, LINK_ERROR_FULL), "a priority past the table", 0);
     const LinkPriorities* priorities = &link.priorities;
-    link_test_expect(&tally, priorities->count == 3 && priorities->atom[1] == init_array && priorities->priority[1] == UINT16_MAX && priorities->atom[2] == fini_array &&
-                         priorities->priority[2] == 0,
-                     "the refused priorities change nothing", priorities->count);
+    const LinkPriorityRef first_priority = priorities->priority[1];
+    const LinkPriorityRef second_priority = priorities->priority[2];
+    link_test_expect(&tally, priorities->count == 3 && priorities->atom[1] == init_array && first_priority.length == 5 &&
+                         first_priority.flags == 0 && first_priority.digits != 0 && memcmp(first_priority.digits, "65536", 5) == 0 &&
+                         priorities->atom[2] == fini_array && second_priority.length == 1 && second_priority.flags == 0 &&
+                         second_priority.digits != 0 && second_priority.digits[0] == '0',
+                     "the refused priorities change nothing and the accepted ones keep their digits", priorities->count);
+    static const uint8_t priority_padded[] = "000100";
+    static const uint8_t priority_plain[] = "100";
+    static const uint8_t priority_big[] = "999999999999999999999999999999999999";
+    static const uint8_t priority_bigger[] = "1000000000000000000000000000000000000";
+    static const uint8_t priority_complement[] = "65535";
+    const LinkPriorityRef padded_ref = { .digits = priority_padded, .length = sizeof(priority_padded) - 1 };
+    const LinkPriorityRef plain_ref = { .digits = priority_plain, .length = sizeof(priority_plain) - 1 };
+    const LinkPriorityRef big_ref = { .digits = priority_big, .length = sizeof(priority_big) - 1 };
+    const LinkPriorityRef bigger_ref = { .digits = priority_bigger, .length = sizeof(priority_bigger) - 1 };
+    const LinkPriorityRef complement_ref = { .digits = priority_complement, .length = sizeof(priority_complement) - 1, .flags = BUSTER_LINK_PRIORITY_COMPLEMENT };
+    link_test_expect(&tally, link_priority_compare(&padded_ref, &plain_ref) == 0 && link_priority_compare(&first_priority, &plain_ref) > 0 &&
+                         link_priority_compare(&big_ref, &bigger_ref) < 0 && link_priority_compare(&complement_ref, &plain_ref) < 0 &&
+                         link_priority_compare(&complement_ref, &second_priority) == 0,
+                     "priorities compare numerically at any length, ignoring leading zeros and complementing .ctors", 0);
     link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_NONE, "link_check of valid priorities", link.error);
     link.priorities.atom[2] = init_array;
     link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "link_check: priorities out of order", 0);
