@@ -116,6 +116,7 @@ digraph
 elide
 esc_range
 expr_depth
+float_init
 fold64
 fold_reloc
 gnu_field_designator
@@ -180,6 +181,7 @@ dense
 digraph
 elide
 expr_depth
+float_init
 fold64
 fold_reloc
 gnu_asm
@@ -224,8 +226,12 @@ stripes=$(nproc 2> /dev/null || echo 4)
 value_unit()
 {
     unit=$1
+    oracle_flags=
+    case "$unit" in
+        float_init) oracle_flags=-ffp-contract=off ;;
+    esac
     {
-        "$clang" -w -c "$(src "$unit")" -o "$out/$unit-clang.o" &&
+        "$clang" -w $oracle_flags -c "$(src "$unit")" -o "$out/$unit-clang.o" &&
             "$clang" -w -c "$here/${unit%_crlf}_main.c" -o "$out/$unit-main.o" &&
             "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang" &&
             "$out/$unit-clang" > "$out/$unit-clang.txt" &&
