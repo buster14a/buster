@@ -59,6 +59,13 @@
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
 # to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+# call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
+# types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
+# expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
+# kr_call.c checks old-style (K&R) function definitions after a call in the same unit: the call applies default
+# argument promotions, definitions keep their declared parameter types after queued functions flush, and promoted
+# float parameters are converted at entry both from SSE registers and from stack slots past the eighth FP argument
+# (#5614); checked at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
 # arguments, parameters inside and beside it, stringizing, pasting and placemarkers at its edges, spacing seen by a
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
@@ -130,6 +137,7 @@ brace_depth
 enum_scope
 enum_type
 call_abi
+call_conversion
 callee_save
 case_range
 char_const
@@ -161,6 +169,7 @@ holes
 if_depth
 init_arith
 init_string
+kr_call
 lazy_member
 line
 line_marker
@@ -208,6 +217,7 @@ array_param
 bitfield_promote
 brace_depth
 call_abi
+call_conversion
 callee_save
 char_const
 char_const_crlf
@@ -235,6 +245,7 @@ gnu_asm
 hide_chain
 init_arith
 init_string
+kr_call
 lazy_member
 line
 line_marker
