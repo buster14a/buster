@@ -118,6 +118,7 @@ esc_range
 expr_depth
 fold64
 fold_reloc
+gnu_field_designator
 gnu_asm
 hide_chain
 holes
@@ -1086,6 +1087,38 @@ if ! "$cc" -std=gnu17 -c -w "$here/gnu_asm.c" -o "$out/asm_ident/gnu_asm-wf.o" |
     echo "asm_ident: GNU mode asm keyword check failed"
     bad=$((bad + 1))
 fi
+# GNU old-style field designators (#5591): accepted in GNU modes, refused in strict C; C17 designators remain
+# accepted in every mode.
+printf 'struct GfdStrict { int a; int b[2]; };\nstruct GfdStrict gfd_strict = { b: { [1] = 7 }, a: 1 };\n' > "$out/old_designator.c"
+printf 'struct GfdStrictLocal { int a; int b[2]; };\nint gfd_strict_local(void) { struct GfdStrictLocal v = { b: { [0] = 3 }, a: 2 }; return v.a + v.b[0]; }\n' > "$out/old_designator_local.c"
+for mode in c99 c11 c17; do
+    for unit in old_designator old_designator_local; do
+        rm -f "$out/$unit.o"
+        if "$cc" -std=$mode -w -c "$out/$unit.c" -o "$out/$unit.o" > "$out/$unit.txt" 2>&1; then
+            echo "old_designator: GNU field: value compiled in strict -std=$mode ($unit)"
+            bad=$((bad + 1))
+        elif ! grep -q 'GNU old-style field designator' "$out/$unit.txt" || [ -e "$out/$unit.o" ]; then
+            echo "old_designator: strict -std=$mode refusal lacked its diagnostic or left an object ($unit)"
+            cat "$out/$unit.txt"
+            bad=$((bad + 1))
+        fi
+    done
+done
+for mode in gnu99 gnu11 gnu17; do
+    for unit in old_designator old_designator_local; do
+        if ! "$cc" -std=$mode -w -c "$out/$unit.c" -o "$out/$unit.o"; then
+            echo "old_designator: GNU field: value refused in -std=$mode ($unit)"
+            bad=$((bad + 1))
+        fi
+    done
+done
+printf 'struct GfdC17 { int a; int b[2]; };\nstruct GfdC17 gfd_c17 = { .b = { [1] = 7 }, .a = 1 };\nint gfd_c17_local(void) { struct GfdC17 v = { .a = 2, .b = { [0] = 4 } }; return v.a + v.b[0]; }\n' > "$out/c17_designator.c"
+for mode in c99 c11 c17 gnu99 gnu11 gnu17; do
+    if ! "$cc" -std=$mode -w -c "$out/c17_designator.c" -o "$out/c17_designator.o"; then
+        echo "c17_designator: .field/[index] initializer refused in -std=$mode"
+        bad=$((bad + 1))
+    fi
+done
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do
     (
