@@ -9,7 +9,7 @@
 //       3. #5525 Part 3 T1-T5 & vectorizer instructions: vfmadd231{ps,pd}, vpcompress{b,d,q} (T1S N=1/4/8!),
 //          vpcmpeq{b,d,q}, vpmovmskb, kmov{b,w,d,q}, vpshufb, vpermb, vpclmulqdq, pclmulqdq, BMI1/BMI2, SSE2.
 //       4. Independent external oracle parity via Clang/LLVM MC (.text byte-exact + Elf64_Rela exact),
-//          llvm-objdump -d -r decoded equivalence, llvm-readobj -r check, and 4 failing-control mutation tests.
+//          llvm-objdump -d -r decoded equivalence, llvm-readobj -r check, and 5 failing-control mutation tests.
 //       5. Real AVX-512 silicon execution of wide-displacement EVEX kernels (W^X mmap).
 //       6. Tail lengths 0..33, partition invariance, mprotect(PROT_NONE) guard-page input/output bounds,
 //          exact capacity checks, and deterministic WFEVEX1 + CRC32C fixture roundtrip / corruption checks.
@@ -333,7 +333,7 @@ static void wf_wt_build_full_corpus(WfWencFixtureBuf* fb)
         .disp = -16,
         .sym_idx = 0u,
     });
-    // RIP-relative (raw disp32 + symbolic R_X86_64_PC32 with -4 and imm8 -5 addends).
+    // RIP-relative (raw disp32 + symbolic R_X86_64_PC32 with -4, imm8 -5, and INT32_MIN/INT32_MAX signed 64-bit addends).
     wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VMOVDQU64_LOAD, WF_WENC_VL_512, 0u, false, false, 16u, 0u, false, 0u, -16, 0u));
     wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VMOVDQU64_LOAD, WF_WENC_VL_512, 0u, false, false, 16u, 0u, true, sym_ext_data, 0, 0u));
     wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VMOVDQU64_LOAD, WF_WENC_VL_256, 3u, true, false, 17u, 0u, true, sym_ext_data, 64, 0u));
@@ -341,6 +341,15 @@ static void wf_wt_build_full_corpus(WfWencFixtureBuf* fb)
     wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VPCLMULQDQ, WF_WENC_VL_512, 0u, false, false, 24u, 22u, true, sym_ext_crc, 128, 0x10u));
     wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VPCLMULQDQ, WF_WENC_VL_128, 0u, false, false, 2u, 1u, true, sym_ext_crc, -32, 0x01u));
     wf_wt_push(fb, wf_wt_make_rip(WF_WENC_PCLMULQDQ, WF_WENC_VL_128, 0u, false, false, 9u, 0u, true, sym_ext_crc, 16, 0x11u));
+    // Signed 32-bit displacement boundary cases whose biased ELF64 RELA addend falls outside int32_t (-0x80000004/-0x80000005/-0x80000001).
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_MOVUPS_LOAD, WF_WENC_VL_128, 0u, false, false, 0u, 0u, true, sym_ext_data, INT32_MIN, 0u));
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VMOVDQU64_LOAD, WF_WENC_VL_512, 0u, false, false, 16u, 0u, true, sym_ext_data, INT32_MIN, 0u));
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VMOVDQU64_LOAD, WF_WENC_VL_512, 0u, false, false, 17u, 0u, true, sym_ext_data, INT32_MIN + 3, 0u));
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VMOVDQU64_LOAD, WF_WENC_VL_512, 0u, false, false, 18u, 0u, true, sym_ext_data, INT32_MIN + 4, 0u));
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VPCLMULQDQ, WF_WENC_VL_512, 0u, false, false, 23u, 22u, true, sym_ext_crc, INT32_MIN, 0x11u));
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VPCLMULQDQ, WF_WENC_VL_512, 0u, false, false, 24u, 22u, true, sym_ext_crc, INT32_MIN + 4, 0x10u));
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_PCLMULQDQ, WF_WENC_VL_128, 0u, false, false, 9u, 0u, true, sym_ext_crc, INT32_MIN, 0x01u));
+    wf_wt_push(fb, wf_wt_make_rip(WF_WENC_VMOVDQU64_LOAD, WF_WENC_VL_512, 0u, false, false, 19u, 0u, true, sym_ext_data, INT32_MAX, 0u));
 
     // Group 3a: T1 (#4967) vfmadd231ps / vfmadd231pd (low & high regs, VL=128/256/512, disp8*N, disp32, {1toN}, k1..k7, {z}).
     for (uint8_t vl = 0u; vl < 3u; vl += 1u)
@@ -867,7 +876,7 @@ static bool wf_wt_compare_readobj(
 }
 
 // ---------------------------------------------------------------------------
-// Test Group 4b: 4 Failing-Control Mutation Checks
+// Test Group 4b: 5 Failing-Control Mutation Checks
 // ---------------------------------------------------------------------------
 
 static bool wf_wt_test_failing_controls(
@@ -903,7 +912,7 @@ static bool wf_wt_test_failing_controls(
                 off_evex_z = i + 3u;
             }
         }
-        if (off_disp8 == UINT32_MAX || off_evex_p0 == UINT32_MAX || off_evex_z == UINT32_MAX || reloc_count < 3u)
+        if (off_disp8 == UINT32_MAX || off_evex_p0 == UINT32_MAX || off_evex_z == UINT32_MAX || reloc_count < 7u)
         {
             fprintf(stderr, "[control] FAIL: could not locate target bytes for failing-control mutations\n");
             ok = false;
@@ -962,6 +971,21 @@ static bool wf_wt_test_failing_controls(
                 (objdump_bin[0] != '\0' && wf_wt_compare_objdump(objdump_bin, mut_obj, oracle_obj, tmp_dir, false)))
             {
                 fprintf(stderr, "[control] FAIL: flipped EVEX {z} zero-masking bit was not caught\n");
+                ok = false;
+            }
+        }
+
+        // Control 5: truncate INT32_MIN RIP relocation addend (-0x80000004) to int32_t (+0x7ffffffc).
+        if (ok)
+        {
+            memcpy(mut_rel, relocs, (size_t)reloc_count * sizeof(WfWideEncReloc));
+            mut_rel[6].addend = (int64_t)(int32_t)(uint32_t)mut_rel[6].addend;
+            if (!wf_wide_enc_write_elf(mut_obj, text, text_len, mut_rel, reloc_count, syms, sym_count) ||
+                wf_wt_compare_elf_objects(mut_obj, oracle_obj, false) ||
+                (objdump_bin[0] != '\0' && wf_wt_compare_objdump(objdump_bin, mut_obj, oracle_obj, tmp_dir, false)) ||
+                (readobj_bin[0] != '\0' && wf_wt_compare_readobj(readobj_bin, mut_obj, oracle_obj, tmp_dir, false)))
+            {
+                fprintf(stderr, "[control] FAIL: 32-bit truncated INT32_MIN RIP addend was not caught\n");
                 ok = false;
             }
         }
@@ -1692,6 +1716,69 @@ static bool wf_wt_test_negative_and_isa_gating(void)
     ok = ok && wf_wt_expect_status(&n_bad_reloc, BUSTER_WF_ISA_MASK_ZNVER5, WF_WENC_ERR_BAD_RELOC, "reloc on BASE");
     ok = ok && wf_wt_expect_status(&n_store_reg, BUSTER_WF_ISA_MASK_ZNVER5, WF_WENC_ERR_BAD_ADDR_MODE, "store reg mode");
 
+    const WfWideEncInsn n_bad_ret = {
+        .op = WF_WENC_RET,
+        .disp = 1,
+    };
+    ok = ok && wf_wt_expect_status(&n_bad_ret, BUSTER_WF_ISA_MASK_ZNVER5, WF_WENC_ERR_BAD_ADDR_MODE, "RET with nonzero disp");
+
+    // Verify 16-wide VPERMB validation tables match wf_wenc_meta across all 62 opcodes.
+    for (uint32_t op = 0u; op < WF_WENC_OP_COUNT && ok; op += 1u)
+    {
+        const WfWideEncOpMeta* const m = &wf_wenc_meta[op];
+        const uint8_t max_vl = (m->flags & BUSTER_WF_WMF_USES_VL) != 0u ? 2u : ((m->flags & BUSTER_WF_WMF_VEX_VL12) != 0u ? 1u : 0u);
+        const uint8_t want_vf = BUSTER_WF_WENC_VF(
+            max_vl,
+            (m->flags & BUSTER_WF_WMF_REG_ONLY) != 0u ? 1u : 0u,
+            (m->flags & BUSTER_WF_WMF_MEM_ONLY) != 0u ? 1u : 0u,
+            (m->flags & BUSTER_WF_WMF_MASK_OK) != 0u ? 1u : 0u,
+            (m->flags & BUSTER_WF_WMF_MASK_DST) != 0u ? 1u : 0u,
+            (m->flags & BUSTER_WF_WMF_STORE_MEM) != 0u ? 1u : 0u,
+            (m->flags & BUSTER_WF_WMF_BCAST_OK) != 0u ? 1u : 0u);
+        static const uint8_t rk_to_rc[6] = {
+            BUSTER_WF_WENC_RC_NONE,
+            BUSTER_WF_WENC_RC_32,
+            BUSTER_WF_WENC_RC_16,
+            BUSTER_WF_WENC_RC_16,
+            BUSTER_WF_WENC_RC_16,
+            BUSTER_WF_WENC_RC_8,
+        };
+        const uint8_t want_vr = BUSTER_WF_WENC_VR(rk_to_rc[m->reg_kind], rk_to_rc[m->vvvv_kind], rk_to_rc[m->rm_reg_kind]);
+        if (wf_wenc_tbl_vflags[op] != want_vf || wf_wenc_tbl_vreg[op] != want_vr ||
+            (m->base_isa & ~BUSTER_WF_WENC_ALL_ISA) != 0u)
+        {
+            fprintf(stderr, "[neg] FAIL: VPERMB validation table mismatch at op=%u\n", op);
+            ok = false;
+        }
+    }
+
+    // Multi-batch (20 insns, lane 19 in batch 1) exact fail_index & bytes_written == 0 checks.
+    if (ok)
+    {
+        WfWideEncInsn multi[20];
+        for (uint32_t i = 0u; i < 20u; i += 1u)
+        {
+            multi[i] = i_zmm16;
+        }
+        uint8_t mbuf[512];
+        multi[19] = n_sib_rsp;
+        const WfWideEncResult r1 = wf_wide_enc_encode_batch(multi, 20u, BUSTER_WF_ISA_MASK_ZNVER5, mbuf, sizeof(mbuf), NULL, 0u);
+        if (r1.status != WF_WENC_ERR_SIB_INDEX_RSP || r1.fail_index != 19u || r1.bytes_written != 0u)
+        {
+            fprintf(stderr, "[neg] FAIL: multi-batch legality check status=%u idx=%u bytes=%u\n", (unsigned)r1.status,
+                    r1.fail_index, r1.bytes_written);
+            ok = false;
+        }
+        multi[19] = i_vpermb;
+        const WfWideEncResult r2 = wf_wide_enc_encode_batch(multi, 20u, BUSTER_WF_ISA_MASK_V4, mbuf, sizeof(mbuf), NULL, 0u);
+        if (r2.status != WF_WENC_ERR_ISA_GATED || r2.fail_index != 19u || r2.bytes_written != 0u)
+        {
+            fprintf(stderr, "[neg] FAIL: multi-batch ISA check status=%u idx=%u bytes=%u\n", (unsigned)r2.status,
+                    r2.fail_index, r2.bytes_written);
+            ok = false;
+        }
+    }
+
     return ok;
 }
 
@@ -1779,7 +1866,8 @@ int main(int argc, char** argv)
                 BUSTER_WF_WENC_TEST_MAX_RELOCS);
             if (enc_res.status != WF_WENC_OK || enc_res.stats.lane_overflows != 0u || enc_res.stats.wide_gt8_insns < 150u ||
                 enc_res.stats.evex_disp8_hits < 50u || enc_res.stats.evex_disp32_insns < 100u ||
-                enc_res.stats.evex_disp0_hits < 10u || enc_res.stats.sib_insns < 30u || enc_res.stats.rip_relocs != 6u)
+                enc_res.stats.evex_disp0_hits < 10u || enc_res.stats.sib_insns < 30u || enc_res.stats.rip_relocs != 14u ||
+                enc_res.relocs_written != 14u)
             {
                 fprintf(stderr,
                         "[encode] FAIL: status=%u (%s) insns=%u bytes=%u gt8=%u d0=%u d8=%u d32=%u sib=%u rel=%u ovf=%u\n",
@@ -1791,6 +1879,31 @@ int main(int argc, char** argv)
             }
             else
             {
+                static const int64_t want_addends[14] = {
+                    INT64_C(-4),
+                    INT64_C(60),
+                    INT64_C(-5),
+                    INT64_C(123),
+                    INT64_C(-37),
+                    INT64_C(11),
+                    INT64_C(-2147483652),
+                    INT64_C(-2147483652),
+                    INT64_C(-2147483649),
+                    INT64_C(-2147483648),
+                    INT64_C(-2147483653),
+                    INT64_C(-2147483649),
+                    INT64_C(-2147483653),
+                    INT64_C(2147483643),
+                };
+                for (uint32_t ri = 0u; ri < 14u && ok; ri += 1u)
+                {
+                    if (rel_buf[ri].addend != want_addends[ri] || rel_buf[ri].reserved != 0u)
+                    {
+                        fprintf(stderr, "[encode] FAIL: reloc[%u] addend=%lld want=%lld reserved=%u\n", ri,
+                                (long long)rel_buf[ri].addend, (long long)want_addends[ri], rel_buf[ri].reserved);
+                        ok = false;
+                    }
+                }
                 fb->syms[0].size = enc_res.bytes_written;
             }
         }

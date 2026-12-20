@@ -53,6 +53,32 @@
 #define BUSTER_WF_WENC_DISP(tm, rext, vvvv, vex_vl, no_mrm)                                                                    \
     ((uint8_t)(((tm) & 7u) | (((rext) & 3u) << 3) | (((vvvv) & 1u) << 5) | (((vex_vl) & 1u) << 6) | (((no_mrm) & 1u) << 7)))
 
+// Packed 16-wide validation flags (64-byte ZMM VPERMB table):
+//   bits 0..1: max legal vl (0=non-VL, 1=VEX VL12, 2=EVEX USES_VL)
+//   bit  2:    REG_ONLY
+//   bit  3:    MEM_ONLY
+//   bit  4:    MASK_OK
+//   bit  5:    MASK_DST (forbids {z})
+//   bit  6:    STORE_MEM (forbids {z} on memory operand)
+//   bit  7:    BCAST_OK
+#define BUSTER_WF_WENC_VF(max_vl, reg_only, mem_only, mask_ok, mask_dst, store_mem, bcast_ok)                                  \
+    ((uint8_t)(((max_vl) & 3u) | (((reg_only) & 1u) << 2) | (((mem_only) & 1u) << 3) | (((mask_ok) & 1u) << 4) |               \
+               (((mask_dst) & 1u) << 5) | (((store_mem) & 1u) << 6) | (((bcast_ok) & 1u) << 7)))
+
+// Packed 2-bit register-class caps (64-byte ZMM VPERMB table): 0->max 0, 1->max 7, 2->max 15, 3->max 31.
+#define BUSTER_WF_WENC_RC_NONE 0u
+#define BUSTER_WF_WENC_RC_8 1u
+#define BUSTER_WF_WENC_RC_16 2u
+#define BUSTER_WF_WENC_RC_32 3u
+#define BUSTER_WF_WENC_VR(dst_c, vvvv_c, rm_c) ((uint8_t)(((dst_c) & 3u) | (((vvvv_c) & 3u) << 2) | (((rm_c) & 3u) << 4)))
+
+// Union of all ISA feature bits required by any opcode in WfWideEncOp.
+#define BUSTER_WF_WENC_ALL_ISA                                                                                                 \
+    (BUSTER_WF_ISA_SSE2 | BUSTER_WF_ISA_POPCNT | BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX2 | BUSTER_WF_ISA_BMI |                  \
+     BUSTER_WF_ISA_BMI2 | BUSTER_WF_ISA_LZCNT | BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_AVX512DQ |      \
+     BUSTER_WF_ISA_AVX512VL | BUSTER_WF_ISA_PCLMUL | BUSTER_WF_ISA_VPCLMULQDQ | BUSTER_WF_ISA_AVX512VBMI |                     \
+     BUSTER_WF_ISA_AVX512VBMI2)
+
 // Validation & assembly formatting flags.
 #define BUSTER_WF_WMF_STORE_MEM (UINT16_C(1) << 0)
 #define BUSTER_WF_WMF_REG_ONLY (UINT16_C(1) << 1)
@@ -285,6 +311,136 @@ static const uint8_t wf_wenc_tbl_disp[64] __attribute__((aligned(64))) = {
     [WF_WENC_MOVUPS_LOAD] = BUSTER_WF_WENC_DISP(BUSTER_WF_WENC_TM_SCALE1, BUSTER_WF_WENC_REXT_NONE, 0u, 0u, 0u),
     [WF_WENC_MOVUPS_STORE] = BUSTER_WF_WENC_DISP(BUSTER_WF_WENC_TM_SCALE1, BUSTER_WF_WENC_REXT_NONE, 0u, 0u, 0u),
     [WF_WENC_XORPS] = BUSTER_WF_WENC_DISP(BUSTER_WF_WENC_TM_SCALE1, BUSTER_WF_WENC_REXT_NONE, 0u, 0u, 0u),
+};
+
+static const uint8_t wf_wenc_tbl_vflags[64] __attribute__((aligned(64))) = {
+    [WF_WENC_NOP] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_RET] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_VMOVDQU8_LOAD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 0u),
+    [WF_WENC_VMOVDQU8_STORE] = BUSTER_WF_WENC_VF(2u, 0u, 1u, 1u, 0u, 1u, 0u),
+    [WF_WENC_VMOVDQU16_LOAD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 0u),
+    [WF_WENC_VMOVDQU16_STORE] = BUSTER_WF_WENC_VF(2u, 0u, 1u, 1u, 0u, 1u, 0u),
+    [WF_WENC_VMOVDQU32_LOAD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 0u),
+    [WF_WENC_VMOVDQU32_STORE] = BUSTER_WF_WENC_VF(2u, 0u, 1u, 1u, 0u, 1u, 0u),
+    [WF_WENC_VMOVDQU64_LOAD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 0u),
+    [WF_WENC_VMOVDQU64_STORE] = BUSTER_WF_WENC_VF(2u, 0u, 1u, 1u, 0u, 1u, 0u),
+    [WF_WENC_VPXORD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 1u),
+    [WF_WENC_VPXORQ] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 1u),
+    [WF_WENC_VFMADD231PS] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 1u),
+    [WF_WENC_VFMADD231PD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 1u),
+    [WF_WENC_VPCOMPRESSB] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 1u, 0u),
+    [WF_WENC_VPCOMPRESSD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 1u, 0u),
+    [WF_WENC_VPCOMPRESSQ] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 1u, 0u),
+    [WF_WENC_VPCMPEQB] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 1u, 0u, 0u),
+    [WF_WENC_VPCMPEQD] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 1u, 0u, 1u),
+    [WF_WENC_VPCMPEQQ] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 1u, 0u, 1u),
+    [WF_WENC_VPSHUFB] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 0u),
+    [WF_WENC_VPERMB] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 1u, 0u, 0u, 0u),
+    [WF_WENC_VPCLMULQDQ] = BUSTER_WF_WENC_VF(2u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_VPMOVMSKB] = BUSTER_WF_WENC_VF(1u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVB_LOAD] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVB_STORE] = BUSTER_WF_WENC_VF(0u, 0u, 1u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVB_FROM_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVB_TO_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVW_LOAD] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVW_STORE] = BUSTER_WF_WENC_VF(0u, 0u, 1u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVW_FROM_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVW_TO_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVD_LOAD] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVD_STORE] = BUSTER_WF_WENC_VF(0u, 0u, 1u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVD_FROM_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVD_TO_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVQ_LOAD] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVQ_STORE] = BUSTER_WF_WENC_VF(0u, 0u, 1u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVQ_FROM_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_KMOVQ_TO_GPR] = BUSTER_WF_WENC_VF(0u, 1u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_SHLX32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_SHLX64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_SHRX32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_SHRX64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_SARX32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_SARX64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_ANDN32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_ANDN64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_BLSR32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_BLSR64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_BLSI32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_BLSI64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_PCLMULQDQ] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_TZCNT32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_TZCNT64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_LZCNT32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_LZCNT64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_POPCNT32] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_POPCNT64] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_MOVUPS_LOAD] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+    [WF_WENC_MOVUPS_STORE] = BUSTER_WF_WENC_VF(0u, 0u, 1u, 0u, 0u, 0u, 0u),
+    [WF_WENC_XORPS] = BUSTER_WF_WENC_VF(0u, 0u, 0u, 0u, 0u, 0u, 0u),
+};
+
+static const uint8_t wf_wenc_tbl_vreg[64] __attribute__((aligned(64))) = {
+    [WF_WENC_NOP] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_RET] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_VMOVDQU8_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VMOVDQU8_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_VMOVDQU16_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VMOVDQU16_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_VMOVDQU32_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VMOVDQU32_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_VMOVDQU64_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VMOVDQU64_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_VPXORD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPXORQ] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VFMADD231PS] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VFMADD231PD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPCOMPRESSB] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPCOMPRESSD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPCOMPRESSQ] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPCMPEQB] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPCMPEQD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPCMPEQQ] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPSHUFB] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPERMB] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPCLMULQDQ] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32, BUSTER_WF_WENC_RC_32),
+    [WF_WENC_VPMOVMSKB] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_KMOVB_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_KMOVB_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_KMOVB_FROM_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_KMOVB_TO_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_KMOVW_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_KMOVW_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_KMOVW_FROM_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_KMOVW_TO_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_KMOVD_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_KMOVD_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_KMOVD_FROM_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_KMOVD_TO_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_KMOVQ_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_KMOVQ_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_KMOVQ_FROM_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_8, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_KMOVQ_TO_GPR] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_8),
+    [WF_WENC_SHLX32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_SHLX64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_SHRX32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_SHRX64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_SARX32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_SARX64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_ANDN32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_ANDN64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_BLSR32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_BLSR64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_BLSI32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_BLSI64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_PCLMULQDQ] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_TZCNT32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_TZCNT64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_LZCNT32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_LZCNT64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_POPCNT32] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_POPCNT64] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_MOVUPS_LOAD] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
+    [WF_WENC_MOVUPS_STORE] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_NONE),
+    [WF_WENC_XORPS] = BUSTER_WF_WENC_VR(BUSTER_WF_WENC_RC_16, BUSTER_WF_WENC_RC_NONE, BUSTER_WF_WENC_RC_16),
 };
 
 static const uint16_t wf_wenc_len_mask16[16] __attribute__((aligned(32))) = {
@@ -1095,206 +1251,38 @@ static WfWideEncStatus wf_wide_enc_validate_insn(const WfWideEncInsn* insn, uint
 // 3. 16-Wide Branch-Free AVX-512 16B-Lane Machine Encoder
 // ---------------------------------------------------------------------------
 
-static inline __m512i wf_wenc_pack_lo64_8(__m256i lo32, __m256i hi32)
+static inline __attribute__((always_inline)) void wf_wenc_stitch_8lanes_16b(
+    __m256i head_d0_h, __m256i head_d1_h, __m256i hlen_h, __m256i mrm_sib_h, __m256i mrm_sib_len_h, __m256i dval_h,
+    __m256i dlen_h, __m256i imm8_h, __mmask8 km_no_mrm_h, bool any_imm, __m512i* out_blk0, __m512i* out_blk1)
 {
-    const __m512i vlo = _mm512_cvtepu32_epi64(lo32);
-    const __m512i vhi = _mm512_cvtepu32_epi64(hi32);
-    return _mm512_or_si512(vlo, _mm512_slli_epi64(vhi, 32));
-}
-
-static inline void wf_wenc_build_8lanes_16b(
-    __m256i c0_h, __m256i c1_h, __m256i v_enc_h, __m256i v_op_h, __m256i v_disp_meta_h, __m256i v_modrm_h,
-    __m256i v_sib_h, __m256i v_q_h, __m256i v_disp_h, __mmask8 km_sib_h, __mmask8 km_no_mrm_h, __mmask8 km_d8_h,
-    __mmask8 km_d32_h, __m512i* out_blk0, __m512i* out_blk1, __m256i* out_head_len, __m256i* out_total_len)
-{
-    const __m256i v0 = _mm256_setzero_si256();
-    const __m256i v1 = _mm256_set1_epi32(1);
-    const __m256i v2 = _mm256_set1_epi32(2);
-    const __m256i v3 = _mm256_set1_epi32(3);
-    const __m256i v4 = _mm256_set1_epi32(4);
-    const __m256i v5 = _mm256_set1_epi32(5);
-    const __m256i v7 = _mm256_set1_epi32(7);
-    const __m256i v15 = _mm256_set1_epi32(15);
-    const __m256i v31 = _mm256_set1_epi32(31);
-    const __m256i vff = _mm256_set1_epi32(0xFF);
     const __m512i v64_q = _mm512_set1_epi64(64);
     const __m512i v_ilo64 = _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11);
     const __m512i v_ihi64 = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);
 
-    // Derive per-half operand bits locally to keep 16-lane cross-half ZMM live set minimal (eliminates Zen 5 spills).
-    const __m256i v_vl_h = _mm256_and_si256(_mm256_srli_epi32(c0_h, 8), v3);
-    const __m256i v_aaa_h = _mm256_and_si256(_mm256_srli_epi32(c0_h, 10), v7);
-    const __mmask8 km_zero_h = _mm256_test_epi32_mask(c0_h, _mm256_set1_epi32(1 << 13));
-    const __mmask8 km_bcast_h = _mm256_test_epi32_mask(c0_h, _mm256_set1_epi32(1 << 14));
-    const __m256i v_mode_h = _mm256_and_si256(_mm256_srli_epi32(c0_h, 16), v7);
-    const __m256i v_dst_h = _mm256_and_si256(_mm256_srli_epi32(c0_h, 24), v31);
-    const __m256i v_vvvv_raw_h = _mm256_and_si256(c1_h, v31);
-    const __m256i v_rm_h = _mm256_and_si256(_mm256_srli_epi32(c1_h, 8), v31);
-    const __m256i v_idx_h = _mm256_and_si256(_mm256_srli_epi32(c1_h, 16), v15);
-    const __m256i v_imm8_h = _mm256_and_si256(_mm256_srli_epi32(c1_h, 24), vff);
-
-    const __m256i v_rext_h = _mm256_and_si256(_mm256_srli_epi32(v_disp_meta_h, 3), v3);
-    const __mmask8 km_ext_h = _mm256_cmpneq_epi32_mask(v_rext_h, v0);
-    const __mmask8 km_use_vvvv_h = _mm256_test_epi32_mask(v_disp_meta_h, _mm256_set1_epi32(0x20));
-    const __m256i v_vvvv_h = _mm256_maskz_mov_epi32(km_use_vvvv_h, _mm256_mask_mov_epi32(v_vvvv_raw_h, km_ext_h, v_dst_h));
-    const __m256i v_reg_h = _mm256_maskz_mov_epi32(_knot_mask8(km_ext_h), v_dst_h);
-
-    const __mmask8 km_mreg_h = _kandn_mask8(km_no_mrm_h, _mm256_cmpeq_epi32_mask(v_mode_h, v0));
-    const __mmask8 km_mbidx_h = _mm256_cmpeq_epi32_mask(v_mode_h, v2);
-    const __mmask8 km_midx_h = _mm256_cmpeq_epi32_mask(v_mode_h, v3);
-    const __mmask8 km_d32_only_h = _mm256_cmpge_epu32_mask(v_mode_h, v3);
-
-    const __m256i v_r3_h = _mm256_and_si256(_mm256_srli_epi32(v_reg_h, 3), v1);
-    const __m256i v_r4_h = _mm256_and_si256(_mm256_srli_epi32(v_reg_h, 4), v1);
-    const __m256i v_b3_h = _mm256_maskz_mov_epi32(_knot_mask8(km_d32_only_h), _mm256_and_si256(_mm256_srli_epi32(v_rm_h, 3), v1));
-    __m256i v_x3_h = _mm256_maskz_mov_epi32(km_mreg_h, _mm256_and_si256(_mm256_srli_epi32(v_rm_h, 4), v1));
-    v_x3_h = _mm256_mask_mov_epi32(v_x3_h, _kor_mask8(km_mbidx_h, km_midx_h), _mm256_and_si256(_mm256_srli_epi32(v_idx_h, 3), v1));
-
-    const __m256i v_kind = _mm256_and_si256(v_enc_h, v3);
-    const __m256i v_mm = _mm256_and_si256(_mm256_srli_epi32(v_enc_h, 2), v3);
-    const __m256i v_pp = _mm256_and_si256(_mm256_srli_epi32(v_enc_h, 4), v3);
-    const __m256i v_w = _mm256_and_si256(_mm256_srli_epi32(v_enc_h, 6), v1);
-    const __mmask8 km_imm = _mm256_test_epi32_mask(v_enc_h, _mm256_set1_epi32(0x80));
-
-    const __mmask8 km_evex = _mm256_cmpeq_epi32_mask(v_kind, v1);
-    const __mmask8 km_vex = _mm256_cmpeq_epi32_mask(v_kind, v2);
-    const __mmask8 km_leg = _mm256_cmpeq_epi32_mask(v_kind, v3);
-    const __mmask8 km_ret = _mm256_mask_cmpneq_epi32_mask(km_no_mrm_h, v_op_h, v0);
-
-    // Inverted register extension bits for EVEX/VEX.
-    const __m256i v_inv_r3 = _mm256_xor_si256(v_r3_h, v1);
-    const __m256i v_inv_r4 = _mm256_xor_si256(v_r4_h, v1);
-    const __m256i v_inv_x3 = _mm256_xor_si256(v_x3_h, v1);
-    const __m256i v_inv_b3 = _mm256_xor_si256(v_b3_h, v1);
-    const __m256i v_inv_vvvv = _mm256_xor_si256(_mm256_and_si256(v_vvvv_h, v15), v15);
-    const __m256i v_inv_v4 = _mm256_xor_si256(_mm256_srli_epi32(v_vvvv_h, 4), v1);
-
-    // 1. EVEX head (5 B: 0x62, P0, P1, P2, opbyte) — always hot path.
-    const __m256i ev_p0 = _mm256_or_si256(
-        _mm256_or_si256(_mm256_slli_epi32(v_inv_r3, 7), _mm256_slli_epi32(v_inv_x3, 6)),
-        _mm256_or_si256(_mm256_slli_epi32(v_inv_b3, 5), _mm256_or_si256(_mm256_slli_epi32(v_inv_r4, 4), v_mm)));
-    const __m256i ev_p1 = _mm256_or_si256(
-        _mm256_or_si256(_mm256_slli_epi32(v_w, 7), _mm256_slli_epi32(v_inv_vvvv, 3)),
-        _mm256_or_si256(v4, v_pp));
-    const __m256i v_zbit = _mm256_maskz_mov_epi32(km_zero_h, _mm256_set1_epi32(0x80));
-    const __m256i v_bbit = _mm256_maskz_mov_epi32(km_bcast_h, _mm256_set1_epi32(0x10));
-    const __m256i ev_p2 = _mm256_or_si256(
-        _mm256_or_si256(v_zbit, _mm256_slli_epi32(v_vl_h, 5)),
-        _mm256_or_si256(v_bbit, _mm256_or_si256(_mm256_slli_epi32(v_inv_v4, 3), v_aaa_h)));
-    const __m256i ev_d0 = _mm256_or_si256(
-        _mm256_or_si256(_mm256_set1_epi32(0x62), _mm256_slli_epi32(ev_p0, 8)),
-        _mm256_or_si256(_mm256_slli_epi32(ev_p1, 16), _mm256_slli_epi32(ev_p2, 24)));
-
-    __m512i head64 = _mm512_maskz_mov_epi64(km_ret, _mm512_set1_epi64(0xC3));
-    head64 = _mm512_mask_mov_epi64(head64, km_evex, wf_wenc_pack_lo64_8(ev_d0, v_op_h));
-    __m256i hlen = _mm256_maskz_mov_epi32(km_ret, v1);
-    hlen = _mm256_mask_mov_epi32(hlen, km_evex, v5);
-
-    // 2. VEX head (canonical shortest: 3 B C5 when mm==1 && W==0 && x3==0 && b3==0; else 4 B C4).
-    if (km_vex != 0u)
+    const __m512i head64 = _mm512_or_si512(
+        _mm512_cvtepu32_epi64(head_d0_h),
+        _mm512_slli_epi64(_mm512_cvtepu32_epi64(head_d1_h), 32));
+    __m512i payload64 = _mm512_cvtepu32_epi64(dval_h);
+    if (BUSTER_UNLIKELY(any_imm))
     {
-        const __mmask8 km_vex_vl = _mm256_test_epi32_mask(v_disp_meta_h, _mm256_set1_epi32(0x40));
-        const __m256i vex_l = _mm256_maskz_mov_epi32(km_vex_vl, _mm256_and_si256(v_vl_h, v1));
-        const __mmask8 km_vex2 = _kand_mask8(
-            km_vex,
-            _kand_mask8(
-                _mm256_cmpeq_epi32_mask(v_mm, v1),
-                _mm256_testn_epi32_mask(_mm256_or_si256(v_w, _mm256_or_si256(v_x3_h, v_b3_h)), v1)));
-        const __m256i vex_p1 = _mm256_or_si256(
-            _mm256_or_si256(_mm256_slli_epi32(v_inv_vvvv, 3), _mm256_slli_epi32(vex_l, 2)),
-            v_pp);
-        const __m256i c5_p0 = _mm256_or_si256(_mm256_slli_epi32(v_inv_r3, 7), vex_p1);
-        const __m256i c5_d0 = _mm256_or_si256(
-            _mm256_set1_epi32(0xC5),
-            _mm256_or_si256(_mm256_slli_epi32(c5_p0, 8), _mm256_slli_epi32(v_op_h, 16)));
-        const __m256i c4_p0 = _mm256_or_si256(
-            _mm256_or_si256(_mm256_slli_epi32(v_inv_r3, 7), _mm256_slli_epi32(v_inv_x3, 6)),
-            _mm256_or_si256(_mm256_slli_epi32(v_inv_b3, 5), v_mm));
-        const __m256i c4_p1 = _mm256_or_si256(_mm256_slli_epi32(v_w, 7), vex_p1);
-        const __m256i c4_d0 = _mm256_or_si256(
-            _mm256_or_si256(_mm256_set1_epi32(0xC4), _mm256_slli_epi32(c4_p0, 8)),
-            _mm256_or_si256(_mm256_slli_epi32(c4_p1, 16), _mm256_slli_epi32(v_op_h, 24)));
-        head64 = _mm512_mask_mov_epi64(head64, km_vex, _mm512_cvtepu32_epi64(_mm256_mask_mov_epi32(c4_d0, km_vex2, c5_d0)));
-        hlen = _mm256_mask_mov_epi32(hlen, km_vex, _mm256_mask_mov_epi32(v4, km_vex2, v3));
+        payload64 = _mm512_or_si512(
+            payload64,
+            _mm512_sllv_epi64(_mm512_cvtepu32_epi64(imm8_h), _mm512_cvtepu32_epi64(_mm256_slli_epi32(dlen_h, 3))));
     }
-
-    // 3. Legacy head ([66|F3|F2] [REX] 0F [38|3A] opbyte, length 2..5 B).
-    if (km_leg != 0u)
-    {
-        const __mmask8 km_pp1 = _mm256_cmpeq_epi32_mask(v_pp, v1);
-        const __mmask8 km_pp2 = _mm256_cmpeq_epi32_mask(v_pp, v2);
-        const __mmask8 km_pp3 = _mm256_cmpeq_epi32_mask(v_pp, v3);
-        __m256i leg_pp = v0;
-        leg_pp = _mm256_mask_mov_epi32(leg_pp, km_pp1, _mm256_set1_epi32(0x66));
-        leg_pp = _mm256_mask_mov_epi32(leg_pp, km_pp2, _mm256_set1_epi32(0xF3));
-        leg_pp = _mm256_mask_mov_epi32(leg_pp, km_pp3, _mm256_set1_epi32(0xF2));
-        const __mmask8 km_has_pp = _mm256_cmpneq_epi32_mask(v_pp, v0);
-        const __m256i leg_pp_len = _mm256_maskz_mov_epi32(km_has_pp, v1);
-
-        const __m256i rex_low = _mm256_or_si256(
-            _mm256_or_si256(_mm256_slli_epi32(v_w, 3), _mm256_slli_epi32(v_r3_h, 2)),
-            _mm256_or_si256(_mm256_slli_epi32(v_x3_h, 1), v_b3_h));
-        const __mmask8 km_has_rex = _mm256_cmpneq_epi32_mask(rex_low, v0);
-        const __m256i leg_rex = _mm256_maskz_mov_epi32(km_has_rex, _mm256_or_si256(_mm256_set1_epi32(0x40), rex_low));
-        const __m256i leg_rex_len = _mm256_maskz_mov_epi32(km_has_rex, v1);
-
-        const __m256i leg_pre = _mm256_or_si256(leg_pp, _mm256_sllv_epi32(leg_rex, _mm256_slli_epi32(leg_pp_len, 3)));
-        const __m256i leg_pre_len = _mm256_add_epi32(leg_pp_len, leg_rex_len);
-
-        const __mmask8 km_mm2 = _mm256_cmpeq_epi32_mask(v_mm, v2);
-        const __mmask8 km_mm3 = _mm256_cmpeq_epi32_mask(v_mm, v3);
-        const __mmask8 km_mm3b = _kor_mask8(km_mm2, km_mm3);
-        const __m256i esc_0f = _mm256_or_si256(_mm256_set1_epi32(0x0F), _mm256_slli_epi32(v_op_h, 8));
-        const __m256i esc_mid = _mm256_mask_mov_epi32(_mm256_set1_epi32(0x38), km_mm3, _mm256_set1_epi32(0x3A));
-        const __m256i esc_0f3x = _mm256_or_si256(
-            _mm256_set1_epi32(0x0F),
-            _mm256_or_si256(_mm256_slli_epi32(esc_mid, 8), _mm256_slli_epi32(v_op_h, 16)));
-        const __m256i leg_esc = _mm256_mask_mov_epi32(esc_0f, km_mm3b, esc_0f3x);
-        const __m256i leg_esc_len = _mm256_mask_mov_epi32(v2, km_mm3b, v3);
-
-        const __m512i leg_head64 = _mm512_or_si512(
-            _mm512_cvtepu32_epi64(leg_pre),
-            _mm512_sllv_epi64(_mm512_cvtepu32_epi64(leg_esc), _mm512_cvtepu32_epi64(_mm256_slli_epi32(leg_pre_len, 3))));
-        head64 = _mm512_mask_mov_epi64(head64, km_leg, leg_head64);
-        hlen = _mm256_mask_mov_epi32(hlen, km_leg, _mm256_add_epi32(leg_pre_len, leg_esc_len));
-    }
-
-    // 4. Unified tail64: [modrm] [sib] [disp0|disp8|disp32] [imm8] (length 0 or 1..7 B).
-    __m256i dlen = _mm256_maskz_mov_epi32(km_d8_h, v1);
-    dlen = _mm256_mask_mov_epi32(dlen, km_d32_h, v4);
-    __m256i dval = _mm256_maskz_mov_epi32(km_d8_h, _mm256_and_si256(v_q_h, vff));
-    dval = _mm256_mask_mov_epi32(dval, km_d32_h, v_disp_h);
-
-    const __m512i imm_q = _mm512_maskz_mov_epi64(km_imm, _mm512_cvtepu32_epi64(v_imm8_h));
-    const __m512i payload64 = _mm512_or_si512(
-        _mm512_cvtepu32_epi64(dval),
-        _mm512_sllv_epi64(imm_q, _mm512_cvtepu32_epi64(_mm256_slli_epi32(dlen, 3))));
-
-    const __m256i sib_len = _mm256_maskz_mov_epi32(km_sib_h, v1);
-    const __m256i mrm_sib_len = _mm256_add_epi32(v1, sib_len);
-    const __m256i mrm_sib = _mm256_or_si256(
-        v_modrm_h,
-        _mm256_maskz_mov_epi32(km_sib_h, _mm256_slli_epi32(v_sib_h, 8)));
     const __m512i raw_tail64 = _mm512_or_si512(
-        _mm512_cvtepu32_epi64(mrm_sib),
-        _mm512_sllv_epi64(payload64, _mm512_cvtepu32_epi64(_mm256_slli_epi32(mrm_sib_len, 3))));
+        _mm512_cvtepu32_epi64(mrm_sib_h),
+        _mm512_sllv_epi64(payload64, _mm512_cvtepu32_epi64(_mm256_slli_epi32(mrm_sib_len_h, 3))));
     const __m512i tail64 = _mm512_maskz_mov_epi64(_knot_mask8(km_no_mrm_h), raw_tail64);
 
-    const __m256i imm_len = _mm256_maskz_mov_epi32(km_imm, v1);
-    const __m256i tlen = _mm256_maskz_mov_epi32(_knot_mask8(km_no_mrm_h), _mm256_add_epi32(_mm256_add_epi32(mrm_sib_len, dlen), imm_len));
-
-    // 5. Stitch head64 + tail64 into 16B lanes and interleave into two contiguous 4x16B ZMM blocks.
-    const __m512i hbits = _mm512_cvtepu32_epi64(_mm256_slli_epi32(hlen, 3));
+    const __m512i hbits = _mm512_cvtepu32_epi64(_mm256_slli_epi32(hlen_h, 3));
     const __m512i lo64 = _mm512_or_si512(head64, _mm512_sllv_epi64(tail64, hbits));
     const __m512i hi64 = _mm512_srlv_epi64(tail64, _mm512_sub_epi64(v64_q, hbits));
 
     *out_blk0 = _mm512_permutex2var_epi64(lo64, v_ilo64, hi64);
     *out_blk1 = _mm512_permutex2var_epi64(lo64, v_ihi64, hi64);
-    *out_head_len = hlen;
-    *out_total_len = _mm256_add_epi32(hlen, tlen);
 }
 
-static inline void wf_wenc_store_compressed(uint8_t* dst, uint32_t n, __m512i vec, bool bounded)
+static inline __attribute__((always_inline)) void wf_wenc_store_compressed(uint8_t* dst, uint32_t n, __m512i vec, bool bounded)
 {
     if (n != 0u)
     {
@@ -1334,26 +1322,46 @@ static WfWideEncResult wf_wide_enc_encode_batch(
         res.message = "null relocation buffer with nonzero capacity";
     }
 
-    for (uint32_t i = 0u; i < count && res.status == WF_WENC_OK; i += 1u)
-    {
-        const char* msg = NULL;
-        const WfWideEncStatus st = wf_wide_enc_validate_insn(&insns[i], isa_mask, &msg);
-        if (st != WF_WENC_OK)
-        {
-            res.status = st;
-            res.fail_index = i;
-            res.message = msg;
-        }
-    }
-
     if (res.status == WF_WENC_OK && count != 0u)
     {
+        uint8_t isa_vl_ok[64] __attribute__((aligned(64)));
+        const bool all_isa_ok = ((isa_mask & BUSTER_WF_WENC_ALL_ISA) == BUSTER_WF_WENC_ALL_ISA);
+        if (BUSTER_UNLIKELY(!all_isa_ok))
+        {
+            memset(isa_vl_ok, 0, sizeof(isa_vl_ok));
+            for (uint32_t op = 0u; op < WF_WENC_OP_COUNT; op += 1u)
+            {
+                const WfWideEncOpMeta* const meta = &wf_wenc_meta[op];
+                uint8_t bits = 0u;
+                for (uint8_t vl = 0u; vl < 3u; vl += 1u)
+                {
+                    uint64_t req = meta->base_isa;
+                    if ((meta->flags & BUSTER_WF_WMF_USES_VL) != 0u && vl < WF_WENC_VL_512)
+                    {
+                        req |= BUSTER_WF_ISA_AVX512VL;
+                    }
+                    if ((meta->flags & BUSTER_WF_WMF_VEX_VL12) != 0u && vl == WF_WENC_VL_256)
+                    {
+                        req |= BUSTER_WF_ISA_AVX2;
+                    }
+                    if ((isa_mask & req) == req)
+                    {
+                        bits = (uint8_t)(bits | (1u << vl));
+                    }
+                }
+                isa_vl_ok[op] = bits;
+            }
+        }
+
         const __m512i lut_op = _mm512_load_si512((const void*)wf_wenc_tbl_op);
         const __m512i lut_enc = _mm512_load_si512((const void*)wf_wenc_tbl_enc);
         const __m512i lut_disp = _mm512_load_si512((const void*)wf_wenc_tbl_disp);
+        const __m512i lut_vf = _mm512_load_si512((const void*)wf_wenc_tbl_vflags);
+        const __m512i lut_vr = _mm512_load_si512((const void*)wf_wenc_tbl_vreg);
         const __m256i lut_lmask = _mm256_load_si256((const __m256i*)wf_wenc_len_mask16);
         const __m512i idx_01 = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29);
         const __m512i idx_23 = _mm512_setr_epi32(2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31);
+        const __m512i v_lim_lut = _mm512_setr_epi32(0, 7, 15, 31, 0, 7, 15, 31, 0, 7, 15, 31, 0, 7, 15, 31);
         const __m512i v_zero = _mm512_setzero_si512();
         const __m512i v_1 = _mm512_set1_epi32(1);
         const __m512i v_2 = _mm512_set1_epi32(2);
@@ -1364,9 +1372,11 @@ static WfWideEncResult wf_wide_enc_encode_batch(
         const __m512i v_8 = _mm512_set1_epi32(8);
         const __m512i v_15 = _mm512_set1_epi32(15);
         const __m512i v_31 = _mm512_set1_epi32(31);
+        const __m512i v_255 = _mm512_set1_epi32(0xFF);
 
         uint32_t out_pos = 0u;
         uint32_t rel_pos = 0u;
+        uint32_t bad_index = UINT32_MAX;
         WfWideEncStats stats;
         memset(&stats, 0, sizeof(stats));
 
@@ -1410,12 +1420,20 @@ static WfWideEncResult wf_wide_enc_encode_batch(
             const __m512i c2 = _mm512_shuffle_i32x4(u01, u23, 0x44);
             const __m512i c3 = _mm512_shuffle_i32x4(u01, u23, 0xEE);
 
-            // 3x single-uop VPERMB opcode table lookups.
+            // 16-wide branch-free AVX-512 legality & ISA validation (fused with opcode table lookups).
+            const __m512i v_op_u32 = _mm512_and_si512(c0, v_255);
+            const __mmask16 km_bad_op = _mm512_mask_cmpge_epu32_mask(km_active, v_op_u32, _mm512_set1_epi32(WF_WENC_OP_COUNT));
+            const __mmask16 km_noop = _mm512_mask_cmple_epu32_mask(km_active, v_op_u32, v_1);
+            const __m512i v_noop_rest = _mm512_or_si512(
+                _mm512_or_si512(_mm512_andnot_si512(v_255, c0), c1),
+                _mm512_or_si512(c2, c3));
+            __mmask16 km_bad = _kor_mask16(km_bad_op, _mm512_mask_test_epi32_mask(km_noop, v_noop_rest, v_noop_rest));
+            const __mmask16 km_chk = _kandn_mask16(_kor_mask16(km_bad_op, km_noop), km_active);
+
             const __m128i op_b16 = _mm512_cvtepi32_epi8(c0);
             const __m512i op_z = _mm512_zextsi128_si512(op_b16);
-            const __m512i v_opbyte = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_op)));
-            const __m512i v_enc = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_enc)));
-            const __m512i v_disp_meta = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_disp)));
+            const __m512i v_vf = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_vf)));
+            const __m512i v_vr = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_vr)));
 
             const __m512i v_vl = _mm512_and_si512(_mm512_srli_epi32(c0, 8), v_3);
             const __mmask16 km_bcast = _mm512_test_epi32_mask(c0, _mm512_set1_epi32(1 << 14));
@@ -1423,9 +1441,71 @@ static WfWideEncResult wf_wide_enc_encode_batch(
             const __m512i v_mode = _mm512_and_si512(_mm512_srli_epi32(c0, 16), v_7);
             const __m512i v_scale = _mm512_and_si512(_mm512_srli_epi32(c0, 19), v_3);
             const __mmask16 km_reloc = _mm512_mask_test_epi32_mask(km_active, c0, _mm512_set1_epi32(1 << 21));
-            const __m512i v_dst_raw = _mm512_and_si512(_mm512_srli_epi32(c0, 24), v_31);
-            const __m512i v_rm_raw = _mm512_and_si512(_mm512_srli_epi32(c1, 8), v_31);
-            const __m512i v_idx_raw = _mm512_and_si512(_mm512_srli_epi32(c1, 16), v_15);
+
+            const __m512i v_dst_full = _mm512_srli_epi32(c0, 24);
+            const __m512i v_vvvv_full = _mm512_and_si512(c1, v_255);
+            const __m512i v_rm_full = _mm512_and_si512(_mm512_srli_epi32(c1, 8), v_255);
+            const __m512i v_idx_full = _mm512_and_si512(_mm512_srli_epi32(c1, 16), v_255);
+
+            const __mmask16 km_mbase = _mm512_cmpeq_epi32_mask(v_mode, v_1);
+            const __mmask16 km_mbidx = _mm512_cmpeq_epi32_mask(v_mode, v_2);
+            const __mmask16 km_midx = _mm512_cmpeq_epi32_mask(v_mode, v_3);
+            const __mmask16 km_mabs = _mm512_cmpeq_epi32_mask(v_mode, v_4);
+            const __mmask16 km_mrip = _mm512_cmpeq_epi32_mask(v_mode, v_5);
+            const __mmask16 km_disp_var = _kor_mask16(km_mbase, km_mbidx);
+            const __mmask16 km_disp32_only = _kor_mask16(km_midx, _kor_mask16(km_mabs, km_mrip));
+
+            const __mmask16 km_m0 = _mm512_mask_cmpeq_epi32_mask(km_chk, v_mode, v_zero);
+            const __mmask16 km_mne0 = _kandn_mask16(km_m0, km_chk);
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpgt_epu32_mask(km_chk, v_vl, _mm512_and_si512(v_vf, v_3)));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpgt_epu32_mask(km_chk, v_mode, v_5));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_test_epi32_mask(km_mne0, v_vf, v_4));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_test_epi32_mask(km_m0, v_vf, v_8));
+            km_bad = _kor_mask16(km_bad, _kandn_mask16(km_mrip, _kand_mask16(km_chk, km_reloc)));
+            km_bad = _kor_mask16(km_bad, _kandn_mask16(km_disp_var, _kand_mask16(km_chk, km_force32)));
+
+            const __mmask16 km_mask_or_z = _mm512_mask_test_epi32_mask(km_chk, c0, _mm512_set1_epi32(0x3C00));
+            const __mmask16 km_zero = _mm512_mask_test_epi32_mask(km_chk, c0, _mm512_set1_epi32(0x2000));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_testn_epi32_mask(km_mask_or_z, v_vf, _mm512_set1_epi32(0x10)));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_testn_epi32_mask(km_zero, c0, _mm512_set1_epi32(0x1C00)));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_test_epi32_mask(km_zero, v_vf, _mm512_set1_epi32(0x20)));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_test_epi32_mask(_kand_mask16(km_zero, km_mne0), v_vf, _mm512_set1_epi32(0x40)));
+
+            const __mmask16 km_bc_chk = _kand_mask16(km_chk, km_bcast);
+            km_bad = _kor_mask16(km_bad, _kand_mask16(km_bc_chk, km_m0));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_testn_epi32_mask(km_bc_chk, v_vf, _mm512_set1_epi32(0x80)));
+
+            const __m512i v_dst_lim = _mm512_permutexvar_epi32(_mm512_and_si512(v_vr, v_3), v_lim_lut);
+            const __m512i v_vvvv_lim = _mm512_permutexvar_epi32(_mm512_and_si512(_mm512_srli_epi32(v_vr, 2), v_3), v_lim_lut);
+            const __m512i v_rm_lim = _mm512_permutexvar_epi32(_mm512_and_si512(_mm512_srli_epi32(v_vr, 4), v_3), v_lim_lut);
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpgt_epu32_mask(km_chk, v_dst_full, v_dst_lim));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpgt_epu32_mask(km_chk, v_vvvv_full, v_vvvv_lim));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpgt_epu32_mask(km_m0, v_rm_full, v_rm_lim));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpgt_epu32_mask(_kand_mask16(km_chk, km_disp_var), v_rm_full, v_15));
+            const __mmask16 km_has_idx = _kand_mask16(km_chk, _kor_mask16(km_mbidx, km_midx));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpgt_epu32_mask(km_has_idx, v_idx_full, v_15));
+            km_bad = _kor_mask16(km_bad, _mm512_mask_cmpeq_epi32_mask(km_has_idx, v_idx_full, v_4));
+
+            if (BUSTER_UNLIKELY(!all_isa_ok))
+            {
+                const __m512i v_iok = _mm512_cvtepu8_epi32(
+                    _mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, _mm512_load_si512((const void*)isa_vl_ok))));
+                km_bad = _kor_mask16(km_bad, _mm512_mask_testn_epi32_mask(km_chk, _mm512_srlv_epi32(v_iok, v_vl), v_1));
+            }
+            if (BUSTER_UNLIKELY(km_bad != 0u))
+            {
+                bad_index = base + (uint32_t)__builtin_ctz((uint32_t)km_bad);
+                break;
+            }
+
+            // 3x single-uop VPERMB opcode table lookups.
+            const __m512i v_opbyte = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_op)));
+            const __m512i v_enc = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_enc)));
+            const __m512i v_disp_meta = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(op_z, lut_disp)));
+
+            const __m512i v_dst_raw = _mm512_and_si512(v_dst_full, v_31);
+            const __m512i v_rm_raw = _mm512_and_si512(v_rm_full, v_31);
+            const __m512i v_idx_raw = _mm512_and_si512(v_idx_full, v_15);
             const __m512i v_disp = _mm512_maskz_mov_epi32(_knot_mask16(km_reloc), c2);
 
             // Handle BLSR (/1) and BLSI (/3) opcode digits for ModRM.reg.
@@ -1447,13 +1527,6 @@ static WfWideEncResult wf_wide_enc_encode_batch(
             // Addressing mode masks & exact 4-op branch-free EVEX disp8*N predicate.
             const __mmask16 km_no_mrm = _mm512_test_epi32_mask(v_disp_meta, _mm512_set1_epi32(0x80));
             const __mmask16 km_mreg = _kandn_mask16(km_no_mrm, _mm512_cmpeq_epi32_mask(v_mode, v_zero));
-            const __mmask16 km_mbase = _mm512_cmpeq_epi32_mask(v_mode, v_1);
-            const __mmask16 km_mbidx = _mm512_cmpeq_epi32_mask(v_mode, v_2);
-            const __mmask16 km_midx = _mm512_cmpeq_epi32_mask(v_mode, v_3);
-            const __mmask16 km_mabs = _mm512_cmpeq_epi32_mask(v_mode, v_4);
-            const __mmask16 km_mrip = _mm512_cmpeq_epi32_mask(v_mode, v_5);
-            const __mmask16 km_disp_var = _kor_mask16(km_mbase, km_mbidx);
-            const __mmask16 km_disp32_only = _kor_mask16(km_midx, _kor_mask16(km_mabs, km_mrip));
 
             const __m512i v_q = _mm512_srav_epi32(v_disp, v_shift);
             const __m512i v_q8 = _mm512_srai_epi32(_mm512_slli_epi32(v_q, 24), 24);
@@ -1486,33 +1559,156 @@ static WfWideEncResult wf_wide_enc_encode_batch(
             v_rm_field = _mm512_mask_mov_epi32(v_rm_field, km_mrip, v_5);
             const __m512i v_modrm = _mm512_ternarylogic_epi32(v_mod, _mm512_slli_epi32(_mm512_and_si512(v_reg, v_7), 3), v_rm_field, 0xFE);
 
-            // Synthesize 16B lanes in two 8-lane halves (lanes 0..7 -> blk0, blk1; lanes 8..15 -> blk2, blk3).
+            // 16-wide EVEX/VEX/Legacy prefix & head synthesis (32-bit ZMM; zero YMM duplication).
+            const __m512i v_aaa = _mm512_and_si512(_mm512_srli_epi32(c0, 10), v_7);
+            const __mmask16 km_zero_all = _mm512_test_epi32_mask(c0, _mm512_set1_epi32(1 << 13));
+            const __m512i v_vvvv_raw = _mm512_and_si512(v_vvvv_full, v_31);
+            const __m512i v_imm8_raw = _mm512_srli_epi32(c1, 24);
+            const __mmask16 km_ext = _mm512_cmpneq_epi32_mask(v_rext, v_zero);
+            const __mmask16 km_use_vvvv = _mm512_test_epi32_mask(v_disp_meta, _mm512_set1_epi32(0x20));
+            const __m512i v_vvvv = _mm512_maskz_mov_epi32(km_use_vvvv, _mm512_mask_mov_epi32(v_vvvv_raw, km_ext, v_dst_raw));
+            const __m512i v_hreg = _mm512_maskz_mov_epi32(_knot_mask16(km_ext), v_dst_raw);
+
+            const __m512i v_r3 = _mm512_and_si512(_mm512_srli_epi32(v_hreg, 3), v_1);
+            const __m512i v_r4 = _mm512_and_si512(_mm512_srli_epi32(v_hreg, 4), v_1);
+            const __m512i v_b3 = _mm512_maskz_mov_epi32(_knot_mask16(km_disp32_only), _mm512_and_si512(_mm512_srli_epi32(v_rm_raw, 3), v_1));
+            __m512i v_x3 = _mm512_maskz_mov_epi32(km_mreg, _mm512_and_si512(_mm512_srli_epi32(v_rm_raw, 4), v_1));
+            v_x3 = _mm512_mask_mov_epi32(v_x3, _kor_mask16(km_mbidx, km_midx), _mm512_and_si512(_mm512_srli_epi32(v_idx_raw, 3), v_1));
+
+            const __m512i v_kind = _mm512_and_si512(v_enc, v_3);
+            const __m512i v_mm = _mm512_and_si512(_mm512_srli_epi32(v_enc, 2), v_3);
+            const __m512i v_pp = _mm512_and_si512(_mm512_srli_epi32(v_enc, 4), v_3);
+            const __m512i v_w = _mm512_and_si512(_mm512_srli_epi32(v_enc, 6), v_1);
+            const __mmask16 km_imm = _mm512_test_epi32_mask(v_enc, _mm512_set1_epi32(0x80));
+
+            const __mmask16 km_evex = _mm512_cmpeq_epi32_mask(v_kind, v_1);
+            const __mmask16 km_vex = _mm512_cmpeq_epi32_mask(v_kind, v_2);
+            const __mmask16 km_leg = _mm512_cmpeq_epi32_mask(v_kind, v_3);
+            const __mmask16 km_ret = _mm512_mask_cmpneq_epi32_mask(km_no_mrm, v_opbyte, v_zero);
+
+            const __m512i v_inv_r3 = _mm512_xor_si512(v_r3, v_1);
+            const __m512i v_inv_r4 = _mm512_xor_si512(v_r4, v_1);
+            const __m512i v_inv_x3 = _mm512_xor_si512(v_x3, v_1);
+            const __m512i v_inv_b3 = _mm512_xor_si512(v_b3, v_1);
+            const __m512i v_inv_vvvv = _mm512_xor_si512(_mm512_and_si512(v_vvvv, v_15), v_15);
+            const __m512i v_inv_v4 = _mm512_xor_si512(_mm512_srli_epi32(v_vvvv, 4), v_1);
+
+            const __m512i ev_p0 = _mm512_ternarylogic_epi32(
+                _mm512_or_si512(_mm512_slli_epi32(v_inv_r3, 7), _mm512_slli_epi32(v_inv_x3, 6)),
+                _mm512_or_si512(_mm512_slli_epi32(v_inv_b3, 5), _mm512_slli_epi32(v_inv_r4, 4)),
+                v_mm, 0xFE);
+            const __m512i ev_p1 = _mm512_ternarylogic_epi32(
+                _mm512_or_si512(_mm512_slli_epi32(v_w, 7), _mm512_slli_epi32(v_inv_vvvv, 3)),
+                v_4, v_pp, 0xFE);
+            const __m512i ev_p2 = _mm512_ternarylogic_epi32(
+                _mm512_or_si512(_mm512_maskz_mov_epi32(km_zero_all, _mm512_set1_epi32(0x80)), _mm512_slli_epi32(v_vl, 5)),
+                _mm512_or_si512(_mm512_maskz_mov_epi32(km_bcast, _mm512_set1_epi32(0x10)), _mm512_slli_epi32(v_inv_v4, 3)),
+                v_aaa, 0xFE);
+            const __m512i ev_d0 = _mm512_ternarylogic_epi32(
+                _mm512_or_si512(_mm512_set1_epi32(0x62), _mm512_slli_epi32(ev_p0, 8)),
+                _mm512_slli_epi32(ev_p1, 16), _mm512_slli_epi32(ev_p2, 24), 0xFE);
+
+            __m512i v_head_d0 = _mm512_maskz_mov_epi32(km_ret, _mm512_set1_epi32(0xC3));
+            v_head_d0 = _mm512_mask_mov_epi32(v_head_d0, km_evex, ev_d0);
+            __m512i v_head_d1 = _mm512_maskz_mov_epi32(km_evex, v_opbyte);
+            __m512i v_hlen = _mm512_maskz_mov_epi32(km_ret, v_1);
+            v_hlen = _mm512_mask_mov_epi32(v_hlen, km_evex, v_5);
+
+            if (BUSTER_UNLIKELY(km_vex != 0u))
+            {
+                const __mmask16 km_vex_vl = _mm512_test_epi32_mask(v_disp_meta, _mm512_set1_epi32(0x40));
+                const __m512i vex_l = _mm512_maskz_mov_epi32(km_vex_vl, _mm512_and_si512(v_vl, v_1));
+                const __mmask16 km_vex2 = _kand_mask16(
+                    km_vex,
+                    _kand_mask16(
+                        _mm512_cmpeq_epi32_mask(v_mm, v_1),
+                        _mm512_testn_epi32_mask(_mm512_ternarylogic_epi32(v_w, v_x3, v_b3, 0xFE), v_1)));
+                const __m512i vex_p1 = _mm512_ternarylogic_epi32(
+                    _mm512_slli_epi32(v_inv_vvvv, 3), _mm512_slli_epi32(vex_l, 2), v_pp, 0xFE);
+                const __m512i c5_p0 = _mm512_or_si512(_mm512_slli_epi32(v_inv_r3, 7), vex_p1);
+                const __m512i c5_d0 = _mm512_ternarylogic_epi32(
+                    _mm512_set1_epi32(0xC5), _mm512_slli_epi32(c5_p0, 8), _mm512_slli_epi32(v_opbyte, 16), 0xFE);
+                const __m512i c4_p0 = _mm512_ternarylogic_epi32(
+                    _mm512_or_si512(_mm512_slli_epi32(v_inv_r3, 7), _mm512_slli_epi32(v_inv_x3, 6)),
+                    _mm512_slli_epi32(v_inv_b3, 5), v_mm, 0xFE);
+                const __m512i c4_p1 = _mm512_or_si512(_mm512_slli_epi32(v_w, 7), vex_p1);
+                const __m512i c4_d0 = _mm512_ternarylogic_epi32(
+                    _mm512_or_si512(_mm512_set1_epi32(0xC4), _mm512_slli_epi32(c4_p0, 8)),
+                    _mm512_slli_epi32(c4_p1, 16), _mm512_slli_epi32(v_opbyte, 24), 0xFE);
+                v_head_d0 = _mm512_mask_mov_epi32(v_head_d0, km_vex, _mm512_mask_mov_epi32(c4_d0, km_vex2, c5_d0));
+                v_hlen = _mm512_mask_mov_epi32(v_hlen, km_vex, _mm512_mask_mov_epi32(v_4, km_vex2, v_3));
+            }
+
+            if (BUSTER_UNLIKELY(km_leg != 0u))
+            {
+                const __mmask16 km_pp1 = _mm512_cmpeq_epi32_mask(v_pp, v_1);
+                const __mmask16 km_pp2 = _mm512_cmpeq_epi32_mask(v_pp, v_2);
+                const __mmask16 km_pp3 = _mm512_cmpeq_epi32_mask(v_pp, v_3);
+                __m512i leg_pp = v_zero;
+                leg_pp = _mm512_mask_mov_epi32(leg_pp, km_pp1, _mm512_set1_epi32(0x66));
+                leg_pp = _mm512_mask_mov_epi32(leg_pp, km_pp2, _mm512_set1_epi32(0xF3));
+                leg_pp = _mm512_mask_mov_epi32(leg_pp, km_pp3, _mm512_set1_epi32(0xF2));
+                const __m512i leg_pp_len = _mm512_maskz_mov_epi32(_mm512_cmpneq_epi32_mask(v_pp, v_zero), v_1);
+
+                const __m512i rex_low = _mm512_ternarylogic_epi32(
+                    _mm512_or_si512(_mm512_slli_epi32(v_w, 3), _mm512_slli_epi32(v_r3, 2)),
+                    _mm512_slli_epi32(v_x3, 1), v_b3, 0xFE);
+                const __mmask16 km_has_rex = _mm512_cmpneq_epi32_mask(rex_low, v_zero);
+                const __m512i leg_rex = _mm512_maskz_mov_epi32(km_has_rex, _mm512_or_si512(_mm512_set1_epi32(0x40), rex_low));
+                const __m512i leg_rex_len = _mm512_maskz_mov_epi32(km_has_rex, v_1);
+
+                const __m512i leg_pre = _mm512_or_si512(leg_pp, _mm512_sllv_epi32(leg_rex, _mm512_slli_epi32(leg_pp_len, 3)));
+                const __m512i leg_pre_len = _mm512_add_epi32(leg_pp_len, leg_rex_len);
+
+                const __mmask16 km_mm3 = _mm512_cmpeq_epi32_mask(v_mm, v_3);
+                const __mmask16 km_mm3b = _kor_mask16(_mm512_cmpeq_epi32_mask(v_mm, v_2), km_mm3);
+                const __m512i esc_0f = _mm512_or_si512(_mm512_set1_epi32(0x0F), _mm512_slli_epi32(v_opbyte, 8));
+                const __m512i esc_mid = _mm512_mask_mov_epi32(_mm512_set1_epi32(0x38), km_mm3, _mm512_set1_epi32(0x3A));
+                const __m512i esc_0f3x = _mm512_ternarylogic_epi32(
+                    _mm512_set1_epi32(0x0F), _mm512_slli_epi32(esc_mid, 8), _mm512_slli_epi32(v_opbyte, 16), 0xFE);
+                const __m512i leg_esc = _mm512_mask_mov_epi32(esc_0f, km_mm3b, esc_0f3x);
+                const __m512i leg_esc_len = _mm512_mask_mov_epi32(v_2, km_mm3b, v_3);
+
+                const __m512i leg_d0 = _mm512_or_si512(leg_pre, _mm512_sllv_epi32(leg_esc, _mm512_slli_epi32(leg_pre_len, 3)));
+                const __m512i leg_d1 = _mm512_maskz_mov_epi32(_mm512_cmpeq_epi32_mask(leg_pre_len, v_2), _mm512_srli_epi32(leg_esc, 16));
+                v_head_d0 = _mm512_mask_mov_epi32(v_head_d0, km_leg, leg_d0);
+                v_head_d1 = _mm512_mask_mov_epi32(v_head_d1, km_leg, leg_d1);
+                v_hlen = _mm512_mask_mov_epi32(v_hlen, km_leg, _mm512_add_epi32(leg_pre_len, leg_esc_len));
+            }
+
+            // 16-wide unified tail components & lengths.
+            __m512i v_dlen = _mm512_maskz_mov_epi32(km_d8, v_1);
+            v_dlen = _mm512_mask_mov_epi32(v_dlen, km_d32, v_4);
+            __m512i v_dval = _mm512_maskz_mov_epi32(km_d8, _mm512_and_si512(v_q, v_255));
+            v_dval = _mm512_mask_mov_epi32(v_dval, km_d32, v_disp);
+            const __m512i v_mrm_sib = _mm512_or_si512(v_modrm, _mm512_maskz_mov_epi32(km_has_sib, _mm512_slli_epi32(v_sib, 8)));
+            const __m512i v_mrm_sib_len = _mm512_add_epi32(v_1, _mm512_maskz_mov_epi32(km_has_sib, v_1));
+            const __m512i v_imm8_m = _mm512_maskz_mov_epi32(km_imm, v_imm8_raw);
+            const __m512i v_imm_len = _mm512_maskz_mov_epi32(km_imm, v_1);
+            const __m512i v_tail_len = _mm512_maskz_mov_epi32(
+                _knot_mask16(km_no_mrm),
+                _mm512_add_epi32(_mm512_add_epi32(v_mrm_sib_len, v_dlen), v_imm_len));
+            const __m512i v_tlen = _mm512_add_epi32(v_hlen, v_tail_len);
+
+            // Stitch 16B lanes in two 8-lane halves (lanes 0..7 -> blk0, blk1; lanes 8..15 -> blk2, blk3).
             __m512i blk0;
             __m512i blk1;
             __m512i blk2;
             __m512i blk3;
-            __m256i hlen_lo;
-            __m256i hlen_hi;
-            __m256i tlen_lo;
-            __m256i tlen_hi;
+            const bool any_imm = (km_imm != 0u);
 
-            wf_wenc_build_8lanes_16b(
-                _mm512_castsi512_si256(c0), _mm512_castsi512_si256(c1), _mm512_castsi512_si256(v_enc),
-                _mm512_castsi512_si256(v_opbyte), _mm512_castsi512_si256(v_disp_meta), _mm512_castsi512_si256(v_modrm),
-                _mm512_castsi512_si256(v_sib), _mm512_castsi512_si256(v_q), _mm512_castsi512_si256(v_disp),
-                (__mmask8)km_has_sib, (__mmask8)km_no_mrm, (__mmask8)km_d8, (__mmask8)km_d32,
-                &blk0, &blk1, &hlen_lo, &tlen_lo);
+            wf_wenc_stitch_8lanes_16b(
+                _mm512_castsi512_si256(v_head_d0), _mm512_castsi512_si256(v_head_d1), _mm512_castsi512_si256(v_hlen),
+                _mm512_castsi512_si256(v_mrm_sib), _mm512_castsi512_si256(v_mrm_sib_len), _mm512_castsi512_si256(v_dval),
+                _mm512_castsi512_si256(v_dlen), _mm512_castsi512_si256(v_imm8_m), (__mmask8)km_no_mrm, any_imm,
+                &blk0, &blk1);
 
-            wf_wenc_build_8lanes_16b(
-                _mm512_extracti64x4_epi64(c0, 1), _mm512_extracti64x4_epi64(c1, 1), _mm512_extracti64x4_epi64(v_enc, 1),
-                _mm512_extracti64x4_epi64(v_opbyte, 1), _mm512_extracti64x4_epi64(v_disp_meta, 1),
-                _mm512_extracti64x4_epi64(v_modrm, 1), _mm512_extracti64x4_epi64(v_sib, 1),
-                _mm512_extracti64x4_epi64(v_q, 1), _mm512_extracti64x4_epi64(v_disp, 1),
-                (__mmask8)(km_has_sib >> 8), (__mmask8)(km_no_mrm >> 8), (__mmask8)(km_d8 >> 8), (__mmask8)(km_d32 >> 8),
-                &blk2, &blk3, &hlen_hi, &tlen_hi);
-
-            const __m512i v_tlen = _mm512_inserti64x4(_mm512_castsi256_si512(tlen_lo), tlen_hi, 1);
-            const __m512i v_hlen = _mm512_inserti64x4(_mm512_castsi256_si512(hlen_lo), hlen_hi, 1);
+            wf_wenc_stitch_8lanes_16b(
+                _mm512_extracti64x4_epi64(v_head_d0, 1), _mm512_extracti64x4_epi64(v_head_d1, 1),
+                _mm512_extracti64x4_epi64(v_hlen, 1), _mm512_extracti64x4_epi64(v_mrm_sib, 1),
+                _mm512_extracti64x4_epi64(v_mrm_sib_len, 1), _mm512_extracti64x4_epi64(v_dval, 1),
+                _mm512_extracti64x4_epi64(v_dlen, 1), _mm512_extracti64x4_epi64(v_imm8_m, 1),
+                (__mmask8)(km_no_mrm >> 8), any_imm, &blk2, &blk3);
             const __m256i len_w16 = _mm512_cvtepi32_epi16(v_tlen);
             const __m256i mask_w16 = _mm256_permutexvar_epi16(len_w16, lut_lmask);
             const uint64_t km0 = (uint64_t)_mm256_extract_epi64(mask_w16, 0);
@@ -1583,11 +1779,13 @@ static WfWideEncResult wf_wide_enc_encode_batch(
                             const uint32_t has_imm = (enc_arr[lane] >> 7) & 1u;
                             const uint32_t sib_add = ((uint32_t)km_has_sib >> lane) & 1u;
                             const uint32_t disp_off = out_pos + (uint32_t)exc_arr[lane] + hlen_arr[lane] + 1u + sib_add;
+                            const int64_t rel_addend = (int64_t)disp_arr[lane] - INT64_C(4) - (int64_t)has_imm;
                             relocs[rel_pos++] = (WfWideEncReloc){
                                 .offset = disp_off,
                                 .sym_idx = sym_arr[lane],
-                                .addend = disp_arr[lane] - 4 - (int32_t)has_imm,
                                 .type = BUSTER_WF_WENC_RELOC_PC32,
+                                .reserved = 0u,
+                                .addend = rel_addend,
                             };
                         }
                     }
@@ -1610,7 +1808,14 @@ static WfWideEncResult wf_wide_enc_encode_batch(
             }
         }
 
-        if (res.status == WF_WENC_OK)
+        if (BUSTER_UNLIKELY(bad_index != UINT32_MAX))
+        {
+            const char* msg = NULL;
+            res.status = wf_wide_enc_validate_insn(&insns[bad_index], isa_mask, &msg);
+            res.fail_index = bad_index;
+            res.message = msg;
+        }
+        else if (res.status == WF_WENC_OK)
         {
             res.bytes_written = out_pos;
             res.relocs_written = rel_pos;

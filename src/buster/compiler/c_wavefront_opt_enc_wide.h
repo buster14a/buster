@@ -19,8 +19,8 @@
 //     validates exact byte and relocation bounds before storing; within 64 B of out_cap, stores switch
 //     to exact-length masked byte stores so no byte past out_buf + out_cap is ever touched.
 //   - Validation: ISA gating, register ranges, masking/{z}/broadcast legality, and SIB index!=rsp are
-//     checked over the entire input before emission; invalid input or insufficient capacity returns an
-//     explicit WfWideEncStatus with failing lane index and diagnostic message (never truncates).
+//     checked 16-wide in AVX-512 before writing each batch; invalid input or insufficient capacity returns
+//     an explicit WfWideEncStatus with failing lane index, bytes_written == 0, and diagnostic message.
 #pragma once
 
 #include <buster/base.h>
@@ -179,10 +179,11 @@ struct WfWideEncReloc
 {
     uint32_t offset;
     uint32_t sym_idx;
-    int32_t addend;
     uint32_t type;
+    uint32_t reserved;
+    int64_t addend;
 };
-_Static_assert(sizeof(WfWideEncReloc) == 16u, "WfWideEncReloc must be 16 bytes");
+_Static_assert(sizeof(WfWideEncReloc) == 24u, "WfWideEncReloc must be 24 bytes");
 
 typedef enum WfWideEncStatus
 {
