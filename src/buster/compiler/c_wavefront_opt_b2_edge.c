@@ -127,6 +127,120 @@ static __attribute__((noinline)) void wf_b2_emit_remat_to_reg(WfB2MopBuf* buf, c
     wf_b2_emit_pmop(buf, pm, pc);
 }
 
+// Outlined cold slot-to-slot edge move (only reached from cold parallel-edge resolution; keeps hot single-move path tiny!).
+static __attribute__((noinline, cold)) void wf_b2_emit_edge_move_slot_to_slot(WfB2MopBuf* buf, uint32_t dst_loc,
+                                                                              uint32_t src_loc, uint32_t dst_val,
+                                                                              uint32_t src_val, uint8_t width,
+                                                                              uint8_t rclass,
+                                                                              uint32_t static_alloca_bytes,
+                                                                              uint16_t scratch_slot,
+                                                                              uint64_t live_reg_mask)
+{
+    // Slot-to-slot move: use a free register in rclass if available, else save/restore a temp reg to scratch_slot+1.
+    const uint16_t src_s = (uint16_t)(src_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
+    const uint16_t dst_s = (uint16_t)(dst_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
+    const uint16_t save_s = (uint16_t)(scratch_slot + 1u);
+    uint8_t tmp_r = BUSTER_WF_B2_REG_NONE;
+    const uint32_t base_r = rclass == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_BASE
+                                                   : (rclass == WF_B2_RC_K ? BUSTER_WF_B2_KMASK_BASE : 0u);
+    const uint16_t amask = rclass == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_ALLOC_MASK
+                                                  : (rclass == WF_B2_RC_K ? BUSTER_WF_B2_K_ALLOC_MASK
+                                                                          : BUSTER_WF_B2_GPR_ALLOC_MASK);
+    const uint16_t busy = (uint16_t)((live_reg_mask >> base_r) & 0xFFFFu);
+    const uint16_t free_m = (uint16_t)(amask & (uint16_t)(~busy));
+    bool need_save = false;
+    if (free_m != 0u)
+    {
+        tmp_r = (uint8_t)(base_r + (uint32_t)__builtin_ctz((uint32_t)free_m));
+    }
+    else
+    {
+        tmp_r = rclass == WF_B2_RC_XMM ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 15u)
+                                       : (rclass == WF_B2_RC_K ? (uint8_t)(BUSTER_WF_B2_KMASK_BASE + 7u)
+                                                               : (uint8_t)BUSTER_WF_B2_GPR_R11);
+        need_save = true;
+    }
+    if (need_save)
+    {
+        WfOptPhysMop sp;
+        WfOptPhysCert sc;
+        memset(&sp, 0, sizeof(sp));
+        memset(&sc, 0, sizeof(sc));
+        sp.op = WF_MOP2_SPILL_STORE;
+        sp.width = width < 8u ? 8u : width;
+        sp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
+                             BUSTER_WF_PMOP_F_EDGE_MOVE);
+        sp.dst_reg = BUSTER_WF_B2_REG_NONE;
+        sp.src0_reg = tmp_r;
+        sp.src1_reg = BUSTER_WF_B2_REG_NONE;
+        sp.idx_reg = BUSTER_WF_B2_REG_NONE;
+        sp.disp = wf_b2_slot_disp(save_s, static_alloca_bytes);
+        sc.slot = save_s;
+        sc.kind = WF_CERT_SCRATCH_SAVE;
+        wf_b2_emit_pmop(buf, sp, sc);
+    }
+    {
+        WfOptPhysMop lp;
+        WfOptPhysCert lc;
+        memset(&lp, 0, sizeof(lp));
+        memset(&lc, 0, sizeof(lc));
+        lp.op = WF_MOP2_RELOAD_LOAD;
+        lp.width = width;
+        lp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
+                             BUSTER_WF_PMOP_F_EDGE_MOVE);
+        lp.dst_reg = tmp_r;
+        lp.src0_reg = BUSTER_WF_B2_REG_NONE;
+        lp.src1_reg = BUSTER_WF_B2_REG_NONE;
+        lp.idx_reg = BUSTER_WF_B2_REG_NONE;
+        lp.disp = wf_b2_slot_disp(src_s, static_alloca_bytes);
+        lc.dst_val = src_val;
+        lc.src0_val = BUSTER_WF_IR_VAL_NONE;
+        lc.src1_val = BUSTER_WF_IR_VAL_NONE;
+        lc.slot = src_s;
+        lc.kind = WF_CERT_RELOAD_LOAD;
+        wf_b2_emit_pmop(buf, lp, lc);
+
+        WfOptPhysMop stp;
+        WfOptPhysCert stc;
+        memset(&stp, 0, sizeof(stp));
+        memset(&stc, 0, sizeof(stc));
+        stp.op = WF_MOP2_SPILL_STORE;
+        stp.width = width;
+        stp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
+                              BUSTER_WF_PMOP_F_EDGE_MOVE);
+        stp.dst_reg = BUSTER_WF_B2_REG_NONE;
+        stp.src0_reg = tmp_r;
+        stp.src1_reg = BUSTER_WF_B2_REG_NONE;
+        stp.idx_reg = BUSTER_WF_B2_REG_NONE;
+        stp.disp = wf_b2_slot_disp(dst_s, static_alloca_bytes);
+        stc.dst_val = dst_val;
+        stc.src0_val = src_val;
+        stc.src1_val = BUSTER_WF_IR_VAL_NONE;
+        stc.slot = dst_s;
+        stc.kind = WF_CERT_SPILL_STORE;
+        wf_b2_emit_pmop(buf, stp, stc);
+    }
+    if (need_save)
+    {
+        WfOptPhysMop rp;
+        WfOptPhysCert rc;
+        memset(&rp, 0, sizeof(rp));
+        memset(&rc, 0, sizeof(rc));
+        rp.op = WF_MOP2_RELOAD_LOAD;
+        rp.width = width < 8u ? 8u : width;
+        rp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
+                             BUSTER_WF_PMOP_F_EDGE_MOVE);
+        rp.dst_reg = tmp_r;
+        rp.src0_reg = BUSTER_WF_B2_REG_NONE;
+        rp.src1_reg = BUSTER_WF_B2_REG_NONE;
+        rp.idx_reg = BUSTER_WF_B2_REG_NONE;
+        rp.disp = wf_b2_slot_disp(save_s, static_alloca_bytes);
+        rc.slot = save_s;
+        rc.kind = WF_CERT_SCRATCH_RESTORE;
+        wf_b2_emit_pmop(buf, rp, rc);
+    }
+}
+
 static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, uint32_t dst_loc, uint32_t src_loc, uint32_t dst_val,
                                         uint32_t src_val, uint8_t width, uint8_t rclass, uint32_t static_alloca_bytes,
                                         uint16_t scratch_slot, uint64_t live_reg_mask)
@@ -182,109 +296,8 @@ static void wf_b2_emit_edge_move_single(WfB2MopBuf* buf, uint32_t dst_loc, uint3
     }
     else
     {
-        // Slot-to-slot move: use a free register in rclass if available, else save/restore a temp reg to scratch_slot+1.
-        const uint16_t src_s = (uint16_t)(src_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
-        const uint16_t dst_s = (uint16_t)(dst_loc - BUSTER_WF_B2_PHYS_REG_COUNT);
-        const uint16_t save_s = (uint16_t)(scratch_slot + 1u);
-        uint8_t tmp_r = BUSTER_WF_B2_REG_NONE;
-        const uint32_t base_r = rclass == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_BASE
-                                                       : (rclass == WF_B2_RC_K ? BUSTER_WF_B2_KMASK_BASE : 0u);
-        const uint16_t amask = rclass == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_ALLOC_MASK
-                                                      : (rclass == WF_B2_RC_K ? BUSTER_WF_B2_K_ALLOC_MASK
-                                                                              : BUSTER_WF_B2_GPR_ALLOC_MASK);
-        const uint16_t busy = (uint16_t)((live_reg_mask >> base_r) & 0xFFFFu);
-        const uint16_t free_m = (uint16_t)(amask & (uint16_t)(~busy));
-        bool need_save = false;
-        if (free_m != 0u)
-        {
-            tmp_r = (uint8_t)(base_r + (uint32_t)__builtin_ctz((uint32_t)free_m));
-        }
-        else
-        {
-            tmp_r = rclass == WF_B2_RC_XMM ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + 15u)
-                                           : (rclass == WF_B2_RC_K ? (uint8_t)(BUSTER_WF_B2_KMASK_BASE + 7u)
-                                                                   : (uint8_t)BUSTER_WF_B2_GPR_R11);
-            need_save = true;
-        }
-        if (need_save)
-        {
-            WfOptPhysMop sp;
-            WfOptPhysCert sc;
-            memset(&sp, 0, sizeof(sp));
-            memset(&sc, 0, sizeof(sc));
-            sp.op = WF_MOP2_SPILL_STORE;
-            sp.width = width < 8u ? 8u : width;
-            sp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
-                                 BUSTER_WF_PMOP_F_EDGE_MOVE);
-            sp.dst_reg = BUSTER_WF_B2_REG_NONE;
-            sp.src0_reg = tmp_r;
-            sp.src1_reg = BUSTER_WF_B2_REG_NONE;
-            sp.idx_reg = BUSTER_WF_B2_REG_NONE;
-            sp.disp = wf_b2_slot_disp(save_s, static_alloca_bytes);
-            sc.slot = save_s;
-            sc.kind = WF_CERT_SCRATCH_SAVE;
-            wf_b2_emit_pmop(buf, sp, sc);
-        }
-        {
-            WfOptPhysMop lp;
-            WfOptPhysCert lc;
-            memset(&lp, 0, sizeof(lp));
-            memset(&lc, 0, sizeof(lc));
-            lp.op = WF_MOP2_RELOAD_LOAD;
-            lp.width = width;
-            lp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
-                                 BUSTER_WF_PMOP_F_EDGE_MOVE);
-            lp.dst_reg = tmp_r;
-            lp.src0_reg = BUSTER_WF_B2_REG_NONE;
-            lp.src1_reg = BUSTER_WF_B2_REG_NONE;
-            lp.idx_reg = BUSTER_WF_B2_REG_NONE;
-            lp.disp = wf_b2_slot_disp(src_s, static_alloca_bytes);
-            lc.dst_val = src_val;
-            lc.src0_val = BUSTER_WF_IR_VAL_NONE;
-            lc.src1_val = BUSTER_WF_IR_VAL_NONE;
-            lc.slot = src_s;
-            lc.kind = WF_CERT_RELOAD_LOAD;
-            wf_b2_emit_pmop(buf, lp, lc);
-
-            WfOptPhysMop stp;
-            WfOptPhysCert stc;
-            memset(&stp, 0, sizeof(stp));
-            memset(&stc, 0, sizeof(stc));
-            stp.op = WF_MOP2_SPILL_STORE;
-            stp.width = width;
-            stp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_SPILL_STORE |
-                                  BUSTER_WF_PMOP_F_EDGE_MOVE);
-            stp.dst_reg = BUSTER_WF_B2_REG_NONE;
-            stp.src0_reg = tmp_r;
-            stp.src1_reg = BUSTER_WF_B2_REG_NONE;
-            stp.idx_reg = BUSTER_WF_B2_REG_NONE;
-            stp.disp = wf_b2_slot_disp(dst_s, static_alloca_bytes);
-            stc.dst_val = dst_val;
-            stc.src0_val = src_val;
-            stc.src1_val = BUSTER_WF_IR_VAL_NONE;
-            stc.slot = dst_s;
-            stc.kind = WF_CERT_SPILL_STORE;
-            wf_b2_emit_pmop(buf, stp, stc);
-        }
-        if (need_save)
-        {
-            WfOptPhysMop rp;
-            WfOptPhysCert rc;
-            memset(&rp, 0, sizeof(rp));
-            memset(&rc, 0, sizeof(rc));
-            rp.op = WF_MOP2_RELOAD_LOAD;
-            rp.width = width < 8u ? 8u : width;
-            rp.flags = (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_RELOAD_LOAD |
-                                 BUSTER_WF_PMOP_F_EDGE_MOVE);
-            rp.dst_reg = tmp_r;
-            rp.src0_reg = BUSTER_WF_B2_REG_NONE;
-            rp.src1_reg = BUSTER_WF_B2_REG_NONE;
-            rp.idx_reg = BUSTER_WF_B2_REG_NONE;
-            rp.disp = wf_b2_slot_disp(save_s, static_alloca_bytes);
-            rc.slot = save_s;
-            rc.kind = WF_CERT_SCRATCH_RESTORE;
-            wf_b2_emit_pmop(buf, rp, rc);
-        }
+        wf_b2_emit_edge_move_slot_to_slot(buf, dst_loc, src_loc, dst_val, src_val, width, rclass, static_alloca_bytes,
+                                          scratch_slot, live_reg_mask);
     }
 }
 
