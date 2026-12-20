@@ -16065,7 +16065,8 @@ struct WfFloatOp
     uint8_t prec;
 };
 
-static inline __attribute__((always_inline)) bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
+BUSTER_WF_COLD
+static bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
 {
     bool ok = true;
     if (op.kind == WF_FLOAT_OP_C)
