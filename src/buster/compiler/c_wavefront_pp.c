@@ -14382,13 +14382,18 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
                 }
                 else
                 {
-                    uint8_t fbuf[1024 + 64];
-                    const uint32_t flen = wf_unescape_str_cold(eng, sp, slen, fbuf);
-                    const uint32_t off = wf_src_arena_copy_str_cold(eng, fbuf, flen);
-                    if (!eng->failed)
+                    // Count-only pass bounds the arena allocation the decode writes into.
+                    const uint32_t flen = wf_unescape_str_cold(eng, sp, slen, NULL);
+                    if (!eng->failed && flen < UINT32_MAX)
                     {
-                        fr->virt_file_off = off;
-                        fr->virt_file_len = flen;
+                        const uint32_t off = wf_src_arena_alloc_cold(eng, flen + 1u);
+                        if (!eng->failed)
+                        {
+                            (void)wf_unescape_str_cold(eng, sp, slen, eng->src_arena + off);
+                            eng->src_arena[off + flen] = '\0';
+                            fr->virt_file_off = off;
+                            fr->virt_file_len = flen;
+                        }
                     }
                 }
             }
