@@ -1039,7 +1039,7 @@ static const char wavefront_setup_script[] =
     "set -euo pipefail\n"
     "work=$1\n"
     "mkdir -p \"$work/tools/ci\" \"$work/tools/performance\" \"$work/upstream\" \"$work/sources\" \"$work/corpus-tree\" \"$work/lua-tree/lua-5.4.8/src\"\n"
-    "cp tools/ci/fetch-wavefront.sh tools/ci/cached-download.c tools/ci/fetch-c-testsuite.sh tools/ci/fetch-raddebugger.sh \"$work/tools/ci/\"\n"
+    "cp tools/ci/fetch-wavefront.sh tools/ci/cached-download.c tools/ci/fetch-c-testsuite.sh tools/ci/fetch-raddebugger.sh tools/ci/fetch-pinned.c \"$work/tools/ci/\"\n"
     "cp tools/performance/core.c \"$work/tools/performance/core.c\"\n"
     "printf 'int x;\\n' > \"$work/corpus-tree/a.c\"\n"
     "tar -cf \"$work/upstream/corpus.tar\" -C \"$work/corpus-tree\" .\n"

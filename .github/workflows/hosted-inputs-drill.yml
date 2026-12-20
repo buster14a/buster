@@ -22,6 +22,7 @@ on:
       - tools/ci/fetch-corpus.sh
       - tools/ci/fetch-c-testsuite.sh
       - tools/ci/fetch-raddebugger.sh
+      - tools/ci/fetch-pinned.c
       - tools/ci/cached-download.c
       - .github/actions/hosted-tools/action.yml
       - .github/workflows/prepare-hosted-tools.yml

@@ -2787,7 +2787,8 @@ static void resolve_script_directory(void)
 static void compute_ci_key(char hex[17])
 {
     static const char* const scripts[] = {
-        "fetch-wavefront.sh", "fetch-corpus.sh", "fetch-c-testsuite.sh", "fetch-raddebugger.sh", "cached-download.c"
+        "fetch-wavefront.sh", "fetch-corpus.sh", "fetch-c-testsuite.sh", "fetch-raddebugger.sh", "fetch-pinned.c",
+        "cached-download.c"
     };
     resolve_script_directory();
     PerfSha256 hash = perf_sha256_start();
