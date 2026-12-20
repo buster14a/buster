@@ -241,7 +241,8 @@ static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
 // strtod for a floating constant. A decimal one whose digits make an integer below 2^53, with a power of ten within
 // 10^22, is one IEEE operation on two exact doubles: it rounds once, to strtod's result (Clinger 1990). The rest,
 // hexadecimal constants and longer digit strings among them, go to strtod, which starts glibc (c_wavefront_sys.h):
-// of 220 c-testsuite units 5 started it for a constant before this, of Lua's 34 units 4.
+// of 220 c-testsuite units 5 started it for a constant before this, of Lua's 34 units 4. An `l`/`L` suffix instead
+// goes to strtold for its 80-bit x87 value: the significand in f64_pool and the sign and exponent in f64_ld_hi.
 BUSTER_WF_PRESERVE_FE_COLD
 static double wf_parse_double(const char* text, char** end)
 {
@@ -313,6 +314,44 @@ static double wf_parse_double(const char* text, char** end)
         result = strtod(text, end);
     }
     return result;
+}
+
+static void wf_parse_float_literal(const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind, uint16_t* out_hi,
+                                   uint32_t* out_end_off)
+{
+    const char last = len > 0u ? text[len - 1u] : '\0';
+    const bool is_ld = last == 'l' || last == 'L';
+    const bool is_f32 = last == 'f' || last == 'F';
+    char* endp = NULL;
+    uint64_t bits = 0u;
+    uint16_t hi = 0u;
+    uint8_t kind = WF_FLOAT_LIT_DOUBLE;
+    if (is_ld)
+    {
+        const long double lv = strtold(text, &endp);
+        wf_ldouble_split(lv, &bits, &hi);
+        kind = WF_FLOAT_LIT_LONG_DOUBLE;
+    }
+    else
+    {
+        const double dv = wf_parse_double(text, &endp);
+        if (is_f32)
+        {
+            const float fv = (float)dv;
+            uint32_t fb = 0u;
+            memcpy(&fb, &fv, 4u);
+            bits = (uint64_t)fb;
+            kind = WF_FLOAT_LIT_FLOAT;
+        }
+        else
+        {
+            memcpy(&bits, &dv, 8u);
+        }
+    }
+    *out_bits = bits;
+    *out_kind = kind;
+    *out_hi = hi;
+    *out_end_off = endp != NULL ? (uint32_t)(endp - text) : 0u;
 }
 
 BUSTER_WF_PRESERVE_WARM_FE
@@ -410,26 +449,17 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             const uint32_t bl = flen < 60u ? flen : 60u;
             memcpy(buf, p, bl);
             buf[bl] = '\0';
-            const bool is_f32 = (bl > 0u && (buf[bl - 1u] == 'f' || buf[bl - 1u] == 'F'));
-            char* endp = NULL;
-            const double dv = wf_parse_double(buf, &endp);
             uint64_t bits = 0u;
-            if (is_f32)
-            {
-                const float fv = (float)dv;
-                uint32_t fb = 0u;
-                memcpy(&fb, &fv, 4u);
-                bits = (uint64_t)fb;
-            }
-            else
-            {
-                memcpy(&bits, &dv, 8u);
-            }
+            uint8_t kind = WF_FLOAT_LIT_DOUBLE;
+            uint16_t hi = 0u;
+            uint32_t end_off = 0u;
+            wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &end_off);
             if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
             {
                 const uint32_t fid = eng->f64_count++;
                 eng->f64_pool[fid] = bits;
-                eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
+                eng->f64_kind[fid] = kind;
+                eng->f64_ld_hi[fid] = hi;
                 wf_lit_src_put(eng, eng->f64_src, fid, (uint32_t)(p - eng->src));
                 tile->kind[idx] = WF_TOK_FLOAT;
                 tile->data[idx] = fid;

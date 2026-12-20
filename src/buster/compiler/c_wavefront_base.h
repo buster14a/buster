@@ -12,6 +12,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <float.h>
 #include <linux/futex.h>
 #include <nmmintrin.h>
 #include <pthread.h>
@@ -32,6 +33,37 @@
 
 // After every system header: its macros carry glibc's names.
 #include <buster/compiler/c_wavefront_sys.h>
+
+// x86-64's long double is the 80-bit extended format in a 16-byte object: the 64-bit significand in bytes 0..7, the
+// 16-bit sign and exponent in bytes 8..9, and six padding bytes. The floating literal pool stores the first ten bytes,
+// the significand in f64_pool and the sign and exponent in f64_ld_hi for a long double literal.
+_Static_assert(sizeof(long double) == 16u, "wavefront's host long double must be the 16-byte x86-64 format");
+_Static_assert(LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384, "wavefront's host long double must be x87 80-bit extended precision");
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "wavefront's long double byte layout assumes a little-endian host");
+
+static inline void wf_ldouble_split(long double value, uint64_t* out_lo, uint16_t* out_hi)
+{
+    uint8_t raw[10];
+    memcpy(raw, &value, sizeof(raw));
+    memcpy(out_lo, raw, 8u);
+    memcpy(out_hi, raw + 8u, 2u);
+}
+
+static inline long double wf_ldouble_join(uint64_t lo, uint16_t hi)
+{
+    uint8_t raw[10];
+    memcpy(raw, &lo, 8u);
+    memcpy(raw + 8u, &hi, 2u);
+    long double value = 0.0L;
+    memcpy(&value, raw, sizeof(raw));
+    return value;
+}
+
+static inline void wf_ldouble_store_bytes(uint8_t* dst, long double value)
+{
+    memset(dst, 0, 16u);
+    memcpy(dst, &value, 10u);
+}
 
 // Gate aid, off by default (wf_gates' ASan+UBSan build turns it on): a branch to a label that is never placed fails
 // the compile, naming the function (wf_flush_and_patch_tile). Production builds pay nothing for it.
@@ -207,6 +239,14 @@ __asm__(
 #define BUSTER_WF_MAX_PARAMS 64u
 #define BUSTER_WF_MAX_QFN 512u
 #define BUSTER_WF_MAX_QFN_PARAMS 2112u
+
+// One byte per f64_pool entry: a double, a float, or an 80-bit long double (whose sign and exponent are in f64_ld_hi).
+enum WfFloatLitKind
+{
+    WF_FLOAT_LIT_DOUBLE = 0u,
+    WF_FLOAT_LIT_FLOAT = 1u,
+    WF_FLOAT_LIT_LONG_DOUBLE = 2u,
+};
 
 // Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
 enum WfTokKind
@@ -400,7 +440,7 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_KW_COUNT 93u
 // The GNU alternate spelling `asm` aliases WF_TOK_KW_ASM. It has a fixed identifier id after the baked predef
 // names so baked and fresh engines agree without shifting any existing identifier id.
-#define BUSTER_WF_ASM_KW_ID 325u
+#define BUSTER_WF_ASM_KW_ID 323u
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
@@ -1977,7 +2017,7 @@ struct WfEngine
     uint8_t* i64_is_ll;
     uint32_t i64_count;
     uint64_t* f64_pool;
-    uint8_t* f64_is_f32;
+    uint8_t* f64_kind;
     uint32_t f64_count;
     uint8_t* ident_ty_extra;
     uint8_t last_ty_extra;
@@ -2465,7 +2505,61 @@ struct WfEngine
     // pipelined front end never shares its writes with lowering (#5585). At the tail so no hot field moves.
     uint64_t* enum_const_pool;
     uint32_t enum_const_count;
+    // Sign and exponent (raw bits 8..9) of each long double floating literal in f64_pool; at the tail after the other cold fields.
+    uint16_t* f64_ld_hi;
 };
+
+// The C17 type of a floating literal in the f64 pool: double, float, or long double.
+static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
+{
+    uint32_t result = wf_ty_float(true);
+    if (fid < eng->f64_count)
+    {
+        const uint8_t kind = eng->f64_kind[fid];
+        if (kind == WF_FLOAT_LIT_FLOAT)
+        {
+            result = wf_ty_float(false);
+        }
+        else if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
+        {
+            result = wf_ty_ldouble();
+        }
+    }
+    return result;
+}
+
+// Whether a floating literal holds positive zero, for a braced zero initializer.
+static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
+{
+    bool zero = false;
+    if (fid < eng->f64_count)
+    {
+        const uint8_t kind = eng->f64_kind[fid];
+        if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
+        {
+            zero = eng->f64_pool[fid] == 0u && eng->f64_ld_hi[fid] == 0u;
+        }
+        else if (kind == WF_FLOAT_LIT_FLOAT)
+        {
+            zero = (uint32_t)eng->f64_pool[fid] == 0u;
+        }
+        else
+        {
+            zero = eng->f64_pool[fid] == 0u;
+        }
+    }
+    return zero;
+}
+
+static inline long double wf_f64_literal_ldouble(const WfEngine* eng, uint32_t fid)
+{
+    long double result = 0.0L;
+    if (fid < eng->f64_count)
+    {
+        result = wf_ldouble_join(eng->f64_pool[fid], eng->f64_ld_hi[fid]);
+    }
+    return result;
+}
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t sig_idx);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_from_params_cold(
@@ -3249,12 +3343,13 @@ struct WfPredefSnap
     uint32_t i64_type[BUSTER_WF_PSNAP_MAX_LITS];
     uint8_t i64_is_ll[BUSTER_WF_PSNAP_MAX_LITS];
     uint64_t f64_pool[BUSTER_WF_PSNAP_MAX_LITS];
-    uint8_t f64_is_f32[BUSTER_WF_PSNAP_MAX_LITS];
+    uint8_t f64_kind[BUSTER_WF_PSNAP_MAX_LITS];
     WfStructInfo struct1;
     WfArrayInfo arr1;
     uint32_t nz_bind_cnt;
     uint32_t nz_bind_ids[64];
     WfBind nz_bind_vals[64];
+    uint16_t f64_ld_hi[BUSTER_WF_PSNAP_MAX_LITS];
 };
 
 // Persistent dependency-tracked pre-tokenized header replay cache (Phase E2b; lazily mmap'd on multi-TU batches!).
@@ -3390,9 +3485,12 @@ typedef struct WfHdrF64Lit WfHdrF64Lit;
 struct WfHdrF64Lit
 {
     uint64_t bits;
-    uint8_t is_f32;
-    uint8_t pad[7];
+    uint8_t kind; // WfFloatLitKind; same offset as the former is_f32 byte
+    uint8_t pad0;
+    uint16_t ld_hi; // long double sign and exponent bits; zero for double and float
+    uint8_t pad[4];
 };
+_Static_assert(sizeof(WfHdrF64Lit) == 16u, "WfHdrF64Lit stays 16 bytes for the header cache format");
 
 typedef struct WfHdrVariant WfHdrVariant;
 struct WfHdrVariant
