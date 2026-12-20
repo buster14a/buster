@@ -1771,6 +1771,137 @@ static bool wf_gate_self_opt_b2(const WfGateCfg* cfg)
     return ok;
 }
 
+// #5488 regression: buffered TLS uses dedicated label_off marker slots reclaimed on drain and must not
+// consume the 32,768 control-flow label budget, while control-flow label overflow must still be diagnosed.
+static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
+{
+    bool ok = true;
+    char pos_c[PATH_MAX], pos_o[PATH_MAX], pos_exe[PATH_MAX], neg_c[PATH_MAX], neg_o[PATH_MAX], log[PATH_MAX];
+    snprintf(pos_c, sizeof(pos_c), "%s/self_tls_lbl_pos.c", cfg->tmp_dir);
+    snprintf(pos_o, sizeof(pos_o), "%s/self_tls_lbl_pos.o", cfg->tmp_dir);
+    snprintf(pos_exe, sizeof(pos_exe), "%s/self_tls_lbl_pos", cfg->tmp_dir);
+    snprintf(neg_c, sizeof(neg_c), "%s/self_tls_lbl_neg.c", cfg->tmp_dir);
+    snprintf(neg_o, sizeof(neg_o), "%s/self_tls_lbl_neg.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/self_tls_lbl.log", cfg->tmp_dir);
+
+    // 1. Positive: ~31,600 control-flow labels (15,800 ternary ops, 2 labels each, ~132K tokens < tile cap)
+    //    + 2,000 TLS accesses (static + extern, crossing BUSTER_WF_MAX_RAW_RELOCS=512 three times) in one
+    //    function: 31,600 + 2,000 = 33,600 > 32,768, so TLS must consume zero control-flow labels.
+    FILE* fp = fopen(pos_c, "wb");
+    if (fp == NULL)
+    {
+        fprintf(stderr, "[self] FAIL: cannot write %s\n", pos_c);
+        ok = false;
+    }
+    else
+    {
+        fprintf(fp,
+                "static _Thread_local int s_tls = 3;\n"
+                "_Thread_local int e_tls = 5;\n"
+                "int tls_lbl_stress(int x)\n{\n"
+                "    int a = 0;\n");
+        for (uint32_t i = 0u; i < 1000u; i += 1u)
+        {
+            fprintf(fp, "    a+=s_tls+e_tls;\n");
+        }
+        for (uint32_t i = 0u; i < 15800u; i += 1u)
+        {
+            fprintf(fp, "    a+=x?1:2;\n");
+        }
+        fprintf(fp,
+                "    return a;\n"
+                "}\n"
+                "int main(void)\n{\n"
+                "    const int r = tls_lbl_stress(1);\n"
+                "    return r == (1000 * 8 + 15800) ? 0 : 1;\n"
+                "}\n");
+        if (fclose(fp) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: failed closing %s\n", pos_c);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", "-w", pos_c, "-o", pos_o, NULL };
+        char* av_ld[] = { (char*)cfg->clang_bin, pos_o, "-o", pos_exe, NULL };
+        char* av_run[] = { pos_exe, NULL };
+        if (wf_run_proc(av_cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: #5488 TLS+label-capacity positive compile failed:\n");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else if (wf_run_proc(av_ld, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: #5488 TLS+label-capacity positive link failed:\n");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else if (wf_run_proc(av_run, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: #5488 TLS+label-capacity runtime checksum mismatch\n");
+            ok = false;
+        }
+    }
+
+    // 2. Negative: >32,768 control-flow labels (16,500 ternary ops = 33,000 labels) + TLS must still fail
+    //    with "label capacity exceeded" rather than silently aliasing dedicated TLS marker slots.
+    if (ok)
+    {
+        (void)unlink(neg_o);
+        fp = fopen(neg_c, "wb");
+        if (fp == NULL)
+        {
+            fprintf(stderr, "[self] FAIL: cannot write %s\n", neg_c);
+            ok = false;
+        }
+        else
+        {
+            fprintf(fp,
+                    "static _Thread_local int s_tls = 1;\n"
+                    "int tls_lbl_ovf(int x)\n{\n"
+                    "    int a = s_tls;\n");
+            for (uint32_t i = 0u; i < 16500u; i += 1u)
+            {
+                fprintf(fp, "    a+=x?1:2;\n");
+            }
+            fprintf(fp, "    return a;\n}\n");
+            if (fclose(fp) != 0)
+            {
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        char* av_neg[] = { (char*)cfg->wf_cc_bin, "-c", "-w", neg_c, "-o", neg_o, NULL };
+        const int rc = wf_run_proc(av_neg, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u);
+        char text[1024];
+        size_t n = 0u;
+        FILE* const lfp = fopen(log, "rb");
+        if (lfp != NULL)
+        {
+            n = fread(text, 1u, sizeof(text) - 1u, lfp);
+            fclose(lfp);
+        }
+        text[n] = '\0';
+        if (rc == 0 || strstr(text, "label capacity exceeded") == NULL)
+        {
+            fprintf(stderr, "[self] FAIL: #5488 >32768 control-flow labels + TLS must fail with label capacity exceeded (rc=%d):\n", rc);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
+
+    (void)unlink(pos_c);
+    (void)unlink(pos_o);
+    (void)unlink(pos_exe);
+    (void)unlink(neg_c);
+    (void)unlink(neg_o);
+    return ok;
+}
+
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     const bool opt_test_built = wf_build_wait(cfg, 7u);
@@ -1844,10 +1975,11 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const bool skip = (i == 6u && !opt_test_built) || (i == 7u && !opt_ir_test_built) || (i == 8u && !opt_b1_test_built);
         pid[i] = skip ? -1 : wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
     }
-    // The include, --wf-opt dispatch, and B2 --dump-mop CLI fixtures run in this process meanwhile.
+    // The include, --wf-opt dispatch, B2 --dump-mop CLI, and #5488 TLS+label-capacity fixtures run in this process meanwhile.
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) : false;
+    const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
     for (uint32_t i = 0u; i < 9u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
@@ -1892,8 +2024,12 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             printf("  [self] M1b Opt-2.3 (#5523) B2 --dump-mop CLI validation (9 rejected cases, full+named WFMOMOP1 exports, /dev/full fclose check) PASS\n");
         }
+        if (i == 8u && tls_lbl_ok)
+        {
+            printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime PASS; 16,500 ternary overflow diagnosed) PASS\n");
+        }
     }
-    return ok && include_ok && opt_ok && opt_b2_ok;
+    return ok && include_ok && opt_ok && opt_b2_ok && tls_lbl_ok;
 }
 
 // ---------------------------------------------------------------------------

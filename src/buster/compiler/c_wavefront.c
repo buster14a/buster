@@ -880,7 +880,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                                      (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set) +
                                      (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet) +
                                      (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t) +
-                                     (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t) + 4096u;
+                                     (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t) + 4096u;
     const uint64_t unity_need_bytes = t1_total_bytes + t1l_bytes + unity_aux_bytes;
     const uint64_t unity_hot_bytes = (unity_need_bytes + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
     const uint64_t hot_slab_bytes = is_unity ? unity_hot_bytes : (t1_total_bytes > BUSTER_WF_HUGE_PAGE ? t1_total_bytes : BUSTER_WF_HUGE_PAGE);
@@ -996,11 +996,11 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->l2_idents = (WfL2Set*)wf_slab_alloc(l2_s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
         eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
-        eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t), 64u);
+        eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
 #if BUSTER_WF_CHECK_LABELS
         if (eng->label_off != NULL)
         {
-            memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+            memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t));
         }
 #endif
         eng->t1l_mask = t1l_size - 1u;
@@ -1732,7 +1732,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         st->post_memb_cnt = 0u;
     }
 #if BUSTER_WF_CHECK_LABELS
-    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t));
 #endif
     eng->id_lazy_mode = 0u;
     eng->pp_baked_lazy = false;
@@ -6528,7 +6528,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     const WfPreScalars* const hwm = &st->hwm;
     eng->warm_reset_count += 1u;
 #if BUSTER_WF_CHECK_LABELS
-    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t));
 #endif
     eng->deferred_warm_reset = false;
     eng->pre_mat_active_sid = 0u;

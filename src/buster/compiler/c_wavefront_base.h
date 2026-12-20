@@ -150,6 +150,9 @@
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_F64_POOL 32768u
 #define BUSTER_WF_MAX_LABELS 32768u
+#define BUSTER_WF_MAX_RAW_RELOCS 512u
+#define BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_MAX_LABELS
+#define BUSTER_WF_LABEL_OFF_CAP (BUSTER_WF_MAX_LABELS + BUSTER_WF_MAX_RAW_RELOCS)
 #define BUSTER_WF_MAX_PATCHES 131072u
 #define BUSTER_WF_MAX_LOCALS 512u
 #define BUSTER_WF_MAX_UNDO 2048u
@@ -1085,7 +1088,6 @@ struct WfObjReloc
 typedef struct WfRawReloc WfRawReloc;
 struct WfRawReloc
 {
-    uint32_t label_id;
     uint32_t disp_off;
     uint32_t sym_idx;
     int32_t addend;
@@ -1446,7 +1448,7 @@ struct WfCtrlFrame
     uint8_t target_bdepth;
 };
 _Static_assert(sizeof(WfCtrlFrame) == 16u, "WfCtrlFrame must stay 16 bytes for 128-bit store");
-_Static_assert(BUSTER_WF_MAX_LABELS <= 65535u, "label_id must fit in uint16_t");
+_Static_assert(BUSTER_WF_LABEL_OFF_CAP <= 65535u, "label_id must fit in uint16_t");
 
 #define BUSTER_WF_MAX_GOTO_LABELS 512u
 #define BUSTER_WF_MAX_LABEL_DATA_FIXUPS 1024u
@@ -2256,7 +2258,6 @@ struct WfEngine
     bool saw_stray;
     // Buffered raw-byte relocations (#5488): kept at struct tail so hot field offsets stay unchanged
     // and non-TLS units never fault the raw_relocs[] pages.
-#define BUSTER_WF_MAX_RAW_RELOCS 512u
     WfObjReloc* tls_relocs;
     uint32_t tls_reloc_count;
     uint32_t tls_reloc_cap;
