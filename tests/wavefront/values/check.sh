@@ -130,6 +130,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 pragma_pack_body
+return_expressions
 scalar_excess
 splice_skip
 splice_skip_crlf
