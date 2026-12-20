@@ -969,7 +969,8 @@ static void wf_opt_begin_unit_cold(WfEngine* eng)
 
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data)
 {
-    return kind == WF_TOK_IDENT && eng->opt != NULL && eng->opt->id_atomic != 0u && data == eng->opt->id_atomic;
+    return wf_tok_is_atomic_kw(kind, data) ||
+           (kind == WF_TOK_IDENT && eng->opt != NULL && eng->opt->id_atomic != 0u && data == eng->opt->id_atomic);
 }
 
 static inline bool wf_opt_should_capture(const WfEngine* eng)
@@ -1899,6 +1900,7 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
         }
         p += 1u;
     }
+    ty = wf_atomic_adjust_type_cold((WfEngine*)eng, ty);
     return ty;
 }
 
@@ -2292,7 +2294,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
             res.seen = true;
             p += 1u;
         }
-        else if (k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER)
+        else if ((k == WF_TOK_KW_AUTO && !wf_tok_is_atomic_kw(k, datas[p])) || k == WF_TOK_KW_REGISTER)
         {
             res.seen = true;
             p += 1u;
@@ -2300,12 +2302,6 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
         else if (k == WF_TOK_KW_CONST)
         {
             quals |= BUSTER_WF_OPT_Q_CONST;
-            res.seen = true;
-            p += 1u;
-        }
-        else if (k == WF_TOK_KW_VOLATILE)
-        {
-            quals |= BUSTER_WF_OPT_Q_VOLATILE;
             res.seen = true;
             p += 1u;
         }
@@ -2516,6 +2512,12 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
                 have_base = true;
                 p = rp < limit ? rp + 1u : limit;
             }
+        }
+        else if (k == WF_TOK_KW_VOLATILE)
+        {
+            quals |= BUSTER_WF_OPT_Q_VOLATILE;
+            res.seen = true;
+            p += 1u;
         }
         else if (k == WF_TOK_KW_VOID)
         {
@@ -3060,17 +3062,17 @@ static void wf_opt_parse_param_list_flat(WfEngine* eng, uint32_t ps, uint32_t pe
                             {
                                 pq |= BUSTER_WF_OPT_Q_CONST;
                             }
-                            else if (kinds[q] == WF_TOK_KW_VOLATILE)
-                            {
-                                pq |= BUSTER_WF_OPT_Q_VOLATILE;
-                            }
                             else if (kinds[q] == WF_TOK_KW_RESTRICT)
                             {
                                 pq |= BUSTER_WF_OPT_Q_RESTRICT;
                             }
-                            else
+                            else if (wf_opt_is_atomic_tok(eng, kinds[q], datas[q]))
                             {
                                 pq |= BUSTER_WF_OPT_Q_ATOMIC;
+                            }
+                            else
+                            {
+                                pq |= BUSTER_WF_OPT_Q_VOLATILE;
                             }
                             q += 1u;
                         }
@@ -3382,17 +3384,17 @@ static void wf_opt_parse_declarator_with_spec(
                         {
                             pq |= BUSTER_WF_OPT_Q_CONST;
                         }
-                        else if (kinds[q] == WF_TOK_KW_VOLATILE)
-                        {
-                            pq |= BUSTER_WF_OPT_Q_VOLATILE;
-                        }
                         else if (kinds[q] == WF_TOK_KW_RESTRICT)
                         {
                             pq |= BUSTER_WF_OPT_Q_RESTRICT;
                         }
-                        else
+                        else if (wf_opt_is_atomic_tok(eng, kinds[q], datas[q]))
                         {
                             pq |= BUSTER_WF_OPT_Q_ATOMIC;
+                        }
+                        else
+                        {
+                            pq |= BUSTER_WF_OPT_Q_VOLATILE;
                         }
                         q += 1u;
                     }

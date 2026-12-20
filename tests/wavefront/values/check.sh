@@ -128,6 +128,9 @@
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
+# atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
+# file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
+# the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -136,6 +139,7 @@ trap 'rm -rf "$out"' EXIT
 units="
 anon_member
 array_param
+atomic_layout
 bitfield_promote
 bool_conversion
 brace_depth
@@ -221,6 +225,7 @@ zero_fill
 "
 tiled="
 array_param
+atomic_layout
 bitfield_promote
 brace_depth
 call_abi

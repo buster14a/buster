@@ -2758,7 +2758,8 @@ static void wf_parse_abstract_declarator_cold(WfEngine* eng, uint32_t* pos_io, u
         uint32_t q = p + 1u;
         uint32_t nstars = 0u;
         while (q < end && (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_RESTRICT ||
-                           kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_ATTRIBUTE))
+                           kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_ATTRIBUTE ||
+                           wf_tok_is_atomic_kw(kinds[q], tile->data[q])))
         {
             if (kinds[q] == WF_TOK_KW_ATTRIBUTE)
             {
