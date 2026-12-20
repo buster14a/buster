@@ -257,6 +257,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     const uint32_t vals[2] = { inst->op0, inst->op1 };
                     for (uint32_t k = 0u; k < 2u && res->ok; k += 1u)
                     {
+                        BUSTER_WF_OPT_METRIC_ADD(verify_phi_args_checked, 1u);
                         const uint32_t v = vals[k];
                         const uint32_t p = fn->preds[fn->blocks[bb].pred_off + k];
                         if (v >= fn->inst_count)
@@ -296,6 +297,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 {
                     for (uint32_t k = 0u; k < cnt && res->ok; k += 1u)
                     {
+                        BUSTER_WF_OPT_METRIC_ADD(verify_phi_args_checked, 1u);
                         const uint32_t v = fn->phi_args[off + k];
                         const uint32_t p = fn->preds[fn->blocks[bb].pred_off + k];
                         if (v >= fn->inst_count)
@@ -919,6 +921,7 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
         }
         for (uint32_t s = 0u; s < ns && res.ok; s += 1u)
         {
+            BUSTER_WF_OPT_METRIC_ADD(verify_edges_checked, 1u);
             uint32_t ord = UINT32_MAX;
             const uint32_t dst = wf_opt_term_succ_at(fn, b, s, &ord);
             if (dst >= nb || fn->succs[blk->succ_off + s] != dst)
@@ -964,11 +967,13 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
         }
         else
         {
+            BUSTER_WF_OPT_METRIC_MAX(verify_scratch_peak_bytes, scratch->used);
             for (uint32_t b = 0u; b < nb && res.ok; b += 1u)
             {
                 const WfOptBlock* const blk = &fn->blocks[b];
                 for (uint32_t i = 0u; i < blk->inst_count && res.ok; i += 1u)
                 {
+                    BUSTER_WF_OPT_METRIC_ADD(verify_insts_checked, 1u);
                     wf_verify_check_inst_types_and_flags(&res, mod, fn, &dt, inst_bb, fi, b, blk->inst_off + i);
                 }
             }

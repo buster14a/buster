@@ -17,6 +17,44 @@
 #endif
 #include <buster/compiler/c_wavefront_opt_ir.h>
 
+#if defined(BUSTER_WF_OPT_TEST_METRICS) && BUSTER_WF_OPT_TEST_METRICS
+typedef struct WfOptWorkMetrics WfOptWorkMetrics;
+struct WfOptWorkMetrics
+{
+    uint64_t cfg_edges_walked;
+    uint64_t dom_fixpoint_iters;
+    uint64_t dom_pred_scans;
+    uint64_t dom_intersect_steps;
+    uint64_t df_walk_steps;
+    uint64_t df_edges_emitted;
+    uint64_t idf_worklist_pops;
+    uint64_t idf_df_edges_scanned;
+    uint64_t phi_count;
+    uint64_t phi_args_total;
+    uint64_t rename_blocks;
+    uint64_t rename_phi_fills;
+    uint64_t tarjan_steps;
+    uint64_t verify_insts_checked;
+    uint64_t verify_edges_checked;
+    uint64_t verify_phi_args_checked;
+    uint64_t ssa_scratch_peak_bytes;
+    uint64_t verify_scratch_peak_bytes;
+};
+static WfOptWorkMetrics wf_opt_test_metrics;
+static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
+{
+    if (val > *dst)
+    {
+        *dst = val;
+    }
+}
+#define BUSTER_WF_OPT_METRIC_ADD(field, delta) (wf_opt_test_metrics.field += (uint64_t)(delta))
+#define BUSTER_WF_OPT_METRIC_MAX(field, val) wf_opt_metric_max_u64(&wf_opt_test_metrics.field, (uint64_t)(val))
+#else
+#define BUSTER_WF_OPT_METRIC_ADD(field, delta) ((void)0)
+#define BUSTER_WF_OPT_METRIC_MAX(field, val) ((void)0)
+#endif
+
 // ---------------------------------------------------------------------------
 // 1. Persistent Generation-Stamped Arena
 // ---------------------------------------------------------------------------
@@ -580,6 +618,7 @@ static bool wf_opt_func_rebuild_cfg(WfOptIrArena* arena, WfOptFunc* fn)
         const uint32_t ns = fn->blocks[b].succ_count;
         for (uint32_t s = 0u; s < ns; s += 1u)
         {
+            BUSTER_WF_OPT_METRIC_ADD(cfg_edges_walked, 1u);
             const uint32_t dst = wf_opt_term_succ_at(fn, b, s, NULL);
             if (dst >= nb)
             {
@@ -619,6 +658,7 @@ static bool wf_opt_func_rebuild_cfg(WfOptIrArena* arena, WfOptFunc* fn)
                 const uint32_t ns = fn->blocks[b].succ_count;
                 for (uint32_t s = 0u; s < ns; s += 1u)
                 {
+                    BUSTER_WF_OPT_METRIC_ADD(cfg_edges_walked, 1u);
                     const uint32_t dst = wf_opt_term_succ_at(fn, b, s, NULL);
                     const uint32_t ord = fn->blocks[dst].pred_count;
                     fn->blocks[dst].pred_count = ord + 1u;
@@ -724,6 +764,7 @@ static bool wf_opt_analyze_cfg_into(WfOptIrArena* scratch, const WfOptFunc* fn, 
                         const uint32_t ns = fn->blocks[u].succ_count;
                         if (fr->succ_idx < ns)
                         {
+                            BUSTER_WF_OPT_METRIC_ADD(tarjan_steps, 1u);
                             const uint32_t v = fn->succs[fn->blocks[u].succ_off + fr->succ_idx];
                             fr->succ_idx += 1u;
                             if (v < nb)
@@ -764,6 +805,7 @@ static bool wf_opt_analyze_cfg_into(WfOptIrArena* scratch, const WfOptFunc* fn, 
                                 uint32_t w = UINT32_MAX;
                                 while (t_top != 0u && w != u)
                                 {
+                                    BUSTER_WF_OPT_METRIC_ADD(tarjan_steps, 1u);
                                     w = tarjan_stk[--t_top];
                                     on_stk[w] = 0u;
                                     scc_id[w] = cid;
@@ -778,6 +820,7 @@ static bool wf_opt_analyze_cfg_into(WfOptIrArena* scratch, const WfOptFunc* fn, 
                                     const uint32_t s_cnt = fn->blocks[u].succ_count;
                                     for (uint32_t s = 0u; s < s_cnt; s += 1u)
                                     {
+                                        BUSTER_WF_OPT_METRIC_ADD(tarjan_steps, 1u);
                                         if (fn->succs[s_off + s] == u)
                                         {
                                             is_cycle = true;
@@ -823,6 +866,7 @@ static bool wf_opt_analyze_cfg_into(WfOptIrArena* scratch, const WfOptFunc* fn, 
                         const uint32_t pc = fn->blocks[b].pred_count;
                         for (uint32_t p = 0u; !is_entry && p < pc; p += 1u)
                         {
+                            BUSTER_WF_OPT_METRIC_ADD(tarjan_steps, 1u);
                             const uint32_t pred = fn->preds[po + p];
                             if (pred < nb && scc_id[pred] != cid)
                             {
@@ -973,10 +1017,12 @@ static uint32_t wf_opt_chk_intersect(const uint32_t* idom, const uint32_t* rpo_n
     {
         while (rpo_num[f1] > rpo_num[f2])
         {
+            BUSTER_WF_OPT_METRIC_ADD(dom_intersect_steps, 1u);
             f1 = idom[f1];
         }
         while (rpo_num[f2] > rpo_num[f1])
         {
+            BUSTER_WF_OPT_METRIC_ADD(dom_intersect_steps, 1u);
             f2 = idom[f2];
         }
     }
@@ -1060,6 +1106,7 @@ static bool wf_opt_compute_doms(WfOptIrArena* scratch, const WfOptFunc* fn, WfOp
             bool changed = true;
             while (changed)
             {
+                BUSTER_WF_OPT_METRIC_ADD(dom_fixpoint_iters, 1u);
                 changed = false;
                 for (uint32_t ri = 1u; ri < post_cnt; ri += 1u)
                 {
@@ -1069,6 +1116,7 @@ static bool wf_opt_compute_doms(WfOptIrArena* scratch, const WfOptFunc* fn, WfOp
                     uint32_t new_idom = UINT32_MAX;
                     for (uint32_t p = 0u; p < pc; p += 1u)
                     {
+                        BUSTER_WF_OPT_METRIC_ADD(dom_pred_scans, 1u);
                         const uint32_t pred = fn->preds[po + p];
                         if (pred < nb && dt->idom[pred] != UINT32_MAX)
                         {
@@ -1503,32 +1551,8 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                 active_ssa_vars += 1u;
             }
         }
-        const uint64_t df_upper = (uint64_t)join_blocks * (uint64_t)nb + (uint64_t)skel.pred_count + 64u;
-        const size_t scratch_rem = b->scratch.cap > b->scratch.used ? (b->scratch.cap - b->scratch.used) : 0u;
-        const uint64_t df_budget = (uint64_t)(scratch_rem / 4u) / sizeof(WfOptDfNode);
-        uint32_t max_df_edges = (uint32_t)(df_upper < df_budget ? df_upper : df_budget);
-        if (max_df_edges < 64u)
-        {
-            max_df_edges = 64u;
-        }
         uint32_t* const df_head = (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)nb * sizeof(uint32_t), 64u);
-        WfOptDfNode* const df_nodes =
-            (WfOptDfNode*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)max_df_edges * sizeof(WfOptDfNode), 64u);
         uint32_t* const df_seen_gen = (uint32_t*)wf_opt_ir_arena_zalloc(&b->scratch, (size_t)nb * sizeof(uint32_t), 64u);
-        uint32_t df_used = 0u;
-        uint32_t df_gen = 0u;
-
-        // Phi draft storage: exact worst-case bound is active_ssa_vars * join_blocks, bounded by remaining scratch arena.
-        const uint64_t phi_upper = (uint64_t)active_ssa_vars * (uint64_t)join_blocks + 64u;
-        const size_t scratch_rem2 = b->scratch.cap > b->scratch.used ? (b->scratch.cap - b->scratch.used) : 0u;
-        const uint64_t phi_budget = (uint64_t)(scratch_rem2 / 2u) / sizeof(WfOptPhiDraft);
-        uint32_t max_phis = (uint32_t)(phi_upper < phi_budget ? phi_upper : phi_budget);
-        if (max_phis < 64u)
-        {
-            max_phis = 64u;
-        }
-        WfOptPhiDraft* const phis =
-            (WfOptPhiDraft*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)max_phis * sizeof(WfOptPhiDraft), 64u);
         uint32_t* const bb_phi_head = (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)nb * sizeof(uint32_t), 64u);
         uint32_t* const bb_phi_cnt = (uint32_t*)wf_opt_ir_arena_zalloc(&b->scratch, (size_t)nb * sizeof(uint32_t), 64u);
         uint32_t* const has_phi_gen = (uint32_t*)wf_opt_ir_arena_zalloc(&b->scratch, (size_t)nb * sizeof(uint32_t), 64u);
@@ -1541,7 +1565,21 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
         uint32_t* const var_wr_next =
             (uint32_t*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)(b->write_count + 1u) * sizeof(uint32_t), 64u);
 
-        bool tables_ok = (df_head != NULL && df_nodes != NULL && df_seen_gen != NULL && phis != NULL &&
+        // Allocate df_nodes at the arena tail so Step 2 can reclaim its unused reservation immediately.
+        const uint64_t df_upper = (uint64_t)join_blocks * (uint64_t)nb + (uint64_t)skel.pred_count + 64u;
+        const size_t scratch_rem = b->scratch.cap > b->scratch.used ? (b->scratch.cap - b->scratch.used) : 0u;
+        const uint64_t df_budget = (uint64_t)(scratch_rem / 4u) / sizeof(WfOptDfNode);
+        uint32_t max_df_edges = (uint32_t)(df_upper < df_budget ? df_upper : df_budget);
+        if (max_df_edges < 64u)
+        {
+            max_df_edges = 64u;
+        }
+        WfOptDfNode* const df_nodes =
+            (WfOptDfNode*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)max_df_edges * sizeof(WfOptDfNode), 64u);
+        uint32_t df_used = 0u;
+        uint32_t df_gen = 0u;
+
+        bool tables_ok = (df_head != NULL && df_nodes != NULL && df_seen_gen != NULL &&
                           bb_phi_head != NULL && bb_phi_cnt != NULL && has_phi_gen != NULL &&
                           in_wl_gen != NULL && wl_queue != NULL && var_wr_head != NULL && var_wr_next != NULL);
         if (tables_ok)
@@ -1582,6 +1620,7 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                     }
                     while (runner != idom_b && runner != UINT32_MAX)
                     {
+                        BUSTER_WF_OPT_METRIC_ADD(df_walk_steps, 1u);
                         if (df_seen_gen[runner] != df_gen)
                         {
                             df_seen_gen[runner] = df_gen;
@@ -1594,6 +1633,7 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                             df_nodes[df_used].next = df_head[runner];
                             df_head[runner] = df_used;
                             df_used += 1u;
+                            BUSTER_WF_OPT_METRIC_ADD(df_edges_emitted, 1u);
                         }
                         if (runner == 0u || dt.idom[runner] == runner)
                         {
@@ -1604,7 +1644,27 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                 }
             }
 
+            // Shrink df_nodes reservation back to its live count so sparse CFGs keep O(N) scratch usage.
+            const uint32_t df_keep = df_used == 0u ? 1u : df_used;
+            b->scratch.used = (size_t)((uint8_t*)df_nodes - b->scratch.base) + (size_t)df_keep * sizeof(WfOptDfNode);
+            BUSTER_WF_OPT_METRIC_MAX(ssa_scratch_peak_bytes, b->scratch.used);
+
             // Step 3: Insert phis at Iterated Dominance Frontier IDF(defs(v)) for every Tier-1 SSA variable.
+            // Phi draft storage: exact worst-case bound is active_ssa_vars * join_blocks, bounded by remaining scratch arena.
+            const uint64_t phi_upper = (uint64_t)active_ssa_vars * (uint64_t)join_blocks + 64u;
+            const size_t scratch_rem2 = b->scratch.cap > b->scratch.used ? (b->scratch.cap - b->scratch.used) : 0u;
+            const uint64_t phi_budget = (uint64_t)(scratch_rem2 / 2u) / sizeof(WfOptPhiDraft);
+            uint32_t max_phis = (uint32_t)(phi_upper < phi_budget ? phi_upper : phi_budget);
+            if (max_phis < 64u)
+            {
+                max_phis = 64u;
+            }
+            WfOptPhiDraft* const phis =
+                (WfOptPhiDraft*)wf_opt_ir_arena_alloc(&b->scratch, (size_t)max_phis * sizeof(WfOptPhiDraft), 64u);
+            if (phis == NULL)
+            {
+                tables_ok = false;
+            }
             uint32_t phi_count = 0u;
             uint32_t total_multi_phi_args = 0u;
             uint32_t gen = 0u;
@@ -1628,9 +1688,11 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                 }
                 while (q_head < q_tail && tables_ok)
                 {
+                    BUSTER_WF_OPT_METRIC_ADD(idf_worklist_pops, 1u);
                     const uint32_t x = wl_queue[q_head++];
                     for (uint32_t e = df_head[x]; e != UINT32_MAX; e = df_nodes[e].next)
                     {
+                        BUSTER_WF_OPT_METRIC_ADD(idf_df_edges_scanned, 1u);
                         const uint32_t y = df_nodes[e].target_bb;
                         if (has_phi_gen[y] != gen && skel.blocks[y].pred_count >= 2u)
                         {
@@ -1642,6 +1704,7 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                             }
                             const uint32_t pid = phi_count;
                             phi_count += 1u;
+                            BUSTER_WF_OPT_METRIC_ADD(phi_count, 1u);
                             phis[pid].var_id = v;
                             phis[pid].bb = y;
                             phis[pid].next_in_bb = bb_phi_head[y];
@@ -1664,6 +1727,13 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                     }
                 }
             }
+            if (phis != NULL)
+            {
+                const uint32_t phi_keep = phi_count == 0u ? 1u : phi_count;
+                b->scratch.used = (size_t)((uint8_t*)phis - b->scratch.base) + (size_t)phi_keep * sizeof(WfOptPhiDraft);
+            }
+            BUSTER_WF_OPT_METRIC_ADD(phi_args_total, total_multi_phi_args);
+            BUSTER_WF_OPT_METRIC_MAX(ssa_scratch_peak_bytes, b->scratch.used);
 
             // Step 4: Determine which Tier-1 SSA variables might need an entry-block UNDEF (read before def).
             uint32_t undef_needed = 0u;
@@ -1862,12 +1932,14 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                 uint8_t* const entered = (uint8_t*)wf_opt_ir_arena_zalloc(&b->scratch, (size_t)nb, 64u);
                 if (entered != NULL)
                 {
+                    BUSTER_WF_OPT_METRIC_MAX(ssa_scratch_peak_bytes, b->scratch.used);
                     while (r_top != 0u)
                     {
                         WfOptDomRenameFrame* const fr = &r_stk[r_top - 1u];
                         const uint32_t bb = fr->bb;
                         if (entered[bb] == 0u)
                         {
+                            BUSTER_WF_OPT_METRIC_ADD(rename_blocks, 1u);
                             entered[bb] = 1u;
                             fr->undo_mark = u_top;
                             // 6a. Push phi defs of bb onto cur_val[].
@@ -1907,6 +1979,7 @@ static bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptModule* mod, uint32_t s
                                 {
                                     for (uint32_t pid = bb_phi_head[succ]; pid != UINT32_MAX; pid = phis[pid].next_in_bb)
                                     {
+                                        BUSTER_WF_OPT_METRIC_ADD(rename_phi_fills, 1u);
                                         const uint32_t val = cur_val[phis[pid].var_id];
                                         if (phis[pid].pred_count == 2u)
                                         {
