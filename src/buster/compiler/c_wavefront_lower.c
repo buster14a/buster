@@ -13977,6 +13977,53 @@ static uint32_t wf_count_next_field_cold(WfEngine* eng, uint32_t fi)
     return nxt;
 }
 
+// True for the GNU old-style member designator `field:`, which a strict C dialect does not accept.
+static inline bool wf_init_old_designator(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    return p + 1u < limit && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_COLON;
+}
+
+// One struct-member designator at `*p_io`: C17 `.field` (the caller consumes its `=`) or the GNU old-style
+// `field:` spelling of the same member. Resolves the member, advances the target type and stores its offset in
+// `*out_disp_io`, consumes the two designator tokens and moves `dfr`'s implicit-member cursor past the selected
+// field as `.field =` does. Returns false if the tokens are not a member designator; an old-style designator in
+// strict mode or on a non-struct target fails the compile.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_member_designator_cold(
+    WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t* p_io, uint32_t limit,
+    uint32_t* target_ty_io, WfInitFrame* dfr, int32_t* out_disp_io)
+{
+    bool ok = false;
+    const uint32_t p = *p_io;
+    const uint32_t ty = *target_ty_io;
+    const bool old_style = wf_init_old_designator(kinds, p, limit);
+    const bool c17_style = p + 1u < limit && kinds[p] == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_IDENT;
+    if (old_style && eng->pp_strict_ansi)
+    {
+        wf_fail_cold(eng, "use of GNU old-style field designator extension is not allowed in strict mode");
+    }
+    else if (old_style && ((ty & BUSTER_WF_TY_STRUCT) == 0u || (ty & BUSTER_WF_TY_PTR_MASK) != 0u))
+    {
+        wf_fail_cold(eng, "field designator cannot initialize a non-struct, non-union type");
+    }
+    else if ((old_style || c17_style) && (ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+    {
+        const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        const uint32_t fid = datas[old_style ? p : p + 1u];
+        uint32_t fi = 0u;
+        const WfVal mf = wf_member_lookup_fi(eng, sid, fid, &fi);
+        *out_disp_io = wf_val_disp(mf);
+        *target_ty_io = wf_val_type(mf);
+        if (dfr != NULL && dfr->is_struct && sid <= eng->struct_count)
+        {
+            dfr->cur_fi = fi != 0u ? wf_init_field_after_cold(eng, fi) : 0u;
+        }
+        *p_io = p + 2u;
+        ok = true;
+    }
+    return ok;
+}
+
 // The end of the initializer item at `p`: the comma or `}` that ends it at its own nesting level.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_count_skip_item_cold(const uint8_t* kinds, uint32_t p, uint32_t limit)
@@ -14051,15 +14098,17 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
         {
             uint32_t target_ty = 0u;
             bool have_target = true;
-            if (raw_left == 0u && (k == WF_TOK_DOT || k == WF_TOK_LBRACKET))
+            if (raw_left == 0u && (k == WF_TOK_DOT || k == WF_TOK_LBRACKET || wf_init_old_designator(kinds, p, limit)))
             {
                 while (sp > 1u && !st[sp - 1u].has_brace)
                 {
                     sp -= 1u;
                 }
                 fr = &st[sp - 1u];
+                target_ty = fr->ty;
                 bool first_des = true;
-                while (have_target && p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
+                while (have_target && p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET ||
+                                                    (first_des && wf_init_old_designator(kinds, p, limit))))
                 {
                     if (!first_des)
                     {
@@ -14076,16 +14125,7 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
                             have_target = false;
                         }
                     }
-                    if (have_target && kinds[p] == WF_TOK_DOT && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT && fr->is_struct)
-                    {
-                        const uint32_t sid = (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-                        uint32_t fi = 0u;
-                        const WfVal mf = wf_member_lookup_fi(eng, sid, datas[p + 1u], &fi);
-                        target_ty = wf_val_type(mf);
-                        fr->cur_fi = fi != 0u ? wf_count_next_field_cold(eng, fi) : 0u;
-                        p += 2u;
-                    }
-                    else if (have_target && kinds[p] == WF_TOK_LBRACKET && fr->is_array)
+                    if (have_target && kinds[p] == WF_TOK_LBRACKET && fr->is_array)
                     {
                         p += 1u;
                         const int64_t di = wf_eval_const_expr_cold(eng, p, limit, &p);
@@ -14102,6 +14142,11 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
                         const uint32_t idx_v = di >= 0 ? (uint32_t)di : 0u;
                         fr->idx = (di_hi >= di ? (uint32_t)di_hi : idx_v) + 1u;
                         target_ty = fr->elem_ty;
+                    }
+                    else if (have_target && (kinds[p] == WF_TOK_DOT || wf_init_old_designator(kinds, p, limit)))
+                    {
+                        int32_t des_disp = 0;
+                        have_target = wf_init_member_designator_cold(eng, kinds, datas, &p, limit, &target_ty, fr, &des_disp);
                     }
                     else
                     {
@@ -14528,8 +14573,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         uint32_t range_cnt = 1u;
                         uint32_t range_stride = 0u;
 
-                        // Designator chain (`.a.b[2].c =` or `[1 ... 5] =`):
-                        if (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET)
+                        // Designator chain (`.a.b[2].c =`, GNU old-style `a:`, or `[1 ... 5] =`):
+                        if (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET || wf_init_old_designator(kinds, p, limit))
                         {
                             if (!fr->has_brace)
                             {
@@ -14542,7 +14587,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             bool des_frame = true;
                             WfInitFrame* dfr = fr;
                             const uint32_t des_start = p;
-                            while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
+                            while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET ||
+                                                 (first_des && wf_init_old_designator(kinds, p, limit))))
                             {
                                 if (!first_des)
                                 {
@@ -14557,32 +14603,15 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                         sp += 1u;
                                     }
                                 }
-                                if (kinds[p] == WF_TOK_DOT && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT &&
-                                    (target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+                                if (kinds[p] == WF_TOK_DOT || wf_init_old_designator(kinds, p, limit))
                                 {
-                                    const uint32_t sid = (target_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-                                    const uint32_t fid = datas[p + 1u];
-                                    uint32_t fi = 0u;
-                                    const WfVal mf = wf_member_lookup_fi(eng, sid, fid, &fi);
-                                    target_off += wf_val_disp(mf);
-                                    target_ty = wf_val_type(mf);
-                                    if (des_frame && dfr->is_struct && sid <= eng->struct_count)
+                                    int32_t des_disp = 0;
+                                    if (!wf_init_member_designator_cold(eng, kinds, datas, &p, limit, &target_ty,
+                                                                        des_frame ? dfr : NULL, &des_disp))
                                     {
-                                        uint32_t nxt = fi != 0u ? eng->struct_fields[fi].next_field : 0u;
-                                        if (BUSTER_UNLIKELY(fi != 0u && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u &&
-                                                             !wf_ty_is_bitfield(eng->struct_fields[fi].field_type) &&
-                                                             wf_type_byte_size(eng, eng->struct_fields[fi].field_type) > 0u))
-                                        {
-                                            const uint32_t cur_bo = eng->struct_fields[fi].byte_off;
-                                            while (nxt != 0u && eng->struct_fields[nxt].byte_off <= cur_bo &&
-                                                   !wf_ty_is_bitfield(eng->struct_fields[nxt].field_type))
-                                            {
-                                                nxt = eng->struct_fields[nxt].next_field;
-                                            }
-                                        }
-                                        dfr->cur_fi = nxt;
+                                        break;
                                     }
-                                    p += 2u;
+                                    target_off += des_disp;
                                 }
                                 else if (kinds[p] == WF_TOK_LBRACKET)
                                 {
@@ -14617,9 +14646,12 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 }
                                 first_des = false;
                             }
-                            if (p == des_start)
+                            if (p == des_start || eng->failed)
                             {
-                                wf_fail_cold(eng, "invalid initializer designator");
+                                if (p == des_start)
+                                {
+                                    wf_fail_cold(eng, "invalid initializer designator");
+                                }
                                 p = limit;
                                 continue;
                             }
@@ -18399,6 +18431,11 @@ static inline bool wf_try_pack_small_struct_u64(
                 ok = false;
                 break;
             }
+            if (wf_init_old_designator(kinds, q, limit))
+            {
+                ok = false;
+                break;
+            }
             uint32_t m_off = stk_off[top];
             uint32_t mty = 0u;
             uint32_t mfi = 0u;
@@ -18584,7 +18621,8 @@ static uint32_t wf_init_global_struct_burst_cold(
         while (fi != 0u && p < stop_at)
         {
             const uint8_t pk = kinds[p];
-            if (pk == WF_TOK_RBRACE || pk == WF_TOK_DOT || pk == WF_TOK_LBRACKET)
+            if (pk == WF_TOK_RBRACE || pk == WF_TOK_DOT || pk == WF_TOK_LBRACKET ||
+                wf_init_old_designator(kinds, p, limit))
             {
                 break;
             }
@@ -19056,7 +19094,7 @@ static uint32_t wf_init_global_step_cold(
 
         bool burst_scalar_failed = false;
         bool target_zeroed = false;
-        if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
+        if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET || wf_init_old_designator(kinds, p, limit)))
         {
             if (!fr->has_brace)
             {
@@ -19069,7 +19107,8 @@ static uint32_t wf_init_global_step_cold(
             bool des_frame = true;
             WfInitFrame* dfr = fr;
             const uint32_t des_start = p;
-            while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET))
+            while (p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET ||
+                                 (first_des && wf_init_old_designator(kinds, p, limit))))
             {
                 if (!first_des)
                 {
@@ -19084,32 +19123,15 @@ static uint32_t wf_init_global_step_cold(
                         sp += 1u;
                     }
                 }
-                if (kinds[p] == WF_TOK_DOT && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT &&
-                    (target_ty & BUSTER_WF_TY_STRUCT) != 0u && (target_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+                if (kinds[p] == WF_TOK_DOT || wf_init_old_designator(kinds, p, limit))
                 {
-                    const uint32_t sid = (target_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-                    const uint32_t fid = datas[p + 1u];
-                    uint32_t fi = 0u;
-                    const WfVal mf = wf_member_lookup_fi(eng, sid, fid, &fi);
-                    target_off += (uint32_t)wf_val_disp(mf);
-                    target_ty = wf_val_type(mf);
-                    if (des_frame && dfr->is_struct && sid <= eng->struct_count)
+                    int32_t des_disp = 0;
+                    if (!wf_init_member_designator_cold(eng, kinds, datas, &p, limit, &target_ty,
+                                                        des_frame ? dfr : NULL, &des_disp))
                     {
-                        uint32_t nxt = fi != 0u ? eng->struct_fields[fi].next_field : 0u;
-                        if (BUSTER_UNLIKELY(fi != 0u && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u &&
-                                             !wf_ty_is_bitfield(eng->struct_fields[fi].field_type) &&
-                                             wf_type_byte_size_fast(eng, eng->struct_fields[fi].field_type) > 0u))
-                        {
-                            const uint32_t cur_bo = eng->struct_fields[fi].byte_off;
-                            while (nxt != 0u && eng->struct_fields[nxt].byte_off <= cur_bo &&
-                                   !wf_ty_is_bitfield(eng->struct_fields[nxt].field_type))
-                            {
-                                nxt = eng->struct_fields[nxt].next_field;
-                            }
-                        }
-                        dfr->cur_fi = nxt;
+                        break;
                     }
-                    p += 2u;
+                    target_off += (uint32_t)des_disp;
                 }
                 else if (kinds[p] == WF_TOK_LBRACKET)
                 {
@@ -19144,9 +19166,12 @@ static uint32_t wf_init_global_step_cold(
                 }
                 first_des = false;
             }
-            if (p == des_start)
+            if (p == des_start || eng->failed)
             {
-                wf_fail_cold(eng, "invalid initializer designator");
+                if (p == des_start)
+                {
+                    wf_fail_cold(eng, "invalid initializer designator");
+                }
                 p = stop_at;
                 continue;
             }
