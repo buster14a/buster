@@ -1571,6 +1571,11 @@ static bool wf_b2_mop_writer_begin(WfOptMopDumpWriter* wr, const WfOptModule* mo
     wf_b2_mop_writer_append(wr, &wr->hdr, sizeof(wr->hdr));
     wf_b2_mop_writer_append(wr, mod->syms, (size_t)mod->sym_count * sizeof(WfOptSymbol));
     wf_b2_mop_writer_append(wr, mod->str_pool, (size_t)mod->str_used);
+    if (!wr->ok)
+    {
+        free(wr->buf);
+        memset(wr, 0, sizeof(*wr));
+    }
     return wr->ok;
 }
 
@@ -1614,8 +1619,9 @@ static bool wf_b2_mop_writer_finish(WfOptMopDumpWriter* wr, const char* path, si
         if (fp != NULL)
         {
             const size_t n = fwrite(wr->buf, 1u, wr->used, fp);
-            fclose(fp);
-            if (n == wr->used)
+            const bool write_ok = (n == wr->used) && (ferror(fp) == 0);
+            const int close_rc = fclose(fp);
+            if (write_ok && close_rc == 0)
             {
                 *out_bytes = wr->used;
                 ok = true;

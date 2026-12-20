@@ -186,6 +186,11 @@ int main(int argc, char** argv)
                         "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] [--quiet]\n");
         arg_ok = false;
     }
+    if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
+    {
+        fprintf(stderr, "wf_opt_b2_test: --only-fn requires a non-empty function name\n");
+        arg_ok = false;
+    }
     if (arg_ok && dump_mop_path != NULL)
     {
         if (dump_mop_path[0] == '\0')
@@ -282,6 +287,7 @@ int main(int argc, char** argv)
                     all_ok = writing_mop;
                 }
 
+                uint32_t matched_fns = 0u;
                 for (uint32_t fi = 0u; fi < mod.func_count && all_ok && err.ok; fi += 1u)
                 {
                     const WfOptFunc* const fn = &mod.funcs[fi];
@@ -289,6 +295,7 @@ int main(int argc, char** argv)
                     {
                         continue;
                     }
+                    matched_fns += 1u;
                     WfOptB2FuncOut out;
                     memset(&out, 0, sizeof(out));
 
@@ -340,7 +347,13 @@ int main(int argc, char** argv)
                             (int)sym->name_len, mod.str_pool + sym->name_off, err.bb_idx, err.item_idx, err.msg);
                     all_ok = false;
                 }
-                else if (all_ok)
+                else if (all_ok && only_fn != NULL && matched_fns == 0u)
+                {
+                    fprintf(stderr, "wf_opt_b2_test: --only-fn '%s' matched no function in '%s'\n", only_fn, dump_path);
+                    all_ok = false;
+                }
+
+                if (all_ok)
                 {
                     if (!quiet)
                     {
@@ -378,6 +391,7 @@ int main(int argc, char** argv)
                 if (all_ok)
                 {
                     uint64_t sink = 0u;
+                    uint32_t matched_fns = 0u;
                     const uint64_t t0 = b2_now_ns();
                     for (uint32_t it = 0u; it < iters && all_ok; it += 1u)
                     {
@@ -388,6 +402,10 @@ int main(int argc, char** argv)
                             {
                                 continue;
                             }
+                            if (it == 0u)
+                            {
+                                matched_fns += 1u;
+                            }
                             WfOptB2FuncOut out;
                             all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, kernel_mask, false, &out);
                             sink += out.pmop_count + out.edge_mop_count + out.live_inst_count;
@@ -396,6 +414,12 @@ int main(int argc, char** argv)
                                 wf_b2_mop_writer_add_func(&mop_wr, fn, &out);
                             }
                         }
+                    }
+                    if (all_ok && only_fn != NULL && matched_fns == 0u)
+                    {
+                        fprintf(stderr, "wf_opt_b2_test: --only-fn '%s' matched no function in '%s'\n", only_fn,
+                                dump_path);
+                        all_ok = false;
                     }
                     const double ms = (double)(b2_now_ns() - t0) / 1e6 / (double)iters;
                     if (!quiet && all_ok)
