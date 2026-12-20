@@ -1793,11 +1793,13 @@ static void activate_verified(const char* bundle, const char* head_root, const c
     }
     char capabilities_source[4096];
     char capabilities_binary[4096];
+    char capability_include[4096];
     format_text(capabilities_source, sizeof(capabilities_source), "%s/tools/ci/zen5-capabilities.c", root);
     format_text(capabilities_binary, sizeof(capabilities_binary), "%s/capabilities", work);
+    format_text(capability_include, sizeof(capability_include), "-I%s/src", root);
     char* capability_compile[] = {
-        "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-march=x86-64", "-mtune=generic",
-        capabilities_source, "-o", capabilities_binary, NULL
+        "cc", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", capability_include,
+        "-march=x86-64", "-mtune=generic", capabilities_source, "-o", capabilities_binary, NULL
     };
     int status = run_status(capability_compile, NULL);
     if (status != 0)
