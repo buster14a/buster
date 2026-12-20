@@ -424,6 +424,11 @@ BUSTER_INLINE FixupId executable_patch_mixed(ExecutablePatch patch, uint8_t* byt
         const SymbolId target = patch.targets[i];
         const int32_t addend = patch.addends[i];
         const bool relaxed = patch.relaxed != 0 && target == patch.relaxed;
+        if (relaxed && executable_relaxed_call(&patch, atom_begin, i))
+        {
+            // The TLS access's relaxation consumed this call and wrote the whole sequence.
+            continue;
+        }
         if ((kind == BUSTER_LINK_FIXUP_CALL || kind == BUSTER_LINK_FIXUP_PC32) && !relaxed)
         {
             const uint32_t value = patch.reference[target] + (uint32_t)addend - (address + offset);

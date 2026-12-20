@@ -7713,7 +7713,8 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
 
 // A static input may define __tls_get_addr as an ordinary function. Its unwind/debug references, direct calls,
 // address and non-relaxable GOT slot must survive, while genuine GD/LD sequences still relax, even beside those
-// calls. The original freestanding TLS entry installs its own one-word TLS block and TCB, without a C runtime.
+// calls, through the PLT and GOT forms (the GOT form's call follows a TLSLD access's relaxation). The original
+// freestanding TLS entry installs its own one-word TLS block and TCB, without a C runtime.
 static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, bool cross_check, String8 interpreter, const ForeignTestSystem* system)
 {
     static const ForeignDriverTestSource sources[] = {
@@ -7742,7 +7743,7 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
                     "test %eax,%eax\njne 1f\n"
                     "data16 lea driver_tls_value@TLSGD(%rip),%rdi\n.value 0x6666\nrex64 call __tls_get_addr@PLT\n"
                     "cmpq $41,(%rax)\njne 1f\n"
-                    "lea driver_tls_value@TLSLD(%rip),%rdi\ncall __tls_get_addr@PLT\n"
+                    "lea driver_tls_value@TLSLD(%rip),%rdi\ncall *__tls_get_addr@GOTPCREL(%rip)\n"
                     "cmpq $41,driver_tls_value@DTPOFF(%rax)\njne 1f\n"
                     "mov $42,%edi\njmp 2f\n1: mov $1,%edi\n2: mov $60,%eax\nsyscall\n.size driver_tls_entry,.-driver_tls_entry\n"
                     ".section .tdata,\"awT\",@progbits\n.balign 8\n.type driver_tls_value,@tls_object\ndriver_tls_value:\n.quad 41\n.size driver_tls_value,8\n"
