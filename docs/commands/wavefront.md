@@ -267,7 +267,7 @@ about 2,100 cycles.
   do (-1 for an error) and do not set `errno`; the engine never read it. Under Clang's static analyzer,
   MemorySanitizer and ThreadSanitizer (`BUSTER_WF_LIBC_SYSCALLS`), which can't see what an inline `syscall` wrote,
   they call glibc's wrappers instead; every other build's code is unchanged (#5465).
-- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
+- **The gate.** `snprintf`, `fprintf`, `fwrite`, `strtod`, `strtold`, `strtoul`, `time`, `localtime_r`, `clock_gettime`,
   `malloc`, `realloc`, `free`, `pthread_create` and `pthread_join` are macros that call `wf_libc_need()` first.
   **A new glibc function needs a line in `c_wavefront_sys.h`**: before glibc has started there is no thread
   pointer, and glibc's string functions are unrelocated IFUNCs. `wf_gates`' build gate and the `Clang Static
@@ -278,6 +278,8 @@ about 2,100 cycles.
 - **What no longer needs glibc.** Include paths and `-D` lines are joined with `wf_str_put`, not `snprintf`. A
   decimal floating constant whose digits make an integer below 2^53 with a power of ten within 10^22 is one exact
   IEEE operation (`wf_parse_double`, equal to `strtod` on 20 million random constants); the rest go to `strtod`.
+  A constant with an `l`/`L` suffix goes to `strtold` for its 80-bit x87 value, stored in the floating literal pool's
+  significand and separate sign/exponent word (`f64_ld_hi`), and has type `long double`.
   The overflow array for prototypes of nine parameters or more is a 256 KiB reservation, all a signature's 16-bit
   offset can address, and a unit past it fails instead of reading the wrong types.
 - **Fewer pages.** The baked macro tables are copied in when a tile first names a macro
@@ -450,6 +452,10 @@ compiled them all.
   - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
     and arithmetic. A signed exponent without a `.` (`1e-3f`, `0x1p-120L`, `12e-3f`) lexes as `1e` `-` `3f`,
     and intern parses the pieces in length buckets, so either piece may be parsed first.
+  - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
+    type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
+    x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)
+    in global, static, local, struct and conditional initializers; checked at every tile target too.
   - `holes.c`: such literals in a unit with no macro use and no `1.5`-style literal, where the joined
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,

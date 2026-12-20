@@ -2142,14 +2142,14 @@ static int64_t wf_const_binop_typed_cold(uint8_t bk, int64_t lv0, uint32_t lty, 
 
 // A floating constant converted to int64 by an integer constant expression, saturating outside int64's range
 // instead of invoking the undefined float-to-integer conversion (C17 6.3.1.4).
-static inline int64_t wf_const_float_to_i64(double value)
+static inline int64_t wf_const_float_to_i64(long double value)
 {
     int64_t result = 0;
-    if (value >= 9223372036854775808.0)
+    if (value >= 9223372036854775808.0L)
     {
         result = INT64_MAX;
     }
-    else if (value < -9223372036854775808.0)
+    else if (value < -9223372036854775808.0L)
     {
         result = INT64_MIN;
     }
@@ -2208,18 +2208,23 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 const uint32_t fid = datas[p++];
                 if (fid < eng->f64_count)
                 {
-                    if (eng->f64_is_f32[fid])
+                    const uint8_t kind = eng->f64_kind[fid];
+                    if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
+                    {
+                        vtop = wf_const_float_to_i64(wf_f64_literal_ldouble(eng, fid));
+                    }
+                    else if (kind == WF_FLOAT_LIT_FLOAT)
                     {
                         float fv = 0.0f;
                         const uint32_t fb = (uint32_t)eng->f64_pool[fid];
                         memcpy(&fv, &fb, 4u);
-                        vtop = wf_const_float_to_i64((double)fv);
+                        vtop = wf_const_float_to_i64((long double)fv);
                     }
                     else
                     {
                         double dv = 0.0;
                         memcpy(&dv, &eng->f64_pool[fid], 8u);
-                        vtop = wf_const_float_to_i64(dv);
+                        vtop = wf_const_float_to_i64((long double)dv);
                     }
                 }
                 else
@@ -5623,6 +5628,33 @@ static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t 
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_emit_ldouble_literal_cold(WfEngine* eng, uint32_t fid, uint8_t scratch_reg)
+{
+    const uint32_t old_used = eng->rodata_used;
+    const uint32_t roff = (old_used + 15u) & ~15u;
+    if (BUSTER_UNLIKELY(roff + 16u > eng->rodata_cap))
+    {
+        wf_fail_cold(eng, "rodata buffer capacity exceeded");
+    }
+    else
+    {
+        uint8_t* const dst = eng->rodata + roff;
+        const uint64_t lo = eng->f64_pool[fid];
+        const uint16_t hi = eng->f64_ld_hi[fid];
+        if (roff != old_used)
+        {
+            memset(eng->rodata + old_used, 0, roff - old_used);
+        }
+        memset(dst, 0, 16u);
+        memcpy(dst, &lo, 8u);
+        memcpy(dst + 8u, &hi, 2u);
+        eng->rodata_used = roff + 16u;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
+    }
+    return wf_val_pack(scratch_reg, BUSTER_WF_VAL_LVAL, wf_ty_ldouble(), 0);
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
 {
     WfVal result;
@@ -5657,16 +5689,23 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
             if (d < eng->f64_count)
             {
                 const uint64_t bits = eng->f64_pool[d];
-                const bool is_f32 = eng->f64_is_f32[d] != 0u;
-                if (is_f32)
+                const uint8_t kind = eng->f64_kind[d];
+                if (BUSTER_UNLIKELY(kind == WF_FLOAT_LIT_LONG_DOUBLE))
                 {
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, scratch_reg, 0u, 0u, 0u, (int32_t)(uint32_t)bits));
+                    result = wf_emit_ldouble_literal_cold(eng, d, scratch_reg);
                 }
                 else
                 {
-                    wf_emit_movabs_i64_cold(eng, scratch_reg, bits);
+                    if (kind == WF_FLOAT_LIT_FLOAT)
+                    {
+                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, scratch_reg, 0u, 0u, 0u, (int32_t)(uint32_t)bits));
+                    }
+                    else
+                    {
+                        wf_emit_movabs_i64_cold(eng, scratch_reg, bits);
+                    }
+                    result = wf_val_pack(scratch_reg, 0u, kind == WF_FLOAT_LIT_FLOAT ? wf_ty_float(false) : wf_ty_float(true), 0);
                 }
-                result = wf_val_pack(scratch_reg, 0u, wf_ty_float(!is_f32), 0);
                 done = true;
             }
         }
@@ -7983,11 +8022,16 @@ static bool wf_call_reg_leaf_special_cold(
     else if (ak == WF_TOK_FLOAT && pk >= 14u)
     {
         const uint32_t fi = eng->tile->data[q];
-        if (fi < eng->f64_count && (eng->f64_is_f32[fi] == 0u) == (pk == 15u))
+        if (fi < eng->f64_count)
         {
-            *out_val = eng->f64_pool[fi];
-            *out_mode = 6u;
-            ok = true;
+            const uint8_t kind = eng->f64_kind[fi];
+            const uint32_t lit_pk = kind == WF_FLOAT_LIT_FLOAT ? 14u : (kind == WF_FLOAT_LIT_DOUBLE ? 15u : 0u);
+            if (lit_pk == pk)
+            {
+                *out_val = eng->f64_pool[fi];
+                *out_mode = 6u;
+                ok = true;
+            }
         }
     }
     return ok;
@@ -12927,8 +12971,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             else if (fk0 == WF_TOK_FLOAT)
             {
-                const uint32_t fid = datas[fs];
-                ty = (fid < eng->f64_count && eng->f64_is_f32[fid] != 0u) ? wf_ty_float(0u) : wf_ty_float(1u);
+                ty = wf_f64_literal_type(eng, datas[fs]);
                 fast_done = true;
             }
         }
@@ -13566,8 +13609,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             else if (kinds[cur_s] == WF_TOK_FLOAT)
             {
-                const uint32_t fid = datas[cur_s];
-                ty = (fid < eng->f64_count && eng->f64_is_f32[fid] != 0u) ? wf_ty_float(0u) : wf_ty_float(1u);
+                ty = wf_f64_literal_type(eng, datas[cur_s]);
                 post_start = cur_s + 1u;
             }
             else
@@ -14161,9 +14203,7 @@ static inline bool wf_init_match_simple_zero(
         }
         else if (k0 == WF_TOK_FLOAT)
         {
-            const uint32_t fid = datas[p0];
-            if (fid < eng->f64_count &&
-                (eng->f64_is_f32[fid] != 0u ? ((uint32_t)eng->f64_pool[fid] == 0u) : (eng->f64_pool[fid] == 0u)))
+            if (wf_f64_literal_is_zero(eng, datas[p0]))
             {
                 q = p0 + 1u;
             }
@@ -15889,24 +15929,35 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
     else if (kinds[p] == WF_TOK_FLOAT)
     {
         const uint32_t fi = datas[p++];
-        if (fi < eng->f64_count && eng->f64_is_f32[fi])
+        if (fi < eng->f64_count)
         {
-            float fv = 0.0f;
-            const uint32_t u = (uint32_t)eng->f64_pool[fi];
-            memcpy(&fv, &u, 4u);
+            const uint8_t kind = eng->f64_kind[fi];
             val.iv = 0;
-            val.fv = (long double)fv;
-            val.cls = WF_FVAL_F32;
+            if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
+            {
+                val.fv = wf_f64_literal_ldouble(eng, fi);
+                val.cls = WF_FVAL_LD;
+            }
+            else if (kind == WF_FLOAT_LIT_FLOAT)
+            {
+                float fv = 0.0f;
+                const uint32_t u = (uint32_t)eng->f64_pool[fi];
+                memcpy(&fv, &u, 4u);
+                val.fv = (long double)fv;
+                val.cls = WF_FVAL_F32;
+            }
+            else
+            {
+                double dv = 0.0;
+                memcpy(&dv, &eng->f64_pool[fi], 8u);
+                val.fv = (long double)dv;
+                val.cls = WF_FVAL_F64;
+            }
         }
         else
         {
-            double dv = 0.0;
-            if (fi < eng->f64_count)
-            {
-                memcpy(&dv, &eng->f64_pool[fi], 8u);
-            }
             val.iv = 0;
-            val.fv = (long double)dv;
+            val.fv = 0.0L;
             val.cls = WF_FVAL_F64;
         }
     }
@@ -16182,7 +16233,7 @@ static void wf_float_init_store_cold(WfEngine* eng, uint32_t data_off, uint32_t 
         memset(eng->data_sec + data_off, 0, size);
         if (size == 16u)
         {
-            memcpy(eng->data_sec + data_off, &ld, sizeof(ld) <= 16u ? sizeof(ld) : 16u);
+            wf_ldouble_store_bytes(eng->data_sec + data_off, ld);
         }
         else if (size == 8u)
         {

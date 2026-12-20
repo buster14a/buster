@@ -4093,26 +4093,17 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         const uint32_t bl = flen < 60u ? flen : 60u;
         memcpy(buf, src + off0, bl);
         buf[bl] = '\0';
-        const bool is_f32 = (bl > 0u && (buf[bl - 1u] == 'f' || buf[bl - 1u] == 'F'));
-        char* endp = NULL;
-        const double dv = wf_parse_double(buf, &endp);
         uint64_t bits = 0u;
-        if (is_f32)
-        {
-            const float fv = (float)dv;
-            uint32_t fb = 0u;
-            memcpy(&fb, &fv, 4u);
-            bits = (uint64_t)fb;
-        }
-        else
-        {
-            memcpy(&bits, &dv, 8u);
-        }
+        uint8_t kind = WF_FLOAT_LIT_DOUBLE;
+        uint16_t hi = 0u;
+        uint32_t parse_end = 0u;
+        wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &parse_end);
         if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
         {
             const uint32_t fid = eng->f64_count++;
             eng->f64_pool[fid] = bits;
-            eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
+            eng->f64_kind[fid] = kind;
+            eng->f64_ld_hi[fid] = hi;
             wf_lit_src_put(eng, eng->f64_src, fid, off0);
             kinds[i] = WF_TOK_FLOAT;
             datas[i] = fid;

@@ -12,6 +12,7 @@ snprintf
 fprintf
 fwrite
 strtod
+strtold
 strtoul
 time
 localtime_r

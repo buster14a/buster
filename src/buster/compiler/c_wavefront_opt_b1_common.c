@@ -134,6 +134,7 @@ enum WfB1ValKind
     WF_B1_V_BF_VAR = 9,   // bitfield at stack-homed local var (`u` lo32 = var_id, hi32 = disp; off/w in `wf_ty`)
     WF_B1_V_FN_SYM = 10,  // function symbol (`u` lo32 = mod sym_id, hi32 = ident_id for WfFnSig lookup)
     WF_B1_V_SSA_I1 = 11,  // lazy i1 boolean comparison result (materializes zext i32 only when used as int rvalue!)
+    WF_B1_V_IMM_F80 = 12, // f64_pool index in `u` for an exact long double immediate
 };
 
 typedef struct WfB1Val WfB1Val;
@@ -1384,6 +1385,25 @@ static inline uint32_t wf_b1_emit_iconst(WfB1FnCtx* fc, uint8_t ir_ty, uint64_t 
     return id;
 }
 
+static uint32_t wf_b1_emit_fconst_bytes(WfB1FnCtx* fc, uint64_t lo, uint64_t hi)
+{
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    if (fc->ssa->const_pool_count >= fc->ssa->const_pool_cap)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "f80 const pool capacity exceeded");
+    }
+    else
+    {
+        const uint32_t cidx = fc->ssa->const_pool_count++;
+        fc->ssa->const_pool[cidx].lo = lo;
+        fc->ssa->const_pool[cidx].hi = hi;
+        id = wf_b1_emit_checked(fc, WF_IR_OP_FCONST, WF_IR_TY_F80, 0u,
+                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                wf_ir_aux_pack(cidx, 0u), 0u, 0u);
+    }
+    return id;
+}
+
 static uint32_t wf_b1_emit_fconst(WfB1FnCtx* fc, uint8_t ir_ty, uint64_t bits_u64)
 {
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
@@ -1392,21 +1412,10 @@ static uint32_t wf_b1_emit_fconst(WfB1FnCtx* fc, uint8_t ir_ty, uint64_t bits_u6
         double d = 0.0;
         memcpy(&d, &bits_u64, 8u);
         const long double ld = (long double)d;
-        uint64_t words[2] = { 0u, 0u };
-        memcpy(words, &ld, sizeof(ld) <= 16u ? sizeof(ld) : 16u);
-        if (fc->ssa->const_pool_count >= fc->ssa->const_pool_cap)
-        {
-            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "f80 const pool capacity exceeded");
-        }
-        else
-        {
-            const uint32_t cidx = fc->ssa->const_pool_count++;
-            fc->ssa->const_pool[cidx].lo = words[0];
-            fc->ssa->const_pool[cidx].hi = words[1];
-            id = wf_b1_emit_checked(fc, WF_IR_OP_FCONST, WF_IR_TY_F80, 0u,
-                                    BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                    wf_ir_aux_pack(cidx, 0u), 0u, 0u);
-        }
+        uint64_t lo = 0u;
+        uint16_t hi = 0u;
+        wf_ldouble_split(ld, &lo, &hi);
+        id = wf_b1_emit_fconst_bytes(fc, lo, (uint64_t)hi);
     }
     else
     {
@@ -1775,6 +1784,18 @@ static uint32_t wf_b1_materialize_rval_slow(WfB1FnCtx* fc, WfB1Val v)
         const uint8_t fty = wf_ir_type_is_fp(ir_ty) ? ir_ty : WF_IR_TY_F64;
         out = wf_b1_emit_fconst(fc, fty, v.u);
     }
+    else if (vk == WF_B1_V_IMM_F80)
+    {
+        const uint32_t fid = (uint32_t)v.u;
+        uint64_t lo = 0u;
+        uint64_t hi = 0u;
+        if (fid < fc->eng->f64_count)
+        {
+            lo = fc->eng->f64_pool[fid];
+            hi = (uint64_t)fc->eng->f64_ld_hi[fid];
+        }
+        out = wf_b1_emit_fconst_bytes(fc, lo, hi);
+    }
     else if (BUSTER_UNLIKELY(vk == WF_B1_V_BF_ADDR || vk == WF_B1_V_BF_SYM || vk == WF_B1_V_BF_VAR))
     {
         out = wf_b1_materialize_bf_cold(fc, v, wty, mfl, alias_id);
@@ -1967,6 +1988,12 @@ static inline WfB1Val wf_b1_make_imm_i(int64_t imm, uint32_t wf_ty)
 static inline WfB1Val wf_b1_make_imm_f(uint64_t bits, uint32_t wf_ty)
 {
     WfB1Val v = { bits, wf_ty, (uint32_t)WF_B1_V_IMM_F };
+    return v;
+}
+
+static inline WfB1Val wf_b1_make_imm_f80(uint32_t pool_index, uint32_t wf_ty)
+{
+    WfB1Val v = { (uint64_t)pool_index, wf_ty, (uint32_t)WF_B1_V_IMM_F80 };
     return v;
 }
 

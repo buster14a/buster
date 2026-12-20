@@ -1170,6 +1170,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                 }
                 else if (wf_ty_is_float(wty) || wf_ty_is_ldouble(wty))
                 {
+                    long double ldv = 0.0L;
                     double dv = 0.0;
                     uint32_t q = init_s;
                     bool neg = false;
@@ -1183,32 +1184,42 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                         const uint32_t fid = datas[q];
                         if (fid < fc->eng->f64_count)
                         {
-                            if (fc->eng->f64_is_f32[fid] != 0u)
+                            const uint8_t kind = fc->eng->f64_kind[fid];
+                            if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
+                            {
+                                ldv = wf_f64_literal_ldouble(fc->eng, fid);
+                                dv = (double)ldv;
+                            }
+                            else if (kind == WF_FLOAT_LIT_FLOAT)
                             {
                                 float fv = 0.0f;
                                 const uint32_t fb = (uint32_t)fc->eng->f64_pool[fid];
                                 memcpy(&fv, &fb, 4u);
                                 dv = (double)fv;
+                                ldv = (long double)fv;
                             }
                             else
                             {
                                 memcpy(&dv, &fc->eng->f64_pool[fid], 8u);
+                                ldv = (long double)dv;
                             }
                         }
                     }
                     else
                     {
                         uint32_t ep = q;
-                        dv = (double)wf_eval_const_expr_cold(fc->eng, q, init_e, &ep);
+                        const int64_t iv = wf_eval_const_expr_cold(fc->eng, q, init_e, &ep);
+                        dv = (double)iv;
+                        ldv = (long double)iv;
                     }
                     if (neg)
                     {
                         dv = -dv;
+                        ldv = -ldv;
                     }
                     if (wf_ty_is_ldouble(wty) && sz >= 16u)
                     {
-                        const long double ldv = (long double)dv;
-                        memcpy(buf, &ldv, sizeof(ldv) <= 16u ? sizeof(ldv) : 16u);
+                        wf_ldouble_store_bytes(buf, ldv);
                     }
                     else if (wf_ty_is_f64(wty) && sz >= 8u)
                     {
@@ -1216,7 +1227,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                     }
                     else if (sz >= 4u)
                     {
-                        const float fv = (float)dv;
+                        const float fv = (float)ldv;
                         memcpy(buf, &fv, 4u);
                     }
                 }
