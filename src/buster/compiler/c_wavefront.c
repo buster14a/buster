@@ -1098,7 +1098,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_tok_k = (uint8_t*)wf_slab_alloc(ds, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint8_t), 64u);
         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(ds, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
-        eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(ds, (uint64_t)BUSTER_WF_MAX_UNDO * sizeof(WfBind), 64u);
+        eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(ds, (uint64_t)(BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) * sizeof(WfBind), 64u);
         eng->arr_ht = (uint16_t*)wf_slab_alloc(med_s, 4096u * sizeof(uint16_t), 64u);
         eng->arr_ht_slots = (uint16_t*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(uint16_t), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 2048u * sizeof(uint32_t), 64u);
@@ -2108,6 +2108,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_visibility = STV_DEFAULT;
     eng->pragma_visibility_sp = 0u;
     eng->undo_count = 0u;
+    eng->tag_undo_count = 0u;
+    eng->local_scope_depth = 0u;
     if (eng->rodata_used != 0u)
     {
         memset(eng->rodata, 0, eng->rodata_used);
@@ -7010,6 +7012,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_keep_fn = false;
     eng->emitting_deferred = false;
     eng->undo_count = 0u;
+    eng->tag_undo_count = 0u;
+    eng->local_scope_depth = 0u;
     eng->lex_pos = 0u;
     eng->raw_bytes_count = 0u;
     eng->raw_byte_buf_used = 0u;

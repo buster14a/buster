@@ -809,6 +809,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
             const uint32_t saved_base = sink->stmt_ctrl_base;
             const uint32_t saved_loc = fc->loc_undo_count;
             const uint32_t saved_bind = eng->undo_count;
+            const uint32_t saved_tag = eng->tag_undo_count;
             sink->stmt_depth += 1u;
             sink->stmt_ctrl_base = saved_base + 32u;
             if (sink->stmt_ctrl_base >= BUSTER_WF_MAX_CONTROL - 32u)
@@ -826,6 +827,10 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
             }
             wf_b1_loc_pop_to(fc, saved_loc);
             wf_bind_pop_to(eng, saved_bind);
+            if (BUSTER_UNLIKELY(saved_tag < eng->tag_undo_count))
+            {
+                wf_tag_pop_to(eng, saved_tag);
+            }
             sink->stmt_ctrl_base = saved_base;
             sink->stmt_depth -= 1u;
             p = close_rb;
@@ -1723,6 +1728,11 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
             fc->cur_terminated = false;
             wf_b1_loc_pop_to(fc, sc.loc_mark);
             wf_bind_pop_to(eng, fr.undo_mark);
+            const uint32_t tag_mark = wf_ctrl_tag_mark(&fr);
+            if (tag_mark < eng->tag_undo_count)
+            {
+                wf_tag_pop_to(eng, tag_mark);
+            }
         }
         else if (fr.kind == 6u)
         {
@@ -1860,6 +1870,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         }
         const uint32_t loc_mark = fc->loc_undo_count;
         const uint32_t bind_mark = eng->undo_count;
+        const uint32_t tag_mark = (uint32_t)eng->tag_undo_count;
         if (p < body_end && kinds[p] == WF_TOK_SEMI)
         {
             p += 1u;
@@ -1933,11 +1944,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             fc->cur_terminated = false;
             const bool braced = (p < body_end && kinds[p] == WF_TOK_LBRACE);
             const uint8_t nbd = braced ? bdepths[p] : 255u;
-            if (braced)
-            {
-                p += 1u;
-            }
-            wf_ctrl_push(&eng->ctrl[csp], 4u, nbd, bb_cond, bb_end, 0u, 0u, bind_mark);
+            wf_ctrl_push_mark(&eng->ctrl[csp], 4u, nbd, bb_cond, bb_end, 0u, 0u, bind_mark, tag_mark);
             sink->sctrl[csp] = (WfB1SinkCtrl){
                 .bb_head = bb_cond,
                 .bb_step = bb_step,
@@ -2973,6 +2980,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->opt->b1_sink = &sink_ctx;
         eng->expr_stk_top = 0u;
         const uint32_t saved_undo = eng->undo_count;
+        const uint32_t saved_tag = eng->tag_undo_count;
         const uint8_t saved_pack = eng->pragma_pack;
         eng->pragma_pack = fn->pragma_pack;
         if (wf_b1_ok(&fc) && fn->tok_count >= 2u)
@@ -2982,6 +2990,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->opt->b1_sink = NULL;
         eng->pragma_pack = saved_pack;
         wf_bind_pop_to(eng, saved_undo);
+        if (BUSTER_UNLIKELY(saved_tag < eng->tag_undo_count))
+        {
+            wf_tag_pop_to(eng, saved_tag);
+        }
         wf_b1_loc_clear_all(&fc);
 
         uint32_t out_fi = UINT32_MAX;

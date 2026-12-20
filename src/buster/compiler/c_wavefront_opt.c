@@ -1475,6 +1475,25 @@ static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBi
     }
 }
 
+// Rewrites the latest journal entry for an already-recorded file-scope binding (enum type finalization).
+static inline void wf_opt_bind_log_replace(WfEngine* eng, uint32_t ident_id, WfBind wf_bind)
+{
+    WfOptCtx* const opt = eng->opt;
+    if (opt != NULL && opt->capture_active && ident_id < opt->ident_meta_cap)
+    {
+        WfOptUnitStore* const s = &opt->store;
+        const uint32_t cur = opt->ident_meta[ident_id].latest_bind_log;
+        if (cur != 0u && cur <= s->bind_log_count && s->bind_log[cur - 1u].ident_id == ident_id)
+        {
+            s->bind_log[cur - 1u].wf_bind = wf_bind;
+        }
+        else
+        {
+            wf_opt_bind_log_record(eng, ident_id, wf_bind);
+        }
+    }
+}
+
 static inline void wf_opt_bind_log_update_meta(WfEngine* eng, uint32_t ident_id, WfOptTypeId opt_ty, uint32_t attr_flags, uint32_t attr_idx)
 {
     WfOptCtx* const opt = eng->opt;
@@ -1663,9 +1682,15 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
         else if (k == WF_TOK_IDENT && datas[p] < eng->ident_cap)
         {
             const WfBind b = eng->binds[datas[p]];
-            if (wf_bind_sym_kind(b) == WF_SYM_ENUM_CONST)
+            if (wf_bind_is_enum_const(b))
             {
-                v = (int64_t)wf_val_disp(b);
+                const uint32_t idx = wf_bind_enum_index(b);
+                v = idx < eng->i64_count ? (int64_t)eng->i64_pool[idx] : 0;
+                has_v = true;
+            }
+            else if (wf_val_is_imm(b))
+            {
+                v = wf_bind_fast_imm_i64(b);
                 has_v = true;
             }
         }
@@ -1823,7 +1848,7 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
         }
         else if ((k == WF_TOK_KW_STRUCT || k == WF_TOK_KW_UNION) && p + 1u < end && kinds[p + 1u] == WF_TOK_IDENT)
         {
-            const uint32_t sid = eng->tag_struct_id[datas[p + 1u]];
+            const uint32_t sid = wf_tag_struct_sid(eng, datas[p + 1u]);
             ty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
             have_base = true;
             p += 2u;
@@ -2382,7 +2407,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
                     else if ((ik == WF_TOK_KW_STRUCT || ik == WF_TOK_KW_UNION) && ip + 1u < rp && kinds[ip + 1u] == WF_TOK_IDENT)
                     {
                         const uint32_t tid = datas[ip + 1u];
-                        const uint32_t sid = eng->tag_struct_id[tid];
+                        const uint32_t sid = wf_tag_struct_sid(eng, tid);
                         const WfOptType st = {
                             .kind = ik == WF_TOK_KW_UNION ? WF_OPT_TY_UNION : WF_OPT_TY_STRUCT,
                             .quals = i_quals,
@@ -2607,7 +2632,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
             if (p < limit && kinds[p] == WF_TOK_IDENT)
             {
                 tag_id = datas[p++];
-                sid = eng->tag_struct_id[tag_id];
+                sid = wf_tag_struct_sid(eng, tag_id);
             }
             if (p < limit && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ALIGNAS))
             {

@@ -64,6 +64,11 @@
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 # taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 # either end, '#' before a non-parameter) are refused with clang's diagnostics.
+# enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
+# own scope, so a body declaration can shadow the loop variable (#5596). tag_scope.c checks scoped struct, union and
+# enum tags, including lazy file-scope layouts and pointers declared before a shadowing local definition (#5597).
+# enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
+# (#5602).
 # expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
 # casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
 # one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
@@ -112,6 +117,8 @@ array_param
 bitfield_promote
 bool_conversion
 brace_depth
+enum_scope
+enum_type
 call_abi
 callee_save
 case_range
@@ -133,6 +140,7 @@ expr_depth
 float_init
 fold64
 fold_reloc
+for_scope
 gnu_field_designator
 gnu_asm
 hide_chain
@@ -169,6 +177,7 @@ str_subscript
 stray
 stream_depth
 t1l_pp
+tag_scope
 tiles
 two_phase
 ucn
@@ -197,10 +206,13 @@ def_burst_crlf
 dense
 digraph
 elide
+enum_scope
+enum_type
 expr_depth
 float_init
 fold64
 fold_reloc
+for_scope
 gnu_asm
 hide_chain
 lazy_member
@@ -223,6 +235,7 @@ splice_token_crlf
 static_linkage
 stream_depth
 t1l_pp
+tag_scope
 tiles
 two_phase
 unity
