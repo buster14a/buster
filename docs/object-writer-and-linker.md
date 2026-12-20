@@ -1788,8 +1788,8 @@ programs (one lane, medians of 41 runs):
   whose 340 fixups the patch takes in 0.89 µs of its 125 µs write.
 - **The arrays' sort** is lane 0's, before the chunks: a stable merge sort of
   the prioritized entries. The static runtime's 2,622 members have two, and a
-  program a few: the priorities program's six take well under a microsecond of
-  its write.
+  program a few: the priorities program's six are a few comparisons in its
+  write.
 
 `benchmark-executable` writes the generated programs bound against the
 static runtime as static executables, with the static ones without libc and
