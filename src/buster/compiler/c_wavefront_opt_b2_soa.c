@@ -26,12 +26,15 @@
 
 #define BUSTER_B2_NOINLINE __attribute__((noinline))
 #define BUSTER_B2_COLD __attribute__((noinline, cold))
+#define BUSTER_B2_OUTLINE __attribute__((noinline, section(".text.unlikely.")))
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_B2_PMOST __attribute__((noinline, preserve_most))
 #define BUSTER_B2_COLD_PMOST __attribute__((noinline, cold, preserve_most))
+#define BUSTER_B2_OUTLINE_PMOST __attribute__((noinline, preserve_most, section(".text.unlikely.")))
 #else
 #define BUSTER_B2_PMOST BUSTER_B2_NOINLINE
 #define BUSTER_B2_COLD_PMOST BUSTER_B2_COLD
+#define BUSTER_B2_OUTLINE_PMOST BUSTER_B2_OUTLINE
 #endif
 #if defined(__clang__)
 #define BUSTER_B2_NOUNROLL _Pragma("clang loop unroll(disable)")
@@ -2909,8 +2912,8 @@ struct WfB2SoaRaState
     bool weights_ready;
 };
 
-static BUSTER_B2_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                        const WfOptB2FuncOut* out, WfB2SoaRaState* rs);
+static BUSTER_B2_OUTLINE_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                                const WfOptB2FuncOut* out, WfB2SoaRaState* rs);
 
 static const uint8_t wf_b2_soa_zero4k[4096] __attribute__((aligned(64)));
 
@@ -2952,14 +2955,14 @@ static inline uint32_t wf_b2_soa_phi_arg(const WfOptSoAFunc* sf, const WfOptFunc
 }
 
 // Lazily build bitset of xbb values allocated to physical registers (<= 40 bits set out of hundreds!).
-static BUSTER_B2_NOINLINE uint64_t* wf_b2_soa_build_in_reg_xbb(WfOptIrArena* arena, const WfOptB2FuncOut* out,
-                                                               const uint8_t* restrict val_reg)
+static BUSTER_B2_OUTLINE uint64_t* wf_b2_soa_build_in_reg_xbb(WfOptIrArena* arena, const WfOptB2FuncOut* out,
+                                                              const uint8_t* restrict val_reg)
 {
     uint64_t* bits = NULL;
     if (out->live_in_bits != NULL && out->live_in_stride_u64 > 0u && out->live_in_xbb_count > 16u)
     {
         const uint32_t st = out->live_in_stride_u64;
-        bits = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (size_t)st * sizeof(uint64_t), 64u);
+        bits = (uint64_t*)wf_b2_soa_zalloc(arena, (size_t)st * sizeof(uint64_t));
         if (bits != NULL)
         {
             const uint32_t nx = out->live_in_xbb_count;
@@ -2975,11 +2978,11 @@ static BUSTER_B2_NOINLINE uint64_t* wf_b2_soa_build_in_reg_xbb(WfOptIrArena* are
 }
 
 // Compute live physical register mask at block b entry on demand (only for blocks needing emit_slow or phi edge!).
-static BUSTER_B2_NOINLINE uint64_t wf_b2_soa_compute_bb_rmask(const WfOptFunc* fn, const WfOptB2FuncOut* out,
-                                                              const uint8_t* restrict val_reg,
-                                                              const uint32_t* restrict val_end,
-                                                              const uint64_t* restrict in_reg_xbb_bits,
-                                                              uint32_t* restrict reg_end_pos, uint32_t b)
+static BUSTER_B2_OUTLINE uint64_t wf_b2_soa_compute_bb_rmask(const WfOptFunc* fn, const WfOptB2FuncOut* out,
+                                                             const uint8_t* restrict val_reg,
+                                                             const uint32_t* restrict val_end,
+                                                             const uint64_t* restrict in_reg_xbb_bits,
+                                                             uint32_t* restrict reg_end_pos, uint32_t b)
 {
     uint64_t rmask = 0u;
     if (reg_end_pos != NULL)
@@ -3050,11 +3053,11 @@ static BUSTER_B2_NOINLINE uint64_t wf_b2_soa_compute_bb_rmask(const WfOptFunc* f
     return rmask;
 }
 
-// Outlined GPR eviction helper (preserve_most -> keeps gpr_busy + all hot ptrs in GPRs inside ra_alloc!).
-static BUSTER_B2_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, __m512i v_ge, const uint32_t* gpr_val,
-                                                      const uint32_t* val_weight, uint16_t allowed, uint32_t e,
-                                                      uint32_t wv, uint8_t* val_reg, uint32_t* spilled_v,
-                                                      uint32_t* spilled_cnt)
+// Outlined GPR eviction helper (.text.unlikely. + preserve_most -> full -O3 + lean 10-arg frame, out of hot .text!).
+static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, __m512i v_ge,
+                                                           const uint32_t* gpr_val, const uint32_t* val_weight,
+                                                           uint16_t allowed, uint32_t e, uint32_t wv, uint8_t* val_reg,
+                                                           uint32_t* spilled_v, uint32_t* spilled_cnt)
 {
     uint8_t lane = 0xFFu;
     if (allowed != 0u)
@@ -3107,12 +3110,13 @@ struct WfB2SoaNonGprState
     bool inited;
 };
 
-// Outlined XMM/K allocator (preserve_most + lazy XMM weights -> NEVER triggers ensure_weights unless XMM evicts!).
-static BUSTER_B2_PMOST void wf_b2_soa_alloc_non_gpr(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                    const WfOptB2FuncOut* out, WfB2SoaRaState* rs,
-                                                    WfB2SoaNonGprState* st, uint8_t rc, uint32_t v, uint32_t s,
-                                                    uint32_t e, uint8_t hz, uint8_t pref, bool is_rm, uint8_t* val_reg,
-                                                    uint32_t* spilled_v, uint32_t* spilled_cnt)
+// Outlined XMM/K allocator (cold + preserve_most -> 0.34% of SQLite intervals; moves 1.28 KiB to .text.unlikely!).
+static BUSTER_B2_COLD_PMOST void wf_b2_soa_alloc_non_gpr(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                         const WfOptB2FuncOut* out, WfB2SoaRaState* rs,
+                                                         WfB2SoaNonGprState* st, uint8_t rc, uint32_t v, uint32_t s,
+                                                         uint32_t e, uint8_t hz, uint8_t pref, bool is_rm,
+                                                         uint8_t* val_reg, uint32_t* spilled_v,
+                                                         uint32_t* spilled_cnt)
 {
     if (!st->inited)
     {
@@ -3378,7 +3382,19 @@ struct WfB2SoaEmitCtx
     bool in_reg_xbb_ready;
 };
 
-static BUSTER_B2_NOINLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint32_t j)
+typedef struct WfB2SoaScratchState WfB2SoaScratchState;
+struct WfB2SoaScratchState
+{
+    uint8_t saved_reg[3];
+    uint8_t pad0;
+    uint16_t saved_slot[3];
+    uint16_t pad1;
+    uint32_t saved_cnt;
+    bool synced_now;
+    bool expired_now;
+};
+
+static BUSTER_B2_OUTLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint32_t j)
 {
     const uint32_t ni = ec->sf->inst_count;
     if (ec->synced_j == UINT32_MAX)
@@ -3419,20 +3435,38 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uin
     ec->synced_j = j;
 }
 
+// Cold shared SPILL_STORE helper (removes 3 duplicated SPILL_STORE blocks from emit_slow/emit_div/emit_call_slow!).
+static BUSTER_B2_COLD void wf_b2_soa_emit_spill_store(WfB2SoaEmitCtx* ec, uint8_t mw, uint8_t src_r, uint32_t val,
+                                                      uint16_t slot)
+{
+    WfOptPhysMop sp = { WF_MOP2_SPILL_STORE,
+                        mw,
+                        0u,
+                        (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
+                                  BUSTER_WF_PMOP_F_SPILL_STORE),
+                        BUSTER_WF_B2_REG_NONE,
+                        src_r,
+                        BUSTER_WF_B2_REG_NONE,
+                        BUSTER_WF_B2_REG_NONE,
+                        wf_b2_slot_disp(slot, ec->ctx->static_alloca_bytes),
+                        0 };
+    WfOptPhysCert sc = { BUSTER_WF_IR_VAL_NONE, val, BUSTER_WF_IR_VAL_NONE, slot, WF_CERT_SPILL_STORE, 0u };
+    wf_b2_emit_pmop(ec->mbuf, sp, sc);
+}
+
 // Cold scratch-register spill fallback (only when ALL 14 allocatable regs are live simultaneously!).
 static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_save_scratch(WfB2SoaEmitCtx* ec, uint32_t br, uint16_t am, uint64_t pinned,
-                                                          uint8_t* saved_tmp_reg, uint16_t* saved_tmp_slot,
-                                                          uint32_t* saved_tmp_cnt)
+                                                          WfB2SoaScratchState* ss)
 {
     const uint16_t pb = (uint16_t)((pinned >> br) & 0xFFFFu);
     const uint16_t bm = (uint16_t)(am & (uint16_t)(~pb));
     const uint8_t tr = (uint8_t)(br + (uint32_t)__builtin_ctz((uint32_t)bm));
-    if (*saved_tmp_cnt < 2u)
+    if (ss->saved_cnt < 2u)
     {
-        const uint16_t sslot = *saved_tmp_cnt == 0u ? ec->save_slot0 : ec->save_slot1;
-        saved_tmp_reg[*saved_tmp_cnt] = tr;
-        saved_tmp_slot[*saved_tmp_cnt] = sslot;
-        *saved_tmp_cnt += 1u;
+        const uint16_t sslot = ss->saved_cnt == 0u ? ec->save_slot0 : ec->save_slot1;
+        ss->saved_reg[ss->saved_cnt] = tr;
+        ss->saved_slot[ss->saved_cnt] = sslot;
+        ss->saved_cnt += 1u;
         WfOptPhysMop sp = { WF_MOP2_SPILL_STORE,
                             8u,
                             0u,
@@ -3451,14 +3485,35 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_save_scratch(WfB2SoaEmitCtx* ec, ui
     return tr;
 }
 
-// Outlined ZMM expire + save-scratch fallback when fm == 0 (removes ALL ZMM & 8 vzeroupper from emit_slow!).
-static BUSTER_B2_NOINLINE uint8_t wf_b2_soa_emit_pick_scratch_slow(WfB2SoaEmitCtx* ec, uint32_t pos, uint32_t br,
-                                                                   uint16_t am, uint64_t pinned, bool* expired_now,
-                                                                   uint8_t* saved_tmp_reg, uint16_t* saved_tmp_slot,
-                                                                   uint32_t* saved_tmp_cnt)
+// Cold scratch-register restore loop (0% on SQLite/Lua; keeps saved_tmp cleanup out of hot emit_slow!).
+static BUSTER_B2_COLD void wf_b2_soa_emit_restore_scratch(WfB2SoaEmitCtx* ec, const WfB2SoaScratchState* ss)
+{
+    BUSTER_B2_NOVEC
+    for (uint32_t k = ss->saved_cnt; k > 0u; k -= 1u)
+    {
+        WfOptPhysMop rp = { WF_MOP2_RELOAD_LOAD,
+                            8u,
+                            0u,
+                            (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
+                                      BUSTER_WF_PMOP_F_RELOAD_LOAD),
+                            ss->saved_reg[k - 1u],
+                            BUSTER_WF_B2_REG_NONE,
+                            BUSTER_WF_B2_REG_NONE,
+                            BUSTER_WF_B2_REG_NONE,
+                            wf_b2_slot_disp(ss->saved_slot[k - 1u], ec->ctx->static_alloca_bytes),
+                            0 };
+        WfOptPhysCert rc2 = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                              ss->saved_slot[k - 1u], WF_CERT_SCRATCH_RESTORE, 0u };
+        wf_b2_emit_pmop(ec->mbuf, rp, rc2);
+    }
+}
+
+// Cold ZMM expire + save-scratch fallback when fm == 0 (0% on SQLite/Lua; zero ZMM/vzeroupper in emit_slow!).
+static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_pick_scratch_slow(WfB2SoaEmitCtx* ec, uint32_t pos, uint32_t br,
+                                                               uint16_t am, uint64_t pinned, WfB2SoaScratchState* ss)
 {
     uint16_t fm = 0u;
-    if (!*expired_now)
+    if (!ss->expired_now)
     {
         const __m512i vpos = _mm512_set1_epi32((int)pos);
         const uint64_t gpr_live =
@@ -3470,26 +3525,49 @@ static BUSTER_B2_NOINLINE uint8_t wf_b2_soa_emit_pick_scratch_slow(WfB2SoaEmitCt
                 (uint64_t)_mm512_cmpge_epu32_mask(_mm512_loadu_si512((const void*)(ec->reg_end_pos + 16)), vpos) << 16;
         }
         ec->live_rmask &= (gpr_live | xmm_live | UINT64_C(0xFF00000000));
-        *expired_now = true;
+        ss->expired_now = true;
         fm = (uint16_t)(am & (uint16_t)(~(((ec->live_rmask | pinned) >> br) & 0xFFFFu)));
     }
     uint8_t tr = BUSTER_WF_B2_REG_NONE;
-    if (__builtin_expect(fm != 0u, 1))
+    if (BUSTER_LIKELY(fm != 0u))
     {
         tr = (uint8_t)(br + (uint32_t)__builtin_ctz((uint32_t)fm));
     }
     else
     {
-        tr = wf_b2_soa_emit_save_scratch(ec, br, am, pinned, saved_tmp_reg, saved_tmp_slot, saved_tmp_cnt);
+        tr = wf_b2_soa_emit_save_scratch(ec, br, am, pinned, ss);
+    }
+    return tr;
+}
+
+// Cold scratch fallback when every unused caller-saved register is taken (0.81% of vmops; shrinks emit_slow!).
+static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_pick_scratch_cold(WfB2SoaEmitCtx* ec, uint32_t j, uint32_t pos, uint8_t rc,
+                                                               uint32_t br, uint64_t pinned, WfB2SoaScratchState* ss)
+{
+    if (!ss->synced_now)
+    {
+        wf_b2_soa_emit_sync_rmask(ec, j);
+        ss->synced_now = true;
+    }
+    const uint16_t am = rc == WF_B2_RC_XMM
+                            ? BUSTER_WF_B2_XMM_ALLOC_MASK
+                            : (rc == WF_B2_RC_K ? BUSTER_WF_B2_K_ALLOC_MASK : BUSTER_WF_B2_GPR_ALLOC_MASK);
+    const uint16_t fm = (uint16_t)(am & (uint16_t)(~(((ec->live_rmask | pinned) >> br) & 0xFFFFu)));
+    uint8_t tr = BUSTER_WF_B2_REG_NONE;
+    if (BUSTER_LIKELY(fm != 0u))
+    {
+        tr = (uint8_t)(br + (uint32_t)__builtin_ctz((uint32_t)fm));
+    }
+    else
+    {
+        tr = wf_b2_soa_emit_pick_scratch_slow(ec, pos, br, am, pinned, ss);
     }
     return tr;
 }
 
 // Unified lazy scratch-register picker: checks guaranteed-free unused caller-saved regs FIRST (skips sync_rmask!).
 static inline uint8_t wf_b2_soa_emit_pick_scratch(WfB2SoaEmitCtx* ec, uint32_t j, uint32_t pos, uint8_t rc,
-                                                  uint64_t pinned, bool* synced_now, bool* expired_now,
-                                                  uint8_t* saved_tmp_reg, uint16_t* saved_tmp_slot,
-                                                  uint32_t* saved_tmp_cnt)
+                                                  uint64_t pinned, WfB2SoaScratchState* ss)
 {
     const uint32_t br =
         rc == WF_B2_RC_XMM ? BUSTER_WF_B2_XMM_BASE : (rc == WF_B2_RC_K ? BUSTER_WF_B2_KMASK_BASE : 0u);
@@ -3498,30 +3576,13 @@ static inline uint8_t wf_b2_soa_emit_pick_scratch(WfB2SoaEmitCtx* ec, uint32_t j
                                  : (rc == WF_B2_RC_K ? BUSTER_WF_B2_K_ALLOC_MASK : BUSTER_WF_B2_GPR_CALLER_MASK);
     const uint16_t free_ever = (uint16_t)(free_am & (uint16_t)(~(((ec->ever_used_rmask | pinned) >> br) & 0xFFFFu)));
     uint8_t tr = BUSTER_WF_B2_REG_NONE;
-    if (__builtin_expect(free_ever != 0u, 1))
+    if (BUSTER_LIKELY(free_ever != 0u))
     {
         tr = (uint8_t)(br + (uint32_t)__builtin_ctz((uint32_t)free_ever));
     }
     else
     {
-        if (!*synced_now)
-        {
-            wf_b2_soa_emit_sync_rmask(ec, j);
-            *synced_now = true;
-        }
-        const uint16_t am = rc == WF_B2_RC_XMM
-                                ? BUSTER_WF_B2_XMM_ALLOC_MASK
-                                : (rc == WF_B2_RC_K ? BUSTER_WF_B2_K_ALLOC_MASK : BUSTER_WF_B2_GPR_ALLOC_MASK);
-        const uint16_t fm = (uint16_t)(am & (uint16_t)(~(((ec->live_rmask | pinned) >> br) & 0xFFFFu)));
-        if (__builtin_expect(fm != 0u, 1))
-        {
-            tr = (uint8_t)(br + (uint32_t)__builtin_ctz((uint32_t)fm));
-        }
-        else
-        {
-            tr = wf_b2_soa_emit_pick_scratch_slow(ec, pos, br, am, pinned, expired_now, saved_tmp_reg, saved_tmp_slot,
-                                                  saved_tmp_cnt);
-        }
+        tr = wf_b2_soa_emit_pick_scratch_cold(ec, j, pos, rc, br, pinned, ss);
     }
     return tr;
 }
@@ -3529,14 +3590,11 @@ static inline uint8_t wf_b2_soa_emit_pick_scratch(WfB2SoaEmitCtx* ec, uint32_t j
 // Cold IDIV/UDIV/IREM/UREM emitter (shrinks wf_b2_soa_emit_slow ~1.8 KiB for L1I!).
 static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, uint32_t pos, uint8_t mop, uint8_t mw,
                                               uint8_t ld, uint16_t sd_slot, uint8_t lr0, uint8_t lr1, uint32_t c_vd,
-                                              uint32_t c_s0, uint32_t c_s1, uint64_t pinned, bool* synced_now,
-                                              bool* expired_now, uint8_t* saved_tmp_reg, uint16_t* saved_tmp_slot,
-                                              uint32_t* saved_tmp_cnt)
+                                              uint32_t c_s0, uint32_t c_s1, uint64_t pinned, WfB2SoaScratchState* ss)
 {
     if (lr1 == BUSTER_WF_B2_GPR_RAX || lr1 == BUSTER_WF_B2_GPR_RDX)
     {
-        const uint8_t nr = wf_b2_soa_emit_pick_scratch(ec, j, pos, WF_B2_RC_GPR, pinned, synced_now, expired_now,
-                                                       saved_tmp_reg, saved_tmp_slot, saved_tmp_cnt);
+        const uint8_t nr = wf_b2_soa_emit_pick_scratch(ec, j, pos, WF_B2_RC_GPR, pinned, ss);
         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, nr, lr1, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
         WfOptPhysCert cc = { c_s1, c_s1, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_B2_SLOT_NONE, WF_CERT_COPY_RR, 0u };
         wf_b2_emit_pmop(ec->mbuf, cp, cc);
@@ -3562,19 +3620,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
     }
     else if (ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
     {
-        WfOptPhysMop sp = { WF_MOP2_SPILL_STORE,
-                            mw,
-                            0u,
-                            (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                      BUSTER_WF_PMOP_F_SPILL_STORE),
-                            BUSTER_WF_B2_REG_NONE,
-                            res_r,
-                            BUSTER_WF_B2_REG_NONE,
-                            BUSTER_WF_B2_REG_NONE,
-                            wf_b2_slot_disp(sd_slot, ec->ctx->static_alloca_bytes),
-                            0 };
-        WfOptPhysCert sc = { BUSTER_WF_IR_VAL_NONE, c_vd, BUSTER_WF_IR_VAL_NONE, sd_slot, WF_CERT_SPILL_STORE, 0u };
-        wf_b2_emit_pmop(ec->mbuf, sp, sc);
+        wf_b2_soa_emit_spill_store(ec, mw, res_r, c_vd, sd_slot);
     }
 }
 
@@ -3607,21 +3653,62 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint8_t 
         }
         else if (ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
         {
-            WfOptPhysMop sp = { WF_MOP2_SPILL_STORE,
-                                mw,
-                                0u,
-                                (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                          BUSTER_WF_PMOP_F_SPILL_STORE),
-                                BUSTER_WF_B2_REG_NONE,
-                                ret_r,
-                                BUSTER_WF_B2_REG_NONE,
-                                BUSTER_WF_B2_REG_NONE,
-                                wf_b2_slot_disp(sd_slot, ec->ctx->static_alloca_bytes),
-                                0 };
-            WfOptPhysCert sc = { BUSTER_WF_IR_VAL_NONE, c_vd, BUSTER_WF_IR_VAL_NONE, sd_slot, WF_CERT_SPILL_STORE, 0u };
-            wf_b2_emit_pmop(ec->mbuf, sp, sc);
+            wf_b2_soa_emit_spill_store(ec, mw, ret_r, c_vd, sd_slot);
         }
     }
+}
+
+typedef struct WfB2SoaSpillFold WfB2SoaSpillFold;
+struct WfB2SoaSpillFold
+{
+    uint32_t c_s0;
+    uint32_t c_s1;
+    int32_t pdisp;
+    uint16_t s0_slot;
+    uint16_t s1_slot;
+    uint16_t folded_slot;
+    uint8_t lr0;
+    uint8_t lr1;
+    uint8_t pflags;
+    uint8_t ckind;
+};
+
+// Cold spilled-operand memory-folding probe (0.30% of vmops; shrinks wf_b2_soa_emit_slow L1I!).
+static BUSTER_B2_COLD bool wf_b2_soa_emit_try_spill_fold(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint8_t mfl,
+                                                         WfB2SoaSpillFold* f)
+{
+    bool folded = false;
+    const uint32_t ni = sf->inst_count;
+    if (f->c_s1 < ni && f->lr1 == BUSTER_WF_B2_REG_NONE && f->s1_slot != BUSTER_WF_B2_SLOT_NONE &&
+        !wf_b2_soa_is_remat(sf, f->c_s1))
+    {
+        folded = true;
+        f->folded_slot = f->s1_slot;
+        f->pflags |=
+            (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_FOLDED_SPILL);
+        f->pdisp = wf_b2_slot_disp(f->folded_slot, ctx->static_alloca_bytes);
+        f->ckind = WF_CERT_FOLDED_SPILL_SRC1;
+    }
+    else if ((mfl & BUSTER_WF_VMOP_F_COMMUT) != 0u && f->c_s0 < ni && f->lr0 == BUSTER_WF_B2_REG_NONE &&
+             f->s0_slot != BUSTER_WF_B2_SLOT_NONE && !wf_b2_soa_is_remat(sf, f->c_s0))
+    {
+        const uint32_t tv = f->c_s0;
+        f->c_s0 = f->c_s1;
+        f->c_s1 = tv;
+        const uint8_t tr = f->lr0;
+        f->lr0 = f->lr1;
+        f->lr1 = tr;
+        const uint16_t ts = f->s0_slot;
+        f->s0_slot = f->s1_slot;
+        f->s1_slot = ts;
+        folded = true;
+        f->folded_slot = f->s1_slot;
+        f->pflags |=
+            (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_FOLDED_SPILL);
+        f->pdisp = wf_b2_slot_disp(f->folded_slot, ctx->static_alloca_bytes);
+        f->ckind = WF_CERT_FOLDED_SPILL_SRC1;
+    }
+    return folded;
 }
 
 static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t j, uint32_t pos, const WfOptMop* m,
@@ -3654,11 +3741,10 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
         uint32_t c_s1 = m->v_src1 < ni ? m->v_src1 : BUSTER_WF_IR_VAL_NONE;
         const uint32_t c_s2 = m->v_src2 < ni ? m->v_src2 : BUSTER_WF_IR_VAL_NONE;
 
-        bool synced_now = false;
-        bool expired_now = false;
-        uint8_t saved_tmp_reg[3];
-        uint16_t saved_tmp_slot[3];
-        uint32_t saved_tmp_cnt = 0u;
+        WfB2SoaScratchState ss;
+        ss.saved_cnt = 0u;
+        ss.synced_now = false;
+        ss.expired_now = false;
         uint64_t pinned = 0u;
         if (lr0 < BUSTER_WF_B2_PHYS_REG_COUNT)
         {
@@ -3693,37 +3779,34 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
         uint8_t pflags = (uint8_t)(mfl & BUSTER_WF_PMOP_F_COPY_MASK);
         int32_t pdisp = m->disp;
 
-        if (!is_call && !is_div && mop != WF_MOP2_ATOMIC_CAS && (mfl & BUSTER_WF_VMOP_F_SPILL_FOLD) != 0u &&
-            (mfl & BUSTER_WF_VMOP_F_HAS_MEM) == 0u)
+        if (BUSTER_UNLIKELY((mfl & (BUSTER_WF_VMOP_F_SPILL_FOLD | BUSTER_WF_VMOP_F_HAS_MEM)) ==
+                                BUSTER_WF_VMOP_F_SPILL_FOLD &&
+                            !is_call && !is_div && mop != WF_MOP2_ATOMIC_CAS))
         {
-            if (c_s1 < ni && lr1 == BUSTER_WF_B2_REG_NONE && s1_slot != BUSTER_WF_B2_SLOT_NONE &&
-                !wf_b2_soa_is_remat(sf, c_s1))
+            WfB2SoaSpillFold f;
+            f.c_s0 = c_s0;
+            f.c_s1 = c_s1;
+            f.pdisp = pdisp;
+            f.s0_slot = s0_slot;
+            f.s1_slot = s1_slot;
+            f.folded_slot = folded_slot;
+            f.lr0 = lr0;
+            f.lr1 = lr1;
+            f.pflags = pflags;
+            f.ckind = ckind;
+            if (wf_b2_soa_emit_try_spill_fold(sf, ctx, mfl, &f))
             {
                 s1_folded_spill = true;
-                folded_slot = s1_slot;
-                pflags |=
-                    (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_FOLDED_SPILL);
-                pdisp = wf_b2_slot_disp(folded_slot, ctx->static_alloca_bytes);
-                ckind = WF_CERT_FOLDED_SPILL_SRC1;
-            }
-            else if ((mfl & BUSTER_WF_VMOP_F_COMMUT) != 0u && c_s0 < ni && lr0 == BUSTER_WF_B2_REG_NONE &&
-                     s0_slot != BUSTER_WF_B2_SLOT_NONE && !wf_b2_soa_is_remat(sf, c_s0))
-            {
-                const uint32_t tv = c_s0;
-                c_s0 = c_s1;
-                c_s1 = tv;
-                const uint8_t tr = lr0;
-                lr0 = lr1;
-                lr1 = tr;
-                const uint16_t ts = s0_slot;
-                s0_slot = s1_slot;
-                s1_slot = ts;
-                s1_folded_spill = true;
-                folded_slot = s1_slot;
-                pflags |=
-                    (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | BUSTER_WF_PMOP_F_FOLDED_SPILL);
-                pdisp = wf_b2_slot_disp(folded_slot, ctx->static_alloca_bytes);
-                ckind = WF_CERT_FOLDED_SPILL_SRC1;
+                c_s0 = f.c_s0;
+                c_s1 = f.c_s1;
+                pdisp = f.pdisp;
+                s0_slot = f.s0_slot;
+                s1_slot = f.s1_slot;
+                folded_slot = f.folded_slot;
+                lr0 = f.lr0;
+                lr1 = f.lr1;
+                pflags = f.pflags;
+                ckind = f.ckind;
             }
         }
 
@@ -3749,9 +3832,8 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
                 }
                 if (!reused)
                 {
-                    const uint8_t tr = wf_b2_soa_emit_pick_scratch(ec, j, pos, wf_b2_type_rclass(sf->ty[sv]), pinned,
-                                                                   &synced_now, &expired_now, saved_tmp_reg,
-                                                                   saved_tmp_slot, &saved_tmp_cnt);
+                    const uint8_t tr =
+                        wf_b2_soa_emit_pick_scratch(ec, j, pos, wf_b2_type_rclass(sf->ty[sv]), pinned, &ss);
                     pinned |= (UINT64_C(1) << tr);
                     if (wf_b2_soa_is_remat(sf, sv))
                     {
@@ -3788,8 +3870,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
         }
         else if (is_div)
         {
-            wf_b2_soa_emit_div(ec, j, pos, mop, mw, ld, sd_slot, lr0, lr1, c_vd, c_s0, c_s1, pinned, &synced_now,
-                               &expired_now, saved_tmp_reg, saved_tmp_slot, &saved_tmp_cnt);
+            wf_b2_soa_emit_div(ec, j, pos, mop, mw, ld, sd_slot, lr0, lr1, c_vd, c_s0, c_s1, pinned, &ss);
         }
         else
         {
@@ -3798,8 +3879,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
             if (c_vd < ni && ld == BUSTER_WF_B2_REG_NONE)
             {
                 need_dst_spill = true;
-                out_r = wf_b2_soa_emit_pick_scratch(ec, j, pos, wf_b2_type_rclass(sf->ty[c_vd]), pinned, &synced_now,
-                                                    &expired_now, saved_tmp_reg, saved_tmp_slot, &saved_tmp_cnt);
+                out_r = wf_b2_soa_emit_pick_scratch(ec, j, pos, wf_b2_type_rclass(sf->ty[c_vd]), pinned, &ss);
             }
             if ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && c_vd < ni && c_s0 < ni)
             {
@@ -3821,42 +3901,15 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t 
             WfOptPhysCert pc = { c_vd, c_s0, c_s1, folded_slot, ckind, 0u };
             wf_b2_emit_pmop(ec->mbuf, pm, pc);
 
-            if (need_dst_spill && sd_slot != BUSTER_WF_B2_SLOT_NONE)
+            if (BUSTER_UNLIKELY(need_dst_spill && sd_slot != BUSTER_WF_B2_SLOT_NONE))
             {
-                WfOptPhysMop sp = { WF_MOP2_SPILL_STORE,
-                                    mw,
-                                    0u,
-                                    (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                              BUSTER_WF_PMOP_F_SPILL_STORE),
-                                    BUSTER_WF_B2_REG_NONE,
-                                    out_r,
-                                    BUSTER_WF_B2_REG_NONE,
-                                    BUSTER_WF_B2_REG_NONE,
-                                    wf_b2_slot_disp(sd_slot, ctx->static_alloca_bytes),
-                                    0 };
-                WfOptPhysCert sc = { BUSTER_WF_IR_VAL_NONE, c_vd, BUSTER_WF_IR_VAL_NONE, sd_slot, WF_CERT_SPILL_STORE,
-                                     0u };
-                wf_b2_emit_pmop(ec->mbuf, sp, sc);
+                wf_b2_soa_emit_spill_store(ec, mw, out_r, c_vd, sd_slot);
             }
         }
 
-        BUSTER_B2_NOVEC
-        for (uint32_t k = saved_tmp_cnt; k > 0u; k -= 1u)
+        if (BUSTER_UNLIKELY(ss.saved_cnt > 0u))
         {
-            WfOptPhysMop rp = { WF_MOP2_RELOAD_LOAD,
-                                8u,
-                                0u,
-                                (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME |
-                                          BUSTER_WF_PMOP_F_RELOAD_LOAD),
-                                saved_tmp_reg[k - 1u],
-                                BUSTER_WF_B2_REG_NONE,
-                                BUSTER_WF_B2_REG_NONE,
-                                BUSTER_WF_B2_REG_NONE,
-                                wf_b2_slot_disp(saved_tmp_slot[k - 1u], ctx->static_alloca_bytes),
-                                0 };
-            WfOptPhysCert rc2 = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                  saved_tmp_slot[k - 1u], WF_CERT_SCRATCH_RESTORE, 0u };
-            wf_b2_emit_pmop(ec->mbuf, rp, rc2);
+            wf_b2_soa_emit_restore_scratch(ec, &ss);
         }
     }
 }
@@ -3944,14 +3997,14 @@ static BUSTER_B2_COLD bool wf_b2_soa_record_bb_entries(WfOptIrArena* arena, cons
     return ok;
 }
 
-// Outlined multi-move / mem-to-mem parallel edge resolver (keeps hot 1-move edge loop tiny for L1I!).
-static BUSTER_B2_NOINLINE void wf_b2_soa_resolve_edge_complex(WfOptIrArena* arena, WfB2MopBuf* ebuf,
-                                                              const WfOptFunc* fn, const WfB2SoaCtx* ctx,
-                                                              const WfOptB2FuncOut* out, const uint8_t* val_reg,
-                                                              WfB2ParCopy* copies, uint32_t nc, WfB2ParCopy* remats,
-                                                              uint32_t nr, uint16_t spill_slots, uint32_t succ,
-                                                              uint64_t** in_reg_xbb_bits, bool* in_reg_xbb_ready,
-                                                              bool* have_rmask, uint64_t* succ_rmask)
+// Outlined multi-move / mem-to-mem parallel edge resolver (full -O3 in .text.unlikely., out of hot .text!).
+static BUSTER_B2_OUTLINE void wf_b2_soa_resolve_edge_complex(WfOptIrArena* arena, WfB2MopBuf* ebuf, const WfOptFunc* fn,
+                                                             const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                             const uint8_t* val_reg, WfB2ParCopy* copies, uint32_t nc,
+                                                             WfB2ParCopy* remats, uint32_t nr, uint16_t spill_slots,
+                                                             uint32_t succ, uint64_t** in_reg_xbb_bits,
+                                                             bool* in_reg_xbb_ready, bool* have_rmask,
+                                                             uint64_t* succ_rmask)
 {
     bool need_rmask = (nc > 1u);
     for (uint32_t k = 0u; !need_rmask && k < nc; k += 1u)
@@ -3983,7 +4036,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_resolve_edge_complex(WfOptIrArena* aren
                                 ctx->static_alloca_bytes, out->scratch_slot, *succ_rmask);
 }
 
-// Cold wide-predecessor (>2 succs, e.g. switch) edge index lookup (shrinks resolve_all_edges L1I!).
+// Cold wide-predecessor (>2 succs, e.g. switch) and equal-target 2-succ (t0 == t1) edge index lookup.
 static BUSTER_B2_COLD uint32_t wf_b2_soa_find_pred_edge_wide(const WfOptFunc* fn, uint32_t pred_bb, uint32_t succ,
                                                              uint32_t ord)
 {
@@ -4003,6 +4056,39 @@ static BUSTER_B2_COLD uint32_t wf_b2_soa_find_pred_edge_wide(const WfOptFunc* fn
         }
     }
     return e;
+}
+
+typedef struct WfB2SoaEdgeHeap WfB2SoaEdgeHeap;
+struct WfB2SoaEdgeHeap
+{
+    WfB2ParCopy* copies;
+    WfB2ParCopy* remats;
+    uint32_t* lphi;
+    uint32_t* lphi_dloc;
+    uint32_t cap;
+};
+
+// Cold >64-PHI scratch-buffer growth (0.13% of PHI blocks; removes 4 inlined arena alloc stubs from resolve_all_edges!).
+static BUSTER_B2_COLD bool wf_b2_soa_edge_grow_bufs(WfOptIrArena* arena, WfB2SoaEdgeHeap* h, uint32_t pcnt)
+{
+    bool ok = true;
+    if (pcnt > h->cap)
+    {
+        const uint32_t ncap = pcnt + 32u;
+        h->copies = (WfB2ParCopy*)wf_b2_soa_alloc(arena, (size_t)ncap * sizeof(WfB2ParCopy));
+        h->remats = (WfB2ParCopy*)wf_b2_soa_alloc(arena, (size_t)ncap * sizeof(WfB2ParCopy));
+        h->lphi = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)ncap * sizeof(uint32_t));
+        h->lphi_dloc = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)ncap * sizeof(uint32_t));
+        if (h->copies == NULL || h->remats == NULL || h->lphi == NULL || h->lphi_dloc == NULL)
+        {
+            ok = false;
+        }
+        else
+        {
+            h->cap = ncap;
+        }
+    }
+    return ok;
 }
 
 // Outlined minimal PHI-only parallel edge resolver (visits ONLY phi blocks, stack buffers for <=64 phis!).
@@ -4035,11 +4121,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
     WfB2ParCopy remats_stk[64];
     uint32_t lphi_stk[64];
     uint32_t lphi_dloc_stk[64];
-    WfB2ParCopy* copies_heap = NULL;
-    WfB2ParCopy* remats_heap = NULL;
-    uint32_t* lphi_heap = NULL;
-    uint32_t* lphi_dloc_heap = NULL;
-    uint32_t heap_cap = 0u;
+    WfB2SoaEdgeHeap heap;
+    heap.cap = 0u;
     uint64_t* in_reg_xbb_bits = NULL;
     bool in_reg_xbb_ready = false;
 
@@ -4052,26 +4135,17 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
         WfB2ParCopy* remats = remats_stk;
         uint32_t* lphi = lphi_stk;
         uint32_t* lphi_dloc = lphi_dloc_stk;
-        if (__builtin_expect(pcnt > 64u, 0))
+        if (BUSTER_UNLIKELY(pcnt > 64u))
         {
-            if (pcnt > heap_cap)
+            if (!wf_b2_soa_edge_grow_bufs(arena, &heap, pcnt))
             {
-                const uint32_t ncap = pcnt + 32u;
-                copies_heap = (WfB2ParCopy*)wf_opt_ir_arena_alloc(arena, (size_t)ncap * sizeof(WfB2ParCopy), 64u);
-                remats_heap = (WfB2ParCopy*)wf_opt_ir_arena_alloc(arena, (size_t)ncap * sizeof(WfB2ParCopy), 64u);
-                lphi_heap = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)ncap * sizeof(uint32_t), 64u);
-                lphi_dloc_heap = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)ncap * sizeof(uint32_t), 64u);
-                if (copies_heap == NULL || remats_heap == NULL || lphi_heap == NULL || lphi_dloc_heap == NULL)
-                {
-                    ok = false;
-                    break;
-                }
-                heap_cap = ncap;
+                ok = false;
+                break;
             }
-            copies = copies_heap;
-            remats = remats_heap;
-            lphi = lphi_heap;
-            lphi_dloc = lphi_dloc_heap;
+            copies = heap.copies;
+            remats = heap.remats;
+            lphi = heap.lphi;
+            lphi_dloc = heap.lphi_dloc;
         }
 
         // Pre-extract live PHIs + dst_loc ONCE per block (skips dead-PHI blocks & repeated bt across predecessors!).
@@ -4125,15 +4199,13 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
             {
                 const uint32_t t0 = fn->succs[e];
                 const uint32_t t1 = fn->succs[e + 1u];
-                if (__builtin_expect(t0 != t1, 1))
+                if (BUSTER_LIKELY(t0 != t1))
                 {
                     e += (t1 == succ) ? 1u : 0u;
                 }
                 else
                 {
-                    uint32_t s_ord = UINT32_MAX;
-                    (void)wf_opt_term_succ_at(fn, pred_bb, 0u, &s_ord);
-                    e += (s_ord == ord) ? 0u : 1u;
+                    e = wf_b2_soa_find_pred_edge_wide(fn, pred_bb, succ, ord);
                 }
             }
             else if (__builtin_expect(pblk->succ_count > 2u, 0))
@@ -4213,9 +4285,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
     return ok && !ebuf.oom;
 }
 
-// Lazy loop-weighted use-count initializer (preserve_most + direct ni sentinel!).
-static BUSTER_B2_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                        const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
+// Lazy loop-weighted use-count initializer (.text.unlikely. + preserve_most -> full -O3, out of hot .text!).
+static BUSTER_B2_OUTLINE_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                                const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
 {
     const WfOptFunc* const fn = sf->base_fn;
     const uint32_t ni = sf->inst_count;
@@ -4304,10 +4376,11 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_scan_params(const WfOptMop* m_begin,
     }
 }
 
-// Irreducible-CFG interval builder (hot on sqlite3VdbeExec = 5.2% of SQLite! Unified 2*k+2 coords!).
-static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, const WfOptSoAFunc* sf,
-                                                        const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
-                                                        WfB2SoaRaState* rs)
+// Irreducible-CFG interval builder: rare by fn count (0.04% of SQLite fns) yet hot in cycles (sqlite3VdbeExec);
+// section .text.unlikely. keeps it out of hot L1I while preserving full -O3 optimization & loop alignment!
+static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, const WfOptSoAFunc* sf,
+                                                       const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                       WfB2SoaRaState* rs)
 {
     bool sort_ok = true;
     const WfOptFunc* const fn = sf->base_fn;
@@ -4390,8 +4463,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, con
             const uint32_t* const restrict rpo_order = out->rpo_order;
             const uint64_t* const restrict li_bits = out->live_in_bits;
             const uint32_t* const restrict xbb_val = out->live_in_xbb_val;
-            uint64_t* const restrict rem_s = (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)st * sizeof(uint64_t), 64u);
-            uint64_t* const restrict rem_e = (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)st * sizeof(uint64_t), 64u);
+            uint64_t* const restrict rem_s = (uint64_t*)wf_b2_soa_alloc(arena, (size_t)st * sizeof(uint64_t));
+            uint64_t* const restrict rem_e = (uint64_t*)wf_b2_soa_alloc(arena, (size_t)st * sizeof(uint64_t));
             if (rem_s != NULL && rem_e != NULL)
             {
                 memset(rem_s, 0xFF, (size_t)st * sizeof(uint64_t));
@@ -4483,9 +4556,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, con
     }
 
     uint32_t nv = 0u;
-    uint32_t* const bucket_head =
-        (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(lpos + 2u) * sizeof(uint32_t), 64u);
-    uint32_t* const bucket_next = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)np * sizeof(uint32_t), 64u);
+    uint32_t* const bucket_head = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(lpos + 2u) * sizeof(uint32_t));
+    uint32_t* const bucket_next = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)np * sizeof(uint32_t));
     if (bucket_head != NULL && bucket_next != NULL)
     {
         memset(bucket_head, 0xFF, (size_t)(lpos + 2u) * sizeof(uint32_t));
@@ -4903,6 +4975,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_scan_hazards(const uint32_t* restric
     const __m128i v_b1 = _mm_set1_epi8(1);
     const __m128i v_b2 = _mm_set1_epi8(2);
     const __m128i v_b4 = _mm_set1_epi8(4);
+    BUSTER_B2_NOUNROLL
     for (uint32_t k = 0u; k < nv_pad; k += 16u)
     {
         const __m512i vs = _mm512_load_si512((const void*)(sorted_s + k));
@@ -4922,6 +4995,59 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_scan_hazards(const uint32_t* restric
     }
 }
 
+// Cold >4096-interval zero-hazard fallback (0% on SQLite/Lua; keeps memset stub out of ra_alloc!).
+static BUSTER_B2_COLD void wf_b2_soa_ra_zero_haz_flags(uint8_t* haz_flags, uint32_t nv)
+{
+    memset(haz_flags, 0, (size_t)nv);
+}
+
+// Outlined spill-slot coloring & reducible start-map rebuild (skipped on 78.9% of SQLite fns; full -O3 in .text.unlikely.!).
+static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_finish_spills(WfOptIrArena* arena, const WfOptSoAFunc* sf,
+                                                         const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                         WfB2SoaRaState* rs, const uint32_t* spilled_v,
+                                                         uint32_t spilled_cnt, uint16_t* out_spill_slots)
+{
+    bool ok = false;
+    if (BUSTER_UNLIKELY(!rs->weights_ready))
+    {
+        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
+    }
+    const uint32_t ni = sf->inst_count;
+    const uint32_t np = sf->inst_pad;
+    const uint32_t nv = rs->nv;
+    uint32_t* val_start = rs->val_start;
+    if (rs->is_reducible)
+    {
+        val_start = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(np + 1u) * sizeof(uint32_t));
+        if (val_start != NULL)
+        {
+            const uint32_t* const restrict sorted_v = rs->sorted_v;
+            const uint32_t* const restrict sorted_s = rs->sorted_s;
+            uint32_t k = 0u;
+            for (; k + 4u <= nv; k += 4u)
+            {
+                val_start[sorted_v[k + 0u]] = sorted_s[k + 0u];
+                val_start[sorted_v[k + 1u]] = sorted_s[k + 1u];
+                val_start[sorted_v[k + 2u]] = sorted_s[k + 2u];
+                val_start[sorted_v[k + 3u]] = sorted_s[k + 3u];
+            }
+            for (; k < nv; k += 1u)
+            {
+                val_start[sorted_v[k]] = sorted_s[k];
+            }
+        }
+    }
+    if (val_start != NULL)
+    {
+        const uint32_t ni_pad16 = (ni + 15u) & ~15u;
+        memset(rs->val_slot, 0xFF, (size_t)(ni_pad16 + 1u) * sizeof(uint16_t));
+        *out_spill_slots = wf_b2_soa_color_spills(arena, rs->lpos, np, spilled_v, spilled_cnt, val_start, rs->val_end,
+                                                  rs->val_weight, rs->val_slot);
+        ok = true;
+    }
+    return ok;
+}
+
 // Phase 3: Zero-spill in-register 16-lane ZMM linear-scan allocator (LAZY loop weights, returns ever_used_rmask!).
 static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                   const WfOptB2FuncOut* out, WfB2SoaRaState* rs,
@@ -4931,15 +5057,12 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
     bool ok = false;
     const WfOptFunc* const fn = sf->base_fn;
     const uint32_t ni = sf->inst_count;
-    const uint32_t np = sf->inst_pad;
     const uint32_t nv = rs->nv;
-    const uint32_t lpos = rs->lpos;
     const bool has_phis = (ctx->total_phi_count > 0u);
 
     const uint32_t* const restrict sorted_v = rs->sorted_v;
     const uint32_t* const restrict sorted_s = rs->sorted_s;
     const uint32_t* const restrict sorted_e = rs->sorted_e;
-    const uint32_t* const restrict val_weight = rs->val_weight;
     const uint8_t* const restrict val_pref = rs->val_pref;
     const uint8_t* const restrict sf_op = sf->op;
     const uint8_t* const restrict sf_ty = sf->ty;
@@ -4953,14 +5076,13 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
         wf_b2_soa_ra_scan_hazards(sorted_s, sorted_e, rs->haz_psum, rs->haz_flags, nv);
         haz_flags = rs->haz_flags;
     }
-    else if (__builtin_expect(nv > 4096u, 0))
+    else if (BUSTER_UNLIKELY(nv > 4096u))
     {
-        memset(rs->haz_flags, 0, (size_t)nv);
+        wf_b2_soa_ra_zero_haz_flags(rs->haz_flags, nv);
         haz_flags = rs->haz_flags;
     }
 
-    uint32_t* const restrict spilled_v =
-        (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t), 64u);
+    uint32_t* const restrict spilled_v = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t));
     if (spilled_v != NULL)
     {
         __m512i v_gpr_end = _mm512_setzero_si512();
@@ -5018,13 +5140,13 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                 }
                 else
                 {
-                    if (__builtin_expect(!rs->weights_ready, 0))
+                    if (BUSTER_UNLIKELY(!rs->weights_ready))
                     {
                         wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
                     }
-                    const uint32_t wv = is_rm != 0u ? 0u : (val_weight[v] + 1u);
-                    lane = wf_b2_soa_evict_gpr(sf, v_gpr_end, gpr_val, val_weight, (uint16_t)allowed, e, wv, val_reg,
-                                               spilled_v, &spilled_cnt);
+                    const uint32_t wv = is_rm != 0u ? 0u : (rs->val_weight[v] + 1u);
+                    lane = wf_b2_soa_evict_gpr(sf, v_gpr_end, gpr_val, rs->val_weight, (uint16_t)allowed, e, wv,
+                                               val_reg, spilled_v, &spilled_cnt);
                 }
                 if (__builtin_expect(lane < 16u, 1))
                 {
@@ -5050,35 +5172,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
 
         uint16_t spill_slots = 0u;
         ok = true;
-        if (__builtin_expect(spilled_cnt > 0u, 0))
+        if (BUSTER_UNLIKELY(spilled_cnt > 0u))
         {
-            if (__builtin_expect(!rs->weights_ready, 0))
-            {
-                wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
-            }
-            uint32_t* val_start = rs->val_start;
-            if (rs->is_reducible)
-            {
-                val_start = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(np + 1u) * sizeof(uint32_t), 64u);
-                if (val_start != NULL)
-                {
-                    for (uint32_t k = 0u; k < nv; k += 1u)
-                    {
-                        val_start[sorted_v[k]] = sorted_s[k];
-                    }
-                }
-            }
-            if (val_start != NULL)
-            {
-                const uint32_t ni_pad16 = (ni + 15u) & ~15u;
-                memset(rs->val_slot, 0xFF, (size_t)(ni_pad16 + 1u) * sizeof(uint16_t));
-                spill_slots = wf_b2_soa_color_spills(arena, lpos, np, spilled_v, spilled_cnt, val_start, rs->val_end,
-                                                     val_weight, rs->val_slot);
-            }
-            else
-            {
-                ok = false;
-            }
+            ok = wf_b2_soa_ra_finish_spills(arena, sf, ctx, out, rs, spilled_v, spilled_cnt, &spill_slots);
         }
         *out_spilled_cnt = spilled_cnt;
         *out_spill_slots = spill_slots;
@@ -5415,6 +5511,28 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
     return !mbuf.oom;
 }
 
+// Outlined 16-wide AVX-512 val_loc_u32 packer for functions with spills (21.1% of SQLite fns; full -O3 in .text.unlikely.!).
+static BUSTER_B2_OUTLINE void wf_b2_soa_ra_pack_spilled_locs(const uint8_t* restrict val_reg,
+                                                             const uint16_t* restrict val_slot,
+                                                             uint32_t* restrict val_loc_u32, uint32_t ni)
+{
+    const __m512i v_255 = _mm512_set1_epi32(255);
+    const __m512i v_remat = _mm512_set1_epi32((int)UINT32_C(0xC0FFFFFF));
+    const __m512i v_sp_base = _mm512_set1_epi32((int)UINT32_C(0x800000FF));
+    const __m512i v_slot_none = _mm512_set1_epi32(0xFFFF);
+    BUSTER_B2_NOUNROLL
+    for (uint32_t v = 0u; v < ni; v += 16u)
+    {
+        const __m512i vr = _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i*)(val_reg + v)));
+        const __mmask16 is_none = _mm512_cmpeq_epi32_mask(vr, v_255);
+        const __m512i vslot = _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i*)(val_slot + v)));
+        const __mmask16 is_remat = _mm512_mask_cmpeq_epi32_mask(is_none, vslot, v_slot_none);
+        const __m512i v_sp = _mm512_or_si512(_mm512_slli_epi32(vslot, 8), v_sp_base);
+        const __m512i v_loc = _mm512_mask_blend_epi32(is_none, vr, v_sp);
+        _mm512_store_si512((void*)(val_loc_u32 + v), _mm512_mask_mov_epi32(v_loc, is_remat, v_remat));
+    }
+}
+
 static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFunc* sf, WfOptB2FuncOut* out,
                                             const WfB2SoaCtx* ctx, bool record_certs)
 {
@@ -5555,12 +5673,12 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
 
             if (entries_ok)
             {
-                // 16-wide AVX-512 val_loc_u32 pack (no unroll -> keeps wf_b2_soa_ra < 1 KiB for L1I!):
+                // 16-wide AVX-512 val_loc_u32 pack (no unroll + cold spilled packer -> keeps wf_b2_soa_ra compact for L1I!):
                 //   reg r: 0x00000000|r | spill s: 0x800000FF|(s<<8) | unalloc remat: 0xC0FFFFFF (bit 30 = skip def!)
-                const __m512i v_255 = _mm512_set1_epi32(255);
-                const __m512i v_remat = _mm512_set1_epi32((int)UINT32_C(0xC0FFFFFF));
-                if (spilled_cnt == 0u)
+                if (BUSTER_LIKELY(spilled_cnt == 0u))
                 {
+                    const __m512i v_255 = _mm512_set1_epi32(255);
+                    const __m512i v_remat = _mm512_set1_epi32((int)UINT32_C(0xC0FFFFFF));
                     BUSTER_B2_NOUNROLL
                     for (uint32_t v = 0u; v < ni; v += 16u)
                     {
@@ -5571,20 +5689,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
                 }
                 else
                 {
-                    const __m512i v_sp_base = _mm512_set1_epi32((int)UINT32_C(0x800000FF));
-                    const __m512i v_slot_none = _mm512_set1_epi32(0xFFFF);
-                    BUSTER_B2_NOUNROLL
-                    for (uint32_t v = 0u; v < ni; v += 16u)
-                    {
-                        const __m512i vr = _mm512_cvtepu8_epi32(_mm_loadu_si128((const __m128i*)(rs.val_reg + v)));
-                        const __mmask16 is_none = _mm512_cmpeq_epi32_mask(vr, v_255);
-                        const __m512i vslot =
-                            _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i*)(rs.val_slot + v)));
-                        const __mmask16 is_remat = _mm512_mask_cmpeq_epi32_mask(is_none, vslot, v_slot_none);
-                        const __m512i v_sp = _mm512_or_si512(_mm512_slli_epi32(vslot, 8), v_sp_base);
-                        const __m512i v_loc = _mm512_mask_blend_epi32(is_none, vr, v_sp);
-                        _mm512_store_si512((void*)(val_loc_u32 + v), _mm512_mask_mov_epi32(v_loc, is_remat, v_remat));
-                    }
+                    wf_b2_soa_ra_pack_spilled_locs(rs.val_reg, rs.val_slot, val_loc_u32, ni);
                 }
                 val_loc_u32[ni] = 0x000000FFu;
 

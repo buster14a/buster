@@ -193,6 +193,7 @@ __asm__(
 #define BUSTER_WF_MAX_RELOCS 524288u
 #define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_MAX_I64_POOL 131072u
+#define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
 #define BUSTER_WF_MAX_F64_POOL 32768u
 #define BUSTER_WF_MAX_LABELS 32768u
 #define BUSTER_WF_MAX_RAW_RELOCS 512u
@@ -201,6 +202,7 @@ __asm__(
 #define BUSTER_WF_MAX_PATCHES 131072u
 #define BUSTER_WF_MAX_LOCALS 512u
 #define BUSTER_WF_MAX_UNDO 2048u
+#define BUSTER_WF_MAX_TAG_UNDO 2048u
 #define BUSTER_WF_MAX_CONTROL 512u
 #define BUSTER_WF_MAX_PARAMS 64u
 #define BUSTER_WF_MAX_QFN 512u
@@ -1139,6 +1141,34 @@ static inline uint32_t wf_bind_sym_kind(WfBind b)
     return (uint32_t)(b & 0x8fu);
 }
 
+// A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
+// constants stay packed as fast immediates instead. The index names an entry of eng->enum_const_pool.
+static inline WfBind wf_bind_enum_const(uint32_t index, uint32_t type)
+{
+    return (uint64_t)WF_SYM_ENUM_CONST | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8) | ((uint64_t)index << 32);
+}
+
+static inline bool wf_bind_is_enum_const(WfBind b)
+{
+    return wf_bind_sym_kind(b) == WF_SYM_ENUM_CONST;
+}
+
+static inline uint32_t wf_bind_enum_index(WfBind b)
+{
+    return (uint32_t)(b >> 32);
+}
+
+// Packed fast immediates hold a sign-extended int32; unsigned enum constants with the high bit are pooled.
+static inline int64_t wf_bind_fast_imm_i64(WfBind b)
+{
+    return (int64_t)wf_val_disp(b);
+}
+
+static inline uint64_t wf_bind_fast_imm_u64(WfBind b)
+{
+    return (uint64_t)(int64_t)wf_val_disp(b);
+}
+
 typedef struct WfUndo WfUndo;
 struct WfUndo
 {
@@ -1146,6 +1176,16 @@ struct WfUndo
     uint8_t prev_next_callee;
     WfBind prev;
 };
+
+typedef struct WfTagUndo WfTagUndo;
+struct WfTagUndo
+{
+    uint32_t ident_id;
+    uint32_t prev;
+    uint16_t scope;
+    uint16_t pad0;
+};
+_Static_assert(sizeof(WfTagUndo) == 12u, "WfTagUndo must stay 12 bytes");
 
 typedef struct WfObjSym WfObjSym;
 struct WfObjSym
@@ -1543,6 +1583,13 @@ struct WfTimings
     uint64_t total_funcs;
 };
 
+// A control frame's step_start holds the token index in bits [0:19] and the tag undo mark in bits [20:31].
+#define BUSTER_WF_CTRL_STEP_BITS 20u
+#define BUSTER_WF_CTRL_STEP_MASK ((UINT32_C(1) << BUSTER_WF_CTRL_STEP_BITS) - 1u)
+#define BUSTER_WF_CTRL_TAG_SHIFT BUSTER_WF_CTRL_STEP_BITS
+_Static_assert(BUSTER_WF_TILE_MAX <= (UINT32_C(1) << BUSTER_WF_CTRL_STEP_BITS), "control step token must fit");
+_Static_assert(BUSTER_WF_MAX_TAG_UNDO <= UINT32_C(0xfff), "tag undo mark must fit in step_start high bits");
+
 typedef struct WfCtrlFrame WfCtrlFrame;
 struct WfCtrlFrame
 {
@@ -1555,6 +1602,16 @@ struct WfCtrlFrame
     uint8_t target_bdepth;
 };
 _Static_assert(sizeof(WfCtrlFrame) == 16u, "WfCtrlFrame must stay 16 bytes for 128-bit store");
+
+static inline uint32_t wf_ctrl_step_start(const WfCtrlFrame* fr)
+{
+    return fr->step_start & BUSTER_WF_CTRL_STEP_MASK;
+}
+
+static inline uint32_t wf_ctrl_tag_mark(const WfCtrlFrame* fr)
+{
+    return fr->step_start >> BUSTER_WF_CTRL_TAG_SHIFT;
+}
 _Static_assert(BUSTER_WF_LABEL_OFF_CAP <= 65535u, "label_id must fit in uint16_t");
 
 #define BUSTER_WF_MAX_GOTO_LABELS 512u
@@ -2262,6 +2319,8 @@ struct WfEngine
     uint32_t fn_sig_cap;
     uint32_t lazy_proto_cap;
     bool use_dense_huge;
+    // Active local tag bindings on tag_undo; sits in use_dense_huge's padding next to ctrl[0].
+    uint16_t tag_undo_count;
 
     // The large inline arrays, after every scalar and pointer above. Those are 11 KiB and stay within three pages;
     // spread between these arrays over 150 KiB, a unit of one declaration touched 16 pages of them, at about 2,100
@@ -2364,6 +2423,9 @@ struct WfEngine
     // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
     // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
     bool saw_stray;
+    // Nonzero while lowering a function body (file-scope declarations and lazy file-scope struct materialization
+    // see zero): local enumeration constants and tags then shadow outer bindings through the undo log.
+    uint16_t local_scope_depth;
     // Buffered raw-byte relocations (#5488): kept at struct tail so hot field offsets stay unchanged
     // and non-TLS units never fault the raw_relocs[] pages.
     WfObjReloc* tls_relocs;
@@ -2374,10 +2436,17 @@ struct WfEngine
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
 #endif
+    // Local struct/union/enum tag bindings and their lexical scopes (at the tail so no hot field moves).
+    WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
+    // Lowering-only 64-bit enumeration constant values, separate from the front-end's literal i64_pool so a
+    // pipelined front end never shares its writes with lowering (#5585). At the tail so no hot field moves.
+    uint64_t* enum_const_pool;
+    uint32_t enum_const_count;
 };
 
 #if BUSTER_WF_OPT
 static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
+static inline void wf_opt_bind_log_replace(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
@@ -2676,6 +2745,39 @@ static inline void wf_set_ident_sym_idx(WfEngine* eng, uint32_t id, uint32_t sym
     syms[id] = sym_idx;
 }
 
+// struct/union/enum tags share tag_struct_id[]: a struct/union tag is its struct id; enumeration tags set bit 31
+// and hold their underlying type in bits [28:30] with bits [0:12] clear. Local lexical scopes live on tag_undo.
+#define BUSTER_WF_TAG_ENUM_BIT UINT32_C(0x80000000)
+#define BUSTER_WF_TAG_SID_MASK UINT32_C(0x1fff)
+#define BUSTER_WF_TAG_ENUM_TYPE_SHIFT 28u
+
+static inline uint32_t wf_tag_pack_struct(uint32_t sid)
+{
+    return sid & BUSTER_WF_TAG_SID_MASK;
+}
+
+static inline uint32_t wf_tag_pack_enum(uint32_t type)
+{
+    return BUSTER_WF_TAG_ENUM_BIT | ((type & 7u) << BUSTER_WF_TAG_ENUM_TYPE_SHIFT);
+}
+
+static inline uint32_t wf_tag_struct_sid_value(uint32_t val)
+{
+    return val & BUSTER_WF_TAG_SID_MASK;
+}
+
+static inline uint32_t wf_tag_struct_sid(const WfEngine* eng, uint32_t tid)
+{
+    return wf_tag_struct_sid_value(eng->tag_struct_id[tid]);
+}
+
+static inline uint32_t wf_tag_enum_type_value(uint32_t val)
+{
+    return (val & BUSTER_WF_TAG_ENUM_BIT) != 0u
+               ? ((val >> BUSTER_WF_TAG_ENUM_TYPE_SHIFT) & 7u)
+               : wf_ty_scalar(2u, false);
+}
+
 static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t val)
 {
     uint32_t* const tags = eng->tag_struct_id;
@@ -2734,6 +2836,15 @@ static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
     binds[id] = val;
 #if BUSTER_WF_OPT
     wf_opt_bind_log_record(eng, id, val);
+#endif
+}
+
+// Rewrites a binding whose earlier value is already journaled by this declaration; adds no dirty/undo work.
+static inline void wf_update_bind_quiet(WfEngine* eng, uint32_t id, WfBind val)
+{
+    eng->binds[id] = val;
+#if BUSTER_WF_OPT
+    wf_opt_bind_log_replace(eng, id, val);
 #endif
 }
 
@@ -3646,6 +3757,7 @@ struct WfPreScalars
     uint32_t pp_tmpl_used;
     uint32_t pp_bc_used;
     uint32_t i64_count;
+    uint32_t enum_const_count;
     uint32_t f64_count;
     uint32_t struct_count;
     uint32_t struct_field_count;

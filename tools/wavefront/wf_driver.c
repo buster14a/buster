@@ -2653,6 +2653,7 @@ static const char* const wf_br_table_names[WF_PT_COUNT] = {
     [WF_PT_I64_POOL] = "i64_pool",
     [WF_PT_I64_TYPE] = "i64_type",
     [WF_PT_I64_IS_LL] = "i64_is_ll",
+    [WF_PT_ENUM_POOL] = "enum_const_pool",
     [WF_PT_F64_POOL] = "f64_pool",
     [WF_PT_F64_IS_F32] = "f64_is_f32",
     [WF_PT_STRUCTS] = "structs",

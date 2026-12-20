@@ -64,6 +64,11 @@
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 # taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 # either end, '#' before a non-parameter) are refused with clang's diagnostics.
+# enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
+# own scope, so a body declaration can shadow the loop variable (#5596). tag_scope.c checks scoped struct, union and
+# enum tags, including lazy file-scope layouts and pointers declared before a shadowing local definition (#5597).
+# enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
+# (#5602).
 # expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
 # casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
 # one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
@@ -106,6 +111,11 @@
 # comparisons, conditionals, comma, calls, member access and string literals. declarator_types.c checks function
 # definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
 # array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
+# init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
+# brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
+# the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
+# object type and initializer, including arrays of function pointers and pointers to arrays.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -117,6 +127,8 @@ array_param
 bitfield_promote
 bool_conversion
 brace_depth
+enum_scope
+enum_type
 call_abi
 callee_save
 case_range
@@ -126,6 +138,7 @@ char_residual
 cl_elide
 compact_encode
 cond
+decl_list
 counter_args
 counter_if
 def_burst
@@ -140,11 +153,14 @@ expr_type
 float_init
 fold64
 fold_reloc
+for_scope
 gnu_field_designator
 gnu_asm
 hide_chain
 holes
 if_depth
+init_arith
+init_string
 lazy_member
 line
 line_marker
@@ -176,6 +192,7 @@ str_subscript
 stray
 stream_depth
 t1l_pp
+tag_scope
 tiles
 two_phase
 ucn
@@ -199,19 +216,25 @@ cl_elide
 compact_encode
 counter_args
 counter_if
+decl_list
 def_burst
 def_burst_crlf
 declarator_types
 dense
 digraph
 elide
+enum_scope
+enum_type
 expr_depth
 expr_type
 float_init
 fold64
 fold_reloc
+for_scope
 gnu_asm
 hide_chain
+init_arith
+init_string
 lazy_member
 line
 line_marker
@@ -232,6 +255,7 @@ splice_token_crlf
 static_linkage
 stream_depth
 t1l_pp
+tag_scope
 tiles
 two_phase
 unity

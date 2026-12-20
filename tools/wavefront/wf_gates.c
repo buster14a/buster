@@ -1872,6 +1872,32 @@ static bool wf_gate_self_opt_b2(const WfGateCfg* cfg)
         }
     }
 
+    // Self-test covering t0 == t1 2-succ conditional PHI edge-ordinal preservation (ord01, ord10, 68-PHI wide) + WFMOP1.
+    char mop_self[PATH_MAX];
+    snprintf(mop_self, sizeof(mop_self), "%s/self_opt_b2_phi_edge.wfmop", cfg->tmp_dir);
+    if (ok)
+    {
+        (void)unlink(mop_self);
+        char* av_st[] = { (char*)cfg->wf_opt_b2_test_bin, "--self-test", "--dump-mop", mop_self, "--quiet", NULL };
+        char* av_st_bad[] = { (char*)cfg->wf_opt_b2_test_bin, "--self-test", "--dump", wfir, "--quiet", NULL };
+        if (wf_run_proc(av_st, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: wf_opt_b2_test --self-test (t0==t1 PHI edge ordinals) failed:\n");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else if (!wf_b2_check_wfmop_hdr(mop_self, 3u))
+        {
+            fprintf(stderr, "[self] FAIL: wf_opt_b2_test --self-test WFMOP1 bad header or func_count!=3\n");
+            ok = false;
+        }
+        else if (wf_run_proc(av_st_bad, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+        {
+            fprintf(stderr, "[self] FAIL: wf_opt_b2_test --self-test --dump must exit nonzero\n");
+            ok = false;
+        }
+    }
+
     (void)unlink(src);
     (void)unlink(wfir);
     (void)unlink(mop_nv);
@@ -1879,6 +1905,7 @@ static bool wf_gate_self_opt_b2(const WfGateCfg* cfg)
     (void)unlink(mop_one_nv);
     (void)unlink(mop_one_v);
     (void)unlink(mop_bad);
+    (void)unlink(mop_self);
     return ok;
 }
 
@@ -3995,6 +4022,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
             "-w", "-std=gnu99", "-DLUA_COMPAT_5_3", "-DLUA_USE_LINUX", NULL,
         };
         char* av_s[] = { (char*)cfg->wf_opt_b2_test_san_bin, "--dump", san_wfir, "--verify", "--quiet", NULL };
+        char* av_st[] = { (char*)cfg->wf_opt_b2_test_san_bin, "--self-test", "--quiet", NULL };
         if (wf_run_proc(av_d, cfg->tmp_dir, NULL, dump_log, dump_log, NULL, 0u, 120u) != 0)
         {
             fprintf(stderr, "[san] FAIL: wf_opt_b1_test dump lvm.c for B2 sanitizer gate:\n");
@@ -4004,6 +4032,12 @@ static bool wf_gate_san(const WfGateCfg* cfg)
         else if (wf_run_proc(av_s, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u) != 0)
         {
             fprintf(stderr, "[san] FAIL: wf_opt_b2_test_san under ASan+UBSan+LSan:\n");
+            wf_print_file_tail(log, 4096u);
+            result = false;
+        }
+        else if (wf_run_proc(av_st, cfg->tmp_dir, NULL, log, log, san_env, 2u, 120u) != 0)
+        {
+            fprintf(stderr, "[san] FAIL: wf_opt_b2_test_san --self-test under ASan+UBSan+LSan:\n");
             wf_print_file_tail(log, 4096u);
             result = false;
         }
