@@ -101,6 +101,11 @@
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 # bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 # pointer target or bit-field to 0 or 1 (#5563, #5593).
+# expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
+# lvalue conversion, integer promotions, usual arithmetic conversions, pointer/array/function typing, casts, shifts,
+# comparisons, conditionals, comma, calls, member access and string literals. declarator_types.c checks function
+# definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
+# array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -125,11 +130,13 @@ counter_args
 counter_if
 def_burst
 def_burst_crlf
+declarator_types
 dense
 digraph
 elide
 esc_range
 expr_depth
+expr_type
 float_init
 fold64
 fold_reloc
@@ -194,10 +201,12 @@ counter_args
 counter_if
 def_burst
 def_burst_crlf
+declarator_types
 dense
 digraph
 elide
 expr_depth
+expr_type
 float_init
 fold64
 fold_reloc
