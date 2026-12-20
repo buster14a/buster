@@ -100,6 +100,32 @@ static const char* et_cpfn(void)
     return "x";
 }
 
+int et_fnptr_checks(int* out)
+{
+    int (*p_int)(int) = et_fn;
+    int (*p_double)(double) = 0;
+    int (*p_void)(void) = 0;
+    int (*p_var)(int, ...) = 0;
+    long (*p_long)(int) = 0;
+    int n = 0;
+    out[n++] = _Generic(p_int, int (*)(double): 1, int (*)(int): 2, default: 3);
+    out[n++] = _Generic(p_int, int (*)(int): 2, int (*)(double): 1, default: 3);
+    out[n++] = _Generic(p_double, int (*)(double): 4, int (*)(int): 2, default: 3);
+    out[n++] = _Generic(p_double, int (*)(int): 2, int (*)(double): 4, default: 3);
+    out[n++] = _Generic(et_fn, int (*)(double): 1, int (*)(int): 2, default: 3);
+    out[n++] = _Generic(et_fn, int (*)(int): 2, int (*)(double): 1, default: 3);
+    out[n++] = _Generic(&et_fn, int (*)(double): 1, int (*)(int): 2, default: 3);
+    out[n++] = _Generic(p_void, int (*)(void): 5, int (*)(int): 2, default: 3);
+    out[n++] = _Generic(p_void, int (*)(int): 2, int (*)(void): 5, default: 3);
+    out[n++] = _Generic(p_var, int (*)(int, ...): 6, int (*)(int): 2, default: 7);
+    out[n++] = _Generic(p_var, int (*)(int): 2, int (*)(int, ...): 6, default: 7);
+    out[n++] = _Generic(p_long, int (*)(int): 2, long (*)(int): 8, default: 3);
+    out[n++] = _Generic(p_long, long (*)(int): 8, int (*)(int): 2, default: 3);
+    out[n++] = _Generic(et_lfn, long (*)(int): 9, long (*)(void): 10, default: 11);
+    out[n++] = _Generic(et_lfn, long (*)(void): 10, long (*)(int): 9, default: 11);
+    return n;
+}
+
 int et_tags(int* out)
 {
     char c = 1;

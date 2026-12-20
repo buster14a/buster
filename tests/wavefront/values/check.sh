@@ -66,6 +66,9 @@
 # argument promotions, definitions keep their declared parameter types after queued functions flush, and promoted
 # float parameters are converted at entry both from SSE registers and from stack slots past the eighth FP argument
 # (#5614); checked at every tile target too.
+# fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
+# function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
+# function, at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
 # arguments, parameters inside and beside it, stringizing, pasting and placemarkers at its edges, spacing seen by a
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
@@ -161,6 +164,7 @@ esc_range
 expr_depth
 expr_type
 float_init
+fn_designator
 fold64
 fold_reloc
 for_scope
@@ -241,6 +245,7 @@ enum_type
 expr_depth
 expr_type
 float_init
+fn_designator
 fold64
 fold_reloc
 for_scope

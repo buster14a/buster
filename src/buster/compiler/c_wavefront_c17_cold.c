@@ -3188,6 +3188,30 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
 }
 
 BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind)
+{
+    uint32_t result;
+    WfBind b = bind;
+    if (BUSTER_UNLIKELY(eng->fn_proto_idx[id] != 0u))
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+        b = eng->binds[id];
+    }
+    const uint32_t ret_ty = wf_val_type(b);
+    if (BUSTER_UNLIKELY(wf_bind_fn_has_plain_sig(b)))
+    {
+        const uint32_t np = wf_bind_fn_plain_nparams(b);
+        const uint32_t off = wf_bind_fn_plain_off(b);
+        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, eng->fn_sig_ext_types + off, np, false);
+    }
+    else
+    {
+        result = wf_ty_fnptr_sig_cold(eng, ret_ty, wf_bind_fn_sig(b));
+    }
+    return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
 static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next)
 {
     const WfTile* const tile = eng->tile;
@@ -3244,6 +3268,40 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
         *out_next = p;
     }
     return total_off;
+}
+
+// Whether two function pointer types have the same return type and, when their descriptors carry signatures, the same
+// parameter list and variadic state. Fully prototyped function pointers with different parameter types are
+// incompatible even when their return types match.
+static bool wf_fnptr_types_compatible_cold(const WfEngine* eng, uint32_t a, uint32_t b)
+{
+    bool result = false;
+    const uint32_t aid = wf_ty_fnptr_desc_id(a);
+    const uint32_t bid = wf_ty_fnptr_desc_id(b);
+    if (aid != 0u && bid != 0u && aid <= eng->arr_count && bid <= eng->arr_count &&
+        eng->arr_info[aid].elem_count == BUSTER_WF_FN_TYPE_MARK &&
+        eng->arr_info[bid].elem_count == BUSTER_WF_FN_TYPE_MARK)
+    {
+        const WfArrayInfo* const da = &eng->arr_info[aid];
+        const WfArrayInfo* const db = &eng->arr_info[bid];
+        if (da->elem_type == db->elem_type)
+        {
+            const uint32_t sa = da->elem_stride;
+            const uint32_t sb = db->elem_stride;
+            const WfFnSig* const fa = (sa != 0u && sa <= eng->fn_sig_count) ? &eng->fn_sigs[sa] : NULL;
+            const WfFnSig* const fb = (sb != 0u && sb <= eng->fn_sig_count) ? &eng->fn_sigs[sb] : NULL;
+            const uint32_t na = fa != NULL ? (uint32_t)fa->nparams : 0u;
+            const uint32_t nb = fb != NULL ? (uint32_t)fb->nparams : 0u;
+            const bool va = fa != NULL && wf_fn_sig_is_variadic(fa);
+            const bool vb = fb != NULL && wf_fn_sig_is_variadic(fb);
+            result = na == nb && va == vb;
+            for (uint32_t i = 0u; result && i < na; i += 1u)
+            {
+                result = wf_fn_sig_param_type(eng, fa, i) == wf_fn_sig_param_type(eng, fb, i);
+            }
+        }
+    }
+    return result;
 }
 
 // Extra type metadata bits (stored in eng->ident_ty_extra[] and eng->last_ty_extra):
@@ -3360,16 +3418,7 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
                     {
                         if (ctrl_fnptr || a_fnptr)
                         {
-                            eq = (ctrl_fnptr && a_fnptr);
-                            if (eq)
-                            {
-                                uint32_t c_ret = 0u;
-                                uint32_t a_ret = 0u;
-                                if (wf_ty_fnptr_desc_get(eng, ctrl_ty, &c_ret) && wf_ty_fnptr_desc_get(eng, aty, &a_ret))
-                                {
-                                    eq = c_ret == a_ret;
-                                }
-                            }
+                            eq = (ctrl_fnptr && a_fnptr && wf_fnptr_types_compatible_cold(eng, ctrl_ty, aty));
                         }
                         else if ((ctrl_ty & BUSTER_WF_TY_STRUCT) != 0u || (aty & BUSTER_WF_TY_STRUCT) != 0u)
                         {

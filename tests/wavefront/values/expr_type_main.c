@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 int et_tags(int* out);
+int et_fnptr_checks(int* out);
 int et_typeof_sizes(long* out);
 void et_behavior(long* longs, double* doubles);
 
@@ -15,6 +16,12 @@ int main(void)
     for (int i = 0; i < ntags; i += 1)
     {
         printf("tag %d %d\n", i, tags[i]);
+    }
+    int sigs[32];
+    const int nsigs = et_fnptr_checks(sigs);
+    for (int i = 0; i < nsigs; i += 1)
+    {
+        printf("sig %d %d\n", i, sigs[i]);
     }
     long sizes[32];
     const int nsizes = et_typeof_sizes(sizes);
