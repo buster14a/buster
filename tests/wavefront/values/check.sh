@@ -1086,6 +1086,60 @@ if ! "$cc" -std=gnu17 -c -w "$here/gnu_asm.c" -o "$out/asm_ident/gnu_asm-wf.o" |
     echo "asm_ident: GNU mode asm keyword check failed"
     bad=$((bad + 1))
 fi
+# Function definitions without a return type are implicit int, removed in C99: clang 23 refuses them in
+# every language mode these drivers accept (C99, C11 and C17, strict and GNU), and the engine must refuse
+# them with a diagnostic and no object instead of silently dropping the function (#5584). K&R identifier-list
+# definitions are included, and explicit `int` prototype and K&R definitions are valid controls.
+implicit_bad=0
+for src in \
+    'main() { return 0; }' \
+    'main(void) { return 0; }' \
+    'f(int x) { return x; }' \
+    'static f(void) { return 7; }' \
+    '*f(void) { return 0; }' \
+    'f(a) int a; { return a; }' \
+    'f(a) a; { return a; }' \
+    'f(a, b) int a; int b; { return a + b; }'
+do
+    for mode in c99 gnu99 c11 gnu11 c17 gnu17; do
+        printf '%s\n' "$src" > "$out/implicit_int.c"
+        rm -f "$out/implicit_int.o"
+        if "$clang" -std="$mode" -w -c "$out/implicit_int.c" -o "$out/implicit_int.o" > /dev/null 2>&1; then
+            echo "implicit int: clang accepts [$src] in -std=$mode"
+            implicit_bad=$((implicit_bad + 1))
+        fi
+        rm -f "$out/implicit_int.o"
+        status=0
+        "$cc" -std="$mode" -w -c "$out/implicit_int.c" -o "$out/implicit_int.o" > "$out/implicit_int.txt" 2>&1 || status=$?
+        if [ "$status" -eq 0 ] || [ -e "$out/implicit_int.o" ] || ! grep -q 'no return type' "$out/implicit_int.txt"; then
+            echo "implicit int: not refused with the return-type diagnostic in -std=$mode (exit $status): $src"
+            cat "$out/implicit_int.txt"
+            implicit_bad=$((implicit_bad + 1))
+        fi
+    done
+done
+for mode in c99 gnu99 c11 gnu11 c17 gnu17; do
+    cat > "$out/explicit_int.c" <<'EOF'
+int explicit_kr(a) int a; { return a + 2; }
+int main(void) { return explicit_kr(40) != 42; }
+EOF
+    if ! "$clang" -std="$mode" -w -c "$out/explicit_int.c" -o "$out/explicit_int-clang.o" 2> /dev/null; then
+        echo "explicit int control: clang refuses it in -std=$mode"
+        implicit_bad=$((implicit_bad + 1))
+    elif ! "$cc" -std="$mode" -c "$out/explicit_int.c" -o "$out/explicit_int-wf.o" 2> "$out/explicit_int.txt"; then
+        echo "explicit int control: wavefront refuses it in -std=$mode"
+        cat "$out/explicit_int.txt"
+        implicit_bad=$((implicit_bad + 1))
+    elif ! "$clang" -pthread "$out/explicit_int-wf.o" -o "$out/explicit_int-wf" || ! "$out/explicit_int-wf"; then
+        echo "explicit int control: linked program failed in -std=$mode"
+        implicit_bad=$((implicit_bad + 1))
+    elif command -v nm > /dev/null 2>&1 &&
+         { ! nm -g --defined-only "$out/explicit_int-wf.o" | grep -q ' T main$' ||
+           ! nm -g --defined-only "$out/explicit_int-wf.o" | grep -q ' T explicit_kr$'; }; then
+        echo "explicit int control: main or explicit_kr symbol missing in -std=$mode"
+        implicit_bad=$((implicit_bad + 1))
+    fi
+done
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do
     (
@@ -1112,5 +1166,5 @@ while [ "$t" -le 80 ]; do
     if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$targets" -eq 0 ]
