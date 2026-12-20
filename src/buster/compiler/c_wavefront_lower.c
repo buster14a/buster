@@ -25738,16 +25738,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     p += 1u;
                     continue;
                 }
-                if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_ASM))
-                {
-                    wf_fail_cold(eng, "file-scope asm is not supported");
-                    p = wf_next_bit(tile->semi_mask, p, count);
-                    if (p < count)
-                    {
-                        p += 1u;
-                    }
-                    continue;
-                }
 
                 uint32_t base_ty = wf_ty_scalar(2u, false);
                 uint32_t spec_ty = base_ty;
