@@ -422,6 +422,10 @@ int main(int argc, char** argv)
     expect_terminal_refusal(style_list, repo_cwd, "git ls-files -z | style list", "style list");
     expect_terminal_refusal(style_show, repo_cwd, "git ls-files -z | style show", "style show");
     expect_terminal_refusal(style_lines, repo_cwd, "git ls-files -z | style lines src/bad.c", "style lines");
+    char* style_spaced[] = { style_path, "lines", "src/my file.c", 0 };
+    expect_terminal_refusal(style_spaced, repo_cwd, "git ls-files -z | style lines 'src/my file.c'", "style lines with a spaced path");
+    char* style_quoted[] = { style_path, "check", "a'b.txt", 0 };
+    expect_terminal_refusal(style_quoted, repo_cwd, "git ls-files -z | style check 'a'\\''b.txt'", "style check with a quoted path");
     expect_terminal_refusal(single_check, repo_cwd, single_command, "single_return check");
     expect_terminal_refusal(single_list, repo_cwd, "git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | single_return list", "single_return list");
 

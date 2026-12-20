@@ -7,8 +7,8 @@
 // includes this beside it; the functions are `static inline` so that a check which doesn't call one still builds with
 // -Wall -Wextra -Werror.
 //
-// Layout: Text (source_grow, text_append, read_file, read_path_list); the character classes; the skips (skip_literal,
-// skip_block_comment, skip_directive); directive_kind.
+// Layout: Text (source_grow, text_append, read_file, write_shell_argument, read_path_list); the character classes; the
+// skips (skip_literal, skip_block_comment, skip_directive); directive_kind.
 // It is CI tooling outside the compile path and has no vector path: it reads the repository's sources once a run.
 #pragma once
 
@@ -85,6 +85,40 @@ static inline bool read_file(const char* path, Text* contents)
     return ok;
 }
 
+// Prints a command argument so that pasting the hint back keeps it one argument: bare when it is path-like, otherwise
+// single-quoted with embedded quotes closed, escaped and reopened.
+static inline void write_shell_argument(const char* argument)
+{
+    bool safe = argument[0] != 0;
+    for (size_t i = 0; argument[i] != 0; i += 1)
+    {
+        char c = argument[i];
+        bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+            c == '-' || c == '.' || c == '/';
+        safe = safe && plain;
+    }
+    if (safe)
+    {
+        fprintf(stderr, "%s", argument);
+    }
+    else
+    {
+        fputc('\'', stderr);
+        for (size_t i = 0; argument[i] != 0; i += 1)
+        {
+            if (argument[i] == '\'')
+            {
+                fprintf(stderr, "'\\''");
+            }
+            else
+            {
+                fputc(argument[i], stderr);
+            }
+        }
+        fputc('\'', stderr);
+    }
+}
+
 // Reads the NUL-separated path list a source check scans from standard input. A terminal would wait forever for a list
 // nobody types, and an empty or unterminated list must not look like a clean scan: all fail with the command to run.
 static inline bool read_path_list(Text* paths, const char* tool, const char* pipe, const char* command, const char* argument)
@@ -123,7 +157,8 @@ static inline bool read_path_list(Text* paths, const char* tool, const char* pip
         fprintf(stderr, "%s: %s; pipe the tracked paths:\n  %s %s %s", tool, problem, pipe, tool, command);
         if (argument)
         {
-            fprintf(stderr, " %s", argument);
+            fputc(' ', stderr);
+            write_shell_argument(argument);
         }
         fprintf(stderr, "\n");
     }
