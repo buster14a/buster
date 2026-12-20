@@ -5366,6 +5366,10 @@ static WfVal wf_emit_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc, uin
             else
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(aop, rsz, lreg, 0u, 0u, 0u, step));
+                if (wf_ty_is_bool(clean_ty))
+                {
+                    (void)wf_emit_cast_cold(eng, wf_val_pack(lreg, 0u, wf_ty_scalar(2u, false), 0), clean_ty, lreg);
+                }
             }
             result = wf_val_pack(old_r, 0u, clean_ty, 0);
         }
@@ -5406,6 +5410,10 @@ static WfVal wf_emit_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc, uin
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, rsz, tmp_r, old_r, 0u, 0u, 0));
                 wf_emit_mop_fast(eng, wf_mop_pack(aop, rsz, tmp_r, 0u, 0u, 0u, step));
+                if (wf_ty_is_bool(clean_ty))
+                {
+                    (void)wf_emit_cast_cold(eng, wf_val_pack(tmp_r, 0u, wf_ty_scalar(2u, false), 0), clean_ty, tmp_r);
+                }
             }
             if (wf_ty_is_bitfield(lty))
             {
@@ -5852,7 +5860,11 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                             else
                             {
                                 wf_emit_mop_fast(eng, wf_mop_pack(aop, rsz, r, 0u, 0u, 0u, step));
-                                if (sz == 0u)
+                                if (wf_ty_is_bool(rty))
+                                {
+                                    (void)wf_emit_cast_cold(eng, wf_val_pack(r, 0u, wf_ty_scalar(2u, false), 0), rty, r);
+                                }
+                                else if (sz == 0u)
                                 {
                                     wf_emit_mop_fast(eng, wf_mop_pack((rty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR, 2u, r, r, 0u, 0u, 0));
                                 }
@@ -5889,7 +5901,11 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                             else
                             {
                                 wf_emit_mop_fast(eng, wf_mop_pack(aop, rsz, vreg, 0u, 0u, 0u, step));
-                                if (sz == 0u)
+                                if (wf_ty_is_bool(rty))
+                                {
+                                    (void)wf_emit_cast_cold(eng, wf_val_pack(vreg, 0u, wf_ty_scalar(2u, false), 0), rty, vreg);
+                                }
+                                else if (sz == 0u)
                                 {
                                     wf_emit_mop_fast(eng, wf_mop_pack((rty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_MOP_MOVZX8_RR : WF_MOP_MOVSX8_RR, 2u, vreg, vreg, 0u, 0u, 0));
                                 }
@@ -6833,7 +6849,7 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
             const uint32_t common = wf_ty_common_int(lty, rty);
             const uint32_t csz = wf_ty_size_log2(common);
             const uint32_t rsz = csz < 2u ? 2u : csz;
-            const uint32_t is_uns = (common & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
+            const uint32_t is_uns = ((common & BUSTER_WF_TY_UNSIGNED) != 0u || (common & BUSTER_WF_TY_PTR_MASK) != 0u) ? 1u : 0u;
 
             if ((rhs & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(rhs) == dst_reg &&
                 (((lhs & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) != 0u) || wf_val_reg(lhs) != dst_reg))
@@ -11337,7 +11353,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                             {
                                 wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_MOV_RR, 3u, target_reg, r, 0u, 0u, 0));
                             }
-                            const uint32_t pty = 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) |
+                            const bool bool_pointee = wf_ty_is_bool(rty);
+                            const uint32_t pty = 3u | (bool_pointee ? 0u : BUSTER_WF_TY_UNSIGNED) | (1u << BUSTER_WF_TY_PTR_SHIFT) |
                                                  ((rty & BUSTER_WF_TY_STRUCT) != 0u
                                                       ? (rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK))
                                                       : (((rty & 3u) << BUSTER_WF_TY_PELEM_SHIFT) | ((rty & 4u) << 21)));
@@ -14951,6 +14968,10 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
 static inline __attribute__((always_inline)) void wf_store_global_int_inline(
     WfEngine* eng, uint32_t data_off, uint32_t target_ty, int64_t val)
 {
+    if (wf_ty_is_bool(target_ty))
+    {
+        val = (val != 0) ? 1 : 0;
+    }
     if (wf_ty_is_bitfield(target_ty))
     {
         const uint32_t boff = wf_ty_bf_off(target_ty);
@@ -15018,10 +15039,6 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
     }
     else
     {
-        if (wf_ty_is_bool(target_ty))
-        {
-            val = (val != 0) ? 1 : 0;
-        }
         const bool plain_sc = (target_ty & BUSTER_WF_TY_ARRAY) == 0u &&
                               ((target_ty & BUSTER_WF_TY_PTR_MASK) != 0u || (target_ty & BUSTER_WF_TY_STRUCT) == 0u);
         const uint32_t bsz = plain_sc ? (1u << wf_ty_size_log2(target_ty)) : wf_type_byte_size(eng, target_ty);
@@ -18641,6 +18658,7 @@ static inline bool wf_try_pack_small_struct_u64(
                     ok = false;
                     break;
                 }
+                const uint64_t v = wf_ty_is_bool(mty) ? (uint64_t)(siv != 0) : (uint64_t)siv;
                 if (wf_ty_is_bitfield(mty))
                 {
                     const uint32_t bit_pos = m_off * 8u + wf_ty_bf_off(mty);
@@ -18651,7 +18669,7 @@ static inline bool wf_try_pack_small_struct_u64(
                         break;
                     }
                     const uint64_t bmask = (bw >= 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
-                    word = (word & ~(bmask << bit_pos)) | (((uint64_t)siv & bmask) << bit_pos);
+                    word = (word & ~(bmask << bit_pos)) | ((v & bmask) << bit_pos);
                 }
                 else
                 {
@@ -18661,7 +18679,6 @@ static inline bool wf_try_pack_small_struct_u64(
                         ok = false;
                         break;
                     }
-                    const uint64_t v = wf_ty_is_bool(mty) ? (uint64_t)(siv != 0) : (uint64_t)siv;
                     const uint64_t bmask = (msz >= 8u) ? ~UINT64_C(0) : ((UINT64_C(1) << (msz * 8u)) - 1u);
                     word = (word & ~(bmask << (m_off * 8u))) | ((v & bmask) << (m_off * 8u));
                 }
@@ -19068,7 +19085,8 @@ static uint32_t wf_init_global_struct_burst_cold(
                         bf_msk = 0u;
                     }
                     const uint8_t m8 = (uint8_t)(((1u << bw) - 1u) << boff);
-                    bf_acc = (uint8_t)((bf_acc & (uint8_t)~m8) | ((uint8_t)((uint64_t)iv << boff) & m8));
+                    const int64_t biv = wf_ty_is_bool(fty) ? (iv != 0 ? 1 : 0) : iv;
+                    bf_acc = (uint8_t)((bf_acc & (uint8_t)~m8) | ((uint8_t)((uint64_t)biv << boff) & m8));
                     bf_msk |= m8;
                 }
                 else

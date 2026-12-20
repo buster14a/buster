@@ -99,6 +99,8 @@
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
+# bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
+# pointer target or bit-field to 0 or 1 (#5563, #5593).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -108,6 +110,7 @@ units="
 anon_member
 array_param
 bitfield_promote
+bool_conversion
 brace_depth
 call_abi
 callee_save
