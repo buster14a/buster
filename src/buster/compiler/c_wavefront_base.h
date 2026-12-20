@@ -481,14 +481,12 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
            (t & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
-// A pointer to void: the one pointer encoding with neither UNSIGNED nor PUNSIGNED set. wf_ty_ptr leaves both clear
-// only for a plain void pointee; bool*, char/fn/array/struct pointers and void** all have a marker bit.
+// A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
+// depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
+// pointers and void** all have a marker bit. Its encoding is therefore exactly this constant.
 static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t t)
 {
-    return (t & BUSTER_WF_TY_PTR_MASK) != 0u &&
-           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT |
-                 BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == 0u &&
-           ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) == 0u;
+    return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
 }
 
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
