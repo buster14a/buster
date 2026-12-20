@@ -25342,6 +25342,190 @@ struct WfSlowDecl
     bool ret_fnptr;
 };
 
+// Whether a declaration specifier token names an explicit type (not a storage class, qualifier,
+// function specifier or attribute).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_decl_type_specifier_cold(const WfEngine* eng, uint8_t kind, uint32_t data)
+{
+    bool result;
+    if ((uint32_t)(kind - WF_TOK_KW_VOID) <= (uint32_t)(WF_TOK_KW_SIGNED - WF_TOK_KW_VOID) ||
+        kind == WF_TOK_KW_STRUCT || kind == WF_TOK_KW_UNION || kind == WF_TOK_KW_ENUM ||
+        kind == WF_TOK_KW_BOOL || kind == WF_TOK_KW_FLOAT || kind == WF_TOK_KW_DOUBLE ||
+        kind == WF_TOK_KW_INT128 || kind == WF_TOK_KW_COMPLEX || kind == WF_TOK_KW_TYPEOF)
+    {
+        result = true;
+    }
+    else if (kind == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[data]) == WF_SYM_TYPEDEF)
+    {
+        result = true;
+    }
+    else
+    {
+        result = false;
+    }
+    return result;
+}
+
+// Position after an attribute-like keyword and its optional parenthesized operand.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_skip_implicit_meta_cold(const WfEngine* eng, uint32_t p, uint32_t count)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    uint32_t q = p + 1u;
+    if (q < count && kinds[q] == WF_TOK_LPAREN)
+    {
+        q = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, q + 1u, count, tile->paren_depth[q]);
+        if (q < count && kinds[q] == WF_TOK_RPAREN)
+        {
+            q += 1u;
+        }
+    }
+    return q;
+}
+
+// Whether the top-level item at p is a function definition without a type specifier (implicit int).
+// C99 removed implicit int, and clang 23 diagnoses it in every language mode these drivers accept
+// (C99, C11 and C17, strict and GNU); the c89/gnu89 modes that allowed it are driver-rejected.
+// K&R identifier-list definitions are recognized too, so none of them is silently dropped.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_implicit_int_fn_def_cold(const WfEngine* eng, uint32_t p, uint32_t count)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    bool result = false;
+    bool done = false;
+    bool explicit_type = false;
+    while (!done && p < count)
+    {
+        const uint8_t k = kinds[p];
+        if (wf_decl_type_specifier_cold(eng, k, datas[p]))
+        {
+            explicit_type = true;
+            done = true;
+        }
+        else if (k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_STATIC || k == WF_TOK_KW_EXTERN ||
+                 k == WF_TOK_KW_TYPEDEF || k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER ||
+                 k == WF_TOK_KW_THREAD_LOCAL || k == WF_TOK_KW_INLINE || k == WF_TOK_KW_NORETURN ||
+                 k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT)
+        {
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+        {
+            p = wf_skip_implicit_meta_cold(eng, p, count);
+        }
+        else
+        {
+            done = true;
+        }
+    }
+    while (!explicit_type && p < count)
+    {
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_STAR || k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE ||
+            k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_EXTENSION)
+        {
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+        {
+            p = wf_skip_implicit_meta_cold(eng, p, count);
+        }
+        else
+        {
+            break;
+        }
+    }
+    if (!explicit_type && p < count && kinds[p] == WF_TOK_IDENT)
+    {
+        p += 1u;
+        bool meta = true;
+        while (meta && p < count)
+        {
+            const uint8_t k = kinds[p];
+            if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+            {
+                p = wf_skip_implicit_meta_cold(eng, p, count);
+            }
+            else if (k == WF_TOK_KW_EXTENSION)
+            {
+                p += 1u;
+            }
+            else
+            {
+                meta = false;
+            }
+        }
+        if (p < count && kinds[p] == WF_TOK_LPAREN)
+        {
+            uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 1u, count, tile->paren_depth[p]);
+            if (rp < count && kinds[rp] == WF_TOK_RPAREN)
+            {
+                p = rp + 1u;
+                meta = true;
+                while (meta && p < count)
+                {
+                    const uint8_t k = kinds[p];
+                    if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS || k == WF_TOK_KW_ASM)
+                    {
+                        p = wf_skip_implicit_meta_cold(eng, p, count);
+                    }
+                    else if (k == WF_TOK_KW_EXTENSION)
+                    {
+                        p += 1u;
+                    }
+                    else
+                    {
+                        meta = false;
+                    }
+                }
+                if (p < count && kinds[p] == WF_TOK_LBRACE)
+                {
+                    result = true;
+                }
+                else if (p < count && (wf_can_start_type(eng, kinds[p], datas[p]) || kinds[p] == WF_TOK_IDENT))
+                {
+                    bool between = true;
+                    bool scan_done = false;
+                    while (!scan_done && p < count)
+                    {
+                        const uint8_t k = kinds[p];
+                        if (k == WF_TOK_LBRACE && tile->brace_depth[p] == 1u)
+                        {
+                            result = between;
+                            scan_done = true;
+                        }
+                        else if (between)
+                        {
+                            if (!wf_can_start_type(eng, k, datas[p]) && k != WF_TOK_IDENT)
+                            {
+                                scan_done = true;
+                            }
+                            else
+                            {
+                                between = false;
+                                p += 1u;
+                            }
+                        }
+                        else if (k == WF_TOK_SEMI && tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u)
+                        {
+                            between = true;
+                            p += 1u;
+                        }
+                        else
+                        {
+                            p += 1u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_COLD
 static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDecl* io)
 {
@@ -25938,6 +26122,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 }
                 if (!f_ok)
                 {
+                    if (BUSTER_UNLIKELY(wf_implicit_int_fn_def_cold(eng, p, count)))
+                    {
+                        wf_fail_cold(eng, "type specifier missing in function definition (no return type; implicit int is not supported in C99 and later)");
+                        p = count;
+                        continue;
+                    }
                     WfSlowDecl sd = { .p = p };
                     if (!wf_lower_tile_slow_decl_cold(eng, count, &sd))
                     {
