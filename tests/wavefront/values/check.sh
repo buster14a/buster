@@ -82,6 +82,9 @@
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
 # member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
+# gnu_asm.c checks the GNU `asm` keyword and empty inline-asm barriers keep operand values and renames (#5588);
+# check.sh also refuses unsupported inline-asm templates and file-scope asm with diagnostics (#5574).
+# asm_ident.c is compiled as strict C17 to check that `asm` stays an ordinary identifier while __asm__ works (#5588).
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -116,6 +119,7 @@ esc_range
 expr_depth
 fold64
 fold_reloc
+gnu_asm
 hide_chain
 holes
 if_depth
@@ -178,6 +182,7 @@ elide
 expr_depth
 fold64
 fold_reloc
+gnu_asm
 hide_chain
 lazy_member
 line
@@ -1059,6 +1064,55 @@ status=0
 if [ "$status" -eq 0 ] || ! grep -qF "array parameter has no closing ']'" "$out/array_param_unclosed.txt"; then
     echo "array_param_unclosed: not refused with its diagnostic (exit $status)"
     closer_bad=$((closer_bad + 1))
+fi
+# Inline asm templates outside the hard-coded support, and file-scope asm, are rejected with a diagnostic
+# instead of being silently dropped (#5574). clang must accept each fixture.
+asm_refuse()
+{
+    name=$1
+    body=$2
+    want=$3
+    printf '%s\n' "$body" > "$out/$name.c"
+    rm -f "$out/$name.o"
+    if ! "$clang" -w -c "$out/$name.c" -o "$out/$name-clang.o" 2> /dev/null; then
+        echo "asm $name: clang refuses the fixture"
+        bad=$((bad + 1))
+        return
+    fi
+    status=0
+    "$cc" -c -w "$out/$name.c" -o "$out/$name.o" > "$out/$name.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/$name.o" ] || ! grep -qF "$want" "$out/$name.txt"; then
+        echo "asm $name: not refused with '$want' (exit $status)"
+        bad=$((bad + 1))
+    fi
+}
+asm_refuse asm_bswap 'int f(int x) { __asm__ volatile("bswap %0" : "+r"(x)); return x; }' 'inline asm template is not supported'
+asm_refuse asm_xchg 'int f(int x, int y) { int a = x; int b = y; __asm__ volatile("xchgl %0, %1" : "+r"(a), "+r"(b)); return a + b; }' 'inline asm template is not supported'
+asm_refuse asm_cpuid_plus 'unsigned f(void) { unsigned a = 0; __asm__ volatile("cpuid" : "+a"(a) : : "rbx", "rcx", "rdx"); return a; }' 'inline asm template is not supported'
+asm_refuse asm_keyword_bswap 'int f(int x) { asm volatile("bswap %0" : "+r"(x)); return x; }' 'inline asm template is not supported'
+asm_refuse asm_file_scope '__asm__(".globl asm_file_symbol");' 'file-scope asm is not supported'
+asm_refuse asm_file_scope_keyword 'asm(".globl asm_file_symbol2");' 'file-scope asm is not supported'
+# The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
+# available, and GNU modes still accept `asm` barriers and renames.
+mkdir -p "$out/asm_ident"
+if ! "$clang" -std=c17 -w -c "$here/asm_ident.c" -o "$out/asm_ident/asm_ident-clang.o" ||
+   ! "$clang" -w -c "$here/asm_ident_main.c" -o "$out/asm_ident/asm_ident-main.o" ||
+   ! "$clang" -pthread "$out/asm_ident/asm_ident-main.o" "$out/asm_ident/asm_ident-clang.o" -o "$out/asm_ident/run-clang" ||
+   ! "$out/asm_ident/run-clang" > "$out/asm_ident/clang.txt" ||
+   ! "$cc" -std=c17 -c -w "$here/asm_ident.c" -o "$out/asm_ident/asm_ident-wf.o" ||
+   ! "$clang" -pthread "$out/asm_ident/asm_ident-main.o" "$out/asm_ident/asm_ident-wf.o" -o "$out/asm_ident/run-wf" ||
+   ! "$out/asm_ident/run-wf" > "$out/asm_ident/wf.txt" ||
+   ! cmp -s "$out/asm_ident/clang.txt" "$out/asm_ident/wf.txt"; then
+    echo "asm_ident: strict C17 identifier or __asm__ check failed"
+    bad=$((bad + 1))
+fi
+if ! "$cc" -std=gnu17 -c -w "$here/gnu_asm.c" -o "$out/asm_ident/gnu_asm-wf.o" ||
+   ! "$clang" -w -c "$here/gnu_asm_main.c" -o "$out/asm_ident/gnu_asm-main.o" ||
+   ! "$clang" -pthread "$out/asm_ident/gnu_asm-main.o" "$out/asm_ident/gnu_asm-wf.o" -o "$out/asm_ident/gnu_asm-wf" ||
+   ! "$out/asm_ident/gnu_asm-wf" > "$out/asm_ident/gnu_asm-wf.txt" ||
+   ! cmp -s "$out/gnu_asm-clang.txt" "$out/asm_ident/gnu_asm-wf.txt"; then
+    echo "asm_ident: GNU mode asm keyword check failed"
+    bad=$((bad + 1))
 fi
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do

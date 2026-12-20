@@ -1794,7 +1794,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
                     }
                     if ((eng->macros[m].flags & BUSTER_WF_MAC_HAS_LINE) != 0u)
                     {
-                        const uint8_t rk = mid_id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[mid_id] : WF_TOK_IDENT;
+                        const uint8_t rk = wf_kw_kind_for_eng(eng, mid_id);
                         wf_caches_install_baked(eng, wf_ident_ptr(eng, mid_id), (uint32_t)eng->ident_str_len[mid_id], mid_id, rk);
                     }
                 }

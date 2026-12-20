@@ -335,6 +335,9 @@ static inline const char* wf_stray_reason(uint8_t c)
 }
 
 #define BUSTER_WF_KW_COUNT 93u
+// The GNU alternate spelling `asm` aliases WF_TOK_KW_ASM. It has a fixed identifier id after the baked predef
+// names so baked and fresh engines agree without shifting any existing identifier id.
+#define BUSTER_WF_ASM_KW_ID 325u
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)

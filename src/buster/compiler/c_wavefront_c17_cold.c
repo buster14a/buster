@@ -5599,6 +5599,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
     }
     if (p >= body_end || kinds[p] != WF_TOK_LPAREN)
     {
+        wf_fail_cold(eng, "inline asm requires a parenthesized template");
         p = wf_next_bit(tile->semi_mask, p, body_end);
         if (p < body_end && kinds[p] == WF_TOK_SEMI)
         {
@@ -5612,7 +5613,12 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
         const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, body_end, pd);
         uint32_t q = p + 1u;
         uint8_t tmpl_raw[512];
-        const uint32_t tlen = (q < end_p && kinds[q] == WF_TOK_STR)
+        const bool has_template = q < end_p && kinds[q] == WF_TOK_STR;
+        if (!has_template)
+        {
+            wf_fail_cold(eng, "inline asm requires a string-literal template");
+        }
+        const uint32_t tlen = has_template
                                   ? wf_unescape_adj_str_cold(eng, &q, end_p, tmpl_raw, sizeof(tmpl_raw) - 1u)
                                   : 0u;
         tmpl_raw[tlen] = 0;
@@ -6023,6 +6029,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             wf_asm_store_op_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_RAX);
             static const uint8_t fence[5] = { 0xF0u, 0x83u, 0x0Cu, 0x24u, 0x00u };
             wf_emit_raw_cold(eng, fence, 5u);
+        }
+        else
+        {
+            wf_fail_named_cold(eng, tmpl, " inline asm template is not supported");
         }
 
         p = end_p < body_end ? end_p + 1u : body_end;

@@ -204,6 +204,35 @@ static const uint8_t wf_kw_tok_kind[BUSTER_WF_KW_COUNT + 1u] = {
     WF_TOK_KW_THREAD_LOCAL,
 };
 
+static inline uint8_t wf_kw_kind_for_id(uint32_t id)
+{
+    uint8_t result;
+    if (BUSTER_LIKELY(id <= BUSTER_WF_KW_COUNT))
+    {
+        result = wf_kw_tok_kind[id];
+    }
+    else if (id == BUSTER_WF_ASM_KW_ID)
+    {
+        result = WF_TOK_KW_ASM;
+    }
+    else
+    {
+        result = WF_TOK_IDENT;
+    }
+    return result;
+}
+
+// `asm` is the GNU alternate spelling only in GNU modes; strict ISO C17 keeps it an ordinary identifier.
+static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
+{
+    uint8_t result = wf_kw_kind_for_id(id);
+    if (BUSTER_UNLIKELY(id == BUSTER_WF_ASM_KW_ID && eng->pp_strict_ansi))
+    {
+        result = WF_TOK_IDENT;
+    }
+    return result;
+}
+
 static const uint8_t wf_len_mask24[25][32] __attribute__((aligned(64))) = {
     { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
     { 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
@@ -346,7 +375,7 @@ static inline __attribute__((always_inline)) uint32_t wf_hash_long(const uint8_t
 
 static inline uint32_t wf_bake_ident(const WfEngine* eng, uint32_t id, uint8_t* out_kind)
 {
-    uint8_t k = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
+    uint8_t k = wf_kw_kind_for_eng(eng, id);
     if (BUSTER_UNLIKELY(eng->has_macros && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u)))
     {
         k = WF_TOK_MACRO_IDENT;
@@ -360,7 +389,7 @@ static inline uint8_t wf_t1_store_kind(const WfEngine* eng, uint32_t id, uint8_t
     uint8_t result;
     if (BUSTER_UNLIKELY(eng->batch_ident_persist))
     {
-        result = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
+        result = wf_kw_kind_for_eng(eng, id);
     }
     else
     {
@@ -482,44 +511,52 @@ static inline __attribute__((always_inline)) void wf_t1l_install_zmm(
 BUSTER_WF_PRESERVE_FE_COLD
 static uint32_t wf_lazy_id_lookup_cold(const WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t hash_lo)
 {
-    uint32_t result = 0u;
-    const uint16_t* ht = NULL;
-    uint32_t mask = 0u;
-    bool searching = true;
+    uint32_t result;
+    if (len == 3u && p[0] == 'a' && p[1] == 's' && p[2] == 'm')
+    {
+        result = BUSTER_WF_ASM_KW_ID;
+    }
+    else
+    {
+        result = 0u;
+        const uint16_t* ht = NULL;
+        uint32_t mask = 0u;
+        bool searching = true;
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
-    if (eng->id_lazy_mode == 1u)
-    {
-        ht = wf_baked_id_ht;
-        mask = 1023u;
-    }
-    else
-#endif
-    if (eng->id_lazy_mode == 2u && eng->predef_snap != NULL)
-    {
-        ht = eng->predef_snap->id_ht;
-        mask = 2047u;
-    }
-    else
-    {
-        searching = false;
-    }
-    const uint16_t* const str_len = eng->ident_str_len;
-    uint32_t s = hash_lo & mask;
-    while (searching)
-    {
-        const uint32_t bid = (uint32_t)ht[s];
-        if (bid == 0u)
+        if (eng->id_lazy_mode == 1u)
         {
-            searching = false;
+            ht = wf_baked_id_ht;
+            mask = 1023u;
         }
-        else if ((uint32_t)str_len[bid] == len && wf_eq_bytes(wf_ident_ptr(eng, bid), p, len))
+        else
+#endif
+        if (eng->id_lazy_mode == 2u && eng->predef_snap != NULL)
         {
-            result = bid;
-            searching = false;
+            ht = eng->predef_snap->id_ht;
+            mask = 2047u;
         }
         else
         {
-            s = (s + 1u) & mask;
+            searching = false;
+        }
+        const uint16_t* const str_len = eng->ident_str_len;
+        uint32_t s = hash_lo & mask;
+        while (searching)
+        {
+            const uint32_t bid = (uint32_t)ht[s];
+            if (bid == 0u)
+            {
+                searching = false;
+            }
+            else if ((uint32_t)str_len[bid] == len && wf_eq_bytes(wf_ident_ptr(eng, bid), p, len))
+            {
+                result = bid;
+                searching = false;
+            }
+            else
+            {
+                s = (s + 1u) & mask;
+            }
         }
     }
     return result;
@@ -706,10 +743,7 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                             eng->main_ident_id = new_id;
                         }
                         id = new_id;
-                        if (BUSTER_UNLIKELY(id <= BUSTER_WF_KW_COUNT))
-                        {
-                            k = wf_kw_tok_kind[id];
-                        }
+                        k = wf_kw_kind_for_eng(eng, id);
                     }
                 }
                 if (!exhausted)
@@ -1012,10 +1046,7 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                             eng->main_ident_id = new_id;
                         }
                         id = new_id;
-                        if (BUSTER_UNLIKELY(id <= BUSTER_WF_KW_COUNT))
-                        {
-                            kd = wf_kw_tok_kind[id];
-                        }
+                        kd = wf_kw_kind_for_eng(eng, id);
                     }
                 }
                 if (!exhausted)
@@ -1321,7 +1352,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                         }
                         const uint32_t plen = len < 4095u ? len : 4095u;
                         set->id_len[w] = (plen << 20) | (new_id & 0xfffffu);
-                        if (BUSTER_LIKELY(mode != 0u && new_id > BUSTER_WF_KW_COUNT))
+                        if (BUSTER_LIKELY(mode != 0u && new_id > BUSTER_WF_ASM_KW_ID))
                         {
                             result = (uint64_t)new_id | ((uint64_t)WF_TOK_IDENT << 32);
                             done = true;
@@ -2062,7 +2093,7 @@ static void wf_def_tag_dyn_persist_cold(
     WfEngine* restrict eng, const uint8_t* restrict name, uint32_t nlen, uint32_t hash, uint32_t id, WfT1Entry* t1e)
 {
     eng->batch_has_dyn_line_override = true;
-    const uint8_t tk = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
+    const uint8_t tk = wf_kw_kind_for_eng(eng, id);
     if (t1e != NULL)
     {
         t1e->kind = tk;
@@ -2183,7 +2214,7 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
             if (BUSTER_LIKELY(((m0 & 8u) | (m1 & 8u)) != 0u) &&
                 BUSTER_LIKELY(eng->id_lazy_mode == 0u &&
                               eng->ident_count + 1u < eng->ident_cap &&
-                              eng->ident_count >= BUSTER_WF_KW_COUNT &&
+                              eng->ident_count >= BUSTER_WF_ASM_KW_ID &&
                               eng->t1_used + 1u < eng->t1_grow_limit &&
                               (can_zc || eng->str_pool_used + 96u <= eng->str_pool_cap)))
             {
@@ -2666,7 +2697,7 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                     wf_pp_bump_macro_ver(eng, id);
                     if (!eng->batch_ident_persist)
                     {
-                        const uint8_t base_k = id <= BUSTER_WF_KW_COUNT ? wf_kw_tok_kind[id] : WF_TOK_IDENT;
+                        const uint8_t base_k = wf_kw_kind_for_eng(eng, id);
                         wf_caches_install_baked(eng, name, name_len, id, base_k);
                     }
                 }
@@ -2905,10 +2936,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
                 eng->main_ident_id = new_id;
             }
             id = new_id;
-            if (BUSTER_UNLIKELY(id <= BUSTER_WF_KW_COUNT))
-            {
-                kd = wf_kw_tok_kind[id];
-            }
+            kd = wf_kw_kind_for_eng(eng, id);
         }
         if (ew == 0u)
         {
@@ -3196,10 +3224,7 @@ static void wf_intern_resolve_t1_mask_cold(
                 eng->ident_count = new_id;
                 eng->ident_str_len[new_id] = (uint16_t)l;
                 id = new_id;
-                if (BUSTER_UNLIKELY(id <= BUSTER_WF_KW_COUNT))
-                {
-                    k = wf_kw_tok_kind[id];
-                }
+                k = wf_kw_kind_for_eng(eng, id);
             }
             const uint8_t sk = wf_t1_store_kind(eng, id, k);
             const uint64_t dk = (uint64_t)id | ((uint64_t)sk << 32) | ((uint64_t)l << 40) | ((uint64_t)egen << 48);
