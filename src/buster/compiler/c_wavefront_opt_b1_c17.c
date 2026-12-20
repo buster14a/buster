@@ -553,7 +553,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 {
                     p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
                     const bool fn_ret_void = wty == wf_ty_void();
-                    wty = wf_ty_fnptr(wty);
+                    wty = wf_ty_fnptr_sig_cold(fc->eng, wty, 0u);
                     if (fc->opt != NULL && fn_ret_void && stars == 1u)
                     {
                         const WfOptType ft = {
@@ -797,7 +797,7 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
         {
             const bool fn_ret_void = wty == wf_ty_void();
             bool fn_opt_placeholder = false;
-            wty = wf_ty_fnptr(wty);
+            wty = wf_ty_fnptr_sig_cold(fc->eng, wty, 0u);
             if (fc->opt != NULL && fn_ret_void && inner_stars == 1u && !nested_fnptr_ret)
             {
                 const WfOptType ft = {
@@ -815,7 +815,7 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
             }
             if (nested_fnptr_ret)
             {
-                wty = wf_ty_fnptr(wty);
+                wty = wf_ty_fnptr_sig_cold(fc->eng, wty, 0u);
             }
             else
             {
@@ -1540,7 +1540,7 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
                         }
                         if (has_star && k2 + 1u < te && kinds[k2 + 1u] == WF_TOK_LPAREN)
                         {
-                            aty = wf_ty_fnptr(aty);
+                            aty = wf_ty_fnptr_sig_cold(eng, aty, 0u);
                             a_fnptr = true;
                         }
                     }

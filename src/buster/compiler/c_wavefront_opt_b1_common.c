@@ -2498,7 +2498,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             uint32_t pty = 0u;
             if (rk == WF_B1_V_FN_SYM)
             {
-                pty = wf_ty_fnptr(rty);
+                pty = wf_ty_fnptr_sig_cold(fc->eng, rty, 0u);
             }
             else if ((rty & BUSTER_WF_TY_ARRAY) != 0u)
             {
@@ -3000,14 +3000,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             // Indirect call through function pointer!
             if (wf_ty_is_fnptr(callee.wf_ty))
             {
-                if (wf_ty_fnptr_ret_is_fnptr(callee.wf_ty))
-                {
-                    ret_wty = wf_ty_fnptr(wf_ty_scalar(2u, false));
-                }
-                else
-                {
-                    ret_wty = wf_ty_deref(callee.wf_ty & ~BUSTER_WF_TY_VOID);
-                }
+                ret_wty = wf_ty_deref_ext(fc->eng, callee.wf_ty);
             }
             const uint32_t c_oty = wf_b1_v_opt_ty(callee);
             if (fc->opt != NULL && c_oty != 0u && c_oty < fc->opt->type_count)
