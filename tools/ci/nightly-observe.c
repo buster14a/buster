@@ -2416,6 +2416,7 @@ int main(int argc, char** argv)
     format_text(repository_name, sizeof(repository_name), "%s", repository);
     if (!make_directories(argv[1]) || realpath(argv[1], output_directory) == NULL)
     {
+        fprintf(stderr, "nightly-observe: cannot prepare output directory %s\n", argv[1]);
         exit(1);
     }
     static const char* const subdirectories[] = { "raw", "attempts", "records", "workers" };
