@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Loop body block scope (#5596): a declaration in the body of a `for` or `while` statement with the loop variable's
+// name is a distinct object. The loop variable still drives the condition and step, and is visible again after the
+// body block ends; nested blocks and empty or non-braced bodies keep their own scope.
+// for_scope_main.c prints every result; check.sh compares it with clang.
+
+long fs_for_body_shadow(void)
+{
+    long n = 0;
+    long rounds = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        int i = 50;
+        n += i;
+        if (++rounds > 10)
+        {
+            break;
+        }
+    }
+    return n * 100 + rounds;
+}
+
+long fs_nested_blocks(void)
+{
+    long k = 0;
+    for (int j = 0; j < 3; j++)
+    {
+        {
+            int j = 7;
+            k += j;
+        }
+    }
+    return k;
+}
+
+long fs_while_body(void)
+{
+    long w = 0;
+    int m = 0;
+    while (m < 3)
+    {
+        int m2 = m;
+        {
+            int m = 9;
+            w += m;
+        }
+        m = m2 + 1;
+    }
+    return w;
+}
+
+long fs_non_braced(void)
+{
+    long sum = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        sum += i;
+    }
+    for (int i = 0; i < 4; i++)
+        sum += i * 10;
+    for (int i = 0; i < 2; i++)
+        ;
+    return sum;
+}
+
+long fs_multiple_init(void)
+{
+    long sum = 0;
+    for (int i = 0, j = 10; i < 4; i++, j--)
+    {
+        int i = 5;
+        int j = 6;
+        sum += i + j;
+    }
+    return sum;
+}
+
+long fs_break_continue(void)
+{
+    long total = 0;
+    for (int i = 0; i < 5; i++)
+    {
+        int i = 100;
+        if (i != 100)
+        {
+            continue;
+        }
+        if (total == 3)
+        {
+            break;
+        }
+        total += 1;
+    }
+    long k = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        if (i == 1)
+        {
+            continue;
+        }
+        int i = 9;
+        k += i;
+    }
+    return total * 100 + k;
+}
+
+long fs_pointer_loop(void)
+{
+    char buf[4] = { 1, 2, 3, 0 };
+    long sum = 0;
+    for (char* p = buf; p < buf + 3; p++)
+    {
+        char* p = buf + 2;
+        sum += *p;
+    }
+    return sum;
+}
+
+long fs_nested_for(void)
+{
+    long t = 0;
+    for (int i = 0; i < 2; i++)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            int i = 4;
+            t += i;
+            if (i == 4)
+            {
+                break;
+            }
+        }
+        t += i;
+    }
+    return t;
+}
+
+long fs_long_and_unsigned(void)
+{
+    unsigned long long total = 0;
+    for (unsigned int u = 0; u < 3; u++)
+    {
+        unsigned int u = 100u;
+        total += u;
+    }
+    for (long j = 0; j < 2; j++)
+    {
+        long j = 7;
+        total += (unsigned long long)j;
+    }
+    return (long)total;
+}
+
+long fs_after_loop_scope(void)
+{
+    int i = 30;
+    for (int i = 0; i < 2; i++)
+    {
+        int i = 4;
+        (void)i;
+    }
+    return i;
+}
