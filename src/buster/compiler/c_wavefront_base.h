@@ -1082,6 +1082,16 @@ struct WfObjReloc
     uint32_t type;
 };
 
+typedef struct WfRawReloc WfRawReloc;
+struct WfRawReloc
+{
+    uint32_t label_id;
+    uint32_t disp_off;
+    uint32_t sym_idx;
+    int32_t addend;
+    uint32_t type;
+};
+
 typedef struct WfBranchPatch WfBranchPatch;
 struct WfBranchPatch
 {
@@ -1838,6 +1848,8 @@ struct WfEngine
     uint8_t carry_paren;
     bool failed;
     uint8_t trace_on;
+    // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
+    uint16_t raw_reloc_count;
     const char* fail_reason;
     WfTimings stats;
 
@@ -2242,6 +2254,13 @@ struct WfEngine
     // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
     // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
     bool saw_stray;
+    // Buffered raw-byte relocations (#5488): kept at struct tail so hot field offsets stay unchanged
+    // and non-TLS units never fault the raw_relocs[] pages.
+#define BUSTER_WF_MAX_RAW_RELOCS 512u
+    WfObjReloc* tls_relocs;
+    uint32_t tls_reloc_count;
+    uint32_t tls_reloc_cap;
+    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;

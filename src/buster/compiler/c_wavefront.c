@@ -2131,6 +2131,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
+    eng->raw_reloc_count = 0u;
+    eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     eng->data_reloc_max_off = 0u;
     eng->elf_out_size = 0u;
@@ -6933,6 +6935,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->tbss_used = 0u;
     eng->stream_init.active = false;
     eng->reloc_count = 0u;
+    eng->raw_reloc_count = 0u;
+    eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;
     eng->data_reloc_max_off = 0u;
     eng->elf_out_size = 0u;
