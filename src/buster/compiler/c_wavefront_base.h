@@ -539,6 +539,25 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield(uin
     return result;
 }
 
+// Function pointer types carry a descriptor index in bits [8:18] (eng->arr_info[]), with STRUCT as a marker no
+// pointer-to-array representation has (it never sets STRUCT). The descriptor holds return type and signature.
+static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT)) == (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT) &&
+           (t & BUSTER_WF_TY_PTR_MASK) != 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr_desc_id(uint32_t t)
+{
+    return wf_ty_is_fnptr(t) ? ((t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT) : 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr_word(uint32_t desc_id)
+{
+    return 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_STRUCT |
+           ((desc_id & 0x7ffu) << BUSTER_WF_TY_ID_SHIFT) | BUSTER_WF_TY_VOID;
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
 {
     return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u
@@ -570,16 +589,6 @@ static inline __attribute__((always_inline)) bool wf_ty_is_ptr_wide(uint32_t t)
            (t & BUSTER_WF_TY_STRUCT) == 0u && ((t >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) <= 1u;
 }
 
-static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
-{
-    return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_VOID &&
-           (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_arr_id(t) == 0u;
-}
-
-static inline __attribute__((always_inline)) bool wf_ty_fnptr_ret_is_fnptr(uint32_t t)
-{
-    return wf_ty_is_fnptr(t) && (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PUNSIGNED)) == (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PUNSIGNED);
-}
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, uint32_t pointee_size)
 {
@@ -611,21 +620,6 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, u
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
         result = 3u | (bool_pointee ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned;
-    }
-    return result;
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr(uint32_t ret_ty)
-{
-    uint32_t result;
-    if (wf_ty_is_fnptr(ret_ty))
-    {
-        result = 3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_VOID |
-                 (1u << BUSTER_WF_TY_PTR_SHIFT) | (3u << BUSTER_WF_TY_PELEM_SHIFT);
-    }
-    else
-    {
-        result = wf_ty_ptr(ret_ty, 0u) | BUSTER_WF_TY_VOID;
     }
     return result;
 }
@@ -1661,10 +1655,11 @@ typedef struct WfArrayInfo WfArrayInfo;
 struct WfArrayInfo
 {
     uint32_t total_bytes;
-    uint32_t elem_stride;
-    uint32_t elem_type;
-    uint32_t elem_count;
+    uint32_t elem_stride; // array stride or function-type signature index
+    uint32_t elem_type;   // array element type or function-type return type
+    uint32_t elem_count;  // array element count or BUSTER_WF_FN_TYPE_MARK
 };
+#define BUSTER_WF_FN_TYPE_MARK UINT32_C(0x80000000)
 
 #define BUSTER_WF_MAX_FN_SIGS 16384u
 #define BUSTER_WF_SIG_INLINE_PARAMS 8u
@@ -1801,6 +1796,7 @@ struct WfFnJob
     uint8_t is_variadic;
     uint8_t is_weak;
     uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
+    uint64_t kr_float_mask; // K&R float parameters whose incoming ABI value is promoted double
 };
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
@@ -2418,6 +2414,11 @@ struct WfEngine
     uint32_t tls_reloc_count;
     uint32_t tls_reloc_cap;
     WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
+    // Stable parameter scratch for definitions whose parameter list is parsed before `{` (K&R definitions,
+    // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
+    uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
+    uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
+    uint64_t cur_param_kr_float_mask;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
@@ -2429,6 +2430,12 @@ struct WfEngine
     uint64_t* enum_const_pool;
     uint32_t enum_const_count;
 };
+
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t sig_idx);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_from_params_cold(
+    WfEngine* eng, uint32_t ret_ty, const uint32_t* ptys, uint32_t nparams, bool is_variadic);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_fnptr_type_cold(
+    WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next);
 
 #if BUSTER_WF_OPT
 static inline void wf_opt_bind_log_record(WfEngine* eng, uint32_t ident_id, WfBind wf_bind);

@@ -2655,26 +2655,54 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
     return result;
 }
 
+static inline __attribute__((always_inline)) bool wf_ty_fnptr_desc_get(
+    const WfEngine* eng, uint32_t t, uint32_t* out_ret)
+{
+    bool ok = false;
+    const uint32_t id = wf_ty_fnptr_desc_id(t);
+    if (id != 0u && id <= eng->arr_count && eng->arr_info[id].elem_count == BUSTER_WF_FN_TYPE_MARK)
+    {
+        *out_ret = eng->arr_info[id].elem_type;
+        ok = true;
+    }
+    return ok;
+}
+
 BUSTER_WF_WARM_OZ
 static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
 {
     uint32_t result;
-    const uint32_t aid = wf_ty_arr_id(t);
-    if (BUSTER_UNLIKELY(aid != 0u && (t & BUSTER_WF_TY_COMPLEX_ARR) != 0u && aid <= eng->arr_count))
+    if (wf_ty_is_fnptr(t))
     {
-        if ((t & BUSTER_WF_TY_ARRAY) != 0u)
+        if ((t & 3u) < 3u)
         {
-            result = eng->arr_info[aid].elem_type;
+            result = (t & ~3u) | ((t & 3u) + 1u);
         }
         else
         {
-            // Pointer-to-array T (*p)[N]: dereferencing yields array T[N]!
-            result = t | BUSTER_WF_TY_ARRAY;
+            uint32_t ret_ty = 0u;
+            result = wf_ty_fnptr_desc_get(eng, t, &ret_ty) ? ret_ty : wf_ty_deref(t);
         }
     }
     else
     {
-        result = wf_ty_deref(t);
+        const uint32_t aid = wf_ty_arr_id(t);
+        if (BUSTER_UNLIKELY(aid != 0u && (t & BUSTER_WF_TY_COMPLEX_ARR) != 0u && aid <= eng->arr_count))
+        {
+            if ((t & BUSTER_WF_TY_ARRAY) != 0u)
+            {
+                result = eng->arr_info[aid].elem_type;
+            }
+            else
+            {
+                // Pointer-to-array T (*p)[N]: dereferencing yields array T[N]!
+                result = t | BUSTER_WF_TY_ARRAY;
+            }
+        }
+        else
+        {
+            result = wf_ty_deref(t);
+        }
     }
     return result;
 }
@@ -2771,6 +2799,204 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
                 wf_fn_sig_set_params_cold(eng, sig, param_types, nparams, is_variadic);
                 result = idx;
             }
+        }
+    }
+    return result;
+}
+
+// Function pointer type descriptors share the 11-bit array type table (arr_info[]) in cold per-unit state. A
+// descriptor has elem_count == BUSTER_WF_FN_TYPE_MARK, elem_type = return type and elem_stride = WfFnSig index.
+// Signatures are deduplicated by their parameter list so declarations and function symbols agree on one type word.
+static inline __attribute__((always_inline)) uint32_t wf_fnptr_sig_hash_begin(uint32_t ret_ty, uint32_t nparams, bool is_variadic)
+{
+    return ret_ty * UINT32_C(2654435761) ^ (((nparams & 0xffu) << 1) | (is_variadic ? 1u : 0u)) * UINT32_C(2246822519);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_fnptr_sig_hash_add(uint32_t h, uint32_t pty)
+{
+    return (h ^ pty) * UINT32_C(16777619);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_fnptr_sig_slot(uint32_t h)
+{
+    h ^= h >> 13;
+    return h & 4095u;
+}
+
+static bool wf_fn_sig_same(const WfEngine* eng, const WfFnSig* a, const WfFnSig* b)
+{
+    bool same = (a == b);
+    if (!same && a != NULL && b != NULL)
+    {
+        same = a->nparams == b->nparams && wf_fn_sig_is_variadic(a) == wf_fn_sig_is_variadic(b);
+        for (uint32_t i = 0u; same && i < a->nparams; i += 1u)
+        {
+            same = wf_fn_sig_param_type(eng, a, i) == wf_fn_sig_param_type(eng, b, i);
+        }
+    }
+    return same;
+}
+
+static bool wf_fnptr_desc_match_sig(const WfEngine* eng, uint32_t aid, uint32_t ret_ty, const WfFnSig* sig)
+{
+    const WfArrayInfo* const ai = &eng->arr_info[aid];
+    bool match = ai->elem_count == BUSTER_WF_FN_TYPE_MARK && ai->elem_type == ret_ty;
+    if (match)
+    {
+        const WfFnSig* const stored = ai->elem_stride != 0u && ai->elem_stride <= eng->fn_sig_count
+                                          ? &eng->fn_sigs[ai->elem_stride]
+                                          : NULL;
+        match = wf_fn_sig_same(eng, stored, sig);
+    }
+    return match;
+}
+
+static bool wf_fnptr_desc_match_params(
+    const WfEngine* eng, uint32_t aid, uint32_t ret_ty, const uint32_t* ptys, uint32_t nparams, bool is_variadic)
+{
+    const WfArrayInfo* const ai = &eng->arr_info[aid];
+    bool match = ai->elem_count == BUSTER_WF_FN_TYPE_MARK && ai->elem_type == ret_ty;
+    if (match)
+    {
+        const uint32_t sidx = ai->elem_stride;
+        if (sidx == 0u)
+        {
+            match = nparams == 0u && !is_variadic;
+        }
+        else if (sidx <= eng->fn_sig_count)
+        {
+            const WfFnSig* const sig = &eng->fn_sigs[sidx];
+            match = (uint32_t)sig->nparams == nparams && wf_fn_sig_is_variadic(sig) == is_variadic;
+            for (uint32_t i = 0u; match && i < nparams; i += 1u)
+            {
+                match = wf_fn_sig_param_type(eng, sig, i) == ptys[i];
+            }
+        }
+        else
+        {
+            match = false;
+        }
+    }
+    return match;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_fnptr_from_params_cold(
+    WfEngine* eng, uint32_t ret_ty, const uint32_t* ptys, uint32_t nparams, bool is_variadic)
+{
+    uint32_t result = 0u;
+    bool done = false;
+    if (BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
+    {
+        wf_fail_cold(eng, "function type table capacity exceeded");
+        done = true;
+    }
+    if (!done)
+    {
+        uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic);
+        for (uint32_t i = 0u; i < nparams; i += 1u)
+        {
+            h = wf_fnptr_sig_hash_add(h, ptys[i]);
+        }
+        uint32_t slot = wf_fnptr_sig_slot(h);
+        uint16_t* const ht = eng->arr_ht;
+        for (;;)
+        {
+            const uint32_t cur = ht[slot];
+            if (cur == 0u)
+            {
+                break;
+            }
+            if (cur <= eng->arr_count && wf_fnptr_desc_match_params(eng, cur, ret_ty, ptys, nparams, is_variadic))
+            {
+                result = wf_ty_fnptr_word(cur);
+                done = true;
+                break;
+            }
+            slot = (slot + 1u) & 4095u;
+        }
+        if (!done)
+        {
+            uint32_t sig_idx = 0u;
+            if (nparams != 0u || is_variadic)
+            {
+                bool needs_full = false;
+                sig_idx = wf_register_fn_sig_cold(eng, ptys, nparams, is_variadic, ret_ty, &needs_full);
+            }
+            if (BUSTER_LIKELY(!eng->failed))
+            {
+                const uint32_t aid = ++eng->arr_count;
+                eng->arr_info[aid] = (WfArrayInfo){
+                    .total_bytes = 0u,
+                    .elem_stride = sig_idx,
+                    .elem_type = ret_ty,
+                    .elem_count = BUSTER_WF_FN_TYPE_MARK,
+                };
+                ht[slot] = (uint16_t)aid;
+                eng->arr_ht_slots[aid] = (uint16_t)slot;
+                result = wf_ty_fnptr_word(aid);
+            }
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t sig_idx)
+{
+    uint32_t result = 0u;
+    bool done = false;
+    if (sig_idx > eng->fn_sig_count)
+    {
+        sig_idx = 0u;
+    }
+    if (BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
+    {
+        wf_fail_cold(eng, "function type table capacity exceeded");
+        done = true;
+    }
+    if (!done)
+    {
+        const WfFnSig* const sig = sig_idx != 0u ? &eng->fn_sigs[sig_idx] : NULL;
+        const uint32_t nparams = sig != NULL ? (uint32_t)sig->nparams : 0u;
+        const bool is_variadic = sig != NULL && wf_fn_sig_is_variadic(sig);
+        uint32_t h = wf_fnptr_sig_hash_begin(ret_ty, nparams, is_variadic);
+        if (sig != NULL)
+        {
+            for (uint32_t i = 0u; i < nparams; i += 1u)
+            {
+                h = wf_fnptr_sig_hash_add(h, wf_fn_sig_param_type(eng, sig, i));
+            }
+        }
+        uint32_t slot = wf_fnptr_sig_slot(h);
+        uint16_t* const ht = eng->arr_ht;
+        for (;;)
+        {
+            const uint32_t cur = ht[slot];
+            if (cur == 0u)
+            {
+                break;
+            }
+            if (cur <= eng->arr_count && wf_fnptr_desc_match_sig(eng, cur, ret_ty, sig))
+            {
+                result = wf_ty_fnptr_word(cur);
+                done = true;
+                break;
+            }
+            slot = (slot + 1u) & 4095u;
+        }
+        if (!done)
+        {
+            const uint32_t aid = ++eng->arr_count;
+            eng->arr_info[aid] = (WfArrayInfo){
+                .total_bytes = 0u,
+                .elem_stride = sig_idx,
+                .elem_type = ret_ty,
+                .elem_count = BUSTER_WF_FN_TYPE_MARK,
+            };
+            ht[slot] = (uint16_t)aid;
+            eng->arr_ht_slots[aid] = (uint16_t)slot;
+            result = wf_ty_fnptr_word(aid);
         }
     }
     return result;
@@ -2934,7 +3160,7 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
             if (sk == WF_SYM_FUNC)
             {
                 // Function designator decays to function pointer!
-                aty = wf_ty_fnptr(wf_val_type(b));
+                aty = wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b));
                 if (!have && i == e)
                 {
                     *out_fnptr = true;
@@ -3111,7 +3337,8 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
                         }
                         if (has_star && k2 + 1u < te && kinds[k2 + 1u] == WF_TOK_LPAREN)
                         {
-                            aty = wf_ty_fnptr(aty);
+                            uint32_t nnext = 0u;
+                            aty = wf_parse_fnptr_type_cold(eng, aty, k2 + 1u, te, &nnext);
                             a_fnptr = true;
                         }
                     }
@@ -4583,7 +4810,8 @@ static WfVal wf_call_full_cast_arg_cold(
         else if (!p_st && !a_st)
         {
             const bool need_cast =
-                (((pty | aty) & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) != 0u) ||
+                wf_ty_is_float(pty) || wf_ty_is_float(aty) ||
+                (((pty | aty) & BUSTER_WF_TY_I128) != 0u) ||
                 wf_ty_is_ldouble(pty) || wf_ty_is_ldouble(aty) || wf_ty_is_bool(pty) ||
                 (wf_ty_size_log2(pty) == 3u && (aty & BUSTER_WF_TY_ARRAY) == 0u && wf_ty_size_log2(aty) < 3u) ||
                 wf_ty_size_log2(pty) < 2u;
@@ -4861,12 +5089,19 @@ static WfVal wf_emit_call_full_cold(
             wf_materialize_fn_proto_cold(eng, fn_id);
             fb = eng->binds[fn_id];
         }
-        const uint32_t sig_idx = !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC ? wf_bind_fn_sig(fb) : 0u;
-        const WfFnSig* const sig = (sig_idx != 0u && sig_idx <= eng->fn_sig_count) ? &eng->fn_sigs[sig_idx] : NULL;
         const uint32_t cal_ty = is_indirect ? wf_val_type(indirect_callee) : 0u;
+        uint32_t sig_idx = !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC ? wf_bind_fn_sig(fb) : 0u;
+        uint32_t fn_ret_ty = 0u;
+        const bool fn_ret_ok = is_indirect && wf_ty_fnptr_desc_get(eng, cal_ty, &fn_ret_ty);
+        if (fn_ret_ok)
+        {
+            const uint32_t did = wf_ty_fnptr_desc_id(cal_ty);
+            sig_idx = eng->arr_info[did].elem_stride;
+        }
+        const WfFnSig* const sig = (sig_idx != 0u && sig_idx <= eng->fn_sig_count) ? &eng->fn_sigs[sig_idx] : NULL;
         const uint32_t rty = is_indirect
-                                 ? (wf_ty_fnptr_ret_is_fnptr(cal_ty)
-                                        ? wf_ty_fnptr(wf_ty_scalar(2u, false))
+                                 ? (fn_ret_ok
+                                        ? fn_ret_ty
                                         : ((cal_ty & BUSTER_WF_TY_PTR_MASK) != 0u
                                                ? wf_ty_deref(cal_ty & ~BUSTER_WF_TY_VOID)
                                                : wf_ty_scalar(2u, false)))
@@ -4877,7 +5112,7 @@ static WfVal wf_emit_call_full_cold(
         uint32_t ret_st_sz = 0u;
         if (ret_is_struct)
         {
-            if (sig != NULL && !ret_is_ld && !wf_ty_is_i128(rty) && sig->ret_plan != 0u)
+            if (!is_indirect && sig != NULL && !ret_is_ld && !wf_ty_is_i128(rty) && sig->ret_plan != 0u)
             {
                 ret_cls = (uint32_t)(sig->ret_plan & 15u);
                 ret_st_sz = (uint32_t)(sig->ret_plan >> 4);
@@ -5021,7 +5256,7 @@ static WfVal wf_emit_call_full_cold(
             uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
             // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
             if ((has_param_ty && pty != aty) ||
-                (!has_param_ty && BUSTER_UNLIKELY((aty & BUSTER_WF_TY_FLOAT) != 0u || wf_ty_is_ldouble(aty))))
+                (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty))))
             {
                 av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, known_nonvar_gp, &aty);
             }

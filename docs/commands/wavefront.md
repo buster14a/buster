@@ -762,6 +762,19 @@ compiled them all.
     `static inline` deferral, `gnu_inline` external-linkage preservation, file-scope `static`+`extern` object
     initializers, and multi-TU link, warm-engine, header-replay, and preamble-pool isolation (`static_linkage_hdr.h`).
     Verified against clang values and `nm` bindings, at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+  - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
+    pointers convert every argument to the pointed-to function's parameter types, in variables, struct members,
+    array elements, callback parameters, typedefs, dereferences and `&` of a function, including variadic,
+    struct-returning, `long double` and more-than-six-parameter calls. Function pointer types carry an `arr_info`
+    descriptor (`BUSTER_WF_FN_TYPE_MARK`) with their return type and interned `WfFnSig`; declarator parsers register
+    the parameter list, `wf_emit_call_full_cold` reads the signature and return type from the descriptor, and
+    `wf_ty_deref_ext` resolves the descriptor's return type. Verified against clang and at every tile target from
+    16 to 80.
+  - `kr_call.c` ([#5614](https://github.com/buster14a/buster/issues/5614)): ordinary calls before old-style (K&R)
+    definitions in the same unit apply the default argument promotions and pass double/int/long arguments as their
+    declared types. A K&R definition parses its parameter list before flushing queued functions; its parameter ids
+    and types now live in `eng->def_param_ids`/`def_param_types`, not the prototype-materialization scratch that a
+    flush reuses. Verified against clang and at every tile target from 16 to 80.
   - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
     relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
     directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),

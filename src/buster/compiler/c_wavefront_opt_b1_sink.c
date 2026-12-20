@@ -1093,7 +1093,7 @@ static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val 
             WfB1Val fv = vtop;
             if (wf_b1_v_kind(fv) == WF_B1_V_FN_SYM)
             {
-                fv.wf_ty = wf_ty_fnptr(fv.wf_ty);
+                fv.wf_ty = wf_ty_fnptr_sig_cold(eng, fv.wf_ty, 0u);
             }
             uint32_t tw = wf_ty_strip_bitfield(e.true_wty);
             uint32_t fw = wf_ty_strip_bitfield(fv.wf_ty);
@@ -1334,7 +1334,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             WfB1Val ev_top = vtop;
             if (wf_b1_v_kind(ev_top) == WF_B1_V_FN_SYM)
             {
-                ev_top.wf_ty = wf_ty_fnptr(ev_top.wf_ty);
+                ev_top.wf_ty = wf_ty_fnptr_sig_cold(fc->eng, ev_top.wf_ty, 0u);
             }
             const uint32_t cv_id = wf_b1_materialize_rval(fc, ev_top);
             const WfB1Val cv_mat = wf_b1_make_rval(cv_id, ev_top.wf_ty, wf_b1_v_opt_ty(ev_top));
@@ -1418,7 +1418,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             WfB1Val tv = vtop;
             if (wf_b1_v_kind(tv) == WF_B1_V_FN_SYM)
             {
-                tv.wf_ty = wf_ty_fnptr(tv.wf_ty);
+                tv.wf_ty = wf_ty_fnptr_sig_cold(fc->eng, tv.wf_ty, 0u);
             }
             e->kind = 4u;
             e->true_wty = tv.wf_ty;
