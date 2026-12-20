@@ -106,6 +106,11 @@
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 # bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 # pointer target or bit-field to 0 or 1 (#5563, #5593).
+# init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
+# brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
+# the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
+# object type and initializer, including arrays of function pointers and pointers to arrays.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -128,6 +133,7 @@ char_residual
 cl_elide
 compact_encode
 cond
+decl_list
 counter_args
 counter_if
 def_burst
@@ -146,6 +152,8 @@ gnu_asm
 hide_chain
 holes
 if_depth
+init_arith
+init_string
 lazy_member
 line
 line_marker
@@ -201,6 +209,7 @@ cl_elide
 compact_encode
 counter_args
 counter_if
+decl_list
 def_burst
 def_burst_crlf
 dense
@@ -215,6 +224,8 @@ fold_reloc
 for_scope
 gnu_asm
 hide_chain
+init_arith
+init_string
 lazy_member
 line
 line_marker
