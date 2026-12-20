@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
+#define BUSTER_WF_OPT_TEST_METRICS 1
 #include <time.h>
 #include <buster/compiler/c_wavefront.c>
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
@@ -12,10 +13,10 @@
 static WfEngine ir_t_eng;
 static WfOptCtx ir_t_opt;
 
-static uint64_t wf_test_now_ns(void)
+static uint64_t wf_test_thread_cpu_ns(void)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
 }
 
@@ -632,18 +633,38 @@ static bool test_verifier_negative_suite(void)
 }
 
 // ---------------------------------------------------------------------------
-// Test 4: Linear Complexity Guards (#1353, #1384, #4408)
+// Test 4: Linear Complexity Guards (#1353, #1384, #4408, #5549)
 // ---------------------------------------------------------------------------
-static bool wf_run_stress_scale(uint32_t n, uint64_t* out_ns, size_t* out_bytes)
+typedef struct WfStressSample WfStressSample;
+struct WfStressSample
+{
+    uint64_t cpu_ns;
+    size_t ir_delta_bytes;
+    WfOptWorkMetrics metrics;
+};
+
+typedef struct WfScopeStressSample WfScopeStressSample;
+struct WfScopeStressSample
+{
+    uint64_t cpu_ns;
+    uint64_t capture_bytes;
+    uint64_t bind_log_entries;
+    uint64_t body_toks;
+};
+
+static bool wf_run_stress_scale(uint32_t n, WfStressSample* out)
 {
     bool ok = false;
+    memset(out, 0, sizeof(*out));
     WfOptModule mod;
     WfOptSsaBuilder ssa;
     WfOptIrArena vs;
     if (wf_opt_mod_init(&mod, UINT64_C(64) << 20) && wf_opt_ssa_init(&ssa, UINT64_C(64) << 20) &&
         wf_opt_ir_arena_init(&vs, UINT64_C(32) << 20))
     {
-        const uint64_t t0 = wf_test_now_ns();
+        const size_t mod_base_used = mod.arena.used;
+        memset(&wf_opt_test_metrics, 0, sizeof(wf_opt_test_metrics));
+        const uint64_t t0 = wf_test_thread_cpu_ns();
         const uint8_t ptys[1] = { WF_IR_TY_I64 };
         // Stress A: Dense diamond phi web (N diamonds, 4 live SSA variables) + deep expr chain
         const uint32_t sym_a = wf_opt_mod_add_sym(&mod, "stress_phi_web", WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
@@ -793,14 +814,67 @@ static bool wf_run_stress_scale(uint32_t n, uint64_t* out_ns, size_t* out_bytes)
             step_ok = wf_opt_ssa_finalize(&ssa, &mod, sym_c, WF_IR_TY_I64, 0u, 0u, ptys, NULL, 1u, NULL);
         }
 
+        // Stress D (#1353): N diamonds x N distinct block-scoped SSA locals (blocks * vars = 3*N^2 if dense, O(N) sparse)
+        const uint32_t sym_d = wf_opt_mod_add_sym(&mod, "stress_1353_sparse_locals", WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+        if (step_ok && wf_opt_ssa_begin_func(&ssa, n * 3u + 16u, n * 16u + 128u, n + 16u))
+        {
+            const uint32_t bb0 = wf_opt_ssa_new_block(&ssa);
+            wf_opt_ssa_set_block(&ssa, bb0);
+            const uint32_t p0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_PARAM, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            const uint32_t c1 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 1u, 0u, 0u);
+            const uint32_t c0 = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            const uint32_t v_acc = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, false, false, 8u, 8u);
+            (void)wf_opt_ssa_write_var(&ssa, v_acc, p0, 0u, 0u);
+            uint32_t cur = bb0;
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                const uint32_t vk = wf_opt_ssa_decl_local(&ssa, WF_IR_TY_I64, false, false, 8u, 8u);
+                const uint32_t bt = wf_opt_ssa_new_block(&ssa);
+                const uint32_t bf = wf_opt_ssa_new_block(&ssa);
+                const uint32_t bm = wf_opt_ssa_new_block(&ssa);
+                wf_opt_ssa_set_block(&ssa, cur);
+                const uint32_t rv = wf_opt_ssa_read_var(&ssa, v_acc, 0u, 0u);
+                const uint32_t cond = wf_opt_ssa_emit(&ssa, WF_IR_OP_ICMP, WF_IR_TY_I1, 0u, rv, c0,
+                                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(WF_IR_ICMP_SGT, 0u), 0u, 0u);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cond, bt, bf, 0u, 0u, 0u);
+                wf_opt_ssa_set_block(&ssa, bt);
+                const uint32_t rt = wf_opt_ssa_read_var(&ssa, v_acc, 0u, 0u);
+                const uint32_t nt = wf_opt_ssa_emit(&ssa, WF_IR_OP_ADD, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP, rt, c1,
+                                                    BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                (void)wf_opt_ssa_write_var(&ssa, vk, nt, 0u, 0u);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(bm, 0u), 0u, 0u);
+                wf_opt_ssa_set_block(&ssa, bf);
+                const uint32_t rf = wf_opt_ssa_read_var(&ssa, v_acc, 0u, 0u);
+                const uint32_t nf = wf_opt_ssa_emit(&ssa, WF_IR_OP_SUB, WF_IR_TY_I64, BUSTER_WF_IR_F_WRAP, rf, c1,
+                                                    BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                (void)wf_opt_ssa_write_var(&ssa, vk, nf, 0u, 0u);
+                (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(bm, 0u), 0u, 0u);
+                wf_opt_ssa_set_block(&ssa, bm);
+                const uint32_t mv = wf_opt_ssa_read_var(&ssa, vk, 0u, 0u);
+                (void)wf_opt_ssa_write_var(&ssa, v_acc, mv, 0u, 0u);
+                cur = bm;
+            }
+            wf_opt_ssa_set_block(&ssa, cur);
+            const uint32_t outv = wf_opt_ssa_read_var(&ssa, v_acc, 0u, 0u);
+            (void)wf_opt_ssa_emit(&ssa, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, outv, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                  0u, 0u, 0u);
+            step_ok = wf_opt_ssa_finalize(&ssa, &mod, sym_d, WF_IR_TY_I64, 0u, 0u, ptys, NULL, 1u, NULL);
+        }
+
         if (step_ok)
         {
             const WfOptVerifyResult vr = wf_opt_verify_module(&vs, &mod);
-            const uint64_t t1 = wf_test_now_ns();
+            const uint64_t t1 = wf_test_thread_cpu_ns();
             if (vr.ok)
             {
-                *out_ns = t1 - t0;
-                *out_bytes = mod.arena.used;
+                out->cpu_ns = t1 - t0;
+                out->ir_delta_bytes = mod.arena.used - mod_base_used;
+                out->metrics = wf_opt_test_metrics;
                 ok = true;
             }
             else
@@ -815,9 +889,10 @@ static bool wf_run_stress_scale(uint32_t n, uint64_t* out_ns, size_t* out_bytes)
     return ok;
 }
 
-static bool wf_run_nested_scope_opt1_stress(uint32_t depth, uint64_t* out_ns, uint64_t* out_bytes)
+static bool wf_run_nested_scope_opt1_stress(uint32_t depth, WfScopeStressSample* out)
 {
     bool ok = false;
+    memset(out, 0, sizeof(*out));
     const size_t cap = (size_t)depth * 48u + 512u;
     char* const src = (char*)calloc(1u, cap);
     if (src != NULL)
@@ -840,7 +915,7 @@ static bool wf_run_nested_scope_opt1_stress(uint32_t depth, uint64_t* out_ns, ui
         cfg.arch = WF_OPT_ARCH_X86_64;
         cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
 
-        const uint64_t t0 = wf_test_now_ns();
+        const uint64_t t0 = wf_test_thread_cpu_ns();
         wf_engine_destroy(&ir_t_eng);
         memset(&ir_t_eng, 0, sizeof(ir_t_eng));
         if (wf_engine_init_ex(&ir_t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) &&
@@ -848,9 +923,11 @@ static bool wf_run_nested_scope_opt1_stress(uint32_t depth, uint64_t* out_ns, ui
             wf_load_source_buf_into_slab(&ir_t_eng, "nested.c", (const uint8_t*)src, (uint64_t)pos) &&
             wf_compile_memory(&ir_t_eng, false))
         {
-            const uint64_t t1 = wf_test_now_ns();
-            *out_ns = t1 - t0;
-            *out_bytes = ir_t_opt.stats.capture_total_bytes;
+            const uint64_t t1 = wf_test_thread_cpu_ns();
+            out->cpu_ns = t1 - t0;
+            out->capture_bytes = ir_t_opt.stats.capture_total_bytes;
+            out->bind_log_entries = ir_t_opt.stats.bind_log_entries;
+            out->body_toks = ir_t_opt.stats.captured_body_toks;
             ok = true;
         }
         wf_engine_destroy(&ir_t_eng);
@@ -860,34 +937,87 @@ static bool wf_run_nested_scope_opt1_stress(uint32_t depth, uint64_t* out_ns, ui
     return ok;
 }
 
-static bool test_linear_complexity_guards(void)
+static bool wf_test_check_linear_ratio(const char* name, uint64_t small_v, uint64_t large_v, double max_ratio)
 {
     bool ok = false;
-    uint64_t ns_small = 0u;
-    uint64_t ns_large = 0u;
-    size_t b_small = 0u;
-    size_t b_large = 0u;
-    uint64_t sc_ns_s = 0u;
-    uint64_t sc_ns_l = 0u;
-    uint64_t sc_b_s = 0u;
-    uint64_t sc_b_l = 0u;
-    if (wf_run_stress_scale(256u, &ns_small, &b_small) && wf_run_stress_scale(1024u, &ns_large, &b_large) &&
-        wf_run_nested_scope_opt1_stress(48u, &sc_ns_s, &sc_b_s) &&
-        wf_run_nested_scope_opt1_stress(192u, &sc_ns_l, &sc_b_l))
+    if (small_v == 0u)
     {
-        const double mem_ratio = b_small != 0u ? (double)b_large / (double)b_small : 999.0;
-        const double time_ratio = ns_small != 0u ? (double)ns_large / (double)ns_small : 999.0;
-        const double sc_mem_ratio = sc_b_s != 0u ? (double)sc_b_l / (double)sc_b_s : 999.0;
-        // 4x N must scale near-linearly (memory <= 5.5x, time <= 10x even under -O0 ASan/UBSan).
-        if (mem_ratio > 5.5 || time_ratio > 10.0 || sc_mem_ratio > 5.5)
+        fprintf(stderr, "FAIL [linear_complexity/%s]: small_v == 0 (large_v=%llu)\n",
+                name, (unsigned long long)large_v);
+    }
+    else
+    {
+        const double ratio = (double)large_v / (double)small_v;
+        if (ratio > max_ratio)
         {
-            fprintf(stderr, "FAIL [linear_complexity]: super-linear scaling (IR 4x: mem=%.2fx time=%.2fx; scopes mem=%.2fx)\n",
-                    mem_ratio, time_ratio, sc_mem_ratio);
+            fprintf(stderr, "FAIL [linear_complexity/%s]: super-linear scaling %.2fx (%llu -> %llu, limit %.2fx)\n",
+                    name, ratio, (unsigned long long)small_v, (unsigned long long)large_v, max_ratio);
         }
         else
         {
-            printf("  [opt3_1_linear_complexity] PASS (IR 4x N: mem=%.2fx, time=%.2fx [%.2f->%.2f ms]; nested scopes mem=%.2fx)\n",
-                   mem_ratio, time_ratio, (double)ns_small / 1e6, (double)ns_large / 1e6, sc_mem_ratio);
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+static uint64_t wf_stress_total_work(const WfOptWorkMetrics* m)
+{
+    return m->cfg_edges_walked + m->dom_pred_scans + m->dom_intersect_steps + m->df_walk_steps +
+           m->idf_worklist_pops + m->idf_df_edges_scanned + m->rename_blocks + m->rename_phi_fills +
+           m->tarjan_steps + m->verify_insts_checked + m->verify_edges_checked + m->verify_phi_args_checked;
+}
+
+static bool test_linear_complexity_guards(void)
+{
+    bool ok = false;
+    WfStressSample ir_s;
+    WfStressSample ir_l;
+    WfScopeStressSample sc_s;
+    WfScopeStressSample sc_l;
+    if (wf_run_stress_scale(256u, &ir_s) && wf_run_stress_scale(1024u, &ir_l) &&
+        wf_run_nested_scope_opt1_stress(48u, &sc_s) && wf_run_nested_scope_opt1_stress(192u, &sc_l))
+    {
+        // Deterministic 4x N scaling checks (zero wall-clock flakiness on loaded CI runners; #5549).
+        const double max_4x = 4.5;
+        bool checks = true;
+        checks = wf_test_check_linear_ratio("ir_delta_bytes", (uint64_t)ir_s.ir_delta_bytes, (uint64_t)ir_l.ir_delta_bytes, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("ssa_scratch_peak", ir_s.metrics.ssa_scratch_peak_bytes, ir_l.metrics.ssa_scratch_peak_bytes, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("verify_scratch_peak", ir_s.metrics.verify_scratch_peak_bytes, ir_l.metrics.verify_scratch_peak_bytes, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("cfg_edges_walked", ir_s.metrics.cfg_edges_walked, ir_l.metrics.cfg_edges_walked, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("dom_fixpoint_iters", ir_s.metrics.dom_fixpoint_iters, ir_l.metrics.dom_fixpoint_iters, 1.01) && checks;
+        checks = wf_test_check_linear_ratio("dom_pred_scans", ir_s.metrics.dom_pred_scans, ir_l.metrics.dom_pred_scans, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("dom_intersect_steps", ir_s.metrics.dom_intersect_steps, ir_l.metrics.dom_intersect_steps, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("df_walk_steps", ir_s.metrics.df_walk_steps, ir_l.metrics.df_walk_steps, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("df_edges_emitted", ir_s.metrics.df_edges_emitted, ir_l.metrics.df_edges_emitted, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("idf_worklist_pops", ir_s.metrics.idf_worklist_pops, ir_l.metrics.idf_worklist_pops, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("idf_df_edges_scanned", ir_s.metrics.idf_df_edges_scanned, ir_l.metrics.idf_df_edges_scanned, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("phi_count", ir_s.metrics.phi_count, ir_l.metrics.phi_count, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("phi_args_total", ir_s.metrics.phi_args_total, ir_l.metrics.phi_args_total, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("rename_blocks", ir_s.metrics.rename_blocks, ir_l.metrics.rename_blocks, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("rename_phi_fills", ir_s.metrics.rename_phi_fills, ir_l.metrics.rename_phi_fills, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("tarjan_steps", ir_s.metrics.tarjan_steps, ir_l.metrics.tarjan_steps, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("verify_insts_checked", ir_s.metrics.verify_insts_checked, ir_l.metrics.verify_insts_checked, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("verify_edges_checked", ir_s.metrics.verify_edges_checked, ir_l.metrics.verify_edges_checked, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("verify_phi_args_checked", ir_s.metrics.verify_phi_args_checked, ir_l.metrics.verify_phi_args_checked, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("scopes_capture_bytes", sc_s.capture_bytes, sc_l.capture_bytes, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("scopes_bind_log", sc_s.bind_log_entries, sc_l.bind_log_entries, max_4x) && checks;
+        checks = wf_test_check_linear_ratio("scopes_body_toks", sc_s.body_toks, sc_l.body_toks, max_4x) && checks;
+
+        if (checks)
+        {
+            const uint64_t work_s = wf_stress_total_work(&ir_s.metrics);
+            const uint64_t work_l = wf_stress_total_work(&ir_l.metrics);
+            const double mem_ratio = (double)ir_l.ir_delta_bytes / (double)ir_s.ir_delta_bytes;
+            const double ssa_ratio = (double)ir_l.metrics.ssa_scratch_peak_bytes / (double)ir_s.metrics.ssa_scratch_peak_bytes;
+            const double ver_ratio = (double)ir_l.metrics.verify_scratch_peak_bytes / (double)ir_s.metrics.verify_scratch_peak_bytes;
+            const double work_ratio = (double)work_l / (double)work_s;
+            const double sc_mem_ratio = (double)sc_l.capture_bytes / (double)sc_s.capture_bytes;
+            const double cpu_ratio = ir_s.cpu_ns != 0u ? (double)ir_l.cpu_ns / (double)ir_s.cpu_ns : 0.0;
+            printf("  [opt3_1_linear_complexity] PASS (4x N: ir_mem=%.2fx, ssa_scratch=%.2fx, ver_scratch=%.2fx, work=%.2fx, dom_iters=%llu->%llu; scopes_mem=%.2fx; advisory_cpu=%.2fx [%.2f->%.2f ms])\n",
+                   mem_ratio, ssa_ratio, ver_ratio, work_ratio,
+                   (unsigned long long)ir_s.metrics.dom_fixpoint_iters, (unsigned long long)ir_l.metrics.dom_fixpoint_iters,
+                   sc_mem_ratio, cpu_ratio, (double)ir_s.cpu_ns / 1e6, (double)ir_l.cpu_ns / 1e6);
             ok = true;
         }
     }
