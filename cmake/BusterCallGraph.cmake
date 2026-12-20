@@ -50,11 +50,13 @@ if(NOT status EQUAL 0)
 endif()
 
 # The wavefront engine's drivers & M1a/M1b IR stack: each defines main, so each is checked in a run of its own, against the
-# engine's allowlist (--wavefront / --wavefront-opt-b1, #5365, #5522, #5523, #5524).
-foreach(driver wf_cc wf_opt_cc wf_opt_ir_test wf_opt_b1_test wf_driver)
+# engine's allowlist (--wavefront / --wavefront-opt-b1, #5365, #5522, #5523, #5524) or --no-allowlist (0 cycles allowed).
+foreach(driver wf_cc wf_opt_cc wf_opt_ir_test wf_opt_b1_test wf_opt_b2_test wf_driver)
     set(wf_cg_flag "--wavefront")
     if(driver STREQUAL "wf_opt_b1_test")
         set(wf_cg_flag "--wavefront-opt-b1")
+    elseif(driver STREQUAL "wf_opt_b2_test")
+        set(wf_cg_flag "--no-allowlist")
     endif()
     execute_process(COMMAND "${COMPILER}" check-call-graph "${wf_cg_flag}" "${driver}.ll" WORKING_DIRECTORY "${IR}/wavefront"
         RESULT_VARIABLE status)

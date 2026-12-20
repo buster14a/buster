@@ -1693,7 +1693,8 @@ static int run_check_call_graph(int argc, char** argv)
 {
     const bool wavefront = argc > 0 && strcmp(argv[0], "--wavefront") == 0;
     const bool wavefront_opt_b1 = argc > 0 && strcmp(argv[0], "--wavefront-opt-b1") == 0;
-    if (wavefront || wavefront_opt_b1)
+    const bool no_allowlist = argc > 0 && strcmp(argv[0], "--no-allowlist") == 0;
+    if (wavefront || wavefront_opt_b1 || no_allowlist)
     {
         argc -= 1;
         argv += 1;
@@ -1741,15 +1742,20 @@ static int run_check_call_graph(int argc, char** argv)
     int result = 1;
     if (argc == 0)
     {
-        fprintf(stderr, "usage: check-call-graph [--wavefront|--wavefront-opt-b1] FILE.ll...\n");
+        fprintf(stderr, "usage: check-call-graph [--wavefront|--wavefront-opt-b1|--no-allowlist] FILE.ll...\n");
     }
     else if (valid)
     {
         const CallGraphAllowed* const allowed =
-            wavefront_opt_b1 ? call_graph_wavefront_opt_b1_allowed : (wavefront ? call_graph_wavefront_allowed : call_graph_allowed);
+            no_allowlist ? 0
+                         : (wavefront_opt_b1 ? call_graph_wavefront_opt_b1_allowed
+                                             : (wavefront ? call_graph_wavefront_allowed : call_graph_allowed));
         const uint64_t allowed_count =
-            wavefront_opt_b1 ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_opt_b1_allowed)
-                             : (wavefront ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_allowed) : BUSTER_ARRAY_LENGTH(call_graph_allowed));
+            no_allowlist
+                ? 0u
+                : (wavefront_opt_b1 ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_opt_b1_allowed)
+                                    : (wavefront ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_allowed)
+                                                 : BUSTER_ARRAY_LENGTH(call_graph_allowed)));
         const CallGraphResult check = call_graph_check(&arena, inputs, (uint32_t)argc, allowed, allowed_count);
         fwrite(check.report.pointer, 1, check.report.length, stdout);
         if (check.full)

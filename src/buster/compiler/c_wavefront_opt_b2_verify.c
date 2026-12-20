@@ -762,22 +762,6 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
     return err->ok;
 }
 
-static bool wf_b2_compare_live_dce(uint32_t fi, const WfOptB2FuncOut* a, const WfOptB2FuncOut* b, WfOptB2VerifyErr* err)
-{
-    if (a->live_words != b->live_words || a->live_inst_count != b->live_inst_count || a->rpo_count != b->rpo_count)
-    {
-        wf_b2v_fail(err, fi, 0u, 0u, "A==B LiveDCE", "Arm A and Arm B live counts or RPO counts differ");
-    }
-    for (uint32_t w = 0u; w < a->live_words && err->ok; w += 1u)
-    {
-        if (a->live_bits[w] != b->live_bits[w])
-        {
-            wf_b2v_fail(err, fi, 0u, w << 6, "A==B LiveDCE", "Arm A and Arm B live_bits differ");
-        }
-    }
-    return err->ok;
-}
-
 // Verify K-Match value-flow equivalence, side-effect ordering, and fold legality against B1's IR.
 static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi, const WfOptB2FuncOut* out,
                                WfOptB2VerifyErr* err)

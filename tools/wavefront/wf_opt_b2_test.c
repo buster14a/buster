@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront optimizing path B2 bake-off & verification harness (#5520, #5523 Opt-2.3):
+// Wavefront optimizing path B2 Sweep 2 & 3 kernel runner & verifier (#5520, #5523 Opt-2.3):
 //   - Consumes frozen WFIRBIN1 dumps directly (zero changes to -O0 buster-wf-cc).
-//   - Compares Arm A (Ordered AoS #4336) vs Arm B (AVX-512 Data-Parallel SoA) across
-//     K-LiveDCE, K-Match, and K-RA.
-//   - Independent semantic validation: exact live-set bit-identity, K-Match value-flow &
-//     fold-legality check, formal K-RA register/spill/parallel-phi-edge certificate check,
-//     loop-depth-weighted (10^depth) static spill & instruction counts, and WFMOP1 export for #5525.
+//   - Runs the B2 winning AVX-512 Data-Parallel SoA engine (c_wavefront_opt_b2_soa.c,
+//     buster-performance@19d1fc8f04) across K-LiveDCE, K-Match, and K-RA.
+//   - Independent semantic validation: exact live-set & CFG fixpoint soundness, K-Match
+//     value-flow & fold-legality check, formal K-RA register/spill/parallel-phi-edge
+//     certificate check + record_certs=false vs true bit-identity, loop-depth-weighted
+//     (10^min(depth, 4)) static spill & instruction counts, and deterministic WFMOP1
+//     export for #5525 (Opt-10 / B4).
 #define _GNU_SOURCE
 
 #include <stdio.h>
@@ -14,20 +16,9 @@
 #include <string.h>
 #include <time.h>
 
-#ifndef BUSTER_WF_B2_ARM
-#define BUSTER_WF_B2_ARM 0
-#endif
-
 #include <buster/compiler/c_wavefront_opt_b2.h>
-#include <buster/compiler/c_wavefront_opt_b2_verify.c>
-
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 1
-#include <buster/compiler/c_wavefront_opt_b2_aos.c>
-#endif
-
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 2
 #include <buster/compiler/c_wavefront_opt_b2_soa.c>
-#endif
+#include <buster/compiler/c_wavefront_opt_b2_verify.c>
 
 static uint64_t b2_now_ns(void)
 {
@@ -113,7 +104,6 @@ int main(int argc, char** argv)
     const char* dump_path = NULL;
     const char* dump_mop_path = NULL;
     const char* only_fn = NULL;
-    const char* arm_str = BUSTER_WF_B2_ARM == 1 ? "a" : (BUSTER_WF_B2_ARM == 2 ? "b" : "both");
     uint32_t kernel_mask = WF_B2_K_ALL;
     uint32_t iters = 1u;
     bool do_verify = false;
@@ -126,10 +116,6 @@ int main(int argc, char** argv)
         if (strcmp(argv[i], "--dump") == 0 && i + 1 < argc)
         {
             dump_path = argv[++i];
-        }
-        else if (strcmp(argv[i], "--arm") == 0 && i + 1 < argc)
-        {
-            arm_str = argv[++i];
         }
         else if (strcmp(argv[i], "--kernel") == 0 && i + 1 < argc)
         {
@@ -189,42 +175,19 @@ int main(int argc, char** argv)
 
     if (arg_ok && dump_path == NULL)
     {
-        fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--arm a|b|both] [--kernel live|match|all] "
-                        "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop]\n");
+        fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all] "
+                        "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] [--quiet]\n");
         arg_ok = false;
     }
-
-    const bool run_a = (strcmp(arm_str, "a") == 0 || strcmp(arm_str, "both") == 0);
-    const bool run_b = (strcmp(arm_str, "b") == 0 || strcmp(arm_str, "both") == 0);
-    if (arg_ok && !run_a && !run_b)
-    {
-        fprintf(stderr, "wf_opt_b2_test: unknown --arm '%s' (expected a, b, or both)\n", arm_str);
-        arg_ok = false;
-    }
-#if BUSTER_WF_B2_ARM == 1
-    if (arg_ok && run_b)
-    {
-        fprintf(stderr, "wf_opt_b2_test: binary compiled with BUSTER_WF_B2_ARM=1 (Arm A only)\n");
-        arg_ok = false;
-    }
-#elif BUSTER_WF_B2_ARM == 2
-    if (arg_ok && run_a)
-    {
-        fprintf(stderr, "wf_opt_b2_test: binary compiled with BUSTER_WF_B2_ARM=2 (Arm B only)\n");
-        arg_ok = false;
-    }
-#endif
 
     size_t bin_len = 0u;
     uint8_t* bin_buf = arg_ok ? b2_read_file(dump_path, &bin_len) : NULL;
     WfOptModule mod;
     memset(&mod, 0, sizeof(mod));
-    bool mod_inited = false;
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 2
     WfOptSoAModule smod;
     memset(&smod, 0, sizeof(smod));
+    bool mod_inited = false;
     bool smod_inited = false;
-#endif
 
     if (bin_buf != NULL)
     {
@@ -244,8 +207,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "wf_opt_b2_test: cannot read '%s'\n", dump_path);
     }
 
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 2
-    if (mod_inited && run_b)
+    if (mod_inited)
     {
         if (wf_b2_soa_build_from_mod(&mod, &smod, 512u * 1024u * 1024u))
         {
@@ -256,12 +218,8 @@ int main(int argc, char** argv)
             fprintf(stderr, "wf_opt_b2_test: failed to build native SoA module\n");
         }
     }
-    const bool ready = mod_inited && (!run_b || smod_inited);
-#else
-    const bool ready = mod_inited;
-#endif
 
-    if (ready)
+    if (mod_inited && smod_inited)
     {
         if (load_only)
         {
@@ -269,24 +227,19 @@ int main(int argc, char** argv)
         }
         else
         {
-            WfOptB2Work work_a;
-            WfOptB2Work work_b;
+            WfOptB2Work work;
             WfOptIrArena v_arena;
-            memset(&work_a, 0, sizeof(work_a));
-            memset(&work_b, 0, sizeof(work_b));
+            memset(&work, 0, sizeof(work));
             memset(&v_arena, 0, sizeof(v_arena));
 
-            const bool wa_ok = !run_a || wf_b2_work_init(&work_a, 512u * 1024u * 1024u);
-            const bool wb_ok = !run_b || wf_b2_work_init(&work_b, 512u * 1024u * 1024u);
+            const bool w_ok = wf_b2_work_init(&work, 512u * 1024u * 1024u);
             const bool va_ok = wf_opt_ir_arena_init(&v_arena, 512u * 1024u * 1024u);
-            bool all_ok = wa_ok && wb_ok && va_ok;
+            bool all_ok = w_ok && va_ok;
 
             if (all_ok && do_verify)
             {
-                WfOptB2Stats st_a;
-                WfOptB2Stats st_b;
-                memset(&st_a, 0, sizeof(st_a));
-                memset(&st_b, 0, sizeof(st_b));
+                WfOptB2Stats stats;
+                memset(&stats, 0, sizeof(stats));
                 WfOptB2VerifyErr err;
                 memset(&err, 0, sizeof(err));
                 err.ok = true;
@@ -306,106 +259,48 @@ int main(int argc, char** argv)
                     {
                         continue;
                     }
-                    WfOptB2FuncOut out_a;
-                    WfOptB2FuncOut out_b;
-                    memset(&out_a, 0, sizeof(out_a));
-                    memset(&out_b, 0, sizeof(out_b));
+                    WfOptB2FuncOut out;
+                    memset(&out, 0, sizeof(out));
 
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 1
-                    if (run_a)
+                    uint64_t hash_nocert = 0u;
+                    if ((kernel_mask & WF_B2_K_RA) != 0u)
                     {
-                        uint64_t hash_a_nocert = 0u;
-                        // First verify bit-identical PhysMop stream with record_certs=false vs true!
-                        if ((kernel_mask & WF_B2_K_RA) != 0u)
+                        all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, kernel_mask, false, &out);
+                        hash_nocert = all_ok ? b2_hash_pmops(&out) : 0u;
+                    }
+                    if (all_ok)
+                    {
+                        all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, kernel_mask, true, &out);
+                    }
+                    if (!all_ok)
+                    {
+                        wf_b2v_fail(&err, fi, 0u, 0u, "SoA-Run", "wf_b2_soa_run_func returned false (arena/cap OOM)");
+                    }
+                    if (all_ok && (kernel_mask & WF_B2_K_RA) != 0u && b2_hash_pmops(&out) != hash_nocert)
+                    {
+                        wf_b2v_fail(&err, fi, 0u, 0u, "SoA-CertDet",
+                                    "PhysMop stream differs between record_certs=false and true");
+                    }
+                    if (all_ok && err.ok)
+                    {
+                        wf_b2_verify_live_dce(&v_arena, fn, fi, &out, &err);
+                    }
+                    if (all_ok && err.ok && (kernel_mask & WF_B2_K_MATCH) != 0u)
+                    {
+                        wf_b2_verify_match(&v_arena, fn, fi, &out, &err);
+                    }
+                    if (all_ok && err.ok && (kernel_mask & WF_B2_K_RA) != 0u)
+                    {
+                        wf_b2_verify_ra(&v_arena, fn, fi, &out, &err);
+                    }
+                    if (all_ok && err.ok)
+                    {
+                        wf_b2_accum_stats(&v_arena, fn, &out, &stats);
+                        if (writing_mop)
                         {
-                            all_ok = wf_b2_aos_run_func(&work_a, fn, fi, kernel_mask, false, &out_a);
-                            hash_a_nocert = all_ok ? b2_hash_pmops(&out_a) : 0u;
-                        }
-                        if (all_ok)
-                        {
-                            all_ok = wf_b2_aos_run_func(&work_a, fn, fi, kernel_mask, true, &out_a);
-                        }
-                        if (!all_ok)
-                        {
-                            wf_b2v_fail(&err, fi, 0u, 0u, "ArmA-Run", "wf_b2_aos_run_func returned false (arena/cap OOM)");
-                        }
-                        if (all_ok && (kernel_mask & WF_B2_K_RA) != 0u && b2_hash_pmops(&out_a) != hash_a_nocert)
-                        {
-                            wf_b2v_fail(&err, fi, 0u, 0u, "ArmA-CertDet",
-                                        "PhysMop stream differs between record_certs=false and true");
-                        }
-                        if (all_ok && err.ok)
-                        {
-                            wf_b2_verify_live_dce(&v_arena, fn, fi, &out_a, &err);
-                        }
-                        if (all_ok && err.ok && (kernel_mask & WF_B2_K_MATCH) != 0u)
-                        {
-                            wf_b2_verify_match(&v_arena, fn, fi, &out_a, &err);
-                        }
-                        if (all_ok && err.ok && (kernel_mask & WF_B2_K_RA) != 0u)
-                        {
-                            wf_b2_verify_ra(&v_arena, fn, fi, &out_a, &err);
-                        }
-                        if (all_ok && err.ok)
-                        {
-                            wf_b2_accum_stats(&v_arena, fn, &out_a, &st_a);
-                            if (writing_mop && !run_b)
-                            {
-                                wf_b2_mop_writer_add_func(&mop_wr, fn, &out_a);
-                            }
+                            wf_b2_mop_writer_add_func(&mop_wr, fn, &out);
                         }
                     }
-#endif
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 2
-                    if (run_b && all_ok && err.ok)
-                    {
-                        uint64_t hash_b_nocert = 0u;
-                        if ((kernel_mask & WF_B2_K_RA) != 0u)
-                        {
-                            all_ok = wf_b2_soa_run_func(&work_b, &smod.funcs[fi], fi, kernel_mask, false, &out_b);
-                            hash_b_nocert = all_ok ? b2_hash_pmops(&out_b) : 0u;
-                        }
-                        if (all_ok)
-                        {
-                            all_ok = wf_b2_soa_run_func(&work_b, &smod.funcs[fi], fi, kernel_mask, true, &out_b);
-                        }
-                        if (!all_ok)
-                        {
-                            wf_b2v_fail(&err, fi, 0u, 0u, "ArmB-Run", "wf_b2_soa_run_func returned false (arena/cap OOM)");
-                        }
-                        if (all_ok && (kernel_mask & WF_B2_K_RA) != 0u && b2_hash_pmops(&out_b) != hash_b_nocert)
-                        {
-                            wf_b2v_fail(&err, fi, 0u, 0u, "ArmB-CertDet",
-                                        "PhysMop stream differs between record_certs=false and true");
-                        }
-                        if (all_ok && err.ok)
-                        {
-                            wf_b2_verify_live_dce(&v_arena, fn, fi, &out_b, &err);
-                        }
-                        if (all_ok && err.ok && (kernel_mask & WF_B2_K_MATCH) != 0u)
-                        {
-                            wf_b2_verify_match(&v_arena, fn, fi, &out_b, &err);
-                        }
-                        if (all_ok && err.ok && (kernel_mask & WF_B2_K_RA) != 0u)
-                        {
-                            wf_b2_verify_ra(&v_arena, fn, fi, &out_b, &err);
-                        }
-                        if (all_ok && err.ok)
-                        {
-                            wf_b2_accum_stats(&v_arena, fn, &out_b, &st_b);
-                            if (writing_mop)
-                            {
-                                wf_b2_mop_writer_add_func(&mop_wr, fn, &out_b);
-                            }
-                        }
-                    }
-#endif
-#if BUSTER_WF_B2_ARM == 0
-                    if (run_a && run_b && all_ok && err.ok)
-                    {
-                        wf_b2_compare_live_dce(fi, &out_a, &out_b, &err);
-                    }
-#endif
                 }
 
                 if (!err.ok)
@@ -419,29 +314,7 @@ int main(int argc, char** argv)
                 {
                     if (!quiet)
                     {
-                        if (run_a)
-                        {
-                            b2_print_stats("VERIFY ArmA-AoS", &st_a, 0.0);
-                        }
-                        if (run_b)
-                        {
-                            b2_print_stats("VERIFY ArmB-SoA", &st_b, 0.0);
-                        }
-                        if (run_a && run_b && st_a.weighted_mops > 0u)
-                        {
-                            printf("[RATIO B/A] w_mops=%.4fx w_spills=%.4fx w_edge=%.4fx pmops=%.4fx slots=%.4fx\n",
-                                   (double)st_b.weighted_mops / (double)st_a.weighted_mops,
-                                   st_a.weighted_spills > 0u
-                                       ? (double)st_b.weighted_spills / (double)st_a.weighted_spills
-                                       : 1.0,
-                                   st_a.weighted_edge_moves > 0u
-                                       ? (double)st_b.weighted_edge_moves / (double)st_a.weighted_edge_moves
-                                       : 1.0,
-                                   (double)st_b.pmops / (double)st_a.pmops,
-                                   st_a.total_spill_slots > 0u
-                                       ? (double)st_b.total_spill_slots / (double)st_a.total_spill_slots
-                                       : 1.0);
-                        }
+                        b2_print_stats("VERIFY B2-SoA", &stats, 0.0);
                     }
                     if (writing_mop)
                     {
@@ -460,7 +333,6 @@ int main(int argc, char** argv)
             }
             else if (all_ok)
             {
-                // Timed execution (no certificate allocation overhead, identical PhysMop output!).
                 WfOptMopDumpWriter mop_wr;
                 bool writing_mop = false;
                 if (dump_mop_path != NULL && (kernel_mask & WF_B2_K_RA) != 0u && iters == 1u)
@@ -469,39 +341,7 @@ int main(int argc, char** argv)
                     all_ok = writing_mop;
                 }
 
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 1
-                if (run_a && all_ok)
-                {
-                    uint64_t sink = 0u;
-                    const uint64_t t0 = b2_now_ns();
-                    for (uint32_t it = 0u; it < iters && all_ok; it += 1u)
-                    {
-                        for (uint32_t fi = 0u; fi < mod.func_count && all_ok; fi += 1u)
-                        {
-                            const WfOptFunc* const fn = &mod.funcs[fi];
-                            if (only_fn != NULL && !b2_func_name_eq(&mod, fn, only_fn))
-                            {
-                                continue;
-                            }
-                            WfOptB2FuncOut out_a;
-                            all_ok = wf_b2_aos_run_func(&work_a, fn, fi, kernel_mask, false, &out_a);
-                            sink += out_a.pmop_count + out_a.edge_mop_count + out_a.live_inst_count;
-                            if (all_ok && writing_mop && !run_b && it == 0u)
-                            {
-                                wf_b2_mop_writer_add_func(&mop_wr, fn, &out_a);
-                            }
-                        }
-                    }
-                    const double ms = (double)(b2_now_ns() - t0) / 1e6 / (double)iters;
-                    if (!quiet && all_ok)
-                    {
-                        printf("[BENCH ArmA-AoS] k=%u iters=%u avg=%.3fms sink=%lu\n", kernel_mask, iters, ms,
-                               (unsigned long)sink);
-                    }
-                }
-#endif
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 2
-                if (run_b && all_ok)
+                if (all_ok)
                 {
                     uint64_t sink = 0u;
                     const uint64_t t0 = b2_now_ns();
@@ -514,23 +354,23 @@ int main(int argc, char** argv)
                             {
                                 continue;
                             }
-                            WfOptB2FuncOut out_b;
-                            all_ok = wf_b2_soa_run_func(&work_b, &smod.funcs[fi], fi, kernel_mask, false, &out_b);
-                            sink += out_b.pmop_count + out_b.edge_mop_count + out_b.live_inst_count;
+                            WfOptB2FuncOut out;
+                            all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, kernel_mask, false, &out);
+                            sink += out.pmop_count + out.edge_mop_count + out.live_inst_count;
                             if (all_ok && writing_mop && it == 0u)
                             {
-                                wf_b2_mop_writer_add_func(&mop_wr, fn, &out_b);
+                                wf_b2_mop_writer_add_func(&mop_wr, fn, &out);
                             }
                         }
                     }
                     const double ms = (double)(b2_now_ns() - t0) / 1e6 / (double)iters;
                     if (!quiet && all_ok)
                     {
-                        printf("[BENCH ArmB-SoA] k=%u iters=%u avg=%.3fms sink=%lu\n", kernel_mask, iters, ms,
+                        printf("[BENCH B2-SoA] k=%u iters=%u avg=%.3fms sink=%lu\n", kernel_mask, iters, ms,
                                (unsigned long)sink);
                     }
                 }
-#endif
+
                 if (writing_mop && all_ok)
                 {
                     size_t wbytes = 0u;
@@ -546,13 +386,9 @@ int main(int argc, char** argv)
                 }
             }
 
-            if (wa_ok)
+            if (w_ok)
             {
-                wf_b2_work_destroy(&work_a);
-            }
-            if (wb_ok)
-            {
-                wf_b2_work_destroy(&work_b);
+                wf_b2_work_destroy(&work);
             }
             if (va_ok)
             {
@@ -562,12 +398,10 @@ int main(int argc, char** argv)
         }
     }
 
-#if BUSTER_WF_B2_ARM == 0 || BUSTER_WF_B2_ARM == 2
     if (smod_inited)
     {
         wf_b2_soa_destroy(&smod);
     }
-#endif
     if (mod_inited)
     {
         wf_opt_mod_destroy(&mod);

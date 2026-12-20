@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront optimizing path B2 Arm B — AVX-512 Data-Parallel SoA (#5520, #5523 Opt-2.3):
+// Wavefront optimizing path B2 Winner — AVX-512 Data-Parallel SoA
+// (#5520, #5523 Opt-2.3; 9700X record buster-performance@19d1fc8f04; follow-up #5620):
 //   Zen 5 silicon-tuned data-parallel SoA backend:
 //   - K-LiveDCE: 64-wide AVX-512 vpermi2b classify (roots/barriers/phis/allocas/u0/u1/u2),
 //                direct uint64_t path for <=64-inst functions (63% of SQLite), branchless
