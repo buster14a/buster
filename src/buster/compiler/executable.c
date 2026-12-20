@@ -848,6 +848,7 @@ struct ExecutableCapture
     bool captured;
     bool pie;
     bool scope_imports;
+    bool scope_static;
     bool checked;
     bool crt;
     bool has_build_id;
@@ -891,6 +892,7 @@ struct ExecutableCapture
     uint32_t* got_slots;
     uint32_t* references;
     uint64_t* dynamic_bits;
+    uint64_t* canonical_bits;
     uint64_t* relaxable_bits;
     uint32_t* selected_symbol_ids;
     uint32_t* symbol_symtab_index;
@@ -2156,6 +2158,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
 // Then the table, two int32 per FDE: its function's initial location and its own address.
 #define BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES 12
 #define BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4 0x1b
+#define BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 0x1c
 #define BUSTER_EXECUTABLE_EH_PE_UDATA4 0x03
 #define BUSTER_EXECUTABLE_EH_PE_DATAREL_SDATA4 0x3b
 // The CIEs an atom's walk keeps, among which its FDEs' must be.
@@ -2199,10 +2202,11 @@ static uint32_t executable_pointer_bytes(uint8_t encoding)
     return bytes[encoding & 0x0f];
 }
 
-// Whether the record at `cie`, a CIE of `length` bytes past its length field, is one the header can index: version 1
-// or 3, and an augmentation of 'z' then 'R', 'P', 'L' and 'S', 'R''s FDE pointers pc-relative sdata4. 'P''s personality
-// pointer and 'L''s LSDA encoding are skipped within the augmentation data's length.
-static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
+// The FDE pointer width of the record at `cie`, a CIE of `length` bytes past its length field, if the header can
+// index it: version 1 or 3, an augmentation of 'z' then 'R', 'P', 'L' and 'S', 'R''s FDE pointers pc-relative sdata4
+// (4) or sdata8 (8), as GCC's and clang's large code model gives them. 'P''s personality pointer and 'L''s LSDA
+// encoding are skipped within the augmentation data's length. Zero for an unsupported or malformed CIE.
+static uint32_t executable_cie_fde_width(const uint8_t* bytes, uint64_t cie, uint32_t length)
 {
     const uint64_t end = cie + 4 + (uint64_t)length;
     uint64_t position = cie + 8;
@@ -2223,14 +2227,18 @@ static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_
     valid = valid && executable_leb128(bytes, end, &position, &data_length) && data_length <= end - position;
     const uint64_t data_end = valid ? position + data_length : 0;
     bool encoded = false;
+    uint32_t width = 0;
     for (uint64_t a = augmentation + 1; valid && bytes[a] != 0; a += 1)
     {
         const uint8_t letter = bytes[a];
         const uint8_t datum = position < data_end ? bytes[position] : 0;
         const uint32_t pointer = letter == 'P' ? executable_pointer_bytes(datum) : 0;
+        const bool wide = datum == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8;
+        const bool narrow = datum == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4;
         valid = (letter == 'S' || position < data_end) && (letter == 'R' || letter == 'P' || letter == 'L' || letter == 'S') && pointer != UINT32_MAX;
-        encoded = encoded || (letter == 'R' && datum == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4);
-        valid = valid && (letter != 'R' || datum == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4);
+        encoded = encoded || (letter == 'R' && (narrow || wide));
+        valid = valid && (letter != 'R' || narrow || wide);
+        width = letter == 'R' && (narrow || wide) ? (wide ? 8 : 4) : width;
         position += letter == 'S' ? 0 : 1;
         if (valid && letter == 'P' && pointer == 0)
         {
@@ -2238,7 +2246,12 @@ static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_
         }
         position += letter == 'P' ? pointer : 0;
     }
-    return valid && encoded && position <= data_end;
+    return valid && encoded && position <= data_end ? width : 0;
+}
+
+static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
+{
+    return executable_cie_fde_width(bytes, cie, length) != 0;
 }
 
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE

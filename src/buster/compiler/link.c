@@ -232,8 +232,8 @@ typedef uint32_t FixupId;
 //     (DWARF's location of a TLS variable, `.quad x@dtpoff`): R_X86_64_TPOFF64, R_X86_64_DTPOFF64 (#1115).
 //   - GOTPC32, GOTPC64: the medium and large PIC models' GOT-relative accesses, 4 or 8 bytes: R_X86_64_GOTPC32,
 //     R_X86_64_GOTPC64; G + GOT + A - P, G the offset of S's GOT slot from the GOT's base (0 for
-//     _GLOBAL_OFFSET_TABLE_ itself, whose value is the base). GOT64: 8 bytes giving the slot's address,
-//     R_X86_64_GOT64; G + GOT + A (a relative relocation in a dynamic image, as ABS64's). GOTOFF64: 8 bytes of
+//     _GLOBAL_OFFSET_TABLE_ itself, whose value is the base). GOT64: 8 bytes giving the slot's offset from the GOT's
+//     base, R_X86_64_GOT64; G + GOT + A - GOT as a link-time constant. GOTOFF64: 8 bytes of
 //     S's offset from the GOT's base, R_X86_64_GOTOFF64; S + A - GOT, defined targets only. PLTOFF64: 8 bytes of
 //     S's PLT entry's offset from the GOT's base, R_X86_64_PLTOFF64; L + A - GOT (#4948).
 //   - GOTPC32_TLSDESC, TLSDESC_CALL: the gnu2 descriptor access: the descriptor pair's GOT slot as TLSGD's
@@ -1367,6 +1367,13 @@ static bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCap
 static bool link_class_is_zero_fill(uint8_t class)
 {
     return class == BUSTER_LINK_CLASS_TBSS || class == BUSTER_LINK_CLASS_BSS;
+}
+
+// Whether an atom's class is one the loader's dynamic relocations write: the RELRO and RW segments with bytes.
+static BUSTER_MAYBE_UNUSED bool link_class_is_written(uint8_t class)
+{
+    return class == BUSTER_LINK_CLASS_TDATA || class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY ||
+           class == BUSTER_LINK_CLASS_PREINIT_ARRAY || class == BUSTER_LINK_CLASS_DATA_RELRO || class == BUSTER_LINK_CLASS_DATA;
 }
 
 static bool link_class_is_tls(uint8_t class)

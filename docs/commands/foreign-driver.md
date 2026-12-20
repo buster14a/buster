@@ -25,7 +25,9 @@ requirements. [Command index](README.md).
   locally, hidden rather than through a `.dynsym` entry it has none of, #5147), whose named
   version nodes write `.gnu.version_d` with each export at its node's
   version, and whose `.symver` definitions (`name@VER` hidden, `name@@VER`
-  default) export as alias symbols at their versions (#5025), whose refusals name their causes — a TLS
+  default) export as alias symbols at their versions (#5025), without also
+  exporting a bare copy of a name that only versioned aliases define (#5554),
+  whose refusals name their causes — a TLS
   mismatch by symbol, both inputs and the defining section; a discarded-COMDAT reference by symbol,
   referencing section and the discarded section; other relocations by section name and offset (#5037) —
   whose `--wrap=SYM` sends undefined references

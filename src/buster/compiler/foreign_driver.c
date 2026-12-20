@@ -2639,8 +2639,7 @@ struct ForeignDriverRun
 };
 
 // The link, on lane 0 of its session, whose other lanes serve the stages' lane_run regions.
-// The executable writer's error and cause as names, for link-foreign's diagnostic (this command has no source-level
-// names for the atoms or symbols of foreign objects).
+// The executable writer's error and cause as names, for link-foreign's diagnostic.
 static const char* foreign_driver_executable_error_name(ExecutableError error)
 {
     static const char* const names[] = {
@@ -2888,6 +2887,61 @@ static void foreign_driver_follow_places(const Foreign* foreign, ForeignLink* co
             const AtomId atom = object->section_atoms[section];
             object->section_atoms[section] = atom < atom_count ? places[atom] : atom;
         }
+    }
+}
+
+// The output section named for an atom without an input section name: its class's section, as the writer names it.
+static String8 foreign_driver_atom_class_section(uint8_t class)
+{
+    static const char* const names[BUSTER_LINK_CLASS_COUNT] = {
+        [BUSTER_LINK_CLASS_RODATA] = ".rodata",
+        [BUSTER_LINK_CLASS_STRINGS] = ".rodata.str",
+        [BUSTER_LINK_CLASS_EH_FRAME] = ".eh_frame",
+        [BUSTER_LINK_CLASS_TEXT] = ".text",
+        [BUSTER_LINK_CLASS_INIT] = ".init",
+        [BUSTER_LINK_CLASS_FINI] = ".fini",
+        [BUSTER_LINK_CLASS_TDATA] = ".tdata",
+        [BUSTER_LINK_CLASS_TBSS] = ".tbss",
+        [BUSTER_LINK_CLASS_INIT_ARRAY] = ".init_array",
+        [BUSTER_LINK_CLASS_FINI_ARRAY] = ".fini_array",
+        [BUSTER_LINK_CLASS_DATA_RELRO] = ".data.rel.ro",
+        [BUSTER_LINK_CLASS_DATA] = ".data",
+        [BUSTER_LINK_CLASS_BSS] = ".bss",
+        [BUSTER_LINK_CLASS_EXCEPT_TABLE] = ".gcc_except_table",
+        [BUSTER_LINK_CLASS_PREINIT_ARRAY] = ".preinit_array",
+    };
+    const char* name = class < BUSTER_LINK_CLASS_COUNT ? names[class] : 0;
+    const String8 result = { .pointer = (char*)name, .length = name != 0 ? strlen(name) : 0 };
+    return result;
+}
+
+// Names the input object and section of a writer failure's atom, after its symbol.
+static void foreign_driver_failure_atom(const Foreign* foreign, const ForeignLink* converted, AtomId atom)
+{
+    const Link* link = &converted->link;
+    const bool valid = atom != 0 && atom < link->atoms.count;
+    const uint32_t unit = valid ? link->atoms.unit[atom] : 0;
+    const bool object_known = unit != 0 && unit < foreign->object_count && foreign->objects[unit].input < foreign->input_count;
+    const ForeignObject* object = object_known ? &foreign->objects[unit] : 0;
+    if (object != 0)
+    {
+        const ForeignInput* input = &foreign->inputs[object->input];
+        fprintf(stderr, " in %.*s", (int)input->path.length, input->path.pointer);
+        if (object->member != 0 && input->kind == FOREIGN_KIND_ARCHIVE && input->item < foreign->archive_count)
+        {
+            const ForeignArchive* archive = &foreign->archives[input->item];
+            if (object->member - 1 < archive->member_count)
+            {
+                const String8 member = archive->members[object->member - 1].name;
+                fprintf(stderr, "(%.*s)", (int)member.length, member.pointer);
+            }
+        }
+    }
+    const String8 stored = valid ? link->atoms.section[atom] : (String8){ 0 };
+    const String8 section = stored.length != 0 ? stored : valid ? foreign_driver_atom_class_section(link->atoms.class[atom]) : (String8){ 0 };
+    if (section.length != 0)
+    {
+        fprintf(stderr, " section %.*s", (int)section.length, section.pointer);
     }
 }
 
@@ -3464,6 +3518,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             {
                 fprintf(stderr, ": %.*s", (int)written_link->names.length[failed_name], (const char*)written_link->names.bytes[failed_name]);
             }
+            foreign_driver_failure_atom(&foreign, &converted, failure->atom);
             fprintf(stderr, " (atom %u, symbol %u, fixup %u", failure->atom, failure->symbol, failure->fixup);
             if (failure->cause != EXECUTABLE_CAUSE_NONE)
             {

@@ -1843,6 +1843,7 @@ static void foreign_link_lane(void* argument)
     {
         build->ends[FOREIGN_LINK_PHASE_CHECK] = foreign_now();
         state->export_marked = 0;
+        state->canonical_bits = 0;
         state->exports = 0;
         state->export_versions = 0;
         if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind) && build->foreign->names.count != 0)
@@ -1853,11 +1854,12 @@ static void foreign_link_lane(void* argument)
             const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count + output->version_alias_count;
             state->export_marked = BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint8_t, foreign->names.count);
             state->exports = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, capacity);
-            state->export_versions = output->copy_export_count != 0 || output->dynamic.version_defs != 0 ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
+            const bool versioned = output->copy_export_count != 0 || output->dynamic.version_defs != 0 || build->kind == RUNTIME_KIND_NO_PIE;
+            state->export_versions = versioned ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
             state->canonical_bits = build->kind == RUNTIME_KIND_NO_PIE ?
                                     BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (output->link.symbols.count + 63) / 64) :
                                     0;
-            if (state->export_marked == 0 || state->exports == 0 || ((output->copy_export_count != 0 || output->dynamic.version_defs != 0) && state->export_versions == 0) ||
+            if (state->export_marked == 0 || state->exports == 0 || (versioned && state->export_versions == 0) ||
                 (build->kind == RUNTIME_KIND_NO_PIE && state->canonical_bits == 0))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
@@ -1888,16 +1890,23 @@ static void foreign_link_lane(void* argument)
             // Canonical PLT entries (#4950), as the exact finish marks them: one scan, read by every lane below.
             const uint64_t words = (output->link.symbols.count + 63) / 64;
             memset(state->canonical_bits, 0, words * sizeof(uint64_t));
-            for (FixupId f = 1; f < output->link.fixups.count; f += 1)
+            const Link* link = &output->link;
+            for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
             {
-                const uint8_t kind = output->link.fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                const SymbolId target = output->link.fixups.target[f];
-                if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
-                     kind == BUSTER_LINK_FIXUP_ABS32S) &&
-                    output->link.symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED &&
-                    (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                const bool written = link_class_is_written(link->atoms.class[atom]);
+                const FixupId begin = link->atoms.fixup_begin[atom];
+                for (FixupId f = begin; f < begin + link->atoms.fixup_count[atom]; f += 1)
                 {
-                    state->canonical_bits[target / 64] |= 1ull << (target % 64);
+                    const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                    const SymbolId target = link->fixups.target[f];
+                    if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                         kind == BUSTER_LINK_FIXUP_ABS32S || (kind == BUSTER_LINK_FIXUP_ABS64 && !written)) &&
+                        (link->symbols.source[target] == BUSTER_LINK_SOURCE_RUNTIME_SHARED ||
+                         link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
+                        (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                    {
+                        state->canonical_bits[target / 64] |= 1ull << (target % 64);
+                    }
                 }
             }
         }
@@ -1929,6 +1938,9 @@ static void foreign_link_lane(void* argument)
                 marked_any = 1;
             }
         }
+        // The library and dynamic-list passes marked names on every lane; synchronize before each lane reads and
+        // updates its own slice of the mark array.
+        lane_sync();
         if (build->options.export_dynamic)
         {
             // -E: this lane's names a regular object defines, as the exact finish marks them.
