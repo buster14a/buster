@@ -539,6 +539,25 @@ static int pp_c_selfp(int x) { return x * 2 + 9; }
 #define PP_C_TAG_STR "compose_5270"
 #define PP_C_STR_WRAP(i) ((int)(unsigned char)(PP_C_TAG_STR[(i)]) + 0x0au)
 
+// Hot composed outer macro whose transitive function-like callee is redefined,
+// with a nested argument crossing 64- and 128-token boundaries (exercises
+// transitive pdep invalidation together with multi-word range/paren scans).
+#define PP_C_WIDE_MAC 13
+#define PP_C_TRANS_LEAF(a, b) (((a) * 2) + ((b) * 3) + 5)
+#define PP_C_TRANS_MID(x, y) (PP_C_TRANS_LEAF((x) + 1, (y) + 2) + 7)
+#define PP_C_TRANS_OUTER(v)                                                                 \
+    PP_C_TRANS_MID((((v) + 1) + ((v) + 2) + ((v) + 3) + ((v) + 4) + ((v) + 5) + ((v) + 6) + \
+                    ((v) + 7) + ((v) + 8) + ((v) + 9) + ((v) + 10) + ((v) + 11) +           \
+                    ((v) + PP_C_WIDE_MAC) + ((v) + 14) + ((v) + 15) + ((v) + 16) +          \
+                    ((v) + 17) + ((v) + 18) + ((v) + 19) + ((v) + 20) + ((v) + 21) +        \
+                    ((v) + 22) + ((v) + 23) + ((v) + PP_C_WIDE_MAC)),                       \
+                   (((v) + 24) + ((v) + 25)))
+#define PP_C_TRANS_OUTER_PURE(v)                                                            \
+    PP_C_TRANS_MID((((v) + 1) + ((v) + 2) + ((v) + 3) + ((v) + 4) + ((v) + 5) + ((v) + 6) + \
+                    ((v) + 7) + ((v) + 8) + ((v) + 9) + ((v) + 10) + ((v) + 11) +           \
+                    ((v) + 12) + ((v) + 13) + ((v) + 14) + ((v) + 15) + ((v) + 16)),        \
+                   (((v) + 17) + ((v) + 18)))
+
 int pp_compose_soa(int v)
 {
     int v0 = v + 1;
@@ -547,6 +566,7 @@ int pp_compose_soa(int v)
     // Pre-warm callees so outer macros compose them from compiled cm=4/5/7 plans.
     PP_C_EMPTY(1, 2);
     int r = PP_C_CONST(v) + PP_C_OBJ_CONST + PP_C_LEAF(v, v + 1) + PP_C_MID(v, v + 2);
+    r += PP_C_TRANS_LEAF(v, v + 1) + PP_C_TRANS_MID(v, v + 2);
     r += PP_C_PASTE_WRAP(v0);
     r += PP_C_PASTE_EMPTY_WRAP();
     r += PP_C_PMAC_WRAP(PP_C_PMAC);
@@ -561,9 +581,20 @@ int pp_compose_soa(int v)
     r += PP_C_DROP_CALL(v);
     r += PP_C_WIDE_ARG(v);
     r += PP_C_STR_WRAP(0) + PP_C_STR_WRAP(7);
-    // Verify transitive pdep invalidation when leaf dependency is redefined.
+    // Hot composed outer macros with >64- and >128-token nested arguments before redefinition.
+    r += PP_C_TRANS_OUTER(v) + PP_C_TRANS_OUTER_PURE(v);
+    r += PP_C_TRANS_OUTER(v + 1) + PP_C_TRANS_OUTER_PURE(v + 1);
+    r += PP_C_TRANS_OUTER(v + 2) + PP_C_TRANS_OUTER_PURE(v + 2);
+    // Verify transitive pdep invalidation when leaf object and function callees are redefined.
 #undef PP_C_OBJ_CONST
 #define PP_C_OBJ_CONST (0x40 + 020)
     r += PP_C_TOP(v + 1);
+#undef PP_C_TRANS_LEAF
+#define PP_C_TRANS_LEAF(a, b) (((a) * 5) - ((b) * 2) + 19)
+    r += PP_C_TRANS_OUTER(v) + PP_C_TRANS_OUTER_PURE(v);
+    r += PP_C_TRANS_OUTER(v + 3) + PP_C_TRANS_OUTER_PURE(v + 3);
+#undef PP_C_WIDE_MAC
+#define PP_C_WIDE_MAC 29
+    r += PP_C_TRANS_OUTER(v + 4);
     return r;
 }
