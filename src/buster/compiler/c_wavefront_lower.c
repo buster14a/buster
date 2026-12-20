@@ -28251,8 +28251,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     bool record_sig = false;
                     bool kr_definition = false;
                     uint32_t po = eng->qfn_pused;
-                    uint32_t* dst_pids = eng->param_ids_ext;
-                    uint32_t* dst_ptys = eng->param_types_ext;
+                    uint32_t* dst_pids;
+                    uint32_t* dst_ptys;
                     if (BUSTER_LIKELY(pk_after == WF_TOK_LBRACE && !ret_fnptr))
                     {
                         if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || po + BUSTER_WF_MAX_PARAMS > BUSTER_WF_MAX_QFN_PARAMS))

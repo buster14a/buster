@@ -590,26 +590,11 @@ static inline __attribute__((always_inline)) bool wf_ty_is_ptr_wide(uint32_t t)
 }
 
 
-static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, uint32_t pointee_size)
+BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
+static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
 {
     uint32_t result;
-    BUSTER_UNUSED(pointee_size);
-    if (BUSTER_LIKELY((base & ~(3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT)) == 0u))
-    {
-        // Plain scalar/float/ldouble target: one pointer level, no fnptr/aggregate/array payload to merge.
-        result = 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) |
-                 (base & (3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT)) |
-                 ((base & 3u) << BUSTER_WF_TY_PELEM_SHIFT) |
-                 ((base & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u);
-    }
-    else if (BUSTER_LIKELY((base & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK)) == 0u &&
-                           (base & BUSTER_WF_TY_STRUCT) != 0u))
-    {
-        // Plain struct or union target: pointer retains its identifier and adds one indirection level.
-        result = 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) |
-                 (base & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
-    }
-    else if (wf_ty_is_fnptr(base))
+    if (wf_ty_is_fnptr(base))
     {
         // Encode extra pointer indirection to a fnptr in bits [0:1] (3=direct fnptr, 2=fnptr*, 1=fnptr**, 0=fnptr***)
         // so `T* (*)(...)` (ptr_depth=2, lo=3) NEVER collides with `T (**)(...)` (ptr_depth=1, lo=2)!
@@ -635,6 +620,28 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, u
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
         result = 3u | (bool_pointee ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned;
+    }
+    return result;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, uint32_t pointee_size)
+{
+    uint32_t result;
+    BUSTER_UNUSED(pointee_size);
+    if (BUSTER_LIKELY((base & BUSTER_WF_TY_STRUCT) != 0u
+                          ? (base & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK)) == 0u
+                          : (base & ~(3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT)) == 0u))
+    {
+        // Plain scalar, float, ldouble or struct/union target: one pointer level, no fnptr/array payload.
+        const uint32_t low = base & (3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT);
+        result = 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) | low |
+                 ((low & 3u) << BUSTER_WF_TY_PELEM_SHIFT) |
+                 ((low & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u) |
+                 (base & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
+    }
+    else
+    {
+        result = wf_ty_ptr_slow_cold(base);
     }
     return result;
 }

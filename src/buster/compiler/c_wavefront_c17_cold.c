@@ -3039,7 +3039,6 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
             ht[slot] = (uint16_t)aid;
             eng->arr_ht_slots[aid] = (uint16_t)slot;
             result = wf_ty_fnptr_word(aid);
-            done = true;
         }
         if (sig_idx != 0u && eng->fn_sigs[sig_idx].nparams <= BUSTER_WF_SIG_INLINE_PARAMS)
         {
