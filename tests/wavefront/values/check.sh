@@ -120,6 +120,11 @@
 # global/static/local initializers and prototyped calls, at every tile target too.
 # bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 # pointer target or bit-field to 0 or 1 (#5563, #5593).
+# expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
+# lvalue conversion, integer promotions, usual arithmetic conversions, pointer/array/function typing, casts, shifts,
+# comparisons, conditionals, comma, calls, member access and string literals. declarator_types.c checks function
+# definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
+# array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 # brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
@@ -153,11 +158,13 @@ counter_args
 counter_if
 def_burst
 def_burst_crlf
+declarator_types
 dense
 digraph
 elide
 esc_range
 expr_depth
+expr_type
 float_init
 fn_designator
 fold64
@@ -231,12 +238,14 @@ counter_if
 decl_list
 def_burst
 def_burst_crlf
+declarator_types
 dense
 digraph
 elide
 enum_scope
 enum_type
 expr_depth
+expr_type
 float_init
 fn_designator
 fold64
