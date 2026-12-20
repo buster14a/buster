@@ -136,6 +136,37 @@ that marker preserves the unfinished preparation under `preparations/` and
 allows a clean preparation attempt. A missing marker after any accepted
 block is treated as damage and cannot discard that evidence to start over.
 
+### Publication boundary
+
+`tools/ci/campaign-worker.c`'s `publish_file` publishes the temporary
+preparation files written by `prepare_tree` and `save_campaign`
+(`specification.json`, `contract.json`, `prepared.json`,
+`prepared.sha256` and `prepared.complete`) without spawning a child process
+or helper executable. The former `cmp` child is replaced by an in-process
+comparison:
+
+- An absent destination is published by hard-linking the temporary file to
+  the destination and unlinking the temporary. `link` refuses an existing
+  destination, so this never overwrites a published file.
+- An existing destination is compared with the temporary by an in-process,
+  bounded streaming comparison using 64 KiB blocks. Empty files, files that
+  span several blocks and partial final blocks are compared byte for byte.
+  Identical bytes unlink the temporary and leave the destination's bytes,
+  inode and mode untouched.
+- Different bytes leave both files untouched, write
+  `campaign: TEMPORARY DESTINATION differ: byte N` to stderr, and exit 1.
+  An open or read failure leaves both files untouched, writes
+  `campaign: PATH: STRERROR` to stderr, and exits 2. An absent destination
+  whose temporary cannot be linked retains the existing exit 1 behaviour.
+- This boundary changes only the publication comparison; permissions policy,
+  cryptographic checks and the worker's other external commands are unchanged.
+
+`tests/ci/campaign-publication.c` runs empty, short and multi-block
+publication cases and a child-creation guard around every publication call;
+it can also be invoked directly as `campaign-publication publish TEMPORARY
+DESTINATION` for syscall tracing. The existing `campaign-transport` fixture
+compiles and runs it.
+
 Preparation currently uses the existing native build barrier once. The
 optional `measurement_bundle=qualify` path from #2035 prepares a hosted bundle
 before requesting the hardware runner, then compares it against the campaign's
@@ -247,6 +278,7 @@ build/campaign finish CONTRACT STATE BLOCK ATTEMPT OUTCOMES_JSON
 build/campaign report CONTRACT STATE
 
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-run.c -o /tmp/campaign-fixtures && /tmp/campaign-fixtures
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-publication.c -o /tmp/campaign-publication-fixture && /tmp/campaign-publication-fixture
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/campaign-transport.c -o /tmp/campaign-transport-test && /tmp/campaign-transport-test
 cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/changes.c -o build/changes
 build/changes --self-test
@@ -262,7 +294,8 @@ The selector fixtures pin every measurement case, its original guard,
 supervision, sequential matrix and hosted collector. Nightly fixtures cover
 every record format, all required jobs, window refusal, real hardware end
 times, rerun inheritance boundaries and a version 1 ledger carried forward;
-the transport fixture covers a case's move.
+the transport fixture covers a case's move and the childless publication
+fixture.
 
 The full Benchpress qualification accepted all ten blocks with 73 executed
 cases and five selector skips. The ledger charged 1,448.710 of 1,500 seconds.

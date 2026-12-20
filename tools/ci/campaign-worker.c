@@ -442,6 +442,138 @@ static bool same_file(const char* left, const char* right)
     return same;
 }
 
+#define BUSTER_CAMPAIGN_COMPARE_BLOCK 65536u
+
+typedef struct FileComparison FileComparison;
+struct FileComparison
+{
+    int status;
+    uint64_t difference;
+    int error;
+    const char* error_path;
+};
+
+static int open_for_comparison(const char* path)
+{
+    int descriptor;
+    do
+    {
+        descriptor = open(path, O_RDONLY | O_CLOEXEC);
+    }
+    while (descriptor < 0 && errno == EINTR);
+    return descriptor;
+}
+
+static bool read_comparison_block(int descriptor, unsigned char* buffer, size_t capacity, size_t* count, int* error)
+{
+    size_t filled = 0;
+    bool ok = true;
+    while (ok && filled < capacity)
+    {
+        ssize_t got = read(descriptor, buffer + filled, capacity - filled);
+        if (got > 0)
+        {
+            filled += (size_t)got;
+        }
+        else if (got == 0)
+        {
+            break;
+        }
+        else if (errno != EINTR)
+        {
+            ok = false;
+            *error = errno;
+        }
+    }
+    *count = filled;
+    return ok;
+}
+
+static FileComparison compare_file_bytes(const char* left, const char* right)
+{
+    FileComparison result = { 0 };
+    int left_descriptor = open_for_comparison(left);
+    int right_descriptor = -1;
+    if (left_descriptor < 0)
+    {
+        result.status = 2;
+        result.error = errno;
+        result.error_path = left;
+    }
+    else
+    {
+        right_descriptor = open_for_comparison(right);
+        if (right_descriptor < 0)
+        {
+            result.status = 2;
+            result.error = errno;
+            result.error_path = right;
+        }
+    }
+    unsigned char left_buffer[BUSTER_CAMPAIGN_COMPARE_BLOCK];
+    unsigned char right_buffer[BUSTER_CAMPAIGN_COMPARE_BLOCK];
+    uint64_t offset = 0;
+    while (result.status == 0)
+    {
+        size_t left_count = 0;
+        size_t right_count = 0;
+        int error = 0;
+        bool left_ok = read_comparison_block(left_descriptor, left_buffer, sizeof(left_buffer), &left_count, &error);
+        if (!left_ok)
+        {
+            result.status = 2;
+            result.error = error;
+            result.error_path = left;
+        }
+        else
+        {
+            bool right_ok = read_comparison_block(right_descriptor, right_buffer, sizeof(right_buffer), &right_count, &error);
+            if (!right_ok)
+            {
+                result.status = 2;
+                result.error = error;
+                result.error_path = right;
+            }
+            else
+            {
+                size_t common = left_count < right_count ? left_count : right_count;
+                if (memcmp(left_buffer, right_buffer, common) != 0)
+                {
+                    size_t position = 0;
+                    while (left_buffer[position] == right_buffer[position])
+                    {
+                        position += 1;
+                    }
+                    result.status = 1;
+                    result.difference = offset + (uint64_t)position;
+                }
+                else if (left_count != right_count)
+                {
+                    result.status = 1;
+                    result.difference = offset + (uint64_t)common;
+                }
+                else if (left_count == 0)
+                {
+                    break;
+                }
+                else
+                {
+                    offset += (uint64_t)left_count;
+                }
+            }
+        }
+    }
+    if (left_descriptor >= 0)
+    {
+        (void)close(left_descriptor);
+    }
+    if (right_descriptor >= 0)
+    {
+        (void)close(right_descriptor);
+    }
+    return result;
+}
+
 static bool hash_file(const char* path, char hex[65])
 {
     char* arguments[] = { "sha256sum", (char*)path, NULL };
@@ -522,11 +654,19 @@ static void publish_file(const char* temporary, const char* destination)
 {
     if (exists_path(destination))
     {
-        char* arguments[] = { "cmp", "--", (char*)temporary, (char*)destination, NULL };
-        int status = run_argv(arguments, NULL, NULL, NULL);
-        if (status != 0)
+        FileComparison comparison = compare_file_bytes(temporary, destination);
+        if (comparison.status == 1)
         {
-            fail_status(status);
+            fprintf(stderr, "campaign: %s %s differ: byte %llu\n", temporary, destination,
+                    (unsigned long long)(comparison.difference + 1));
+            fail_status(1);
+        }
+        if (comparison.status != 0)
+        {
+            fprintf(stderr, "campaign: %s: %s\n",
+                    comparison.error_path != NULL ? comparison.error_path : temporary,
+                    strerror(comparison.error));
+            fail_status(comparison.status);
         }
         if (unlink(temporary) != 0)
         {
