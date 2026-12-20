@@ -140,10 +140,17 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc)
         {
-            iters = (uint32_t)strtoul(argv[++i], NULL, 10);
-            if (iters == 0u)
+            const char* const is = argv[++i];
+            char* end = NULL;
+            const unsigned long v = strtoul(is, &end, 10);
+            if (is[0] == '\0' || end == NULL || *end != '\0' || v == 0ul || v > 1000000ul)
             {
-                iters = 1u;
+                fprintf(stderr, "wf_opt_b2_test: invalid --iters '%s' (expected 1..1000000)\n", is);
+                arg_ok = false;
+            }
+            else
+            {
+                iters = (uint32_t)v;
             }
         }
         else if (strcmp(argv[i], "--only-fn") == 0 && i + 1 < argc)
@@ -175,9 +182,32 @@ int main(int argc, char** argv)
 
     if (arg_ok && dump_path == NULL)
     {
-        fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all] "
+        fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all|ra] "
                         "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] [--quiet]\n");
         arg_ok = false;
+    }
+    if (arg_ok && dump_mop_path != NULL)
+    {
+        if (dump_mop_path[0] == '\0')
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop requires a non-empty output path\n");
+            arg_ok = false;
+        }
+        else if (load_only)
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop is incompatible with --load-only\n");
+            arg_ok = false;
+        }
+        else if ((kernel_mask & WF_B2_K_RA) == 0u)
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop requires --kernel all or ra\n");
+            arg_ok = false;
+        }
+        else if (iters != 1u)
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop is incompatible with --iters %u (requires --iters 1)\n", iters);
+            arg_ok = false;
+        }
     }
 
     size_t bin_len = 0u;
@@ -246,7 +276,7 @@ int main(int argc, char** argv)
 
                 WfOptMopDumpWriter mop_wr;
                 bool writing_mop = false;
-                if (dump_mop_path != NULL && (kernel_mask & WF_B2_K_RA) != 0u)
+                if (dump_mop_path != NULL)
                 {
                     writing_mop = wf_b2_mop_writer_begin(&mop_wr, &mod);
                     all_ok = writing_mop;
@@ -320,7 +350,11 @@ int main(int argc, char** argv)
                     {
                         size_t wbytes = 0u;
                         all_ok = wf_b2_mop_writer_finish(&mop_wr, dump_mop_path, &wbytes);
-                        if (all_ok && !quiet)
+                        if (!all_ok)
+                        {
+                            fprintf(stderr, "wf_opt_b2_test: failed to write WFMOP1 '%s'\n", dump_mop_path);
+                        }
+                        else if (!quiet)
                         {
                             printf("dumped WFMOP1 -> %s (%zu B)\n", dump_mop_path, wbytes);
                         }
@@ -335,7 +369,7 @@ int main(int argc, char** argv)
             {
                 WfOptMopDumpWriter mop_wr;
                 bool writing_mop = false;
-                if (dump_mop_path != NULL && (kernel_mask & WF_B2_K_RA) != 0u && iters == 1u)
+                if (dump_mop_path != NULL)
                 {
                     writing_mop = wf_b2_mop_writer_begin(&mop_wr, &mod);
                     all_ok = writing_mop;
@@ -375,7 +409,11 @@ int main(int argc, char** argv)
                 {
                     size_t wbytes = 0u;
                     all_ok = wf_b2_mop_writer_finish(&mop_wr, dump_mop_path, &wbytes);
-                    if (all_ok && !quiet)
+                    if (!all_ok)
+                    {
+                        fprintf(stderr, "wf_opt_b2_test: failed to write WFMOP1 '%s'\n", dump_mop_path);
+                    }
+                    else if (!quiet)
                     {
                         printf("dumped WFMOP1 -> %s (%zu B)\n", dump_mop_path, wbytes);
                     }

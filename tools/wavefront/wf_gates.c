@@ -1210,7 +1210,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     const bool self_later = wf_gate_selected(cfg, "self");
     const bool san_later = wf_gate_selected(cfg, "san");
     const bool b1_later = self_later || wf_gate_selected(cfg, "ctest") || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua") || san_later;
-    const bool b2_later = wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua");
+    const bool b2_later = self_later || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua");
     const bool ld_later = wf_gate_selected(cfg, "ctest") || wf_gate_selected(cfg, "sqlite") || wf_gate_selected(cfg, "lua") ||
                           wf_gate_selected(cfg, "rad") || wf_gate_selected(cfg, "san");
     for (uint32_t i = 0u; i < 15u; i += 1u)
@@ -1584,12 +1584,140 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
     return ok;
 }
 
+static bool wf_gate_self_opt_b2(const WfGateCfg* cfg)
+{
+    bool ok = true;
+    char src[PATH_MAX], wfir[PATH_MAX], log[PATH_MAX], mop_nv[PATH_MAX], mop_v[PATH_MAX], mop_bad[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/self_opt_b2_cli.c", cfg->tmp_dir);
+    snprintf(wfir, sizeof(wfir), "%s/self_opt_b2_cli.wfir", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/self_opt_b2_cli.log", cfg->tmp_dir);
+    snprintf(mop_nv, sizeof(mop_nv), "%s/self_opt_b2_nv.wfmop", cfg->tmp_dir);
+    snprintf(mop_v, sizeof(mop_v), "%s/self_opt_b2_v.wfmop", cfg->tmp_dir);
+    snprintf(mop_bad, sizeof(mop_bad), "%s/self_opt_b2_bad.wfmop", cfg->tmp_dir);
+
+    if (!wf_write_text(src, "int b2_add(int a, int b) { return a + b; }\n"))
+    {
+        fprintf(stderr, "[self] FAIL: cannot write %s\n", src);
+        ok = false;
+    }
+    if (ok)
+    {
+        char* av_b1[] = { (char*)cfg->wf_opt_b1_test_bin, "--file", src, "--dump-bin", wfir, NULL };
+        if (wf_run_proc(av_b1, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 || !wf_path_exists(wfir))
+        {
+            fprintf(stderr, "[self] FAIL: wf_opt_b1_test failed to dump self_opt_b2_cli.wfir:\n");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
+
+    // Incompatible --dump-mop combinations must fail nonzero with diagnostic and create no output file.
+    static const struct
+    {
+        const char* label;
+        const char* a0;
+        const char* a1;
+        const char* a2;
+    } neg_cases[7] = {
+        { "--load-only", "--load-only", NULL, NULL },
+        { "--kernel live", "--kernel", "live", NULL },
+        { "--kernel match", "--kernel", "match", NULL },
+        { "--kernel live --verify", "--kernel", "live", "--verify" },
+        { "--kernel match --verify", "--kernel", "match", "--verify" },
+        { "--iters 2", "--iters", "2", NULL },
+        { "--verify --iters 2", "--iters", "2", "--verify" },
+    };
+    for (uint32_t ci = 0u; ok && ci < 7u; ci += 1u)
+    {
+        (void)unlink(mop_bad);
+        char* av[12];
+        uint32_t k = 0u;
+        av[k++] = (char*)cfg->wf_opt_b2_test_bin;
+        av[k++] = "--dump";
+        av[k++] = wfir;
+        av[k++] = (char*)neg_cases[ci].a0;
+        if (neg_cases[ci].a1 != NULL)
+        {
+            av[k++] = (char*)neg_cases[ci].a1;
+        }
+        if (neg_cases[ci].a2 != NULL)
+        {
+            av[k++] = (char*)neg_cases[ci].a2;
+        }
+        av[k++] = "--dump-mop";
+        av[k++] = mop_bad;
+        av[k] = NULL;
+        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+        char text[1024];
+        size_t n = 0u;
+        FILE* const fp = fopen(log, "rb");
+        if (fp != NULL)
+        {
+            n = fread(text, 1u, sizeof(text) - 1u, fp);
+            fclose(fp);
+        }
+        text[n] = '\0';
+        if (rc == 0 || wf_path_exists(mop_bad) || strstr(text, "--dump-mop") == NULL)
+        {
+            fprintf(stderr, "[self] FAIL: wf_opt_b2_test --dump-mop with %s must exit nonzero with no file (rc=%d):\n",
+                    neg_cases[ci].label, rc);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
+
+    // Valid --dump-mop exports (both non-verifying and --verify) must write identical valid WFMOP1 headers.
+    if (ok)
+    {
+        (void)unlink(mop_nv);
+        (void)unlink(mop_v);
+        char* av_nv[] = { (char*)cfg->wf_opt_b2_test_bin, "--dump", wfir, "--dump-mop", mop_nv, "--quiet", NULL };
+        char* av_v[] = { (char*)cfg->wf_opt_b2_test_bin, "--dump", wfir, "--verify", "--dump-mop", mop_v, "--quiet", NULL };
+        if (wf_run_proc(av_nv, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: wf_opt_b2_test non-verifying --dump-mop export failed:\n");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else if (wf_run_proc(av_v, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: wf_opt_b2_test verifying --dump-mop export failed:\n");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else
+        {
+            unsigned char hdr[8];
+            size_t hlen = 0u;
+            FILE* const fp = fopen(mop_nv, "rb");
+            if (fp != NULL)
+            {
+                hlen = fread(hdr, 1u, sizeof(hdr), fp);
+                fclose(fp);
+            }
+            if (hlen != 8u || memcmp(hdr, "WFMOMOP1", 8u) != 0 || !wf_files_equal(mop_nv, mop_v))
+            {
+                fprintf(stderr, "[self] FAIL: wf_opt_b2_test --dump-mop output missing WFMOMOP1 magic or nv!=verify\n");
+                ok = false;
+            }
+        }
+    }
+
+    (void)unlink(src);
+    (void)unlink(wfir);
+    (void)unlink(mop_nv);
+    (void)unlink(mop_v);
+    (void)unlink(mop_bad);
+    return ok;
+}
+
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     const bool opt_test_built = wf_build_wait(cfg, 7u);
     const bool opt_ir_test_built = wf_build_wait(cfg, 9u);
     const bool opt_b1_test_built = wf_build_wait(cfg, 11u);
-    bool ok = opt_test_built && opt_ir_test_built && opt_b1_test_built;
+    const bool opt_b2_test_built = wf_build_wait(cfg, 13u);
+    bool ok = opt_test_built && opt_ir_test_built && opt_b1_test_built && opt_b2_test_built;
     // --test, wf_opt_test, wf_opt_ir_test, wf_opt_b1_test and the fixture scripts are independent (each script works in its own mktemp -d),
     // so they run at once and are reported in this order (#5466, #5522, #5523, #5524).
     static const struct
@@ -1656,9 +1784,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const bool skip = (i == 6u && !opt_test_built) || (i == 7u && !opt_ir_test_built) || (i == 8u && !opt_b1_test_built);
         pid[i] = skip ? -1 : wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
     }
-    // The include and --wf-opt dispatch fixtures run in this process meanwhile.
+    // The include, --wf-opt dispatch, and B2 --dump-mop CLI fixtures run in this process meanwhile.
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
+    const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) : false;
     for (uint32_t i = 0u; i < 9u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
@@ -1699,8 +1828,12 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             printf("  [self] --wf-opt sibling dispatch & Fallback Compatibility Contract negative refusals PASS\n");
         }
+        if (i == 8u && opt_b2_ok)
+        {
+            printf("  [self] M1b Opt-2.3 (#5523) B2 --dump-mop CLI validation (7 rejected combinations + nv==verify WFMOMOP1 export) PASS\n");
+        }
     }
-    return ok && include_ok && opt_ok;
+    return ok && include_ok && opt_ok && opt_b2_ok;
 }
 
 // ---------------------------------------------------------------------------
