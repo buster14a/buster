@@ -28,6 +28,9 @@ double ld_g_d = 1.5L;
 float ld_g_f = 0.1L;
 static long double ld_g_s = 0.1L + 0.2L * 3;
 struct LdRec ld_g_rec = {7, 0.1L, 0.1L};
+int ld_g_cmp = 0.1L == 0.1;
+long double ld_g_cond = 0.1L > 0.2L ? 1.5L : 2.5L;
+long double ld_g_math = 1.0L / 3 + 0.1L * 30;
 
 long double ld_lit_15(void) { return 1.5L; }
 long double ld_lit_01(void) { return 0.1L; }
@@ -47,6 +50,9 @@ long double ld_global_s(void) { return ld_g_s; }
 double ld_global_d(void) { return ld_g_d; }
 float ld_global_f(void) { return ld_g_f; }
 long double ld_global_rec_x(void) { return ld_g_rec.x; }
+int ld_global_cmp(void) { return ld_g_cmp; }
+long double ld_global_cond(void) { return ld_g_cond; }
+long double ld_global_math(void) { return ld_g_math; }
 double ld_global_rec_d(void) { return ld_g_rec.d; }
 int ld_global_rec_i(void) { return ld_g_rec.i; }
 
