@@ -725,7 +725,7 @@ static void collect_tests(void)
     {
         fail_fixture("wrong requested campaign passed");
     }
-    printf("Campaign transport: native mode, source closure, preparation restart/reuse, protected accepted evidence, calendar identity, moves and complete/partial/tampered artifact fixtures passed.\n");
+    printf("Campaign transport: native mode, source closure, preparation restart/reuse, protected accepted evidence, calendar identity, moves, complete/partial/tampered artifact and childless publication fixtures passed.\n");
 }
 
 int main(void)
@@ -764,6 +764,9 @@ int main(void)
         "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \"$root/tools/ci/campaign-worker.c\" -o \"$worker\"");
     must_sh("compile campaign step",
         "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \"$root/tools/ci/campaign-step.c\" -o \"$campaign_step\"");
+    must_sh("compile publication fixture",
+        "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \"$root/tests/ci/campaign-publication.c\" -o \"$temporary/campaign-publication\"");
+    must_sh("run publication fixture", "\"$temporary/campaign-publication\"");
     prepare_tree_test();
     calendar_identity_test();
     collect_tests();
