@@ -892,6 +892,8 @@ static const RuntimeLinkerName runtime_linker_names[] = {
     // gives a runtime's definition of either to the linker (bind_data_start_linker).
     { "__data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
     { "data_start", BUSTER_RUNTIME_EXECUTABLE_KINDS },
+    // The gnu2 TLS descriptor module base: a local hidden TLS symbol at the start of the module's TLS segment.
+    { "_TLS_MODULE_BASE_", BUSTER_RUNTIME_EVERY_KIND },
 };
 
 // Whether the name is one of the names the linker of a runtime of `kind` defines.

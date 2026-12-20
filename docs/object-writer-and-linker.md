@@ -515,6 +515,10 @@ relocation, and an executable's patch kernel derives its arithmetic from it:
 | `GOTTPOFF` | `mov` or `add r64, [rip + x@gottpoff]` (initial-exec) | `R_X86_64_GOTTPOFF` | G + A − P, with a `TPOFF64` for the slot |
 | `ABS64` | 8 bytes of data, or `movabs`'s imm64 | `R_X86_64_64` | S + A, and in a PIE a relative relocation (a symbolic one for an import) |
 | `PC64` | 8 bytes of data (unwind tables) | `R_X86_64_PC64` | S + A − P |
+| `GOTPC32`, `GOTPC64` | the medium and large PIC models' GOT-relative accesses, 4 or 8 bytes | `R_X86_64_GOTPC32`, `R_X86_64_GOTPC64` | G + GOT + A − P |
+| `GOT64` | 8 bytes, a GOT slot's offset from the GOT's base | `R_X86_64_GOT64` | 8·slot + A, a link-time constant needing no relocation |
+| `GOTOFF64`, `PLTOFF64` | 8 bytes, an address's offset from the GOT's base | `R_X86_64_GOTOFF64`, `R_X86_64_PLTOFF64` | S + A − GOT, L + A − GOT |
+| `GOTPC32_TLSDESC`, `TLSDESC_CALL` | a gnu2 TLS descriptor access, its descriptor pair as TLSGD's pair | `R_X86_64_GOTPC32_TLSDESC`, `R_X86_64_TLSDESC_CALL` | G + A − P, or local-exec in an executable (see "Relaxation") |
 | `ABS32`, `ABS32S` | 4 bytes: data, an imm32 or a disp32, non-PIE only | `R_X86_64_32`, `R_X86_64_32S` | S + A, zero- or sign-extension checked |
 | `SIZE32`, `SIZE64` | 4 or 8 bytes: data, an imm32 or an imm64 | `R_X86_64_SIZE32`, `R_X86_64_SIZE64` | the size of S + A |
 | `TPOFF64`, `DTPOFF64` | 8 bytes: `movabs`'s imm64 (`movabs $x@tpoff`) or data (DWARF's `.quad x@dtpoff`); the importer's and the assembler's only (#1115) | `R_X86_64_TPOFF64`, `R_X86_64_DTPOFF64` | `TPOFF32`'s and `DTPOFF32`'s values in 8 bytes; a shared library refuses `TPOFF64` and takes `DTPOFF64` as its module's offset, as `DTPOFF32` |
@@ -1573,7 +1577,23 @@ cost of the feature, not a throughput improvement. Raw logs remain at
   PIE ("GOT relaxation in every executable"), and its target gets no slot
   from it: the GOT keeps the dynamic symbols' slots (`GLOB_DAT`), those of
   the image's symbols that `GOTPCREL` reads (RELATIVE), and the
-  thread-locals' offsets that initial-exec accesses read.
+  thread-locals' offsets that initial-exec accesses read. A gnu2 TLS
+  descriptor access (`lea x@tlsdesc(%rip), %rax; call *x@tlscall(%rax)`) to
+  the image's own TLS symbol or the linker's `_TLS_MODULE_BASE_` relaxes in
+  an executable to `mov $imm32, %rax; xchg %ax, %ax`, the immediate 0 for the
+  module base and TPOFF for a symbol; a shared library writes a symbol-less
+  `R_X86_64_TLSDESC` with addend 0 for `_TLS_MODULE_BASE_` (a local hidden
+  TLS symbol at the TLS segment's start), and names a dynamic symbol.
+- **Position-dependent executables' canonical PLT entries.** An imported
+  function that a `PC32`, `PC64`, `ABS32`, `ABS32S` or non-writable `ABS64`
+  fixup reaches gets a PLT stub and is exported in `.gnu.hash` as an undefined
+  `.dynsym` symbol whose value is the stub's address and whose size is 0 (and
+  the same in `.symtab`); its GOT slot is `R_X86_64_JUMP_SLOT`, so a PLT
+  lookup skips the executable's own value while other lookups (such as the
+  library's `GLOB_DAT`) bind to the stub. Its non-writable `ABS64` fields hold
+  the stub's address, with no relocation; a writable `ABS64` field takes
+  `R_X86_64_64` against the symbol, and a writable `ABS64` alone needs no
+  canonical entry.
 - **Stubs.** A `CALL` to a dynamic symbol (GCC 13's `crtbeginS.o` calls
   `__cxa_finalize` so, where GCC 16's reads the slot itself) goes to a stub
   in `.plt.got`, `jmp [rip + slot]` and a two-byte nop, GNU ld's form for a
@@ -2403,10 +2423,11 @@ pc-relative, the count, and a table of `(initial location, FDE)` pairs from
 the header's address, sorted by initial location, which unwinders search
 (libgcc finds it through `dl_iterate_phdr`). An atom's records must be ones
 the header can index: CIEs of a `z` augmentation with `R`, `P`, `L` or `S`,
-FDE pointers pc-relative `sdata4` (GCC's and clang's for every x86-64 CIE),
-and FDEs that point back to one of the atom's CIEs (eight at most, which a
-compiler's object never reaches), each `pc_begin` a `PC32` fixup's field.
-Other records fail the link (`EXECUTABLE_ERROR_UNWIND`, naming the atom), and
+FDE pointers pc-relative `sdata4` or `sdata8` (the large code model's), and
+FDEs that point back to one of the atom's CIEs (eight at most, which a
+compiler's object never reaches), each `pc_begin` a `PC32` (or `PC64` for
+`sdata8`) fixup's field; the header's table entries remain 32-bit. Other
+records fail the link (`EXECUTABLE_ERROR_UNWIND`, naming the atom), and
 so does an initial location farther from the header than an int32 reaches,
 which GNU ld and lld refuse too.
 
@@ -3403,17 +3424,19 @@ composition or external-linker oracle for the refusal policy.
 #### Foreign COMDAT unwind pruning
 
 `foreign_unwind.c` filters an object's `.eh_frame` while the original
-section ownership is still available. A unique `R_X86_64_PC32` relocation
-at the FDE's initial-address field identifies its original code section.
+section ownership is still available. A unique `R_X86_64_PC32` (or `PC64`)
+relocation at the FDE's initial-address field identifies its original code
+section.
 The selected section-to-atom map decides whether that FDE survives. A
 canonical symbol with the same name in a winning COMDAT group cannot keep
 the losing group's FDE alive. The pass also drops CIEs no retained FDE uses;
 deduplicating compatible live CIEs is a separate pass.
 
 The supported input is DWARF32 CIE version 1 or 3 with `zR`/`zPLR` augmentation
-and the optional signal-frame marker, and PC-relative signed four-byte FDE
-addresses. Personalities and LSDAs can use fixed absolute four/eight-byte
-or PC-relative four-byte pointers, including indirect pointers. Their
+and the optional signal-frame marker, and PC-relative signed four- or
+eight-byte FDE addresses. Personalities and LSDAs can use fixed absolute
+four/eight-byte or PC-relative four-byte pointers, including indirect
+pointers. Their
 relocations follow the owning record; they do not decide code liveness.
 Unsupported encodings, missing or ambiguous ownership, overlapping fields
 and malformed records are refused before the executable is written.

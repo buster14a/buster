@@ -2,12 +2,12 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Prune an object's .eh_frame before canonical symbol resolution loses COMDAT ownership. Include after foreign.c,
-// import.c and executable.c. A unique PC32 relocation at FDE+8 identifies its original target section. The caller's
+// import.c and executable.c. A unique PC32 or PC64 relocation at FDE+8 identifies its original target section. The caller's
 // original-section -> kept-atom map decides which FDEs survive; only CIEs used by those FDEs survive. Other fields,
 // including personalities and LSDAs, follow their owning record, never decide its liveness. Input bytes, symbols,
 // relocations and section maps remain unchanged. Output bytes, relocations and interval maps belong to the arena.
 //
-// The supported records are the writer's DWARF32 zR/zPLR family, with PC-relative sdata4 FDE addresses. Personalities
+// The supported records are the writer's DWARF32 zR/zPLR family, with PC-relative sdata4 or sdata8 FDE addresses. Personalities
 // and LSDAs support fixed absolute 4/8-byte pointers or PC-relative 4-byte pointers, optionally indirect. Unsupported
 // encodings, ambiguous ownership, overlapping fields and malformed records fail before publishing output. Variable
 // record parsing is shared; bounded relocation classification and output transposition have exact/vector twins.
@@ -92,6 +92,8 @@ struct ForeignUnwindState
     uint32_t pc;
     uint8_t lsda;
     uint8_t auxiliary_encoding;
+    // The CIE's FDE pointer width: 4 for pcrel sdata4, 8 for the large code model's pcrel sdata8.
+    uint8_t fde_width;
     bool kept;
     bool auxiliary_relocated;
 };
@@ -169,6 +171,7 @@ static ForeignUnwindError foreign_unwind_cie(const uint8_t* bytes, ForeignUnwind
     uint32_t seen = 0;
     bool supported = true;
     state->lsda = 0xff;
+    state->fde_width = 0;
     for (uint64_t a = augmentation + 1; valid && supported && bytes[a] != 0; a += 1)
     {
         const uint8_t letter = bytes[a];
@@ -182,7 +185,10 @@ static ForeignUnwindError foreign_unwind_cie(const uint8_t* bytes, ForeignUnwind
             position += 1;
             if (letter == 'R')
             {
-                supported = encoding == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4;
+                const bool narrow = encoding == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4;
+                const bool wide = encoding == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8;
+                supported = narrow || wide;
+                state->fde_width = wide ? 8 : narrow ? 4 : 0;
             }
             else if (letter == 'L')
             {
@@ -296,6 +302,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
     uint32_t last_cie_index = UINT32_MAX;
     uint8_t last_cie_lsda = 0xff;
     uint8_t last_cie_aux_width = 0;
+    uint8_t last_cie_fde_width = 0;
     while (result.error == FOREIGN_UNWIND_ERROR_NONE && offset < input->bytes.length)
     {
         const uint64_t left = input->bytes.length - offset;
@@ -360,6 +367,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
                 last_cie_index = r;
                 last_cie_lsda = states[r].lsda;
                 last_cie_aux_width = last_cie_lsda == 0xff ? 0 : (uint8_t)foreign_unwind_pointer_width(last_cie_lsda);
+                last_cie_fde_width = states[r].fde_width;
                 if (result.error != FOREIGN_UNWIND_ERROR_NONE)
                 {
                     result.offset = offset;
@@ -372,24 +380,28 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
                 uint32_t parent = last_cie_index;
                 uint8_t encoding = last_cie_lsda;
                 uint8_t aux_width = last_cie_aux_width;
+                uint8_t fde_width = last_cie_fde_width;
                 if (BUSTER_LIKELY(cie == last_cie_offset && last_cie_index < r))
                 {
-                    valid = length >= 13;
+                    valid = length >= 13 + (fde_width == 8 ? 8 : 0);
                 }
                 else
                 {
                     ForeignUnwind prefix = built;
                     prefix.record_count = r;
                     parent = foreign_unwind_record_at(&prefix, cie);
-                    valid = parent < r && scratch_records[parent].old_offset == cie && scratch_records[parent].kind == FOREIGN_UNWIND_CIE && length >= 13;
+                    valid = parent < r && scratch_records[parent].old_offset == cie && scratch_records[parent].kind == FOREIGN_UNWIND_CIE;
                     encoding = valid ? states[parent].lsda : 0xff;
                     aux_width = encoding == 0xff ? 0 : (uint8_t)foreign_unwind_pointer_width(encoding);
+                    fde_width = valid ? states[parent].fde_width : 0;
+                    valid = valid && length >= 13 + (fde_width == 8 ? 8 : 0);
                 }
                 if (valid)
                 {
                     states[r].cie = parent;
+                    states[r].fde_width = fde_width;
                     record->cie_offset = cie;
-                    uint64_t position = offset + 16;
+                    uint64_t position = offset + 8 + 2 * (uint64_t)fde_width;
                     uint64_t augmentation = 0;
                     const uint64_t end = offset + record->length;
                     if (BUSTER_LIKELY(position < end && bytes[position] < 0x80))
@@ -470,7 +482,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
         memcpy(&r_offset, (const char*)input->relocations + (uint64_t)i * sizeof(Elf64_Rela), sizeof(r_offset));
         memcpy(&r_info, (const char*)input->relocations + (uint64_t)i * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_info), sizeof(r_info));
         const uint32_t type = ELF64_R_TYPE(r_info);
-        const uint64_t width = type == R_X86_64_NONE ? 0 : type == R_X86_64_64 ? 8 :
+        const uint64_t width = type == R_X86_64_NONE ? 0 : type == R_X86_64_64 || type == R_X86_64_PC64 ? 8 :
                                type == R_X86_64_PC32 || type == R_X86_64_32 || type == R_X86_64_32S ? 4 : UINT64_MAX;
         owners[i] = UINT32_MAX;
         if (width != 0)
@@ -526,8 +538,8 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
                         memcpy(&section, input->symbols->extended.pointer + (uint64_t)symbol * sizeof(uint32_t), sizeof(section));
                         indexed = true;
                     }
-                    valid = type == R_X86_64_PC32 && state->pc == 0 && indexed && section != SHN_UNDEF && section < input->section_count &&
-                            (section < SHN_LORESERVE || raw_shndx == SHN_XINDEX);
+                    valid = type == (state->fde_width == 8 ? R_X86_64_PC64 : R_X86_64_PC32) && state->pc == 0 && indexed && section != SHN_UNDEF &&
+                            section < input->section_count && (section < SHN_LORESERVE || raw_shndx == SHN_XINDEX);
                     if (valid)
                     {
                         state->pc = i + 1;
@@ -604,7 +616,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
             const uint32_t i = sorted != 0 ? sorted[at] : at;
             const Elf64_Rela reloc = foreign_unwind_relocation(input, i);
             const uint32_t rtype = ELF64_R_TYPE(reloc.r_info);
-            const uint64_t reloc_width = rtype == R_X86_64_NONE ? 0 : rtype == R_X86_64_64 ? 8 :
+            const uint64_t reloc_width = rtype == R_X86_64_NONE ? 0 : rtype == R_X86_64_64 || rtype == R_X86_64_PC64 ? 8 :
                                          rtype == R_X86_64_PC32 || rtype == R_X86_64_32 || rtype == R_X86_64_32S ? 4 : UINT64_MAX;
             if (reloc_width != 0)
             {
