@@ -4192,51 +4192,35 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
         uint8_t* const own_kind = tile->kind;
         uint32_t* const own_data = tile->data;
 
-        // Pass 1: Emit all non-deferred captured functions in definition order (preserving exact linkage & ordering).
-        for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
+        // Pass 1..3: Emit fallback functions unless capture_only is requested by an optimizing IR builder.
+        if (!opt->cfg.capture_only)
         {
-            WfOptFnDesc* const fn = &s->fns[fi];
-            if ((fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u)
+            // Pass 1: Emit all non-deferred captured functions in definition order (preserving exact linkage & ordering).
+            for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
             {
-                // In unity units, unreferenced plain static non-used functions stay deferred (matching -O0).
-                const bool defer_unity_static = eng->lazy_static_fns &&
-                                                ((fn->flags & BUSTER_WF_OPT_FN_STATIC) != 0u) &&
-                                                ((fn->flags & BUSTER_WF_OPT_FN_KEEP) == 0u) &&
-                                                eng->ident_sym_idx[fn->name_id] == 0u;
-                if (defer_unity_static)
+                WfOptFnDesc* const fn = &s->fns[fi];
+                if ((fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u)
                 {
-                    fn->flags |= BUSTER_WF_OPT_FN_DEFERRED_INLINE;
-                }
-                else
-                {
-                    wf_opt_lower_captured_fallback_fn(eng, fn, own_kind, own_data);
-                }
-            }
-        }
-
-        // Pass 2: Mark alias targets and `used`-declared deferred functions.
-        for (uint32_t ai = 0u; ai < eng->sym_alias_count && !eng->failed; ai += 1u)
-        {
-            const uint32_t tid = eng->sym_aliases[ai].target_id;
-            if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
-            {
-                for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
-                {
-                    if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u)
+                    // In unity units, unreferenced plain static non-used functions stay deferred (matching -O0).
+                    const bool defer_unity_static = eng->lazy_static_fns &&
+                                                    ((fn->flags & BUSTER_WF_OPT_FN_STATIC) != 0u) &&
+                                                    ((fn->flags & BUSTER_WF_OPT_FN_KEEP) == 0u) &&
+                                                    eng->ident_sym_idx[fn->name_id] == 0u;
+                    if (defer_unity_static)
                     {
-                        wf_name_deferred_fn_cold(eng, tid);
-                        break;
+                        fn->flags |= BUSTER_WF_OPT_FN_DEFERRED_INLINE;
+                    }
+                    else
+                    {
+                        wf_opt_lower_captured_fallback_fn(eng, fn, own_kind, own_data);
                     }
                 }
             }
-        }
-        if (eng->keep_fn_count != 0u && !eng->failed)
-        {
-            const bool keep_all = eng->keep_fn_count > 32u;
-            const uint32_t nkeep = keep_all ? s->fn_count : eng->keep_fn_count;
-            for (uint32_t ki = 0u; ki < nkeep; ki += 1u)
+
+            // Pass 2: Mark alias targets and `used`-declared deferred functions.
+            for (uint32_t ai = 0u; ai < eng->sym_alias_count && !eng->failed; ai += 1u)
             {
-                const uint32_t tid = keep_all ? s->fns[ki].name_id : eng->keep_fn_ids[ki];
+                const uint32_t tid = eng->sym_aliases[ai].target_id;
                 if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
                 {
                     for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
@@ -4249,33 +4233,53 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                     }
                 }
             }
-        }
-
-        // Pass 3: Fixpoint worklist over referenced deferred static/inline functions (reverse walk for unity units).
-        bool progress = true;
-        eng->emitting_deferred = true;
-        while (progress && !eng->failed)
-        {
-            progress = false;
-            for (uint32_t it = 0u; it < s->fn_count && !eng->failed; it += 1u)
+            if (eng->keep_fn_count != 0u && !eng->failed)
             {
-                const uint32_t fi = eng->lazy_static_fns ? (s->fn_count - 1u - it) : it;
-                WfOptFnDesc* const fn = &s->fns[fi];
-                if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_EMITTED)) != BUSTER_WF_OPT_FN_DEFERRED_INLINE)
+                const bool keep_all = eng->keep_fn_count > 32u;
+                const uint32_t nkeep = keep_all ? s->fn_count : eng->keep_fn_count;
+                for (uint32_t ki = 0u; ki < nkeep; ki += 1u)
                 {
-                    continue;
-                }
-                const uint32_t sid = eng->ident_sym_idx[fn->name_id];
-                if (sid != 0u && eng->syms[sid].shndx == 0u)
-                {
-                    progress = true;
-                    wf_opt_lower_captured_fallback_fn(eng, fn, own_kind, own_data);
+                    const uint32_t tid = keep_all ? s->fns[ki].name_id : eng->keep_fn_ids[ki];
+                    if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
+                    {
+                        for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
+                        {
+                            if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u)
+                            {
+                                wf_name_deferred_fn_cold(eng, tid);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
+
+            // Pass 3: Fixpoint worklist over referenced deferred static/inline functions (reverse walk for unity units).
+            bool progress = true;
+            eng->emitting_deferred = true;
+            while (progress && !eng->failed)
+            {
+                progress = false;
+                for (uint32_t it = 0u; it < s->fn_count && !eng->failed; it += 1u)
+                {
+                    const uint32_t fi = eng->lazy_static_fns ? (s->fn_count - 1u - it) : it;
+                    WfOptFnDesc* const fn = &s->fns[fi];
+                    if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_EMITTED)) != BUSTER_WF_OPT_FN_DEFERRED_INLINE)
+                    {
+                        continue;
+                    }
+                    const uint32_t sid = eng->ident_sym_idx[fn->name_id];
+                    if (sid != 0u && eng->syms[sid].shndx == 0u)
+                    {
+                        progress = true;
+                        wf_opt_lower_captured_fallback_fn(eng, fn, own_kind, own_data);
+                    }
+                }
+            }
+            eng->emitting_deferred = false;
+            tile->kind = own_kind;
+            tile->data = own_data;
         }
-        eng->emitting_deferred = false;
-        tile->kind = own_kind;
-        tile->data = own_data;
 
         // Finalize capture telemetry stats (Opt-1.2).
         opt->stats.bind_log_entries = s->bind_log_count;

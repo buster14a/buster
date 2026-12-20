@@ -1,0 +1,1068 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Wavefront optimizing path B1 bake-off verification & corpus harness (#5520, #5523 Opt-2.2):
+//   - Part 1: 220/220 c-testsuite single-exec programs (zero fallback, wf_opt_verify + wf_opt_interp == .expected)
+//             + standalone op-family tests (atomics, jump tables, by-value aggregates, volatile, computed goto).
+//   - Part 2: Corpus IR construction, verification & coverage census on sqlite3.c (>=90% + sqlite3VdbeExec + yy_reduce),
+//             Lua 5.4.8 (lua33 + luaV_execute), RAD Debugger (raddbg_main.c), and musl 1.2.5.
+//   - Also dumps canonical textual IR (--dump-fn) and neutral WFIRBIN1 dumps (--dump-bin) for B1 equivalence & B2.
+#define _GNU_SOURCE
+#define BUSTER_WF_ENABLE_TRACE 0
+#define BUSTER_WF_OPT 1
+#define BUSTER_WF_IR_SINK 1
+
+#include <dirent.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <time.h>
+#include <buster/compiler/c_wavefront.c>
+#include <buster/compiler/c_wavefront_opt_ir_text.c>
+#include <buster/compiler/c_wavefront_opt_interp.c>
+#include <buster/compiler/c_wavefront_opt_b1_sink.c>
+#include "wf_cli.c"
+#include "wf_opt_cli.c"
+
+static WfEngine b1_eng;
+static WfOptCtx b1_opt;
+
+static int b1_cmp_strptr(const void* a, const void* b)
+{
+    const char* const sa = *(const char* const*)a;
+    const char* const sb = *(const char* const*)b;
+    return strcmp(sa, sb);
+}
+
+static uint64_t b1_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+static const char* b1_refuse_name(uint8_t r)
+{
+    static const char* const names[WF_B1_REFUSE_COUNT] = {
+        "ok",
+        "oom",
+        "complex_type",
+        "vector_op",
+        "unsupported_builtin",
+        "unsupported_expr",
+        "unsupported_stmt",
+        "addr_taken_ssa",
+        "ssa_finalize",
+        "cap_exceeded",
+    };
+    return r < WF_B1_REFUSE_COUNT ? names[r] : "unknown";
+}
+
+static WfOptCfg b1_default_opt_cfg(void)
+{
+    WfOptCfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.opt_active = true;
+    cfg.opt_level = WF_OPT_O1;
+    cfg.arch = WF_OPT_ARCH_X86_64;
+    cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+    cfg.capture_only = true;
+    return cfg;
+}
+
+static bool b1_log_refusals = false;
+
+static bool b1_skip_finalize = false;
+
+static bool b1_build_unit(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
+{
+    return wf_b1_sink_build_unit_ex(eng, mod, ssa, out_stats, b1_log_refusals, b1_skip_finalize);
+}
+
+static bool b1_read_whole_file(const char* path, char** out_buf, size_t* out_len)
+{
+    bool ok = false;
+    *out_buf = NULL;
+    *out_len = 0u;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        if (fseek(fp, 0, SEEK_END) == 0)
+        {
+            const long sz = ftell(fp);
+            if (sz >= 0 && fseek(fp, 0, SEEK_SET) == 0)
+            {
+                char* const buf = (char*)malloc((size_t)sz + 1u);
+                if (buf != NULL)
+                {
+                    const size_t rd = sz > 0 ? fread(buf, 1u, (size_t)sz, fp) : 0u;
+                    if (rd == (size_t)sz)
+                    {
+                        buf[sz] = '\0';
+                        *out_buf = buf;
+                        *out_len = (size_t)sz;
+                        ok = true;
+                    }
+                    else
+                    {
+                        free(buf);
+                    }
+                }
+            }
+        }
+        fclose(fp);
+    }
+    return ok;
+}
+
+static bool b1_write_whole_file(const char* path, const void* data, size_t len)
+{
+    bool ok = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        const size_t wr = len > 0u ? fwrite(data, 1u, len, fp) : 0u;
+        ok = (wr == len);
+        fclose(fp);
+    }
+    return ok;
+}
+
+static bool b1_find_func_by_name(const WfOptModule* mod, const char* name, uint32_t* out_fi)
+{
+    bool found = false;
+    const size_t nlen = strlen(name);
+    for (uint32_t fi = 0u; fi < mod->func_count; fi += 1u)
+    {
+        const WfOptSymbol* const sym = &mod->syms[mod->funcs[fi].sym_id];
+        if (sym->name_len == nlen && memcmp(mod->str_pool + sym->name_off, name, nlen) == 0)
+        {
+            if (out_fi != NULL)
+            {
+                *out_fi = fi;
+            }
+            found = true;
+            break;
+        }
+    }
+    return found;
+}
+
+static bool b1_run_interp_main(const WfOptModule* mod, WfOptInterpResult* out_res)
+{
+    bool ok = false;
+    memset(out_res, 0, sizeof(*out_res));
+    uint32_t main_fi = UINT32_MAX;
+    if (b1_find_func_by_name(mod, "main", &main_fi))
+    {
+        WfInterpVal args[2];
+        memset(args, 0, sizeof(args));
+        uint32_t argc = 0u;
+        const uint32_t np = mod->funcs[main_fi].param_count;
+        if (np >= 1u)
+        {
+            args[0].ty = WF_IR_TY_I32;
+            args[0].v.u64 = 1u;
+            argc = 1u;
+        }
+        if (np >= 2u)
+        {
+            args[1].ty = WF_IR_TY_PTR;
+            args[1].v.u64 = 0u;
+            argc = 2u;
+        }
+        ok = wf_opt_interp_run(mod, "main", args, argc, UINT64_C(1000000000), out_res);
+    }
+    else
+    {
+        snprintf(out_res->msg, sizeof(out_res->msg), "main function not found in WfOptModule");
+    }
+    return ok;
+}
+
+static bool b1_no_verify = false;
+static bool b1_fe_only = false;
+static bool b1_eng_inited = false;
+static bool b1_close_hdr_fds = false;
+
+static bool b1_compile_and_build_mem(const char* name, const char* src, WfOptModule* mod, WfOptSsaBuilder* ssa,
+                                     WfB1Stats* out_stats)
+{
+    bool ok = false;
+    if (b1_eng_inited)
+    {
+        wf_engine_destroy(&b1_eng);
+        memset(&b1_eng, 0, sizeof(b1_eng));
+        b1_eng_inited = false;
+    }
+    const WfOptCfg cfg = b1_default_opt_cfg();
+    if (wf_engine_init_ex(&b1_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) &&
+        wf_opt_init_cold(&b1_eng, &b1_opt, &cfg))
+    {
+        b1_eng_inited = true;
+        b1_eng.hdr_fd_checked = true;
+        b1_eng.hdr_fd_keep = 0u;
+        const size_t slen = strlen(src);
+        if (wf_load_source_buf_into_slab(&b1_eng, name, (const uint8_t*)src, (uint64_t)slen) &&
+            wf_compile_memory(&b1_eng, false))
+        {
+            ok = b1_build_unit(&b1_eng, mod, ssa, out_stats);
+        }
+    }
+    return ok;
+}
+
+static bool b1_compile_and_build_file(const char* path, char* const* extra_args, uint32_t extra_argc,
+                                      bool unity_lazy_static, WfOptModule* mod, WfOptSsaBuilder* ssa,
+                                      WfB1Stats* out_stats, uint64_t* out_fe_ns, uint64_t* out_b1_ns)
+{
+    bool ok = false;
+    if (b1_eng_inited)
+    {
+        wf_engine_destroy(&b1_eng);
+        memset(&b1_eng, 0, sizeof(b1_eng));
+        b1_eng_inited = false;
+    }
+    const WfOptCfg cfg = b1_default_opt_cfg();
+
+    WfCli cli;
+    memset(&cli, 0, sizeof(cli));
+    cli.tool = "wf_opt_b1_test";
+    char* argv_copy[128];
+    uint32_t ac = 0u;
+    argv_copy[ac++] = (char*)"wf_opt_b1_test";
+    for (uint32_t i = 0u; i < extra_argc && ac + 2u < 128u; i += 1u)
+    {
+        argv_copy[ac++] = extra_args[i];
+    }
+    argv_copy[ac++] = (char*)path;
+    argv_copy[ac] = NULL;
+    cli.in_files = argv_copy + 1;
+    for (int ai = 1; ai < (int)ac; ai += 1)
+    {
+        wf_cli_take(&cli, (int)ac, argv_copy, &ai);
+    }
+
+    if (cli.error_count == 0u &&
+        wf_engine_init_ex(&b1_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO) &&
+        wf_opt_init_cold(&b1_eng, &b1_opt, &cfg))
+    {
+        b1_eng_inited = true;
+        wf_cli_apply(&cli, &b1_eng);
+        b1_eng.lazy_static_fns = unity_lazy_static;
+        if (b1_close_hdr_fds)
+        {
+            b1_eng.hdr_fd_checked = true;
+            b1_eng.hdr_fd_keep = 0u;
+        }
+        const uint64_t t0 = b1_now_ns();
+        const bool fe_ok = wf_read_source_into_slab(&b1_eng, path) && wf_compile_memory(&b1_eng, false);
+        const uint64_t t1 = b1_now_ns();
+        if (fe_ok)
+        {
+            ok = b1_fe_only ? true : b1_build_unit(&b1_eng, mod, ssa, out_stats);
+        }
+        const uint64_t t2 = b1_now_ns();
+        if (out_fe_ns != NULL)
+        {
+            *out_fe_ns = t1 - t0;
+        }
+        if (out_b1_ns != NULL)
+        {
+            *out_b1_ns = t2 - t1;
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Suite 1: Standalone Operation-Family Tests (Mandatory Families for Hard Fns)
+// ---------------------------------------------------------------------------
+
+typedef struct B1OpFamCase B1OpFamCase;
+struct B1OpFamCase
+{
+    const char* name;
+    const char* src;
+    int32_t expect_exit;
+    const char* expect_out;
+};
+
+static bool b1_run_op_families(bool dump_ir)
+{
+    static const B1OpFamCase cases[] = {
+        {
+            "atomics_full",
+            "#include <stdio.h>\n"
+            "int main(void) {\n"
+            "    _Atomic int x = 10;\n"
+            "    int a = __atomic_load_n(&x, __ATOMIC_ACQUIRE);\n"
+            "    __atomic_store_n(&x, 20, __ATOMIC_RELEASE);\n"
+            "    int b = __atomic_fetch_add(&x, 5, __ATOMIC_ACQ_REL);\n"
+            "    int c = __atomic_fetch_sub(&x, 3, __ATOMIC_SEQ_CST);\n"
+            "    int d = __atomic_fetch_or(&x, 0x100, __ATOMIC_RELAXED);\n"
+            "    int e = __atomic_fetch_and(&x, 0xff, __ATOMIC_RELAXED);\n"
+            "    int f = __atomic_fetch_xor(&x, 0x0f, __ATOMIC_RELAXED);\n"
+            "    int g = __atomic_exchange_n(&x, 77, __ATOMIC_ACQ_REL);\n"
+            "    int exp = 77;\n"
+            "    int ok1 = __atomic_compare_exchange_n(&x, &exp, 99, 0, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE);\n"
+            "    int exp2 = 50;\n"
+            "    int ok2 = __atomic_compare_exchange_n(&x, &exp2, 111, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);\n"
+            "    __atomic_thread_fence(__ATOMIC_SEQ_CST);\n"
+            "    __sync_synchronize();\n"
+            "    int fin = __atomic_load_n(&x, __ATOMIC_SEQ_CST);\n"
+            "    printf(\"%d %d %d %d %d %d %d %d %d %d %d\\n\", a, b, c, d, e, f, g, ok1, ok2, exp2, fin);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "10 20 25 22 278 22 25 1 0 99 99\n",
+        },
+        {
+            "switch_jump_table",
+            "#include <stdio.h>\n"
+            "static int dispatch(int op, int acc) {\n"
+            "    switch (op) {\n"
+            "        case -5: acc += 100; break;\n"
+            "        case 0: acc += 1;\n"
+            "        case 1: acc += 2; break;\n"
+            "        case 2: acc *= 3; break;\n"
+            "        case 3: acc -= 4; break;\n"
+            "        case 4: acc ^= 7; break;\n"
+            "        case 1000: acc += 500; break;\n"
+            "        default: acc += 9; break;\n"
+            "    }\n"
+            "    return acc;\n"
+            "}\n"
+            "int main(void) {\n"
+            "    int a = 0;\n"
+            "    int ops[8] = { -5, 0, 1, 2, 3, 4, 1000, 42 };\n"
+            "    for (int i = 0; i < 8; i++) a = dispatch(ops[i], a);\n"
+            "    printf(\"%d\\n\", a);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "813\n",
+        },
+        {
+            "agg_by_value_and_bitfields",
+            "#include <stdio.h>\n"
+            "struct Pair { int a; long b; short c; };\n"
+            "struct Bits { unsigned int x : 5; int y : 4; unsigned int z : 7; };\n"
+            "static struct Pair add_pair(struct Pair p, struct Pair q) {\n"
+            "    struct Pair r = { p.a + q.a, p.b + q.b, (short)(p.c + q.c) };\n"
+            "    return r;\n"
+            "}\n"
+            "int main(void) {\n"
+            "    struct Pair p = { .b = 100, .a = 7, .c = 3 };\n"
+            "    struct Pair q = { 5, 200, 4 };\n"
+            "    struct Pair r = add_pair(p, q);\n"
+            "    struct Bits bf = { 19, -3, 65 };\n"
+            "    bf.x += 2;\n"
+            "    printf(\"%d %ld %d %u %d %u\\n\", r.a, r.b, (int)r.c, bf.x, bf.y, bf.z);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "12 300 7 21 -3 65\n",
+        },
+        {
+            "volatile_access",
+            "#include <stdio.h>\n"
+            "static volatile int g_v = 11;\n"
+            "int main(void) {\n"
+            "    volatile int loc = 5;\n"
+            "    int s = g_v + loc;\n"
+            "    loc = s * 2;\n"
+            "    g_v = loc + 1;\n"
+            "    printf(\"%d %d\\n\", (int)loc, (int)g_v);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "32 33\n",
+        },
+        {
+            "computed_goto_lua_dispatch",
+            "#include <stdio.h>\n"
+            "static int vm_run(const int* code) {\n"
+            "    static const void* const disptab[] = { &&L_ADD, &&L_MUL, &&L_SUB, &&L_HALT };\n"
+            "    int acc = 1;\n"
+            "    int pc = 0;\n"
+            "    goto *disptab[code[pc++]];\n"
+            "L_ADD:\n"
+            "    acc += code[pc++];\n"
+            "    goto *disptab[code[pc++]];\n"
+            "L_MUL:\n"
+            "    acc *= code[pc++];\n"
+            "    goto *disptab[code[pc++]];\n"
+            "L_SUB:\n"
+            "    acc -= code[pc++];\n"
+            "    goto *disptab[code[pc++]];\n"
+            "L_HALT:\n"
+            "    return acc;\n"
+            "}\n"
+            "int main(void) {\n"
+            "    int prog[] = { 0, 10, 1, 4, 2, 7, 0, 5, 3 };\n"
+            "    printf(\"%d\\n\", vm_run(prog));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "42\n",
+        },
+    };
+
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(32) << 20) ||
+        !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
+        !wf_opt_ir_arena_init(&vscratch, UINT64_C(8) << 20))
+    {
+        fprintf(stderr, "FAIL [op_families]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t ncases = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+        uint32_t passed = 0u;
+        for (uint32_t ci = 0u; ci < ncases; ci += 1u)
+        {
+            const B1OpFamCase* const tc = &cases[ci];
+            wf_opt_mod_reset(&mod);
+            WfB1Stats st;
+            memset(&st, 0, sizeof(st));
+            if (!b1_compile_and_build_mem(tc->name, tc->src, &mod, &ssa, &st))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: compile/build failed (%s)\n",
+                        tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
+                ok = false;
+                continue;
+            }
+            if (dump_ir)
+            {
+                char* const txt = (char*)malloc(1u << 20);
+                size_t tlen = 0u;
+                if (txt != NULL && wf_opt_print_ir(&mod, txt, 1u << 20, &tlen))
+                {
+                    printf("=== IR [%s] ===\n%.*s\n", tc->name, (int)tlen, txt);
+                    fflush(stdout);
+                }
+                free(txt);
+            }
+            if (st.refused_fns != 0u)
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: refused %u fns\n", tc->name, st.refused_fns);
+                ok = false;
+                continue;
+            }
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+            if (!vr.ok)
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: verify err=%u fn=%u bb=%u inst=%u (%s)\n",
+                        tc->name, (unsigned)vr.err, vr.func_idx, vr.bb_idx, vr.inst_idx, vr.msg);
+                ok = false;
+                continue;
+            }
+            WfOptInterpResult ir;
+            if (!b1_run_interp_main(&mod, &ir))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: interp err=%u (%s)\n", tc->name, (unsigned)ir.err, ir.msg);
+                wf_opt_interp_result_destroy(&ir);
+                ok = false;
+                continue;
+            }
+            const char* const got_out = ir.stdout_buf != NULL ? ir.stdout_buf : "";
+            if (ir.exit_code != tc->expect_exit || strcmp(got_out, tc->expect_out) != 0)
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: exit=%d (exp %d) out=[%s] (exp [%s])\n",
+                        tc->name, ir.exit_code, tc->expect_exit, got_out, tc->expect_out);
+                wf_opt_interp_result_destroy(&ir);
+                ok = false;
+                continue;
+            }
+            passed += 1u;
+            printf("  [op_families/%s] PASS (fns=%u, insts=%llu, steps=%llu)\n",
+                   tc->name, st.covered_fns, (unsigned long long)st.total_ir_insts, (unsigned long long)ir.steps);
+            wf_opt_interp_result_destroy(&ir);
+        }
+        printf("[op_families] %u/%u PASS\n", passed, ncases);
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Suite 2: c-testsuite 220/220 Single-Exec (Zero Fallback, Verify + Interp)
+// ---------------------------------------------------------------------------
+
+static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump_ir, uint32_t max_fail)
+{
+    bool ok = false;
+    char* files[512];
+    uint32_t cnt = 0u;
+    DIR* const d = opendir(ctest_dir);
+    if (d == NULL)
+    {
+        fprintf(stderr, "[ctest] FAIL: cannot open %s\n", ctest_dir);
+    }
+    else
+    {
+        struct dirent* de = NULL;
+        while ((de = readdir(d)) != NULL)
+        {
+            const size_t n = strlen(de->d_name);
+            if (n > 2u && de->d_name[0] >= '0' && de->d_name[0] <= '9' && strcmp(de->d_name + n - 2u, ".c") == 0)
+            {
+                if (only_test == NULL || strcmp(de->d_name, only_test) == 0)
+                {
+                    char full[PATH_MAX];
+                    snprintf(full, sizeof(full), "%s/%s", ctest_dir, de->d_name);
+                    if (cnt < 512u)
+                    {
+                        files[cnt++] = strdup(full);
+                    }
+                }
+            }
+        }
+        closedir(d);
+        qsort(files, cnt, sizeof(char*), b1_cmp_strptr);
+
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfOptIrArena vscratch;
+        if (cnt == 0u ||
+            !wf_opt_mod_init(&mod, UINT64_C(32) << 20) ||
+            !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
+            !wf_opt_ir_arena_init(&vscratch, UINT64_C(8) << 20))
+        {
+            fprintf(stderr, "[ctest] FAIL: no tests or alloc failure (cnt=%u)\n", cnt);
+        }
+        else
+        {
+            uint32_t passed = 0u;
+            uint32_t failed = 0u;
+            uint64_t total_insts = 0u;
+            uint64_t total_steps = 0u;
+            uint64_t total_b1_ns = 0u;
+            for (uint32_t i = 0u; i < cnt; i += 1u)
+            {
+                const char* base = strrchr(files[i], '/');
+                base = base != NULL ? base + 1 : files[i];
+                char exp_path[PATH_MAX];
+                snprintf(exp_path, sizeof(exp_path), "%s.expected", files[i]);
+                char* exp_buf = NULL;
+                size_t exp_len = 0u;
+                if (!b1_read_whole_file(exp_path, &exp_buf, &exp_len))
+                {
+                    fprintf(stderr, "  FAIL [%s]: missing .expected file\n", base);
+                    failed += 1u;
+                    continue;
+                }
+                wf_opt_mod_reset(&mod);
+                WfB1Stats st;
+                memset(&st, 0, sizeof(st));
+                uint64_t fe_ns = 0u;
+                uint64_t b1_ns = 0u;
+                bool tc_ok = true;
+                if (!b1_compile_and_build_file(files[i], NULL, 0u, false, &mod, &ssa, &st, &fe_ns, &b1_ns))
+                {
+                    fprintf(stderr, "  FAIL [%s]: compile/build failed (%s)\n",
+                            base, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
+                    tc_ok = false;
+                }
+                if (dump_ir && tc_ok)
+                {
+                    char* const txt = (char*)malloc(2u << 20);
+                    size_t tlen = 0u;
+                    if (txt != NULL && wf_opt_print_ir(&mod, txt, 2u << 20, &tlen))
+                    {
+                        printf("=== IR [%s] ===\n%.*s\n", base, (int)tlen, txt);
+                    }
+                    free(txt);
+                }
+                if (tc_ok && st.refused_fns != 0u)
+                {
+                    fprintf(stderr, "  FAIL [%s]: refused %u/%u fns (first refusal counts:",
+                            base, st.refused_fns, st.total_fns);
+                    for (uint32_t r = 1u; r < WF_B1_REFUSE_COUNT; r += 1u)
+                    {
+                        if (st.refusal_counts[r] != 0u)
+                        {
+                            fprintf(stderr, " %s=%u", b1_refuse_name((uint8_t)r), st.refusal_counts[r]);
+                        }
+                    }
+                    fprintf(stderr, ")\n");
+                    tc_ok = false;
+                }
+                if (tc_ok)
+                {
+                    const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+                    if (!vr.ok)
+                    {
+                        fprintf(stderr, "  FAIL [%s]: verify err=%u fn=%u bb=%u inst=%u (%s)\n",
+                                base, (unsigned)vr.err, vr.func_idx, vr.bb_idx, vr.inst_idx, vr.msg);
+                        tc_ok = false;
+                    }
+                }
+                if (tc_ok)
+                {
+                    WfOptInterpResult ir;
+                    if (!b1_run_interp_main(&mod, &ir))
+                    {
+                        const char* const ob = ir.stdout_buf != NULL ? ir.stdout_buf : "";
+                        const uint32_t tail_off = ir.stdout_len > 140u ? (ir.stdout_len - 140u) : 0u;
+                        fprintf(stderr, "  FAIL [%s]: interp err=%u (%s) stdout_tail=[%.*s]\n",
+                                base, (unsigned)ir.err, ir.msg,
+                                (int)(ir.stdout_len - tail_off), ob + tail_off);
+                        tc_ok = false;
+                    }
+                    else if (ir.exit_code != 0)
+                    {
+                        fprintf(stderr, "  FAIL [%s]: exit_code=%d (expected 0)\n", base, ir.exit_code);
+                        tc_ok = false;
+                    }
+                    else if (ir.stdout_len != exp_len || (exp_len != 0u && memcmp(ir.stdout_buf, exp_buf, exp_len) != 0))
+                    {
+                        const char* const ob = ir.stdout_buf != NULL ? ir.stdout_buf : "";
+                        fprintf(stderr, "  FAIL [%s]: stdout mismatch (got %u B, exp %zu B)\n"
+                                        "    got: [%.*s]\n    exp: [%.*s]\n",
+                                base, ir.stdout_len, exp_len,
+                                (int)(ir.stdout_len > 120u ? 120u : ir.stdout_len), ob,
+                                (int)(exp_len > 120u ? 120u : exp_len), exp_buf);
+                        tc_ok = false;
+                    }
+                    else
+                    {
+                        total_steps += ir.steps;
+                    }
+                    wf_opt_interp_result_destroy(&ir);
+                }
+                free(exp_buf);
+                if (tc_ok)
+                {
+                    passed += 1u;
+                    total_insts += st.total_ir_insts;
+                    total_b1_ns += b1_ns;
+                }
+                else
+                {
+                    failed += 1u;
+                    if (max_fail != 0u && failed >= max_fail)
+                    {
+                        break;
+                    }
+                }
+            }
+            printf("[ctest] %u/%u PASS (failed=%u, insts=%llu, interp_steps=%llu, b1_ms=%.2f)\n",
+                   passed, cnt, failed, (unsigned long long)total_insts,
+                   (unsigned long long)total_steps, (double)total_b1_ns / 1e6);
+            ok = (failed == 0u && (only_test != NULL || passed >= 220u));
+            wf_opt_ir_arena_destroy(&vscratch);
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            free(files[i]);
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Suite 3: Single File / Corpus Verification, Coverage & Dump Helper
+// ---------------------------------------------------------------------------
+
+static bool b1_run_single_unit(const char* label, const char* path, char* const* extra_args, uint32_t extra_argc,
+                               bool unity_lazy_static, const char* const* req_fns, uint32_t req_fn_cnt,
+                               double min_tok_cov_pct, const char* dump_fn_name, const char* dump_fn_path,
+                               const char* dump_bin_path)
+{
+    bool ok = false;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    if (!wf_opt_mod_init_ex(&mod, UINT64_C(512) << 20, 131072u, 32768u, 524288u, 8u << 20, 32u << 20, 262144u) ||
+        !wf_opt_ssa_init(&ssa, UINT64_C(128) << 20) ||
+        !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "[%s] FAIL: large WfOptModule init failed\n", label);
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        uint64_t fe_ns = 0u;
+        uint64_t b1_ns = 0u;
+        if (!b1_compile_and_build_file(path, extra_args, extra_argc, unity_lazy_static, &mod, &ssa, &st, &fe_ns, &b1_ns))
+        {
+            fprintf(stderr, "[%s] FAIL: compile/build failed (%s)\n",
+                    label, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
+        }
+        else
+        {
+            const uint64_t tv0 = b1_now_ns();
+            WfOptVerifyResult vr;
+            memset(&vr, 0, sizeof(vr));
+            if (b1_no_verify || b1_fe_only)
+            {
+                vr.ok = true;
+            }
+            else
+            {
+                vr = wf_opt_verify_module(&vscratch, &mod);
+            }
+            const uint64_t tv1 = b1_now_ns();
+            const double tok_cov = st.total_body_toks != 0u
+                                       ? (100.0 * (double)st.covered_body_toks / (double)st.total_body_toks)
+                                       : 100.0;
+            const double fn_cov = st.total_fns != 0u ? (100.0 * (double)st.covered_fns / (double)st.total_fns) : 100.0;
+            printf("[%s] fns=%u/%u (%.2f%%) body_toks=%llu/%llu (%.2f%%) ir_insts=%llu ir_bbs=%llu "
+                   "fe=%.2fms b1=%.2fms verify=%.2fms verify_ok=%d\n",
+                   label, st.covered_fns, st.total_fns, fn_cov,
+                   (unsigned long long)st.covered_body_toks, (unsigned long long)st.total_body_toks, tok_cov,
+                   (unsigned long long)st.total_ir_insts, (unsigned long long)st.total_ir_blocks,
+                   (double)fe_ns / 1e6, (double)b1_ns / 1e6, (double)(tv1 - tv0) / 1e6, vr.ok ? 1 : 0);
+            if (st.refused_fns != 0u)
+            {
+                printf("  refusals (%u):", st.refused_fns);
+                for (uint32_t r = 1u; r < WF_B1_REFUSE_COUNT; r += 1u)
+                {
+                    if (st.refusal_counts[r] != 0u)
+                    {
+                        printf(" %s=%u", b1_refuse_name((uint8_t)r), st.refusal_counts[r]);
+                    }
+                }
+                printf("\n");
+            }
+            ok = vr.ok && tok_cov >= min_tok_cov_pct;
+            if (!vr.ok)
+            {
+                const char* fnm = "?";
+                if (vr.func_idx < mod.func_count)
+                {
+                    const WfOptSymbol* const s = &mod.syms[mod.funcs[vr.func_idx].sym_id];
+                    fnm = mod.str_pool + s->name_off;
+                }
+                fprintf(stderr, "  VERIFY FAIL: err=%u fn=%u (%s) bb=%u inst=%u (%s)\n",
+                        (unsigned)vr.err, vr.func_idx, fnm, vr.bb_idx, vr.inst_idx, vr.msg);
+            }
+            for (uint32_t ri = 0u; ri < req_fn_cnt; ri += 1u)
+            {
+                uint32_t fi = UINT32_MAX;
+                if (b1_find_func_by_name(&mod, req_fns[ri], &fi))
+                {
+                    const WfOptFunc* const fn = &mod.funcs[fi];
+                    printf("  mandatory [%s]: OK (bbs=%u insts=%u loops=%u acyclic=%u leaf=%u)\n",
+                           req_fns[ri], fn->block_count, fn->inst_count, fn->loop_count,
+                           (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u ? 1u : 0u,
+                           (fn->flags & BUSTER_WF_IR_FN_LEAF) != 0u ? 1u : 0u);
+                }
+                else
+                {
+                    fprintf(stderr, "  mandatory [%s]: MISSING!\n", req_fns[ri]);
+                    ok = false;
+                }
+            }
+            if (ok && dump_fn_name != NULL && dump_fn_path != NULL)
+            {
+                uint32_t fi = UINT32_MAX;
+                if (b1_find_func_by_name(&mod, dump_fn_name, &fi))
+                {
+                    // Print full module or single function into buffer.
+                    const size_t tcap = UINT64_C(64) << 20;
+                    char* const txt = (char*)malloc(tcap);
+                    size_t tlen = 0u;
+                    if (txt != NULL && wf_opt_print_func_ir(&mod, fi, txt, tcap, &tlen))
+                    {
+                        if (!b1_write_whole_file(dump_fn_path, txt, tlen))
+                        {
+                            fprintf(stderr, "  FAIL: could not write %s\n", dump_fn_path);
+                            ok = false;
+                        }
+                        else
+                        {
+                            printf("  dumped canonical IR of %s -> %s (%zu B)\n", dump_fn_name, dump_fn_path, tlen);
+                        }
+                    }
+                    free(txt);
+                }
+            }
+            if (ok && dump_bin_path != NULL)
+            {
+                const size_t bcap = UINT64_C(128) << 20;
+                uint8_t* const bin = (uint8_t*)malloc(bcap);
+                size_t blen = 0u;
+                if (bin != NULL && wf_opt_dump_bin(&mod, bin, bcap, &blen))
+                {
+                    if (!b1_write_whole_file(dump_bin_path, bin, blen))
+                    {
+                        fprintf(stderr, "  FAIL: could not write %s\n", dump_bin_path);
+                        ok = false;
+                    }
+                    else
+                    {
+                        printf("  dumped WFIRBIN1 -> %s (%zu B)\n", dump_bin_path, blen);
+                    }
+                }
+                free(bin);
+            }
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+int main(int argc, char** argv)
+{
+    int rc = 0;
+    const char* ctest_dir = NULL;
+    const char* only_test = NULL;
+    const char* single_file = NULL;
+    const char* batch_file = NULL;
+    const char* dump_fn_name = NULL;
+    const char* dump_fn_path = NULL;
+    const char* dump_bin_path = NULL;
+    const char* req_fns[8];
+    uint32_t req_fn_cnt = 0u;
+    char* extra_args[96];
+    uint32_t extra_argc = 0u;
+    bool run_op_fam = false;
+    bool dump_ir = false;
+    bool unity_lazy = false;
+    uint32_t max_fail = 10u;
+    double min_cov = 0.0;
+
+    for (int i = 1; i < argc; i += 1)
+    {
+        if (strcmp(argv[i], "--op-families") == 0)
+        {
+            run_op_fam = true;
+        }
+        else if (strcmp(argv[i], "--ctest") == 0 && i + 1 < argc)
+        {
+            ctest_dir = argv[++i];
+        }
+        else if (strcmp(argv[i], "--only-test") == 0 && i + 1 < argc)
+        {
+            only_test = argv[++i];
+        }
+        else if (strcmp(argv[i], "--file") == 0 && i + 1 < argc)
+        {
+            single_file = argv[++i];
+        }
+        else if (strcmp(argv[i], "--require-fn") == 0 && i + 1 < argc && req_fn_cnt < 8u)
+        {
+            req_fns[req_fn_cnt++] = argv[++i];
+        }
+        else if (strcmp(argv[i], "--min-cov") == 0 && i + 1 < argc)
+        {
+            min_cov = atof(argv[++i]);
+        }
+        else if (strcmp(argv[i], "--dump-ir") == 0)
+        {
+            dump_ir = true;
+        }
+        else if (strcmp(argv[i], "--log-refusals") == 0)
+        {
+            b1_log_refusals = true;
+        }
+        else if (strcmp(argv[i], "--no-verify") == 0)
+        {
+            b1_no_verify = true;
+        }
+        else if (strcmp(argv[i], "--fe-only") == 0)
+        {
+            b1_fe_only = true;
+        }
+        else if (strcmp(argv[i], "--skip-finalize") == 0)
+        {
+            b1_skip_finalize = true;
+        }
+        else if (strcmp(argv[i], "--unity-lazy") == 0)
+        {
+            unity_lazy = true;
+        }
+        else if (strcmp(argv[i], "--max-fail") == 0 && i + 1 < argc)
+        {
+            max_fail = (uint32_t)atoi(argv[++i]);
+        }
+        else if (strcmp(argv[i], "--dump-fn") == 0 && i + 2 < argc)
+        {
+            dump_fn_name = argv[++i];
+            dump_fn_path = argv[++i];
+        }
+        else if (strcmp(argv[i], "--dump-bin") == 0 && i + 1 < argc)
+        {
+            dump_bin_path = argv[++i];
+        }
+        else if (strcmp(argv[i], "--batch") == 0 && i + 1 < argc)
+        {
+            batch_file = argv[++i];
+        }
+        else if (extra_argc < 96u)
+        {
+            extra_args[extra_argc++] = argv[i];
+        }
+    }
+
+    if (!run_op_fam && ctest_dir == NULL && single_file == NULL && batch_file == NULL)
+    {
+        run_op_fam = true;
+    }
+
+    bool all_ok = true;
+    if (run_op_fam)
+    {
+        if (!b1_run_op_families(dump_ir))
+        {
+            all_ok = false;
+        }
+    }
+    if (ctest_dir != NULL)
+    {
+        b1_close_hdr_fds = true;
+        if (!b1_run_ctest(ctest_dir, only_test, dump_ir, max_fail))
+        {
+            all_ok = false;
+        }
+        b1_close_hdr_fds = false;
+    }
+    if (single_file != NULL)
+    {
+        if (!b1_run_single_unit(single_file, single_file, extra_args, extra_argc, unity_lazy,
+                                req_fns, req_fn_cnt, min_cov, dump_fn_name, dump_fn_path, dump_bin_path))
+        {
+            all_ok = false;
+        }
+    }
+    if (batch_file != NULL)
+    {
+        b1_close_hdr_fds = true;
+        FILE* const bf = fopen(batch_file, "r");
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfOptIrArena vscratch;
+        if (bf == NULL || !wf_opt_mod_init(&mod, UINT64_C(64) << 20) ||
+            !wf_opt_ssa_init(&ssa, UINT64_C(32) << 20) || !wf_opt_ir_arena_init(&vscratch, UINT64_C(16) << 20))
+        {
+            fprintf(stderr, "[batch] FAIL: cannot open %s or init arenas\n", batch_file);
+            if (bf != NULL)
+            {
+                fclose(bf);
+            }
+            all_ok = false;
+        }
+        else
+        {
+            char line[PATH_MAX];
+            uint32_t u_tot = 0u;
+            uint32_t u_ok = 0u;
+            uint32_t v_fail = 0u;
+            uint32_t fe_fail = 0u;
+            uint64_t cov_fns = 0u, tot_fns = 0u, cov_toks = 0u, tot_toks = 0u, tot_insts = 0u, tot_bbs = 0u;
+            uint64_t fe_ns_sum = 0u, b1_ns_sum = 0u;
+            uint32_t ref_cnts[WF_B1_REFUSE_COUNT];
+            memset(ref_cnts, 0, sizeof(ref_cnts));
+            while (fgets(line, (int)sizeof(line), bf) != NULL)
+            {
+                size_t ll = strlen(line);
+                while (ll > 0u && (line[ll - 1u] == '\n' || line[ll - 1u] == '\r'))
+                {
+                    line[--ll] = '\0';
+                }
+                if (ll == 0u)
+                {
+                    continue;
+                }
+                u_tot += 1u;
+                wf_opt_mod_reset(&mod);
+                WfB1Stats st;
+                memset(&st, 0, sizeof(st));
+                uint64_t fns = 0u, bns = 0u;
+                if (!b1_compile_and_build_file(line, extra_args, extra_argc, unity_lazy, &mod, &ssa, &st, &fns, &bns))
+                {
+                    fe_fail += 1u;
+                    if (fe_fail <= 5u)
+                    {
+                        fprintf(stderr, "  [batch fe_fail] %s: %s\n", line, b1_eng.fail_reason ? b1_eng.fail_reason : "err");
+                    }
+                    continue;
+                }
+                fe_ns_sum += fns;
+                b1_ns_sum += bns;
+                cov_fns += st.covered_fns;
+                tot_fns += st.total_fns;
+                cov_toks += st.covered_body_toks;
+                tot_toks += st.total_body_toks;
+                tot_insts += st.total_ir_insts;
+                tot_bbs += st.total_ir_blocks;
+                for (uint32_t r = 1u; r < WF_B1_REFUSE_COUNT; r += 1u)
+                {
+                    ref_cnts[r] += st.refusal_counts[r];
+                }
+                bool vok = true;
+                if (!b1_no_verify && !b1_fe_only)
+                {
+                    const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+                    vok = vr.ok;
+                    if (!vr.ok)
+                    {
+                        v_fail += 1u;
+                        if (v_fail <= 10u)
+                        {
+                            fprintf(stderr, "  [batch verify_fail] %s: err=%u (%s)\n", line, (unsigned)vr.err, vr.msg);
+                        }
+                    }
+                }
+                if (vok)
+                {
+                    u_ok += 1u;
+                }
+            }
+            fclose(bf);
+            printf("[batch %s] units=%u/%u (fe_fail=%u v_fail=%u) fns=%llu/%llu (%.2f%%) "
+                   "body_toks=%llu/%llu (%.2f%%) ir_insts=%llu ir_bbs=%llu fe=%.2fms b1=%.2fms\n",
+                   batch_file, u_ok, u_tot, fe_fail, v_fail,
+                   (unsigned long long)cov_fns, (unsigned long long)tot_fns,
+                   tot_fns != 0u ? 100.0 * (double)cov_fns / (double)tot_fns : 100.0,
+                   (unsigned long long)cov_toks, (unsigned long long)tot_toks,
+                   tot_toks != 0u ? 100.0 * (double)cov_toks / (double)tot_toks : 100.0,
+                   (unsigned long long)tot_insts, (unsigned long long)tot_bbs,
+                   (double)fe_ns_sum / 1e6, (double)b1_ns_sum / 1e6);
+            uint32_t rtot = 0u;
+            for (uint32_t r = 1u; r < WF_B1_REFUSE_COUNT; r += 1u)
+            {
+                rtot += ref_cnts[r];
+            }
+            if (rtot != 0u)
+            {
+                printf("  refusals (%u):", rtot);
+                for (uint32_t r = 1u; r < WF_B1_REFUSE_COUNT; r += 1u)
+                {
+                    if (ref_cnts[r] != 0u)
+                    {
+                        printf(" %s=%u", b1_refuse_name((uint8_t)r), ref_cnts[r]);
+                    }
+                }
+                printf("\n");
+            }
+            if (fe_fail != 0u || v_fail != 0u)
+            {
+                all_ok = false;
+            }
+            wf_opt_ir_arena_destroy(&vscratch);
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+    }
+
+    if (b1_eng_inited)
+    {
+        wf_engine_destroy(&b1_eng);
+        b1_eng_inited = false;
+    }
+    rc = all_ok ? 0 : 1;
+    return rc;
+}
