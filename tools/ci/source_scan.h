@@ -2,11 +2,12 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // What the source checks share (single_return.c, #5182; style.c, #5338): a growing byte buffer, reading a file into
-// it, and the lexer's skips over what the checks don't read: string and character literals, block comments and
-// preprocessor directives. Each check is one file built with `clang` and includes this beside it; the functions are
-// `static inline` so that a check which doesn't call one still builds with -Wall -Wextra -Werror.
+// it, reading their standard-input path list, and the lexer's skips over what the checks don't read: string and
+// character literals, block comments and preprocessor directives. Each check is one file built with `clang` and
+// includes this beside it; the functions are `static inline` so that a check which doesn't call one still builds with
+// -Wall -Wextra -Werror.
 //
-// Layout: Text (source_grow, text_append, read_file); the character classes; the skips (skip_literal,
+// Layout: Text (source_grow, text_append, read_file, read_path_list); the character classes; the skips (skip_literal,
 // skip_block_comment, skip_directive); directive_kind.
 // It is CI tooling outside the compile path and has no vector path: it reads the repository's sources once a run.
 #pragma once
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct Text Text;
 struct Text
@@ -79,6 +81,51 @@ static inline bool read_file(const char* path, Text* contents)
     if (!ok)
     {
         fprintf(stderr, "can't read %s\n", path);
+    }
+    return ok;
+}
+
+// Reads the NUL-separated path list a source check scans from standard input. A terminal would wait forever for a list
+// nobody types, and an empty or unterminated list must not look like a clean scan: all fail with the command to run.
+static inline bool read_path_list(Text* paths, const char* tool, const char* pipe, const char* command, const char* argument)
+{
+    bool ok = false;
+    const char* problem = 0;
+    if (isatty(STDIN_FILENO))
+    {
+        problem = "standard input is a terminal";
+    }
+    else if (read_file("/dev/stdin", paths))
+    {
+        bool has_path = false;
+        if (paths->length == 0)
+        {
+            problem = "standard input is empty";
+        }
+        else if (paths->bytes[paths->length - 1] != 0)
+        {
+            problem = "the path list on standard input is not NUL-terminated";
+        }
+        else
+        {
+            for (size_t start = 0; start < paths->length;)
+            {
+                size_t length = strnlen(paths->bytes + start, paths->length - start);
+                has_path = has_path || length > 0;
+                start += length + 1;
+            }
+            problem = has_path ? 0 : "standard input is empty";
+            ok = has_path;
+        }
+    }
+    if (problem)
+    {
+        fprintf(stderr, "%s: %s; pipe the tracked paths:\n  %s %s %s", tool, problem, pipe, tool, command);
+        if (argument)
+        {
+            fprintf(stderr, " %s", argument);
+        }
+        fprintf(stderr, "\n");
     }
     return ok;
 }
