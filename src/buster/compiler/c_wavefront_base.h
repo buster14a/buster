@@ -1143,6 +1143,37 @@ static inline uint32_t wf_bind_fn_sig(WfBind b)
     return (uint32_t)((b >> 33) & 0xffffu);
 }
 
+// Plain function designator signatures live in eng->fn_sig_ext_types and keep the binding's call signature
+// empty: bits [33:48] hold 0x8000 | word offset, and bits [58:63] hold nparams - 1 (1..64).
+// Call paths test any signature index against eng->fn_sig_count, so the marked value always reads as none.
+#define BUSTER_WF_FUNC_PLAIN_SIG_BIT (UINT64_C(0x8000) << 33)
+
+static inline WfBind wf_bind_func_plain_sig(uint32_t ret_type, uint32_t off, uint32_t nparams, uint32_t p64_mask)
+{
+    return wf_bind_func(ret_type, 0x8000u | (off & 0x7fffu), false, p64_mask) |
+           ((uint64_t)((nparams - 1u) & 0x3fu) << 58);
+}
+
+static inline bool wf_bind_fn_has_plain_sig(WfBind b)
+{
+    return (b & BUSTER_WF_FUNC_PLAIN_SIG_BIT) != 0u;
+}
+
+static inline uint32_t wf_bind_fn_plain_off(WfBind b)
+{
+    return (uint32_t)((b >> 33) & 0x7fffu);
+}
+
+static inline uint32_t wf_bind_fn_plain_nparams(WfBind b)
+{
+    return (uint32_t)((b >> 58) & 0x3fu) + 1u;
+}
+
+static inline uint32_t wf_bind_fn_call_sig(WfBind b)
+{
+    return wf_bind_fn_has_plain_sig(b) ? 0u : wf_bind_fn_sig(b);
+}
+
 // Upper flags on WF_SYM_FUNC bindings (bits 55..57):
 //   bit 55: variadic all-GP fast call (set by wf_bind_func_sig_cold)
 //   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
@@ -1725,6 +1756,9 @@ struct WfArrayInfo
 
 #define BUSTER_WF_MAX_FN_SIGS 16384u
 #define BUSTER_WF_SIG_INLINE_PARAMS 8u
+_Static_assert(BUSTER_WF_MAX_FN_SIGS < 0x8000u, "plain function signature marker must exceed every fn_sigs index");
+_Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
+               "plain function signatures store nparams - 1 in six bits");
 #define BUSTER_WF_FN_SIG_EXT_CAP 65536u
 // Frames of the macro expander: one per macro invocation whose arguments are being prescanned, so the depth of
 // nested invocations in arguments (#5378). The first are on the stack; deeper nesting runs the expansion again on an
@@ -2555,6 +2589,7 @@ static inline long double wf_f64_literal_ldouble(const WfEngine* eng, uint32_t f
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t sig_idx);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_from_params_cold(
     WfEngine* eng, uint32_t ret_ty, const uint32_t* ptys, uint32_t nparams, bool is_variadic);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_fnptr_type_cold(
     WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next);
 
@@ -4435,6 +4470,27 @@ static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_type(const
 }
 
 BUSTER_WF_PRESERVE_COLD
+static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
+{
+    bool ok = (eng->fn_sig_ext_types != NULL);
+    if (!ok)
+    {
+        // Every entry a signature's 16-bit ext_off can reach, reserved once and paged in as it fills. The kernel
+        // gives it, not the allocator: a unit with a nine-parameter prototype does not start glibc for it
+        // (c_wavefront_sys.h; 5 of 334 musl units did).
+        void* const map = mmap(NULL, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t), PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (map != MAP_FAILED)
+        {
+            eng->fn_sig_ext_types = (uint32_t*)map;
+            eng->fn_sig_ext_cap = BUSTER_WF_FN_SIG_EXT_CAP;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+BUSTER_WF_PRESERVE_COLD
 static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_t* param_types, uint32_t nparams, bool is_variadic)
 {
     bool done = false;
@@ -4455,20 +4511,7 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
     if (BUSTER_UNLIKELY(nparams > BUSTER_WF_SIG_INLINE_PARAMS))
     {
         const uint32_t extra = nparams - BUSTER_WF_SIG_INLINE_PARAMS;
-        if (eng->fn_sig_ext_types == NULL)
-        {
-            // Every entry a signature's 16-bit ext_off can reach, reserved once and paged in as it fills. The kernel
-            // gives it, not the allocator: a unit with a nine-parameter prototype does not start glibc for it
-            // (c_wavefront_sys.h; 5 of 334 musl units did).
-            void* const map = mmap(NULL, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t), PROT_READ | PROT_WRITE,
-                                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-            if (map != MAP_FAILED)
-            {
-                eng->fn_sig_ext_types = (uint32_t*)map;
-                eng->fn_sig_ext_cap = BUSTER_WF_FN_SIG_EXT_CAP;
-            }
-        }
-        if (eng->fn_sig_ext_used + extra > eng->fn_sig_ext_cap)
+        if (!wf_fn_sig_ext_ensure_cold(eng) || eng->fn_sig_ext_used + extra > eng->fn_sig_ext_cap)
         {
             wf_fail_cold(eng, "function signature overflow allocation failed");
             done = true;

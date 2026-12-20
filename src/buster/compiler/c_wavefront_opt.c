@@ -4158,9 +4158,18 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
                 const bool pb_is_fn = (wf_bind_sym_kind(pb) == WF_SYM_FUNC);
                 const uint64_t pb_linkage = pb_is_fn ? (pb & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
                 wf_set_fn_proto_idx(eng, fn->name_id, 0u);
-                if (pr.has_special || pr.record_sig || (pb_is_fn && wf_bind_fn_sig(pb) != 0u))
+                if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
                 {
                     wf_bind_func_sig_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext, pr.nparams, pr.is_variadic, pb_linkage);
+                }
+                else if (pr.nparams != 0u || (pb_is_fn && wf_bind_fn_sig(pb) != 0u))
+                {
+                    if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext,
+                                                                      pr.nparams, pr.p64_mask, pb_linkage)))
+                    {
+                        wf_bind_func_plain_slow_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext, pr.nparams,
+                                                     pr.p64_mask, pb_linkage);
+                    }
                 }
                 else
                 {
