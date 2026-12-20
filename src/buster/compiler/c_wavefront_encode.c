@@ -506,7 +506,7 @@ static uint32_t wf_encode_flush_sib_cold(
         {
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
             {
-                if (BUSTER_LIKELY(imm < BUSTER_WF_MAX_LABELS))
+                if (BUSTER_LIKELY(imm < BUSTER_WF_LABEL_OFF_CAP))
                 {
                     eng->label_off[imm] = insn_off;
                 }
@@ -548,6 +548,107 @@ static uint32_t wf_encode_flush_sib_cold(
     *pc_io = pc;
     *rc_io = rc;
     return text_pos;
+}
+
+// Drain buffered raw-byte relocations (#5488) into eng->tls_relocs[] (4 KiB slab, zero merge shifts).
+// Uses dedicated label_off slots [BUSTER_WF_RAW_RELOC_LBL_BASE .. BUSTER_WF_LABEL_OFF_CAP) reclaimed on drain,
+// so buffered TLS accesses never consume the control-flow eng->label_count budget.
+BUSTER_WF_COLD
+static void wf_drain_raw_relocs_cold(WfEngine* eng)
+{
+    const uint32_t raw_cnt = eng->raw_reloc_count;
+    eng->raw_reloc_count = 0u;
+    if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS))
+    {
+        wf_fail_cold(eng, "label capacity exceeded");
+    }
+    if (raw_cnt != 0u && !eng->failed)
+    {
+        bool cap_ok = true;
+        while (cap_ok && eng->tls_reloc_count + raw_cnt > eng->tls_reloc_cap)
+        {
+            const uint32_t old_cap = eng->tls_reloc_cap;
+            uint32_t ncap = old_cap == 0u ? 512u : (old_cap * 2u);
+            if (ncap > BUSTER_WF_MAX_RELOCS || ncap < old_cap)
+            {
+                ncap = BUSTER_WF_MAX_RELOCS;
+            }
+            if (ncap <= old_cap)
+            {
+                cap_ok = false;
+            }
+            else
+            {
+                WfObjReloc* const nr = (WfObjReloc*)wf_slab_alloc(&eng->slab, (uint64_t)ncap * sizeof(WfObjReloc), 64u);
+                if (nr != NULL)
+                {
+                    if (eng->tls_reloc_count > 0u)
+                    {
+                        memcpy(nr, eng->tls_relocs, (size_t)eng->tls_reloc_count * sizeof(WfObjReloc));
+                    }
+                    eng->tls_relocs = nr;
+                    eng->tls_reloc_cap = ncap;
+                }
+                else
+                {
+                    cap_ok = false;
+                }
+            }
+        }
+        if (cap_ok)
+        {
+            WfObjReloc* const dst = eng->tls_relocs + eng->tls_reloc_count;
+            const WfRawReloc* const raws = eng->raw_relocs;
+            uint32_t* const label_off = eng->label_off + BUSTER_WF_RAW_RELOC_LBL_BASE;
+            for (uint32_t i = 0u; i < raw_cnt; i += 1u)
+            {
+                const WfRawReloc rr = raws[i];
+                const uint32_t base_off = label_off[i];
+#if BUSTER_WF_CHECK_LABELS
+                if (base_off == UINT32_MAX)
+                {
+                    wf_fail_cold(eng, "raw relocation marker label was never placed");
+                }
+                label_off[i] = UINT32_MAX;
+#endif
+                dst[i] = (WfObjReloc){
+                    .offset = base_off + rr.disp_off,
+                    .sym_idx = rr.sym_idx,
+                    .addend = rr.addend,
+                    .type = rr.type,
+                };
+            }
+            eng->tls_reloc_count += raw_cnt;
+        }
+        else
+        {
+            wf_fail_cold(eng, "relocation capacity exceeded");
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_append_tls_relocs_cold(WfEngine* eng)
+{
+    const uint32_t n = eng->tls_reloc_count;
+    eng->tls_reloc_count = 0u;
+    if (n != 0u && !eng->failed)
+    {
+        bool cap_ok = true;
+        while (cap_ok && eng->reloc_count + n > eng->reloc_cap)
+        {
+            cap_ok = wf_grow_relocs_cold(eng);
+        }
+        if (cap_ok)
+        {
+            memcpy(eng->relocs + eng->reloc_count, eng->tls_relocs, (size_t)n * sizeof(WfObjReloc));
+            eng->reloc_count += n;
+        }
+        else
+        {
+            wf_fail_cold(eng, "relocation capacity exceeded");
+        }
+    }
 }
 
 BUSTER_WF_HOT_ENC
@@ -602,7 +703,7 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
         uint32_t* const restrict label_off = eng->label_off;
-        const __m512i v_dummy_lbl = _mm512_set1_epi32(BUSTER_WF_MAX_LABELS);
+        const __m512i v_dummy_lbl = _mm512_set1_epi32(BUSTER_WF_LABEL_OFF_CAP);
 
         if (BUSTER_UNLIKELY((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap))
         {
@@ -1103,34 +1204,91 @@ static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
     }
 }
 
+// Zero-flush buffered raw-byte + relocation emitter (TLS accesses, #5488): places a zero-byte WF_MOP_LABEL
+// using a dedicated marker slot above BUSTER_WF_MAX_LABELS (zero impact on control-flow label budget),
+// followed directly by raw mops, and drains raw_relocs[] into eng->tls_relocs[] on tile/buffer boundary.
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n, uint32_t disp_off, uint32_t sym_idx, int32_t addend, uint32_t rtype)
 {
-    wf_encode_flush(eng);
-    if (BUSTER_UNLIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u > (uint64_t)eng->text_cap))
+    const uint32_t nmops = 1u + ((n + 3u) >> 2);
+    if (BUSTER_LIKELY(nmops + 16u < BUSTER_WF_MOP_RING_CAP))
     {
-        (void)wf_elf_map_grow_text_cold(eng, (uint64_t)eng->text_used + (uint64_t)n + 64u);
-    }
-    if (BUSTER_UNLIKELY(eng->reloc_count >= eng->reloc_cap))
-    {
-        (void)wf_grow_relocs_cold(eng);
-    }
-    if (BUSTER_LIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < eng->reloc_cap))
-    {
-        const uint32_t base_off = eng->text_used;
-        memcpy(eng->text + base_off, bytes, n);
-        eng->text_used = base_off + n;
-        eng->relocs[eng->reloc_count++] = (WfObjReloc){
-            .offset = base_off + disp_off,
+        if (BUSTER_UNLIKELY(eng->raw_reloc_count >= BUSTER_WF_MAX_RAW_RELOCS))
+        {
+            wf_encode_flush(eng);
+            wf_drain_raw_relocs_cold(eng);
+        }
+        else if (BUSTER_UNLIKELY(eng->mop_count + nmops + 8u >= BUSTER_WF_MOP_RING_CAP))
+        {
+            wf_encode_flush(eng);
+        }
+        const uint32_t slot = eng->raw_reloc_count++;
+        const uint32_t lid = BUSTER_WF_RAW_RELOC_LBL_BASE + slot;
+        eng->raw_relocs[slot] = (WfRawReloc){
+            .disp_off = disp_off,
             .sym_idx = sym_idx,
             .addend = addend,
             .type = rtype,
         };
+        uint32_t mc = eng->mop_count;
+        wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lid));
+        uint32_t i = 0u;
+        while (i + 4u <= n)
+        {
+            uint32_t w;
+            memcpy(&w, bytes + i, 4u);
+            wf_store_mop32(eng, mc++, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+            i += 4u;
+        }
+        const uint32_t rem = n - i;
+        if (rem != 0u)
+        {
+            uint32_t w = (uint32_t)bytes[i];
+            if (rem >= 2u)
+            {
+                w |= (uint32_t)bytes[i + 1u] << 8;
+            }
+            if (rem == 3u)
+            {
+                w |= (uint32_t)bytes[i + 2u] << 16;
+            }
+            wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
+        }
+        eng->mop_count = mc;
+        wf_maybe_flush_mops(eng);
     }
     else
     {
-        eng->failed = true;
-        eng->fail_reason = "text/reloc overflow";
+        wf_encode_flush(eng);
+        if (BUSTER_UNLIKELY(eng->raw_reloc_count != 0u))
+        {
+            wf_drain_raw_relocs_cold(eng);
+        }
+        if (BUSTER_UNLIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u > (uint64_t)eng->text_cap))
+        {
+            (void)wf_elf_map_grow_text_cold(eng, (uint64_t)eng->text_used + (uint64_t)n + 64u);
+        }
+        if (BUSTER_UNLIKELY(eng->reloc_count >= eng->reloc_cap))
+        {
+            (void)wf_grow_relocs_cold(eng);
+        }
+        if (BUSTER_LIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < eng->reloc_cap))
+        {
+            const uint32_t base_off = eng->text_used;
+            memcpy(eng->text + base_off, bytes, n);
+            eng->text_used = base_off + n;
+            eng->relocs[eng->reloc_count++] = (WfObjReloc){
+                .offset = base_off + disp_off,
+                .sym_idx = sym_idx,
+                .addend = addend,
+                .type = rtype,
+            };
+        }
+        else
+        {
+            eng->failed = true;
+            eng->fail_reason = "text/reloc overflow";
+        }
     }
 }
 
@@ -1178,6 +1336,14 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
 {
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
     wf_encode_flush(eng);
+    if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS))
+    {
+        wf_fail_cold(eng, "label capacity exceeded");
+    }
+    if (BUSTER_UNLIKELY(eng->raw_reloc_count != 0u))
+    {
+        wf_drain_raw_relocs_cold(eng);
+    }
     uint8_t* const text = eng->text;
     const uint32_t* const labels = eng->label_off;
     const uint32_t n = eng->patch_count;
@@ -1223,7 +1389,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
         }
     }
 #if BUSTER_WF_CHECK_LABELS
-    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_MAX_LABELS + 1u) * sizeof(uint32_t));
+    memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t));
 #endif
     eng->patch_count = 0u;
     eng->label_count = 0u;
@@ -1686,6 +1852,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
         {
             wf_fold_local_text_relocs(eng);
+        }
+        if (BUSTER_UNLIKELY(eng->tls_reloc_count != 0u))
+        {
+            wf_append_tls_relocs_cold(eng);
         }
 
         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).

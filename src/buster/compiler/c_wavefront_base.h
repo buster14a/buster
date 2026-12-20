@@ -150,6 +150,9 @@
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_F64_POOL 32768u
 #define BUSTER_WF_MAX_LABELS 32768u
+#define BUSTER_WF_MAX_RAW_RELOCS 512u
+#define BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_MAX_LABELS
+#define BUSTER_WF_LABEL_OFF_CAP (BUSTER_WF_MAX_LABELS + BUSTER_WF_MAX_RAW_RELOCS)
 #define BUSTER_WF_MAX_PATCHES 131072u
 #define BUSTER_WF_MAX_LOCALS 512u
 #define BUSTER_WF_MAX_UNDO 2048u
@@ -1085,6 +1088,15 @@ struct WfObjReloc
     uint32_t type;
 };
 
+typedef struct WfRawReloc WfRawReloc;
+struct WfRawReloc
+{
+    uint32_t disp_off;
+    uint32_t sym_idx;
+    int32_t addend;
+    uint32_t type;
+};
+
 typedef struct WfBranchPatch WfBranchPatch;
 struct WfBranchPatch
 {
@@ -1439,7 +1451,7 @@ struct WfCtrlFrame
     uint8_t target_bdepth;
 };
 _Static_assert(sizeof(WfCtrlFrame) == 16u, "WfCtrlFrame must stay 16 bytes for 128-bit store");
-_Static_assert(BUSTER_WF_MAX_LABELS <= 65535u, "label_id must fit in uint16_t");
+_Static_assert(BUSTER_WF_LABEL_OFF_CAP <= 65535u, "label_id must fit in uint16_t");
 
 #define BUSTER_WF_MAX_GOTO_LABELS 512u
 #define BUSTER_WF_MAX_LABEL_DATA_FIXUPS 1024u
@@ -1841,6 +1853,8 @@ struct WfEngine
     uint8_t carry_paren;
     bool failed;
     uint8_t trace_on;
+    // Fits in existing 4 B padding before fail_reason (#5488): zero field-offset shift.
+    uint16_t raw_reloc_count;
     const char* fail_reason;
     WfTimings stats;
 
@@ -2245,6 +2259,12 @@ struct WfEngine
     // A stray byte token was lexed into a macro argument or replacement list (#5450), so tiles need the cold scan
     // before lowering. False for every valid unit, keeping the check to one predicted branch per tile.
     bool saw_stray;
+    // Buffered raw-byte relocations (#5488): kept at struct tail so hot field offsets stay unchanged
+    // and non-TLS units never fault the raw_relocs[] pages.
+    WfObjReloc* tls_relocs;
+    uint32_t tls_reloc_count;
+    uint32_t tls_reloc_cap;
+    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
