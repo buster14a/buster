@@ -1716,6 +1716,9 @@ struct WfArrayInfo
 
 #define BUSTER_WF_MAX_FN_SIGS 16384u
 #define BUSTER_WF_SIG_INLINE_PARAMS 8u
+_Static_assert(BUSTER_WF_MAX_FN_SIGS < 0x8000u, "plain function signature marker must exceed every fn_sigs index");
+_Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
+               "plain function signatures store nparams - 1 in six bits");
 #define BUSTER_WF_FN_SIG_EXT_CAP 65536u
 // Frames of the macro expander: one per macro invocation whose arguments are being prescanned, so the depth of
 // nested invocations in arguments (#5378). The first are on the stack; deeper nesting runs the expansion again on an
