@@ -134,6 +134,7 @@ pp_tmpl
 pragma_op
 pragma_pack_body
 prefetch
+return_expressions
 scalar_excess
 splice_skip
 splice_skip_crlf
