@@ -2421,6 +2421,7 @@ static void wf_opt_ssa_finish_sym(WfOptModule* mod, WfOptFunc* fn, uint32_t fn_i
     fsym->kind = WF_IR_SYM_FUNC_DEF;
     fsym->ret_ty = ret_ty;
     fsym->func_idx = fn_idx;
+    fsym->flags |= BUSTER_WF_IR_SYM_SIGNATURE_KNOWN;
     fsym->param_off = fn->param_off;
     fsym->param_count = param_count;
     fsym->is_variadic = (fn_flags & BUSTER_WF_IR_FN_VARIADIC) != 0u ? 1u : 0u;

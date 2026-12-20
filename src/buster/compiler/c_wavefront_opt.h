@@ -166,6 +166,7 @@ struct WfOptCfg
 #define BUSTER_WF_OPT_TF_DECAYED_PARAM UINT8_C(0x08)
 #define BUSTER_WF_OPT_TF_ENUM_UNSIGNED UINT8_C(0x10)
 #define BUSTER_WF_OPT_TF_VARIADIC UINT8_C(0x20)
+#define BUSTER_WF_OPT_TF_RETURNS_VOID UINT8_C(0x40) // Local fnptr declarator return marker (#5568).
 
 enum WfOptTypeKind
 {
@@ -514,6 +515,8 @@ struct WfOptCtx
     bool initialized;
     bool capture_active;
     bool unit_finished;
+    bool emitting_fallback;
+    char fallback_diag[160];
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     void* b1_sink;
 #endif

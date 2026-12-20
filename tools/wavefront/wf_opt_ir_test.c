@@ -92,6 +92,47 @@ static bool wf_test_expect_verify_err(const char* label, const char* ir_text, ui
     return ok;
 }
 
+static bool wf_test_expect_interp_err(const char* label, const char* ir_text, uint8_t expected_err)
+{
+    bool ok = false;
+    WfOptModule mod;
+    WfOptIrArena vscratch;
+    if (wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&vscratch, UINT64_C(4) << 20))
+    {
+        char perr[256];
+        if (!wf_opt_parse_ir(ir_text, strlen(ir_text), &mod, perr, sizeof(perr)))
+        {
+            fprintf(stderr, "FAIL [neg/%s]: parse failed unexpectedly: %s\n", label, perr);
+        }
+        else
+        {
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+            if (!vr.ok)
+            {
+                fprintf(stderr, "FAIL [neg/%s]: indirect verify failed unexpectedly: %s\n", label, vr.msg);
+            }
+            else
+            {
+                WfOptInterpResult r;
+                (void)wf_opt_interp_run(&mod, "entry", NULL, 0u, 100000u, &r);
+                if (!r.ok && r.err == expected_err)
+                {
+                    ok = true;
+                }
+                else
+                {
+                    fprintf(stderr, "FAIL [neg/%s]: expected interp err=%u, got ok=%d err=%u (%s)\n",
+                            label, (unsigned)expected_err, r.ok ? 1 : 0, (unsigned)r.err, r.msg);
+                }
+                wf_opt_interp_result_destroy(&r);
+            }
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // Test 1: Canonical Textual IR Roundtrip & Neutral Binary Dump + CRC32C (#5523/#5524)
 // ---------------------------------------------------------------------------
@@ -533,7 +574,7 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
 }
 
 // ---------------------------------------------------------------------------
-// Test 3: Negative Verifier Suite (16 Distinct Structural/SSA/CFG/Flag Errors)
+// Test 3: Negative Verifier Suite (Structural/SSA/CFG/Flag/Call-Signature Errors)
 // ---------------------------------------------------------------------------
 static bool test_verifier_negative_suite(void)
 {
@@ -634,10 +675,114 @@ static bool test_verifier_negative_suite(void)
         "fn @f(i128) -> ptr [auto] {\n"
         "bb0:\n  %0:i128 = param 0\n  %1:ptr = alloca dyn %0 size 0 align 16\n  ret %1\n}\n",
         WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    // 19. Direct call missing trailing arguments (#5568)
+    ok = wf_test_expect_verify_err("call_missing_args",
+        "fn @g(i64, i64, ptr) -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:ptr = param 2\n"
+        "  %3:i64 = sub.wrap %0, %1\n  ret %3\n}\n"
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 5\n  %1:i64 = call @g(%0)\n  ret %1\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 20. Direct call with extra trailing arguments (#5568)
+    ok = wf_test_expect_verify_err("call_extra_args",
+        "fn @g(i64) -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = param 0\n  ret %0\n}\n"
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 1\n  %1:i64 = iconst 2\n  %2:i64 = iconst 3\n  %3:i64 = iconst 4\n"
+        "  %4:i64 = call @g(%0, %1, %2, %3)\n  ret %4\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 21. Direct call fixed argument type mismatch f64 vs i64 (#5568)
+    ok = wf_test_expect_verify_err("call_arg_f64_vs_i64",
+        "fn @g(i64) -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = param 0\n  ret %0\n}\n"
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:f64 = fconst 0x4008000000000000\n  %1:i64 = call @g(%0)\n  ret %1\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 22. Direct call fixed argument type mismatch i64 vs i8 (#5568)
+    ok = wf_test_expect_verify_err("call_arg_i64_vs_i8",
+        "fn @g(i8) -> i64 [auto] {\n"
+        "bb0:\n  %0:i8 = param 0\n  %1:i64 = sext %0\n  ret %1\n}\n"
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 0x1234567890abcdef\n  %1:i64 = call @g(%0)\n  ret %1\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 23. Direct call result type mismatch i64 vs i8 (#5568)
+    ok = wf_test_expect_verify_err("call_result_i64_vs_i8",
+        "fn @g() -> i8 [auto] {\n"
+        "bb0:\n  %0:i8 = iconst 0xff\n  ret %0\n}\n"
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = call @g()\n  ret %0\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 24. Direct call result type mismatch i64 vs void (#5568)
+    ok = wf_test_expect_verify_err("call_result_i64_vs_void",
+        "fn @g() -> void [auto] {\n"
+        "bb0:\n  ret\n}\n"
+        "fn @f() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = call @g()\n  ret %0\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 25. Direct call aggregate argument size mismatch (#5568)
+    ok = wf_test_expect_verify_err("call_agg_size_mismatch",
+        "fn @g(agg 16) -> i64 [auto] {\n"
+        "bb0:\n  %0:agg = param 0 size 16\n  %1:i64 = iconst 0\n  ret %1\n}\n"
+        "fn @f(ptr) -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = param 0\n  %1:agg = agg.load %0 size 32 align 8 alias 0\n"
+        "  %2:i64 = call @g(%1)\n  ret %2\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // 26. Variadic direct call below its fixed argument count (#5568)
+    ok = wf_test_expect_verify_err("call_variadic_missing_fixed",
+        "extern fn @printf(ptr, ...) -> i32\n"
+        "fn @f() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = call @printf()\n  ret %0\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (18/18 negative cases caught with exact error codes)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (25/25 negative cases caught with exact error codes)\n");
+    }
+    return ok;
+}
+
+// Indirect call signature checks run at interpreter dispatch time (#5568).
+static bool test_interp_indirect_call_signature(void)
+{
+    bool ok = true;
+    // 1. Indirect target expects two arguments, call supplies one.
+    ok = wf_test_expect_interp_err("call_ind_missing_args",
+        "fn @g(i64, i64) -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = sub.wrap %0, %1\n  ret %2\n}\n"
+        "fn @f(ptr) -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = param 0\n  %1:i64 = iconst 5\n  %2:i64 = call.ind %0(%1)\n  ret %2\n}\n"
+        "fn @entry() -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = symaddr @g\n  %1:i64 = call @f(%0)\n  ret %1\n}\n",
+        WF_INTERP_ERR_CALL_SIGNATURE) && ok;
+    // 2. Indirect target expects i64, call supplies f64.
+    ok = wf_test_expect_interp_err("call_ind_arg_type",
+        "fn @g(i64) -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = param 0\n  ret %0\n}\n"
+        "fn @f(ptr) -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = param 0\n  %1:f64 = fconst 0x4008000000000000\n"
+        "  %2:i64 = call.ind %0(%1)\n  ret %2\n}\n"
+        "fn @entry() -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = symaddr @g\n  %1:i64 = call @f(%0)\n  ret %1\n}\n",
+        WF_INTERP_ERR_CALL_SIGNATURE) && ok;
+    // 3. Indirect target returns i8, call site declares i64 result.
+    ok = wf_test_expect_interp_err("call_ind_result_type",
+        "fn @g() -> i8 [auto] {\n"
+        "bb0:\n  %0:i8 = iconst 0xff\n  ret %0\n}\n"
+        "fn @f(ptr) -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = param 0\n  %1:i64 = call.ind %0()\n  ret %1\n}\n"
+        "fn @entry() -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = symaddr @g\n  %1:i64 = call @f(%0)\n  ret %1\n}\n",
+        WF_INTERP_ERR_CALL_SIGNATURE) && ok;
+    // 4. Indirect call to declared extern with wrong fixed argument type.
+    ok = wf_test_expect_interp_err("call_ind_extern_arg_type",
+        "extern fn @strlen(ptr) -> i64\n"
+        "fn @entry() -> i64 [auto] {\n"
+        "bb0:\n  %0:ptr = symaddr @strlen\n  %1:i64 = iconst 1\n"
+        "  %2:i64 = call.ind %0(%1)\n  ret %2\n}\n",
+        WF_INTERP_ERR_CALL_SIGNATURE) && ok;
+    if (ok)
+    {
+        printf("  [opt3_2_interp_indirect_call_signature] PASS (4/4 runtime call.ind signature traps)\n");
     }
     return ok;
 }
@@ -1915,6 +2060,7 @@ int main(void)
     ok = test_ir_roundtrip_and_binary() && ok;
     ok = test_ssa_builder_2tier_and_4337_irreducible() && ok;
     ok = test_verifier_negative_suite() && ok;
+    ok = test_interp_indirect_call_signature() && ok;
     ok = test_linear_complexity_guards() && ok;
     ok = test_interp_scalar_int_and_i128() && ok;
     ok = test_interp_fp_f32_f64_f80() && ok;

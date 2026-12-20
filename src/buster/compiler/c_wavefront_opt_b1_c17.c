@@ -589,7 +589,22 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 if (p < limit && kinds[p] == WF_TOK_LPAREN)
                 {
                     p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+                    const bool fn_ret_void = wty == wf_ty_void();
                     wty = wf_ty_fnptr(wty);
+                    if (fc->opt != NULL && fn_ret_void && stars == 1u)
+                    {
+                        const WfOptType ft = {
+                            .kind = WF_OPT_TY_FUNC,
+                            .quals = 0u,
+                            .flags = BUSTER_WF_OPT_TF_RETURNS_VOID,
+                            .pad0 = 0u,
+                            .target = 0u,
+                            .aux = 0u,
+                            .tbaa_class = BUSTER_WF_TBAA_UNIVERSAL,
+                            .align = 0u,
+                        };
+                        oty = wf_opt_intern_type(fc->opt, ft);
+                    }
                     for (uint32_t s = 1u; s < stars; s += 1u)
                     {
                         wty = wf_ty_ptr(wty, 0u);
@@ -817,7 +832,24 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
         p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
         if (grouped && inner_stars != 0u)
         {
+            const bool fn_ret_void = wty == wf_ty_void();
+            bool fn_opt_placeholder = false;
             wty = wf_ty_fnptr(wty);
+            if (fc->opt != NULL && fn_ret_void && inner_stars == 1u && !nested_fnptr_ret)
+            {
+                const WfOptType ft = {
+                    .kind = WF_OPT_TY_FUNC,
+                    .quals = 0u,
+                    .flags = BUSTER_WF_OPT_TF_RETURNS_VOID,
+                    .pad0 = 0u,
+                    .target = 0u,
+                    .aux = 0u,
+                    .tbaa_class = BUSTER_WF_TBAA_UNIVERSAL,
+                    .align = 0u,
+                };
+                oty = wf_opt_intern_type(fc->opt, ft);
+                fn_opt_placeholder = true;
+            }
             if (nested_fnptr_ret)
             {
                 wty = wf_ty_fnptr(wty);
@@ -832,6 +864,10 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
             for (uint32_t di = inner_nd; di > 0u; di -= 1u)
             {
                 wty = wf_make_array_type_cold(fc->eng, wty, inner_dims[di - 1u]);
+                if (fn_opt_placeholder)
+                {
+                    oty = wf_opt_make_array(fc->opt, oty, inner_dims[di - 1u]);
+                }
             }
         }
         else

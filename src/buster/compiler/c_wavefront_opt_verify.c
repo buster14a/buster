@@ -87,6 +87,129 @@ static void wf_verify_check_use_dom(WfOptVerifyResult* res, const WfOptFunc* fn,
     }
 }
 
+static bool wf_verify_sym_has_signature(const WfOptSymbol* sym)
+{
+    bool known = false;
+    if (sym->kind == WF_IR_SYM_FUNC_DEF)
+    {
+        known = true;
+    }
+    else if (sym->kind == WF_IR_SYM_FUNC_EXTERN && (sym->flags & BUSTER_WF_IR_SYM_SIGNATURE_KNOWN) != 0u)
+    {
+        known = true;
+    }
+    return known;
+}
+
+static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc* fn, uint32_t vid)
+{
+    uint32_t result = UINT32_MAX;
+    uint32_t cur = vid;
+    uint32_t steps = 0u;
+    bool done = false;
+    while (!done && cur < fn->inst_count && steps < 64u && result == UINT32_MAX)
+    {
+        const WfOptInst* const inst = &fn->insts[cur];
+        if (inst->ty != WF_IR_TY_AGG)
+        {
+            done = true;
+        }
+        else if (inst->op == WF_IR_OP_PARAM)
+        {
+            result = wf_ir_aux_hi(fn->aux[cur].imm_u64);
+            done = true;
+        }
+        else if (inst->op == WF_IR_OP_AGG_LOAD)
+        {
+            result = wf_ir_aux_lo(fn->aux[cur].imm_u64);
+            done = true;
+        }
+        else if (inst->op == WF_IR_OP_CALL || inst->op == WF_IR_OP_CALL_HELPER)
+        {
+            const uint32_t sid = fn->aux[cur].alias_id;
+            if (sid < mod->sym_count && mod->syms[sid].kind == WF_IR_SYM_FUNC_DEF &&
+                mod->syms[sid].func_idx < mod->func_count)
+            {
+                result = mod->funcs[mod->syms[sid].func_idx].ret_agg_size;
+            }
+            done = true;
+        }
+        else if (inst->op == WF_IR_OP_PHI2)
+        {
+            cur = inst->op0;
+            steps += 1u;
+        }
+        else if (inst->op == WF_IR_OP_PHI)
+        {
+            const uint32_t off = wf_ir_aux_lo(fn->aux[cur].imm_u64);
+            if (off < fn->phi_arg_count)
+            {
+                cur = fn->phi_args[off];
+                steps += 1u;
+            }
+            else
+            {
+                done = true;
+            }
+        }
+        else
+        {
+            done = true;
+        }
+    }
+    return result;
+}
+
+static void wf_verify_check_direct_call(WfOptVerifyResult* res, const WfOptModule* mod, const WfOptFunc* fn,
+                                         uint32_t fi, uint32_t bb, uint32_t iid,
+                                         uint32_t sid, uint32_t off, uint32_t cnt, uint8_t ret_ty)
+{
+    if (res->ok && sid < mod->sym_count)
+    {
+        const WfOptSymbol* const callee = &mod->syms[sid];
+        if (wf_verify_sym_has_signature(callee))
+        {
+            if (callee->param_off > mod->param_used || callee->param_count > mod->param_used - callee->param_off)
+            {
+                wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "call callee parameter metadata out of range");
+            }
+            else if ((callee->is_variadic != 0u) ? (cnt < callee->param_count) : (cnt != callee->param_count))
+            {
+                wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
+                               "call argument count does not match callee signature");
+            }
+            else if (ret_ty != callee->ret_ty)
+            {
+                wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
+                               "call result type does not match callee return type");
+            }
+            else
+            {
+                for (uint32_t k = 0u; k < callee->param_count && k < cnt && res->ok; k += 1u)
+                {
+                    const uint32_t av = fn->call_args[off + k];
+                    const uint8_t expected = mod->param_tys[callee->param_off + k];
+                    if (av >= fn->inst_count || fn->insts[av].ty != expected)
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
+                                       "call fixed argument type does not match callee signature");
+                    }
+                    else if (expected == WF_IR_TY_AGG)
+                    {
+                        const uint32_t actual_sz = wf_verify_value_agg_size(mod, fn, av);
+                        const uint32_t expected_sz = mod->param_agg_sizes[callee->param_off + k];
+                        if (actual_sz != UINT32_MAX && actual_sz != expected_sz)
+                        {
+                            wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
+                                           "call aggregate argument size does not match callee signature");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const WfOptModule* mod, const WfOptFunc* fn,
                                                  const WfOptDomTree* dt, const uint32_t* inst_bb, uint32_t fi,
                                                  uint32_t bb, uint32_t iid)
@@ -695,6 +818,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     {
                         wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, fn->call_args[off + k]);
                     }
+                    wf_verify_check_direct_call(res, mod, fn, fi, bb, iid, sid, off, cnt, ty);
                 }
                 break;
             }
