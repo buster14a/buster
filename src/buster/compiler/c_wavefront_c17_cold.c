@@ -5902,7 +5902,7 @@ static uint32_t wf_asm_load_mem_addr_cold(WfEngine* eng, uint32_t es, uint32_t e
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_asm_operand_ty_cold(WfEngine* eng, const WfAsmOp* op)
 {
-    const uint32_t result = wf_ty_strip_bitfield(wf_infer_expr_type_cold(eng, op->expr_s, op->expr_e, NULL));
+    const uint32_t result = wf_ty_strip_bitfield(wf_infer_expr_type_cold(eng, op->expr_s, op->expr_e, NULL, NULL));
     return result;
 }
 
