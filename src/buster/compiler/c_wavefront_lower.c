@@ -15018,8 +15018,208 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
     }
 }
 
-static double wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end);
-static void wf_float_init_store_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, uint32_t p, uint32_t end);
+typedef struct WfFloatVal WfFloatVal;
+struct WfFloatVal
+{
+    int64_t iv;
+    long double fv;
+    uint32_t cls;
+};
+
+// cls is an integer class (0 int, 1 unsigned int, 2 long, 3 unsigned long) or a floating kind.
+enum WfFloatClass
+{
+    WF_FVAL_F32 = 4,
+    WF_FVAL_F64 = 5,
+    WF_FVAL_LD = 6,
+};
+
+static inline __attribute__((always_inline)) WfFloatVal wf_float_val_int(int64_t iv, uint32_t cls)
+{
+    WfFloatVal result;
+    result.iv = wf_const_norm(iv, cls);
+    result.fv = 0.0L;
+    result.cls = cls;
+    return result;
+}
+
+static inline __attribute__((always_inline)) long double wf_float_val_to_ld(const WfFloatVal* v)
+{
+    const long double result =
+        v->cls <= 3u ? ((v->cls & 1u) != 0u ? (long double)(uint64_t)v->iv : (long double)v->iv) : v->fv;
+    return result;
+}
+
+static inline __attribute__((always_inline)) void wf_float_val_neg(WfFloatVal* v)
+{
+    if (v->cls <= 3u)
+    {
+        v->iv = wf_const_norm((int64_t)(UINT64_C(0) - (uint64_t)v->iv), v->cls);
+        v->fv = 0.0L;
+    }
+    else
+    {
+        v->fv = -v->fv;
+    }
+}
+
+// C17 usual arithmetic conversions for one binary +, -, * or / of the constant evaluator's typed values.
+static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8_t op, WfFloatVal a, WfFloatVal b)
+{
+    WfFloatVal result;
+    if (a.cls <= 3u && b.cls <= 3u)
+    {
+        uint32_t rty = b.cls;
+        const int64_t rv = wf_const_binop_typed_cold(op, a.iv, a.cls, b.iv, &rty);
+        result = wf_float_val_int(rv, rty);
+    }
+    else
+    {
+        uint32_t kind = WF_FVAL_F32;
+        if (a.cls == WF_FVAL_LD || b.cls == WF_FVAL_LD)
+        {
+            kind = WF_FVAL_LD;
+        }
+        else if (a.cls == WF_FVAL_F64 || b.cls == WF_FVAL_F64)
+        {
+            kind = WF_FVAL_F64;
+        }
+        const long double x = wf_float_val_to_ld(&a);
+        const long double y = wf_float_val_to_ld(&b);
+        result.iv = 0;
+        result.cls = kind;
+        if (kind == WF_FVAL_F32)
+        {
+            const float fx = (float)x;
+            const float fy = (float)y;
+            float fr = 0.0f;
+            if (op == WF_TOK_PLUS)
+            {
+                fr = fx + fy;
+            }
+            else if (op == WF_TOK_MINUS)
+            {
+                fr = fx - fy;
+            }
+            else if (op == WF_TOK_STAR)
+            {
+                fr = fx * fy;
+            }
+            else if (op == WF_TOK_SLASH)
+            {
+                fr = fx / fy;
+            }
+            result.fv = (long double)fr;
+        }
+        else if (kind == WF_FVAL_F64)
+        {
+            const double dx = (double)x;
+            const double dy = (double)y;
+            double dr = 0.0;
+            if (op == WF_TOK_PLUS)
+            {
+                dr = dx + dy;
+            }
+            else if (op == WF_TOK_MINUS)
+            {
+                dr = dx - dy;
+            }
+            else if (op == WF_TOK_STAR)
+            {
+                dr = dx * dy;
+            }
+            else if (op == WF_TOK_SLASH)
+            {
+                dr = dx / dy;
+            }
+            result.fv = (long double)dr;
+        }
+        else
+        {
+            long double lr = 0.0L;
+            if (op == WF_TOK_PLUS)
+            {
+                lr = x + y;
+            }
+            else if (op == WF_TOK_MINUS)
+            {
+                lr = x - y;
+            }
+            else if (op == WF_TOK_STAR)
+            {
+                lr = x * y;
+            }
+            else if (op == WF_TOK_SLASH)
+            {
+                lr = x / y;
+            }
+            result.fv = lr;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static void wf_float_val_apply_cast_cold(WfFloatVal* v, uint32_t cty)
+{
+    const bool scalar = (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY |
+                                BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
+    if (scalar)
+    {
+        if (wf_ty_is_ldouble(cty) || wf_ty_is_float(cty))
+        {
+            const uint32_t kind = wf_ty_is_ldouble(cty) ? WF_FVAL_LD : (wf_ty_is_f64(cty) ? WF_FVAL_F64 : WF_FVAL_F32);
+            const long double x = wf_float_val_to_ld(v);
+            v->iv = 0;
+            v->cls = kind;
+            if (kind == WF_FVAL_F32)
+            {
+                const float fv = (float)x;
+                v->fv = (long double)fv;
+            }
+            else if (kind == WF_FVAL_F64)
+            {
+                const double dv = (double)x;
+                v->fv = (long double)dv;
+            }
+            else
+            {
+                v->fv = x;
+            }
+        }
+        else if (wf_ty_is_bool(cty))
+        {
+            const bool nz = v->cls <= 3u ? v->iv != 0 : v->fv != 0.0L;
+            v->iv = nz ? 1 : 0;
+            v->fv = 0.0L;
+            v->cls = 0u;
+        }
+        else
+        {
+            int64_t iv = 0;
+            if (v->cls <= 3u)
+            {
+                iv = v->iv;
+            }
+            else
+            {
+                const long double dv = v->fv;
+                const bool in_signed = dv >= -9223372036854775808.0L && dv < 9223372036854775808.0L;
+                const bool in_unsigned = dv >= 0.0L && dv < 18446744073709551616.0L;
+                iv = in_signed ? (int64_t)dv : (in_unsigned ? (int64_t)(uint64_t)dv : 0);
+            }
+            const uint32_t size = cty & BUSTER_WF_TY_SIZE_MASK;
+            const uint32_t shift = size == 3u ? 0u : (64u - (UINT32_C(8) << size));
+            const uint64_t low = ((uint64_t)iv << shift) >> shift;
+            const bool uns = (cty & BUSTER_WF_TY_UNSIGNED) != 0u;
+            v->iv = uns ? (int64_t)low : (int64_t)(low << shift) >> shift;
+            v->fv = 0.0L;
+            v->cls = size == 3u ? (2u | (uns ? 1u : 0u)) : (size == 2u ? (uns ? 1u : 0u) : 0u);
+        }
+    }
+}
+
+static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 // A term of a floating initializer that starts with casts, `(T)...(U)operand` (#5449). The casts apply innermost
 // first: one to an integer type converts the value to it as C does, truncating a floating value toward zero and then
@@ -15028,242 +15228,343 @@ static void wf_float_init_store_cold(WfEngine* eng, uint32_t data_off, uint32_t 
 // non-literal terms are, or wf_float_init_group_cold's terms when it holds a floating literal), or another token
 // wf_eval_const_expr_cold evaluates.
 BUSTER_WF_COLD
-static double wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
+static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    const uint32_t term_start = *pos_io;
-    uint32_t p = term_start;
+    uint32_t p = *pos_io;
     uint32_t casts[16];
+    uint8_t negs[17];
+    memset(negs, 0, sizeof(negs));
     uint32_t cast_count = 0u;
-    while (p + 1u < limit && kinds[p] == WF_TOK_LPAREN && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
+    bool prefix = true;
+    while (prefix && p < limit)
     {
-        uint32_t cty = 0u;
-        const uint32_t cn = wf_parse_type_name_cold(eng, p + 1u, limit, &cty);
-        if (cn == 0u || cn >= limit || kinds[cn] == WF_TOK_LBRACE)
+        if (kinds[p] == WF_TOK_KW_EXTENSION)
         {
-            break;
+            p += 1u;
         }
-        if (cast_count < 16u)
+        else if (p + 1u < limit && kinds[p] == WF_TOK_LPAREN &&
+                 wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
         {
-            casts[cast_count] = cty;
-            cast_count += 1u;
+            uint32_t cty = 0u;
+            const uint32_t cn = wf_parse_type_name_cold(eng, p + 1u, limit, &cty);
+            if (cn == 0u || cn >= limit || kinds[cn] == WF_TOK_LBRACE)
+            {
+                prefix = false;
+            }
+            else
+            {
+                if (cast_count < 16u)
+                {
+                    casts[cast_count] = cty;
+                    cast_count += 1u;
+                }
+                p = cn;
+            }
         }
-        p = cn;
+        else if (kinds[p] == WF_TOK_PLUS || kinds[p] == WF_TOK_MINUS)
+        {
+            if (kinds[p] == WF_TOK_MINUS)
+            {
+                negs[cast_count] ^= 1u;
+            }
+            p += 1u;
+        }
+        else
+        {
+            prefix = false;
+        }
     }
-    bool neg = false;
-    while (p < limit && (kinds[p] == WF_TOK_MINUS || kinds[p] == WF_TOK_PLUS))
+    WfFloatVal val;
+    if (p >= limit)
     {
-        neg = kinds[p] == WF_TOK_MINUS ? !neg : neg;
-        p += 1u;
+        val = wf_float_val_int(0, 0u);
     }
-    bool is_int = true;
-    bool is_unsigned = false;
-    int64_t iv = 0;
-    double dv = 0.0;
-    if (p > term_start && p + 1u < limit && kinds[p] == WF_TOK_LPAREN &&
-        wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
+    else if (kinds[p] == WF_TOK_FLOAT)
     {
-        dv = wf_float_init_cast_term_cold(eng, &p, limit);
-        is_int = false;
-    }
-    else if (p < limit && kinds[p] == WF_TOK_FLOAT)
-    {
-        const uint32_t fi = datas[p];
-        p += 1u;
-        is_int = false;
+        const uint32_t fi = datas[p++];
         if (fi < eng->f64_count && eng->f64_is_f32[fi])
         {
             float fv = 0.0f;
             const uint32_t u = (uint32_t)eng->f64_pool[fi];
             memcpy(&fv, &u, 4u);
-            dv = (double)fv;
+            val.iv = 0;
+            val.fv = (long double)fv;
+            val.cls = WF_FVAL_F32;
         }
-        else if (fi < eng->f64_count)
+        else
         {
-            memcpy(&dv, &eng->f64_pool[fi], 8u);
+            double dv = 0.0;
+            if (fi < eng->f64_count)
+            {
+                memcpy(&dv, &eng->f64_pool[fi], 8u);
+            }
+            val.iv = 0;
+            val.fv = (long double)dv;
+            val.cls = WF_FVAL_F64;
         }
     }
-    else if (p < limit && (kinds[p] == WF_TOK_KW_BUILTIN_INFF || kinds[p] == WF_TOK_KW_BUILTIN_INF))
+    else if (kinds[p] == WF_TOK_KW_BUILTIN_INFF || kinds[p] == WF_TOK_KW_BUILTIN_INF)
     {
+        const bool is_f32 = kinds[p] == WF_TOK_KW_BUILTIN_INFF;
         p += 1u;
         if (p + 1u < limit && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_RPAREN)
         {
             p += 2u;
         }
         const uint64_t inf_bits = UINT64_C(0x7ff0000000000000);
+        double dv = 0.0;
         memcpy(&dv, &inf_bits, 8u);
-        is_int = false;
+        val.iv = 0;
+        if (is_f32)
+        {
+            const float fv = (float)dv;
+            val.fv = (long double)fv;
+            val.cls = WF_FVAL_F32;
+        }
+        else
+        {
+            val.fv = (long double)dv;
+            val.cls = WF_FVAL_F64;
+        }
     }
-    else if (p < limit && kinds[p] == WF_TOK_INT64)
+    else if (kinds[p] == WF_TOK_INT || kinds[p] == WF_TOK_CHAR)
     {
-        const uint32_t ii = datas[p];
-        p += 1u;
-        iv = ii < eng->i64_count ? (int64_t)eng->i64_pool[ii] : 0;
-        is_unsigned = ii < eng->i64_count && (eng->i64_type[ii] & BUSTER_WF_TY_UNSIGNED) != 0u;
+        val = wf_float_val_int((int64_t)(int32_t)datas[p++], 0u);
     }
-    else if (p < limit && kinds[p] == WF_TOK_LPAREN)
+    else if (kinds[p] == WF_TOK_INT64)
     {
-        uint32_t depth = 0u;
+        const uint32_t ii = datas[p++];
+        int64_t iv = 0;
+        uint32_t cls = 0u;
+        if (ii < eng->i64_count)
+        {
+            iv = (int64_t)eng->i64_pool[ii];
+            cls = wf_const_class(eng->i64_type[ii]);
+        }
+        val = wf_float_val_int(iv, cls);
+    }
+    else if (kinds[p] == WF_TOK_IDENT)
+    {
+        const WfBind b = eng->binds[datas[p++]];
+        val = wf_float_val_int(wf_val_is_imm(b) ? (int64_t)wf_val_disp(b) : 0, 0u);
+    }
+    else if (kinds[p] == WF_TOK_STR)
+    {
         uint32_t q = p;
-        while (q < limit)
+        while (q < limit && kinds[q] == WF_TOK_STR)
+        {
+            q += 1u;
+        }
+        if (q < limit && kinds[q] == WF_TOK_LBRACKET)
+        {
+            const int64_t sv = wf_eval_str_subscript_cold(eng, p, limit, &p);
+            val = wf_float_val_int(sv, sv > INT32_MAX ? 1u : 0u);
+        }
+        else
+        {
+            p = q > p ? q : p + 1u;
+            val = wf_float_val_int(0, 0u);
+        }
+    }
+    else if (kinds[p] == WF_TOK_KW_BUILTIN_OFFSETOF)
+    {
+        const int64_t ov = wf_eval_offsetof_cold(eng, p, limit, &p);
+        val = wf_float_val_int(ov, 3u);
+    }
+    else if (kinds[p] == WF_TOK_KW_SIZEOF || kinds[p] == WF_TOK_KW_ALIGNOF)
+    {
+        const int64_t sz = wf_eval_sizeof_size_cold(eng, p, limit, kinds[p] == WF_TOK_KW_ALIGNOF, &p);
+        val = wf_float_val_int(sz, 3u);
+    }
+    else if (kinds[p] == WF_TOK_LPAREN)
+    {
+        uint32_t q = p + 1u;
+        uint32_t depth = 1u;
+        while (q < limit && depth > 0u)
         {
             depth += kinds[q] == WF_TOK_LPAREN ? 1u : 0u;
             depth -= kinds[q] == WF_TOK_RPAREN ? 1u : 0u;
             q += 1u;
-            if (depth == 0u)
-            {
-                break;
-            }
         }
-        bool has_float = false;
-        for (uint32_t k = p; k < q; k += 1u)
-        {
-            has_float = has_float || kinds[k] == WF_TOK_FLOAT;
-        }
-        if (has_float)
-        {
-            dv = wf_float_init_group_cold(eng, p + 1u, q - 1u);
-            is_int = false;
-            p = q;
-        }
-        else
-        {
-            iv = wf_eval_const_expr_cold(eng, p, q, &p);
-        }
-    }
-    else if (p < limit && (kinds[p] == WF_TOK_INT || kinds[p] == WF_TOK_CHAR || kinds[p] == WF_TOK_IDENT))
-    {
-        iv = wf_eval_const_expr_cold(eng, p, p + 1u, &p);
+        const uint32_t inner_end = depth == 0u ? q - 1u : q;
+        val = wf_float_init_group_cold(eng, p + 1u, inner_end);
+        p = q;
     }
     else
     {
-        iv = wf_eval_const_expr_cold(eng, p, limit, &p);
+        uint32_t q = p;
+        const int64_t iv = wf_eval_const_expr_cold(eng, p, limit, &q);
+        val = wf_float_val_int(iv, 0u);
+        p = q > p ? q : p + 1u;
     }
-    if (neg)
+    for (uint32_t i = cast_count + 1u; i > 0u; i -= 1u)
     {
-        iv = (int64_t)(UINT64_C(0) - (uint64_t)iv);
-        dv = -dv;
-    }
-    for (uint32_t ci = cast_count; ci > 0u; ci -= 1u)
-    {
-        const uint32_t cty = casts[ci - 1u];
-        const bool scalar = (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY |
-                                    BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
-        if (scalar && (cty & BUSTER_WF_TY_FLOAT) != 0u)
+        if (negs[i - 1u] != 0u)
         {
-            dv = is_int ? (is_unsigned ? (double)(uint64_t)iv : (double)iv) : dv;
-            dv = wf_ty_is_float(cty) && !wf_ty_is_f64(cty) ? (double)(float)dv : dv;
-            is_int = false;
+            wf_float_val_neg(&val);
         }
-        else if (scalar && wf_ty_is_bool(cty))
+        if (i > 1u)
         {
-            iv = (is_int ? iv != 0 : dv != 0.0) ? 1 : 0;
-            is_int = true;
-            is_unsigned = true;
-        }
-        else if (scalar)
-        {
-            if (!is_int)
-            {
-                const bool in_signed = dv > -9223372036854775808.0 && dv < 9223372036854775808.0;
-                const bool in_unsigned = dv >= 0.0 && dv < 18446744073709551616.0;
-                iv = in_signed ? (int64_t)dv : (in_unsigned ? (int64_t)(uint64_t)dv : 0);
-            }
-            const uint32_t shift = 64u - (UINT32_C(8) << (cty & BUSTER_WF_TY_SIZE_MASK));
-            const uint64_t low = ((uint64_t)iv << shift) >> shift;
-            is_unsigned = (cty & BUSTER_WF_TY_UNSIGNED) != 0u;
-            iv = is_unsigned ? (int64_t)low : (int64_t)(low << shift) >> shift;
-            is_int = true;
+            wf_float_val_apply_cast_cold(&val, casts[i - 2u]);
         }
     }
-    const double result = is_int ? (is_unsigned ? (double)(uint64_t)iv : (double)iv) : dv;
     *pos_io = p;
+    return val;
+}
+
+// The parenthesized operand of a cast in a floating initializer, or the initializer's own expression: its ordinary
+// arithmetic follows C precedence and associativity, with integer subexpressions kept in their own integer types.
+BUSTER_WF_COLD
+static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    WfFloatVal result = wf_float_val_int(0, 0u);
+    bool unsupported = false;
+    bool has_float = false;
+    uint32_t depth = 0u;
+    for (uint32_t q = p; q < end; q += 1u)
+    {
+        const uint8_t k = kinds[q];
+        if (k == WF_TOK_FLOAT || k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF)
+        {
+            has_float = true;
+        }
+        if (k == WF_TOK_LPAREN)
+        {
+            depth += 1u;
+        }
+        else if (k == WF_TOK_RPAREN)
+        {
+            if (depth > 0u)
+            {
+                depth -= 1u;
+            }
+            else
+            {
+                unsupported = true;
+            }
+        }
+        else if (depth == 0u &&
+                 !(k == WF_TOK_PLUS || k == WF_TOK_MINUS || k == WF_TOK_STAR || k == WF_TOK_SLASH || k == WF_TOK_PERCENT ||
+                   k == WF_TOK_INT || k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT ||
+                   k == WF_TOK_IDENT || k == WF_TOK_STR || k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET ||
+                   k == WF_TOK_KW_BUILTIN_OFFSETOF || k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF ||
+                   k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF || k == WF_TOK_KW_EXTENSION))
+        {
+            unsupported = true;
+        }
+    }
+    if (unsupported && !has_float)
+    {
+        uint32_t q = p;
+        const int64_t iv = wf_eval_const_expr_cold(eng, p, end, &q);
+        uint32_t cls = 0u;
+        if (iv > INT32_MAX && iv <= (int64_t)UINT32_MAX)
+        {
+            cls = 1u;
+        }
+        else if (iv > INT32_MAX || iv < INT32_MIN)
+        {
+            cls = 2u;
+        }
+        result = wf_float_val_int(iv, cls);
+    }
+    else
+    {
+        WfFloatVal vals[8];
+        uint8_t ops[8];
+        uint32_t vsp = 0u;
+        uint32_t osp = 0u;
+        uint32_t q = p;
+        bool more = q < end;
+        while (more)
+        {
+            const uint32_t term_p = q;
+            const WfFloatVal term = wf_float_init_cast_term_cold(eng, &q, end);
+            if (q == term_p || vsp >= 8u)
+            {
+                more = false;
+            }
+            else
+            {
+                vals[vsp++] = term;
+                if (q < end && (kinds[q] == WF_TOK_PLUS || kinds[q] == WF_TOK_MINUS || kinds[q] == WF_TOK_STAR ||
+                                kinds[q] == WF_TOK_SLASH || kinds[q] == WF_TOK_PERCENT))
+                {
+                    const uint8_t op = kinds[q];
+                    const uint32_t prec = (op == WF_TOK_STAR || op == WF_TOK_SLASH || op == WF_TOK_PERCENT) ? 2u : 1u;
+                    while (osp > 0u)
+                    {
+                        const uint8_t top = ops[osp - 1u];
+                        const uint32_t top_prec =
+                            (top == WF_TOK_STAR || top == WF_TOK_SLASH || top == WF_TOK_PERCENT) ? 2u : 1u;
+                        if (top_prec < prec)
+                        {
+                            break;
+                        }
+                        osp -= 1u;
+                        vsp -= 1u;
+                        vals[vsp - 1u] = wf_float_val_binop(top, vals[vsp - 1u], vals[vsp]);
+                    }
+                    ops[osp++] = op;
+                    q += 1u;
+                }
+                else
+                {
+                    more = false;
+                }
+            }
+        }
+        while (osp > 0u)
+        {
+            const uint8_t top = ops[--osp];
+            vsp -= 1u;
+            vals[vsp - 1u] = wf_float_val_binop(top, vals[vsp - 1u], vals[vsp]);
+        }
+        if (vsp > 0u)
+        {
+            result = vals[0];
+        }
+    }
     return result;
 }
 
-// The parenthesized operand of a cast in a floating initializer, when it holds a floating literal (#5449): its terms,
-// combined left to right with +, -, * and / as the floating initializer path combines its own.
+
+// The end of a floating initializer at p: the first `,`, `}` or `;` outside its parentheses, or the `)` that closes one
+// opened before it. The expression itself is parsed from p to there.
 BUSTER_WF_COLD
-static double wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end)
+static uint32_t wf_float_init_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    double acc = 0.0;
-    uint8_t op = 0u;
-    bool more = p < end;
-    while (more)
-    {
-        uint32_t q = p;
-        const double term = wf_float_init_cast_term_cold(eng, &q, end);
-        acc = op == WF_TOK_PLUS ? acc + term : acc;
-        acc = op == WF_TOK_MINUS ? acc - term : acc;
-        acc = op == WF_TOK_STAR ? acc * term : acc;
-        acc = op == WF_TOK_SLASH ? acc / term : acc;
-        acc = op == 0u ? term : acc;
-        more = q > p && q < end &&
-               (kinds[q] == WF_TOK_PLUS || kinds[q] == WF_TOK_MINUS || kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_SLASH);
-        op = more ? kinds[q] : 0u;
-        p = q + 1u;
-    }
-    return acc;
-}
-
-
-// The end of a floating initializer that converts through a cast to an integer type (#5449), or 0 when it has none:
-// the first `,`, `}` or `;` outside its parentheses, or the `)` that closes one opened before it.
-BUSTER_WF_COLD
-static uint32_t wf_float_init_int_cast_end_cold(WfEngine* eng, uint32_t p, uint32_t limit)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t* const datas = eng->tile->data;
     uint32_t depth = 0u;
-    bool int_cast = false;
     uint32_t q = p;
     bool open = true;
     while (open && q < limit)
     {
         const uint8_t k = kinds[q];
         open = !((k == WF_TOK_COMMA || k == WF_TOK_RBRACE || k == WF_TOK_SEMI || k == WF_TOK_RPAREN) && depth == 0u);
-        if (open && k == WF_TOK_LPAREN && q + 1u < limit && wf_can_start_type(eng, kinds[q + 1u], datas[q + 1u]) &&
-            (q == p || (kinds[q - 1u] != WF_TOK_KW_SIZEOF && kinds[q - 1u] != WF_TOK_KW_ALIGNOF)))
+        if (open)
         {
-            uint32_t cty = 0u;
-            const uint32_t cn = wf_parse_type_name_cold(eng, q + 1u, limit, &cty);
-            int_cast = int_cast || (cn != 0u && cn < limit && kinds[cn] != WF_TOK_LBRACE &&
-                                    (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY |
-                                            BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u);
+            depth += k == WF_TOK_LPAREN ? 1u : 0u;
+            depth -= k == WF_TOK_RPAREN ? 1u : 0u;
+            q += 1u;
         }
-        depth += open && k == WF_TOK_LPAREN ? 1u : 0u;
-        depth -= open && k == WF_TOK_RPAREN ? 1u : 0u;
-        q += open ? 1u : 0u;
     }
-    return int_cast ? q : 0u;
+    return q;
 }
 
-// Stores a floating initializer that converts through a cast to an integer type (#5449): its terms combined left to
-// right as the floating initializer path combines them, each converted through its casts. Returns the position after
-// it, or 0 when it has no such cast and the floating initializer path stores it.
-BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_float_init_cast_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, uint32_t p, uint32_t limit)
-{
-    const uint32_t end = wf_float_init_int_cast_end_cold(eng, p, limit);
-    if (end != 0u)
-    {
-        wf_float_init_store_cold(eng, data_off, target_ty, p, end);
-    }
-    return end;
-}
-
-// Stores the value of a floating initializer's terms from p to end (#5449).
+// Stores the evaluated value of a floating initializer, converting it to the object's type as C does.
 BUSTER_WF_COLD
-static void wf_float_init_store_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, uint32_t p, uint32_t end)
+static void wf_float_init_store_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, WfFloatVal val)
 {
-    const double acc = wf_float_init_group_cold(eng, p, end);
+    const long double ld = wf_float_val_to_ld(&val);
     const uint32_t size = wf_ty_is_ldouble(target_ty) ? 16u : (wf_ty_is_f64(target_ty) ? 8u : 4u);
     if (data_off + size <= eng->data_cap)
     {
-        const long double ld = (long double)acc;
-        const float fv = (float)acc;
+        const double dv = (double)ld;
+        const float fv = (float)ld;
         memset(eng->data_sec + data_off, 0, size);
         if (size == 16u)
         {
@@ -15271,7 +15572,7 @@ static void wf_float_init_store_cold(WfEngine* eng, uint32_t data_off, uint32_t 
         }
         else if (size == 8u)
         {
-            memcpy(eng->data_sec + data_off, &acc, 8u);
+            memcpy(eng->data_sec + data_off, &dv, 8u);
         }
         else
         {
@@ -15284,203 +15585,16 @@ static void wf_float_init_store_cold(WfEngine* eng, uint32_t data_off, uint32_t 
     }
 }
 
-// The floating initializer path (#5449): a floating constant initializer at saved_p, including unary +/-,
-// int->double, binary +/-/*/div and long double, stored at data_off. One that converts through a cast to an integer
-// type goes to wf_float_init_cast_cold. Otherwise the parentheses, casts and __extension__ in front of it are taken
-// as wf_eval_global_scalar_cold takes them, and its terms are combined left to right. Returns the position after it.
+// The floating initializer path (#5449, #5585): a floating constant initializer at saved_p, evaluated with C precedence
+// and associativity, including unary +/-, casts, integer subexpressions, parentheses and long double, and stored at
+// data_off. Returns the position after it.
 BUSTER_WF_COLD_OZ
 static uint32_t wf_eval_global_float_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, uint32_t saved_p, uint32_t limit)
 {
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    const uint32_t* const datas = tile->data;
-    const uint8_t* const pdepths = tile->paren_depth;
-    const uint32_t cast_end = wf_float_init_cast_cold(eng, data_off, target_ty, saved_p, limit);
-    uint32_t result = cast_end;
-    if (cast_end == 0u)
-    {
-        uint32_t p = saved_p;
-        uint32_t open_parens = 0u;
-        bool prefix = true;
-        while (prefix && p < limit)
-        {
-            uint32_t cty = 0u;
-            const uint32_t cn = kinds[p] == WF_TOK_LPAREN && p + 1u < limit && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u])
-                                    ? wf_parse_type_name_cold(eng, p + 1u, limit, &cty)
-                                    : 0u;
-            if (kinds[p] == WF_TOK_KW_EXTENSION)
-            {
-                p += 1u;
-            }
-            else if (cn != 0u)
-            {
-                p = cn;
-            }
-            else if (kinds[p] == WF_TOK_LPAREN)
-            {
-                open_parens += 1u;
-                p += 1u;
-            }
-            else
-            {
-                prefix = false;
-            }
-        }
-        double acc = 0.0;
-        bool has_val = false;
-        uint8_t pend_op = 0u;
-        const uint8_t stop_pd = p < limit ? (uint8_t)(pdepths[p] - (kinds[p] == WF_TOK_LPAREN ? 1u : 0u)) : 0u;
-        while (p < limit)
-        {
-            if (kinds[p] == WF_TOK_COMMA || kinds[p] == WF_TOK_RBRACE || kinds[p] == WF_TOK_SEMI)
-            {
-                break;
-            }
-            if (kinds[p] == WF_TOK_RPAREN)
-            {
-                if (open_parens > 0u)
-                {
-                    open_parens -= 1u;
-                    p += 1u;
-                    continue;
-                }
-                if (pdepths[p] < stop_pd)
-                {
-                    break;
-                }
-                p += 1u;
-                continue;
-            }
-            bool neg = false;
-            while (p < limit && (kinds[p] == WF_TOK_MINUS || kinds[p] == WF_TOK_PLUS))
-            {
-                if (kinds[p] == WF_TOK_MINUS)
-                {
-                    neg = !neg;
-                }
-                p += 1u;
-            }
-            double term = 0.0;
-            if (p < limit && kinds[p] == WF_TOK_FLOAT)
-            {
-                const uint32_t fi = datas[p++];
-                if (fi < eng->f64_count)
-                {
-                    if (eng->f64_is_f32[fi])
-                    {
-                        float fv;
-                        uint32_t u = (uint32_t)eng->f64_pool[fi];
-                        memcpy(&fv, &u, 4u);
-                        term = (double)fv;
-                    }
-                    else
-                    {
-                        memcpy(&term, &eng->f64_pool[fi], 8u);
-                    }
-                }
-            }
-            else if (p < limit && (kinds[p] == WF_TOK_KW_BUILTIN_INFF || kinds[p] == WF_TOK_KW_BUILTIN_INF))
-            {
-                p += 1u;
-                if (p + 1u < limit && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_RPAREN)
-                {
-                    p += 2u;
-                }
-                const uint64_t inf_bits = UINT64_C(0x7ff0000000000000);
-                memcpy(&term, &inf_bits, 8u);
-            }
-            else if (p < limit && kinds[p] == WF_TOK_INT)
-            {
-                term = (double)(int32_t)datas[p++];
-            }
-            else if (p < limit && kinds[p] == WF_TOK_INT64)
-            {
-                const uint32_t ii = datas[p++];
-                if (ii < eng->i64_count)
-                {
-                    term = (eng->i64_type[ii] & BUSTER_WF_TY_UNSIGNED) != 0u ? (double)eng->i64_pool[ii] : (double)(int64_t)eng->i64_pool[ii];
-                }
-            }
-            else
-            {
-                term = (double)wf_eval_const_expr_cold(eng, p, limit, &p);
-            }
-            if (neg)
-            {
-                term = -term;
-            }
-            if (!has_val)
-            {
-                acc = term;
-                has_val = true;
-            }
-            else if (pend_op == WF_TOK_PLUS)
-            {
-                acc += term;
-            }
-            else if (pend_op == WF_TOK_MINUS)
-            {
-                acc -= term;
-            }
-            else if (pend_op == WF_TOK_STAR)
-            {
-                acc *= term;
-            }
-            else if (pend_op == WF_TOK_SLASH)
-            {
-                acc /= term;
-            }
-            if (p < limit && (kinds[p] == WF_TOK_PLUS || kinds[p] == WF_TOK_MINUS || kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_SLASH))
-            {
-                pend_op = kinds[p++];
-                continue;
-            }
-            break;
-        }
-        if (wf_ty_is_ldouble(target_ty))
-        {
-            const long double ld = (long double)acc;
-            if (data_off + 16u <= eng->data_cap)
-            {
-                memset(eng->data_sec + data_off, 0, 16u);
-                memcpy(eng->data_sec + data_off, &ld, sizeof(ld) <= 16u ? sizeof(ld) : 16u);
-            }
-            else
-            {
-                wf_fail_cold(eng, "data section capacity exceeded");
-            }
-        }
-        else if (wf_ty_is_f64(target_ty))
-        {
-            if (data_off + 8u <= eng->data_cap)
-            {
-                memcpy(eng->data_sec + data_off, &acc, 8u);
-            }
-            else
-            {
-                wf_fail_cold(eng, "data section capacity exceeded");
-            }
-        }
-        else
-        {
-            const float fv = (float)acc;
-            if (data_off + 4u <= eng->data_cap)
-            {
-                memcpy(eng->data_sec + data_off, &fv, 4u);
-            }
-            else
-            {
-                wf_fail_cold(eng, "data section capacity exceeded");
-            }
-        }
-        while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN)
-        {
-            open_parens -= 1u;
-            p += 1u;
-        }
-        result = p;
-    }
-    return result;
+    const uint32_t end = wf_float_init_expr_end_cold(eng, saved_p, limit);
+    const WfFloatVal val = wf_float_init_group_cold(eng, saved_p, end);
+    wf_float_init_store_cold(eng, data_off, target_ty, val);
+    return end;
 }
 
 // Evaluates one global/static constant scalar initializer (int, float/double, bitfield, &sym+off, func, "str", (Type){...}) into eng->data_sec + data_off.
