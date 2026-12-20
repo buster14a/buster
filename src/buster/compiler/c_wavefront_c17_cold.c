@@ -1163,6 +1163,11 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
     const int32_t disp = wf_val_disp(lhs);
     const uint64_t mask = bw >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
     const uint64_t shifted_mask = mask << boff;
+    if (wf_ty_is_bool(ty))
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, 3u, val_reg, val_reg, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SETCC, 2u, val_reg, 0u, WF_CC_NE, 0u, 0));
+    }
 
     static const uint8_t scratch_pool[4] = { WF_REG_RAX, WF_REG_RCX, WF_REG_RDX, WF_REG_R11 };
     uint8_t tmp = WF_REG_RAX;
@@ -2635,9 +2640,10 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
     if (is_simple_scalar)
     {
         const uint32_t plog = elem_ty & 3u;
+        const bool bool_elem = wf_ty_is_bool(elem_ty);
         const uint32_t puns = (elem_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u;
         const uint32_t pflt = elem_ty & BUSTER_WF_TY_FLOAT;
-        result = 3u | BUSTER_WF_TY_UNSIGNED | pflt | (1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_ARRAY |
+        result = 3u | (bool_elem ? 0u : BUSTER_WF_TY_UNSIGNED) | pflt | (1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_ARRAY |
                  ((aid & 0x7ffu) << BUSTER_WF_TY_ID_SHIFT) | (plog << BUSTER_WF_TY_PELEM_SHIFT) | puns;
     }
     else

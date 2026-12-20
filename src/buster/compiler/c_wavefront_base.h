@@ -461,6 +461,15 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool(uint32_t t)
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
+// A pointer or array whose element is _Bool. Every other pointer and array encoding sets BUSTER_WF_TY_UNSIGNED
+// together with BUSTER_WF_TY_PUNSIGNED when the pointee is unsigned; clearing UNSIGNED while keeping PUNSIGNED marks
+// a _Bool pointee without needing another type bit, and keeps it distinct from unsigned char pointers.
+static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u &&
+           (t & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
+}
+
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
 #define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
 #define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
@@ -483,7 +492,7 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
 static inline __attribute__((always_inline)) uint32_t wf_ty_make_bitfield(uint32_t base_ty, uint32_t bit_off, uint32_t bit_width)
 {
     const uint32_t bw = bit_width > 0u ? (bit_width - 1u) : 0u;
-    return (base_ty & 7u) | ((bit_off & 63u) << 8) | ((bw & 63u) << 14) | BUSTER_WF_TY_BITFIELD;
+    return (base_ty & (7u | BUSTER_WF_TY_PUNSIGNED)) | ((bit_off & 63u) << 8) | ((bw & 63u) << 14) | BUSTER_WF_TY_BITFIELD;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_bf_off(uint32_t t)
@@ -498,7 +507,7 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_bf_width(uint32_t t)
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
 {
-    return wf_ty_is_bitfield(t) ? (t & 7u) : t;
+    return wf_ty_is_bitfield(t) ? (t & (7u | BUSTER_WF_TY_PUNSIGNED)) : t;
 }
 
 // The integer-promoted type of a bit-field value (C17 6.3.1.1p2): a field of at most 31 value bits fits in int and
@@ -575,17 +584,20 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, u
         const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
         const uint32_t capped = depth > 7u ? 7u : depth;
         const bool base_i128 = wf_ty_is_i128(base);
+        const bool bool_pointee = wf_ty_is_bool(base) || wf_ty_is_bool_pointee(base);
         const uint32_t plog = base_i128
                                   ? 0u
                                   : ((base & BUSTER_WF_TY_PTR_MASK) != 0u ? ((base >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) : (base & 3u));
-        const uint32_t punsigned = (base & BUSTER_WF_TY_PTR_MASK) != 0u
-                                       ? (base & BUSTER_WF_TY_PUNSIGNED)
-                                       : ((base & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u);
+        const uint32_t punsigned = bool_pointee
+                                       ? BUSTER_WF_TY_PUNSIGNED
+                                       : ((base & BUSTER_WF_TY_PTR_MASK) != 0u
+                                              ? (base & BUSTER_WF_TY_PUNSIGNED)
+                                              : ((base & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u));
         const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_SID_MASK) : 0u;
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
-        result = 3u | BUSTER_WF_TY_UNSIGNED | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) | (base & BUSTER_WF_TY_STRUCT) |
-                 sid_bits | pelem_bits | punsigned;
+        result = 3u | (bool_pointee ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
+                 (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned;
     }
     return result;
 }
@@ -625,6 +637,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
             if ((t & BUSTER_WF_TY_STRUCT) != 0u)
             {
                 out = (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
+            }
+            else if (wf_ty_is_bool_pointee(t))
+            {
+                out = wf_ty_bool();
             }
             else
             {

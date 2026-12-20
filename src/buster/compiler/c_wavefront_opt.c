@@ -1390,7 +1390,11 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         const uint32_t plog = (wf_ty >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
         const bool puns = (wf_ty & BUSTER_WF_TY_PUNSIGNED) != 0u;
         uint8_t k = WF_OPT_TY_INT;
-        if ((wf_ty & BUSTER_WF_TY_FLOAT) != 0u)
+        if (wf_ty_is_bool_pointee(wf_ty))
+        {
+            k = WF_OPT_TY_BOOL;
+        }
+        else if ((wf_ty & BUSTER_WF_TY_FLOAT) != 0u)
         {
             k = plog == 3u ? WF_OPT_TY_DOUBLE : (plog == 2u ? WF_OPT_TY_FLOAT : (plog == 1u ? WF_OPT_TY_LDOUBLE : (puns ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128)));
         }
