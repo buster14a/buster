@@ -330,11 +330,15 @@ compiled them all.
   (`wf_flush_queued_fns`). One that earlier code already named is lowered where it stands, and so is one marked
   `used`, `constructor` or `destructor`. `used` on a declaration apart from the definition, and on a `static inline`
   function in any unit, names the function at the unit's end (`keep_fn_ids`).
-- **The store:** bodies' tokens, 5 bytes each, 64-aligned with the tile's zero pad after them, in huge pages. The
-  body is lowered where it lies (`wf_emit_referenced_inlines_cold`), under the `#pragma pack` of its definition.
-  Definitions are walked from the last one down, since a unity unit's callers follow their callees:
-  `raddbg_main.c` takes six passes that way and ten upward. The next named body's first lines are prefetched one
-  body ahead.
+- **The store (#5487):** in unity units, `wf_inl_store_body_packed_cold` stores each deferred body contiguously
+  inside `eng->inl_data` (`BUSTER_WF_INL_DATA_PACKED`) as `[kind bytes][0..3 B align][VPCOMPRESSD payload dwords]`,
+  compressing out zero-payload `tile->data` dwords (only token kinds `< 16` or `>= 142` carry a payload, ~30% of
+  unity tokens) and leaving `eng->inl_kind` untouched. When a body is lowered (`wf_emit_referenced_inlines_cold`),
+  `wf_inl_expand_data_cold` expands it into the tile's L1/L2-hot `own_kind`/`own_data` under the `#pragma pack` of
+  its definition. Definitions are walked from the last one down, since a unity unit's callers follow their callees:
+  `raddbg_main.c` takes six passes that way and ten upward. The next named body's packed bytes are prefetched one
+  body ahead (`wf_inl_prefetch_body`). On the 9700X this shrinks unity deferred-store RSS by 6 MiB on `raddbg_main.c`
+  (5 to 2 huge pages) and 4 MiB on `lnk.c` and `radbin_main.c` (3 to 1 huge page).
 - **Other units** keep their packed store and the copy into the tile: musl's batch restores those tables with
   each preamble record, and aligned bodies cost it 0.6%.
 - **Measured** on the 9700X against `b4465d4d`, cold `buster-wf-cc`, user plus kernel cycles, mean of three code
@@ -524,10 +528,25 @@ compiled them all.
   - `unity.c` includes `unity_a.c`, `unity_b.c` and `unity_c.c`, which makes it a unity unit. Its static
     functions are named directly, through a chain, by a table of function pointers, by address, before their
     definition and by each other; they take records, floating types and a variadic tail, keep a static local,
-    and one lays out its own record under `#pragma pack`. The functions nothing names call a function that has
-    no definition, so the link fails if one is emitted. Two more are marked `used`, on the definition and on a
-    separate declaration, and `check.sh` looks for both in the object where `nm` is installed. Verified at
-    every tile target from 16 to 80.
+    exercise `INT64`/`FLOAT`/`STR`/`CHAR` payloads and 61/64-token tail boundaries in the unified packed
+    deferred store (#5487), and one lays out its own record under `#pragma pack`. The functions nothing names
+    call a function that has no definition, so the link fails if one is emitted. Two more are marked `used`,
+    on the definition and on a separate declaration, and `check.sh` looks for both in the object where `nm` is
+    installed. Verified at every tile target from 16 to 80.
+  - `lazy_member.c`, `memb_sat.c`, `unity_grow.c` ([#5487](https://github.com/buster14a/buster/issues/5487)): lazy
+    per-struct `eng->members` indexing (`BUSTER_WF_STRUCT_MEMBERS_INDEXED`, `BUSTER_WF_MEMB_SMALL_LIMIT = 4`).
+    `wf_member_insert` appends to `eng->struct_fields` and pre-warms `member_l1` (`64 KiB`) while deferring
+    `512 KiB` `eng->members` hash probing until a `member_l1` miss on a complete struct with more than 4 fields
+    (`wf_member_lookup_unindexed_cold`, scanning `<= 4`-field structs inline and setting
+    `BUSTER_WF_STRUCT_MEMBERS_INDEXED` only after every field fits within 128 probes; any indexed miss or
+    saturation falls back to `eng->struct_fields` via `wf_member_list_lookup_cold`). `lazy_member.c` exercises
+    `<= 4` and `> 4` field structs across two waves of 4,992 filler struct fields forcing `member_l1` eviction,
+    designated initializers (`wf_member_lookup_l2_fi`), anonymous struct/union flattening, and
+    `__attribute__((packed))` with bit-fields (verified against clang at every tile target from 16 to 80);
+    `memb_sat.c` saturates the 32,768-slot `eng->members` table with 42,000 struct fields (600 × 70) and checks
+    offsets after `member_l1` eviction across pre-, boundary-, and post-saturation structs; `unity_grow.c` grows
+    the packed deferred inline store across `wf_grow_inl_cold` (initial batch caps 4,096 dwords / 256 defs) and
+    verifies batch == single-TU object parity and sanitizer cleanliness under ASan+UBSan+LSan and MSan.
   - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
     (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
     constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full

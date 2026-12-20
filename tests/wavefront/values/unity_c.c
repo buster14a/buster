@@ -56,3 +56,8 @@ unsigned un_check_sizeof(void)
 {
     return (unsigned)sizeof(un_b_sized());
 }
+
+uint64_t un_check_packed_payloads(int x)
+{
+    return un_a_packed_payloads(x) + (uint64_t)(unsigned)(un_a_tail_61(x) + un_a_tail_64(x));
+}

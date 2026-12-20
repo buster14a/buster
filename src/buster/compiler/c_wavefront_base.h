@@ -1099,6 +1099,7 @@ struct WfFnSymFixup
 
 #define BUSTER_WF_STRUCT_HAS_OVERLAP 0x01u
 #define BUSTER_WF_STRUCT_HAS_ANON 0x02u
+#define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
 
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
@@ -3913,6 +3914,10 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
     }
 }
 
+#define BUSTER_WF_INL_VARIADIC 0x01u
+#define BUSTER_WF_INL_PARAMS_LAZY 0x02u
+#define BUSTER_WF_INL_DATA_PACKED 0x04u
+
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline
 {
@@ -3924,9 +3929,9 @@ struct WfDeferredInline
     uint32_t tok_off;
     uint32_t data_off;
     uint32_t tok_count;
-    bool is_variadic;
+    uint8_t inl_flags;
     bool emitted;
-    bool params_lazy;
+    uint8_t pad;
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
 };
 
