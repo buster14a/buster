@@ -98,6 +98,396 @@ static uint64_t b2_hash_pmops(const WfOptB2FuncOut* out)
     return h;
 }
 
+static bool b2_edge_stream_eq(const WfOptPhysMop* a, uint32_t na, const WfOptPhysMop* b, uint32_t nb)
+{
+    bool eq = (na == nb);
+    if (eq && na > 0u)
+    {
+        eq = (memcmp(a, b, (size_t)na * sizeof(WfOptPhysMop)) == 0);
+    }
+    return eq;
+}
+
+// Build an IR-valid function whose entry COND_BR targets bb1 on BOTH outgoing edges (t0 == t1 == 1) with
+// distinct PHI inputs per edge ordinal and configurable (slot0_ord, slot1_ord). When phi_count == 2, uses
+// cross-swapped inputs (v1, v2) / (v2, v1); when phi_count > 2 (e.g. 68 > 64), builds a chain of phi_count
+// non-rematerializable values and reverse-permutes them across the two edges to also cover >64-PHI buffer
+// growth, spilling, and slot-to-slot parallel edge resolution.
+static bool b2_add_phi_t0_eq_t1_func(WfOptModule* mod, const char* name, uint32_t phi_count, uint32_t slot0_ord,
+                                     uint32_t slot1_ord)
+{
+    bool ok = false;
+    const uint32_t sym_id = wf_opt_mod_add_sym(mod, name, WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+    if (sym_id != BUSTER_WF_IR_SYM_NONE && mod->func_count < mod->func_cap && mod->param_used + 3u <= mod->param_cap &&
+        phi_count >= 2u && slot0_ord < 2u && slot1_ord < 2u && slot0_ord != slot1_ord)
+    {
+        const uint32_t fi = mod->func_count;
+        mod->func_count += 1u;
+        WfOptFunc* const fn = &mod->funcs[fi];
+        memset(fn, 0, sizeof(*fn));
+        fn->sym_id = sym_id;
+        fn->ret_ty = WF_IR_TY_I64;
+        fn->flags = BUSTER_WF_IR_FN_ACYCLIC | BUSTER_WF_IR_FN_LEAF;
+        fn->param_off = mod->param_used;
+        fn->param_count = 3u;
+        for (uint32_t p = 0u; p < 3u; p += 1u)
+        {
+            mod->param_tys[mod->param_used + p] = WF_IR_TY_I64;
+            mod->param_agg_sizes[mod->param_used + p] = 0u;
+        }
+        mod->param_used += 3u;
+
+        WfOptSymbol* const sym = &mod->syms[sym_id];
+        sym->func_idx = fi;
+        sym->param_off = fn->param_off;
+        sym->param_count = 3u;
+        sym->flags = BUSTER_WF_IR_SYM_SIGNATURE_KNOWN;
+
+        const uint32_t chain_cnt = phi_count > 2u ? phi_count : 0u;
+        const uint32_t bb0_cnt = 3u + chain_cnt + 2u;
+        const uint32_t bb1_cnt = phi_count + (phi_count > 2u ? (2u * (phi_count - 1u)) : 1u) + 1u;
+        const uint32_t total_insts = bb0_cnt + bb1_cnt;
+
+        fn->block_count = 2u;
+        fn->block_cap = 2u;
+        fn->blocks = (WfOptBlock*)wf_opt_ir_arena_zalloc(&mod->arena, 2u * sizeof(WfOptBlock), 64u);
+        fn->inst_count = total_insts;
+        fn->inst_cap = total_insts;
+        fn->insts = (WfOptInst*)wf_opt_ir_arena_zalloc(&mod->arena, (size_t)total_insts * sizeof(WfOptInst), 64u);
+        fn->aux = (WfOptInstAux*)wf_opt_ir_arena_zalloc(&mod->arena, (size_t)total_insts * sizeof(WfOptInstAux), 64u);
+
+        if (fn->blocks != NULL && fn->insts != NULL && fn->aux != NULL)
+        {
+            uint32_t cur = 0u;
+            fn->blocks[0].inst_off = 0u;
+            fn->blocks[0].inst_count = bb0_cnt;
+            fn->blocks[0].phi_count = 0u;
+            fn->blocks[0].dom_parent = BUSTER_WF_IR_BB_NONE;
+
+            for (uint32_t p = 0u; p < 3u; p += 1u)
+            {
+                fn->insts[cur].op = WF_IR_OP_PARAM;
+                fn->insts[cur].ty = WF_IR_TY_I64;
+                fn->insts[cur].op0 = p;
+                fn->insts[cur].op1 = BUSTER_WF_IR_VAL_NONE;
+                fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                cur += 1u;
+            }
+
+            const uint32_t chain_base = cur;
+            for (uint32_t k = 0u; k < chain_cnt; k += 1u)
+            {
+                const uint32_t lhs = k == 0u ? 1u : (chain_base + k - 1u);
+                const uint32_t rhs = (k & 1u) == 0u ? 2u : 1u;
+                fn->insts[cur].op = (k & 1u) == 0u ? WF_IR_OP_ADD : WF_IR_OP_XOR;
+                fn->insts[cur].ty = WF_IR_TY_I64;
+                fn->insts[cur].op0 = lhs;
+                fn->insts[cur].op1 = rhs;
+                fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                cur += 1u;
+            }
+
+            const uint32_t cmp_v = cur;
+            fn->insts[cur].op = WF_IR_OP_ICMP;
+            fn->insts[cur].ty = WF_IR_TY_I1;
+            fn->insts[cur].op0 = 0u;
+            fn->insts[cur].op1 = 1u;
+            fn->insts[cur].op2 = WF_IR_ICMP_NE;
+            cur += 1u;
+
+            fn->insts[cur].op = WF_IR_OP_COND_BR;
+            fn->insts[cur].ty = WF_IR_TY_VOID;
+            fn->insts[cur].op0 = cmp_v;
+            fn->insts[cur].op1 = 1u;
+            fn->insts[cur].op2 = 1u;
+            fn->aux[cur].imm_u64 = wf_ir_aux_pack(slot0_ord, slot1_ord);
+            cur += 1u;
+
+            fn->blocks[1].inst_off = cur;
+            fn->blocks[1].inst_count = bb1_cnt;
+            fn->blocks[1].phi_count = phi_count;
+            fn->blocks[1].dom_parent = 0u;
+
+            const uint32_t phi_base = cur;
+            if (phi_count == 2u)
+            {
+                fn->insts[cur].op = WF_IR_OP_PHI2;
+                fn->insts[cur].ty = WF_IR_TY_I64;
+                fn->insts[cur].op0 = 1u;
+                fn->insts[cur].op1 = 2u;
+                fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                cur += 1u;
+
+                fn->insts[cur].op = WF_IR_OP_PHI2;
+                fn->insts[cur].ty = WF_IR_TY_I64;
+                fn->insts[cur].op0 = 2u;
+                fn->insts[cur].op1 = 1u;
+                fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                cur += 1u;
+
+                const uint32_t sub_v = cur;
+                fn->insts[cur].op = WF_IR_OP_SUB;
+                fn->insts[cur].ty = WF_IR_TY_I64;
+                fn->insts[cur].op0 = phi_base;
+                fn->insts[cur].op1 = phi_base + 1u;
+                fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                cur += 1u;
+
+                fn->insts[cur].op = WF_IR_OP_RET;
+                fn->insts[cur].ty = WF_IR_TY_VOID;
+                fn->insts[cur].op0 = sub_v;
+                fn->insts[cur].op1 = BUSTER_WF_IR_VAL_NONE;
+                fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                cur += 1u;
+            }
+            else
+            {
+                for (uint32_t k = 0u; k < phi_count; k += 1u)
+                {
+                    fn->insts[cur].op = WF_IR_OP_PHI2;
+                    fn->insts[cur].ty = WF_IR_TY_I64;
+                    fn->insts[cur].op0 = chain_base + k;
+                    fn->insts[cur].op1 = chain_base + (phi_count - 1u - k);
+                    fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                    cur += 1u;
+                }
+                uint32_t acc = phi_base;
+                for (uint32_t k = 1u; k < phi_count; k += 1u)
+                {
+                    const uint32_t dbl = cur;
+                    fn->insts[cur].op = WF_IR_OP_ADD;
+                    fn->insts[cur].ty = WF_IR_TY_I64;
+                    fn->insts[cur].op0 = acc;
+                    fn->insts[cur].op1 = acc;
+                    fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                    cur += 1u;
+
+                    acc = cur;
+                    fn->insts[cur].op = WF_IR_OP_SUB;
+                    fn->insts[cur].ty = WF_IR_TY_I64;
+                    fn->insts[cur].op0 = dbl;
+                    fn->insts[cur].op1 = phi_base + k;
+                    fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                    cur += 1u;
+                }
+                fn->insts[cur].op = WF_IR_OP_RET;
+                fn->insts[cur].ty = WF_IR_TY_VOID;
+                fn->insts[cur].op0 = acc;
+                fn->insts[cur].op1 = BUSTER_WF_IR_VAL_NONE;
+                fn->insts[cur].op2 = BUSTER_WF_IR_VAL_NONE;
+                cur += 1u;
+            }
+
+            if (cur == total_insts && wf_opt_func_rebuild_cfg(&mod->arena, fn))
+            {
+                // Apply the requested outgoing edge ordinals after rebuild (both preds[0] and preds[1] are bb0).
+                wf_opt_term_set_edge_ord(fn, 0u, 0u, slot0_ord);
+                wf_opt_term_set_edge_ord(fn, 0u, 1u, slot1_ord);
+                ok = true;
+            }
+        }
+    }
+    return ok;
+}
+
+static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
+{
+    bool ok = false;
+    WfOptModule built;
+    WfOptModule mod;
+    WfOptSoAModule smod;
+    WfOptB2Work work;
+    WfOptIrArena v_arena;
+    memset(&built, 0, sizeof(built));
+    memset(&mod, 0, sizeof(mod));
+    memset(&smod, 0, sizeof(smod));
+    memset(&work, 0, sizeof(work));
+    memset(&v_arena, 0, sizeof(v_arena));
+
+    const bool b_ok = wf_opt_mod_init(&built, 16u * 1024u * 1024u);
+    const bool m_ok = b_ok && wf_opt_mod_init(&mod, 16u * 1024u * 1024u);
+    uint8_t* bin_buf = m_ok ? (uint8_t*)malloc(2u * 1024u * 1024u) : NULL;
+    size_t bin_len = 0u;
+    bool smod_ok = false;
+    bool w_ok = false;
+    bool va_ok = false;
+
+    if (bin_buf != NULL && b2_add_phi_t0_eq_t1_func(&built, "phi_t0_eq_t1_ord01", 2u, 0u, 1u) &&
+        b2_add_phi_t0_eq_t1_func(&built, "phi_t0_eq_t1_ord10", 2u, 1u, 0u) &&
+        b2_add_phi_t0_eq_t1_func(&built, "phi_t0_eq_t1_wide_ord10", 68u, 1u, 0u) &&
+        wf_opt_dump_bin(&built, bin_buf, 2u * 1024u * 1024u, &bin_len) && wf_opt_load_bin(bin_buf, bin_len, &mod))
+    {
+        smod_ok = wf_b2_soa_build_from_mod(&mod, &smod, 16u * 1024u * 1024u);
+        w_ok = smod_ok && wf_b2_work_init(&work, 32u * 1024u * 1024u);
+        va_ok = w_ok && wf_opt_ir_arena_init(&v_arena, 32u * 1024u * 1024u);
+    }
+
+    if (va_ok)
+    {
+        WfOptMopDumpWriter wr_nv;
+        WfOptMopDumpWriter wr_v;
+        const bool wr_ok = wf_b2_mop_writer_begin(&wr_nv, &mod) && wf_b2_mop_writer_begin(&wr_v, &mod);
+        bool all_ok = wr_ok;
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+
+        // Saved edge-move streams for fn 0 (ord01) to assert exact ordinal swap against fn 1 (ord10).
+        WfOptPhysMop fn0_e0[16];
+        WfOptPhysMop fn0_e1[16];
+        uint32_t fn0_cnt0 = 0u;
+        uint32_t fn0_cnt1 = 0u;
+
+        for (uint32_t fi = 0u; fi < mod.func_count && all_ok && err.ok; fi += 1u)
+        {
+            const WfOptFunc* const fn = &mod.funcs[fi];
+            WfOptB2FuncOut out_nv;
+            WfOptB2FuncOut out_v;
+            memset(&out_nv, 0, sizeof(out_nv));
+            memset(&out_v, 0, sizeof(out_v));
+
+            all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, WF_B2_K_ALL, false, &out_nv);
+            if (all_ok)
+            {
+                wf_b2_mop_writer_add_func(&wr_nv, fn, &out_nv);
+                all_ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, WF_B2_K_ALL, true, &out_v);
+            }
+            if (all_ok)
+            {
+                wf_b2_mop_writer_add_func(&wr_v, fn, &out_v);
+                wf_b2_verify_live_dce(&v_arena, fn, fi, &out_v, &err);
+            }
+            if (all_ok && err.ok)
+            {
+                wf_b2_verify_match(&v_arena, fn, fi, &out_v, &err);
+            }
+            if (all_ok && err.ok)
+            {
+                wf_b2_verify_ra(&v_arena, fn, fi, &out_v, &err);
+            }
+            if (all_ok && err.ok)
+            {
+                const uint32_t e0 = fn->blocks[0].succ_off;
+                const uint32_t e1 = e0 + 1u;
+                const uint32_t c0 = out_v.edge_mop_cnt[e0];
+                const uint32_t c1 = out_v.edge_mop_cnt[e1];
+                const WfOptPhysMop* const m0 = out_v.edge_mops + out_v.edge_mop_off[e0];
+                const WfOptPhysMop* const m1 = out_v.edge_mops + out_v.edge_mop_off[e1];
+                if (fi == 0u)
+                {
+                    if (c0 + c1 == 0u || c0 > 16u || c1 > 16u || b2_edge_stream_eq(m0, c0, m1, c1))
+                    {
+                        wf_b2v_fail(&err, fi, 0u, 0u, "SelfTest-PhiEdge",
+                                    "t0==t1 ord01 edges must be non-empty and distinct across slots");
+                    }
+                    else
+                    {
+                        fn0_cnt0 = c0;
+                        fn0_cnt1 = c1;
+                        if (c0 > 0u)
+                        {
+                            memcpy(fn0_e0, m0, (size_t)c0 * sizeof(WfOptPhysMop));
+                        }
+                        if (c1 > 0u)
+                        {
+                            memcpy(fn0_e1, m1, (size_t)c1 * sizeof(WfOptPhysMop));
+                        }
+                    }
+                }
+                else if (fi == 1u)
+                {
+                    if (!b2_edge_stream_eq(m0, c0, fn0_e1, fn0_cnt1) ||
+                        !b2_edge_stream_eq(m1, c1, fn0_e0, fn0_cnt0) || b2_edge_stream_eq(m0, c0, m1, c1))
+                    {
+                        wf_b2v_fail(&err, fi, 0u, 0u, "SelfTest-PhiEdge",
+                                    "t0==t1 ord10 must swap edge-move streams between slot 0 and slot 1");
+                    }
+                }
+                else if (fi == 2u)
+                {
+                    if (out_v.spill_slot_count == 0u || c0 == 0u || c1 == 0u || b2_edge_stream_eq(m0, c0, m1, c1))
+                    {
+                        wf_b2v_fail(&err, fi, 0u, 0u, "SelfTest-PhiEdge",
+                                    "t0==t1 wide (68-PHI) must spill and emit distinct non-empty edge streams");
+                    }
+                }
+            }
+        }
+
+        if (all_ok && err.ok)
+        {
+            const bool wfmop_eq = wr_nv.ok && wr_v.ok && wr_nv.used == wr_v.used &&
+                                  memcmp(wr_nv.buf, wr_v.buf, wr_nv.used) == 0;
+            if (!wfmop_eq)
+            {
+                wf_b2v_fail(&err, 0u, 0u, 0u, "SelfTest-WFMOP1",
+                            "WFMOP1 differs between record_certs=false and true");
+            }
+        }
+
+        if (!err.ok)
+        {
+            const WfOptSymbol* const sym = &mod.syms[mod.funcs[err.func_idx].sym_id];
+            fprintf(stderr, "SELF-TEST FAIL [%s] fn#%u (%.*s) bb=%u item=%u: %s\n", err.stage, err.func_idx,
+                    (int)sym->name_len, mod.str_pool + sym->name_off, err.bb_idx, err.item_idx, err.msg);
+            all_ok = false;
+        }
+
+        if (all_ok && dump_mop_path != NULL)
+        {
+            size_t wbytes = 0u;
+            all_ok = wf_b2_mop_writer_finish(&wr_v, dump_mop_path, &wbytes);
+            if (!all_ok)
+            {
+                fprintf(stderr, "wf_opt_b2_test: failed to write WFMOP1 '%s'\n", dump_mop_path);
+            }
+            else if (!quiet)
+            {
+                printf("dumped self-test WFMOP1 -> %s (%zu B)\n", dump_mop_path, wbytes);
+            }
+            free(wr_nv.buf);
+        }
+        else
+        {
+            free(wr_nv.buf);
+            free(wr_v.buf);
+        }
+
+        if (all_ok && !quiet)
+        {
+            printf("[SELF-TEST B2-SoA] PASS: t0==t1 PHI edge ordinals (ord01, ord10, 68-PHI wide) + WFMOP1 parity\n");
+        }
+        ok = all_ok;
+    }
+    else
+    {
+        fprintf(stderr, "wf_opt_b2_test: self-test initialization failed\n");
+    }
+
+    if (va_ok)
+    {
+        wf_opt_ir_arena_destroy(&v_arena);
+    }
+    if (w_ok)
+    {
+        wf_b2_work_destroy(&work);
+    }
+    if (smod_ok)
+    {
+        wf_b2_soa_destroy(&smod);
+    }
+    free(bin_buf);
+    if (m_ok)
+    {
+        wf_opt_mod_destroy(&mod);
+    }
+    if (b_ok)
+    {
+        wf_opt_mod_destroy(&built);
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -107,6 +497,7 @@ int main(int argc, char** argv)
     uint32_t kernel_mask = WF_B2_K_ALL;
     uint32_t iters = 1u;
     bool do_verify = false;
+    bool do_self_test = false;
     bool load_only = false;
     bool quiet = false;
     bool arg_ok = true;
@@ -165,6 +556,10 @@ int main(int argc, char** argv)
         {
             do_verify = true;
         }
+        else if (strcmp(argv[i], "--self-test") == 0)
+        {
+            do_self_test = true;
+        }
         else if (strcmp(argv[i], "--load-only") == 0)
         {
             load_only = true;
@@ -180,10 +575,25 @@ int main(int argc, char** argv)
         }
     }
 
-    if (arg_ok && dump_path == NULL)
+    if (arg_ok && do_self_test)
+    {
+        if (dump_path != NULL || load_only || only_fn != NULL || iters != 1u || kernel_mask != WF_B2_K_ALL)
+        {
+            fprintf(stderr, "wf_opt_b2_test: --self-test is incompatible with --dump, --load-only, --only-fn, "
+                            "--iters != 1, or partial --kernel\n");
+            arg_ok = false;
+        }
+        else if (dump_mop_path != NULL && dump_mop_path[0] == '\0')
+        {
+            fprintf(stderr, "wf_opt_b2_test: --dump-mop requires a non-empty output path\n");
+            arg_ok = false;
+        }
+    }
+    if (arg_ok && !do_self_test && dump_path == NULL)
     {
         fprintf(stderr, "usage: wf_opt_b2_test --dump <file.wfir> [--kernel live|match|all|ra] "
-                        "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] [--quiet]\n");
+                        "[--verify] [--load-only] [--iters N] [--only-fn NAME] [--dump-mop OUT.wfmop] [--quiet]\n"
+                        "       wf_opt_b2_test --self-test [--dump-mop OUT.wfmop] [--quiet]\n");
         arg_ok = false;
     }
     if (arg_ok && only_fn != NULL && only_fn[0] == '\0')
@@ -216,7 +626,7 @@ int main(int argc, char** argv)
     }
 
     size_t bin_len = 0u;
-    uint8_t* bin_buf = arg_ok ? b2_read_file(dump_path, &bin_len) : NULL;
+    uint8_t* bin_buf = (arg_ok && !do_self_test) ? b2_read_file(dump_path, &bin_len) : NULL;
     WfOptModule mod;
     memset(&mod, 0, sizeof(mod));
     WfOptSoAModule smod;
@@ -224,7 +634,11 @@ int main(int argc, char** argv)
     bool mod_inited = false;
     bool smod_inited = false;
 
-    if (bin_buf != NULL)
+    if (arg_ok && do_self_test)
+    {
+        rc = b2_run_self_test(dump_mop_path, quiet) ? 0 : 1;
+    }
+    else if (bin_buf != NULL)
     {
         if (wf_opt_mod_init_ex(&mod, 512u * 1024u * 1024u, 65536u, 16384u, 131072u, 4u * 1024u * 1024u,
                                32u * 1024u * 1024u, 131072u) &&

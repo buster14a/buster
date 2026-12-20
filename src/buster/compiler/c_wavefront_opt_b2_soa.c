@@ -26,12 +26,15 @@
 
 #define BUSTER_B2_NOINLINE __attribute__((noinline))
 #define BUSTER_B2_COLD __attribute__((noinline, cold))
+#define BUSTER_B2_OUTLINE __attribute__((noinline, section(".text.unlikely.")))
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_B2_PMOST __attribute__((noinline, preserve_most))
 #define BUSTER_B2_COLD_PMOST __attribute__((noinline, cold, preserve_most))
+#define BUSTER_B2_OUTLINE_PMOST __attribute__((noinline, preserve_most, section(".text.unlikely.")))
 #else
 #define BUSTER_B2_PMOST BUSTER_B2_NOINLINE
 #define BUSTER_B2_COLD_PMOST BUSTER_B2_COLD
+#define BUSTER_B2_OUTLINE_PMOST BUSTER_B2_OUTLINE
 #endif
 #if defined(__clang__)
 #define BUSTER_B2_NOUNROLL _Pragma("clang loop unroll(disable)")
@@ -2909,8 +2912,8 @@ struct WfB2SoaRaState
     bool weights_ready;
 };
 
-static BUSTER_B2_COLD_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                             const WfOptB2FuncOut* out, WfB2SoaRaState* rs);
+static BUSTER_B2_OUTLINE_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                                const WfOptB2FuncOut* out, WfB2SoaRaState* rs);
 
 static const uint8_t wf_b2_soa_zero4k[4096] __attribute__((aligned(64)));
 
@@ -2952,8 +2955,8 @@ static inline uint32_t wf_b2_soa_phi_arg(const WfOptSoAFunc* sf, const WfOptFunc
 }
 
 // Lazily build bitset of xbb values allocated to physical registers (<= 40 bits set out of hundreds!).
-static BUSTER_B2_COLD uint64_t* wf_b2_soa_build_in_reg_xbb(WfOptIrArena* arena, const WfOptB2FuncOut* out,
-                                                           const uint8_t* restrict val_reg)
+static BUSTER_B2_OUTLINE uint64_t* wf_b2_soa_build_in_reg_xbb(WfOptIrArena* arena, const WfOptB2FuncOut* out,
+                                                              const uint8_t* restrict val_reg)
 {
     uint64_t* bits = NULL;
     if (out->live_in_bits != NULL && out->live_in_stride_u64 > 0u && out->live_in_xbb_count > 16u)
@@ -2975,11 +2978,11 @@ static BUSTER_B2_COLD uint64_t* wf_b2_soa_build_in_reg_xbb(WfOptIrArena* arena, 
 }
 
 // Compute live physical register mask at block b entry on demand (only for blocks needing emit_slow or phi edge!).
-static BUSTER_B2_COLD uint64_t wf_b2_soa_compute_bb_rmask(const WfOptFunc* fn, const WfOptB2FuncOut* out,
-                                                          const uint8_t* restrict val_reg,
-                                                          const uint32_t* restrict val_end,
-                                                          const uint64_t* restrict in_reg_xbb_bits,
-                                                          uint32_t* restrict reg_end_pos, uint32_t b)
+static BUSTER_B2_OUTLINE uint64_t wf_b2_soa_compute_bb_rmask(const WfOptFunc* fn, const WfOptB2FuncOut* out,
+                                                             const uint8_t* restrict val_reg,
+                                                             const uint32_t* restrict val_end,
+                                                             const uint64_t* restrict in_reg_xbb_bits,
+                                                             uint32_t* restrict reg_end_pos, uint32_t b)
 {
     uint64_t rmask = 0u;
     if (reg_end_pos != NULL)
@@ -3050,20 +3053,13 @@ static BUSTER_B2_COLD uint64_t wf_b2_soa_compute_bb_rmask(const WfOptFunc* fn, c
     return rmask;
 }
 
-// Outlined GPR eviction helper (cold + preserve_most -> single call site in ra_alloc, keeps hot loop zero-spill!).
-static BUSTER_B2_COLD_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                        const WfOptB2FuncOut* out, WfB2SoaRaState* rs, __m512i v_ge,
-                                                        const uint32_t* gpr_val, uint16_t allowed, uint32_t v,
-                                                        uint32_t e, bool is_rm, uint32_t* spilled_v,
-                                                        uint32_t* spilled_cnt)
+// Outlined GPR eviction helper (.text.unlikely. + preserve_most -> full -O3 + lean 10-arg frame, out of hot .text!).
+static BUSTER_B2_OUTLINE_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, __m512i v_ge,
+                                                           const uint32_t* gpr_val, const uint32_t* val_weight,
+                                                           uint16_t allowed, uint32_t e, uint32_t wv, uint8_t* val_reg,
+                                                           uint32_t* spilled_v, uint32_t* spilled_cnt)
 {
     uint8_t lane = 0xFFu;
-    if (BUSTER_UNLIKELY(!rs->weights_ready))
-    {
-        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
-    }
-    const uint32_t* const val_weight = rs->val_weight;
-    const uint32_t wv = is_rm ? 0u : (val_weight[v] + 1u);
     if (allowed != 0u)
     {
         uint32_t wt_arr[16] __attribute__((aligned(64)));
@@ -3088,7 +3084,7 @@ static BUSTER_B2_COLD_PMOST uint8_t wf_b2_soa_evict_gpr(const WfOptSoAFunc* sf, 
         if (wv > min_w || (wv == min_w && e < max_e))
         {
             const uint32_t ov = gpr_val[vl];
-            rs->val_reg[ov] = BUSTER_WF_B2_REG_NONE;
+            val_reg[ov] = BUSTER_WF_B2_REG_NONE;
             if (!wf_b2_soa_is_remat(sf, ov))
             {
                 spilled_v[*spilled_cnt] = ov;
@@ -3398,7 +3394,7 @@ struct WfB2SoaScratchState
     bool expired_now;
 };
 
-static BUSTER_B2_COLD void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint32_t j)
+static BUSTER_B2_OUTLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint32_t j)
 {
     const uint32_t ni = ec->sf->inst_count;
     if (ec->synced_j == UINT32_MAX)
@@ -4001,14 +3997,14 @@ static BUSTER_B2_COLD bool wf_b2_soa_record_bb_entries(WfOptIrArena* arena, cons
     return ok;
 }
 
-// Outlined multi-move / mem-to-mem parallel edge resolver (cold -> sits beside resolve_parallel_edge in .text.unlikely!).
-static BUSTER_B2_COLD void wf_b2_soa_resolve_edge_complex(WfOptIrArena* arena, WfB2MopBuf* ebuf, const WfOptFunc* fn,
-                                                          const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
-                                                          const uint8_t* val_reg, WfB2ParCopy* copies, uint32_t nc,
-                                                          WfB2ParCopy* remats, uint32_t nr, uint16_t spill_slots,
-                                                          uint32_t succ, uint64_t** in_reg_xbb_bits,
-                                                          bool* in_reg_xbb_ready, bool* have_rmask,
-                                                          uint64_t* succ_rmask)
+// Outlined multi-move / mem-to-mem parallel edge resolver (full -O3 in .text.unlikely., out of hot .text!).
+static BUSTER_B2_OUTLINE void wf_b2_soa_resolve_edge_complex(WfOptIrArena* arena, WfB2MopBuf* ebuf, const WfOptFunc* fn,
+                                                             const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                             const uint8_t* val_reg, WfB2ParCopy* copies, uint32_t nc,
+                                                             WfB2ParCopy* remats, uint32_t nr, uint16_t spill_slots,
+                                                             uint32_t succ, uint64_t** in_reg_xbb_bits,
+                                                             bool* in_reg_xbb_ready, bool* have_rmask,
+                                                             uint64_t* succ_rmask)
 {
     bool need_rmask = (nc > 1u);
     for (uint32_t k = 0u; !need_rmask && k < nc; k += 1u)
@@ -4040,7 +4036,7 @@ static BUSTER_B2_COLD void wf_b2_soa_resolve_edge_complex(WfOptIrArena* arena, W
                                 ctx->static_alloca_bytes, out->scratch_slot, *succ_rmask);
 }
 
-// Cold wide-predecessor (>2 succs, e.g. switch) edge index lookup (shrinks resolve_all_edges L1I!).
+// Cold wide-predecessor (>2 succs, e.g. switch) and equal-target 2-succ (t0 == t1) edge index lookup.
 static BUSTER_B2_COLD uint32_t wf_b2_soa_find_pred_edge_wide(const WfOptFunc* fn, uint32_t pred_bb, uint32_t succ,
                                                              uint32_t ord)
 {
@@ -4289,9 +4285,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_resolve_all_edges(WfOptIrArena* arena, 
     return ok && !ebuf.oom;
 }
 
-// Lazy loop-weighted use-count initializer (cold + preserve_most -> 0.31% of intervals!).
-static BUSTER_B2_COLD_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                             const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
+// Lazy loop-weighted use-count initializer (.text.unlikely. + preserve_most -> full -O3, out of hot .text!).
+static BUSTER_B2_OUTLINE_PMOST void wf_b2_soa_ra_ensure_weights(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                                const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
 {
     const WfOptFunc* const fn = sf->base_fn;
     const uint32_t ni = sf->inst_count;
@@ -4380,9 +4376,11 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_ra_scan_params(const WfOptMop* m_begin,
     }
 }
 
-// Cold irreducible-CFG interval builder (0.04% of SQLite functions; moves 2.75 KiB out of hot K-RA L1I!).
-static BUSTER_B2_COLD bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                    const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
+// Irreducible-CFG interval builder: rare by fn count (0.04% of SQLite fns) yet hot in cycles (sqlite3VdbeExec);
+// section .text.unlikely. keeps it out of hot L1I while preserving full -O3 optimization & loop alignment!
+static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_build_irred(WfOptIrArena* arena, const WfOptSoAFunc* sf,
+                                                       const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                       WfB2SoaRaState* rs)
 {
     bool sort_ok = true;
     const WfOptFunc* const fn = sf->base_fn;
@@ -5003,11 +5001,11 @@ static BUSTER_B2_COLD void wf_b2_soa_ra_zero_haz_flags(uint8_t* haz_flags, uint3
     memset(haz_flags, 0, (size_t)nv);
 }
 
-// Cold spill-slot coloring & reducible start-map rebuild (skipped on 78.9% of SQLite functions!).
-static BUSTER_B2_COLD bool wf_b2_soa_ra_finish_spills(WfOptIrArena* arena, const WfOptSoAFunc* sf,
-                                                      const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
-                                                      WfB2SoaRaState* rs, const uint32_t* spilled_v,
-                                                      uint32_t spilled_cnt, uint16_t* out_spill_slots)
+// Outlined spill-slot coloring & reducible start-map rebuild (skipped on 78.9% of SQLite fns; full -O3 in .text.unlikely.!).
+static BUSTER_B2_OUTLINE bool wf_b2_soa_ra_finish_spills(WfOptIrArena* arena, const WfOptSoAFunc* sf,
+                                                         const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+                                                         WfB2SoaRaState* rs, const uint32_t* spilled_v,
+                                                         uint32_t spilled_cnt, uint16_t* out_spill_slots)
 {
     bool ok = false;
     if (BUSTER_UNLIKELY(!rs->weights_ready))
@@ -5142,8 +5140,13 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                 }
                 else
                 {
-                    lane = wf_b2_soa_evict_gpr(sf, ctx, out, rs, v_gpr_end, gpr_val, (uint16_t)allowed, v, e,
-                                               is_rm != 0u, spilled_v, &spilled_cnt);
+                    if (BUSTER_UNLIKELY(!rs->weights_ready))
+                    {
+                        wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
+                    }
+                    const uint32_t wv = is_rm != 0u ? 0u : (rs->val_weight[v] + 1u);
+                    lane = wf_b2_soa_evict_gpr(sf, v_gpr_end, gpr_val, rs->val_weight, (uint16_t)allowed, e, wv,
+                                               val_reg, spilled_v, &spilled_cnt);
                 }
                 if (__builtin_expect(lane < 16u, 1))
                 {
@@ -5508,10 +5511,10 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
     return !mbuf.oom;
 }
 
-// Cold 16-wide AVX-512 val_loc_u32 packer for functions with spills (21.1% of SQLite fns; shrinks wf_b2_soa_ra!).
-static BUSTER_B2_COLD void wf_b2_soa_ra_pack_spilled_locs(const uint8_t* restrict val_reg,
-                                                          const uint16_t* restrict val_slot,
-                                                          uint32_t* restrict val_loc_u32, uint32_t ni)
+// Outlined 16-wide AVX-512 val_loc_u32 packer for functions with spills (21.1% of SQLite fns; full -O3 in .text.unlikely.!).
+static BUSTER_B2_OUTLINE void wf_b2_soa_ra_pack_spilled_locs(const uint8_t* restrict val_reg,
+                                                             const uint16_t* restrict val_slot,
+                                                             uint32_t* restrict val_loc_u32, uint32_t ni)
 {
     const __m512i v_255 = _mm512_set1_epi32(255);
     const __m512i v_remat = _mm512_set1_epi32((int)UINT32_C(0xC0FFFFFF));
