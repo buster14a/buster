@@ -82,6 +82,8 @@
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
 # member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
+# gnu_asm.c checks the GNU `asm` keyword and empty inline-asm barriers keep operand values and renames (#5588);
+# asm_ident.c is compiled as strict C17 to check that `asm` stays an ordinary identifier while __asm__ works (#5588).
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -116,6 +118,7 @@ esc_range
 expr_depth
 fold64
 fold_reloc
+gnu_asm
 hide_chain
 holes
 if_depth
@@ -178,6 +181,7 @@ elide
 expr_depth
 fold64
 fold_reloc
+gnu_asm
 hide_chain
 lazy_member
 line
@@ -1059,6 +1063,28 @@ status=0
 if [ "$status" -eq 0 ] || ! grep -qF "array parameter has no closing ']'" "$out/array_param_unclosed.txt"; then
     echo "array_param_unclosed: not refused with its diagnostic (exit $status)"
     closer_bad=$((closer_bad + 1))
+fi
+# The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
+# available, and GNU modes still accept `asm` barriers and renames.
+mkdir -p "$out/asm_ident"
+if ! "$clang" -std=c17 -w -c "$here/asm_ident.c" -o "$out/asm_ident/asm_ident-clang.o" ||
+   ! "$clang" -w -c "$here/asm_ident_main.c" -o "$out/asm_ident/asm_ident-main.o" ||
+   ! "$clang" -pthread "$out/asm_ident/asm_ident-main.o" "$out/asm_ident/asm_ident-clang.o" -o "$out/asm_ident/run-clang" ||
+   ! "$out/asm_ident/run-clang" > "$out/asm_ident/clang.txt" ||
+   ! "$cc" -std=c17 -c -w "$here/asm_ident.c" -o "$out/asm_ident/asm_ident-wf.o" ||
+   ! "$clang" -pthread "$out/asm_ident/asm_ident-main.o" "$out/asm_ident/asm_ident-wf.o" -o "$out/asm_ident/run-wf" ||
+   ! "$out/asm_ident/run-wf" > "$out/asm_ident/wf.txt" ||
+   ! cmp -s "$out/asm_ident/clang.txt" "$out/asm_ident/wf.txt"; then
+    echo "asm_ident: strict C17 identifier or __asm__ check failed"
+    bad=$((bad + 1))
+fi
+if ! "$cc" -std=gnu17 -c -w "$here/gnu_asm.c" -o "$out/asm_ident/gnu_asm-wf.o" ||
+   ! "$clang" -w -c "$here/gnu_asm_main.c" -o "$out/asm_ident/gnu_asm-main.o" ||
+   ! "$clang" -pthread "$out/asm_ident/gnu_asm-main.o" "$out/asm_ident/gnu_asm-wf.o" -o "$out/asm_ident/gnu_asm-wf" ||
+   ! "$out/asm_ident/gnu_asm-wf" > "$out/asm_ident/gnu_asm-wf.txt" ||
+   ! cmp -s "$out/gnu_asm-clang.txt" "$out/asm_ident/gnu_asm-wf.txt"; then
+    echo "asm_ident: GNU mode asm keyword check failed"
+    bad=$((bad + 1))
 fi
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do
