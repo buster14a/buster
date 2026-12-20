@@ -8158,32 +8158,9 @@ static bool foreign_driver_test_link_shared(ForeignTestTally* tally, const char*
     return linked;
 }
 
-// Issue fixtures from ordinary compiled C: canonical PLT entries (#5553, #5555), .symver aliases in a versioned shared
-// library (#5554), the large code model's sdata8 FDEs and GOT64 slots (#5581), and gnu2 TLS descriptors' module base
-// (#5579).
-static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+// Covers issues #5553, #5554, #5555, #5581 and #5579 against ordinary compiled fixtures.
+static void foreign_driver_test_regressions_cases(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
 {
-    const uint64_t saved = arena->length;
-    ForeignTestPath start_source;
-    ForeignTestPath start_object;
-    static const char start_text[] =
-        ".text\n"
-        ".globl _start\n"
-        ".type _start,@function\n"
-        "_start:\n"
-        "call main\n"
-        "mov %eax,%edi\n"
-        "mov $60,%eax\n"
-        "syscall\n"
-        ".size _start,.-_start\n"
-        ".section .note.GNU-stack,\"\",@progbits\n";
-    snprintf(start_source, sizeof(start_source), "%s/fdriver_issue_start.S", directory);
-    snprintf(start_object, sizeof(start_object), "%s/fdriver_issue_start.o", directory);
-    const bool start_made = foreign_driver_test_compile_c(tally, "compile issue _start fixture", start_source, start_object, start_text, 0, 0);
-    if (!start_made)
-    {
-        return;
-    }
     // #5553 and #5555: a -no-pie executable taking an imported function's address, at -O2 (PC32/32S) and at -O0
     // (ABS64), keeps one canonical stub: symbol UND with its stub value and no size, its slot JUMP_SLOT, direct and
     // pointer calls working, and the library's own reference binding to the same address.
@@ -8475,6 +8452,34 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
                                             foreign_driver_test_symbol_contains(bytes, ET_DYN, "fdriver_tls_get", local_exec, sizeof(local_exec), 32),
                                 "an executable relaxes a gnu2 TLS descriptor access to local-exec", "issue_module_base_exec");
         }
+    }
+}
+
+// Issue fixtures from ordinary compiled C: canonical PLT entries (#5553, #5555), .symver aliases in a versioned shared
+// library (#5554), the large code model's sdata8 FDEs and GOT64 slots (#5581), and gnu2 TLS descriptors' module base
+// (#5579).
+static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+{
+    const uint64_t saved = arena->length;
+    ForeignTestPath start_source;
+    ForeignTestPath start_object;
+    static const char start_text[] =
+        ".text\n"
+        ".globl _start\n"
+        ".type _start,@function\n"
+        "_start:\n"
+        "call main\n"
+        "mov %eax,%edi\n"
+        "mov $60,%eax\n"
+        "syscall\n"
+        ".size _start,.-_start\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    snprintf(start_source, sizeof(start_source), "%s/fdriver_issue_start.S", directory);
+    snprintf(start_object, sizeof(start_object), "%s/fdriver_issue_start.o", directory);
+    const bool start_made = foreign_driver_test_compile_c(tally, "compile issue _start fixture", start_source, start_object, start_text, 0, 0);
+    if (start_made)
+    {
+        foreign_driver_test_regressions_cases(tally, directory, arena, interpreter, start_object);
     }
     arena_pop_to(arena, saved);
 }

@@ -227,25 +227,14 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     // `lea x@tlsdesc(%rip), %rax; call *x@tlscall(%rax)` (48 8d 05 disp32; ff 10) becomes `mov $imm32, %rax;
     // xchg %ax, %ax` (48 c7 c0 imm32; 66 90), and a static executable's every one does. The module base's immediate
     // is 0; a TLS symbol's is its TPOFF.
-    if (kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC &&
-        (patch.tlsdesc_local || (patch.imports != 0 && (patch.imports[target / 64] >> (target % 64) & 1) == 0)))
-    {
-        const FixupId next = fixup + 1;
-        const bool paired = offset >= 3 && next < end && (patch.kinds[next] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_TLSDESC_CALL &&
-                            patch.targets[next] == target && patch.offsets[next] == offset + 4 && bytes[offset - 3] == 0x48 &&
-                            bytes[offset - 2] == 0x8d && bytes[offset - 1] == 0x05 && bytes[offset + 4] == 0xff && bytes[offset + 5] == 0x10;
-        if (paired)
-        {
-            const uint32_t immediate = patch.reference[target];
-            bytes[offset - 3] = 0x48;
-            bytes[offset - 2] = 0xc7;
-            bytes[offset - 1] = 0xc0;
-            memcpy(bytes + offset, &immediate, sizeof(immediate));
-            bytes[offset + 4] = 0x66;
-            bytes[offset + 5] = 0x90;
-        }
-        return paired;
-    }
+    const bool tlsdesc_relaxing = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC &&
+                                  (patch.tlsdesc_local || (patch.imports != 0 && (patch.imports[target / 64] >> (target % 64) & 1) == 0));
+    const FixupId tlsdesc_next = fixup + 1;
+    const bool tlsdesc_paired = !tlsdesc_relaxing ||
+                                (offset >= 3 && tlsdesc_next < end && (patch.kinds[tlsdesc_next] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_TLSDESC_CALL &&
+                                 patch.targets[tlsdesc_next] == target && patch.offsets[tlsdesc_next] == offset + 4 && bytes[offset - 3] == 0x48 &&
+                                 bytes[offset - 2] == 0x8d && bytes[offset - 1] == 0x05 && bytes[offset + 4] == 0xff && bytes[offset + 5] == 0x10);
+    const bool tlsdesc_relaxed = tlsdesc_relaxing && tlsdesc_paired;
     const int64_t addend = (patch.kinds[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0 ? patch.wide_addends[(uint32_t)addend_column] : addend_column;
     // P, S and G as addresses: P and G are in the image, below 2^31, and S is as executable_address gives it.
     const int64_t place = (int64_t)(patch.base + address + offset);
@@ -359,7 +348,11 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
         case BUSTER_LINK_FIXUP_TLSGD:
         case BUSTER_LINK_FIXUP_TLSLD:
         case BUSTER_LINK_FIXUP_GOTPC32_TLSDESC:
-            value = patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSLD ? patch.tlsld_slot : patch.tlsgd_slots[target]) + (uint64_t)addend - (uint64_t)place : 0;
+            // A relaxed descriptor's immediate is its symbol's thread-pointer offset or the module base's 0.
+            value = tlsdesc_relaxing ? (uint64_t)patch.reference[target]
+                    : patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSLD ? patch.tlsld_slot : patch.tlsgd_slots[target]) +
+                                                   (uint64_t)addend - (uint64_t)place
+                                             : 0;
             break;
         case BUSTER_LINK_FIXUP_TLSDESC_CALL:
             // The access's call marker (#4944): no field of its own, patched nowhere.
@@ -380,11 +373,11 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     // onto [0, 2^31), so one unsigned test covers both (#4819).
     const uint64_t limit = width == 1 ? 0xffu : width == 2 ? 0xffffu : (uint64_t)UINT32_MAX;
     const uint64_t half = width == 1 ? 0x80u : width == 2 ? 0x8000u : (uint64_t)0x80000000u;
-    const bool fits = sequence || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL || width == 8 ||
-                      (width != 0 && ((zero_extended ? value <= limit : value + half <= limit) || (either_extended && value + half <= limit)));
+    const bool fits = tlsdesc_paired && (sequence || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL || width == 8 || tlsdesc_relaxed ||
+                                         (width != 0 && ((zero_extended ? value <= limit : value + half <= limit) || (either_extended && value + half <= limit))));
     // An unpaired TLSDESC access (a static image) has no descriptor to name: the value above is 0 for it, which
     // must fail the link rather than patch silently (#4944).
-    const bool unpaired_tlsdesc = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && patch.tlsgd_slots == 0;
+    const bool unpaired_tlsdesc = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && patch.tlsgd_slots == 0 && !tlsdesc_relaxing;
     // A value that doesn't fit fails the link, and its field is zeroed over what executable_patch_pc32 wrote, so that
     // either path leaves the same bytes.
     value = fits && !unpaired_tlsdesc ? value : 0;
@@ -413,6 +406,14 @@ BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes,
     {
         const uint32_t narrow = (uint32_t)value;
         memcpy(bytes + offset, &narrow, 4);
+    }
+    if (tlsdesc_relaxed)
+    {
+        bytes[offset - 3] = 0x48;
+        bytes[offset - 2] = 0xc7;
+        bytes[offset - 1] = 0xc0;
+        bytes[offset + 4] = 0x66;
+        bytes[offset + 5] = 0x90;
     }
     return fits && !unpaired_tlsdesc;
 }
