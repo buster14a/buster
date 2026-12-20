@@ -13402,7 +13402,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                         else if (wf_ty_is_void_pointer(lty) || wf_ty_is_void_pointer(rty))
                         {
                             ty = wf_ty_is_void_pointer(lty) ? lty : rty;
-                            ex = 0u;
+                            ex = (uint8_t)((lex | rex) & BUSTER_WF_TYEX_PTR_CONST);
                         }
                         else
                         {

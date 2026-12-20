@@ -39,6 +39,7 @@ enum
     ET_INT_ARR4_PTR,
     ET_CHAR_ARR6_PTR,
     ET_FN_PTR,
+    ET_CVOID_PTR,
     ET_OTHER,
 };
 
@@ -66,6 +67,7 @@ enum
     int (*)[4]: ET_INT_ARR4_PTR, \
     char (*)[6]: ET_CHAR_ARR6_PTR, \
     int (*)(int): ET_FN_PTR, \
+    const void*: ET_CVOID_PTR, \
     default: ET_OTHER)
 
 static int et_fn(int x)
@@ -182,6 +184,8 @@ int et_tags(int* out)
     ET_REC(c ? cp : 0);
     ET_REC(c ? &arr : 0);
     ET_REC(c ? (void*)vp : ip);
+    ET_REC(c ? &ci : (void*)vp);
+    ET_REC(c ? (void*)vp : &ci);
     ET_REC((i, d));
     ET_REC((arr, ip));
     ET_REC((i = d));
