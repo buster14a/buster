@@ -227,13 +227,24 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 break;
             case WF_IR_OP_ALLOCA:
-                if (ty != WF_IR_TY_PTR)
+                if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
                 {
-                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "alloca must produce ptr");
+                    wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
+                    if (res->ok && !wf_ir_type_is_int(fn->insts[inst->op0].ty))
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "dynamic alloca size must be integer");
+                    }
                 }
-                else if (!wf_verify_is_pow2_or_zero(wf_ir_aux_hi(aux->imm_u64)))
+                if (res->ok)
                 {
-                    wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "alloca align must be power of two");
+                    if (ty != WF_IR_TY_PTR)
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "alloca must produce ptr");
+                    }
+                    else if (!wf_verify_is_pow2_or_zero(wf_ir_aux_hi(aux->imm_u64)))
+                    {
+                        wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "alloca align must be power of two");
+                    }
                 }
                 break;
             case WF_IR_OP_UNDEF:

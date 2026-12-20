@@ -1007,7 +1007,7 @@ static bool wf_opt_interp_is_allowlisted_extern(const char* name)
     static const char* const allowlist[] = {
         // Stdio
         "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vsprintf", "vsnprintf",
-        "puts", "putchar", "fputs", "fflush",
+        "puts", "putchar", "putc", "fputc", "fputs", "fflush",
         "fopen", "fclose", "fread", "fwrite", "fgetc", "getc", "fgets",
         // Memory & string
         "memcpy", "memmove", "memset", "memcmp",
@@ -1193,6 +1193,21 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
         else
         {
             ok = false;
+        }
+    }
+    else if (strcmp(name, "putc") == 0 || strcmp(name, "fputc") == 0)
+    {
+        if (argc < 2u || (args[1].v.u64 & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_FILE)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_FILE, "putc/fputc called with invalid FILE*");
+            ok = false;
+        }
+        else
+        {
+            const uint8_t ch = (uint8_t)(args[0].v.u64 & 0xFFu);
+            const uint32_t fid = (uint32_t)(args[1].v.u64 & 0xFFFFFFFFu);
+            ok = wf_interp_vfile_write(st, fid, &ch, 1u);
+            out_ret->v.u64 = ok ? (uint64_t)ch : UINT64_MAX;
         }
     }
     else if (strcmp(name, "fputs") == 0)
@@ -2008,7 +2023,12 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 break;
             case WF_IR_OP_ALLOCA:
             {
-                const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+                uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+                if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
+                {
+                    const uint64_t dsz = vals[inst->op0].v.u64;
+                    sz = dsz == 0u ? 1u : (dsz > (UINT64_C(16) << 20) ? (UINT32_C(16) << 20) : (uint32_t)dsz);
+                }
                 const bool pg_end = wf_ir_meta_hi(aux->meta) != 0u;
                 memset(dst, 0, sizeof(*dst));
                 dst->ty = WF_IR_TY_PTR;

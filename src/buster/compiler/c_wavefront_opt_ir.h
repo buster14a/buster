@@ -17,6 +17,7 @@
 #define BUSTER_WF_IR_VAL_NONE UINT32_MAX
 #define BUSTER_WF_IR_BB_NONE UINT32_MAX
 #define BUSTER_WF_IR_SYM_NONE UINT32_MAX
+#define BUSTER_WF_IR_SSA_READ_TAG UINT32_C(0x40000000)
 
 #define BUSTER_WF_IR_BIN_MAGIC0 UINT32_C(0x52494657) // "WFIR"
 #define BUSTER_WF_IR_BIN_MAGIC1 UINT32_C(0x314E4942) // "BIN1"
@@ -510,15 +511,20 @@ struct WfOptSsaVar
 {
     uint8_t ir_ty;
     uint8_t is_stack_homed;
+    uint8_t has_cross_bb_read;
+    uint8_t read_before_def_bb0;
     uint16_t align;
+    uint16_t pad_v2;
     uint32_t size_bytes;
     uint32_t alloca_inst;
-    uint32_t def_gen;
+    uint32_t max_read_bb;
     uint32_t def_count;
     uint32_t last_def_bb;
     uint32_t last_def_val;
     uint32_t cur_bb_gen;
     uint32_t cur_bb_val;
+    uint32_t last_write_epoch;
+    uint32_t last_write_ev;
 };
 
 typedef struct WfOptSsaWriteRec WfOptSsaWriteRec;
@@ -527,19 +533,7 @@ struct WfOptSsaWriteRec
     uint32_t bb;
     uint32_t var_id;
     uint32_t val_inst;
-    uint32_t order_idx;
-};
-
-typedef struct WfOptSsaDraftInst WfOptSsaDraftInst;
-struct WfOptSsaDraftInst
-{
-    WfOptInst inst;
-    WfOptInstAux aux;
-    uint32_t bb;
     uint32_t next_in_bb;
-    uint32_t orig_id;
-    uint32_t ssa_var;
-    uint32_t final_id;
 };
 
 typedef struct WfOptSsaBuilder WfOptSsaBuilder;
@@ -550,7 +544,10 @@ struct WfOptSsaBuilder
     uint32_t var_count;
     uint32_t var_cap;
 
-    WfOptSsaDraftInst* draft;
+    // SoA draft instructions (100% real instructions: zero NOP write anchors, zero SSA_READ nodes!).
+    WfOptInst* draft_inst;
+    WfOptInstAux* draft_aux;
+    uint32_t* draft_next;
     uint32_t draft_count;
     uint32_t draft_cap;
 
@@ -558,8 +555,18 @@ struct WfOptSsaBuilder
     uint32_t* bb_tail;
     uint32_t* bb_count;
     uint32_t* bb_flags;
+    uint8_t* bb_contig;
+    uint8_t* bb_direct_phi_cnt;
+    uint32_t* bb_read_head;
+    uint32_t* bb_write_head;
     uint32_t block_count;
     uint32_t block_cap;
+
+    uint8_t* ssa_read_ty;
+    uint32_t* ssa_read_var;
+    uint32_t* ssa_read_next;
+    uint32_t ssa_read_count;
+    uint32_t ssa_read_cap;
 
     WfOptSsaWriteRec* writes;
     uint32_t write_count;
@@ -583,6 +590,24 @@ struct WfOptSsaBuilder
 
     uint32_t cur_bb;
     uint32_t cur_bb_epoch;
+    uint32_t last_emit_bb;
+    uint32_t bb0_param_count;
+    uint32_t call_site_count;
+    bool all_contig_in_order;
+    bool cur_bb_contig;
+    bool has_ind_br;
+    bool has_addr_bb;
+
+    // Persistent OS-zeroed generation tables across functions (zero per-fn memset/zalloc for DF/IDF!).
+    uint32_t* pers_gen_buf;
+    uint32_t pers_bb_cap;
+    uint32_t pers_gen;
+
+    // Reusable L1/L2-hot draft slab inside scratch (avoids 20 arena allocs + cold pages per function!).
+    size_t slab_end_used;
+    uint32_t slab_block_cap;
+    uint32_t slab_draft_cap;
+    uint32_t slab_var_cap;
 };
 
 // ---------------------------------------------------------------------------

@@ -144,6 +144,7 @@ struct WfOptCfg
     bool bisect_active;
     bool capture_stats;
     bool force_capture;
+    bool capture_only;
     uint32_t bisect_lo;
     uint32_t bisect_hi;
     uint64_t isa_on;
@@ -513,4 +514,7 @@ struct WfOptCtx
     bool initialized;
     bool capture_active;
     bool unit_finished;
+#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+    void* b1_sink;
+#endif
 };

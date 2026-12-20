@@ -260,6 +260,11 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
             wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
             break;
         case WF_IR_OP_ALLOCA:
+            if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
+            {
+                wf_ir_out_cstr(ob, " dyn ");
+                wf_ir_out_val(ob, inst->op0);
+            }
             wf_ir_out_cstr(ob, " size ");
             wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
             wf_ir_out_cstr(ob, " align ");
@@ -598,6 +603,120 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
     wf_ir_out_str(ob, "\n", 1u);
 }
 
+static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_t fi)
+{
+    const WfOptFunc* const fn = &mod->funcs[fi];
+    wf_ir_out_cstr(ob, "\nfn ");
+    wf_ir_out_sym(ob, mod, fn->sym_id);
+    wf_ir_out_str(ob, "(", 1u);
+    for (uint32_t p = 0u; p < fn->param_count; p += 1u)
+    {
+        if (p != 0u)
+        {
+            wf_ir_out_cstr(ob, ", ");
+        }
+        const uint8_t pt = mod->param_tys[fn->param_off + p];
+        wf_ir_out_cstr(ob, pt < WF_IR_TY_COUNT ? wf_ir_type_names[pt] : "badty");
+        if (pt == WF_IR_TY_AGG)
+        {
+            wf_ir_out_str(ob, " ", 1u);
+            wf_ir_out_u64(ob, (uint64_t)mod->param_agg_sizes[fn->param_off + p]);
+        }
+    }
+    if ((fn->flags & BUSTER_WF_IR_FN_VARIADIC) != 0u)
+    {
+        if (fn->param_count != 0u)
+        {
+            wf_ir_out_cstr(ob, ", ");
+        }
+        wf_ir_out_cstr(ob, "...");
+    }
+    wf_ir_out_cstr(ob, ") -> ");
+    wf_ir_out_cstr(ob, fn->ret_ty < WF_IR_TY_COUNT ? wf_ir_type_names[fn->ret_ty] : "badty");
+    if (fn->ret_ty == WF_IR_TY_AGG)
+    {
+        wf_ir_out_str(ob, " ", 1u);
+        wf_ir_out_u64(ob, (uint64_t)fn->ret_agg_size);
+    }
+    wf_ir_out_cstr(ob, " [");
+    bool need_comma = false;
+    if ((fn->flags & BUSTER_WF_IR_FN_STATIC) != 0u)
+    {
+        wf_ir_out_cstr(ob, "static");
+        need_comma = true;
+    }
+    if ((fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u)
+    {
+        if (need_comma)
+        {
+            wf_ir_out_cstr(ob, ", ");
+        }
+        wf_ir_out_cstr(ob, "acyclic");
+        need_comma = true;
+    }
+    if ((fn->flags & BUSTER_WF_IR_FN_LEAF) != 0u)
+    {
+        if (need_comma)
+        {
+            wf_ir_out_cstr(ob, ", ");
+        }
+        wf_ir_out_cstr(ob, "leaf");
+        need_comma = true;
+    }
+    if ((fn->flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) != 0u)
+    {
+        if (need_comma)
+        {
+            wf_ir_out_cstr(ob, ", ");
+        }
+        wf_ir_out_cstr(ob, "irreducible");
+        need_comma = true;
+    }
+    if (need_comma)
+    {
+        wf_ir_out_cstr(ob, ", ");
+    }
+    wf_ir_out_cstr(ob, "loop_count=");
+    wf_ir_out_u64(ob, (uint64_t)fn->loop_count);
+    wf_ir_out_cstr(ob, "] {\n");
+
+    for (uint32_t bb = 0u; bb < fn->block_count; bb += 1u)
+    {
+        const WfOptBlock* const blk = &fn->blocks[bb];
+        wf_ir_out_cstr(ob, "bb");
+        wf_ir_out_u64(ob, (uint64_t)bb);
+        if ((blk->flags & BUSTER_WF_BB_ADDR_TAKEN) != 0u)
+        {
+            wf_ir_out_cstr(ob, " [addr_taken]");
+        }
+        wf_ir_out_cstr(ob, ":\n");
+        for (uint32_t k = 0u; k < blk->inst_count; k += 1u)
+        {
+            wf_ir_print_inst(ob, mod, fn, blk->inst_off + k);
+        }
+    }
+    wf_ir_out_cstr(ob, "}\n");
+}
+
+static bool wf_opt_print_func_ir(const WfOptModule* mod, uint32_t fi, char* out_buf, size_t out_cap, size_t* out_len)
+{
+    WfIrOutBuf ob;
+    ob.data = out_buf;
+    ob.used = 0u;
+    ob.cap = out_cap;
+    ob.overflow = (out_buf == NULL || out_cap == 0u || fi >= mod->func_count);
+    if (!ob.overflow)
+    {
+        ob.data[0] = '\0';
+        wf_ir_print_one_func(&ob, mod, fi);
+    }
+    if (out_len != NULL)
+    {
+        *out_len = ob.used;
+    }
+    return !ob.overflow;
+}
+
 static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_cap, size_t* out_len)
 {
     WfIrOutBuf ob;
@@ -709,97 +828,7 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
     // 2. Function definitions
     for (uint32_t fi = 0u; fi < mod->func_count; fi += 1u)
     {
-        const WfOptFunc* const fn = &mod->funcs[fi];
-        wf_ir_out_cstr(&ob, "\nfn ");
-        wf_ir_out_sym(&ob, mod, fn->sym_id);
-        wf_ir_out_str(&ob, "(", 1u);
-        for (uint32_t p = 0u; p < fn->param_count; p += 1u)
-        {
-            if (p != 0u)
-            {
-                wf_ir_out_cstr(&ob, ", ");
-            }
-            const uint8_t pt = mod->param_tys[fn->param_off + p];
-            wf_ir_out_cstr(&ob, pt < WF_IR_TY_COUNT ? wf_ir_type_names[pt] : "badty");
-            if (pt == WF_IR_TY_AGG)
-            {
-                wf_ir_out_str(&ob, " ", 1u);
-                wf_ir_out_u64(&ob, (uint64_t)mod->param_agg_sizes[fn->param_off + p]);
-            }
-        }
-        if ((fn->flags & BUSTER_WF_IR_FN_VARIADIC) != 0u)
-        {
-            if (fn->param_count != 0u)
-            {
-                wf_ir_out_cstr(&ob, ", ");
-            }
-            wf_ir_out_cstr(&ob, "...");
-        }
-        wf_ir_out_cstr(&ob, ") -> ");
-        wf_ir_out_cstr(&ob, fn->ret_ty < WF_IR_TY_COUNT ? wf_ir_type_names[fn->ret_ty] : "badty");
-        if (fn->ret_ty == WF_IR_TY_AGG)
-        {
-            wf_ir_out_str(&ob, " ", 1u);
-            wf_ir_out_u64(&ob, (uint64_t)fn->ret_agg_size);
-        }
-        wf_ir_out_cstr(&ob, " [");
-        bool need_comma = false;
-        if ((fn->flags & BUSTER_WF_IR_FN_STATIC) != 0u)
-        {
-            wf_ir_out_cstr(&ob, "static");
-            need_comma = true;
-        }
-        if ((fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u)
-        {
-            if (need_comma)
-            {
-                wf_ir_out_cstr(&ob, ", ");
-            }
-            wf_ir_out_cstr(&ob, "acyclic");
-            need_comma = true;
-        }
-        if ((fn->flags & BUSTER_WF_IR_FN_LEAF) != 0u)
-        {
-            if (need_comma)
-            {
-                wf_ir_out_cstr(&ob, ", ");
-            }
-            wf_ir_out_cstr(&ob, "leaf");
-            need_comma = true;
-        }
-        if ((fn->flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) != 0u)
-        {
-            if (need_comma)
-            {
-                wf_ir_out_cstr(&ob, ", ");
-            }
-            wf_ir_out_cstr(&ob, "irreducible");
-            need_comma = true;
-        }
-        if (need_comma)
-        {
-            wf_ir_out_cstr(&ob, ", ");
-        }
-        wf_ir_out_cstr(&ob, "loop_count=");
-        wf_ir_out_u64(&ob, (uint64_t)fn->loop_count);
-        wf_ir_out_cstr(&ob, "] {\n");
-
-        for (uint32_t bb = 0u; bb < fn->block_count; bb += 1u)
-        {
-            const WfOptBlock* const blk = &fn->blocks[bb];
-            wf_ir_out_cstr(&ob, "bb");
-            wf_ir_out_u64(&ob, (uint64_t)bb);
-            if ((blk->flags & BUSTER_WF_BB_ADDR_TAKEN) != 0u)
-            {
-                wf_ir_out_cstr(&ob, " [addr_taken]");
-            }
-            wf_ir_out_cstr(&ob, ":\n");
-            for (uint32_t k = 0u; k < blk->inst_count; k += 1u)
-            {
-                wf_ir_print_inst(&ob, mod, fn, blk->inst_off + k);
-            }
-        }
-        wf_ir_out_cstr(&ob, "}\n");
+        wf_ir_print_one_func(&ob, mod, fi);
     }
 
     if (out_len != NULL)
@@ -1630,6 +1659,16 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     uint64_t sz = 0u;
                     uint64_t al = 1u;
                     uint16_t page_end = 0u;
+                    if (wf_ir_consume_kw(lx, "dyn"))
+                    {
+                        const uint32_t dv = wf_ir_parse_val_id(lx);
+                        if (dv == BUSTER_WF_IR_VAL_NONE)
+                        {
+                            body_ok = false;
+                            break;
+                        }
+                        inst->op0 = dv;
+                    }
                     if (!wf_ir_consume_kw(lx, "size") || !wf_ir_read_u64(lx, &sz))
                     {
                         wf_ir_lex_err(lx, "expected alloca size");
@@ -2278,13 +2317,14 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
             {
                 WfOptInst* const inst = &tmp.insts[i];
                 const uint8_t op = inst->op;
-                if (op == WF_IR_OP_COND_BR || op == WF_IR_OP_BR_TABLE || op == WF_IR_OP_INDIRECT_BR || op == WF_IR_OP_CALL_IND)
+                if (op == WF_IR_OP_COND_BR || op == WF_IR_OP_BR_TABLE || op == WF_IR_OP_INDIRECT_BR ||
+                    op == WF_IR_OP_CALL_IND || op == WF_IR_OP_ALLOCA)
                 {
                     inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op0);
                 }
                 else if (op != WF_IR_OP_BR && op != WF_IR_OP_PARAM && op != WF_IR_OP_ICONST &&
                          op != WF_IR_OP_FCONST && op != WF_IR_OP_SYMADDR && op != WF_IR_OP_BLOCKADDR &&
-                         op != WF_IR_OP_ALLOCA && op != WF_IR_OP_UNDEF && op != WF_IR_OP_FENCE &&
+                         op != WF_IR_OP_UNDEF && op != WF_IR_OP_FENCE &&
                          op != WF_IR_OP_UNREACHABLE && op != WF_IR_OP_NOP && op != WF_IR_OP_CALL &&
                          op != WF_IR_OP_CALL_HELPER && op != WF_IR_OP_INLINE_ASM && op != WF_IR_OP_PHI)
                 {

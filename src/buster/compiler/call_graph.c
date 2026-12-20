@@ -125,6 +125,28 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold") },
 };
 
+// The wavefront B1 reduction-sink build (#5523, BUSTER_WF_IR_SINK=1): replaces wf_lower_local_decl_loop_cold with
+// iterative wf_sink_local_decl, which disconnects two pre-existing #5443 global-initializer recursions from the
+// wf_eval_expr-anchored component into exact 2- and 3-function components. Zero new B1 functions are allowed in any
+// cycle outside the interim #5443 expression-lowering component.
+static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
+    {
+        .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
+        .anchored = true,
+    },
+    // Interim (#5443): global compound-literal / scalar initializer descent (c_wavefront_lower.c), bounded by the
+    // tile's 256-brace / parenthesis nesting cap (#5373); in -O0 builds this is absorbed into the wf_eval_expr SCC.
+    { .functions = BUSTER_S8_INIT("wf_init_global_step_cold wf_eval_global_scalar_cold wf_init_global_mem_cold") },
+    // Interim (#5443): parenthesized floating-point constant initializer descent (c_wavefront_lower.c, #5449), bounded
+    // by the tile's 256-parenthesis nesting cap (#5373); in -O0 builds this is absorbed into the wf_eval_expr SCC.
+    { .functions = BUSTER_S8_INIT("wf_float_init_group_cold wf_float_init_cast_term_cold") },
+    { .functions = BUSTER_S8_INIT("wf_hdr_apply_replay_cold wf_hdr_cont_advance_cold wf_hdr_cont_start_cold") },
+    { .functions = BUSTER_S8_INIT("wf_ifx_expand wf_ifx_invoke") },
+    { .functions = BUSTER_S8_INIT("wf_ifx_parse_expr wf_ifx_parse_unary") },
+    { .functions = BUSTER_S8_INIT("wf_pp_eval_if_expanded wf_pp_eval_if_regrown_cold") },
+    { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold") },
+};
+
 typedef struct CallGraphInput CallGraphInput;
 struct CallGraphInput
 {
@@ -1670,7 +1692,8 @@ static CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inpu
 static int run_check_call_graph(int argc, char** argv)
 {
     const bool wavefront = argc > 0 && strcmp(argv[0], "--wavefront") == 0;
-    if (wavefront)
+    const bool wavefront_opt_b1 = argc > 0 && strcmp(argv[0], "--wavefront-opt-b1") == 0;
+    if (wavefront || wavefront_opt_b1)
     {
         argc -= 1;
         argv += 1;
@@ -1718,12 +1741,15 @@ static int run_check_call_graph(int argc, char** argv)
     int result = 1;
     if (argc == 0)
     {
-        fprintf(stderr, "usage: check-call-graph [--wavefront] FILE.ll...\n");
+        fprintf(stderr, "usage: check-call-graph [--wavefront|--wavefront-opt-b1] FILE.ll...\n");
     }
     else if (valid)
     {
-        const CallGraphAllowed* const allowed = wavefront ? call_graph_wavefront_allowed : call_graph_allowed;
-        const uint64_t allowed_count = wavefront ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_allowed) : BUSTER_ARRAY_LENGTH(call_graph_allowed);
+        const CallGraphAllowed* const allowed =
+            wavefront_opt_b1 ? call_graph_wavefront_opt_b1_allowed : (wavefront ? call_graph_wavefront_allowed : call_graph_allowed);
+        const uint64_t allowed_count =
+            wavefront_opt_b1 ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_opt_b1_allowed)
+                             : (wavefront ? BUSTER_ARRAY_LENGTH(call_graph_wavefront_allowed) : BUSTER_ARRAY_LENGTH(call_graph_allowed));
         const CallGraphResult check = call_graph_check(&arena, inputs, (uint32_t)argc, allowed, allowed_count);
         fwrite(check.report.pointer, 1, check.report.length, stdout);
         if (check.full)
