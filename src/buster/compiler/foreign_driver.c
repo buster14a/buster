@@ -1764,11 +1764,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             driver->kind = RUNTIME_KIND_NO_PIE;
         }
     }
-    if (valid && runtime_kind_is_static(driver->kind) && driver->linker.runpath.pointer != NULL)
-    {
-        fprintf(stderr, "link-foreign: runtime search paths require dynamic output\n");
-        valid = false;
-    }
+    // Runtime search paths are ignored for static output, as GNU ld and lld ignore them (#5612).
     // A script lays out a static image: a static executable's, or a static PIE's (the kernel's compressed
     // vmlinux is -pie --no-dynamic-linker with a script and no dynamic segment).
     if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC && driver->kind != RUNTIME_KIND_STATIC_PIE && driver->kind != RUNTIME_KIND_SHARED)

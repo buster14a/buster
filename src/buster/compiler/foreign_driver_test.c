@@ -2224,8 +2224,13 @@ static void foreign_driver_test_dynamic(ForeignTestTally* tally, const char* dir
                             "PIE defaults to shared library with different result from same-name archive", name);
     }
     {
-        char* static_arguments[] = { (char*)"-static", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_CALL] };
-        foreign_driver_test_invoke(tally, directory, "static_rpath_refused", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), false, 0, arena);
+        // -rpath is ignored on a static link, as GNU ld and lld ignore it (#5612).
+        char* static_arguments[] = { (char*)"-static", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_START] };
+        const String8 linked = foreign_driver_test_invoke(tally, directory, "static_rpath_ignored", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), true, 42, arena);
+        foreign_driver_test_structure(tally, linked, ET_EXEC, (String8){ 0 }, "static_rpath_ignored");
+        char* static_pie_arguments[] = { (char*)"-static", (char*)"-pie", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_START] };
+        const String8 static_pie = foreign_driver_test_invoke(tally, directory, "static_pie_rpath_ignored", "-o", static_pie_arguments, BUSTER_ARRAY_LENGTH(static_pie_arguments), true, 42, arena);
+        foreign_driver_test_structure(tally, static_pie, ET_DYN, (String8){ 0 }, "static_pie_rpath_ignored");
         char* file_arguments[] = { (char*)"-pie", (char*)"-R", files->objects[FOREIGN_DRIVER_TEST_CALL] };
         foreign_driver_test_invoke(tally, directory, "just_symbols_refused", "-o", file_arguments, BUSTER_ARRAY_LENGTH(file_arguments), false, 0, arena);
     }
