@@ -16,7 +16,12 @@
 //     itself (the state a build is in, the one gates use) and the median after another arm, and their
 //     ratios to the first arm. Round 0 is warm-up and not counted. Layout: wfb_pair_order (who runs when),
 //     wfb_pair_summarize (medians by state), wfb_pair_main (runs and prints), wfb_self_test_pair.
+//   - --check-placements BIN1 BIN2...: reads ELF64 .symtab from each linked executable or PIE
+//     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless all hot symbols
+//     (wf_eval_expr, wf_lower_function_body_fast, wf_lex_tile_core, wf_pp_expand_raw_to_tile,
+//     wf_encode_flush) have pairwise distinct (addr & 0xfff) (#5237).
 #define _GNU_SOURCE
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -1236,6 +1241,443 @@ static int wfb_self_test_pair(void)
     return result;
 }
 
+#define BUSTER_WFB_MAX_PLACEMENTS 16u
+#define BUSTER_WFB_HOT_SYM_COUNT 5u
+#define BUSTER_WFB_MAX_ELF_BYTES (UINT64_C(256) << 20)
+
+static const char* const wfb_hot_syms[BUSTER_WFB_HOT_SYM_COUNT] = {
+    "wf_eval_expr",
+    "wf_lower_function_body_fast",
+    "wf_lex_tile_core",
+    "wf_pp_expand_raw_to_tile",
+    "wf_encode_flush",
+};
+
+// Reads the virtual addresses of wfb_hot_syms[] from an in-memory ELF64 little-endian image.
+static bool wfb_parse_elf_hot_addrs(const uint8_t* buf, size_t len, uint64_t addrs[BUSTER_WFB_HOT_SYM_COUNT], char* err, size_t err_cap)
+{
+    bool ok = false;
+    memset(addrs, 0, sizeof(uint64_t) * BUSTER_WFB_HOT_SYM_COUNT);
+    if (len < sizeof(Elf64_Ehdr))
+    {
+        snprintf(err, err_cap, "file too short for ELF64 header (%zu bytes)", len);
+    }
+    else
+    {
+        Elf64_Ehdr eh;
+        memcpy(&eh, buf, sizeof(eh));
+        const bool magic_ok = eh.e_ident[EI_MAG0] == ELFMAG0 && eh.e_ident[EI_MAG1] == ELFMAG1 &&
+                              eh.e_ident[EI_MAG2] == ELFMAG2 && eh.e_ident[EI_MAG3] == ELFMAG3;
+        if (!magic_ok || eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_ident[EI_DATA] != ELFDATA2LSB)
+        {
+            snprintf(err, err_cap, "not a little-endian ELF64 binary");
+        }
+        else if (eh.e_type == ET_REL)
+        {
+            snprintf(err, err_cap, "relocatable object (ET_REL) has section-relative st_value, not linked addresses; pass linked executables or PIEs");
+        }
+        else if (eh.e_type != ET_EXEC && eh.e_type != ET_DYN)
+        {
+            snprintf(err, err_cap, "expected linked ELF64 executable or PIE (ET_EXEC/ET_DYN), got e_type=%u", (unsigned)eh.e_type);
+        }
+        else if (eh.e_shoff == 0u || eh.e_shnum == 0u || eh.e_shentsize != sizeof(Elf64_Shdr) ||
+                 eh.e_shoff > (uint64_t)len || (uint64_t)eh.e_shnum > ((uint64_t)len - eh.e_shoff) / sizeof(Elf64_Shdr))
+        {
+            snprintf(err, err_cap, "invalid or truncated ELF64 section header table");
+        }
+        else
+        {
+            bool found_symtab = false;
+            bool bad_symtab = false;
+            uint32_t found_mask = 0u;
+            for (uint32_t si = 0u; !found_symtab && si < (uint32_t)eh.e_shnum; si += 1u)
+            {
+                Elf64_Shdr sh;
+                memcpy(&sh, buf + eh.e_shoff + (uint64_t)si * sizeof(Elf64_Shdr), sizeof(sh));
+                if (sh.sh_type != SHT_SYMTAB)
+                {
+                    continue;
+                }
+                found_symtab = true;
+                if (sh.sh_entsize != sizeof(Elf64_Sym) || sh.sh_offset > (uint64_t)len ||
+                    sh.sh_size > (uint64_t)len - sh.sh_offset || sh.sh_link >= (uint32_t)eh.e_shnum)
+                {
+                    snprintf(err, err_cap, "invalid .symtab section bounds");
+                    bad_symtab = true;
+                }
+                else
+                {
+                    Elf64_Shdr str_sh;
+                    memcpy(&str_sh, buf + eh.e_shoff + (uint64_t)sh.sh_link * sizeof(Elf64_Shdr), sizeof(str_sh));
+                    if (str_sh.sh_type != SHT_STRTAB || str_sh.sh_size == 0u ||
+                        str_sh.sh_offset > (uint64_t)len || str_sh.sh_size > (uint64_t)len - str_sh.sh_offset)
+                    {
+                        snprintf(err, err_cap, "invalid linked .strtab section bounds");
+                        bad_symtab = true;
+                    }
+                    else
+                    {
+                        const uint8_t* const strtab = buf + str_sh.sh_offset;
+                        const size_t str_len = (size_t)str_sh.sh_size;
+                        const uint64_t sym_count = sh.sh_size / sizeof(Elf64_Sym);
+                        for (uint64_t idx = 0u; idx < sym_count; idx += 1u)
+                        {
+                            Elf64_Sym sym;
+                            memcpy(&sym, buf + sh.sh_offset + idx * sizeof(Elf64_Sym), sizeof(sym));
+                            if (sym.st_shndx == SHN_UNDEF || ELF64_ST_TYPE(sym.st_info) != STT_FUNC ||
+                                sym.st_name == 0u || (size_t)sym.st_name >= str_len)
+                            {
+                                continue;
+                            }
+                            const uint8_t* const name_ptr = strtab + sym.st_name;
+                            const size_t avail = str_len - (size_t)sym.st_name;
+                            if (memchr(name_ptr, '\0', avail) == NULL)
+                            {
+                                continue;
+                            }
+                            const char* const name = (const char*)name_ptr;
+                            for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+                            {
+                                if (strcmp(name, wfb_hot_syms[k]) == 0)
+                                {
+                                    addrs[k] = sym.st_value;
+                                    found_mask |= (1u << k);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!found_symtab)
+            {
+                snprintf(err, err_cap, "missing .symtab (stripped binary?)");
+            }
+            else if (!bad_symtab)
+            {
+                const uint32_t all_mask = (1u << BUSTER_WFB_HOT_SYM_COUNT) - 1u;
+                if (found_mask == all_mask)
+                {
+                    ok = true;
+                }
+                else
+                {
+                    for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+                    {
+                        if ((found_mask & (1u << k)) == 0u)
+                        {
+                            snprintf(err, err_cap, "missing required hot symbol '%s'", wfb_hot_syms[k]);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static bool wfb_read_elf_hot_addrs(const char* path, uint64_t addrs[BUSTER_WFB_HOT_SYM_COUNT], char* err, size_t err_cap)
+{
+    bool ok = false;
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+    {
+        snprintf(err, err_cap, "cannot open '%s': %s", path, strerror(errno));
+    }
+    else
+    {
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > BUSTER_WFB_MAX_ELF_BYTES)
+        {
+            snprintf(err, err_cap, "cannot stat regular binary '%s'", path);
+        }
+        else
+        {
+            const size_t size = (size_t)st.st_size;
+            uint8_t* const buf = (uint8_t*)malloc(size);
+            if (buf == NULL)
+            {
+                snprintf(err, err_cap, "out of memory reading '%s'", path);
+            }
+            else
+            {
+                size_t got = 0u;
+                bool read_err = false;
+                while (got < size)
+                {
+                    const ssize_t r = read(fd, buf + got, size - got);
+                    if (r < 0)
+                    {
+                        if (errno == EINTR)
+                        {
+                            continue;
+                        }
+                        read_err = true;
+                        break;
+                    }
+                    if (r == 0)
+                    {
+                        read_err = true;
+                        break;
+                    }
+                    got += (size_t)r;
+                }
+                if (read_err)
+                {
+                    snprintf(err, err_cap, "short read on '%s'", path);
+                }
+                else
+                {
+                    ok = wfb_parse_elf_hot_addrs(buf, size, addrs, err, err_cap);
+                }
+                free(buf);
+            }
+        }
+        close(fd);
+    }
+    return ok;
+}
+
+// Verifies pairwise distinct (addr & 0xfff) for every hot symbol across `count` placement binaries.
+static bool wfb_verify_placements(const uint64_t addrs[][BUSTER_WFB_HOT_SYM_COUNT], const char* const* paths, uint32_t count, FILE* out, FILE* err_out)
+{
+    bool ok = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        if (out != NULL)
+        {
+            fprintf(out, "placement[%u] %s:\n", i, paths[i]);
+            for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+            {
+                const uint64_t a = addrs[i][k];
+                fprintf(out, "  %-28s 0x%016llx (page_off=0x%03llx line_off=0x%02llx)\n",
+                        wfb_hot_syms[k], (unsigned long long)a, (unsigned long long)(a & 0xfffu), (unsigned long long)(a & 0x3fu));
+            }
+        }
+    }
+    uint32_t min_line_distinct = count;
+    for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+    {
+        uint32_t line_distinct = 0u;
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            const uint64_t ai = addrs[i][k];
+            bool line_seen = false;
+            for (uint32_t j = 0u; j < i; j += 1u)
+            {
+                if ((addrs[j][k] & 0x3fu) == (ai & 0x3fu))
+                {
+                    line_seen = true;
+                }
+            }
+            if (!line_seen)
+            {
+                line_distinct += 1u;
+            }
+            for (uint32_t j = i + 1u; j < count; j += 1u)
+            {
+                const uint64_t aj = addrs[j][k];
+                if ((ai & 0xfffu) == (aj & 0xfffu))
+                {
+                    if (err_out != NULL)
+                    {
+                        fprintf(err_out,
+                                "wf_bench: placement COLLISION for %s: [%u] %s (0x%llx) and [%u] %s (0x%llx) share addr & 0xfff == 0x%03llx\n",
+                                wfb_hot_syms[k], i, paths[i], (unsigned long long)ai, j, paths[j], (unsigned long long)aj,
+                                (unsigned long long)(ai & 0xfffu));
+                    }
+                    ok = false;
+                }
+            }
+        }
+        if (line_distinct < min_line_distinct)
+        {
+            min_line_distinct = line_distinct;
+        }
+    }
+    if (ok && out != NULL)
+    {
+        fprintf(out, "check-placements: PASS (%u binaries, %u/%u hot symbols have %u distinct addr & 0xfff; min distinct addr & 0x3f = %u)\n",
+                count, BUSTER_WFB_HOT_SYM_COUNT, BUSTER_WFB_HOT_SYM_COUNT, count, min_line_distinct);
+    }
+    return ok;
+}
+
+static int wfb_check_placements_cmd(const char* const* paths, uint32_t count)
+{
+    int result = 1;
+    if (count < 2u || count > BUSTER_WFB_MAX_PLACEMENTS)
+    {
+        fprintf(stderr, "wf_bench: --check-placements takes 2 to %u binaries, got %u\n", BUSTER_WFB_MAX_PLACEMENTS, count);
+        result = 2;
+    }
+    else
+    {
+        uint64_t addrs[BUSTER_WFB_MAX_PLACEMENTS][BUSTER_WFB_HOT_SYM_COUNT];
+        bool read_ok = true;
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            char err[256];
+            if (!wfb_read_elf_hot_addrs(paths[i], addrs[i], err, sizeof(err)))
+            {
+                fprintf(stderr, "wf_bench: --check-placements: %s: %s\n", paths[i], err);
+                read_ok = false;
+                break;
+            }
+        }
+        if (read_ok && wfb_verify_placements(addrs, paths, count, stdout, stderr))
+        {
+            result = 0;
+        }
+    }
+    return result;
+}
+
+// Builds a minimal valid ELF64 image in `buf` with up to BUSTER_WFB_HOT_SYM_COUNT symbols for --self-test.
+static size_t wfb_make_test_elf(uint8_t* buf, size_t cap, uint16_t e_type, const uint64_t addrs[BUSTER_WFB_HOT_SYM_COUNT], uint32_t sym_count)
+{
+    size_t total = 0u;
+    const size_t str_off = sizeof(Elf64_Ehdr);
+    size_t str_len = 1u;
+    uint32_t name_offs[BUSTER_WFB_HOT_SYM_COUNT];
+    for (uint32_t k = 0u; k < sym_count; k += 1u)
+    {
+        name_offs[k] = (uint32_t)str_len;
+        str_len += strlen(wfb_hot_syms[k]) + 1u;
+    }
+    const size_t sym_off = (str_off + str_len + 7u) & ~((size_t)7u);
+    const size_t sym_size = (size_t)(sym_count + 1u) * sizeof(Elf64_Sym);
+    const size_t sh_off = (sym_off + sym_size + 7u) & ~((size_t)7u);
+    const size_t need = sh_off + 3u * sizeof(Elf64_Shdr);
+    if (need <= cap)
+    {
+        memset(buf, 0, need);
+        Elf64_Ehdr eh;
+        memset(&eh, 0, sizeof(eh));
+        eh.e_ident[EI_MAG0] = ELFMAG0;
+        eh.e_ident[EI_MAG1] = ELFMAG1;
+        eh.e_ident[EI_MAG2] = ELFMAG2;
+        eh.e_ident[EI_MAG3] = ELFMAG3;
+        eh.e_ident[EI_CLASS] = ELFCLASS64;
+        eh.e_ident[EI_DATA] = ELFDATA2LSB;
+        eh.e_ident[EI_VERSION] = EV_CURRENT;
+        eh.e_type = e_type;
+        eh.e_machine = EM_X86_64;
+        eh.e_version = EV_CURRENT;
+        eh.e_ehsize = sizeof(Elf64_Ehdr);
+        eh.e_shoff = sh_off;
+        eh.e_shentsize = sizeof(Elf64_Shdr);
+        eh.e_shnum = 3u;
+        memcpy(buf, &eh, sizeof(eh));
+        for (uint32_t k = 0u; k < sym_count; k += 1u)
+        {
+            memcpy(buf + str_off + name_offs[k], wfb_hot_syms[k], strlen(wfb_hot_syms[k]) + 1u);
+            Elf64_Sym sym;
+            memset(&sym, 0, sizeof(sym));
+            sym.st_name = name_offs[k];
+            sym.st_info = ELF64_ST_INFO(STB_LOCAL, STT_FUNC);
+            sym.st_shndx = 1u;
+            sym.st_value = addrs[k];
+            memcpy(buf + sym_off + (size_t)(k + 1u) * sizeof(Elf64_Sym), &sym, sizeof(sym));
+        }
+        Elf64_Shdr sh[3];
+        memset(sh, 0, sizeof(sh));
+        sh[1].sh_type = SHT_STRTAB;
+        sh[1].sh_offset = str_off;
+        sh[1].sh_size = str_len;
+        sh[2].sh_type = SHT_SYMTAB;
+        sh[2].sh_offset = sym_off;
+        sh[2].sh_size = sym_size;
+        sh[2].sh_link = 1u;
+        sh[2].sh_entsize = sizeof(Elf64_Sym);
+        memcpy(buf + sh_off, sh, sizeof(sh));
+        total = need;
+    }
+    return total;
+}
+
+static int wfb_self_test_placements(void)
+{
+    int result = 1;
+    uint8_t elf0[2048];
+    uint8_t elf1[2048];
+    uint8_t elf2_pie[2048];
+    uint8_t elf_rel[2048];
+    uint8_t elf_dup[2048];
+    uint8_t elf_short[2048];
+    const uint64_t a0[BUSTER_WFB_HOT_SYM_COUNT] = {
+        0x4ca280u,
+        0x4c97c0u,
+        0x4ce6c0u,
+        0x4cd480u,
+        0x4cc000u,
+    };
+    const uint64_t a1[BUSTER_WFB_HOT_SYM_COUNT] = {
+        0x486290u,
+        0x4857d0u,
+        0x48a890u,
+        0x489650u,
+        0x488010u,
+    };
+    const uint64_t a2[BUSTER_WFB_HOT_SYM_COUNT] = {
+        0x086690u,
+        0x085bd0u,
+        0x08bc90u,
+        0x08aa50u,
+        0x088410u,
+    };
+    // Exact p0 vs p2096 blind spot: +0x1000 page shift preserves all low 12 bits!
+    const uint64_t a_dup[BUSTER_WFB_HOT_SYM_COUNT] = {
+        0x4cb280u,
+        0x4ca7c0u,
+        0x4cf6c0u,
+        0x4ce480u,
+        0x4cd000u,
+    };
+    const size_t n0 = wfb_make_test_elf(elf0, sizeof(elf0), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_COUNT);
+    const size_t n1 = wfb_make_test_elf(elf1, sizeof(elf1), ET_EXEC, a1, BUSTER_WFB_HOT_SYM_COUNT);
+    const size_t n2 = wfb_make_test_elf(elf2_pie, sizeof(elf2_pie), ET_DYN, a2, BUSTER_WFB_HOT_SYM_COUNT);
+    const size_t nr = wfb_make_test_elf(elf_rel, sizeof(elf_rel), ET_REL, a1, BUSTER_WFB_HOT_SYM_COUNT);
+    const size_t nd = wfb_make_test_elf(elf_dup, sizeof(elf_dup), ET_EXEC, a_dup, BUSTER_WFB_HOT_SYM_COUNT);
+    const size_t ns = wfb_make_test_elf(elf_short, sizeof(elf_short), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_COUNT - 1u);
+    uint64_t parsed[3][BUSTER_WFB_HOT_SYM_COUNT];
+    uint64_t parsed_dup[2][BUSTER_WFB_HOT_SYM_COUNT];
+    uint64_t tmp[BUSTER_WFB_HOT_SYM_COUNT];
+    char err[256];
+    const char* const labels3[3] = {
+        "p0",
+        "h16",
+        "h1040_pie",
+    };
+    const char* const labels2[2] = {
+        "p0",
+        "p2096",
+    };
+    const bool ok_parse = n0 > 0u && n1 > 0u && n2 > 0u && nr > 0u && nd > 0u && ns > 0u &&
+                          wfb_parse_elf_hot_addrs(elf0, n0, parsed[0], err, sizeof(err)) &&
+                          wfb_parse_elf_hot_addrs(elf1, n1, parsed[1], err, sizeof(err)) &&
+                          wfb_parse_elf_hot_addrs(elf2_pie, n2, parsed[2], err, sizeof(err)) &&
+                          wfb_parse_elf_hot_addrs(elf0, n0, parsed_dup[0], err, sizeof(err)) &&
+                          wfb_parse_elf_hot_addrs(elf_dup, nd, parsed_dup[1], err, sizeof(err));
+    const bool ok_distinct = ok_parse && wfb_verify_placements(parsed, labels3, 3u, NULL, NULL);
+    const bool ok_reject_rel = nr > 0u && !wfb_parse_elf_hot_addrs(elf_rel, nr, tmp, err, sizeof(err));
+    const bool ok_reject_page_shift = ok_parse && !wfb_verify_placements(parsed_dup, labels2, 2u, NULL, NULL);
+    const bool ok_reject_missing = !wfb_parse_elf_hot_addrs(elf_short, ns, tmp, err, sizeof(err));
+    const bool ok_reject_trunc = !wfb_parse_elf_hot_addrs(elf0, 32u, tmp, err, sizeof(err));
+    if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc)
+    {
+        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d)\n",
+                (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc);
+    }
+    else
+    {
+        printf("wf_bench --self-test: --check-placements 6/6 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, ET_REL, +0x1000 collision, missing symbol, truncated ELF REJECTED)\n");
+        result = 0;
+    }
+    return result;
+}
+
 int main(int argc, char** argv)
 {
     int result;
@@ -1247,6 +1689,8 @@ int main(int argc, char** argv)
     uint64_t src_bytes = 0u;
     double sib_max = 2.0;
     bool pair = false;
+    bool check_placements = false;
+    int check_idx = -1;
     const char* label = "run";
     const char* cwd = NULL;
     const char* list_path = NULL;
@@ -1264,7 +1708,21 @@ int main(int argc, char** argv)
             {
                 result = wfb_self_test_pair();
             }
+            if (result == 0)
+            {
+                result = wfb_self_test_placements();
+            }
             done = true;
+            break;
+        }
+        else if (strcmp(argv[i], "--check-placements") == 0)
+        {
+            check_placements = true;
+            check_idx = i + 1;
+            if (check_idx < argc && strcmp(argv[check_idx], "--") == 0)
+            {
+                check_idx += 1;
+            }
             break;
         }
         else if (strcmp(argv[i], "--cpu") == 0 && i + 1 < argc)
@@ -1353,7 +1811,11 @@ int main(int argc, char** argv)
         else
         {
             // Internal: run a command list once, unpinned and untimed (the child of list mode's perf stat).
-            if (run_list_once != NULL)
+            if (check_placements)
+            {
+                result = wfb_check_placements_cmd((const char* const*)(argv + check_idx), (uint32_t)(argc - check_idx));
+            }
+            else if (run_list_once != NULL)
             {
                 WfbCmdList once;
                 WfbRun r;
@@ -1426,7 +1888,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--check-placements BIN1 BIN2...] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }

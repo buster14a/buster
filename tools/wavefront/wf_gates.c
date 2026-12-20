@@ -1476,16 +1476,24 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
     char src[PATH_MAX];
     char obj[PATH_MAX];
     char dash_obj[PATH_MAX];
+    char exe[PATH_MAX];
+    char builtin_src[PATH_MAX];
+    char builtin_obj[PATH_MAX];
     char manifest[PATH_MAX];
     char at_manifest[PATH_MAX + 2];
     char log[PATH_MAX];
     snprintf(src, sizeof(src), "%s/self_opt_probe.c", cfg->tmp_dir);
     snprintf(obj, sizeof(obj), "%s/self_opt_probe.o", cfg->tmp_dir);
     snprintf(dash_obj, sizeof(dash_obj), "%s/--wf-opt", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/self_opt_probe", cfg->tmp_dir);
+    snprintf(builtin_src, sizeof(builtin_src), "%s/self_opt_builtin_probe.c", cfg->tmp_dir);
+    snprintf(builtin_obj, sizeof(builtin_obj), "%s/self_opt_builtin_probe.o", cfg->tmp_dir);
     snprintf(manifest, sizeof(manifest), "%s/self_opt_manifest.txt", cfg->tmp_dir);
     snprintf(at_manifest, sizeof(at_manifest), "@%s", manifest);
     snprintf(log, sizeof(log), "%s/self_opt_probe.log", cfg->tmp_dir);
-    bool ok = wf_write_text(src, "int wf_opt_probe_fn(int x) { return x + 7; }\n");
+    bool ok = wf_write_text(src,
+                            "int wf_opt_probe_fn(int x) { return x + 7; }\n"
+                            "int main(void) { return wf_opt_probe_fn(35) == 42 ? 0 : 1; }\n");
     if (ok)
     {
         (void)unlink(obj);
@@ -1511,6 +1519,31 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
             ok = false;
         }
     }
+    if (ok)
+    {
+        // #5567: a unit that compiles in fallback under -O2 -march=znver5 must also link and run.
+        (void)unlink(obj);
+        (void)unlink(exe);
+        char* av_arch[] = {
+            (char*)cfg->wf_cc_bin, "--wf-opt", "-O2", "-march=znver5", "-c", src, "-o", obj, NULL,
+        };
+        char* av_link[] = { (char*)cfg->clang_bin, obj, "-o", exe, NULL };
+        char* av_run[] = { exe, NULL };
+        const int rc_c = wf_run_proc(av_arch, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+        if (rc_c != 0 || !wf_file_has_symbol_name(obj, "wf_opt_probe_fn"))
+        {
+            fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 fallback compile failed (rc=%d):\n", rc_c);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else if (wf_run_proc(av_link, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
+                 wf_run_proc(av_run, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 fallback link/run failed:\n");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
     static const char* const neg_flags[5] = {
         "--opt-strict", "-fPIC", "-g", "-ffast-math", "-ffp-contract=fast",
     };
@@ -1523,6 +1556,35 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
         {
             fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 %s must refuse fallback and leave no object (rc=%d)\n",
                     neg_flags[i], rc);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        // #5567: an unknown __builtin_* under -O2/-march must fail with a diagnostic naming it and leave no object.
+        ok = wf_write_text(builtin_src, "int wf_opt_builtin_probe(int x) { return __builtin_constant_p(x); }\n");
+    }
+    if (ok)
+    {
+        (void)unlink(builtin_obj);
+        char* av_builtin[] = {
+            (char*)cfg->wf_cc_bin, "--wf-opt", "-O2", "-march=znver5", "-c", builtin_src, "-o", builtin_obj, NULL,
+        };
+        const int rc = wf_run_proc(av_builtin, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+        char btext[2048];
+        size_t bn = 0u;
+        FILE* const bfp = fopen(log, "rb");
+        if (bfp != NULL)
+        {
+            bn = fread(btext, 1u, sizeof(btext) - 1u, bfp);
+            fclose(bfp);
+        }
+        btext[bn] = '\0';
+        if (rc == 0 || wf_path_exists(builtin_obj) || strstr(btext, "__builtin_constant_p") == NULL ||
+            strstr(btext, "fallback") == NULL)
+        {
+            fprintf(stderr, "[self] FAIL: buster-wf-cc --wf-opt -O2 -march=znver5 must refuse unknown __builtin_* fallback (rc=%d):\n", rc);
             wf_print_file_tail(log, 2048u);
             ok = false;
         }
@@ -1580,6 +1642,9 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
     (void)unlink(src);
     (void)unlink(obj);
     (void)unlink(dash_obj);
+    (void)unlink(exe);
+    (void)unlink(builtin_src);
+    (void)unlink(builtin_obj);
     (void)unlink(manifest);
     return ok;
 }
@@ -3765,6 +3830,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "two_phase",
                                 "uint_fold",
                                 "unity",
+                                "va_opt",
                                 "unity_grow",
                                 "wide",
                                 "zero_fill",

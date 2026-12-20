@@ -7105,6 +7105,26 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(
 BUSTER_WF_UNLIKELY_OZ
 static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t fid)
 {
+#if BUSTER_WF_OPT
+    if (eng->opt != NULL && eng->opt->cfg.opt_active &&
+        (eng->opt->emitting_fallback || eng->opt->cfg.opt_level == WF_OPT_O0) &&
+        !eng->failed && fid != 0u && fid <= eng->ident_count)
+    {
+        const uint32_t flen = eng->ident_str_len[fid];
+        const char* const fname = (const char*)wf_ident_ptr(eng, fid);
+        if (flen > 10u && memcmp(fname, "__builtin_", 10u) == 0)
+        {
+            const uint32_t keep = flen < 96u ? flen : 96u;
+            const int n = snprintf(eng->opt->fallback_diag, sizeof(eng->opt->fallback_diag),
+                                   "unknown builtin '%.*s' is incompatible with -O0 fallback", (int)keep, fname);
+            if (n < 0)
+            {
+                eng->opt->fallback_diag[0] = '\0';
+            }
+            wf_fail_cold(eng, eng->opt->fallback_diag);
+        }
+    }
+#endif
     const uint32_t sym_idx = wf_add_sym_id(eng, fid, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
     wf_set_ident_sym_idx(eng, fid, sym_idx);
     return sym_idx;

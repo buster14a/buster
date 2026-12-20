@@ -2490,7 +2490,13 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             const uint32_t roty = wf_b1_v_opt_ty(rhs);
             if (wf_ty_is_fnptr(decayed) && (decayed & 3u) == 3u)
             {
-                res = wf_b1_make_rval(ptr, decayed, roty);
+                uint32_t fn_oty = roty;
+                if (fc->opt != NULL && roty != 0u && roty < fc->opt->type_count &&
+                    fc->opt->types[roty].kind == WF_OPT_TY_ARRAY)
+                {
+                    fn_oty = fc->opt->types[roty].target;
+                }
+                res = wf_b1_make_rval(ptr, decayed, fn_oty);
             }
             else
             {
@@ -2919,6 +2925,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         const WfFnSig* wf_sig = NULL;
         const WfOptFnSig* opt_sig = NULL;
         bool is_variadic = false;
+        bool fnptr_void_opt = false;
         uint32_t fixed_params = 0u;
 
         if (wf_b1_v_kind(callee) == WF_B1_V_FN_SYM)
@@ -2978,6 +2985,11 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             const uint32_t c_oty = wf_b1_v_opt_ty(callee);
             if (fc->opt != NULL && c_oty != 0u && c_oty < fc->opt->type_count)
             {
+                fnptr_void_opt =
+                    wf_ty_is_fnptr(callee.wf_ty) &&
+                    (fc->opt->types[c_oty].kind == WF_OPT_TY_VOID ||
+                     (fc->opt->types[c_oty].kind == WF_OPT_TY_FUNC &&
+                      (fc->opt->types[c_oty].flags & BUSTER_WF_OPT_TF_RETURNS_VOID) != 0u));
                 uint32_t fty_id = c_oty;
                 if (fc->opt->types[fty_id].kind == WF_OPT_TY_POINTER)
                 {
@@ -2995,6 +3007,15 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                 }
             }
+        }
+
+        // WfType collapses a void-returning function pointer with a char-returning one; the canonical opt signature
+        // (or a local declarator's return opt type) still distinguishes them (#5568), so recover void here.
+        if (fc->opt != NULL &&
+            (fnptr_void_opt || (opt_sig != NULL && ret_opt_ty != 0u && ret_opt_ty < fc->opt->type_count &&
+                                fc->opt->types[ret_opt_ty].kind == WF_OPT_TY_VOID)))
+        {
+            ret_wty = wf_ty_void();
         }
 
         // Materialize & coerce arguments (including C17 default argument promotions for variadic / unprototyped args!).

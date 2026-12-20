@@ -395,6 +395,7 @@ struct WfOptSymbol
 
 #define BUSTER_WF_IR_SYM_STATIC UINT8_C(0x01)
 #define BUSTER_WF_IR_SYM_PAGE_END_GUARD UINT8_C(0x02)
+#define BUSTER_WF_IR_SYM_SIGNATURE_KNOWN UINT8_C(0x04) // ret_ty/param_* form a complete call signature (#5568).
 
 #define BUSTER_WF_IR_FN_VARIADIC (UINT32_C(1) << 0)
 #define BUSTER_WF_IR_FN_STATIC (UINT32_C(1) << 1)
@@ -638,6 +639,7 @@ enum WfOptVerifyErr
     WF_VERIFY_ERR_INVALID_OP = 19,
     WF_VERIFY_ERR_SYMBOL = 20,
     WF_VERIFY_ERR_OOM = 21,
+    WF_VERIFY_ERR_CALL_SIGNATURE = 22,
 };
 
 typedef struct WfOptVerifyResult WfOptVerifyResult;
@@ -679,6 +681,7 @@ enum WfOptInterpErr
     WF_INTERP_ERR_NSW_OVERFLOW = 22,
     WF_INTERP_ERR_NUW_OVERFLOW = 23,
     WF_INTERP_ERR_EXACT_LOSS = 24,
+    WF_INTERP_ERR_CALL_SIGNATURE = 25,
 };
 
 enum WfOptTraceKind

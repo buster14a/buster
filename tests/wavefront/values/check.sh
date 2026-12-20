@@ -59,6 +59,11 @@
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
 # to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+# va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
+# arguments, parameters inside and beside it, stringizing, pasting and placemarkers at its edges, spacing seen by a
+# later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
+# taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
+# either end, '#' before a non-parameter) are refused with clang's diagnostics.
 # expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
 # casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
 # one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
@@ -167,6 +172,7 @@ ucn
 uint_fold
 unity
 unity_grow
+va_opt
 wide
 zero_fill
 "
@@ -217,6 +223,7 @@ t1l_pp
 tiles
 two_phase
 unity
+va_opt
 zero_fill
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
@@ -981,6 +988,37 @@ if [ "$status" -eq 0 ] || ! grep -q "not followed by a macro parameter" "$out/ma
     echo "macro_hash: '#' without a parameter was not refused with its diagnostic (exit $status)"
     refuse_bad=$((refuse_bad + 1))
 fi
+# Malformed `__VA_OPT__` replacement lists (#5599): each is refused by clang and must fail with its diagnostic.
+vo_refused=0
+vo_nrefuse=0
+while IFS= read -r body; do
+    vo_nrefuse=$((vo_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/va_opt_refuse.c"
+    rm -f "$out/va_opt_refuse.o"
+    if ! "$clang" -w -c "$out/va_opt_refuse.c" -o "$out/va_opt_refuse_clang.o" 2> /dev/null; then :; else echo "va_opt refusal $vo_nrefuse: clang accepts it: $body"; refuse_bad=$((refuse_bad + 1)); fi
+    if "$cc" -c -w "$out/va_opt_refuse.c" -o "$out/va_opt_refuse.o" > "$out/va_opt_refuse.txt" 2>&1; then
+        echo "va_opt refusal $vo_nrefuse compiled, and must fail: $body"
+        refuse_bad=$((refuse_bad + 1))
+    elif ! grep -Eq "missing '\(' following __VA_OPT__|missing '\)' after|nested within|cannot appear at (start|end) of __VA_OPT__|not followed by a macro parameter" "$out/va_opt_refuse.txt" || [ -e "$out/va_opt_refuse.o" ]; then
+        echo "va_opt refusal $vo_nrefuse failed without its diagnostic or left an object: $body"
+        cat "$out/va_opt_refuse.txt"
+        refuse_bad=$((refuse_bad + 1))
+    else
+        vo_refused=$((vo_refused + 1))
+    fi
+done <<'UNITS'
+#define F(...) __VA_OPT__@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__ +@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__(x@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__((x)@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__(a __VA_OPT__(b))@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__((__VA_OPT__(b)))@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__(## x)@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__(x ##)@@int f(void) { return F(1); }
+#define F(...) __VA_OPT__(#x)@@int f(void) { return F(1); }
+#define F(...) #__VA_OPT__(x)@@int f(void) { return F(1); }
+UNITS
+if [ "$vo_refused" -ne "$vo_nrefuse" ]; then refuse_bad=$((refuse_bad + 1)); fi
 # A macro that doubles its argument must fail the expansion capacity instead of compiling truncated tokens or
 # spending seconds on exponential work (#5468).
 awk 'BEGIN { printf "#define P(x) ((x) + (x))\nint f(void) { return "; for (i = 0; i < 30; i++) printf "P("; printf "0"; for (i = 0; i < 30; i++) printf ")"; printf "; }\n" }' > "$out/macro_explode.c"

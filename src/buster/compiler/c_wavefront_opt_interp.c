@@ -1768,6 +1768,47 @@ static bool wf_interp_edge_transfer(WfInterpState* st, WfInterpFrame* fr, const 
     return ok;
 }
 
+static bool wf_interp_check_call_sig(WfInterpState* st, uint8_t ret_ty, uint32_t param_off, uint32_t param_count,
+                                     bool is_variadic, const WfInterpVal* args, uint32_t argc, uint8_t result_ty)
+{
+    bool ok = true;
+    const WfOptModule* const mod = st->mod;
+    if (param_off > mod->param_used || param_count > mod->param_used - param_off)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_INVALID_IR, "callee parameter metadata out of range");
+        ok = false;
+    }
+    else if (is_variadic ? (argc < param_count) : (argc != param_count))
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_CALL_SIGNATURE, "call argument count does not match callee signature");
+        ok = false;
+    }
+    else if (result_ty != ret_ty)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_CALL_SIGNATURE, "call result type does not match callee return type");
+        ok = false;
+    }
+    else
+    {
+        for (uint32_t k = 0u; k < param_count && k < argc && ok; k += 1u)
+        {
+            const uint8_t expected = mod->param_tys[param_off + k];
+            if (args[k].ty != expected)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_CALL_SIGNATURE, "call fixed argument type does not match callee signature");
+                ok = false;
+            }
+            else if (expected == WF_IR_TY_AGG && args[k].agg_size != mod->param_agg_sizes[param_off + k])
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_CALL_SIGNATURE,
+                               "call aggregate argument size does not match callee signature");
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
 static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInterpVal* args,
                                  uint32_t argc, uint32_t ret_dest_inst)
 {
@@ -3024,15 +3065,49 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 if (tag == BUSTER_WF_INTERP_TAG_FN)
                 {
                     const uint32_t callee_fi = (uint32_t)(target_addr & 0xFFFFFFFFu);
-                    fr->pc += 1u;
-                    advance_pc = false;
-                    (void)wf_interp_push_frame(&st, callee_fi, cargs, cnt, ty == WF_IR_TY_VOID ? BUSTER_WF_IR_VAL_NONE : iid);
+                    bool call_ok = true;
+                    if (callee_fi >= mod->func_count)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_BAD_FN_PTR, "invalid callee function index");
+                        call_ok = false;
+                    }
+                    else if (op == WF_IR_OP_CALL_IND)
+                    {
+                        const WfOptFunc* const callee = &mod->funcs[callee_fi];
+                        call_ok = wf_interp_check_call_sig(&st, callee->ret_ty, callee->param_off, callee->param_count,
+                                                           (callee->flags & BUSTER_WF_IR_FN_VARIADIC) != 0u,
+                                                           cargs, cnt, ty);
+                    }
+                    if (call_ok)
+                    {
+                        fr->pc += 1u;
+                        advance_pc = false;
+                        (void)wf_interp_push_frame(&st, callee_fi, cargs, cnt, ty == WF_IR_TY_VOID ? BUSTER_WF_IR_VAL_NONE : iid);
+                    }
                 }
                 else if (tag == BUSTER_WF_INTERP_TAG_EXTFN)
                 {
                     const uint32_t ext_sym = (uint32_t)(target_addr & 0xFFFFFFFFu);
+                    bool call_ok = true;
+                    if (op == WF_IR_OP_CALL_IND)
+                    {
+                        if (ext_sym >= mod->sym_count)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_BAD_FN_PTR, "invalid callee external symbol index");
+                            call_ok = false;
+                        }
+                        else
+                        {
+                            const WfOptSymbol* const es = &mod->syms[ext_sym];
+                            if (wf_verify_sym_has_signature(es))
+                            {
+                                call_ok = wf_interp_check_call_sig(&st, es->ret_ty, es->param_off, es->param_count,
+                                                                   es->is_variadic != 0u, cargs, cnt, ty);
+                            }
+                        }
+                    }
                     WfInterpVal eret;
-                    if (wf_interp_call_extern(&st, ext_sym, ty, cargs, cnt, &eret) && ty != WF_IR_TY_VOID)
+                    if (call_ok && wf_interp_call_extern(&st, ext_sym, ty, cargs, cnt, &eret) && ty != WF_IR_TY_VOID)
                     {
                         *dst = eret;
                     }

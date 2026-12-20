@@ -11,11 +11,11 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | Tool | Source | Purpose |
 | --- | --- | --- |
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`) |
-| `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract, batch manifests rejected until supported; zero `-O0` cost) |
+| `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--record`, `--dump-baked-predefs` |
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
-| `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 16 negative verifier tests, 4x complexity scaling guards, and `M1a` `wf_opt_interp` with host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
+| `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 6/6 op-families & 220/220 c-testsuite zero-fallback verification/interpretation, verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`) |
 | `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, verifies exact liveness / SSA value-flow / fold-legality / physical-register & parallel-phi-edge certificates (`record_certs=false` vs `true` bit-identity), computes `10^min(depth, 4)` loop-weighted quality metrics, and exports deterministic `WFMOP1` dumps for #5525 (`Opt-10` / B4) |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
@@ -925,8 +925,12 @@ compiled them all.
     (default 2%). On the 9700X the sibling of CPU 2 is offline, and it says so.
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
-    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases)
-    and `--pair`'s split by state (2 cases).
+    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
+    `--pair`'s split by state (2 cases) and `--check-placements` (6 cases).
+  - `--check-placements BIN1 BIN2...` reads ELF64 `.symtab` from each linked executable or PIE
+    (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects) and fails unless `wf_eval_expr`,
+    `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and
+    `wf_encode_flush` each have pairwise distinct `addr & 0xfff` across the binaries (#5237).
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. A fresh process runs
@@ -948,21 +952,41 @@ compiled them all.
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
   ```
-- **Code placement** (`tools/wavefront/wf_pad.c`). Link it before the driver so that its `.text`
-  precedes the compiler's; `WF_PAD_BYTES` then moves every function after it. Save `nm` of the hot
-  symbols with each result.
+- **Code placement** (`tools/wavefront/wf_pad.c`, `BUSTER_WF_HOT_PAD_BYTES` in
+  `src/buster/compiler/c_wavefront_base.h`, #5237).
+  - Linking `wf_pad.o` (`-DWF_PAD_BYTES=N`) before the driver shifts ordinary `.text` and
+    non-page-aligned warm sections, but does not vary the low 12 address bits (`addr & 0xfff`) of
+    `.text.wf_hot_be`, `.text.wf_hot_enc` or `.text.wf_hot_fe`: the hot back-end and encoder heads
+    are `aligned(4096)` and `.text.wf_hot_fe` follows `.text.wf_hot_enc`, so `WF_PAD_BYTES` moves
+    those sections only in whole 4 KiB pages.
+  - To perturb hot sections inside their 4 KiB pages, compile the driver with the opt-in
+    `-DBUSTER_WF_HOT_PAD_BYTES=N` knob (`0` or unset keeps the default production binary
+    bit-for-bit unchanged with page-aligned heads). For positive plain integer `N`, module-level
+    inline assembly in the unity translation unit anchors `.text.wf_hot_be`, `.text.wf_hot_enc` and
+    `.text.wf_hot_fe` at 4096 bytes and emits `(N & ~63)` bytes of `0xcc` padding before any hot
+    function while dropping head alignment from 4096 to 64. When `(N & 63) != 0`, hot functions
+    take `(N & 63)` pre-entry NOP bytes (`patchable_function_entry`) so non-64-byte shifts (`16`,
+    `32`, `48`, `1040`, `2096`) vary both L1I cache sets (`addr[11:6]`) and 64-byte fetch/op-cache
+    window offsets (`addr[5:0]`) without collapsing 64-byte inter-function spacing or executing
+    extra instructions. Warm-section head alignment stays unchanged, isolating hot-section placement;
+    link `wf_pad.o` (`-DWF_PAD_BYTES=N`) first as well when you also want to shift `.text` and
+    non-page-aligned warm sections.
 
   ```sh
-  clang -O3 -march=znver5 -fno-strict-aliasing -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc.o
-  clang -O2 -c -DWF_PAD_BYTES=1040 tools/wavefront/wf_pad.c -o build/pad.o
-  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/pad.o build/wf_cc.o -o build/buster-wf-cc
+  for n in 0 16 32 48 1040; do
+    clang -O3 -march=znver5 -fno-strict-aliasing -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
+    clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
+  done
+  build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040
   ```
 
-  A pad in a named section of the same unit lands after its functions and moves nothing. The hot
-  back end (`.text.wf_hot_be`) starts 4096-aligned, so a pad moves only the front end. Use at least
-  three placements per arm. A difference smaller than an arm's own placement spread (up to 2% on
-  `sqlite3.c`) is decided on `--perf-stages` cycles and instructions, with an untouched stage as the
-  control.
+  Always keep `0` (the shipping layout, where the page-aligned hot section heads start at page
+  offset 0 and subsequent functions sit at their normal intra-page offsets) in the sweep, include
+  non-64-byte offsets (such as `16`, `32`, `48` and `1040`), and run `wf_bench --check-placements`
+  before timing so any `addr & 0xfff` collision fails the run. Report per-offset ratios rather than
+  a single mean and require the sign to hold at every offset; a difference smaller than an arm's
+  own placement spread (up to 2% on `sqlite3.c`) is decided on `--perf-stages` cycles and
+  instructions, with an untouched stage as the control.
 
 ## Batch preamble pool (#4961 M2.6c)
 
