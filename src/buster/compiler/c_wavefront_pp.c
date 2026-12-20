@@ -7,6 +7,8 @@
 
 #include <buster/compiler/c_wavefront_base.h>
 
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
+
 // ---------------------------------------------------------------------------
 // 1. Contiguous Virtual Source Arena & AVX-512 Incremental Line Counter
 // ---------------------------------------------------------------------------
@@ -13062,6 +13064,9 @@ static uint64_t wf_pp_push_fd_cold(
                         }
                         if (!done)
                         {
+                            const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                            start += bom;
+                            got -= bom;
                             plen = (uint32_t)strlen(full_path);
                             poff = start >= BUSTER_WF_VFS_ARENA_BASE
                                        ? wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)full_path, plen)
@@ -14753,8 +14758,29 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
             const uint64_t send = wf_scan_string(eng->src, soff, eng->src_arena_cap);
             if (send >= soff + 2u)
             {
-                fr->virt_file_off = soff + 1u;
-                fr->virt_file_len = (uint32_t)(send - soff - 2u);
+                const uint8_t* const sp = eng->src + soff + 1u;
+                const uint32_t slen = (uint32_t)(send - soff - 2u);
+                if (memchr(sp, '\\', slen) == NULL)
+                {
+                    fr->virt_file_off = soff + 1u;
+                    fr->virt_file_len = slen;
+                }
+                else
+                {
+                    // Count-only pass bounds the arena allocation the decode writes into.
+                    const uint32_t flen = wf_unescape_str_cold(eng, sp, slen, NULL);
+                    if (!eng->failed && flen < UINT32_MAX)
+                    {
+                        const uint32_t off = wf_src_arena_alloc_cold(eng, flen + 1u);
+                        if (!eng->failed)
+                        {
+                            (void)wf_unescape_str_cold(eng, sp, slen, eng->src_arena + off);
+                            eng->src_arena[off + flen] = '\0';
+                            fr->virt_file_off = off;
+                            fr->virt_file_len = flen;
+                        }
+                    }
+                }
             }
         }
     }

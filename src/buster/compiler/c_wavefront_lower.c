@@ -5041,6 +5041,10 @@ static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t 
                     {
                         c = '\v';
                     }
+                    else if (e == 'e' || e == 'E')
+                    {
+                        c = 27u;
+                    }
                     else if (e == '\\')
                     {
                         c = '\\';
@@ -12017,6 +12021,7 @@ static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t
             {
                 static const uint8_t simple[128] = {
                     ['n'] = '\n', ['r'] = '\r', ['t'] = '\t', ['a'] = '\a', ['b'] = '\b', ['f'] = '\f', ['v'] = '\v',
+                    ['e'] = 27u,  ['E'] = 27u,
                 };
                 v = (e < 128u && simple[e] != 0u) ? simple[e] : e;
                 unit = true;

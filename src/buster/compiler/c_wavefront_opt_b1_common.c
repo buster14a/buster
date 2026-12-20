@@ -2808,6 +2808,8 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
                         case 'b': ch = '\b'; break;
                         case 'f': ch = '\f'; break;
                         case 'v': ch = '\v'; break;
+                        case 'e':
+                        case 'E': ch = 27u; break;
                         case '\\': ch = '\\'; break;
                         case '\'': ch = '\''; break;
                         case '"': ch = '"'; break;

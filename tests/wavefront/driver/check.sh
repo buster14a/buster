@@ -421,6 +421,62 @@ for drv in "$cc" "$wf"; do
     "$drv" -c io/sz64k.c -o io/sz64k_s.o && cmp -s io/sz64k_s.o io/bsz/sz64k.o || fail "$name 65536 B single vs batch differs"
 done
 
+# UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over
+# 64 KiB and a batch whose preamble pool restores the BOM source.
+mkdir -p bom/batch
+printf '\357\273\277#ifndef BOM_H\n#define BOM_H\n#define BOM_VAL 40\n#endif\n' > bom/bom_h.h
+printf '\357\273\277#include "bom_h.h"\nint get(void) { return BOM_VAL + __LINE__; }\n' > bom/bom.c
+want_small=$(value "$clang" bom/bom.c)
+[ "$want_small" = 42 ] || fail "clang BOM fixture returned $want_small, not 42"
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    got=$(value "$drv" bom/bom.c)
+    [ "$got" = "$want_small" ] || fail "$name BOM main/header: got $got, want $want_small"
+done
+{
+    printf '\357\273\277'
+    head -c 70000 /dev/zero | tr '\0' ' '
+    printf '\n#include "bom_big_h.h"\nint get(void) { return bom_big_hdr() * 10 + __LINE__; }\n'
+} > bom/bom_big.c
+{
+    printf '\357\273\277'
+    head -c 70000 /dev/zero | tr '\0' ' '
+    printf '\nstatic inline int bom_big_hdr(void) { return __LINE__; }\n'
+} > bom/bom_big_h.h
+want_big=$(value "$clang" bom/bom_big.c)
+[ "$want_big" = 23 ] || fail "clang mapped-BOM fixture returned $want_big, not 23"
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    got=$(value "$drv" bom/bom_big.c)
+    [ "$got" = "$want_big" ] || fail "$name mapped BOM main/header: got $got, want $want_big"
+    rm -f bom/batch/*.o bom/batch/stats.txt
+    for i in 1 2 3 4; do cp bom/bom.c "bom/batch/u$i.c"; done
+    cp bom/bom_h.h bom/batch/bom_h.h
+    (cd bom/batch && "$drv" -c --preamble-stats u1.c u2.c u3.c u4.c 2> stats.txt) || fail "$name BOM batch failed"
+    grep -q 'restored=[1-9]' bom/batch/stats.txt || fail "$name BOM batch restored no preamble: $(cat bom/batch/stats.txt)"
+    for i in 1 2 3 4; do
+        "$clang" main.o "bom/batch/u$i.o" -o run/v && [ "$(./run/v)" = "$want_small" ] || fail "$name BOM batch u$i.o wrong value"
+    done
+done
+
+# GNU line markers (#5613): direct markers with flags and a real clang -E preprocessed source, against clang.
+mkdir -p lm
+printf '#define LMH 5\n' > lm/lmh.h
+printf '#include "lmh.h"\n# 100 "gen/parser.y"\nint get(void) {\n# 7 "other.c" 1 3 4\n    return __LINE__ + (__FILE__[0] == '\''o'\'' ? 1000 : 0) + LMH;\n}\n' > lm/lm.c
+want=$(value "$clang" lm/lm.c)
+[ "$want" = 1012 ] || fail "clang line-marker fixture returned $want, not 1012"
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    got=$(value "$drv" lm/lm.c)
+    [ "$got" = "$want" ] || fail "$name direct line marker: got $got, want $want"
+done
+"$clang" -E lm/lm.c -o lm/lm.i
+for drv in "$cc" "$wf"; do
+    name=$(basename "$drv")
+    got=$(value "$drv" lm/lm.i)
+    [ "$got" = "$want" ] || fail "$name clang -E line markers: got $got, want $want"
+done
+
 mkdir -p nx1 nx2 nx_out
 printf '#ifndef CHAIN_H\n#define CHAIN_H\n#include_next <chain.h>\n#endif\n' > nx1/chain.h
 printf '#define NX_VAL 42\n' > nx2/chain.h

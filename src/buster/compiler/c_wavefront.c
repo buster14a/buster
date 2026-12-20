@@ -2202,9 +2202,13 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->lex_stopped_at_dir = false;
     eng->pp_if_counter_stop = false;
     eng->pp_elif_resume = false;
-    eng->cur_src_start = 0u;
+    const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
+    eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
-    eng->inc_stack[0].line_off = 0u;
+    eng->inc_stack[0].src_start = src_start;
+    eng->inc_stack[0].src_end = (uint32_t)eng->src_len;
+    eng->inc_stack[0].saved_pos = src_start;
+    eng->inc_stack[0].line_off = src_start;
     eng->inc_stack[0].line_num = 1;
     eng->inc_stack[0].virt_file_off = eng->inc_stack[0].file_path_off;
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
@@ -2437,17 +2441,18 @@ static inline bool wf_path_is_special_input(const char* path)
 BUSTER_WF_COLD
 static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
 {
-    eng->cur_src_start = 0u;
+    const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
+    eng->cur_src_start = start;
     eng->cur_src_end = (uint32_t)sz;
     eng->inc_depth = 0u;
     const uint32_t plen = (uint32_t)strlen(path);
     const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
     WfIncFrame* const f0 = &eng->inc_stack[0];
     memset(f0, 0, sizeof(*f0));
-    f0->src_start = 0u;
+    f0->src_start = start;
     f0->src_end = (uint32_t)sz;
-    f0->saved_pos = 0u;
-    f0->line_off = 0u;
+    f0->saved_pos = start;
+    f0->line_off = start;
     f0->line_num = 1;
     f0->dir_idx = UINT32_MAX;
     f0->file_path_off = poff;
@@ -7033,9 +7038,13 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->tile->data = eng->tile->data_buf0;
     eng->tile->alt_kind = eng->tile->buf1_kind;
     eng->tile->alt_data = eng->tile->buf1_data;
-    eng->cur_src_start = 0u;
+    const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
+    eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
-    eng->inc_stack[0].line_off = 0u;
+    eng->inc_stack[0].src_start = src_start;
+    eng->inc_stack[0].src_end = (uint32_t)eng->src_len;
+    eng->inc_stack[0].saved_pos = src_start;
+    eng->inc_stack[0].line_off = src_start;
     eng->inc_stack[0].line_num = 1;
     eng->inc_stack[0].virt_file_off = eng->inc_stack[0].file_path_off;
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
@@ -7196,7 +7205,8 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
         WfPreBounds bounds;
         WfPreHoist hoists[BUSTER_WF_PRE_MAX_HOIST];
         uint32_t hoist_cnt = 0u;
-        uint32_t skip = wf_pre_block_scan_ex(eng, pool, eng->src, eng->src_len, canon, &blen, &quoted, &bounds, hoists, &hoist_cnt);
+        uint32_t skip = wf_pre_block_scan_ex(eng, pool, eng->src + eng->cur_src_start, (uint64_t)eng->cur_src_end - eng->cur_src_start,
+                                             canon, &blen, &quoted, &bounds, hoists, &hoist_cnt);
         if (hoist_cnt > 0u)
         {
             pool->any_hoisted = true;
@@ -7591,7 +7601,7 @@ static bool wf_compile_unit_pooled(WfEngine* eng, const char* path, bool timed)
                     {
                         for (uint32_t hi = 0u; hi < hoist_cnt; hi += 1u)
                         {
-                            wf_register_define_empty(eng, eng->src + hoists[hi].off, hoists[hi].len);
+                            wf_register_define_empty(eng, eng->src + eng->cur_src_start + hoists[hi].off, hoists[hi].len);
                         }
                         eng->pre_skip = skip;
                         ent->hits += 1u;
