@@ -2271,13 +2271,29 @@ static void foreign_driver_test_dynamic(ForeignTestTally* tally, const char* dir
                             "PIE defaults to shared library with different result from same-name archive", name);
     }
     {
-        // -rpath is ignored on a static link, as GNU ld and lld ignore it (#5612).
+        // -rpath on a static link matches GNU ld and lld (#5612): a static executable has no dynamic section or tag,
+        // while a static PIE accepts it and may retain the tag with no interpreter to use it.
         char* static_arguments[] = { (char*)"-static", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_START] };
         const String8 linked = foreign_driver_test_invoke(tally, directory, "static_rpath_ignored", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), true, 42, arena);
         foreign_driver_test_structure(tally, linked, ET_EXEC, (String8){ 0 }, "static_rpath_ignored");
+        const ExecutableTestImage static_image = executable_test_image_of(linked, ET_EXEC);
+        foreign_test_expect(tally, static_image.valid && executable_test_segment(&static_image, PT_DYNAMIC) == 0,
+                            "a static executable has no dynamic section or runtime search path", "static_rpath_ignored");
         char* static_pie_arguments[] = { (char*)"-static", (char*)"-pie", (char*)"-rpath", (char*)"$ORIGIN", files->objects[FOREIGN_DRIVER_TEST_START] };
         const String8 static_pie = foreign_driver_test_invoke(tally, directory, "static_pie_rpath_ignored", "-o", static_pie_arguments, BUSTER_ARRAY_LENGTH(static_pie_arguments), true, 42, arena);
         foreign_driver_test_structure(tally, static_pie, ET_DYN, (String8){ 0 }, "static_pie_rpath_ignored");
+        const DynamicTestImage pie_image = dynamic_test_image(static_pie);
+        uint64_t pie_runpath = 0;
+        const Elf64_Shdr* pie_strings = dynamic_test_section(&pie_image, ".dynstr");
+        bool pie_interpreted = false;
+        for (uint32_t p = 0; pie_image.valid && p < pie_image.header->e_phnum; p += 1)
+        {
+            pie_interpreted = pie_interpreted || pie_image.program_headers[p].p_type == PT_INTERP;
+        }
+        const bool pie_tagged = pie_image.valid && dynamic_test_tag(&pie_image, DT_RUNPATH, &pie_runpath) && pie_strings != 0 &&
+                                pie_runpath + sizeof("$ORIGIN") <= pie_strings->sh_size &&
+                                memcmp(pie_image.file.pointer + pie_strings->sh_offset + pie_runpath, "$ORIGIN", sizeof("$ORIGIN")) == 0;
+        foreign_test_expect(tally, pie_tagged && !pie_interpreted, "a static PIE keeps the runtime search-path tag with no interpreter", "static_pie_rpath_ignored");
         char* file_arguments[] = { (char*)"-pie", (char*)"-R", files->objects[FOREIGN_DRIVER_TEST_CALL] };
         foreign_driver_test_invoke(tally, directory, "just_symbols_refused", "-o", file_arguments, BUSTER_ARRAY_LENGTH(file_arguments), false, 0, arena);
     }

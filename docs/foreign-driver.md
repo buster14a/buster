@@ -148,7 +148,9 @@ non-directory argument is GNU ld's `--just-symbols` form and is refused rather
 than silently reinterpreted. Repeated paths are joined with `:` without expansion.
 Dynamic executable and shared-library output record `DT_RUNPATH` by default;
 `--disable-new-dtags` selects `DT_RPATH`, and `--enable-new-dtags` restores
-RUNPATH. The last dtags option wins. Static output ignores runtime paths, as GNU ld and lld ignore them.
+RUNPATH. The last dtags option wins. Static executables emit no runtime path tag;
+static PIEs accept the option and may retain the tag in `.dynamic` with no
+interpreter or dynamic loader to interpret it, as GNU ld and lld do.
 See [the linker-option contract](linker-options.md) for the shared writer's
 ownership and validation rules.
 
