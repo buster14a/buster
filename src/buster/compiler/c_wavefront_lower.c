@@ -23601,7 +23601,22 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
                 n_stack += 1u;
                 if (pid != 0u)
                 {
-                    binds[pid] = wf_bind_local_stack(in_disp, pty);
+                    if (BUSTER_UNLIKELY((eng->cur_param_kr_float_mask & (UINT64_C(1) << a)) != 0u))
+                    {
+                        // A K&R float parameter passed past the eight SSE registers occupies an 8-byte
+                        // stack slot holding the caller's promoted double; convert it to a local float.
+                        wf_emit_xmm_mem_cold(eng, false, true, 0u, WF_REG_RBP, in_disp);
+                        const uint8_t cvt[4] = { 0xF2u, 0x0Fu, 0x5Au, 0xC0u };
+                        wf_emit_raw_cold(eng, cvt, 4u);
+                        eng->fn_next_slot -= 8;
+                        const int32_t slot = eng->fn_next_slot;
+                        wf_emit_xmm_mem_cold(eng, true, false, 0u, WF_REG_RBP, slot);
+                        binds[pid] = wf_bind_local_stack(slot, pty);
+                    }
+                    else
+                    {
+                        binds[pid] = wf_bind_local_stack(in_disp, pty);
+                    }
                 }
             }
         }

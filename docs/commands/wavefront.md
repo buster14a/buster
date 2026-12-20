@@ -774,7 +774,9 @@ compiled them all.
     definitions in the same unit apply the default argument promotions and pass double/int/long arguments as their
     declared types. A K&R definition parses its parameter list before flushing queued functions; its parameter ids
     and types now live in `eng->def_param_ids`/`def_param_types`, not the prototype-materialization scratch that a
-    flush reuses. Verified against clang and at every tile target from 16 to 80.
+    flush reuses. Every declared `float` parameter converts its incoming promoted `double` at entry, from an SSE
+    register or from the stack past the eighth FP argument. Verified against clang and at every tile target from 16
+    to 80.
   - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
     relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
     directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),

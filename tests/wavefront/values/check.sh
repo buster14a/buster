@@ -63,8 +63,9 @@
 # types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 # expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
 # kr_call.c checks old-style (K&R) function definitions after a call in the same unit: the call applies default
-# argument promotions and the definitions keep their declared parameter types after queued functions flush (#5614);
-# checked at every tile target too.
+# argument promotions, definitions keep their declared parameter types after queued functions flush, and promoted
+# float parameters are converted at entry both from SSE registers and from stack slots past the eighth FP argument
+# (#5614); checked at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
 # arguments, parameters inside and beside it, stringizing, pasting and placemarkers at its edges, spacing seen by a
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
