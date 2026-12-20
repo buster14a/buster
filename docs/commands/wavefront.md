@@ -925,8 +925,12 @@ compiled them all.
     (default 2%). On the 9700X the sibling of CPU 2 is offline, and it says so.
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
-    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases)
-    and `--pair`'s split by state (2 cases).
+    above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
+    `--pair`'s split by state (2 cases) and `--check-placements` (6 cases).
+  - `--check-placements BIN1 BIN2...` reads ELF64 `.symtab` from each linked executable or PIE
+    (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects) and fails unless `wf_eval_expr`,
+    `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and
+    `wf_encode_flush` each have pairwise distinct `addr & 0xfff` across the binaries (#5237).
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. A fresh process runs
@@ -948,21 +952,41 @@ compiled them all.
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
   ```
-- **Code placement** (`tools/wavefront/wf_pad.c`). Link it before the driver so that its `.text`
-  precedes the compiler's; `WF_PAD_BYTES` then moves every function after it. Save `nm` of the hot
-  symbols with each result.
+- **Code placement** (`tools/wavefront/wf_pad.c`, `BUSTER_WF_HOT_PAD_BYTES` in
+  `src/buster/compiler/c_wavefront_base.h`, #5237).
+  - Linking `wf_pad.o` (`-DWF_PAD_BYTES=N`) before the driver shifts ordinary `.text` and
+    non-page-aligned warm sections, but does not vary the low 12 address bits (`addr & 0xfff`) of
+    `.text.wf_hot_be`, `.text.wf_hot_enc` or `.text.wf_hot_fe`: the hot back-end and encoder heads
+    are `aligned(4096)` and `.text.wf_hot_fe` follows `.text.wf_hot_enc`, so `WF_PAD_BYTES` moves
+    those sections only in whole 4 KiB pages.
+  - To perturb hot sections inside their 4 KiB pages, compile the driver with the opt-in
+    `-DBUSTER_WF_HOT_PAD_BYTES=N` knob (`0` or unset keeps the default production binary
+    bit-for-bit unchanged with page-aligned heads). For positive plain integer `N`, module-level
+    inline assembly in the unity translation unit anchors `.text.wf_hot_be`, `.text.wf_hot_enc` and
+    `.text.wf_hot_fe` at 4096 bytes and emits `(N & ~63)` bytes of `0xcc` padding before any hot
+    function while dropping head alignment from 4096 to 64. When `(N & 63) != 0`, hot functions
+    take `(N & 63)` pre-entry NOP bytes (`patchable_function_entry`) so non-64-byte shifts (`16`,
+    `32`, `48`, `1040`, `2096`) vary both L1I cache sets (`addr[11:6]`) and 64-byte fetch/op-cache
+    window offsets (`addr[5:0]`) without collapsing 64-byte inter-function spacing or executing
+    extra instructions. Warm-section head alignment stays unchanged, isolating hot-section placement;
+    link `wf_pad.o` (`-DWF_PAD_BYTES=N`) first as well when you also want to shift `.text` and
+    non-page-aligned warm sections.
 
   ```sh
-  clang -O3 -march=znver5 -fno-strict-aliasing -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc.o
-  clang -O2 -c -DWF_PAD_BYTES=1040 tools/wavefront/wf_pad.c -o build/pad.o
-  clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/pad.o build/wf_cc.o -o build/buster-wf-cc
+  for n in 0 16 32 48 1040; do
+    clang -O3 -march=znver5 -fno-strict-aliasing -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
+    clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
+  done
+  build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040
   ```
 
-  A pad in a named section of the same unit lands after its functions and moves nothing. The hot
-  back end (`.text.wf_hot_be`) starts 4096-aligned, so a pad moves only the front end. Use at least
-  three placements per arm. A difference smaller than an arm's own placement spread (up to 2% on
-  `sqlite3.c`) is decided on `--perf-stages` cycles and instructions, with an untouched stage as the
-  control.
+  Always keep `0` (the shipping layout, where the page-aligned hot section heads start at page
+  offset 0 and subsequent functions sit at their normal intra-page offsets) in the sweep, include
+  non-64-byte offsets (such as `16`, `32`, `48` and `1040`), and run `wf_bench --check-placements`
+  before timing so any `addr & 0xfff` collision fails the run. Report per-offset ratios rather than
+  a single mean and require the sign to hold at every offset; a difference smaller than an arm's
+  own placement spread (up to 2% on `sqlite3.c`) is decided on `--perf-stages` cycles and
+  instructions, with an untouched stage as the control.
 
 ## Batch preamble pool (#4961 M2.6c)
 

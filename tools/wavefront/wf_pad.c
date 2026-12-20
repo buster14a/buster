@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Code placement for wavefront measurements (#4961): linked FIRST, this object's .text precedes the
-// compiler's own, so WF_PAD_BYTES moves every function of the production driver by that amount.
-// (A pad in a named section of the same unit lands after its functions and moves nothing.)
+// compiler's own, so WF_PAD_BYTES moves ordinary .text and non-page-aligned warm sections by that amount.
+// Page-aligned hot sections (.text.wf_hot_be, .text.wf_hot_enc) and the following .text.wf_hot_fe keep their
+// low 12 address bits under WF_PAD_BYTES alone; compile the driver with -DBUSTER_WF_HOT_PAD_BYTES=N
+// (c_wavefront_base.h, #5237) to perturb hot sections within their 4 KiB pages.
 #ifndef WF_PAD_BYTES
 #define WF_PAD_BYTES 0
 #endif

@@ -62,6 +62,51 @@
 // and off a unit with <stdio.h> alone 0.038 M, 0.024 M and 0.025 M (#4961).
 #define BUSTER_WF_VFS_POPULATE_STEP 65536u
 
+// Opt-in intra-page hot-section placement knob (#5237): 0 (default) leaves production binaries bit-for-bit identical
+// with 4096-byte-aligned hot section heads. A positive plain integer N shifts .text.wf_hot_be, .text.wf_hot_enc and
+// .text.wf_hot_fe within their 4 KiB pages: module-level asm anchors each section at 4096 and emits (N & ~63) bytes
+// of 0xcc padding before any hot function while head alignment drops to 64, and when (N & 63) != 0 each hot function
+// takes (N & 63) pre-entry NOPs so non-64-byte shifts (16, 32, 48, 1040, ...) also vary addr[5:0] without collapsing
+// inter-function 64-byte spacing or executing extra instructions.
+#ifndef BUSTER_WF_HOT_PAD_BYTES
+#define BUSTER_WF_HOT_PAD_BYTES 0
+#endif
+#if (BUSTER_WF_HOT_PAD_BYTES) < 0
+#error "BUSTER_WF_HOT_PAD_BYTES must be non-negative"
+#endif
+#if (BUSTER_WF_HOT_PAD_BYTES) != 0
+#define BUSTER_WF_HOT_PAD_STR_I(x) #x
+#define BUSTER_WF_HOT_PAD_STR(x) BUSTER_WF_HOT_PAD_STR_I(x)
+#define BUSTER_WF_HOT_HEAD_ALIGN 64
+#if ((BUSTER_WF_HOT_PAD_BYTES) & 63) != 0
+#define BUSTER_WF_HOT_SUBLINE __attribute__((patchable_function_entry((BUSTER_WF_HOT_PAD_BYTES) & 63, (BUSTER_WF_HOT_PAD_BYTES) & 63)))
+#else
+#define BUSTER_WF_HOT_SUBLINE
+#endif
+#if ((BUSTER_WF_HOT_PAD_BYTES) & ~63) != 0
+#define BUSTER_WF_HOT_PAD_SPACE ".space ((" BUSTER_WF_HOT_PAD_STR(BUSTER_WF_HOT_PAD_BYTES) ") - ((" BUSTER_WF_HOT_PAD_STR(BUSTER_WF_HOT_PAD_BYTES) ") & 63)), 0xcc\n"
+#else
+#define BUSTER_WF_HOT_PAD_SPACE ""
+#endif
+__asm__(
+    ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
+    ".balign 4096\n"
+    BUSTER_WF_HOT_PAD_SPACE
+    ".popsection\n"
+    ".pushsection .text.wf_hot_enc,\"ax\",@progbits\n"
+    ".balign 4096\n"
+    BUSTER_WF_HOT_PAD_SPACE
+    ".popsection\n"
+    ".pushsection .text.wf_hot_fe,\"ax\",@progbits\n"
+    ".balign 4096\n"
+    BUSTER_WF_HOT_PAD_SPACE
+    ".popsection\n"
+);
+#else
+#define BUSTER_WF_HOT_HEAD_ALIGN 4096
+#define BUSTER_WF_HOT_SUBLINE
+#endif
+
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm_be")))
@@ -74,8 +119,8 @@
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
-#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
-#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most, section(".text.unlikely.")))
@@ -91,8 +136,8 @@
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
-#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
-#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be")))
+#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
@@ -100,10 +145,10 @@
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
-#define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe")))
-#define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be")))
-#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(4096), section(".text.wf_hot_be")))
-#define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(4096), section(".text.wf_hot_enc")))
+#define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_enc"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
 
 // Length-Partitioned Open-Addressed T1 Interner (#5103, 9700X-tuned):
