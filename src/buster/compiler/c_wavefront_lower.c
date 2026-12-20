@@ -5748,7 +5748,7 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
     WfVal result;
     bool done = false;
     const uint32_t raw_rty = wf_val_type(rhs);
-    const uint32_t rty = wf_ty_strip_bitfield(raw_rty);
+    const uint32_t rty = wf_ty_promote_bitfield(raw_rty);
     const uint8_t u_cold = (wf_ty_is_float(rty) || wf_ty_is_i128(rty) || wf_ty_is_ldouble(rty) || wf_ty_is_vector(eng, rty) || wf_ty_is_bitfield(raw_rty)) ? 1u : 0u;
     wf_trace_ev(eng, WF_REV_UNARY, kind, rty, rhs, 0u, u_cold, eng->cur_fn_body_start, 0u);
     if (kind == WF_TOK_AMP)
@@ -6232,7 +6232,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
     {
         const uint32_t lsz = wf_ty_size_log2(lty);
         const uint32_t rsz = lsz < 2u ? 2u : lsz;
-        const uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
+        const uint32_t rty = wf_ty_promote_bitfield(wf_val_type(rhs));
         uint8_t val_reg = dst_reg;
         if (lhs_lval && !lhs_stack && lhs_reg == val_reg)
         {
@@ -6336,13 +6336,14 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
                 uint32_t op_sz = rsz;
                 if ((kind == WF_TOK_DIV_ASSIGN || kind == WF_TOK_MOD_ASSIGN) && !wf_ty_is_i128(rty))
                 {
-                    op_ty = wf_ty_common(lty, rty);
+                    const uint32_t op_lty = wf_ty_promote_bitfield(raw_lty);
+                    op_ty = wf_ty_common(op_lty, rty);
                     const uint32_t osz = wf_ty_size_log2(op_ty);
                     op_sz = osz < 2u ? 2u : osz;
-                    if (op_sz == 3u && wf_ty_size_log2(lty) < 3u)
+                    if (op_sz == 3u && wf_ty_size_log2(op_lty) < 3u)
                     {
-                        const uint32_t ext_ty = wf_ty_scalar(3u, (lty & BUSTER_WF_TY_UNSIGNED) != 0u);
-                        (void)wf_emit_cast_cold(eng, wf_val_pack(cur_reg, 0u, lty, 0), ext_ty, cur_reg);
+                        const uint32_t ext_ty = wf_ty_scalar(3u, (op_lty & BUSTER_WF_TY_UNSIGNED) != 0u);
+                        (void)wf_emit_cast_cold(eng, wf_val_pack(cur_reg, 0u, op_lty, 0), ext_ty, cur_reg);
                     }
                 }
                 if (wf_ty_is_i128(rty))
@@ -6787,8 +6788,8 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
     }
     else
     {
-        uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lhs));
-        uint32_t rty = wf_ty_strip_bitfield(wf_val_type(rhs));
+        uint32_t lty = wf_ty_promote_bitfield(wf_val_type(lhs));
+        uint32_t rty = wf_ty_promote_bitfield(wf_val_type(rhs));
 #if BUSTER_WF_ENABLE_TRACE
         if (BUSTER_UNLIKELY(eng->trace_on != 0u))
         {
@@ -9118,7 +9119,7 @@ static inline bool wf_ty_is_arith(uint32_t t)
 // its register bits. Integers narrower than 64 bits are already extended to 32 bits in their register.
 static inline bool wf_cond_arm_converts(uint32_t src, uint32_t dst)
 {
-    const uint32_t s = wf_ty_strip_bitfield(src);
+    const uint32_t s = wf_ty_promote_bitfield(src);
     bool converts = false;
     if (wf_ty_is_float(dst))
     {
@@ -9140,8 +9141,8 @@ static WfVal wf_lower_cond_join_cold(WfEngine* eng, uint64_t saved, WfVal fv)
 {
     const uint32_t lbl_end = (uint32_t)(saved >> 32);
     const uint8_t treg = (uint8_t)(saved & 15u);
-    const uint32_t tty = wf_ty_strip_bitfield((uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK));
-    const uint32_t fty = wf_ty_strip_bitfield(wf_val_type(fv));
+    const uint32_t tty = wf_ty_promote_bitfield((uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK));
+    const uint32_t fty = wf_ty_promote_bitfield(wf_val_type(fv));
     const uint32_t rty = wf_ty_common(tty, fty);
     bool t_converts = false;
     if (wf_ty_is_arith(tty) && wf_ty_is_arith(fty))
@@ -9176,7 +9177,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_lower_cond_gnu_cold(WfEngine* eng, WfVal cond, uint8_t rreg)
 {
     const uint32_t lbl_end = eng->label_count++;
-    const uint32_t cty = wf_ty_strip_bitfield(wf_val_type(cond));
+    const uint32_t cty = wf_ty_promote_bitfield(wf_val_type(cond));
     if (wf_ty_is_ldouble(cty) || (!wf_ty_is_arith(cty) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u))
     {
         wf_fail_cold(eng, "GNU ?: with an omitted operand needs an integer, floating or pointer condition");

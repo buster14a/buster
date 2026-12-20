@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Prints every bit-field promotion expression of bitfield_promote.c; check.sh builds this with clang.
+
+#include <stdio.h>
+
+void bp_values(long* longs, double* doubles);
+
+int main(void)
+{
+    long longs[47];
+    double doubles[12];
+    bp_values(longs, doubles);
+    for (int i = 0; i < 47; i += 1)
+    {
+        printf("l %d %ld\n", i, longs[i]);
+    }
+    for (int i = 0; i < 12; i += 1)
+    {
+        printf("d %d %a\n", i, doubles[i]);
+    }
+    return 0;
+}
