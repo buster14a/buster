@@ -318,6 +318,17 @@ enum WfTokKind
     WF_TOK_OTHER = 255,
 };
 
+// The bytes a leading UTF-8 byte order mark takes in source text p[0, len): 3 or 0 (#5608).
+static inline uint32_t wf_source_bom_len(const uint8_t* p, uint64_t len)
+{
+    uint32_t result = 0u;
+    if (p != NULL && len >= 3u && p[0] == 0xefu && p[1] == 0xbbu && p[2] == 0xbfu)
+    {
+        result = 3u;
+    }
+    return result;
+}
+
 // The diagnostic for a stray byte that begins no C token (#5450).
 static inline const char* wf_stray_reason(uint8_t c)
 {

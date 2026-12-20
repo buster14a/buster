@@ -12677,6 +12677,9 @@ static uint64_t wf_pp_push_fd_cold(
                         }
                         if (!done)
                         {
+                            const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                            start += bom;
+                            got -= bom;
                             plen = (uint32_t)strlen(full_path);
                             poff = start >= BUSTER_WF_VFS_ARENA_BASE
                                        ? wf_vfs_arena_copy_str_cold(eng, (const uint8_t*)full_path, plen)

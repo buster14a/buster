@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B1 bake-off verification & corpus harness (#5520, #5523 Opt-2.2):
 //   - Part 1: 220/220 c-testsuite single-exec programs (zero fallback, wf_opt_verify + wf_opt_interp == .expected)
-//             + standalone op-family tests (atomics, jump tables, by-value aggregates, volatile, computed goto).
+//             + standalone op-family tests (atomics, jump tables, by-value aggregates, volatile, computed goto, string escapes).
 //   - Part 2: Corpus IR construction, verification & coverage census on sqlite3.c (>=90% + sqlite3VdbeExec + yy_reduce),
 //             Lua 5.4.8 (lua33 + luaV_execute), RAD Debugger (raddbg_main.c), and musl 1.2.5.
 //   - Also dumps canonical textual IR (--dump-fn) and neutral WFIRBIN1 dumps (--dump-bin) for B1 equivalence & B2.
@@ -404,6 +404,17 @@ static bool b1_run_op_families(bool dump_ir)
             "}\n",
             0,
             "42\n",
+        },
+        {
+            "string_escapes",
+            "#include <stdio.h>\n"
+            "int main(void) {\n"
+            "    const char s[] = \"\\e[31m\\e[0m\";\n"
+            "    printf(\"%d %d %zu\\n\", s[0], s[5], sizeof(s));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "27 27 10\n",
         },
     };
 

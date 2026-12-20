@@ -2408,78 +2408,86 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         }
         next = wf_warp_directive_line(src, q, len);
         const uint64_t ds = q;
-        while (q < next && wf_ident_char_lut[src[q]] != 0u)
+        if (q < len && src[q] >= '0' && src[q] <= '9')
         {
-            q += 1u;
+            // A GNU line marker: `# 100 "file" [flags]` is `#line 100 "file"` (#5613).
+            kind = DIR_LINE;
         }
-        const uint32_t dlen = (uint32_t)(q - ds);
-        if (dlen >= 2u)
+        else
         {
-            switch (src[ds])
+            while (q < next && wf_ident_char_lut[src[q]] != 0u)
             {
-                case 'e':
-                    if (dlen == 5u && memcmp(src + ds, "endif", 5u) == 0)
-                    {
-                        kind = DIR_ENDIF;
-                    }
-                    else if (dlen == 4u && (memcmp(src + ds, "else", 4u) == 0 || memcmp(src + ds, "elif", 4u) == 0))
-                    {
-                        kind = DIR_ELSE;
-                        is_elif = src[ds + 2u] == 'i';
-                    }
-                    else if (dlen == 5u && memcmp(src + ds, "error", 5u) == 0)
-                    {
-                        kind = DIR_ERROR;
-                    }
-                    break;
-                case 'd':
-                    if (dlen == 6u && memcmp(src + ds, "define", 6u) == 0)
-                    {
-                        kind = DIR_DEFINE;
-                    }
-                    break;
-                case 'i':
-                    if (dlen == 5u && memcmp(src + ds, "ifdef", 5u) == 0)
-                    {
-                        kind = DIR_IFDEF;
-                    }
-                    else if (dlen == 6u && memcmp(src + ds, "ifndef", 6u) == 0)
-                    {
-                        kind = DIR_IFNDEF;
-                    }
-                    else if (dlen == 2u && src[ds + 1u] == 'f')
-                    {
-                        kind = DIR_IF;
-                    }
-                    else if (dlen == 7u && memcmp(src + ds, "include", 7u) == 0)
-                    {
-                        kind = DIR_INCLUDE;
-                    }
-                    else if (dlen == 12u && memcmp(src + ds, "include_next", 12u) == 0)
-                    {
-                        kind = DIR_INCLUDE_NEXT;
-                    }
-                    break;
-                case 'u':
-                    if (dlen == 5u && memcmp(src + ds, "undef", 5u) == 0)
-                    {
-                        kind = DIR_UNDEF;
-                    }
-                    break;
-                case 'p':
-                    if (dlen == 6u && memcmp(src + ds, "pragma", 6u) == 0)
-                    {
-                        kind = DIR_PRAGMA;
-                    }
-                    break;
-                case 'l':
-                    if (dlen == 4u && memcmp(src + ds, "line", 4u) == 0)
-                    {
-                        kind = DIR_LINE;
-                    }
-                    break;
-                default:
-                    break;
+                q += 1u;
+            }
+            const uint32_t dlen = (uint32_t)(q - ds);
+            if (dlen >= 2u)
+            {
+                switch (src[ds])
+                {
+                    case 'e':
+                        if (dlen == 5u && memcmp(src + ds, "endif", 5u) == 0)
+                        {
+                            kind = DIR_ENDIF;
+                        }
+                        else if (dlen == 4u && (memcmp(src + ds, "else", 4u) == 0 || memcmp(src + ds, "elif", 4u) == 0))
+                        {
+                            kind = DIR_ELSE;
+                            is_elif = src[ds + 2u] == 'i';
+                        }
+                        else if (dlen == 5u && memcmp(src + ds, "error", 5u) == 0)
+                        {
+                            kind = DIR_ERROR;
+                        }
+                        break;
+                    case 'd':
+                        if (dlen == 6u && memcmp(src + ds, "define", 6u) == 0)
+                        {
+                            kind = DIR_DEFINE;
+                        }
+                        break;
+                    case 'i':
+                        if (dlen == 5u && memcmp(src + ds, "ifdef", 5u) == 0)
+                        {
+                            kind = DIR_IFDEF;
+                        }
+                        else if (dlen == 6u && memcmp(src + ds, "ifndef", 6u) == 0)
+                        {
+                            kind = DIR_IFNDEF;
+                        }
+                        else if (dlen == 2u && src[ds + 1u] == 'f')
+                        {
+                            kind = DIR_IF;
+                        }
+                        else if (dlen == 7u && memcmp(src + ds, "include", 7u) == 0)
+                        {
+                            kind = DIR_INCLUDE;
+                        }
+                        else if (dlen == 12u && memcmp(src + ds, "include_next", 12u) == 0)
+                        {
+                            kind = DIR_INCLUDE_NEXT;
+                        }
+                        break;
+                    case 'u':
+                        if (dlen == 5u && memcmp(src + ds, "undef", 5u) == 0)
+                        {
+                            kind = DIR_UNDEF;
+                        }
+                        break;
+                    case 'p':
+                        if (dlen == 6u && memcmp(src + ds, "pragma", 6u) == 0)
+                        {
+                            kind = DIR_PRAGMA;
+                        }
+                        break;
+                    case 'l':
+                        if (dlen == 4u && memcmp(src + ds, "line", 4u) == 0)
+                        {
+                            kind = DIR_LINE;
+                        }
+                        break;
+                    default:
+                        break;
+                }
             }
         }
     }

@@ -38,6 +38,8 @@
 # line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007, 0010, 0009 and a
 # 70-zero spelling) against clang (#5448). line_sat.c checks that huge and maximum #line operands saturate at
 # INT32_MAX instead of overflowing when lines move on (#5527).
+# line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
+# clang (#5613).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
 # arguments and replacement lists and through nested expanded operands (#5448).
 # str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
@@ -66,7 +68,8 @@
 # Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
 # does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
 # adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
-# clang refuses (#5429). Each must fail with a diagnostic instead of compiling.
+# clang refuses (#5429). Each must fail with a diagnostic instead of compiling. esc_range.c also checks GNU \e and
+# \E as ESC (27) in narrow, u8 and wide string literals (#5610).
 # char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
 # (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
 # list compiles under clang and must compile, since a constant clang refuses in an unused macro body or a skipped
@@ -129,6 +132,7 @@ holes
 if_depth
 lazy_member
 line
+line_marker
 lit_prefix
 literals
 local_init
@@ -192,6 +196,7 @@ gnu_asm
 hide_chain
 lazy_member
 line
+line_marker
 lit_prefix
 local_init
 macro_nest
