@@ -1738,10 +1738,16 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                         fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)(i < eng.f64_count ? eng.f64_pool[i] : 0u));
                     }
                     fprintf(fp, "\n};\n");
-                    fprintf(fp, "static const uint8_t wf_baked_f64_is_f32[%u] = {", nf64);
+                    fprintf(fp, "static const uint8_t wf_baked_f64_kind[%u] = {", nf64);
                     for (uint32_t i = 0u; i < nf64; i += 1u)
                     {
-                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.f64_count ? eng.f64_is_f32[i] : 0u);
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i < eng.f64_count ? eng.f64_kind[i] : 0u);
+                    }
+                    fprintf(fp, "\n};\n");
+                    fprintf(fp, "static const uint16_t wf_baked_f64_ld_hi[%u] = {", nf64);
+                    for (uint32_t i = 0u; i < nf64; i += 1u)
+                    {
+                        fprintf(fp, "%s0x%04xu,", (i & 7u) == 0u ? "\n    " : " ", i < eng.f64_count ? eng.f64_ld_hi[i] : 0u);
                     }
                     fprintf(fp, "\n};\n");
 
@@ -2655,7 +2661,8 @@ static const char* const wf_br_table_names[WF_PT_COUNT] = {
     [WF_PT_I64_IS_LL] = "i64_is_ll",
     [WF_PT_ENUM_POOL] = "enum_const_pool",
     [WF_PT_F64_POOL] = "f64_pool",
-    [WF_PT_F64_IS_F32] = "f64_is_f32",
+    [WF_PT_F64_KIND] = "f64_kind",
+    [WF_PT_F64_LD_HI] = "f64_ld_hi",
     [WF_PT_STRUCTS] = "structs",
     [WF_PT_LAZY_STRUCTS] = "lazy_structs",
     [WF_PT_STRUCT_FIELDS] = "struct_fields",

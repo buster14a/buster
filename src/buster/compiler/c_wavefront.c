@@ -782,7 +782,8 @@ static void wf_materialize_baked_pp_cold(WfEngine* eng)
         if (BUSTER_WF_BAKED_F64_COUNT > 0u)
         {
             memcpy(eng->f64_pool, wf_baked_f64_pool, (size_t)BUSTER_WF_BAKED_F64_COUNT * sizeof(uint64_t));
-            memcpy(eng->f64_is_f32, wf_baked_f64_is_f32, BUSTER_WF_BAKED_F64_COUNT);
+            memcpy(eng->f64_kind, wf_baked_f64_kind, BUSTER_WF_BAKED_F64_COUNT);
+            memcpy(eng->f64_ld_hi, wf_baked_f64_ld_hi, (size_t)BUSTER_WF_BAKED_F64_COUNT * sizeof(uint16_t));
         }
     }
 }
@@ -1037,7 +1038,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->arr_info = (WfArrayInfo*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
         eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * 2u * sizeof(uint64_t), 64u);
         eng->f64_src = eng->f64_pool + BUSTER_WF_MAX_F64_POOL;
-        eng->f64_is_f32 = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
+        eng->f64_kind = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
         eng->pp_plan_dep_bits = (uint64_t*)wf_slab_alloc(med_s, (uint64_t)(BUSTER_WF_MAX_IDENTS / 64u) * sizeof(uint64_t), 64u);
         eng->patches = (WfBranchPatch*)wf_slab_alloc(ds, (uint64_t)(eng->patch_cap + 16u) * sizeof(WfBranchPatch), 64u);
         eng->syms = (WfObjSym*)wf_slab_alloc(ds, (uint64_t)eng->sym_cap * sizeof(WfObjSym), 64u);
@@ -1174,6 +1175,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->inl_kind = eng->inl_data != NULL ? ((uint8_t*)eng->inl_data + (size_t)eng->inl_tok_cap * 4u) : NULL;
         // Appended after the hot tables so their addresses and cache placement are unchanged.
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
+        eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1203,7 +1205,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->ident_asm_off != NULL && eng->struct_fields != NULL && eng->arr_info != NULL && eng->fn_sigs != NULL &&
              eng->qfn != NULL && eng->qfn_pids != NULL && eng->qfn_ptys != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL && eng->enum_const_pool != NULL &&
-             eng->f64_pool != NULL && eng->f64_is_f32 != NULL && eng->ident_ty_extra != NULL &&
+             eng->f64_pool != NULL && eng->f64_kind != NULL && eng->f64_ld_hi != NULL && eng->ident_ty_extra != NULL &&
              eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
@@ -1306,7 +1308,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     BUSTER_WF_FIRST(eng->qfn, 4096u),
                     BUSTER_WF_FIRST(eng->structs, 4096u),
                     BUSTER_WF_FIRST(eng->f64_pool, 4096u),
-                    BUSTER_WF_FIRST(eng->f64_is_f32, 4096u),
+                    BUSTER_WF_FIRST(eng->f64_kind, 4096u),
                     BUSTER_WF_FIRST(eng->macro_def_hash, 4096u),
                     BUSTER_WF_FIRST(eng->patches, 4096u),
                     BUSTER_WF_FIRST(eng->syms, 4096u),
@@ -1661,7 +1663,8 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 if (eng->f64_count > 0u)
                 {
                     memcpy(snap->f64_pool, eng->f64_pool, (size_t)eng->f64_count * sizeof(uint64_t));
-                    memcpy(snap->f64_is_f32, eng->f64_is_f32, eng->f64_count);
+                    memcpy(snap->f64_kind, eng->f64_kind, eng->f64_count);
+                    memcpy(snap->f64_ld_hi, eng->f64_ld_hi, (size_t)eng->f64_count * sizeof(uint16_t));
                 }
                 snap->struct1 = eng->structs[1];
                 snap->arr1 = eng->arr_info[1];
@@ -2313,7 +2316,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
             if (snap->f64_count > 0u)
             {
                 memcpy(eng->f64_pool, snap->f64_pool, (size_t)snap->f64_count * sizeof(uint64_t));
-                memcpy(eng->f64_is_f32, snap->f64_is_f32, snap->f64_count);
+                memcpy(eng->f64_kind, snap->f64_kind, snap->f64_count);
+                memcpy(eng->f64_ld_hi, snap->f64_ld_hi, (size_t)snap->f64_count * sizeof(uint16_t));
             }
             eng->snap_arenas_ptr = snap;
         }
@@ -4830,7 +4834,8 @@ enum
     WF_PT_I64_IS_LL,
     WF_PT_ENUM_POOL,
     WF_PT_F64_POOL,
-    WF_PT_F64_IS_F32,
+    WF_PT_F64_KIND,
+    WF_PT_F64_LD_HI,
     WF_PT_STRUCTS,
     WF_PT_LAZY_STRUCTS,
     WF_PT_STRUCT_FIELDS,
@@ -4894,7 +4899,8 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_I64_IS_LL: base = eng->i64_is_ll; break;
         case WF_PT_ENUM_POOL: base = (uint8_t*)eng->enum_const_pool; break;
         case WF_PT_F64_POOL: base = (uint8_t*)eng->f64_pool; break;
-        case WF_PT_F64_IS_F32: base = eng->f64_is_f32; break;
+        case WF_PT_F64_KIND: base = eng->f64_kind; break;
+        case WF_PT_F64_LD_HI: base = (uint8_t*)eng->f64_ld_hi; break;
         case WF_PT_STRUCTS: base = (uint8_t*)eng->structs; break;
         case WF_PT_LAZY_STRUCTS: base = (uint8_t*)eng->lazy_structs; break;
         case WF_PT_STRUCT_FIELDS: base = (uint8_t*)eng->struct_fields; break;
@@ -5818,7 +5824,8 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && wf_pre_put_tail(pool, WF_PT_I64_IS_LL, eng->i64_is_ll, ps->i64_count, eng->i64_count);
         ok = ok && wf_pre_put_tail(pool, WF_PT_ENUM_POOL, (const uint8_t*)eng->enum_const_pool, 0u, eng->enum_const_count * 8u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_F64_POOL, (const uint8_t*)eng->f64_pool, ps->f64_count * 8u, eng->f64_count * 8u);
-        ok = ok && wf_pre_put_tail(pool, WF_PT_F64_IS_F32, eng->f64_is_f32, ps->f64_count, eng->f64_count);
+        ok = ok && wf_pre_put_tail(pool, WF_PT_F64_KIND, eng->f64_kind, ps->f64_count, eng->f64_count);
+        ok = ok && wf_pre_put_tail(pool, WF_PT_F64_LD_HI, (const uint8_t*)eng->f64_ld_hi, ps->f64_count * 2u, eng->f64_count * 2u);
         const uint32_t ns = eng->struct_count + 1u;
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_STRUCTS, 0u, eng->structs, ns * (uint32_t)sizeof(WfStructInfo));
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LAZY_STRUCTS, 0u, eng->lazy_structs, ns * (uint32_t)sizeof(WfLazyStruct));
@@ -6162,7 +6169,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             (UINT64_C(1) << WF_PT_PP_TMPLS) | (UINT64_C(1) << WF_PT_PP_BC) |
             (UINT64_C(1) << WF_PT_I64_POOL) | (UINT64_C(1) << WF_PT_I64_TYPE) | (UINT64_C(1) << WF_PT_I64_IS_LL) |
             (UINT64_C(1) << WF_PT_ENUM_POOL) |
-            (UINT64_C(1) << WF_PT_F64_POOL) | (UINT64_C(1) << WF_PT_F64_IS_F32) |
+            (UINT64_C(1) << WF_PT_F64_POOL) | (UINT64_C(1) << WF_PT_F64_KIND) | (UINT64_C(1) << WF_PT_F64_LD_HI) |
             (UINT64_C(1) << WF_PT_ARR_INFO) | (UINT64_C(1) << WF_PT_FN_SIG_EXT) |
             (UINT64_C(1) << WF_PT_LAZY_PROTOS) |
             (UINT64_C(1) << WF_PT_LAZY_TOK_K) | (UINT64_C(1) << WF_PT_LAZY_TOK_D) |
