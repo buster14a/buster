@@ -359,6 +359,8 @@ enum WfTokKind
     WF_TOK_RAW_BYTES = 150,
     WF_TOK_PRAGMA_OP = 151, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
     WF_TOK_STRAY = 152, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
+    WF_TOK_PP_VA_OPT_OPEN = 153, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 154, // __VA_OPT__ closing marker in a stored macro body (#5599)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
@@ -1210,6 +1212,7 @@ enum WfMacroKind
 #define BUSTER_WF_MAC_USES_PARAMS 0x10u
 #define BUSTER_WF_MAC_ALWAYS_PLAIN 0x20u
 #define BUSTER_WF_MAC_HAS_LINE 0x40u
+#define BUSTER_WF_MAC_VA_OPT 0x80u
 
 #define BUSTER_WF_PP_SPACE 0x01u
 #define BUSTER_WF_PP_NO_EXPAND 0x02u
