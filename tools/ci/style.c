@@ -13,7 +13,9 @@
 //   style check ALLOWED        fail on a break the allowlist doesn't cover, and on an entry nothing needs
 //   style self-test            run each rule on samples that keep it and samples that break it
 //
-// list, show, lines and check read every tracked path from standard input, NUL-separated (`git ls-files -z`). C sources
+// list, show, lines and check read every tracked path from standard input, NUL-separated (`git ls-files -z`); a
+// terminal or empty input is refused with the command to pipe, e.g.
+// `git ls-files -z | style check tools/ci/style-allowed.txt`. C sources
 // and headers under src/ and tools/ are lexed once each (comments, literals and preprocessor directives skipped;
 // each #elif/#else arm starts from its #if's state and #endif resumes from the first arm's end, as single_return.c
 // does) and checked against:
@@ -895,11 +897,11 @@ static bool style_scan_file(Style* style, const char* path, const char* bytes, s
 }
 
 // Reads the NUL-separated paths on standard input, tracks them all, and scans each file the rules cover.
-static bool style_scan_inputs(Style* style)
+static bool style_scan_inputs(Style* style, const char* command, const char* argument)
 {
     Text paths = { 0 };
     Text contents = { 0 };
-    bool ok = read_file("/dev/stdin", &paths);
+    bool ok = read_path_list(&paths, "style", "git ls-files -z |", command, argument);
     for (int pass = 0; ok && pass < 2; pass += 1)
     {
         size_t start = 0;
@@ -1244,7 +1246,7 @@ int main(int argc, char** argv)
     {
         Style style = { 0 };
         Text allowed = { 0 };
-        bool scanned = style_scan_inputs(&style);
+        bool scanned = style_scan_inputs(&style, argv[1], check || lines ? argv[2] : 0);
         if (scanned && list)
         {
             style_list(&style);
@@ -1272,9 +1274,12 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: style list < paths\n       style show < paths\n       style lines PATH < paths\n       style check ALLOWED < paths\n"
+        fprintf(stderr, "usage: git ls-files -z | style list\n"
+            "       git ls-files -z | style show\n"
+            "       git ls-files -z | style lines PATH\n"
+            "       git ls-files -z | style check tools/ci/style-allowed.txt\n"
             "       style self-test\n"
-            "(paths NUL-separated, every tracked one, as `git ls-files -z` prints them)\n");
+            "(paths on standard input are NUL-separated, as `git ls-files -z` prints them; a terminal or empty input is refused)\n");
     }
     return status;
 }

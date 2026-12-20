@@ -177,7 +177,14 @@ nothing, since the queue tested it before it landed.
   starts from its `#if`'s state, and `#endif` resumes from the first arm's end.
   A function body with more than one `return`, or one before its end, fails
   the check, which prints each with its line; `list` prints them as
-  `path function`.
+  `path function`. From the repository root:
+  ```sh
+  clang -std=c17 -O2 -Wall -Wextra -Werror -o build/single_return tools/ci/single_return.c
+  git ls-files -z -- 'src/*.[ch]' 'tools/*.[ch]' | build/single_return check
+  ```
+  The path list is NUL-separated on standard input; a terminal or empty input
+  fails promptly with that piped command instead of waiting or passing an
+  empty scan.
 
 - **Layout rules.** The policy job's `Check the coding style's layout rules`
   builds `tools/ci/style.c` with `clang`, runs its samples (`style self-test`) and
@@ -206,6 +213,18 @@ nothing, since the queue tested it before it landed.
   `clang-format --style=file:tools/ci/style.clang-format $(git ls-files -z | build/style lines PATH) -i PATH`
   lays out those lines and no others (#5353 did the wavefront engine so, its
   machine code unchanged); run it again until it prints nothing.
+  From the repository root, the local invocation is:
+  ```sh
+  clang -std=c17 -O2 -Wall -Wextra -Werror -o build/style tools/ci/style.c
+  git ls-files -z | build/style check tools/ci/style-allowed.txt
+  ```
+  A terminal or empty input is refused promptly with the full piped command
+  instead of waiting or treating an empty scan as a pass; `style self-test`
+  does not read standard input. `tests/ci/source-checks.c` checks terminal
+  stdin (a PTY), `/dev/null`, an empty pipe and valid piped input for both
+  checks in the `glue` job; run it locally with
+  `clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tests/ci/source-checks.c -o build/source-checks`
+  and `build/source-checks build/style build/single_return`.
 
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
