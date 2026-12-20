@@ -24,6 +24,7 @@
 #define BUSTER_WF_INTERP_TAG_BLOCK UINT64_C(0x0003000000000000)
 #define BUSTER_WF_INTERP_TAG_FILE UINT64_C(0x0004000000000000)
 #define BUSTER_WF_INTERP_PAGE_SIZE UINT64_C(4096)
+#define BUSTER_WF_INTERP_MAX_DYN_ALLOCA (UINT64_C(16) << 20)
 
 #define BUSTER_WF_INTERP_MAX_DEPTH 512u
 #define BUSTER_WF_INTERP_MAX_OBJS 8192u
@@ -2024,15 +2025,37 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_ALLOCA:
             {
                 uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
+                bool alloc_ok = true;
                 if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
                 {
-                    const uint64_t dsz = vals[inst->op0].v.u64;
-                    sz = dsz == 0u ? 1u : (dsz > (UINT64_C(16) << 20) ? (UINT32_C(16) << 20) : (uint32_t)dsz);
+                    const WfInterpVal* const sv = &vals[inst->op0];
+                    if (sv->is_undef != 0u)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_UNDEF_USE, "dynamic alloca size is undef");
+                        alloc_ok = false;
+                    }
+                    else if (sv->ty != WF_IR_TY_I64)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "dynamic alloca size must be i64");
+                        alloc_ok = false;
+                    }
+                    else if (sv->v.u64 > BUSTER_WF_INTERP_MAX_DYN_ALLOCA)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_OOM, "dynamic alloca size exceeds 16 MiB interpreter limit");
+                        alloc_ok = false;
+                    }
+                    else
+                    {
+                        sz = (uint32_t)sv->v.u64;
+                    }
                 }
-                const bool pg_end = wf_ir_meta_hi(aux->meta) != 0u;
-                memset(dst, 0, sizeof(*dst));
-                dst->ty = WF_IR_TY_PTR;
-                dst->v.u64 = wf_interp_alloc_obj(&st, sz, WF_IOBJ_STACK, false, pg_end);
+                if (alloc_ok)
+                {
+                    const bool pg_end = wf_ir_meta_hi(aux->meta) != 0u;
+                    memset(dst, 0, sizeof(*dst));
+                    dst->ty = WF_IR_TY_PTR;
+                    dst->v.u64 = wf_interp_alloc_obj(&st, sz, WF_IOBJ_STACK, false, pg_end);
+                }
                 break;
             }
             case WF_IR_OP_UNDEF:

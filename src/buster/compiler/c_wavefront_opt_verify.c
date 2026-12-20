@@ -230,9 +230,9 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
                 {
                     wf_verify_check_use_dom(res, fn, dt, inst_bb, fi, bb, iid, inst->op0);
-                    if (res->ok && !wf_ir_type_is_int(fn->insts[inst->op0].ty))
+                    if (res->ok && fn->insts[inst->op0].ty != WF_IR_TY_I64)
                     {
-                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "dynamic alloca size must be integer");
+                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "dynamic alloca size must be i64");
                     }
                 }
                 if (res->ok)

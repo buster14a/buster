@@ -624,10 +624,20 @@ static bool test_verifier_negative_suite(void)
         "fn @f() -> void [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  %0:ptr = blockaddr bb1\n  indirect_br %0 [bb1]\n"
         "bb1:\n  ret\n}\n", WF_VERIFY_ERR_CFG_EDGE) && ok;
+    // 17. Dynamic alloca non-i64 size operand (i32 rejected)
+    ok = wf_test_expect_verify_err("dyn_alloca_i32",
+        "fn @f(i32) -> ptr [auto] {\n"
+        "bb0:\n  %0:i32 = param 0\n  %1:ptr = alloca dyn %0 size 0 align 16\n  ret %1\n}\n",
+        WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    // 18. Dynamic alloca non-i64 size operand (i128 rejected)
+    ok = wf_test_expect_verify_err("dyn_alloca_i128",
+        "fn @f(i128) -> ptr [auto] {\n"
+        "bb0:\n  %0:i128 = param 0\n  %1:ptr = alloca dyn %0 size 0 align 16\n  ret %1\n}\n",
+        WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (16/16 negative cases caught with exact error codes)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (18/18 negative cases caught with exact error codes)\n");
     }
     return ok;
 }
@@ -1634,9 +1644,54 @@ static bool test_interp_t3_mapped_page_and_bounds(void)
     }
     wf_opt_interp_result_destroy(&r);
 
+    // 10G: Dynamic alloca exact bounds: valid 32B passes, 0B deref -> OOB, undef size -> UNDEF_USE, >16 MiB -> OOM!
+    const char* const dyn_ok_ir =
+        "fn @dyn_ok() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 32\n  %1:ptr = alloca dyn %0 size 0 align 16\n"
+        "  %2:i64 = iconst 24\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 77\n"
+        "  store %3, %4 align 8 alias 0\n  %5:i64 = load %3 align 8 alias 0\n  ret %5\n}\n";
+    if (!wf_test_parse_verify_and_run(dyn_ok_ir, "dyn_ok", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 77u)
+    {
+        fprintf(stderr, "FAIL [dyn_alloca_ok]: expected 77, got ok=%d ret=%llu err=%u (%s)\n",
+                r.ok ? 1 : 0, (unsigned long long)r.ret_u64, (unsigned)r.err, r.msg);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    const char* const dyn_zero_oob_ir =
+        "fn @dyn_zero() -> void [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 0\n  %1:ptr = alloca dyn %0 size 0 align 16\n"
+        "  %2:i8 = iconst 1\n  store %1, %2 align 1 alias 0\n  ret\n}\n";
+    if (!wf_test_parse_verify_and_run(dyn_zero_oob_ir, "dyn_zero", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_OOB)
+    {
+        fprintf(stderr, "FAIL [dyn_alloca_zero_oob]: expected OOB, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    const char* const dyn_undef_ir =
+        "fn @dyn_undef() -> ptr [auto] {\n"
+        "bb0:\n  %0:i64 = undef\n  %1:ptr = alloca dyn %0 size 0 align 16\n  ret %1\n}\n";
+    if (!wf_test_parse_verify_and_run(dyn_undef_ir, "dyn_undef", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_UNDEF_USE)
+    {
+        fprintf(stderr, "FAIL [dyn_alloca_undef]: expected UNDEF_USE, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
+    const char* const dyn_oom_ir =
+        "fn @dyn_oom() -> ptr [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 17825792\n  %1:ptr = alloca dyn %0 size 0 align 16\n  ret %1\n}\n";
+    if (!wf_test_parse_verify_and_run(dyn_oom_ir, "dyn_oom", NULL, 0u, &r, true) || r.ok || r.err != WF_INTERP_ERR_OOM)
+    {
+        fprintf(stderr, "FAIL [dyn_alloca_oom]: expected OOM, got ok=%d err=%u\n", r.ok ? 1 : 0, (unsigned)r.err);
+        ok = false;
+    }
+    wf_opt_interp_result_destroy(&r);
+
     if (ok)
     {
-        printf("  [opt3_2_interp_t3_page_and_bounds] PASS (same-page + prefix pass; active-OOB, guard-page, ord-OOB, RO, UAF trapped)\n");
+        printf("  [opt3_2_interp_t3_page_and_bounds] PASS (same-page + prefix + dyn alloca pass; active-OOB, guard-page, ord-OOB, RO, UAF, dyn-0B/undef/over-budget trapped)\n");
     }
     return ok;
 }
