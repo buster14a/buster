@@ -12,6 +12,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <float.h>
 #include <linux/futex.h>
 #include <nmmintrin.h>
 #include <pthread.h>
@@ -37,6 +38,8 @@
 // 16-bit sign and exponent in bytes 8..9, and six padding bytes. The floating literal pool stores the first ten bytes,
 // the significand in f64_pool and the sign and exponent in f64_ld_hi for a long double literal.
 _Static_assert(sizeof(long double) == 16u, "wavefront's host long double must be the 16-byte x86-64 format");
+_Static_assert(LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384, "wavefront's host long double must be x87 80-bit extended precision");
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "wavefront's long double byte layout assumes a little-endian host");
 
 static inline void wf_ldouble_split(long double value, uint64_t* out_lo, uint16_t* out_hi)
 {
