@@ -15742,7 +15742,37 @@ static inline __attribute__((always_inline)) void wf_float_val_neg(WfFloatVal* v
     }
 }
 
-// C17 usual arithmetic conversions for one binary +, -, * or / of the constant evaluator's typed values.
+// Whether a typed constant value is nonzero, as C's logical and conditional operators test it.
+static inline __attribute__((always_inline)) bool wf_float_val_truthy(WfFloatVal v)
+{
+    return v.cls <= 3u ? v.iv != 0 : v.fv != 0.0L;
+}
+
+// Converts a typed constant value to one of the floating kinds, rounding as C does.
+static inline __attribute__((always_inline)) WfFloatVal wf_float_val_as_kind(WfFloatVal v, uint32_t kind)
+{
+    WfFloatVal result;
+    const long double x = wf_float_val_to_ld(&v);
+    result.iv = 0;
+    result.cls = kind;
+    if (kind == WF_FVAL_F32)
+    {
+        const float fv = (float)x;
+        result.fv = (long double)fv;
+    }
+    else if (kind == WF_FVAL_F64)
+    {
+        const double dv = (double)x;
+        result.fv = (long double)dv;
+    }
+    else
+    {
+        result.fv = x;
+    }
+    return result;
+}
+
+// C17 usual arithmetic conversions for one binary operator of the constant evaluator's typed values.
 static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8_t op, WfFloatVal a, WfFloatVal b)
 {
     WfFloatVal result;
@@ -15751,6 +15781,12 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
         uint32_t rty = b.cls;
         const int64_t rv = wf_const_binop_typed_cold(op, a.iv, a.cls, b.iv, &rty);
         result = wf_float_val_int(rv, rty);
+    }
+    else if (op == WF_TOK_LAND || op == WF_TOK_LOR)
+    {
+        const bool la = wf_float_val_truthy(a);
+        const bool lb = wf_float_val_truthy(b);
+        result = wf_float_val_int((op == WF_TOK_LAND ? (la && lb) : (la || lb)) ? 1 : 0, 0u);
     }
     else
     {
@@ -15763,11 +15799,40 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
         {
             kind = WF_FVAL_F64;
         }
-        const long double x = wf_float_val_to_ld(&a);
-        const long double y = wf_float_val_to_ld(&b);
-        result.iv = 0;
-        result.cls = kind;
-        if (kind == WF_FVAL_F32)
+        const WfFloatVal ka = wf_float_val_as_kind(a, kind);
+        const WfFloatVal kb = wf_float_val_as_kind(b, kind);
+        const long double x = ka.fv;
+        const long double y = kb.fv;
+        if (op == WF_TOK_EQ || op == WF_TOK_NE || op == WF_TOK_LT || op == WF_TOK_LE || op == WF_TOK_GT || op == WF_TOK_GE)
+        {
+            bool cmp = false;
+            if (op == WF_TOK_EQ)
+            {
+                cmp = x == y;
+            }
+            else if (op == WF_TOK_NE)
+            {
+                cmp = x != y;
+            }
+            else if (op == WF_TOK_LT)
+            {
+                cmp = x < y;
+            }
+            else if (op == WF_TOK_LE)
+            {
+                cmp = x <= y;
+            }
+            else if (op == WF_TOK_GT)
+            {
+                cmp = x > y;
+            }
+            else
+            {
+                cmp = x >= y;
+            }
+            result = wf_float_val_int(cmp ? 1 : 0, 0u);
+        }
+        else if (kind == WF_FVAL_F32)
         {
             const float fx = (float)x;
             const float fy = (float)y;
@@ -15788,6 +15853,8 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
             {
                 fr = fx / fy;
             }
+            result.iv = 0;
+            result.cls = kind;
             result.fv = (long double)fr;
         }
         else if (kind == WF_FVAL_F64)
@@ -15811,6 +15878,8 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
             {
                 dr = dx / dy;
             }
+            result.iv = 0;
+            result.cls = kind;
             result.fv = (long double)dr;
         }
         else
@@ -15832,6 +15901,8 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
             {
                 lr = x / y;
             }
+            result.iv = 0;
+            result.cls = kind;
             result.fv = lr;
         }
     }
@@ -15848,27 +15919,11 @@ static void wf_float_val_apply_cast_cold(WfFloatVal* v, uint32_t cty)
         if (wf_ty_is_ldouble(cty) || wf_ty_is_float(cty))
         {
             const uint32_t kind = wf_ty_is_ldouble(cty) ? WF_FVAL_LD : (wf_ty_is_f64(cty) ? WF_FVAL_F64 : WF_FVAL_F32);
-            const long double x = wf_float_val_to_ld(v);
-            v->iv = 0;
-            v->cls = kind;
-            if (kind == WF_FVAL_F32)
-            {
-                const float fv = (float)x;
-                v->fv = (long double)fv;
-            }
-            else if (kind == WF_FVAL_F64)
-            {
-                const double dv = (double)x;
-                v->fv = (long double)dv;
-            }
-            else
-            {
-                v->fv = x;
-            }
+            *v = wf_float_val_as_kind(*v, kind);
         }
         else if (wf_ty_is_bool(cty))
         {
-            const bool nz = v->cls <= 3u ? v->iv != 0 : v->fv != 0.0L;
+            const bool nz = wf_float_val_truthy(*v);
             v->iv = nz ? 1 : 0;
             v->fv = 0.0L;
             v->cls = 0u;
@@ -15898,27 +15953,189 @@ static void wf_float_val_apply_cast_cold(WfFloatVal* v, uint32_t cty)
     }
 }
 
+// C17 6.5.15's conditional operator on two arithmetic branch values: the result takes their common type, and the
+// selected value is converted to it.
+static inline __attribute__((always_inline)) WfFloatVal wf_float_val_conditional(WfFloatVal cond, WfFloatVal a, WfFloatVal b)
+{
+    WfFloatVal result;
+    const bool choose_a = wf_float_val_truthy(cond);
+    if (a.cls <= 3u && b.cls <= 3u)
+    {
+        const uint32_t cty = wf_const_common(a.cls, b.cls);
+        const WfFloatVal selected = choose_a ? a : b;
+        result = wf_float_val_int(selected.iv, cty);
+    }
+    else
+    {
+        uint32_t kind = WF_FVAL_F32;
+        const uint32_t ak = a.cls <= 3u ? 0u : a.cls;
+        const uint32_t bk = b.cls <= 3u ? 0u : b.cls;
+        if (ak == WF_FVAL_LD || bk == WF_FVAL_LD)
+        {
+            kind = WF_FVAL_LD;
+        }
+        else if (ak == WF_FVAL_F64 || bk == WF_FVAL_F64)
+        {
+            kind = WF_FVAL_F64;
+        }
+        result = wf_float_val_as_kind(choose_a ? a : b, kind);
+    }
+    return result;
+}
+
+static inline __attribute__((always_inline)) void wf_float_val_lnot(WfFloatVal* v)
+{
+    v->iv = wf_float_val_truthy(*v) ? 0 : 1;
+    v->fv = 0.0L;
+    v->cls = 0u;
+}
+
+static inline __attribute__((always_inline)) void wf_float_val_bnot(WfFloatVal* v)
+{
+    if (v->cls <= 3u)
+    {
+        v->iv = wf_const_norm(~v->iv, v->cls);
+        v->fv = 0.0L;
+    }
+    else
+    {
+        v->iv = 0;
+        v->fv = 0.0L;
+        v->cls = 0u;
+    }
+}
+
+// Precedence of a binary operator in C17 6.5's expression grammar, 0 for a non-binary token.
+static inline uint32_t wf_float_binop_prec(uint8_t k)
+{
+    uint32_t result = 0u;
+    if (k == WF_TOK_STAR || k == WF_TOK_SLASH || k == WF_TOK_PERCENT)
+    {
+        result = 10u;
+    }
+    else if (k == WF_TOK_PLUS || k == WF_TOK_MINUS)
+    {
+        result = 9u;
+    }
+    else if (k == WF_TOK_SHL || k == WF_TOK_SHR)
+    {
+        result = 8u;
+    }
+    else if (k == WF_TOK_LT || k == WF_TOK_LE || k == WF_TOK_GT || k == WF_TOK_GE)
+    {
+        result = 7u;
+    }
+    else if (k == WF_TOK_EQ || k == WF_TOK_NE)
+    {
+        result = 6u;
+    }
+    else if (k == WF_TOK_AMP)
+    {
+        result = 5u;
+    }
+    else if (k == WF_TOK_BITXOR)
+    {
+        result = 4u;
+    }
+    else if (k == WF_TOK_BITOR)
+    {
+        result = 3u;
+    }
+    else if (k == WF_TOK_LAND)
+    {
+        result = 2u;
+    }
+    else if (k == WF_TOK_LOR)
+    {
+        result = 1u;
+    }
+    return result;
+}
+
+enum
+{
+    WF_FLOAT_OP_Q = 0xfeu,
+    WF_FLOAT_OP_C = 0xfdu,
+};
+
+typedef struct WfFloatOp WfFloatOp;
+struct WfFloatOp
+{
+    uint8_t kind;
+    uint8_t prec;
+};
+
+static inline __attribute__((always_inline)) bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
+{
+    bool ok = true;
+    if (op.kind == WF_FLOAT_OP_C)
+    {
+        if (*vsp < 3u)
+        {
+            ok = false;
+        }
+        else
+        {
+            *vsp -= 1u;
+            const WfFloatVal false_v = vals[*vsp];
+            *vsp -= 1u;
+            const WfFloatVal true_v = vals[*vsp];
+            *vsp -= 1u;
+            const WfFloatVal cond_v = vals[*vsp];
+            vals[*vsp] = wf_float_val_conditional(cond_v, true_v, false_v);
+            *vsp += 1u;
+        }
+    }
+    else if (op.kind == WF_FLOAT_OP_Q || op.prec == 0u)
+    {
+        ok = false;
+    }
+    else if (*vsp < 2u)
+    {
+        ok = false;
+    }
+    else
+    {
+        *vsp -= 1u;
+        const WfFloatVal right = vals[*vsp];
+        *vsp -= 1u;
+        const WfFloatVal left = vals[*vsp];
+        vals[*vsp] = wf_float_val_binop(op.kind, left, right);
+        *vsp += 1u;
+    }
+    return ok;
+}
+
 static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
-// A term of a floating initializer that starts with casts, `(T)...(U)operand` (#5449). The casts apply innermost
-// first: one to an integer type converts the value to it as C does, truncating a floating value toward zero and then
-// keeping the type's bits (C17 6.3.1.4, 6.3.1.3), `_Bool` tests against zero, and one to `float` rounds to it. The
-// operand, after any signs, is a literal, a parenthesized expression (an integer constant expression, as other
-// non-literal terms are, or wf_float_init_group_cold's terms when it holds a floating literal), or another token
-// wf_eval_const_expr_cold evaluates.
+// A term of a floating initializer that starts with casts, `(T)...(U)operand` (#5449). The casts and unary operators
+// apply innermost first: one to an integer type converts the value to it as C does, truncating a floating value
+// toward zero and then keeping the type's bits (C17 6.3.1.4, 6.3.1.3), `_Bool` tests against zero, and one to
+// `float` rounds to it. The operand is a literal, a parenthesized expression (the terms
+// wf_float_init_group_cold's operators combine), or another token wf_eval_const_expr_cold evaluates.
 BUSTER_WF_COLD
 static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
 {
+    enum
+    {
+        WF_FPRE_CAST = 0,
+        WF_FPRE_NEG = 1,
+        WF_FPRE_LNOT = 2,
+        WF_FPRE_BNOT = 3,
+    };
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     uint32_t p = *pos_io;
-    uint32_t casts[16];
-    uint8_t negs[17];
-    memset(negs, 0, sizeof(negs));
-    uint32_t cast_count = 0u;
+    uint8_t pre_kind[128];
+    uint32_t pre_cast[128];
+    uint32_t pre_n = 0u;
+    bool too_deep = false;
     bool prefix = true;
     while (prefix && p < limit)
     {
+        uint8_t kind = 0u;
+        uint32_t cast_ty = 0u;
+        bool have = false;
         if (kinds[p] == WF_TOK_KW_EXTENSION)
         {
             p += 1u;
@@ -15934,25 +16151,50 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
             }
             else
             {
-                if (cast_count < 16u)
-                {
-                    casts[cast_count] = cty;
-                    cast_count += 1u;
-                }
+                kind = WF_FPRE_CAST;
+                cast_ty = cty;
+                have = true;
                 p = cn;
             }
         }
-        else if (kinds[p] == WF_TOK_PLUS || kinds[p] == WF_TOK_MINUS)
+        else if (kinds[p] == WF_TOK_PLUS)
         {
-            if (kinds[p] == WF_TOK_MINUS)
-            {
-                negs[cast_count] ^= 1u;
-            }
+            p += 1u;
+        }
+        else if (kinds[p] == WF_TOK_MINUS)
+        {
+            kind = WF_FPRE_NEG;
+            have = true;
+            p += 1u;
+        }
+        else if (kinds[p] == WF_TOK_LNOT)
+        {
+            kind = WF_FPRE_LNOT;
+            have = true;
+            p += 1u;
+        }
+        else if (kinds[p] == WF_TOK_BITNOT)
+        {
+            kind = WF_FPRE_BNOT;
+            have = true;
             p += 1u;
         }
         else
         {
             prefix = false;
+        }
+        if (have)
+        {
+            if (pre_n < 128u)
+            {
+                pre_kind[pre_n] = kind;
+                pre_cast[pre_n] = cast_ty;
+                pre_n += 1u;
+            }
+            else
+            {
+                too_deep = true;
+            }
         }
     }
     WfFloatVal val;
@@ -16080,23 +16322,39 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         val = wf_float_val_int(iv, 0u);
         p = q > p ? q : p + 1u;
     }
-    for (uint32_t i = cast_count + 1u; i > 0u; i -= 1u)
+    for (uint32_t i = pre_n; i > 0u; i -= 1u)
     {
-        if (negs[i - 1u] != 0u)
+        const uint8_t kind = pre_kind[i - 1u];
+        if (kind == WF_FPRE_CAST)
+        {
+            wf_float_val_apply_cast_cold(&val, pre_cast[i - 1u]);
+        }
+        else if (kind == WF_FPRE_NEG)
         {
             wf_float_val_neg(&val);
         }
-        if (i > 1u)
+        else if (kind == WF_FPRE_LNOT)
         {
-            wf_float_val_apply_cast_cold(&val, casts[i - 2u]);
+            wf_float_val_lnot(&val);
         }
+        else
+        {
+            wf_float_val_bnot(&val);
+        }
+    }
+    if (too_deep)
+    {
+        wf_fail_cold(eng, "constant initializer prefix too deep");
+        p = limit;
     }
     *pos_io = p;
     return val;
 }
 
 // The parenthesized operand of a cast in a floating initializer, or the initializer's own expression: its ordinary
-// arithmetic follows C precedence and associativity, with integer subexpressions kept in their own integer types.
+// C operator precedence and associativity, with integer subexpressions kept in their own integer types. Every token
+// of the span is consumed by the shunting-yard evaluator; the typing, comparisons and conditional operator complete
+// an expression before its result is converted to the destination object.
 BUSTER_WF_COLD
 static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
@@ -16129,96 +16387,164 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
         }
         else if (depth == 0u &&
                  !(k == WF_TOK_PLUS || k == WF_TOK_MINUS || k == WF_TOK_STAR || k == WF_TOK_SLASH || k == WF_TOK_PERCENT ||
-                   k == WF_TOK_INT || k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT ||
-                   k == WF_TOK_IDENT || k == WF_TOK_STR || k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET ||
+                   k == WF_TOK_SHL || k == WF_TOK_SHR || k == WF_TOK_LT || k == WF_TOK_LE || k == WF_TOK_GT ||
+                   k == WF_TOK_GE || k == WF_TOK_EQ || k == WF_TOK_NE || k == WF_TOK_AMP || k == WF_TOK_BITXOR ||
+                   k == WF_TOK_BITOR || k == WF_TOK_LAND || k == WF_TOK_LOR || k == WF_TOK_QUESTION ||
+                   k == WF_TOK_COLON || k == WF_TOK_LNOT || k == WF_TOK_BITNOT || k == WF_TOK_INT ||
+                   k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT || k == WF_TOK_IDENT ||
+                   k == WF_TOK_STR || k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET ||
                    k == WF_TOK_KW_BUILTIN_OFFSETOF || k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF ||
                    k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF || k == WF_TOK_KW_EXTENSION))
         {
             unsupported = true;
         }
     }
-    if (unsupported && !has_float)
+    bool parse_ok = false;
+    if (!unsupported)
     {
-        uint32_t q = p;
-        const int64_t iv = wf_eval_const_expr_cold(eng, p, end, &q);
-        uint32_t cls = 0u;
-        if (iv > INT32_MAX && iv <= (int64_t)UINT32_MAX)
-        {
-            cls = 1u;
-        }
-        else if (iv > INT32_MAX || iv < INT32_MIN)
-        {
-            cls = 2u;
-        }
-        result = wf_float_val_int(iv, cls);
-    }
-    else
-    {
-        WfFloatVal vals[8];
-        uint8_t ops[8];
+        WfFloatVal vals[32];
+        WfFloatOp ops[32];
         uint32_t vsp = 0u;
         uint32_t osp = 0u;
         uint32_t q = p;
-        bool more = q < end;
-        while (more)
+        bool expect_term = true;
+        bool have_term = false;
+        bool failed = false;
+        while (!failed && q < end)
         {
-            const uint32_t term_p = q;
-            const WfFloatVal term = wf_float_init_cast_term_cold(eng, &q, end);
-            if (q == term_p || vsp >= 8u)
+            if (expect_term)
             {
-                more = false;
+                const uint32_t term_p = q;
+                const WfFloatVal term = wf_float_init_cast_term_cold(eng, &q, end);
+                if (q == term_p || vsp >= 32u)
+                {
+                    failed = true;
+                }
+                else
+                {
+                    vals[vsp] = term;
+                    vsp += 1u;
+                    expect_term = false;
+                    have_term = true;
+                }
             }
             else
             {
-                vals[vsp++] = term;
-                if (q < end && (kinds[q] == WF_TOK_PLUS || kinds[q] == WF_TOK_MINUS || kinds[q] == WF_TOK_STAR ||
-                                kinds[q] == WF_TOK_SLASH || kinds[q] == WF_TOK_PERCENT))
+                const uint8_t k = kinds[q];
+                if (k == WF_TOK_QUESTION)
                 {
-                    const uint8_t op = kinds[q];
-                    const uint32_t prec = (op == WF_TOK_STAR || op == WF_TOK_SLASH || op == WF_TOK_PERCENT) ? 2u : 1u;
-                    while (osp > 0u && vsp >= 2u)
+                    while (!failed && osp > 0u && ops[osp - 1u].prec > 0u)
                     {
-                        const uint8_t top = ops[osp - 1u];
-                        const uint32_t top_prec =
-                            (top == WF_TOK_STAR || top == WF_TOK_SLASH || top == WF_TOK_PERCENT) ? 2u : 1u;
-                        if (top_prec < prec)
-                        {
-                            break;
-                        }
                         osp -= 1u;
-                        vsp -= 1u;
-                        vals[vsp - 1u] = wf_float_val_binop(top, vals[vsp - 1u], vals[vsp]);
+                        failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
                     }
-                    if (osp < 8u)
+                    if (!failed && osp < 32u)
                     {
-                        ops[osp++] = op;
+                        ops[osp] = (WfFloatOp){ .kind = (uint8_t)WF_FLOAT_OP_Q, .prec = 0u };
+                        osp += 1u;
                         q += 1u;
+                        expect_term = true;
                     }
                     else
                     {
-                        more = false;
+                        failed = true;
+                    }
+                }
+                else if (k == WF_TOK_COLON)
+                {
+                    while (!failed && osp > 0u && ops[osp - 1u].kind != WF_FLOAT_OP_Q)
+                    {
+                        osp -= 1u;
+                        failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                    }
+                    if (!failed && osp > 0u && ops[osp - 1u].kind == WF_FLOAT_OP_Q && vsp >= 2u && osp < 32u)
+                    {
+                        osp -= 1u;
+                        ops[osp] = (WfFloatOp){ .kind = (uint8_t)WF_FLOAT_OP_C, .prec = 0u };
+                        osp += 1u;
+                        q += 1u;
+                        expect_term = true;
+                    }
+                    else
+                    {
+                        failed = true;
                     }
                 }
                 else
                 {
-                    more = false;
+                    const uint32_t prec = wf_float_binop_prec(k);
+                    if (prec == 0u)
+                    {
+                        failed = true;
+                    }
+                    else
+                    {
+                        while (!failed && osp > 0u && ops[osp - 1u].prec >= prec)
+                        {
+                            osp -= 1u;
+                            failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                        }
+                        if (!failed && osp < 32u)
+                        {
+                            ops[osp] = (WfFloatOp){ .kind = k, .prec = (uint8_t)prec };
+                            osp += 1u;
+                            q += 1u;
+                            expect_term = true;
+                        }
+                        else
+                        {
+                            failed = true;
+                        }
+                    }
                 }
             }
         }
-        while (osp > 0u && vsp >= 2u)
+        if (!failed && !expect_term && q == end && have_term)
         {
-            const uint8_t top = ops[--osp];
-            vsp -= 1u;
-            vals[vsp - 1u] = wf_float_val_binop(top, vals[vsp - 1u], vals[vsp]);
+            while (!failed && osp > 0u)
+            {
+                osp -= 1u;
+                failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+            }
+            if (!failed && vsp == 1u)
+            {
+                result = vals[0];
+            }
+            else
+            {
+                failed = true;
+            }
         }
-        if (vsp > 0u)
+        else if (p < end)
         {
-            result = vals[0];
+            failed = true;
+        }
+        parse_ok = !failed;
+    }
+    if (!parse_ok)
+    {
+        if (!has_float)
+        {
+            uint32_t q = p;
+            const int64_t iv = wf_eval_const_expr_cold(eng, p, end, &q);
+            uint32_t cls = 0u;
+            if (iv > INT32_MAX && iv <= (int64_t)UINT32_MAX)
+            {
+                cls = 1u;
+            }
+            else if (iv > INT32_MAX || iv < INT32_MIN)
+            {
+                cls = 2u;
+            }
+            result = wf_float_val_int(iv, cls);
+        }
+        else
+        {
+            wf_fail_cold(eng, "unsupported floating constant initializer expression");
         }
     }
     return result;
 }
-
 
 // The end of a floating initializer at p: the first `,`, `}` or `;` outside its parentheses, or the `)` that closes one
 // opened before it. The expression itself is parsed from p to there.
@@ -26463,7 +26789,7 @@ static uint32_t wf_lower_global_decl_tail_cold(WfEngine* eng, uint32_t p, uint32
     {
         WfDeclItem item;
         const uint32_t q0 = p;
-        p = wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, &item);
+        (void)wf_parse_decl_item_cold(eng, p, count, spec_ty, spec_ex, &item);
         if (!item.ok)
         {
             p = wf_next_bit(semi_mask, q0, count);

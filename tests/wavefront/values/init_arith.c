@@ -26,6 +26,17 @@ _Bool ia_b_zero = 0.0;
 unsigned ia_u_mix = (unsigned char)300 + 0.5;
 float ia_f_neg = (signed char)200 + 0.0f;
 struct IaBits ia_bits = { .b = 3.9, .u = 7.5 };
+int ia_i_cmp_lt = 0.5 < 1.0;
+int ia_i_cmp_gt = 0.5 > 0.1;
+int ia_i_cmp_le = 1.0 <= 1.0;
+int ia_i_cmp_ge = 1.0 >= 1.1;
+int ia_i_cmp_eq = 1.5 == 1.5;
+int ia_i_cmp_ne = 1.5 != 2.5;
+int ia_i_cond = (0.5 < 1.0) ? (0.5 * 4) : 9;
+int ia_i_cond_mixed = 0 ? 2 : 3.9;
+double ia_d_cond_mixed = 1 ? 2 : 3.5;
+int ia_i_cond_nested = 0.5 < 0.25 ? 1 : 0.5 < 1.0 ? 2 : 3;
+int ia_i_logic = !0.0 + !0.5 * 2 + (0.5 && 2);
 
 int ia_static(void)
 {
@@ -34,5 +45,7 @@ int ia_static(void)
     static double s_div = 1 / 3;
     static _Bool s_b = 0.5;
     static struct IaBits b = { .b = 3.9, .u = 7.5 };
-    return (s_sum << 16) | (s_mul << 12) | (s_b << 8) | ((int)(s_div * 2) << 4) | b.b + b.u;
+    static int s_cmp = 0.5 < 1.0;
+    static int s_cond = 1 ? 2.5 : 3;
+    return (s_sum << 20) | (s_mul << 16) | (s_b << 12) | ((int)(s_div * 2) << 8) | (b.b << 4) | b.u + (s_cmp << 2) + s_cond;
 }
