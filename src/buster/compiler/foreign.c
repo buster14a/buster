@@ -707,6 +707,9 @@ struct ForeignNames
 #define BUSTER_FOREIGN_NAME_REGULAR_WEAK_REFERENCED 0x08
 // A reference whose symbol is STT_TLS (#5037): the conversion's TLS-mismatch refusal reads it.
 #define BUSTER_FOREIGN_NAME_TLS_REFERENCED 0x10
+// The name's only strong definitions are versioned .symver aliases (#5554): its canonical base symbol is not
+// exported; the aliases are.
+#define BUSTER_FOREIGN_NAME_VERSIONED_ONLY 0x20
 
 // A round: its objects (ids from first_object to end_object), its global symbols (global ids from first_symbol) and
 // groups, each in columns of the round's own, pushed once their counts are known, so that the link touches no more
@@ -8409,7 +8412,7 @@ static void foreign_winners(Foreign* foreign, ForeignLane* lane)
                 names->common_size[id] = cw != 0 ? cw->size : 0;
                 names->common_alignment[id] = cw != 0 ? cw->alignment : 0;
                 names->visibility[id] = foreign_rank_visibilities[entry->visibility];
-                names->flags[id] = wflags;
+                names->flags[id] = (uint8_t)(wflags | ((winner->strong_count & 0x80000000u) != 0 ? BUSTER_FOREIGN_NAME_VERSIONED_ONLY : 0));
             }
         }
         if (scratch.arena != 0)

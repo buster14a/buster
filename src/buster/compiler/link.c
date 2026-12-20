@@ -232,8 +232,8 @@ typedef uint32_t FixupId;
 //     (DWARF's location of a TLS variable, `.quad x@dtpoff`): R_X86_64_TPOFF64, R_X86_64_DTPOFF64 (#1115).
 //   - GOTPC32, GOTPC64: the medium and large PIC models' GOT-relative accesses, 4 or 8 bytes: R_X86_64_GOTPC32,
 //     R_X86_64_GOTPC64; G + GOT + A - P, G the offset of S's GOT slot from the GOT's base (0 for
-//     _GLOBAL_OFFSET_TABLE_ itself, whose value is the base). GOT64: 8 bytes giving the slot's address,
-//     R_X86_64_GOT64; G + GOT + A (a relative relocation in a dynamic image, as ABS64's). GOTOFF64: 8 bytes of
+//     _GLOBAL_OFFSET_TABLE_ itself, whose value is the base). GOT64: 8 bytes giving the slot's offset from the GOT's
+//     base, R_X86_64_GOT64; G + GOT + A - GOT as a link-time constant. GOTOFF64: 8 bytes of
 //     S's offset from the GOT's base, R_X86_64_GOTOFF64; S + A - GOT, defined targets only. PLTOFF64: 8 bytes of
 //     S's PLT entry's offset from the GOT's base, R_X86_64_PLTOFF64; L + A - GOT (#4948).
 //   - GOTPC32_TLSDESC, TLSDESC_CALL: the gnu2 descriptor access: the descriptor pair's GOT slot as TLSGD's
@@ -606,14 +606,26 @@ struct LinkFixups
     uint32_t wide_capacity;
 };
 
-// The init and fini array atoms that have a priority (an object's .init_array.N and .fini_array.N, N from 0 to
-// 65535), by atom in id order, entry 0 among them unused: the executable places them before those without one, in the
-// order of their priorities and then of their ids, as GNU ld's and lld's SORT_BY_INIT_PRIORITY lay them out.
+// A priority value: an unbounded decimal number, as the digits of an input section's name (leading zeros allowed), or
+// the legacy .ctors.N/.dtors.N form whose effective value is 65535 - N. Borrowed from bytes that outlive the link.
+#define BUSTER_LINK_PRIORITY_COMPLEMENT 1u
+
+typedef struct LinkPriorityRef LinkPriorityRef;
+struct LinkPriorityRef
+{
+    const uint8_t* digits;
+    uint32_t length;
+    uint32_t flags;
+};
+
+// The init and fini array atoms that have a priority (an object's .init_array.N and .fini_array.N), by atom in id
+// order, entry 0 among them unused: the executable places them before those without one, in the order of their
+// priorities and then of their ids, as GNU ld's and lld's SORT_BY_INIT_PRIORITY lay them out.
 typedef struct LinkPriorities LinkPriorities;
 struct LinkPriorities
 {
     AtomId* atom;
-    uint16_t* priority;
+    LinkPriorityRef* priority;
     uint32_t count;
     uint32_t capacity;
 };
@@ -736,9 +748,15 @@ static BUSTER_MAYBE_UNUSED bool link_define_symbol(Link* link, SymbolId symbol, 
 static BUSTER_MAYBE_UNUSED FixupId link_add_fixup(Link* link, AtomId atom, uint32_t offset, uint8_t kind, SymbolId target, int64_t addend);
 // A fixup's addend, from the side table if it is wide.
 static BUSTER_MAYBE_UNUSED int64_t link_fixup_addend(const Link* link, FixupId fixup);
-// Gives `atom`, an init or fini array atom after every atom that has one, a priority up to 65535. Returns false if the
+// Compares two priority values numerically. Returns -1, 0 or 1.
+static BUSTER_MAYBE_UNUSED int link_priority_compare(const LinkPriorityRef* a, const LinkPriorityRef* b);
+// Gives `atom`, an init or fini array atom after every atom that has one, decimal digits `digits` of `length` (an
+// arbitrary-length decimal value, or 65535 - value with `complement`), which it borrows. Returns false if the table is
+// full, or the atom or the priority breaks those rules.
+static BUSTER_MAYBE_UNUSED bool link_add_priority_digits(Link* link, AtomId atom, const uint8_t* digits, uint32_t length, bool complement);
+// Gives `atom`, an init or fini array atom after every atom that has one, a numeric priority. Returns false if the
 // table is full, or the atom or the priority breaks those rules.
-static BUSTER_MAYBE_UNUSED bool link_add_priority(Link* link, AtomId atom, uint32_t priority);
+static BUSTER_MAYBE_UNUSED bool link_add_priority(Link* link, AtomId atom, uint64_t priority);
 // Adds the fixups of `atom`, whose bytes are `instructions` encoded from the atom's start: one fixup per reference.
 // fixup_ends are the ends of the instructions marked with BUSTER_X86_FORM_FIXUP in those bytes, of
 // which there are `marked`. References are sorted by instruction, and an instruction's displacement comes before its
@@ -1209,7 +1227,7 @@ static uint64_t link_capacity_bytes(LinkCapacity capacity)
     result += ((uint64_t)capacity.symbols + 1) * BUSTER_LINK_SYMBOL_BYTES + BUSTER_LINK_SYMBOL_COLUMNS * padding;
     result += ((uint64_t)capacity.fixups + 1) * BUSTER_LINK_FIXUP_BYTES + BUSTER_LINK_FIXUP_COLUMNS * padding;
     result += ((uint64_t)capacity.wide_addends + 1) * sizeof(int64_t) + padding;
-    result += ((uint64_t)capacity.priorities + 1) * (sizeof(AtomId) + sizeof(uint16_t)) + 2 * padding;
+    result += ((uint64_t)capacity.priorities + 1) * (sizeof(AtomId) + sizeof(LinkPriorityRef)) + 2 * padding;
     return result;
 }
 
@@ -1349,6 +1367,13 @@ static bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCap
 static bool link_class_is_zero_fill(uint8_t class)
 {
     return class == BUSTER_LINK_CLASS_TBSS || class == BUSTER_LINK_CLASS_BSS;
+}
+
+// Whether an atom's class is one the loader's dynamic relocations write: the RELRO and RW segments with bytes.
+static BUSTER_MAYBE_UNUSED bool link_class_is_written(uint8_t class)
+{
+    return class == BUSTER_LINK_CLASS_TDATA || class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY ||
+           class == BUSTER_LINK_CLASS_PREINIT_ARRAY || class == BUSTER_LINK_CLASS_DATA_RELRO || class == BUSTER_LINK_CLASS_DATA;
 }
 
 static bool link_class_is_tls(uint8_t class)
@@ -1674,7 +1699,88 @@ static bool link_class_is_array(uint8_t class)
     return class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY || class == BUSTER_LINK_CLASS_PREINIT_ARRAY;
 }
 
-static bool link_add_priority(Link* link, AtomId atom, uint32_t priority)
+static bool link_priority_digits_valid(const uint8_t* digits, uint32_t length, bool complement)
+{
+    bool result = digits != 0 && length != 0;
+    uint32_t value = 0;
+    for (uint32_t i = 0; result && i < length; i += 1)
+    {
+        const uint8_t digit = digits[i];
+        result = digit >= '0' && digit <= '9';
+        if (result && complement)
+        {
+            const uint32_t number = (uint32_t)(digit - '0');
+            result = value <= (UINT16_MAX - number) / 10;
+            value = result ? value * 10 + number : value;
+        }
+    }
+    return result;
+}
+
+static void link_priority_effective(const LinkPriorityRef* priority, uint8_t buffer[6], const uint8_t** digits, uint32_t* length)
+{
+    if ((priority->flags & BUSTER_LINK_PRIORITY_COMPLEMENT) != 0)
+    {
+        uint32_t value = 0;
+        for (uint32_t i = 0; i < priority->length; i += 1)
+        {
+            value = value * 10 + (uint32_t)(priority->digits[i] - '0');
+        }
+        uint32_t effective = UINT16_MAX - value;
+        uint32_t count = 0;
+        do
+        {
+            buffer[count] = (uint8_t)('0' + effective % 10);
+            effective /= 10;
+            count += 1;
+        } while (effective != 0);
+        for (uint32_t i = 0; i < count / 2; i += 1)
+        {
+            const uint8_t swap = buffer[i];
+            buffer[i] = buffer[count - 1 - i];
+            buffer[count - 1 - i] = swap;
+        }
+        *digits = buffer;
+        *length = count;
+    }
+    else
+    {
+        const uint8_t* first = priority->digits;
+        uint32_t count = priority->length;
+        while (count > 1 && first[0] == '0')
+        {
+            first += 1;
+            count -= 1;
+        }
+        *digits = first;
+        *length = count;
+    }
+}
+
+static int link_priority_compare(const LinkPriorityRef* a, const LinkPriorityRef* b)
+{
+    uint8_t a_buffer[6] = { 0 };
+    uint8_t b_buffer[6] = { 0 };
+    const uint8_t* a_digits = 0;
+    const uint8_t* b_digits = 0;
+    uint32_t a_length = 0;
+    uint32_t b_length = 0;
+    link_priority_effective(a, a_buffer, &a_digits, &a_length);
+    link_priority_effective(b, b_buffer, &b_digits, &b_length);
+    int result = 0;
+    if (a_length != b_length)
+    {
+        result = a_length < b_length ? -1 : 1;
+    }
+    else
+    {
+        const int order = memcmp(a_digits, b_digits, a_length);
+        result = order < 0 ? -1 : order > 0 ? 1 : 0;
+    }
+    return result;
+}
+
+static bool link_add_priority_digits(Link* link, AtomId atom, const uint8_t* digits, uint32_t length, bool complement)
 {
     LinkPriorities* priorities = &link->priorities;
     const uint32_t count = priorities->count;
@@ -1687,16 +1793,67 @@ static bool link_add_priority(Link* link, AtomId atom, uint32_t priority)
     {
         link_fail(link, LINK_ERROR_ID);
     }
-    else if (!link_class_is_array(link->atoms.class[atom]) || priority > UINT16_MAX || (count > 1 && priorities->atom[count - 1] >= atom))
+    else if (!link_class_is_array(link->atoms.class[atom]) || !link_priority_digits_valid(digits, length, complement) ||
+             (count > 1 && priorities->atom[count - 1] >= atom))
     {
         link_fail(link, LINK_ERROR_RECORD);
     }
     else
     {
         priorities->atom[count] = atom;
-        priorities->priority[count] = (uint16_t)priority;
+        priorities->priority[count] = (LinkPriorityRef){
+            .digits = digits,
+            .length = length,
+            .flags = complement ? BUSTER_LINK_PRIORITY_COMPLEMENT : 0,
+        };
         priorities->count += 1;
         result = true;
+    }
+    return result;
+}
+
+static bool link_add_priority(Link* link, AtomId atom, uint64_t priority)
+{
+    uint8_t text[20];
+    uint32_t length = 0;
+    do
+    {
+        text[length] = (uint8_t)('0' + priority % 10);
+        length += 1;
+        priority /= 10;
+    } while (priority != 0);
+    for (uint32_t i = 0; i < length / 2; i += 1)
+    {
+        const uint8_t swap = text[i];
+        text[i] = text[length - 1 - i];
+        text[length - 1 - i] = swap;
+    }
+    LinkPriorities* priorities = &link->priorities;
+    bool result = false;
+    if (priorities->count == priorities->capacity)
+    {
+        link_fail(link, LINK_ERROR_FULL);
+    }
+    else if (atom == 0 || atom >= link->atoms.count)
+    {
+        link_fail(link, LINK_ERROR_ID);
+    }
+    else if (!link_class_is_array(link->atoms.class[atom]) || (priorities->count > 1 && priorities->atom[priorities->count - 1] >= atom))
+    {
+        link_fail(link, LINK_ERROR_RECORD);
+    }
+    else
+    {
+        uint8_t* copy = arena_push(link->name_arena, length, 1);
+        if (copy == 0)
+        {
+            link_fail(link, LINK_ERROR_FULL);
+        }
+        else
+        {
+            memcpy(copy, text, length);
+            result = link_add_priority_digits(link, atom, copy, length, false);
+        }
     }
     return result;
 }

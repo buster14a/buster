@@ -789,6 +789,13 @@ static bool foreign_link_relaxed_name(RuntimeKind kind, const uint8_t* bytes, ui
     return runtime_kind_is_static(kind) && length == 14 && memcmp(bytes, "__tls_get_addr", 14) == 0;
 }
 
+// Whether a linker-defined name is the gnu2 TLS module base symbol (#5579).
+static BUSTER_MAYBE_UNUSED bool foreign_link_tls_module_base_name(const uint8_t* bytes, uint32_t length)
+{
+    static const char name[] = "_TLS_MODULE_BASE_";
+    return length == sizeof(name) - 1 && memcmp(bytes, name, sizeof(name) - 1) == 0;
+}
+
 // A linker-defined name's visibility, as lld defines it: the end, text and data bounds of the traditional names
 // (end, _end, etext, _etext, edata, _edata and __bss_start) with default visibility, and the others (the ELF header's,
 // the arrays' bounds, _GLOBAL_OFFSET_TABLE_, _DYNAMIC) hidden, which a regular symbol table then has local.
@@ -1266,9 +1273,13 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
     }
     else if (foreign_link_linker_name(kind, names->bytes[name], names->length[name]))
     {
-        // With lld's visibility (foreign_link_linker_visibility).
+        // With lld's visibility (foreign_link_linker_visibility). The gnu2 module base is a TLS symbol (#5579).
         source = BUSTER_LINK_SOURCE_LINKER;
         linker = true;
+        if (foreign_link_tls_module_base_name(names->bytes[name], names->length[name]))
+        {
+            flags = (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_TYPE) | BUSTER_LINK_SYMBOL_TLS);
+        }
     }
     else if (foreign_link_bounded(bounds, name))
     {
@@ -3406,8 +3417,12 @@ static uint32_t foreign_link_dynamic_collect_range(const ForeignLink* output, co
             const uint8_t visibility = symbols->flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY;
             if (defined && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
             {
-                out_exports[count] = symbol;
-                count += 1;
+                // A base name with only .symver definitions exports the aliases, not a second default entry (#5554).
+                if ((foreign->names.flags[n] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) == 0)
+                {
+                    out_exports[count] = symbol;
+                    count += 1;
+                }
                 count = foreign_link_append_aliases(output, out_exports, count, symbol);
             }
         }
@@ -3595,8 +3610,9 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
     uint8_t* marked = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, foreign->names.count);
     const uint64_t capacity = (uint64_t)foreign->names.count + output->copy_export_count + output->version_alias_count;
     SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, capacity);
-    uint16_t* versions = output->copy_export_count != 0 || output->dynamic.version_defs != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, capacity) : 0;
-    ForeignLinkError result = marked == 0 || exports == 0 || ((output->copy_export_count != 0 || output->dynamic.version_defs != 0) && versions == 0) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
+    const bool versioned = output->copy_export_count != 0 || output->dynamic.version_defs != 0 || position_dependent;
+    uint16_t* versions = versioned ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, capacity) : 0;
+    ForeignLinkError result = marked == 0 || exports == 0 || (versioned && versions == 0) ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_NONE;
     if (result == FOREIGN_LINK_ERROR_NONE)
     {
         memset(marked, 0, foreign->names.count);
@@ -3662,23 +3678,30 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
         uint64_t* canonical = 0;
         if (position_dependent)
         {
-            // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32 or ABS32S fixup reaches
-            // is exported at its stub, so however the library refers to it binds there too.
+            // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32, ABS32S or ABS64 fixup reaches
+            // is exported at its stub, so however the library or the executable refers to it, it binds there too.
             const uint64_t canonical_words = (output->link.symbols.count + 63) / 64;
             canonical = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, canonical_words);
             if (canonical != 0)
             {
                 memset(canonical, 0, canonical_words * sizeof(uint64_t));
-                for (FixupId f = 1; f < output->link.fixups.count; f += 1)
+                const Link* link = &output->link;
+                for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
                 {
-                    const uint8_t kind = output->link.fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                    const SymbolId target = output->link.fixups.target[f];
-                    if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
-                         kind == BUSTER_LINK_FIXUP_ABS32S) &&
-                        output->link.symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED &&
-                        (output->link.symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                    const bool written = link_class_is_written(link->atoms.class[atom]);
+                    const FixupId begin = link->atoms.fixup_begin[atom];
+                    for (FixupId f = begin; f < begin + link->atoms.fixup_count[atom]; f += 1)
                     {
-                        canonical[target / 64] |= 1ull << (target % 64);
+                        const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
+                        const SymbolId target = link->fixups.target[f];
+                        if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
+                             kind == BUSTER_LINK_FIXUP_ABS32S || (kind == BUSTER_LINK_FIXUP_ABS64 && !written)) &&
+                            (link->symbols.source[target] == BUSTER_LINK_SOURCE_RUNTIME_SHARED ||
+                             link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
+                            (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                        {
+                            canonical[target / 64] |= 1ull << (target % 64);
+                        }
                     }
                 }
                 for (uint32_t n = 0; n < foreign->names.count; n += 1)
@@ -4701,7 +4724,10 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
                     if (((listed[n] != 0 || options.export_dynamic) || (scripted && options.version_global_count != 0)) && kept && defined && global &&
                         (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
                     {
-                        exports[count++] = symbol;
+                        if ((foreign->names.flags[n] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) == 0)
+                        {
+                            exports[count++] = symbol;
+                        }
                         count = foreign_link_append_aliases(output, exports, count, symbol);
                     }
                 }
@@ -4748,8 +4774,11 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         const bool kept = foreign_link_export_kept(output, foreign->names.bytes[n], foreign->names.length[n]);
         if (kept && defined && global && (visibility == BUSTER_LINK_SYMBOL_DEFAULT || visibility == BUSTER_LINK_SYMBOL_PROTECTED))
         {
-            exports[count] = symbol;
-            count += 1;
+            if ((foreign->names.flags[n] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) == 0)
+            {
+                exports[count] = symbol;
+                count += 1;
+            }
             count = foreign_link_append_aliases(output, exports, count, symbol);
         }
     }

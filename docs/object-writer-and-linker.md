@@ -515,6 +515,10 @@ relocation, and an executable's patch kernel derives its arithmetic from it:
 | `GOTTPOFF` | `mov` or `add r64, [rip + x@gottpoff]` (initial-exec) | `R_X86_64_GOTTPOFF` | G + A − P, with a `TPOFF64` for the slot |
 | `ABS64` | 8 bytes of data, or `movabs`'s imm64 | `R_X86_64_64` | S + A, and in a PIE a relative relocation (a symbolic one for an import) |
 | `PC64` | 8 bytes of data (unwind tables) | `R_X86_64_PC64` | S + A − P |
+| `GOTPC32`, `GOTPC64` | the medium and large PIC models' GOT-relative accesses, 4 or 8 bytes | `R_X86_64_GOTPC32`, `R_X86_64_GOTPC64` | G + GOT + A − P |
+| `GOT64` | 8 bytes, a GOT slot's offset from the GOT's base | `R_X86_64_GOT64` | 8·slot + A, a link-time constant needing no relocation |
+| `GOTOFF64`, `PLTOFF64` | 8 bytes, an address's offset from the GOT's base | `R_X86_64_GOTOFF64`, `R_X86_64_PLTOFF64` | S + A − GOT, L + A − GOT |
+| `GOTPC32_TLSDESC`, `TLSDESC_CALL` | a gnu2 TLS descriptor access, its descriptor pair as TLSGD's pair | `R_X86_64_GOTPC32_TLSDESC`, `R_X86_64_TLSDESC_CALL` | G + A − P, or local-exec in an executable (see "Relaxation") |
 | `ABS32`, `ABS32S` | 4 bytes: data, an imm32 or a disp32, non-PIE only | `R_X86_64_32`, `R_X86_64_32S` | S + A, zero- or sign-extension checked |
 | `SIZE32`, `SIZE64` | 4 or 8 bytes: data, an imm32 or an imm64 | `R_X86_64_SIZE32`, `R_X86_64_SIZE64` | the size of S + A |
 | `TPOFF64`, `DTPOFF64` | 8 bytes: `movabs`'s imm64 (`movabs $x@tpoff`) or data (DWARF's `.quad x@dtpoff`); the importer's and the assembler's only (#1115) | `R_X86_64_TPOFF64`, `R_X86_64_DTPOFF64` | `TPOFF32`'s and `DTPOFF32`'s values in 8 bytes; a shared library refuses `TPOFF64` and takes `DTPOFF64` as its module's offset, as `DTPOFF32` |
@@ -1573,7 +1577,23 @@ cost of the feature, not a throughput improvement. Raw logs remain at
   PIE ("GOT relaxation in every executable"), and its target gets no slot
   from it: the GOT keeps the dynamic symbols' slots (`GLOB_DAT`), those of
   the image's symbols that `GOTPCREL` reads (RELATIVE), and the
-  thread-locals' offsets that initial-exec accesses read.
+  thread-locals' offsets that initial-exec accesses read. A gnu2 TLS
+  descriptor access (`lea x@tlsdesc(%rip), %rax; call *x@tlscall(%rax)`) to
+  the image's own TLS symbol or the linker's `_TLS_MODULE_BASE_` relaxes in
+  an executable to `mov $imm32, %rax; xchg %ax, %ax`, the immediate 0 for the
+  module base and TPOFF for a symbol; a shared library writes a symbol-less
+  `R_X86_64_TLSDESC` with addend 0 for `_TLS_MODULE_BASE_` (a local hidden
+  TLS symbol at the TLS segment's start), and names a dynamic symbol.
+- **Position-dependent executables' canonical PLT entries.** An imported
+  function that a `PC32`, `PC64`, `ABS32`, `ABS32S` or non-writable `ABS64`
+  fixup reaches gets a PLT stub and is exported in `.gnu.hash` as an undefined
+  `.dynsym` symbol whose value is the stub's address and whose size is 0 (and
+  the same in `.symtab`); its GOT slot is `R_X86_64_JUMP_SLOT`, so a PLT
+  lookup skips the executable's own value while other lookups (such as the
+  library's `GLOB_DAT`) bind to the stub. Its non-writable `ABS64` fields hold
+  the stub's address, with no relocation; a writable `ABS64` field takes
+  `R_X86_64_64` against the symbol, and a writable `ABS64` alone needs no
+  canonical entry.
 - **Stubs.** A `CALL` to a dynamic symbol (GCC 13's `crtbeginS.o` calls
   `__cxa_finalize` so, where GCC 16's reads the slot itself) goes to a stub
   in `.plt.got`, `jmp [rip + slot]` and a two-byte nop, GNU ld's form for a
@@ -1736,10 +1756,11 @@ link of the same object runs, and with `--cross-check` as lld's.
   takes it as it takes `CALL_GOT`. A chunk boundary never splits a sequence,
   which starts before its fixup's field.
 - **Prioritized arrays** (`.init_array.N` and `.fini_array.N`, from the
-  priorities table): their atoms go first in their sections, by priority and
-  in id order for equal ones, as GNU ld and lld put them, then the others in
-  id order. The count leaves them out of the buckets, and lane 0 places them
-  after the other lanes' atoms by a stable radix sort.
+  priorities table, N any decimal value with leading zeros ignored): their
+  atoms go first in their sections, by priority and in id order for equal
+  ones, as GNU ld and lld put them, then the unnumbered ones in id order. The
+  count leaves them out of the buckets, and lane 0 places them after the other
+  lanes' atoms by a stable merge sort.
 - **Names:** besides the arrays' bounds and `_GLOBAL_OFFSET_TABLE_`, the
   linker defines the names `libc.a`'s startup looks for: `__ehdr_start` and
   `__executable_start` (the ELF header), `__preinit_array_start` and
@@ -1785,10 +1806,10 @@ programs (one lane, medians of 41 runs):
   kind anyway. The accesses are few: none in the generated programs or in
   hello; the decimal program, which reaches the most, has 47, in five atoms,
   whose 340 fixups the patch takes in 0.89 µs of its 125 µs write.
-- **The arrays' sort** is lane 0's, before the chunks: a stable radix sort of
-  the prioritized entries, three passes of eight bits. The static runtime's
-  2,622 members have two, and a program a few: the priorities program's six
-  take 0.24 µs of its 99.5 µs write.
+- **The arrays' sort** is lane 0's, before the chunks: a stable merge sort of
+  the prioritized entries. The static runtime's 2,622 members have two, and a
+  program a few: the priorities program's six are a few comparisons in its
+  write.
 
 `benchmark-executable` writes the generated programs bound against the
 static runtime as static executables, with the static ones without libc and
@@ -2402,10 +2423,11 @@ pc-relative, the count, and a table of `(initial location, FDE)` pairs from
 the header's address, sorted by initial location, which unwinders search
 (libgcc finds it through `dl_iterate_phdr`). An atom's records must be ones
 the header can index: CIEs of a `z` augmentation with `R`, `P`, `L` or `S`,
-FDE pointers pc-relative `sdata4` (GCC's and clang's for every x86-64 CIE),
-and FDEs that point back to one of the atom's CIEs (eight at most, which a
-compiler's object never reaches), each `pc_begin` a `PC32` fixup's field.
-Other records fail the link (`EXECUTABLE_ERROR_UNWIND`, naming the atom), and
+FDE pointers pc-relative `sdata4` or `sdata8` (the large code model's), and
+FDEs that point back to one of the atom's CIEs (eight at most, which a
+compiler's object never reaches), each `pc_begin` a `PC32` (or `PC64` for
+`sdata8`) fixup's field; the header's table entries remain 32-bit. Other
+records fail the link (`EXECUTABLE_ERROR_UNWIND`, naming the atom), and
 so does an initial location farther from the header than an int32 reaches,
 which GNU ld and lld refuse too.
 
@@ -3402,17 +3424,19 @@ composition or external-linker oracle for the refusal policy.
 #### Foreign COMDAT unwind pruning
 
 `foreign_unwind.c` filters an object's `.eh_frame` while the original
-section ownership is still available. A unique `R_X86_64_PC32` relocation
-at the FDE's initial-address field identifies its original code section.
+section ownership is still available. A unique `R_X86_64_PC32` (or `PC64`)
+relocation at the FDE's initial-address field identifies its original code
+section.
 The selected section-to-atom map decides whether that FDE survives. A
 canonical symbol with the same name in a winning COMDAT group cannot keep
 the losing group's FDE alive. The pass also drops CIEs no retained FDE uses;
 deduplicating compatible live CIEs is a separate pass.
 
 The supported input is DWARF32 CIE version 1 or 3 with `zR`/`zPLR` augmentation
-and the optional signal-frame marker, and PC-relative signed four-byte FDE
-addresses. Personalities and LSDAs can use fixed absolute four/eight-byte
-or PC-relative four-byte pointers, including indirect pointers. Their
+and the optional signal-frame marker, and PC-relative signed four- or
+eight-byte FDE addresses. Personalities and LSDAs can use fixed absolute
+four/eight-byte or PC-relative four-byte pointers, including indirect
+pointers. Their
 relocations follow the owning record; they do not decide code liveness.
 Unsupported encodings, missing or ambiguous ownership, overlapping fields
 and malformed records are refused before the executable is written.
@@ -4915,7 +4939,7 @@ Where the decisions stand:
 | A static executable's IFUNCs and stubs (the writer's count) | the fixups' targets, against tens of IFUNCs | a filter by two hashes in four registers, 16 targets at a time: one hash took a 46th of them for IFUNCs (done: count 1,309 against 1,588 µs for 2.35 million fixups; "The static executable with libc") |
 | Relaxing general- and local-dynamic TLS accesses | a compare and a copy per access | scalar, in the patch's path for the other kinds: the most a test program has is 47 accesses, whose five atoms' patching takes 0.89 µs of a 125 µs write |
 | Every executable's loads and calls through the GOT that relax (the count, and the patch) | which of a link's reads of slots may relax, and which targets need a slot | compares of 64 kinds and addends find the candidates, marked in a bitset of their own that the reduction ANDs with the relaxable symbols 64 at a time (those a symbols' pass finds 64 at a time from the source and type columns, or a PIE's RELATIVE bitset); each is rewritten in the patch's path for the other kinds, a byte or two (done: the count 2.01 against 2.40 ms with gathers of the bitset's words for 180,000 workers; "The static PIE" and "GOT relaxation in every executable") |
-| Ordering prioritized init and fini arrays | a few entries | scalar on lane 0, a stable radix sort: six entries take 0.24 µs of a 99.5 µs write |
+| Ordering prioritized init and fini arrays | a few entries | scalar on lane 0, a stable merge sort: the static runtime has two entries and a program a few |
 | Decompressing foreign objects' zlib debug sections (DEFLATE) | each code's table lookup, which waits for the one before: a stream is one chain | scalar within a stream, the streams over the lanes, costliest first; the fast loop keeps its state in registers, takes up to three literals per refill and leaves codes past 11 bits to a cold function (done: SQLite's shell at `-g`, the DWARF's build 6.84 against 9.68 ms on one lane; "Foreign executables, as built") |
 | Their Adler-32 | arithmetic | 64 bytes at a time, `vpsadbw` for the bytes' sums and `vpdpbusd` for the weighted ones (done; its byte-loop twin was deleted by #2924) |
 | Applying foreign debug relocations | each relocation's symbol, its section's place and the link's symbol | 8 at a time with one gather from a table of what each object's symbols mean, scatters for the fields and compresses for the writer's records, the exact pass for a batch with an `R_X86_64_NONE` or a refused relocation: four dependent gathers per batch were barely faster than the exact pass (1.30 against 1.41 ms), and plain stores in lane order lost to the scatters (done: 0.96 against 1.40 ms for SQLite's uncompressed DWARF). The check's batch takes fields out of order as any others (our own objects' `.rela.debug_info` has one, #4353: 118 ticks a batch one at a time, 28 in the batch), with the last field's end in a register between batches and read from the records (0.971 to 1.006 of the check before on sections of 1 to 4,096 relocations). A rare batch's rules as masks over its lanes lost where it is short (40 ticks against 14 for one relocation and 27 for two, ahead from four), so it stays one at a time |

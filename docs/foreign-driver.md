@@ -148,7 +148,9 @@ non-directory argument is GNU ld's `--just-symbols` form and is refused rather
 than silently reinterpreted. Repeated paths are joined with `:` without expansion.
 Dynamic executable and shared-library output record `DT_RUNPATH` by default;
 `--disable-new-dtags` selects `DT_RPATH`, and `--enable-new-dtags` restores
-RUNPATH. The last dtags option wins. Static output refuses runtime paths.
+RUNPATH. The last dtags option wins. Static executables emit no runtime path tag;
+static PIEs accept the option and may retain the tag in `.dynamic` with no
+interpreter or dynamic loader to interpret it, as GNU ld and lld do.
 See [the linker-option contract](linker-options.md) for the shared writer's
 ownership and validation rules.
 
@@ -194,7 +196,10 @@ lld make of them, where the corpus test below compares it:
 - **Exports:** a definition that a needed library refers to, or a name that
   a library defines and the executable interposes, is exported once at its
   version, in canonical name order; so is a visible definition a
-  `--dynamic-list` names, at no version.
+  `--dynamic-list` names, at no version. A position-dependent executable's
+  imported function reached by address takes a canonical PLT stub, exported
+  as an undefined symbol with the stub's value and size 0 and a `JUMP_SLOT`
+  slot (#5553, #5555).
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as
@@ -342,7 +347,11 @@ definition of default or protected visibility is exported, as lld's `-shared`
 exports them without a version script, and the writer makes the default ones
 preemptible: their calls go through stubs reading GOT slots that the loader
 fills, and their initial-exec, general- and local-dynamic TLS accesses get
-their slots' relocations. A strong reference of default visibility to a name
+their slots' relocations. A gnu2 descriptor access to a static thread-local
+uses the linker-defined local hidden TLS symbol `_TLS_MODULE_BASE_`, whose
+shared library relocation is a symbol-less `R_X86_64_TLSDESC` with addend 0
+and whose executable access relaxes to local-exec (#5579). A strong
+reference of default visibility to a name
 nothing defines is left for the loader to bind (lld's `-z undefs`, its
 default for `-shared`); one of another visibility is refused. `_init` and
 `_fini` give `DT_INIT` and `DT_FINI`. A preemptible IFUNC binds as a dynamic

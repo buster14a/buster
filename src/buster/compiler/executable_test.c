@@ -4980,6 +4980,17 @@ static bool executable_test_bound_conflict(const ExecutableTestDirectory* direct
     return executable_test_report(&tally);
 }
 
+// A numeric priority's decimal value, for checking a stored priority reference.
+static uint64_t executable_test_priority_value(const LinkPriorityRef* priority)
+{
+    uint64_t result = 0;
+    for (uint32_t i = 0; i < priority->length; i += 1)
+    {
+        result = result * 10 + (uint64_t)(priority->digits[i] - '0');
+    }
+    return result;
+}
+
 // A note triggers the atom permutation. Interleave the arrays, leaving two atoms without an explicit
 // priority, so the priority table ends in a partial vector and its values cannot be inferred from its IDs.
 static bool executable_test_bound_priorities(void)
@@ -4987,7 +4998,7 @@ static bool executable_test_bound_priorities(void)
     ExecutableTestTally tally = {
         .check = "section layout with array priorities",
     };
-    static const uint16_t values[] = { 0, 65535, 101, 101, 500, 33, 700, 22, 111, 42, 3, 104, 7, 4, 8, 52, 200, 15, 2048 };
+    static const uint64_t values[] = { 0, 65535, 70000, 101, 101, 500, 33, 700, 22, 111, 42, 3, 104, 7, 4, 8, 52, 200, 15, 2048 };
     const LinkCapacity capacity = {
         .atoms = BUSTER_ARRAY_LENGTH(values) + 1,
         .priorities = BUSTER_ARRAY_LENGTH(values) - 2,
@@ -5018,7 +5029,9 @@ static bool executable_test_bound_priorities(void)
             if (i != 5 && i != 16)
             {
                 const AtomId atom = link->priorities.atom[entry];
-                executable_test_expect(&tally, link->atoms.bytes[atom][0] == i && link->priorities.priority[entry] == values[i],
+                const LinkPriorityRef* priority = &link->priorities.priority[entry];
+                executable_test_expect(&tally, link->atoms.bytes[atom][0] == i && priority->digits != 0 && priority->length != 0 && priority->flags == 0 &&
+                                               executable_test_priority_value(priority) == values[i],
                                        "original atom and priority stay paired", entry);
                 entry += 1;
             }
