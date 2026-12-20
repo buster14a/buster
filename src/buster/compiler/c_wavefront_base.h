@@ -2451,6 +2451,11 @@ struct WfEngine
     // pipelined front end never shares its writes with lowering (#5585). At the tail so no hot field moves.
     uint64_t* enum_const_pool;
     uint32_t enum_const_count;
+    // Current function's implicit `__func__`/`__FUNCTION__`/`__PRETTY_FUNCTION__` array object, created lazily on
+    // first use in the body so functions that never name it emit nothing (at the tail so no hot field moves).
+    uint32_t cur_fn_name_id;
+    uint32_t cur_fn_name_sym;
+    uint32_t cur_fn_name_ty;
 };
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t sig_idx);

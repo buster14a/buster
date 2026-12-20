@@ -118,6 +118,8 @@
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
+# func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, array type and
+# static-initializer semantics of #5561, using defined non-crashing checks only.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -155,6 +157,7 @@ float_init
 fold64
 fold_reloc
 for_scope
+func_name
 gnu_field_designator
 gnu_asm
 hide_chain
@@ -232,6 +235,7 @@ float_init
 fold64
 fold_reloc
 for_scope
+func_name
 gnu_asm
 hide_chain
 init_arith

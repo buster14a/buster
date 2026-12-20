@@ -1805,6 +1805,7 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, 
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, uint8_t* out_cls);
+BUSTER_WF_PRESERVE_TAIL_COLD static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_pos, uint32_t limit, uint32_t top_elems);
 BUSTER_WF_PRESERVE_COLD static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit, uint32_t* out_count);
@@ -5284,6 +5285,81 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
 
 #include <buster/compiler/c_wavefront_c17_cold.c>
 
+// The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
+// spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
+// the function; the object and its array type are cached across inner block scopes so every use names the same array.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id)
+{
+    WfBind result = 0u;
+    if (BUSTER_UNLIKELY(eng->cur_fn_name_id != 0u && id <= eng->ident_count))
+    {
+        const uint32_t len = (uint32_t)eng->ident_str_len[id];
+        const uint8_t* ref = NULL;
+        if (len == 8u)
+        {
+            ref = (const uint8_t*)"__func__";
+        }
+        else if (len == 12u)
+        {
+            ref = (const uint8_t*)"__FUNCTION__";
+        }
+        else if (len == 19u)
+        {
+            ref = (const uint8_t*)"__PRETTY_FUNCTION__";
+        }
+        if (ref != NULL && memcmp(wf_ident_ptr(eng, id), ref, len) == 0)
+        {
+            if (eng->cur_fn_name_sym == 0u)
+            {
+                const uint32_t fn_id = eng->cur_fn_name_id;
+                const uint32_t flen = (uint32_t)eng->ident_str_len[fn_id];
+                const uint8_t* const fn_nm = wf_ident_ptr(eng, fn_id);
+                const uint32_t roff = eng->rodata_used;
+                if ((uint64_t)roff + (uint64_t)flen + 1u > (uint64_t)eng->rodata_cap)
+                {
+                    wf_fail_cold(eng, "rodata buffer capacity exceeded");
+                }
+                else
+                {
+                    memcpy(eng->rodata + roff, fn_nm, flen);
+                    eng->rodata[roff + flen] = 0u;
+                    eng->rodata_used = roff + flen + 1u;
+                    const uint32_t ty = wf_make_array_type_cold(eng, wf_ty_scalar(0u, false), flen + 1u);
+                    if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
+                    {
+                        (void)wf_grow_syms_cold(eng);
+                    }
+                    if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
+                    {
+                        wf_fail_cold(eng, "symbol table capacity exceeded");
+                    }
+                    else
+                    {
+                        const uint32_t sym = eng->sym_count++;
+                        eng->syms[sym] = (WfObjSym){
+                            .name_off = (BUSTER_WF_IDENT_SRC_BIT | id),
+                            .value = roff,
+                            .size = flen + 1u,
+                            .shndx = BUSTER_WF_SH_RODATA,
+                            .bind = STB_LOCAL,
+                            .type = STT_OBJECT,
+                        };
+                        eng->local_sym_count += 1u;
+                        eng->cur_fn_name_sym = sym;
+                        eng->cur_fn_name_ty = ty;
+                    }
+                }
+            }
+            if (eng->cur_fn_name_sym != 0u)
+            {
+                result = wf_bind_sym(WF_SYM_GLOBAL_RODATA, eng->cur_fn_name_ty) | ((uint64_t)eng->cur_fn_name_sym << 32);
+            }
+        }
+    }
+    return result;
+}
+
 // Reduces `c ? t : f` when an arm is passed by address (wf_ty_tern_in_memory). saved holds the end label, the true
 // arm's type and its register, which holds its address or, for a scalar arm, its value. The result's address ends in
 // that register on both paths; a true arm not in the result's form is converted in a stub the false arm jumps over.
@@ -5689,7 +5765,11 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
         }
         else if (k == WF_TOK_IDENT)
         {
-            const WfBind b = eng->binds[d];
+            WfBind b = eng->binds[d];
+            if (BUSTER_UNLIKELY(b == 0u))
+            {
+                b = wf_func_name_bind_cold(eng, d);
+            }
             if (wf_bind_is_fast(b))
             {
                 result = b;
@@ -12996,7 +13076,11 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         {
             if (fk0 == WF_TOK_IDENT)
             {
-                const WfBind b = eng->binds[datas[fs]];
+                WfBind b = eng->binds[datas[fs]];
+                if (BUSTER_UNLIKELY(b == 0u))
+                {
+                    b = wf_func_name_bind_cold(eng, datas[fs]);
+                }
                 ty = (wf_bind_sym_kind(b) == WF_SYM_FUNC)
                          ? wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b))
                          : wf_val_type(b);
@@ -13033,7 +13117,11 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             if (is + 1u == ie && kinds[is] == WF_TOK_IDENT)
             {
-                const WfBind b = eng->binds[datas[is]];
+                WfBind b = eng->binds[datas[is]];
+                if (BUSTER_UNLIKELY(b == 0u))
+                {
+                    b = wf_func_name_bind_cold(eng, datas[is]);
+                }
                 const uint32_t bty = (wf_bind_sym_kind(b) == WF_SYM_FUNC)
                                          ? wf_ty_fnptr_sig_cold(eng, wf_val_type(b), wf_bind_fn_sig(b))
                                          : wf_val_type(b);
@@ -13058,7 +13146,12 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         else if (fk0 == WF_TOK_IDENT && kinds[fs + 1u] == WF_TOK_LBRACKET && kinds[fe - 1u] == WF_TOK_RBRACKET &&
                  fs + 4u == fe && (kinds[fs + 2u] == WF_TOK_INT || kinds[fs + 2u] == WF_TOK_IDENT))
         {
-            const uint32_t bty = wf_val_type(eng->binds[datas[fs]]);
+            WfBind b = eng->binds[datas[fs]];
+            if (BUSTER_UNLIKELY(b == 0u))
+            {
+                b = wf_func_name_bind_cold(eng, datas[fs]);
+            }
+            const uint32_t bty = wf_val_type(b);
             ty = wf_ty_is_vector(eng, bty) ? wf_vec_elem_ty(eng, bty) : wf_ty_deref_ext(eng, bty);
             fast_done = true;
         }
@@ -13575,7 +13668,11 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
             else if (kinds[cur_s] == WF_TOK_IDENT)
             {
-                const WfBind b = eng->binds[datas[cur_s]];
+                WfBind b = eng->binds[datas[cur_s]];
+                if (BUSTER_UNLIKELY(b == 0u))
+                {
+                    b = wf_func_name_bind_cold(eng, datas[cur_s]);
+                }
                 const uint32_t sk = wf_bind_sym_kind(b);
                 post_start = cur_s + 1u;
                 if (sk == WF_SYM_FUNC)
@@ -16900,7 +16997,11 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
                 if (p < limit && kinds[p] == WF_TOK_IDENT)
                 {
                     const uint32_t id = datas[p];
-                    const WfBind b = eng->binds[id];
+                    WfBind b = eng->binds[id];
+                    if (BUSTER_UNLIKELY(b == 0u))
+                    {
+                        b = wf_func_name_bind_cold(eng, id);
+                    }
                     const uint32_t bk = wf_bind_sym_kind(b);
                     const bool is_sym_ref = is_addr || bk == WF_SYM_FUNC ||
                                             (bk >= WF_SYM_GLOBAL_DATA && bk <= WF_SYM_GLOBAL_BSS) ||
@@ -23794,6 +23895,8 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     const uint32_t fn_start_lbl = eng->label_count++;
     eng->undo_count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
+    eng->cur_fn_name_id = fn_id;
+    eng->cur_fn_name_sym = 0u;
     if (BUSTER_UNLIKELY(eng->fn_pad0 != 0u))
     {
         eng->goto_label_count = 0u;
@@ -23941,6 +24044,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     {
         wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
     }
+    eng->cur_fn_name_id = 0u;
 
     const uint32_t ep_used_callee = eng->fn_used_callee;
     if (BUSTER_UNLIKELY(eng->fn_next_slot > 0 || eng->fn_next_slot <= -(int32_t)(BUSTER_WF_OBJ_LIMIT - 16u)))
