@@ -85,6 +85,8 @@
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
+# prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -96,6 +98,7 @@ array_param
 brace_depth
 call_abi
 callee_save
+case_range
 char_const
 char_const_crlf
 char_residual
@@ -130,6 +133,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 pragma_pack_body
+prefetch
 scalar_excess
 splice_skip
 splice_skip_crlf
