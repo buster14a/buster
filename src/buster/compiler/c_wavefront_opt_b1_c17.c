@@ -1712,7 +1712,7 @@ static bool wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id, WfB1Val* out_v)
         else if (wf_bind_is_enum_const(bv))
         {
             const uint32_t idx = wf_bind_enum_index(bv);
-            const int64_t val = idx < eng->i64_count ? (int64_t)eng->i64_pool[idx] : 0;
+            const int64_t val = idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0;
             *out_v = wf_b1_make_imm_i(val, wf_val_type(bv));
         }
         else if (bk == WF_SYM_FUNC)

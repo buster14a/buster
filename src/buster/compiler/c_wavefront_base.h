@@ -193,6 +193,7 @@ __asm__(
 #define BUSTER_WF_MAX_RELOCS 524288u
 #define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_MAX_I64_POOL 131072u
+#define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
 #define BUSTER_WF_MAX_F64_POOL 32768u
 #define BUSTER_WF_MAX_LABELS 32768u
 #define BUSTER_WF_MAX_RAW_RELOCS 512u
@@ -1128,7 +1129,7 @@ static inline uint32_t wf_bind_sym_kind(WfBind b)
 }
 
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
-// constants stay packed as fast immediates instead. The index names an entry of eng->i64_pool.
+// constants stay packed as fast immediates instead. The index names an entry of eng->enum_const_pool.
 static inline WfBind wf_bind_enum_const(uint32_t index, uint32_t type)
 {
     return (uint64_t)WF_SYM_ENUM_CONST | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8) | ((uint64_t)index << 32);
@@ -2423,6 +2424,10 @@ struct WfEngine
 #endif
     // Local struct/union/enum tag bindings and their lexical scopes (at the tail so no hot field moves).
     WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
+    // Lowering-only 64-bit enumeration constant values, separate from the front-end's literal i64_pool so a
+    // pipelined front end never shares its writes with lowering (#5585). At the tail so no hot field moves.
+    uint64_t* enum_const_pool;
+    uint32_t enum_const_count;
 };
 
 #if BUSTER_WF_OPT
@@ -3730,6 +3735,7 @@ struct WfPreScalars
     uint32_t pp_tmpl_used;
     uint32_t pp_bc_used;
     uint32_t i64_count;
+    uint32_t enum_const_count;
     uint32_t f64_count;
     uint32_t struct_count;
     uint32_t struct_field_count;

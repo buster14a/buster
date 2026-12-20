@@ -180,9 +180,9 @@ static bool wf_bind_enum_i64_cold(const WfEngine* eng, WfBind b, int64_t* out)
 {
     bool ok = false;
     const uint32_t idx = wf_bind_enum_index(b);
-    if (idx < eng->i64_count)
+    if (idx < eng->enum_const_count)
     {
-        *out = (int64_t)eng->i64_pool[idx];
+        *out = (int64_t)eng->enum_const_pool[idx];
         ok = true;
     }
     return ok;
@@ -2237,7 +2237,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     const uint32_t idx = wf_bind_enum_index(b);
                     vty = wf_const_class(wf_val_type(b));
-                    vtop = (idx < eng->i64_count) ? (int64_t)eng->i64_pool[idx] : 0;
+                    vtop = (idx < eng->enum_const_count) ? (int64_t)eng->enum_const_pool[idx] : 0;
                     vtop = wf_const_norm(vtop, vty);
                 }
                 else if (wf_val_is_imm(b))
@@ -2584,7 +2584,7 @@ static inline uint64_t wf_enum_bind_bits(const WfEngine* eng, WfBind b)
     if (wf_bind_is_enum_const(b))
     {
         const uint32_t idx = wf_bind_enum_index(b);
-        result = idx < eng->i64_count ? eng->i64_pool[idx] : 0u;
+        result = idx < eng->enum_const_count ? eng->enum_const_pool[idx] : 0u;
     }
     else if (wf_val_is_imm(b))
     {
@@ -2610,30 +2610,27 @@ static WfBind wf_enum_new_pool_bind(WfEngine* eng, uint32_t type, uint64_t bits,
     if (wf_bind_is_enum_const(reuse))
     {
         const uint32_t old_idx = wf_bind_enum_index(reuse);
-        if (old_idx < eng->i64_count)
+        if (old_idx < eng->enum_const_count)
         {
             idx = old_idx;
             found = true;
         }
     }
-    const bool in_range = found || eng->i64_count < BUSTER_WF_MAX_I64_POOL;
+    const bool in_range = found || eng->enum_const_count < BUSTER_WF_MAX_ENUM_POOL;
     if (!found)
     {
         if (in_range)
         {
-            idx = eng->i64_count++;
+            idx = eng->enum_const_count++;
         }
         else
         {
-            wf_fail_cold(eng, "64-bit integer literal pool exhausted");
+            wf_fail_cold(eng, "64-bit enumeration constant pool exhausted");
         }
     }
     if (in_range)
     {
-        eng->i64_pool[idx] = bits;
-        eng->i64_type[idx] = type;
-        eng->i64_is_ll[idx] = 0u;
-        eng->i64_src[idx] = 0u;
+        eng->enum_const_pool[idx] = bits;
     }
     result = wf_bind_enum_const(idx, type);
     return result;
@@ -5687,7 +5684,7 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                 if (BUSTER_UNLIKELY(bk == WF_SYM_ENUM_CONST))
                 {
                     const uint32_t idx = wf_bind_enum_index(b);
-                    const uint64_t val = idx < eng->i64_count ? eng->i64_pool[idx] : 0u;
+                    const uint64_t val = idx < eng->enum_const_count ? eng->enum_const_pool[idx] : 0u;
                     result = wf_pack_or_emit_i64(eng, wf_val_type(b), val, scratch_reg);
                     done = true;
                 }
@@ -16105,7 +16102,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                 {
                     const uint8_t op = kinds[q];
                     const uint32_t prec = (op == WF_TOK_STAR || op == WF_TOK_SLASH || op == WF_TOK_PERCENT) ? 2u : 1u;
-                    while (osp > 0u)
+                    while (osp > 0u && vsp >= 2u)
                     {
                         const uint8_t top = ops[osp - 1u];
                         const uint32_t top_prec =
@@ -16118,8 +16115,15 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                         vsp -= 1u;
                         vals[vsp - 1u] = wf_float_val_binop(top, vals[vsp - 1u], vals[vsp]);
                     }
-                    ops[osp++] = op;
-                    q += 1u;
+                    if (osp < 8u)
+                    {
+                        ops[osp++] = op;
+                        q += 1u;
+                    }
+                    else
+                    {
+                        more = false;
+                    }
                 }
                 else
                 {
@@ -16127,7 +16131,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                 }
             }
         }
-        while (osp > 0u)
+        while (osp > 0u && vsp >= 2u)
         {
             const uint8_t top = ops[--osp];
             vsp -= 1u;
