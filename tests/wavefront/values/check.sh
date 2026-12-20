@@ -111,6 +111,8 @@
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
+# long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
+# global/static/local initializers and prototyped calls, at every tile target too.
 # bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 # pointer target or bit-field to 0 or 1 (#5563, #5593).
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
@@ -169,6 +171,7 @@ line_marker
 lit_prefix
 literals
 local_init
+long_double
 macro_nest
 memb_sat
 narrow_cast
@@ -242,6 +245,7 @@ line
 line_marker
 lit_prefix
 local_init
+long_double
 macro_nest
 narrow_cast
 nested_regs
@@ -1264,6 +1268,65 @@ EOF
         implicit_bad=$((implicit_bad + 1))
     fi
 done
+# Long double literals in a shared header survive header recording/replay in one batch and match cold compiles (#5559).
+ld_hdr="$out/ld_hdr"
+mkdir -p "$ld_hdr/batch" "$ld_hdr/ref"
+cat > "$ld_hdr/ld_hdr.h" <<'EOF'
+#ifndef LD_HDR_H
+#define LD_HDR_H
+#define LD_HDR_VALUE 0.1L
+static inline long double ld_hdr_mix(long double x) { return x + LD_HDR_VALUE * 3; }
+#endif
+EOF
+cat > "$ld_hdr/ld_hdr_a.c" <<'EOF'
+#include "ld_hdr.h"
+long double ldh_a(void) { return ld_hdr_mix(1.0L / 3); }
+EOF
+cat > "$ld_hdr/ld_hdr_b.c" <<'EOF'
+#include "ld_hdr.h"
+long double ldh_b(void) { return ld_hdr_mix(1e4000L); }
+long double ldh_c(void) { return 3.141592653589793238462643383279502884L; }
+EOF
+cat > "$ld_hdr/ld_hdr_main.c" <<'EOF'
+#include <stdio.h>
+long double ldh_a(void);
+long double ldh_b(void);
+long double ldh_c(void);
+int main(void)
+{
+    printf("%La %La %La\n", ldh_a(), ldh_b(), ldh_c());
+    return 0;
+}
+EOF
+if (cd "$ld_hdr/batch" && "$cc" -c -w -I"$ld_hdr" "$ld_hdr/ld_hdr_a.c" "$ld_hdr/ld_hdr_b.c"); then
+    for tu in ld_hdr_a ld_hdr_b; do
+        if ! "$cc" -c -w -I"$ld_hdr" "$ld_hdr/$tu.c" -o "$ld_hdr/$tu.cold.o"; then
+            echo "long_double header: cold $tu compile failed"
+            bad=$((bad + 1))
+        elif ! cmp -s "$ld_hdr/batch/$tu.o" "$ld_hdr/$tu.cold.o"; then
+            echo "long_double header: batch $tu.o differs from its cold compile"
+            bad=$((bad + 1))
+        fi
+    done
+    "$clang" -w -c "$ld_hdr/ld_hdr_main.c" -o "$ld_hdr/ld_hdr_main.o"
+    if "$clang" -pthread "$ld_hdr/ld_hdr_main.o" "$ld_hdr/batch/ld_hdr_a.o" "$ld_hdr/batch/ld_hdr_b.o" -o "$ld_hdr/run-wf" &&
+       "$ld_hdr/run-wf" > "$ld_hdr/wf.txt"; then
+        "$clang" -O0 -w -I"$ld_hdr" -c "$ld_hdr/ld_hdr_a.c" -o "$ld_hdr/ref/ld_hdr_a.o"
+        "$clang" -O0 -w -I"$ld_hdr" -c "$ld_hdr/ld_hdr_b.c" -o "$ld_hdr/ref/ld_hdr_b.o"
+        "$clang" -pthread "$ld_hdr/ld_hdr_main.o" "$ld_hdr/ref/ld_hdr_a.o" "$ld_hdr/ref/ld_hdr_b.o" -o "$ld_hdr/run-ref"
+        if ! "$ld_hdr/run-ref" > "$ld_hdr/ref.txt" || ! cmp -s "$ld_hdr/ref.txt" "$ld_hdr/wf.txt"; then
+            echo "long_double header: values differ from clang's"
+            diff "$ld_hdr/ref.txt" "$ld_hdr/wf.txt" | head -10 || true
+            bad=$((bad + 1))
+        fi
+    else
+        echo "long_double header: wavefront build or run failed"
+        bad=$((bad + 1))
+    fi
+else
+    echo "long_double header: batch compile failed"
+    bad=$((bad + 1))
+fi
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do
     (

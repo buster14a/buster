@@ -2377,7 +2377,11 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
                                         break;
                                     }
                                     const uint32_t fi = rec->f64_count++;
-                                    rec->f64s[fi] = (WfHdrF64Lit){ .bits = eng->f64_pool[d], .is_f32 = eng->f64_is_f32[d] };
+                                    rec->f64s[fi] = (WfHdrF64Lit){
+                                        .bits = eng->f64_pool[d],
+                                        .kind = eng->f64_kind[d],
+                                        .ld_hi = eng->f64_ld_hi[d],
+                                    };
                                     rec->has_float = true;
                                     rtd[idx] = fi;
                                 }
@@ -5225,7 +5229,8 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         const WfHdrF64Lit flt = pool->f64s[v->f64_start + i];
         const uint32_t dst = eng->f64_count++;
         eng->f64_pool[dst] = flt.bits;
-        eng->f64_is_f32[dst] = flt.is_f32;
+        eng->f64_kind[dst] = flt.kind;
+        eng->f64_ld_hi[dst] = flt.ld_hi;
         eng->f64_src[dst] = 0u;
     }
     if (v->has_float != 0u)
@@ -5783,9 +5788,11 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
         const uint32_t cl = nlen < 90u ? nlen : 90u;
         memcpy(tmp, buf, cl);
         tmp[cl] = '\0';
-        char* endp = NULL;
-        const double dv = wf_parse_double(tmp, &endp);
-        const uint32_t consumed = endp != NULL ? (uint32_t)(endp - tmp) : 0u;
+        uint64_t bits = 0u;
+        uint8_t kind = WF_FLOAT_LIT_DOUBLE;
+        uint16_t hi = 0u;
+        uint32_t consumed = 0u;
+        wf_parse_float_literal(tmp, cl, &bits, &kind, &hi, &consumed);
         const bool valid_flt_suffix = (consumed == cl) ||
                                       (consumed + 1u == cl && (tmp[consumed] == 'f' || tmp[consumed] == 'F' || tmp[consumed] == 'l' || tmp[consumed] == 'L'));
         if (valid_flt_suffix)
@@ -5798,22 +5805,10 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             }
             else
             {
-                const bool is_f32 = (consumed + 1u == cl && (tmp[consumed] == 'f' || tmp[consumed] == 'F'));
-                uint64_t bits = 0u;
-                if (is_f32)
-                {
-                    const float fv = (float)dv;
-                    uint32_t fb = 0u;
-                    memcpy(&fb, &fv, 4u);
-                    bits = (uint64_t)fb;
-                }
-                else
-                {
-                    memcpy(&bits, &dv, 8u);
-                }
                 const uint32_t fid = eng->f64_count++;
                 eng->f64_pool[fid] = bits;
-                eng->f64_is_f32[fid] = is_f32 ? 1u : 0u;
+                eng->f64_kind[fid] = kind;
+                eng->f64_ld_hi[fid] = hi;
                 eng->f64_src[fid] = 0u;
                 const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf, nlen, src_off);
                 if (off != UINT32_MAX)
@@ -6560,19 +6555,29 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                 {
                     if (k == WF_TOK_FLOAT && t->data < eng->f64_count)
                     {
-                        double dv = 0.0;
-                        if (eng->f64_is_f32[t->data])
+                        const uint8_t kind = eng->f64_kind[t->data];
+                        int w = 0;
+                        if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
                         {
-                            float fv = 0.0f;
-                            uint32_t fb = (uint32_t)eng->f64_pool[t->data];
-                            memcpy(&fv, &fb, 4u);
-                            dv = (double)fv;
+                            const long double lv = wf_f64_literal_ldouble(eng, t->data);
+                            w = snprintf((char*)dst, cap, "%.21Lg", lv);
                         }
                         else
                         {
-                            memcpy(&dv, &eng->f64_pool[t->data], 8u);
+                            double dv = 0.0;
+                            if (kind == WF_FLOAT_LIT_FLOAT)
+                            {
+                                float fv = 0.0f;
+                                uint32_t fb = (uint32_t)eng->f64_pool[t->data];
+                                memcpy(&fv, &fb, 4u);
+                                dv = (double)fv;
+                            }
+                            else
+                            {
+                                memcpy(&dv, &eng->f64_pool[t->data], 8u);
+                            }
+                            w = snprintf((char*)dst, cap, "%.17g", dv);
                         }
-                        int w = snprintf((char*)dst, cap, "%.17g", dv);
                         result = w > 0 ? ((uint32_t)w < cap ? (uint32_t)w : cap - 1u) : 0u;
                     }
                     else
@@ -19782,7 +19787,8 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                             const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
                             const uint32_t dst = eng->f64_count++;
                             eng->f64_pool[dst] = flt.bits;
-                            eng->f64_is_f32[dst] = flt.is_f32;
+                            eng->f64_kind[dst] = flt.kind;
+                            eng->f64_ld_hi[dst] = flt.ld_hi;
                             eng->f64_src[dst] = 0u;
                         }
                         uint32_t lit_off = 0u;
@@ -20068,7 +20074,8 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
                                 {
                                     pool->tmpl_f64s[dst_f64 + wf64] = (WfHdrF64Lit){
                                         .bits = eng->f64_pool[d],
-                                        .is_f32 = eng->f64_is_f32[d],
+                                        .kind = eng->f64_kind[d],
+                                        .ld_hi = eng->f64_ld_hi[d],
                                     };
                                     d = wf64++;
                                 }
@@ -20240,7 +20247,8 @@ static bool wf_pp_batch_va_lookup_cold(
                                     const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
                                     const uint32_t dst = eng->f64_count++;
                                     eng->f64_pool[dst] = flt.bits;
-                                    eng->f64_is_f32[dst] = flt.is_f32;
+                                    eng->f64_kind[dst] = flt.kind;
+                                    eng->f64_ld_hi[dst] = flt.ld_hi;
                                 }
                                 uint32_t lit_off = 0u;
                                 if (lit_len > 0u)
@@ -20455,7 +20463,8 @@ static void wf_pp_batch_va_store_cold(
                             {
                                 pool->tmpl_f64s[dst_f64 + wf64] = (WfHdrF64Lit){
                                     .bits = eng->f64_pool[d],
-                                    .is_f32 = eng->f64_is_f32[d],
+                                    .kind = eng->f64_kind[d],
+                                    .ld_hi = eng->f64_ld_hi[d],
                                 };
                                 d = wf64++;
                             }
@@ -25274,20 +25283,22 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         "__DBL_HAS_DENORM__ 1",
         "__DBL_HAS_INFINITY__ 1",
         "__DBL_HAS_QUIET_NAN__ 1",
-        "__LDBL_MANT_DIG__ 53",
-        "__LDBL_DIG__ 15",
-        "__LDBL_MIN_EXP__ (-1021)",
-        "__LDBL_MIN_10_EXP__ (-307)",
-        "__LDBL_MAX_EXP__ 1024",
-        "__LDBL_MAX_10_EXP__ 308",
-        "__LDBL_MAX__ 1.7976931348623157e+308",
-        "__LDBL_MIN__ 2.2250738585072014e-308",
-        "__LDBL_EPSILON__ 2.2204460492503131e-16",
-        "__LDBL_DENORM_MIN__ 4.9406564584124654e-324",
+        "__LDBL_MANT_DIG__ 64",
+        "__LDBL_DIG__ 18",
+        "__LDBL_MIN_EXP__ (-16381)",
+        "__LDBL_MIN_10_EXP__ (-4931)",
+        "__LDBL_MAX_EXP__ 16384",
+        "__LDBL_MAX_10_EXP__ 4932",
+        "__LDBL_MAX__ 1.18973149535723176502e+4932L",
+        "__LDBL_NORM_MAX__ 1.18973149535723176502e+4932L",
+        "__LDBL_MIN__ 3.36210314311209350626e-4932L",
+        "__LDBL_EPSILON__ 1.08420217248550443401e-19L",
+        "__LDBL_DENORM_MIN__ 3.64519953188247460253e-4951L",
         "__LDBL_HAS_DENORM__ 1",
         "__LDBL_HAS_INFINITY__ 1",
         "__LDBL_HAS_QUIET_NAN__ 1",
-        "__DECIMAL_DIG__ 17",
+        "__LDBL_DECIMAL_DIG__ 21",
+        "__DECIMAL_DIG__ __LDBL_DECIMAL_DIG__",
         "__FLT_EVAL_METHOD__ 0",
         "__ATOMIC_RELAXED 0",
         "__ATOMIC_CONSUME 1",

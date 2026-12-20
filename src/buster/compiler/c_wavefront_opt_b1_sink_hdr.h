@@ -23,6 +23,7 @@ enum WfB1ValKind
     WF_B1_V_BF_VAR = 9,
     WF_B1_V_FN_SYM = 10,
     WF_B1_V_SSA_I1 = 11,
+    WF_B1_V_IMM_F80 = 12,
 };
 
 typedef struct WfB1Val WfB1Val;

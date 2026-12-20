@@ -3185,7 +3185,7 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
         else if (k == WF_TOK_FLOAT)
         {
             const uint32_t fid = datas[i++];
-            aty = wf_ty_float(!(fid < eng->f64_count && eng->f64_is_f32[fid] != 0u));
+            aty = wf_f64_literal_type(eng, fid);
             is_atom = true;
         }
         else if (k == WF_TOK_STR)
