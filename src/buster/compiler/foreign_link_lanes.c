@@ -1938,6 +1938,9 @@ static void foreign_link_lane(void* argument)
                 marked_any = 1;
             }
         }
+        // The library and dynamic-list passes marked names on every lane; synchronize before each lane reads and
+        // updates its own slice of the mark array.
+        lane_sync();
         if (build->options.export_dynamic)
         {
             // -E: this lane's names a regular object defines, as the exact finish marks them.
