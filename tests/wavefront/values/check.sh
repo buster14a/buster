@@ -55,6 +55,8 @@
 # the engine's own (#5450).
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
+# bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
+# to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
 # expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
 # casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
 # one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
@@ -97,6 +99,7 @@ trap 'rm -rf "$out"' EXIT
 units="
 anon_member
 array_param
+bitfield_promote
 brace_depth
 call_abi
 callee_save
@@ -165,6 +168,7 @@ zero_fill
 "
 tiled="
 array_param
+bitfield_promote
 brace_depth
 call_abi
 callee_save

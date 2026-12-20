@@ -454,6 +454,22 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint3
     return wf_ty_is_bitfield(t) ? (t & 7u) : t;
 }
 
+// The integer-promoted type of a bit-field value (C17 6.3.1.1p2): a field of at most 31 value bits fits in int and
+// promotes to signed int; a 32-bit unsigned field stays unsigned int. Wider fields keep their base type.
+static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield(uint32_t t)
+{
+    uint32_t result = wf_ty_strip_bitfield(t);
+    if (BUSTER_UNLIKELY(wf_ty_is_bitfield(t)))
+    {
+        const uint32_t width = wf_ty_bf_width(t);
+        if (width <= 32u)
+        {
+            result = wf_ty_scalar(2u, width == 32u && (result & BUSTER_WF_TY_UNSIGNED) != 0u);
+        }
+    }
+    return result;
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
 {
     return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u
