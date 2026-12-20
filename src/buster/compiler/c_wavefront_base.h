@@ -594,7 +594,22 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_ptr(uint32_t base, u
 {
     uint32_t result;
     BUSTER_UNUSED(pointee_size);
-    if (wf_ty_is_fnptr(base))
+    if (BUSTER_LIKELY((base & ~(3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT)) == 0u))
+    {
+        // Plain scalar/float/ldouble target: one pointer level, no fnptr/aggregate/array payload to merge.
+        result = 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) |
+                 (base & (3u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT)) |
+                 ((base & 3u) << BUSTER_WF_TY_PELEM_SHIFT) |
+                 ((base & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u);
+    }
+    else if (BUSTER_LIKELY((base & ~(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK)) == 0u &&
+                           (base & BUSTER_WF_TY_STRUCT) != 0u))
+    {
+        // Plain struct or union target: pointer retains its identifier and adds one indirection level.
+        result = 3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT) |
+                 (base & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
+    }
+    else if (wf_ty_is_fnptr(base))
     {
         // Encode extra pointer indirection to a fnptr in bits [0:1] (3=direct fnptr, 2=fnptr*, 1=fnptr**, 0=fnptr***)
         // so `T* (*)(...)` (ptr_depth=2, lo=3) NEVER collides with `T (**)(...)` (ptr_depth=1, lo=2)!

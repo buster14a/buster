@@ -26526,6 +26526,20 @@ static uint32_t wf_parse_fn_params_cold(
 }
 
 BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_parse_fnptr_fallback_cold(
+    WfEngine* eng, uint32_t ret_ty, uint32_t first, uint32_t count)
+{
+    uint32_t ids[BUSTER_WF_MAX_PARAMS];
+    uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+    WfFnParamRes pr = {
+        .dst_pids = ids,
+        .dst_ptys = ptys,
+    };
+    (void)wf_parse_fn_params_cold(eng, first, count, ret_ty, &pr);
+    return wf_ty_fnptr_from_params_cold(eng, ret_ty, ptys, pr.nparams, pr.is_variadic);
+}
+
+BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_parse_fnptr_type_cold(
     WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next)
 {
@@ -26536,14 +26550,149 @@ static uint32_t wf_parse_fnptr_type_cold(
     const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lp + 1u, limit, pd);
     if (BUSTER_LIKELY(rp < limit && kinds[rp] == WF_TOK_RPAREN))
     {
-        uint32_t ids[BUSTER_WF_MAX_PARAMS];
+        const uint32_t* const datas = tile->data;
+        const uint32_t first = lp + 1u;
+        const uint32_t count = rp + 1u;
         uint32_t ptys[BUSTER_WF_MAX_PARAMS];
-        WfFnParamRes pr = {
-            .dst_pids = ids,
-            .dst_ptys = ptys,
-        };
-        (void)wf_parse_fn_params_cold(eng, lp + 1u, rp + 1u, ret_ty, &pr);
-        result = wf_ty_fnptr_from_params_cold(eng, ret_ty, ptys, pr.nparams, pr.is_variadic);
+        uint32_t nparams = 0u;
+        bool is_variadic = false;
+        bool ok = true;
+        uint32_t p = first;
+        for (;;)
+        {
+            if (BUSTER_UNLIKELY(p >= count))
+            {
+                ok = false;
+                break;
+            }
+            const uint8_t pk0 = kinds[p];
+            if (pk0 == WF_TOK_RPAREN)
+            {
+                p += 1u;
+                break;
+            }
+            const uint8_t pk1 = kinds[p + 1u];
+            if (pk0 == WF_TOK_KW_VOID && pk1 == WF_TOK_RPAREN)
+            {
+                p += 2u;
+                break;
+            }
+            if (BUSTER_UNLIKELY(pk0 == WF_TOK_DOT && p + 2u < count && pk1 == WF_TOK_DOT &&
+                                 kinds[p + 2u] == WF_TOK_DOT))
+            {
+                is_variadic = true;
+                p += 3u;
+                if (p < count && kinds[p] == WF_TOK_RPAREN)
+                {
+                    p += 1u;
+                }
+                break;
+            }
+            uint32_t q = (pk0 == WF_TOK_KW_CONST) ? (p + 1u) : p;
+            const uint8_t bk = kinds[q];
+            uint32_t pty = 0u;
+            bool f_ok = false;
+            if (bk == WF_TOK_IDENT)
+            {
+                const WfBind tb = eng->binds[datas[q]];
+                if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF))
+                {
+                    pty = wf_val_type(tb);
+                    q += 1u;
+                    f_ok = true;
+                }
+            }
+            else if ((uint32_t)(bk - WF_TOK_KW_VOID) <= 4u || bk == WF_TOK_KW_DOUBLE ||
+                     bk == WF_TOK_KW_FLOAT || bk == WF_TOK_KW_BOOL)
+            {
+                static const uint32_t wf_fp_prim5[5] = {
+                    BUSTER_WF_TY_VOID, 0u, 1u, 2u, 3u,
+                };
+                if (bk <= WF_TOK_KW_LONG)
+                {
+                    pty = wf_fp_prim5[bk - WF_TOK_KW_VOID];
+                }
+                else if (bk == WF_TOK_KW_DOUBLE)
+                {
+                    pty = wf_ty_float(true);
+                }
+                else if (bk == WF_TOK_KW_FLOAT)
+                {
+                    pty = wf_ty_float(false);
+                }
+                else
+                {
+                    pty = wf_ty_bool();
+                }
+                q += 1u;
+                f_ok = true;
+            }
+            else if (bk == WF_TOK_KW_UNSIGNED && (uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR) <= 3u)
+            {
+                pty = wf_ty_scalar((uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR), true);
+                q += 2u;
+                f_ok = true;
+            }
+            else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
+            {
+                const uint32_t sid = eng->tag_struct_id[datas[q + 1u]];
+                if (sid != 0u)
+                {
+                    pty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
+                    q += 2u;
+                    f_ok = true;
+                }
+            }
+            if (BUSTER_UNLIKELY(!f_ok))
+            {
+                ok = false;
+                break;
+            }
+            uint32_t stars = 0u;
+            while (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST ||
+                   kinds[q] == WF_TOK_KW_RESTRICT || kinds[q] == WF_TOK_KW_VOLATILE)
+            {
+                if (kinds[q] == WF_TOK_STAR)
+                {
+                    pty = wf_ty_ptr(pty, 0u);
+                    stars += 1u;
+                }
+                q += 1u;
+            }
+            const bool named = (kinds[q] == WF_TOK_IDENT);
+            const uint32_t end = named ? (q + 1u) : q;
+            const uint8_t sep = kinds[end];
+            if (BUSTER_UNLIKELY((sep != WF_TOK_COMMA && sep != WF_TOK_RPAREN) ||
+                                (bk == WF_TOK_KW_VOID && stars == 0u)))
+            {
+                ok = false;
+                break;
+            }
+            if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u))
+            {
+                pty = wf_ty_decay_array(eng, pty);
+            }
+            if (BUSTER_UNLIKELY(nparams >= BUSTER_WF_MAX_PARAMS))
+            {
+                ok = false;
+                break;
+            }
+            ptys[nparams++] = pty;
+            p = end + 1u;
+            if (sep == WF_TOK_COMMA)
+            {
+                continue;
+            }
+            break;
+        }
+        if (BUSTER_UNLIKELY(!ok || p != count))
+        {
+            result = wf_parse_fnptr_fallback_cold(eng, ret_ty, first, count);
+        }
+        else
+        {
+            result = wf_ty_fnptr_from_params_cold(eng, ret_ty, ptys, nparams, is_variadic);
+        }
         *out_next = rp + 1u;
     }
     else
