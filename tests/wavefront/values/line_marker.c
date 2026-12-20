@@ -19,6 +19,12 @@ const char* lm_third_file(void) { return __FILE__; }
 # 3 "flags.c" 1 3 4
 int lm_fourth(void) { return __LINE__; }
 const char* lm_fourth_file(void) { return __FILE__; }
+# 30 "dir\\name.c"
+const char* lm_escaped_backslash_file(void) { return __FILE__; }
+# 31 "a\"b.c"
+const char* lm_escaped_quote_file(void) { return __FILE__; }
+#line 32 "line\\escape.c"
+const char* lm_line_escaped_file(void) { return __FILE__; }
 #line 300 "third.c"
 int lm_fifth(void) { return __LINE__; }
 const char* lm_fifth_file(void) { return __FILE__; }

@@ -13,6 +13,9 @@ int lm_third(void);
 const char* lm_third_file(void);
 int lm_fourth(void);
 const char* lm_fourth_file(void);
+const char* lm_escaped_backslash_file(void);
+const char* lm_escaped_quote_file(void);
+const char* lm_line_escaped_file(void);
 int lm_fifth(void);
 const char* lm_fifth_file(void);
 
@@ -23,6 +26,9 @@ int main(void)
     printf("%d %s\n", lm_second(), lm_second_file());
     printf("%d %s\n", lm_third(), lm_third_file());
     printf("%d %s\n", lm_fourth(), lm_fourth_file());
+    printf("%s\n", lm_escaped_backslash_file());
+    printf("%s\n", lm_escaped_quote_file());
+    printf("%s\n", lm_line_escaped_file());
     printf("%d %s\n", lm_fifth(), lm_fifth_file());
     return 0;
 }
