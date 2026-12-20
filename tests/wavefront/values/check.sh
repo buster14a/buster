@@ -1193,6 +1193,10 @@ asm_refuse asm_addl 'int f(int a, int b) { int r; __asm__("addl %2, %1; movl %1,
 asm_refuse asm_keyword_bswap 'int f(int x) { asm volatile("bswap %0" : "+r"(x)); return x; }' 'bswap %0'
 asm_refuse asm_file_scope '__asm__(".globl asm_file_symbol");' '.globl asm_file_symbol'
 asm_refuse asm_file_scope_keyword 'asm(".globl asm_file_symbol2");' '.globl asm_file_symbol2'
+asm_refuse asm_fabs_constraint 'int f(int x) { __asm__("fabs" : "+r"(x)); return x; }' 'fabs'
+asm_refuse asm_fabs_arity 'long double f(long double x) { __asm__("fabs" : "+t"(x) : "r"(1)); return x; }' 'fabs'
+asm_refuse asm_fistpll_arity 'long long f(long double x) { long long r; __asm__("fistpll %0" : "=m"(r) : "t"(x), "r"(1)); return r; }' 'fistpll %0'
+asm_refuse asm_fprem_arity 'long double f(long double x, long double y) { unsigned short fpsr; __asm__("fprem1; fnstsw %%ax" : "+t"(x), "=a"(fpsr) : "u"(y), "r"(1)); return x; }' 'fprem1; fnstsw %%ax'
 # The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
 # available, and GNU modes still accept `asm` barriers and renames.
 mkdir -p "$out/asm_ident"
