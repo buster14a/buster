@@ -5910,17 +5910,34 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
     }
     if (is_float)
     {
-        char tmp[96];
-        const uint32_t cl = nlen < 90u ? nlen : 90u;
-        memcpy(tmp, buf, cl);
-        tmp[cl] = '\0';
         uint64_t bits = 0u;
         uint8_t kind = WF_FLOAT_LIT_DOUBLE;
         uint16_t hi = 0u;
         uint32_t consumed = 0u;
-        wf_parse_float_literal(eng, tmp, cl, &bits, &kind, &hi, &consumed);
-        const bool valid_flt_suffix = (consumed == cl) ||
-                                      (consumed + 1u == cl && (tmp[consumed] == 'f' || tmp[consumed] == 'F' || tmp[consumed] == 'l' || tmp[consumed] == 'L'));
+        if (BUSTER_UNLIKELY(nlen > 90u))
+        {
+            wf_parse_float_spelling_cold(eng, buf, nlen, &bits, &kind, &hi, &consumed);
+        }
+        else
+        {
+            char tmp[96];
+            memcpy(tmp, buf, nlen);
+            tmp[nlen] = '\0';
+            wf_parse_float_literal(eng, tmp, nlen, &bits, &kind, &hi, &consumed);
+        }
+        bool flt_malformed = false;
+        bool flt_imaginary = false;
+        if (is_hex)
+        {
+            // A dotted hexadecimal constant needs its p exponent and significand.
+            WfNumDiag error;
+            flt_malformed = wf_num_diagnose_cold(buf, nlen, &error);
+            flt_imaginary = !flt_malformed && wf_pp_number_is_imaginary(buf, nlen);
+        }
+        const bool valid_flt_suffix = !flt_malformed && !flt_imaginary &&
+                                      (consumed == nlen ||
+                                       (consumed + 1u == nlen && (buf[consumed] == 'f' || buf[consumed] == 'F' ||
+                                                                  buf[consumed] == 'l' || buf[consumed] == 'L')));
         if (valid_flt_suffix)
         {
             if (BUSTER_UNLIKELY(eng->f64_count >= BUSTER_WF_MAX_F64_POOL))
@@ -5949,19 +5966,17 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
         }
         else
         {
-            if (!valid_flt_suffix)
-            {
-                t.kind = WF_TOK_PP_NUMBER;
-                t.data = wf_pp_intern_raw(eng, buf, nlen);
-                result = t;
-                done = true;
-            }
+            t.kind = WF_TOK_PP_NUMBER;
+            t.data = wf_pp_intern_raw(eng, buf, nlen);
+            result = t;
+            done = true;
         }
     }
     if (!done)
     {
         uint64_t val = 0u;
         uint32_t i = 0u;
+        bool malformed = false;
         if (is_hex)
         {
             i = 2u;
@@ -5986,6 +6001,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                 }
                 i += 1u;
             }
+            malformed = i == 2u;
         }
         else if (nlen >= 2u && buf[0] == '0' && (buf[1] == 'b' || buf[1] == 'B'))
         {
@@ -5994,6 +6010,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             {
                 val = (val << 1) | (uint64_t)(buf[i++] - '0');
             }
+            malformed = i == 2u;
         }
         else if (nlen >= 2u && buf[0] == '0' && buf[1] >= '0' && buf[1] <= '7')
         {
@@ -6002,6 +6019,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             {
                 val = (val << 3) | (uint64_t)(buf[i++] - '0');
             }
+            malformed = i < nlen && (buf[i] == '8' || buf[i] == '9');
         }
         else
         {
@@ -6009,27 +6027,72 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             {
                 val = val * 10u + (uint64_t)(buf[i++] - '0');
             }
+            malformed = nlen >= 2u && buf[0] == '0' && i > 1u;
         }
+        const uint32_t digits_end = i;
         bool is_u = false;
         uint32_t l_cnt = 0u;
+        uint8_t l_case = 0u;
+        bool l_after_u = false;
+        bool suffix_ok = true;
         bool has_non_suffix = false;
         while (i < nlen)
         {
             const uint8_t c = buf[i++];
             if (c == 'u' || c == 'U')
             {
+                suffix_ok = suffix_ok && !is_u;
                 is_u = true;
             }
             else if (c == 'l' || c == 'L')
             {
-                l_cnt += 1u;
+                if (l_cnt == 0u)
+                {
+                    l_case = c;
+                    l_after_u = is_u;
+                    l_cnt = 1u;
+                }
+                else if (l_cnt == 1u && c == l_case && is_u == l_after_u)
+                {
+                    l_cnt = 2u;
+                }
+                else
+                {
+                    suffix_ok = false;
+                }
             }
             else
             {
                 has_non_suffix = true;
             }
         }
-        if (has_non_suffix)
+        bool bad = malformed || has_non_suffix || !suffix_ok;
+        if (!bad)
+        {
+            bool long_digits = false;
+            if (is_hex)
+            {
+                long_digits = digits_end - 2u > 16u;
+            }
+            else if (nlen >= 2u && buf[0] == '0' && (buf[1] == 'b' || buf[1] == 'B'))
+            {
+                long_digits = digits_end - 2u > 64u;
+            }
+            else if (nlen >= 2u && buf[0] == '0' && buf[1] >= '0' && buf[1] <= '7')
+            {
+                long_digits = digits_end - 1u > 21u;
+            }
+            else
+            {
+                long_digits = digits_end > 19u;
+            }
+            if (long_digits)
+            {
+                WfNumDiag error;
+                bad = wf_num_diagnose_cold(buf, nlen, &error);
+            }
+        }
+        if (bad)
         {
             t.kind = WF_TOK_PP_NUMBER;
             t.data = wf_pp_intern_raw(eng, buf, nlen);
@@ -15435,10 +15498,18 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             else if (k == WF_TOK_PP_NUMBER)
             {
                 const uint32_t d = fin[i].data;
-                if (d != 0u && d < BUSTER_WF_MAX_IDENTS &&
-                    wf_pp_number_is_imaginary(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]))
+                if (d != 0u && d < BUSTER_WF_MAX_IDENTS && d <= eng->ident_count)
                 {
-                    wf_fail_cold(eng, "imaginary constants are not supported");
+                    const uint8_t* const text = wf_ident_ptr(eng, d);
+                    const uint32_t len = (uint32_t)eng->ident_str_len[d];
+                    if (!wf_diagnose_numeric_cold(eng, text, len) && wf_pp_number_is_imaginary(text, len))
+                    {
+                        wf_fail_cold(eng, "imaginary constants are not supported");
+                    }
+                }
+                else
+                {
+                    wf_fail_cold(eng, "invalid numeric constant");
                 }
             }
             // Any remaining identifier (undefined macro) evaluates to 0 per C17 6.10.1!
@@ -15932,10 +16003,18 @@ static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfI
     }
     else if (k == WF_TOK_PP_NUMBER)
     {
-        if (d != 0u && d < BUSTER_WF_MAX_IDENTS &&
-            wf_pp_number_is_imaginary(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]))
+        if (d != 0u && d < BUSTER_WF_MAX_IDENTS && d <= eng->ident_count)
         {
-            wf_fail_cold(eng, "imaginary constants are not supported");
+            const uint8_t* const text = wf_ident_ptr(eng, d);
+            const uint32_t len = (uint32_t)eng->ident_str_len[d];
+            if (!wf_diagnose_numeric_cold(eng, text, len) && wf_pp_number_is_imaginary(text, len))
+            {
+                wf_fail_cold(eng, "imaginary constants are not supported");
+            }
+        }
+        else
+        {
+            wf_fail_cold(eng, "invalid numeric constant");
         }
         ok = false;
     }
@@ -25173,6 +25252,22 @@ static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
     }
 }
 
+// GNU `__auto_type` (#5576): a built-in typedef name at its fixed identifier id, whose marker type the type parsers
+// replace with the initializer's type. The baked tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_pp_seed_auto_type_cold(WfEngine* eng)
+{
+    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)"__auto_type", 11u);
+    if (id != BUSTER_WF_AUTO_TYPE_KW_ID)
+    {
+        wf_fail_cold(eng, "__auto_type is not at its fixed identifier id");
+    }
+    else
+    {
+        wf_set_bind(eng, id, wf_bind_sym(WF_SYM_TYPEDEF, BUSTER_WF_TY_AUTO_MARK));
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
 {
@@ -25526,13 +25621,16 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         "__INT_LEAST64_WIDTH__ 64",
         "__INT_FAST8_WIDTH__ 8",
         "__INT_FAST64_WIDTH__ 64",
-        // IEEE binary128 is supported through libgcc's soft-float routines (#5600), as gcc and clang define it.
-        "__SIZEOF_FLOAT128__ 16",
     };
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(target_predefs) / sizeof(target_predefs[0])); i += 1u)
     {
         wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
     }
+    wf_pp_materialize_all_lazy_cold(eng);
+    wf_pp_seed_auto_type_cold(eng);
+    // IEEE binary128 is supported through libgcc's soft-float routines (#5600), as gcc and clang define it; defined
+    // after __auto_type's fixed identifier id.
+    wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");
     wf_pp_materialize_all_lazy_cold(eng);
 }
 

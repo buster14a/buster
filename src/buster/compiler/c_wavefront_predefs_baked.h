@@ -7,8 +7,8 @@ _Static_assert(sizeof(WfStructInfo) == 24u, "baked WfStructInfo size mismatch");
 _Static_assert(sizeof(WfArrayInfo) == 16u, "baked WfArrayInfo size mismatch");
 
 #define BUSTER_WF_BAKED_BLOOM_COUNT 200u
-#define BUSTER_WF_BAKED_IDENT_COUNT 368u
-#define BUSTER_WF_BAKED_STR_USED 5721u
+#define BUSTER_WF_BAKED_IDENT_COUNT 369u
+#define BUSTER_WF_BAKED_STR_USED 5733u
 #define BUSTER_WF_BAKED_MACRO_COUNT 259u
 #define BUSTER_WF_BAKED_PP_TOK_USED 122u
 #define BUSTER_WF_BAKED_PP_PARAM_USED 0u
@@ -86,9 +86,9 @@ static const uint16_t wf_baked_id_ht[1024] = {
     0u, 277u, 0u, 0u, 177u, 0u, 109u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
     67u, 108u, 0u, 0u, 188u, 169u, 235u, 272u, 241u, 0u, 0u, 0u, 132u, 0u, 0u, 58u,
     264u, 0u, 0u, 0u, 180u, 321u, 0u, 122u, 0u, 0u, 0u, 0u, 175u, 0u, 0u, 0u,
-    0u, 0u, 49u, 0u, 62u, 121u, 319u, 221u, 353u, 265u, 250u, 0u, 0u, 0u, 0u, 0u,
+    368u, 0u, 49u, 0u, 62u, 121u, 319u, 221u, 353u, 265u, 250u, 0u, 0u, 0u, 0u, 0u,
     0u, 0u, 0u, 0u, 42u, 0u, 0u, 157u, 0u, 0u, 70u, 0u, 0u, 0u, 193u, 0u,
-    0u, 0u, 131u, 304u, 0u, 0u, 226u, 4u, 0u, 0u, 0u, 0u, 243u, 368u, 227u, 118u,
+    0u, 0u, 131u, 304u, 0u, 0u, 226u, 4u, 0u, 0u, 0u, 0u, 243u, 369u, 227u, 118u,
     0u, 317u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 71u, 255u, 164u, 0u, 0u,
     85u, 0u, 18u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 258u, 0u, 0u, 0u, 0u, 0u,
     0u, 0u, 0u, 82u, 0u, 0u, 220u, 1u, 367u, 0u, 0u, 114u, 311u, 134u, 0u, 0u,
@@ -164,7 +164,7 @@ static const uint64_t wf_baked_bloom_val[200] = {
     UINT64_C(0x0400000800010000), UINT64_C(0xc0000000a0000009), UINT64_C(0x0108310000010000), UINT64_C(0x0000001010000020),
     UINT64_C(0x0000112450000888), UINT64_C(0x0000020000024000), UINT64_C(0x0000000001000104), UINT64_C(0x0000220000080000),
 };
-static const uint8_t wf_baked_str_pool[5721] = {
+static const uint8_t wf_baked_str_pool[5733] = {
     0x00u, 0x76u, 0x6fu, 0x69u, 0x64u, 0x00u, 0x63u, 0x68u, 0x61u, 0x72u, 0x00u, 0x73u, 0x68u, 0x6fu, 0x72u, 0x74u,
     0x00u, 0x69u, 0x6eu, 0x74u, 0x00u, 0x6cu, 0x6fu, 0x6eu, 0x67u, 0x00u, 0x75u, 0x6eu, 0x73u, 0x69u, 0x67u, 0x6eu,
     0x65u, 0x64u, 0x00u, 0x73u, 0x69u, 0x67u, 0x6eu, 0x65u, 0x64u, 0x00u, 0x73u, 0x74u, 0x72u, 0x75u, 0x63u, 0x74u,
@@ -521,10 +521,11 @@ static const uint8_t wf_baked_str_pool[5721] = {
     0x54u, 0x36u, 0x34u, 0x5fu, 0x57u, 0x49u, 0x44u, 0x54u, 0x48u, 0x5fu, 0x5fu, 0x00u, 0x5fu, 0x5fu, 0x49u, 0x4eu,
     0x54u, 0x5fu, 0x46u, 0x41u, 0x53u, 0x54u, 0x38u, 0x5fu, 0x57u, 0x49u, 0x44u, 0x54u, 0x48u, 0x5fu, 0x5fu, 0x00u,
     0x5fu, 0x5fu, 0x49u, 0x4eu, 0x54u, 0x5fu, 0x46u, 0x41u, 0x53u, 0x54u, 0x36u, 0x34u, 0x5fu, 0x57u, 0x49u, 0x44u,
-    0x54u, 0x48u, 0x5fu, 0x5fu, 0x00u, 0x5fu, 0x5fu, 0x53u, 0x49u, 0x5au, 0x45u, 0x4fu, 0x46u, 0x5fu, 0x46u, 0x4cu,
-    0x4fu, 0x41u, 0x54u, 0x31u, 0x32u, 0x38u, 0x5fu, 0x5fu, 0x00u,
+    0x54u, 0x48u, 0x5fu, 0x5fu, 0x00u, 0x5fu, 0x5fu, 0x61u, 0x75u, 0x74u, 0x6fu, 0x5fu, 0x74u, 0x79u, 0x70u, 0x65u,
+    0x00u, 0x5fu, 0x5fu, 0x53u, 0x49u, 0x5au, 0x45u, 0x4fu, 0x46u, 0x5fu, 0x46u, 0x4cu, 0x4fu, 0x41u, 0x54u, 0x31u,
+    0x32u, 0x38u, 0x5fu, 0x5fu, 0x00u,
 };
-static const uint32_t wf_baked_ident_str_off[369] = {
+static const uint32_t wf_baked_ident_str_off[370] = {
     0u, 1u, 6u, 11u, 17u, 21u, 26u, 35u, 42u, 49u, 55u, 60u, 68u, 75u, 82u, 88u,
     97u, 104u, 113u, 120u, 123u, 128u, 134u, 138u, 141u, 147u, 156u, 163u, 168u, 176u, 183u, 188u,
     194u, 200u, 207u, 212u, 221u, 230u, 239u, 254u, 268u, 282u, 290u, 299u, 308u, 318u, 332u, 341u,
@@ -548,9 +549,9 @@ static const uint32_t wf_baked_ident_str_off[369] = {
     4760u, 4788u, 4817u, 4848u, 4852u, 4854u, 4856u, 4859u, 4867u, 4887u, 4907u, 4927u, 4946u, 4960u, 4978u, 4999u,
     5017u, 5038u, 5060u, 5081u, 5104u, 5128u, 5136u, 5145u, 5153u, 5166u, 5180u, 5189u, 5196u, 5201u, 5222u, 5238u,
     5257u, 5281u, 5304u, 5339u, 5374u, 5409u, 5444u, 5476u, 5508u, 5539u, 5573u, 5594u, 5616u, 5638u, 5660u, 5680u,
-    5701u,
+    5701u, 5713u,
 };
-static const uint16_t wf_baked_ident_str_len[369] = {
+static const uint16_t wf_baked_ident_str_len[370] = {
     0u, 4u, 4u, 5u, 3u, 4u, 8u, 6u, 6u, 5u, 4u, 7u, 6u, 6u, 5u, 8u,
     6u, 8u, 6u, 2u, 4u, 5u, 3u, 2u, 5u, 8u, 6u, 4u, 7u, 6u, 4u, 5u,
     5u, 6u, 4u, 8u, 8u, 8u, 14u, 13u, 13u, 7u, 8u, 8u, 9u, 13u, 8u, 8u,
@@ -574,9 +575,9 @@ static const uint16_t wf_baked_ident_str_len[369] = {
     27u, 28u, 30u, 3u, 1u, 1u, 2u, 7u, 19u, 19u, 19u, 18u, 13u, 17u, 20u, 17u,
     20u, 21u, 20u, 22u, 23u, 7u, 8u, 7u, 12u, 13u, 8u, 6u, 4u, 20u, 15u, 18u,
     23u, 22u, 34u, 34u, 34u, 34u, 31u, 31u, 30u, 33u, 20u, 21u, 21u, 21u, 19u, 20u,
-    19u,
+    11u, 19u,
 };
-static const uint64_t wf_baked_binds[369] = {
+static const uint64_t wf_baked_binds[370] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
@@ -669,7 +670,7 @@ static const uint64_t wf_baked_binds[369] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
-    UINT64_C(0x0000000000000000),
+    UINT64_C(0x0000000060000007), UINT64_C(0x0000000000000000),
 };
 static const uint8_t wf_baked_macros_raw[12480] __attribute__((aligned(8))) = {
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
@@ -1449,7 +1450,7 @@ static const uint8_t wf_baked_macros_raw[12480] __attribute__((aligned(8))) = {
     0x6fu, 0x01u, 0x00u, 0x00u, 0x02u, 0x02u, 0x28u, 0x00u, 0x40u, 0x00u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x00u,
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0x40u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
-    0x70u, 0x01u, 0x00u, 0x00u, 0x02u, 0x02u, 0x28u, 0x00u, 0x10u, 0x00u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x00u,
+    0x71u, 0x01u, 0x00u, 0x00u, 0x02u, 0x02u, 0x28u, 0x00u, 0x10u, 0x00u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x00u,
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0x10u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
 };
@@ -1520,7 +1521,7 @@ static const uint64_t wf_baked_macro_def_hash[260] = {
     UINT64_C(0xe19671e37f4a7c15), UINT64_C(0x351ac5f5fa53e0a8), UINT64_C(0x26d693c1f4a7c150), UINT64_C(0x0a4e2f59e94f82a0),
     UINT64_C(0xd13d6689d29f0540), UINT64_C(0x351ac5f5fa53e0a8), UINT64_C(0xd13d6689d29f0540), UINT64_C(0x26d693c1f4a7c150),
 };
-static const uint32_t wf_baked_macro_of_ident[369] = {
+static const uint32_t wf_baked_macro_of_ident[370] = {
     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
@@ -1544,15 +1545,15 @@ static const uint32_t wf_baked_macro_of_ident[369] = {
     216u, 217u, 218u, 0u, 0u, 0u, 0u, 0u, 219u, 220u, 221u, 222u, 223u, 224u, 225u, 226u,
     227u, 228u, 229u, 230u, 231u, 232u, 233u, 234u, 235u, 236u, 237u, 238u, 239u, 240u, 241u, 242u,
     243u, 244u, 245u, 246u, 247u, 248u, 249u, 250u, 251u, 252u, 253u, 254u, 255u, 256u, 257u, 258u,
-    259u,
+    0u, 259u,
 };
 static const uint64_t wf_baked_is_macro_bits[6] = {
     UINT64_C(0x0000000000000000), UINT64_C(0xfffffe0000000000), UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff),
-    UINT64_C(0xffffffffffffffff), UINT64_C(0x0001ffffffffff07),
+    UINT64_C(0xffffffffffffffff), UINT64_C(0x0002ffffffffff07),
 };
 static const uint64_t wf_baked_is_defined_bits[6] = {
     UINT64_C(0x0000000000000000), UINT64_C(0xfffffff800000000), UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff),
-    UINT64_C(0xffffffffffffffff), UINT64_C(0x0001ffffffffff07),
+    UINT64_C(0xffffffffffffffff), UINT64_C(0x0002ffffffffff07),
 };
 static const uint8_t wf_baked_pp_tok_kind[122] = {
     69u, 70u, 68u, 69u, 68u, 70u, 68u, 69u, 68u, 69u, 70u, 68u, 69u, 68u, 69u, 70u,
