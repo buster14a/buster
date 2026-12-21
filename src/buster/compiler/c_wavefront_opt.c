@@ -411,13 +411,15 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             wf_pp_define_cstr_line_cold(eng, "__pie__ 2");
         }
 
-        // Baseline x86-64 ISA macros matching Clang 23.1.4.
-        wf_pp_define_cstr_line_cold(eng, "__SSE__ 1");
-        wf_pp_define_cstr_line_cold(eng, "__SSE2__ 1");
-        wf_pp_define_cstr_line_cold(eng, "__SSE_MATH__ 1");
-        wf_pp_define_cstr_line_cold(eng, "__SSE2_MATH__ 1");
-        wf_pp_define_cstr_line_cold(eng, "__MMX__ 1");
-        wf_pp_define_cstr_line_cold(eng, "__FXSR__ 1");
+        // Baseline x86-64 macros come from the seeded predefines (#5611); the k8 tuning macros name only the
+        // unspecialized x86-64 target, as clang omits them for x86-64-v2 and later.
+        if (cfg->arch != WF_OPT_ARCH_X86_64)
+        {
+            const uint32_t k8s_id = wf_pp_intern_raw(eng, (const uint8_t*)"__k8", 4u);
+            const uint32_t k8_id = wf_pp_intern_raw(eng, (const uint8_t*)"__k8__", 6u);
+            wf_pp_undef_id(eng, k8s_id);
+            wf_pp_undef_id(eng, k8_id);
+        }
 
         typedef struct WfOptIsaMacro WfOptIsaMacro;
         struct WfOptIsaMacro
