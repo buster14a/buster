@@ -22,6 +22,7 @@ int uw_static_entry(int (*cb)(int), int v);
 int uw_alias(int (*cb)(int), int v);
 int uw_variadic(int (*cb)(int), int count, ...);
 UnwindBig uw_big(long (*cb)(long), long v);
+long uw_aligned(long (*cb)(long), long a, long b, long c, long d, long e, long g);
 }
 
 static int failures;
@@ -44,6 +45,18 @@ __attribute__((noinline)) static int thrower(int v)
 }
 
 __attribute__((noinline)) static int tracer(int v)
+{
+    (void)v;
+    void* frames[64];
+    return backtrace(frames, 64);
+}
+
+__attribute__((noinline)) static long identity_long(long v)
+{
+    return v;
+}
+
+__attribute__((noinline)) static long tracer_long(long v)
 {
     (void)v;
     void* frames[64];
@@ -196,6 +209,27 @@ int main()
     {
         const int frames = uw_deep(tracer, 5) - 5 - 3;
         note(frames >= 8);
+    }
+    {
+        // 2*3 + 4*5 + 6*7 + 8*11 + 10*13 + 7 (g) is 293; the callback adds buf[3] (7) and the address modulo 64 (0).
+        note(uw_aligned(identity_long, 1, 2, 3, 4, 5, 7) == 300);
+        const long a = 101;
+        const long b = a * 2;
+        const long c = a * 3;
+        const long d = a * 4;
+        const long e = a * 5;
+        bool caught = false;
+        try
+        {
+            uw_aligned(thrower_long, 1, 2, 3, 4, 5, 7);
+        }
+        catch (const std::exception& ex)
+        {
+            caught = std::strcmp(ex.what(), "five") == 0;
+        }
+        note(caught);
+        check_live(a, b, c, d, e);
+        note(uw_aligned(tracer_long, 1, 2, 3, 4, 5, 7) - 293 >= 4);
     }
     if (failures != 0)
     {

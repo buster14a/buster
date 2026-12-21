@@ -14942,6 +14942,63 @@ static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out
     return ok;
 }
 
+// The position of the first byte at or after p that is not a line splice (a backslash before LF or CR LF).
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_pp_skip_splices_cold(const uint8_t* src, uint64_t p, uint64_t limit)
+{
+    uint64_t result = p;
+    bool more = true;
+    while (more)
+    {
+        const bool lf = result + 1u < limit && src[result] == '\\' && src[result + 1u] == '\n';
+        const bool crlf = result + 2u < limit && src[result] == '\\' && src[result + 1u] == '\r' && src[result + 2u] == '\n';
+        result += lf ? 2u : crlf ? 3u : 0u;
+        more = lf || crlf;
+    }
+    return result;
+}
+
+// One past the closing quote of the #line filename whose opening quote is at eng->src[soff], or 0 when the string
+// does not close on its logical line: a newline that no backslash splices, or the end of what the source arena
+// holds. A filename left open (`#line 7 "\\` at the end of the file) was scanned to the arena's capacity, through
+// bytes past the unit; in an engine reused across units those held an earlier unit's text, and the decode into the
+// arena then overlapped its own source (the libFuzzer campaign of #5761's merge-queue run). Clang refuses it with this
+// diagnostic.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_pp_line_string_end_cold(const WfEngine* eng, uint64_t soff)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t limit = eng->src_arena_used;
+    uint64_t result = 0u;
+    bool stop = false;
+    uint64_t p = soff + 1u;
+    while (!stop)
+    {
+        p = wf_pp_skip_splices_cold(src, p, limit);
+        const uint8_t c = p < limit ? src[p] : (uint8_t)'\n';
+        if (c == '"')
+        {
+            result = p + 1u;
+            stop = true;
+        }
+        else if (c == '\n')
+        {
+            stop = true;
+        }
+        else if (c == '\\')
+        {
+            // An escape takes the next byte after any splices, which cannot be a newline: a backslash before one
+            // splices it.
+            p = wf_pp_skip_splices_cold(src, p + 1u, limit) + 1u;
+        }
+        else
+        {
+            p += 1u;
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 {
@@ -14968,8 +15025,12 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         if (ne >= 2u && exp[1].kind == WF_TOK_STR)
         {
             const uint32_t soff = exp[1].data;
-            const uint64_t send = wf_scan_string(eng->src, soff, eng->src_arena_cap);
-            if (send >= soff + 2u)
+            const uint64_t send = wf_pp_line_string_end_cold(eng, soff);
+            if (send == 0u)
+            {
+                wf_fail_cold(eng, "invalid filename for #line directive");
+            }
+            else if (send >= soff + 2u)
             {
                 const uint8_t* const sp = eng->src + soff + 1u;
                 const uint32_t slen = (uint32_t)(send - soff - 2u);

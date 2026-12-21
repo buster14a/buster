@@ -34,8 +34,9 @@ It captures the wavefront engine's drivers and optimizing-path test units (`tool
 `wf_opt_ir_test.c`, `wf_opt_b1_test.c`, `wf_opt_b2_test.c`, `wf_opt_enc_wide_test.c`, and `wf_driver.c`) the same way, into `call-graph/wavefront/`: each is a unity
 build of the engine with its own `main`, so each runs alone, as `check-call-graph --wavefront FILE.ll` against
 `call_graph_wavefront_allowed` (#5365) — `--wavefront-opt-b1` for `wf_opt_b1_test.ll` (#5523), whose `BUSTER_WF_IR_SINK`
-build replaces `wf_lower_local_decl_loop_cold` with iterative `wf_sink_local_decl` and therefore lists the two
-pre-existing `#5443` global-initializer components separately from the `wf_eval_expr`-anchored component, and `--no-allowlist`
+build replaces `wf_lower_local_decl_loop_cold` with iterative `wf_sink_local_decl` and therefore lists the
+pre-existing `#5443` floating-point initializer component separately from the `wf_eval_expr`-anchored component (the
+static compound-literal component went with #5443's explicit initializer stack), and `--no-allowlist`
 for `wf_opt_b2_test.ll` (#5523 B2 SoA Sweep 2 & 3 kernels) and `wf_opt_enc_wide_test.ll` (#5525 wide-EVEX 16B-lane encoder parity fixture, zero cycles allowed). It captures `buster-ld`'s unit,
 `src/buster/compiler/buster_ld.c`, into `call-graph/buster-ld/` and checks it
 alone too, against the compiler's allowlist, whose cycles are all the
