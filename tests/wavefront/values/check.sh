@@ -62,6 +62,9 @@
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
 # to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+# packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
+# unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
+# (#5558).
 # call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 # types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 # expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -145,6 +148,9 @@
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 # brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
+# &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
+# subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, array type and
@@ -232,6 +238,7 @@ hide_chain
 holes
 i128_array
 if_depth
+init_addr
 init_arith
 init_string
 kr_call
@@ -247,6 +254,7 @@ macro_nest
 memb_sat
 narrow_cast
 nested_regs
+packed_bitfield
 paren_depth
 pointee_addr
 pp_tmpl
@@ -319,6 +327,7 @@ func_name
 gnu_asm
 hide_chain
 i128_array
+init_addr
 init_arith
 init_string
 kr_call
