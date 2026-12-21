@@ -3035,6 +3035,36 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
     return result;
 }
 
+// Ordinary __builtin_signbit/__builtin_signbitf/__builtin_signbitl (#5565): convert the argument to the builtin's
+// floating parameter type as clang does, read its sign bit and return int 0 or 1. Float and double values are in
+// general registers or memory, shifted after an ordinary load; 80-bit long doubles keep the sign in bit 15 of the
+// exponent word at offset 8. The argument is evaluated by the caller exactly once.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_signbit_cold(WfEngine* eng, uint32_t kw, WfVal arg, uint8_t dst_reg)
+{
+    const uint32_t want_ty = kw == WF_TOK_KW_BUILTIN_SIGNBITF
+                                 ? wf_ty_float(false)
+                                 : (kw == WF_TOK_KW_BUILTIN_SIGNBIT ? wf_ty_float(true) : wf_ty_ldouble());
+    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(arg));
+    const bool same_ty = kw == WF_TOK_KW_BUILTIN_SIGNBITL
+                             ? wf_ty_is_x87(src_ty)
+                             : (wf_ty_is_float(src_ty) && !wf_ty_is_ldouble(src_ty) && wf_ty_is_f64(src_ty) == wf_ty_is_f64(want_ty));
+    const WfVal conv = same_ty ? arg : wf_emit_cast_cold(eng, arg, want_ty, dst_reg);
+    if (kw == WF_TOK_KW_BUILTIN_SIGNBITL && wf_ty_is_x87(want_ty))
+    {
+        const uint8_t base = wf_val_is_stack(conv) ? WF_REG_RBP : wf_val_reg(conv);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP16U, 2u, dst_reg, base, 0u, 0u, wf_val_disp(conv) + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 2u, dst_reg, 0u, 0u, 0u, 15));
+    }
+    else
+    {
+        wf_emit_load_lval(eng, conv, dst_reg);
+        const uint32_t fsz = wf_ty_is_f64(want_ty) ? 3u : 2u;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, fsz, dst_reg, 0u, 0u, 0u, fsz == 3u ? 63 : 31));
+    }
+    return wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty, uint8_t dst_reg)
 {

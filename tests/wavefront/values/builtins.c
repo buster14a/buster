@@ -2,6 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Supported ordinary builtins (#5565): every call the wavefront engine implements keeps compiling and producing
 // clang's values. unknown_builtin refusals in check.sh cover the unimplemented names.
+#include <math.h>
+
 struct bi_pair
 {
     int a;
@@ -161,4 +163,56 @@ int bi_typeof(int x)
 {
     __typeof__(x) y = x + 2;
     return y;
+}
+
+// Ordinary <math.h> signbit expands to __builtin_signbit through its sizeof-selected branches, and the direct
+// float/double/long-double builtins convert their argument like clang (#5565). All inputs are valid real floating
+// values, including signed zero, subnormals, infinities and NaNs; results are clang's exact 0 or 1.
+int bi_signbit_const_neg = signbit(-1.5);
+int bi_signbit_const_pos = signbit(1.5);
+int bi_signbit_const_nz = signbit(-0.0);
+int bi_signbit_const_ld = signbit(-2.5L);
+int bi_signbit_const_builtin = __builtin_signbit(-1.0) + (__builtin_signbitf(-1.0f) << 1) + (__builtin_signbitl(-1.0L) << 2);
+
+int bi_signbit_double(double x)
+{
+    return signbit(x);
+}
+
+int bi_signbit_float(float x)
+{
+    return signbit(x);
+}
+
+int bi_signbit_long_double(long double x)
+{
+    return signbit(x);
+}
+
+int bi_signbit_direct(double d, float f, long double ld)
+{
+    return __builtin_signbit(d) + (__builtin_signbit(f) << 1) + (__builtin_signbit(ld) << 2) +
+           (__builtin_signbitf(d) << 3) + (__builtin_signbitf(f) << 4) + (__builtin_signbitf(ld) << 5) +
+           (__builtin_signbitl(d) << 6) + (__builtin_signbitl(f) << 7) + (__builtin_signbitl(ld) << 8);
+}
+
+int bi_signbit_effect_count;
+
+int bi_signbit_arg(double x)
+{
+    bi_signbit_effect_count += 1;
+    return signbit(x);
+}
+
+int bi_signbit_effects(void)
+{
+    bi_signbit_effect_count = 0;
+    const int r = bi_signbit_arg(-1.0) + (bi_signbit_arg(1.0) << 1);
+    return r + (bi_signbit_effect_count << 4);
+}
+
+int bi_signbit_consts(void)
+{
+    return bi_signbit_const_neg + (bi_signbit_const_pos << 1) + (bi_signbit_const_nz << 2) +
+           (bi_signbit_const_ld << 3) + (bi_signbit_const_builtin << 4);
 }

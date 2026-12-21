@@ -229,9 +229,10 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
 // `asm` is the GNU alternate spelling only in GNU modes; strict ISO C17 keeps it an ordinary identifier.
 // The two IEEE binary128 spellings are reserved GCC/Clang type names, and GNU's __real__/__imag__ (or the short
 // __real/__imag spellings) are operator keywords in every mode; giving them a keyword token kind lets every type
-// parser diagnose the former (#5600) and expressions take the latter as unary operators (#5562). Ordinary baked
-// identifiers skip the length test; persistent batch mode's wf_t1_store_kind() can call this per stored token,
-// where the lengths 6, 8, 9 and 10 keep the memcmp off the common path.
+// parser diagnose the former (#5600) and expressions take the latter as unary operators (#5562). The ordinary
+// sign-bit builtins (#5565) are recognized by name length the same way, so their fixed identifier ids and the baked
+// predefines stay unchanged. Ordinary baked identifiers skip the length test; persistent batch mode's
+// wf_t1_store_kind() can call this per stored token, where the lengths filter keeps the memcmp off the common path.
 static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
     uint8_t result = wf_kw_kind_for_id(id);
@@ -258,6 +259,25 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             else if (dunder && ((len == 8u && memcmp(name, "__imag__", 8u) == 0) || (len == 6u && memcmp(name, "__imag", 6u) == 0)))
             {
                 result = WF_TOK_KW_IMAG;
+            }
+        }
+        else if (len == 17u || len == 18u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            if (memcmp(name, "__builtin_signbit", 17u) == 0)
+            {
+                if (len == 17u)
+                {
+                    result = WF_TOK_KW_BUILTIN_SIGNBIT;
+                }
+                else if (name[17] == 'f')
+                {
+                    result = WF_TOK_KW_BUILTIN_SIGNBITF;
+                }
+                else if (name[17] == 'l')
+                {
+                    result = WF_TOK_KW_BUILTIN_SIGNBITL;
+                }
             }
         }
     }

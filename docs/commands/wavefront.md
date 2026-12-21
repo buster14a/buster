@@ -684,9 +684,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     `clz`/`ctz` and 64-bit forms, `popcount` forms, `bswap16`/`32`/`64`, `rotateleft`/`rotateright`, `floor`/`ceil`,
     `inf`/`huge_val`/`inff`/`nanf`, `offsetof`, `va_list` and the `va_*` family, the supported `__atomic_*` and
     `__sync_synchronize`, `trap`/`unreachable`/`assume`/`prefetch`, and `__typeof__`) compiles and matches clang.
-    `check.sh` also checks that undeclared unknown `__builtin_*` names are refused with a diagnostic naming the
-    builtin and leave no object, in calls, initializers, `sizeof` and value uses, while dormant macro bodies,
-    skipped groups and declared functions keep compiling.
+    Ordinary `<math.h>` `signbit` (which expands through `__builtin_signbitf`/`__builtin_signbit`/`__builtin_signbitl`)
+    and those three direct builtins also accept every valid real floating argument type (including float/double/long
+    double conversions), signed zero, subnormals, infinities and NaNs, evaluate the argument once, and fold static
+    initializers to clang's exact 0/1 values. `check.sh` also checks that undeclared unknown `__builtin_*` names are
+    refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
+    while dormant macro bodies, skipped groups and declared functions keep compiling.
   - `stream_depth.c` ([#5453](https://github.com/buster14a/buster/issues/5453)): file-scope initializers longer than
     a tile, each followed by functions with nested blocks and another braced initializer. Such an initializer is
     lowered across tiles (`wf_try_begin_stream_init_cold`, `wf_stream_init_continue_cold`), and where a tile's part

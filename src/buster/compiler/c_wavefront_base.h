@@ -406,20 +406,26 @@ enum WfTokKind
     // stringizing, pasting and macro expansion treating them as identifiers, while expressions parse them as unary.
     WF_TOK_KW_REAL = 142,
     WF_TOK_KW_IMAG = 143,
-    WF_TOK_KW_LAST = 143,
-    WF_TOK_MACRO_IDENT = 144,
-    WF_TOK_PP_PARAM = 145,
-    WF_TOK_PP_PASTE = 146,
-    WF_TOK_PP_STR = 147,
-    WF_TOK_PP_PLACEMARKER = 148,
-    WF_TOK_PP_EMPTY = 149,
-    WF_TOK_PP_NUMBER = 150,
-    WF_TOK_PRAGMA_PACK = 151,
-    WF_TOK_RAW_BYTES = 152,
-    WF_TOK_PRAGMA_OP = 153, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 154, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
-    WF_TOK_PP_VA_OPT_OPEN = 155, // __VA_OPT__ opening marker in a stored macro body (#5599)
-    WF_TOK_PP_VA_OPT_CLOSE = 156, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    // Ordinary floating-point sign bit builtins (#5565): <math.h>'s signbit expands to these through its
+    // type-generic selection. Recognizing them in the keyword range keeps macro stringizing and pasting treating
+    // them as identifiers, while lowering evaluates the argument once and keeps clang's int result.
+    WF_TOK_KW_BUILTIN_SIGNBIT = 144,
+    WF_TOK_KW_BUILTIN_SIGNBITF = 145,
+    WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+    WF_TOK_KW_LAST = 146,
+    WF_TOK_MACRO_IDENT = 147,
+    WF_TOK_PP_PARAM = 148,
+    WF_TOK_PP_PASTE = 149,
+    WF_TOK_PP_STR = 150,
+    WF_TOK_PP_PLACEMARKER = 151,
+    WF_TOK_PP_EMPTY = 152,
+    WF_TOK_PP_NUMBER = 153,
+    WF_TOK_PRAGMA_PACK = 154,
+    WF_TOK_RAW_BYTES = 155,
+    WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
+    WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };
