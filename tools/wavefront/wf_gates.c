@@ -303,6 +303,24 @@ static void wf_print_file_tail(const char* path, size_t max_bytes)
     }
 }
 
+// Prints each line of the file that starts with `prefix`, after "  [self] " (the diagnostic pairs' advisory scores).
+static void wf_print_file_lines(const char* path, const char* prefix)
+{
+    FILE* const fp = fopen(path, "r");
+    if (fp != NULL)
+    {
+        char line[1024];
+        while (fgets(line, sizeof(line), fp) != NULL)
+        {
+            if (strncmp(line, prefix, strlen(prefix)) == 0)
+            {
+                printf("  [self] %s", line);
+            }
+        }
+        fclose(fp);
+    }
+}
+
 static int wf_cmp_strptr(const void* a, const void* b)
 {
     const char* const sa = *(const char* const*)a;
@@ -2185,7 +2203,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const char* log;
         uint32_t timeout;
         const char* pass;
-    } steps[10] = {
+    } steps[11] = {
         { NULL, "self.log", 120u, NULL },
         { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
         { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
@@ -2196,11 +2214,15 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "__opt_ir_test__", "self-opt-ir-test.log", 120u, "M1a Opt-2.1/Opt-3 (#5523/#5524) IR, 2-tier SSA, verifier, complexity & interpreter tests PASS" },
         { "__opt_b1_test__", "self-opt-b1-test.log", 120u, "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) PASS" },
         { "__opt_enc_wide_test__", "self-opt-enc-wide-test.log", 120u, "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates) PASS" },
+        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines) PASS; buster-wf-cc advisory" },
     };
-    char script[10][PATH_MAX];
-    char log[10][PATH_MAX];
-    pid_t pid[10];
-    for (uint32_t i = 0u; i < 10u; i += 1u)
+    char script[11][PATH_MAX];
+    char log[11][PATH_MAX];
+    pid_t pid[11];
+    // The diagnostic pairs' report, a TSV of every run (#5636).
+    char diag_report[PATH_MAX];
+    snprintf(diag_report, sizeof(diag_report), "%s/self-diag.tsv", cfg->tmp_dir);
+    for (uint32_t i = 0u; i < 11u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         char* av[8];
@@ -2245,6 +2267,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             {
                 av[k++] = (char*)cfg->clang_bin;
             }
+            if (strcmp(steps[i].script, "diag") == 0)
+            {
+                av[k++] = diag_report;
+            }
         }
         av[k] = NULL;
         const bool skip = (i == 6u && !opt_test_built) || (i == 7u && !opt_ir_test_built) ||
@@ -2256,7 +2282,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) : false;
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
-    for (uint32_t i = 0u; i < 10u; i += 1u)
+    for (uint32_t i = 0u; i < 11u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
         if (rc != 0)
@@ -2291,6 +2317,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         else if (steps[i].pass != NULL)
         {
             printf("  [self] %s%s\n", steps[i].pass, strstr(steps[i].pass, "PASS") != NULL ? "" : " PASS");
+            if (strcmp(steps[i].script, "diag") == 0)
+            {
+                wf_print_file_lines(log[i], "c17-diag-01 buster-wf-cc");
+            }
         }
         if (i == 4u && include_ok)
         {
@@ -3382,7 +3412,11 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                 checked += 1u;
             }
 
-            // Musl run set: link & execute wavefront-compiled musl string/crypt/sort routines against clang -O0
+            // Musl run set: link & execute wavefront-compiled musl string/crypt/sort routines against clang -O0, and
+            // musl's normal-mutex and spin-lock fast paths: lock, trylock while held, unlock, reacquire (#5574; the
+            // spin unlock is a_store, which was compiled as an atomic OR and left the lock held). Those paths never
+            // read __pthread_self(), so they run in this glibc-hosted program; the slow paths' callees are stubs that
+            // abort, and the driver calls the mutex functions by their own names, not glibc's.
             if (ok)
             {
                 char drv[PATH_MAX], drv_o[PATH_MAX], exe_w[PATH_MAX], exe_c[PATH_MAX], out_w[PATH_MAX], out_c[PATH_MAX];
@@ -3393,10 +3427,19 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                 snprintf(out_w, sizeof(out_w), "%s/musl_run_wf.out", cfg->tmp_dir);
                 snprintf(out_c, sizeof(out_c), "%s/musl_run_c0.out", cfg->tmp_dir);
                 wf_write_text(drv,
-                    "#include <stdio.h>\n#include <stdint.h>\n#include <stddef.h>\n"
+                    "#include <stdio.h>\n#include <stdint.h>\n#include <stddef.h>\n#include <stdlib.h>\n"
                     "extern int strverscmp(const char*, const char*);\n"
                     "extern char* __crypt_sha256(const char*, const char*, char*);\n"
                     "extern void* bsearch(const void*, const void*, size_t, size_t, int(*)(const void*, const void*));\n"
+                    "extern int __pthread_mutex_lock(void*);\n"
+                    "extern int __pthread_mutex_trylock(void*);\n"
+                    "extern int __pthread_mutex_unlock(void*);\n"
+                    "extern int pthread_spin_lock(volatile int*);\n"
+                    "extern int pthread_spin_trylock(volatile int*);\n"
+                    "extern int pthread_spin_unlock(volatile int*);\n"
+                    "int __pthread_mutex_timedlock(void* m, const void* t) { (void)m; (void)t; abort(); }\n"
+                    "void __vm_lock(void) { abort(); }\n"
+                    "void __vm_unlock(void) { abort(); }\n"
                     "static int cmp_i(const void* a, const void* b) { int x=*(const int*)a, y=*(const int*)b; return (x>y)-(x<y); }\n"
                     "int main(void) {\n"
                     "    char out[256];\n"
@@ -3405,33 +3448,69 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                     "    int key = 31;\n"
                     "    int* f = (int*)bsearch(&key, arr, 8, sizeof(int), cmp_i);\n"
                     "    printf(\"%s|%d|%d|%d\\n\", h ? h : \"NULL\", strverscmp(\"v1.10\", \"v1.2\") > 0, strverscmp(\"a09\", \"a10\") < 0, f ? *f : -1);\n"
+                    "    _Alignas(8) int m[10] = { 0 };\n"
+                    "    int r[7];\n"
+                    "    r[0] = __pthread_mutex_lock(m);\n"
+                    "    r[1] = __pthread_mutex_trylock(m);\n"
+                    "    r[2] = __pthread_mutex_unlock(m);\n"
+                    "    r[3] = __pthread_mutex_trylock(m);\n"
+                    "    r[4] = __pthread_mutex_unlock(m);\n"
+                    "    r[5] = __pthread_mutex_lock(m);\n"
+                    "    r[6] = __pthread_mutex_unlock(m);\n"
+                    "    printf(\"mutex %d %d %d %d %d %d %d word %d\\n\", r[0], r[1], r[2], r[3], r[4], r[5], r[6], m[1]);\n"
+                    "    volatile int s = 0;\n"
+                    "    r[0] = pthread_spin_lock(&s);\n"
+                    "    r[1] = pthread_spin_trylock(&s);\n"
+                    "    r[2] = pthread_spin_unlock(&s);\n"
+                    "    r[3] = pthread_spin_trylock(&s);\n"
+                    "    r[4] = pthread_spin_unlock(&s);\n"
+                    "    printf(\"spin %d %d %d %d %d word %d\\n\", r[0], r[1], r[2], r[3], r[4], s);\n"
                     "    return 0;\n"
                     "}\n");
-                char o_svc_w[PATH_MAX], o_sha_w[PATH_MAX], o_bs_w[PATH_MAX];
-                char o_svc_c[PATH_MAX], o_sha_c[PATH_MAX], o_bs_c[PATH_MAX];
-                snprintf(o_svc_w, sizeof(o_svc_w), "%s/strverscmp.o", d_b);
-                snprintf(o_sha_w, sizeof(o_sha_w), "%s/crypt_sha256.o", d_b);
-                snprintf(o_bs_w, sizeof(o_bs_w), "%s/bsearch.o", d_b);
-                snprintf(o_svc_c, sizeof(o_svc_c), "%s/strverscmp_c0.o", cfg->tmp_dir);
-                snprintf(o_sha_c, sizeof(o_sha_c), "%s/crypt_sha256_c0.o", cfg->tmp_dir);
-                snprintf(o_bs_c, sizeof(o_bs_c), "%s/bsearch_c0.o", cfg->tmp_dir);
-                char f_svc[PATH_MAX], f_sha[PATH_MAX], f_bs[PATH_MAX];
-                snprintf(f_svc, sizeof(f_svc), "%s/libc/musl/src/string/strverscmp.c", cfg->corpus);
-                snprintf(f_sha, sizeof(f_sha), "%s/libc/musl/src/crypt/crypt_sha256.c", cfg->corpus);
-                snprintf(f_bs, sizeof(f_bs), "%s/libc/musl/src/stdlib/bsearch.c", cfg->corpus);
-
-                char* c1[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_svc, "-o", o_svc_c, NULL };
-                char* c2[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_sha, "-o", o_sha_c, NULL };
-                char* c3[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", f_bs, "-o", o_bs_c, NULL };
+                static const char* const run_units[9] = {
+                    "string/strverscmp",
+                    "crypt/crypt_sha256",
+                    "stdlib/bsearch",
+                    "thread/pthread_mutex_lock",
+                    "thread/pthread_mutex_trylock",
+                    "thread/pthread_mutex_unlock",
+                    "thread/pthread_spin_lock",
+                    "thread/pthread_spin_trylock",
+                    "thread/pthread_spin_unlock",
+                };
+                char o_w[9][PATH_MAX];
+                char o_c[9][PATH_MAX];
+                char* lw[13];
+                char* lc[13];
+                uint32_t nl = 0u;
+                lw[nl] = drv_o;
+                lc[nl] = drv_o;
+                nl += 1u;
+                bool run_ok = true;
+                for (uint32_t u = 0u; run_ok && u < 9u; u += 1u)
+                {
+                    const char* const base = strrchr(run_units[u], '/') + 1;
+                    char src[PATH_MAX];
+                    snprintf(src, sizeof(src), "%s/libc/musl/src/%s.c", cfg->corpus, run_units[u]);
+                    snprintf(o_w[u], sizeof(o_w[u]), "%s/%s.o", d_b, base);
+                    snprintf(o_c[u], sizeof(o_c[u]), "%s/%s_c0.o", cfg->tmp_dir, base);
+                    char* cc[] = { (char*)cfg->clang_bin, "-O0", "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700", i0, i1, i2, i3, i4, i5, i6, "-c", src, "-o", o_c[u], NULL };
+                    run_ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+                    lw[nl] = o_w[u];
+                    lc[nl] = o_c[u];
+                    nl += 1u;
+                }
+                lw[nl] = "-o";
+                lc[nl] = "-o";
+                lw[nl + 1u] = exe_w;
+                lc[nl + 1u] = exe_c;
+                lw[nl + 2u] = NULL;
+                lc[nl + 2u] = NULL;
                 // The harness compiles once, so that both links take objects alone, as buster-ld's do.
                 char* c4[] = { (char*)cfg->clang_bin, "-w", "-c", drv, "-o", drv_o, NULL };
-                char* lw[] = { drv_o, o_svc_w, o_sha_w, o_bs_w, "-o", exe_w, NULL };
-                char* lc[] = { drv_o, o_svc_c, o_sha_c, o_bs_c, "-o", exe_c, NULL };
                 char* rw[] = { exe_w, NULL };
                 char* rc[] = { exe_c, NULL };
-                if (wf_run_proc(c1, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
-                    wf_run_proc(c2, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
-                    wf_run_proc(c3, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
+                if (!run_ok ||
                     wf_run_proc(c4, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
                     !wf_link(cfg, lw, false, cfg->tmp_dir, log, 30u) ||
                     !wf_link(cfg, lc, true, cfg->tmp_dir, log, 30u) ||
@@ -3439,7 +3518,7 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                     wf_run_proc(rc, cfg->tmp_dir, "/dev/null", out_c, log, NULL, 0u, 15u) != 0 ||
                     !wf_files_equal(out_w, out_c))
                 {
-                    fprintf(stderr, "[musl] FAIL: musl run set (crypt_sha256/strverscmp/bsearch) mismatch\n");
+                    fprintf(stderr, "[musl] FAIL: musl run set (crypt_sha256/strverscmp/bsearch, mutex and spin lock/unlock/reacquire) mismatch\n");
                     wf_print_file_tail(log, 2048u);
                     ok = false;
                 }
@@ -3450,7 +3529,7 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
             }
             if (ok)
             {
-                printf("  [musl] %u/%u selected compiled (batch==single on %u sampled + run set PASS; %u src/complex refused with _Complex diagnostic)\n", cnt, cnt, checked, excluded_count);
+                printf("  [musl] %u/%u selected compiled (batch==single on %u sampled + run set and mutex/spin lock smoke PASS; %u src/complex refused with _Complex diagnostic)\n", cnt, cnt, checked, excluded_count);
             }
             result = ok;
         }
