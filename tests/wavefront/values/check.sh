@@ -72,6 +72,8 @@
 # fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 # function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 # function, at every tile target too.
+# fn_typedef.c checks that a function typedef names a function type (#5598): `*p` on an `F*` (tables, members,
+# `**p`) calls the function, and a parameter declared `F f` is adjusted to the pointer; at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
 # arguments, parameters inside and beside it, stringizing, pasting and placemarkers at its edges, spacing seen by a
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
@@ -221,6 +223,7 @@ expr_depth
 expr_type
 float_init
 fn_designator
+fn_typedef
 fold64
 fold_reloc
 for_scope
@@ -311,6 +314,7 @@ expr_depth
 expr_type
 float_init
 fn_designator
+fn_typedef
 fold64
 fold_reloc
 for_scope

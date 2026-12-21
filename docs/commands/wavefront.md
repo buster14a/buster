@@ -871,6 +871,14 @@ compiled them all.
     the parameter list, `wf_emit_call_full_cold` reads the signature and return type from the descriptor, and
     `wf_ty_deref_ext` resolves the descriptor's return type. Verified against clang and at every tile target from
     16 to 80.
+  - `fn_typedef.c` ([#5598](https://github.com/buster14a/buster/issues/5598)): a function typedef (`typedef int
+    F(int);`) names a function type, the direct function pointer word without its pointer level
+    (`wf_ty_is_fn_type`: `STRUCT` and `VOID` with no `ptr_depth`), so `wf_ty_ptr` makes `F*` exactly `int (*)(int)`:
+    `*p` on it is a function designator, as for a spelled pointer, in tables, members and `**p`. A parameter `F f`
+    is adjusted to the pointer (`wf_ty_adjust_param`); the type's size and alignment are 1, as GNU C gives them. A
+    name declared `F f;` is still made an object
+    ([#5740](https://github.com/buster14a/buster/issues/5740)). Verified against clang and at every tile target from
+    16 to 80.
   - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
     [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a
     call, under C17 6.5.2.2p7 and the SysV x86-64 ABI as clang and gcc implement it.
