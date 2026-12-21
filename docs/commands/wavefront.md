@@ -57,7 +57,7 @@ layouts and placements with clang, and `unwind.c`'s
 | `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,268u + 68 refused src/complex inventory + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
-| `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 7/7 op-families & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`) |
+| `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 7/7 op-families & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
 | `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, verifies exact liveness / SSA value-flow / fold-legality / physical-register & parallel-phi-edge certificates (`record_certs=false` vs `true` bit-identity), computes `10^min(depth, 4)` loop-weighted quality metrics, and exports deterministic `WFMOP1` dumps for #5525 (`Opt-10` / B4) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
@@ -598,6 +598,21 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     unclosed before `,`, `)`, `;`, `{` or `}` is refused with `array parameter has no closing ']'` instead of
     swallowing the next parameter. Verified against clang at every tile target from 16 to 80 and under ASan+UBSan
     in `san`.
+  - `addr_const.c` ([#5577](https://github.com/buster14a/buster/issues/5577)): address constants in static
+    initializers that are cast, offset, subtracted, compared or tested for truth: `(char*)&s.c + 4` is 4 bytes past
+    `s.c`, `(uintptr_t)&a[1] + 8` adds 8 bytes, `&a[7] - &a[2]` is 5, `(char*)&s.m - (char*)&s` and
+    `(long)&((struct S*)0)->m` are offsets, `_Bool b = a` and `&a[1] == &a[1]` are 1 and `!a` is 0, in file-scope
+    objects, static locals and struct arrays with function pointers. `wf_eval_global_addr_cold` evaluates an
+    initializer that names an object or function, takes an address or casts to a pointer whole, by operator precedence
+    with explicit 64-entry stacks (no recursion, which `check-call-graph` refuses): a value is an integer, a pointer (whose type scales what is added to it) or an lvalue, each
+    with a symbol and a byte offset. Integer arithmetic is `wf_const_binop_typed_cold`'s; an address may be offset,
+    cast to a pointer or a 64-bit integer, subtracted from or compared with an address in the same symbol, compared
+    with a null pointer and tested for truth. The arm of `?:` and the operand of `&&` or `||` the condition does not
+    select are parsed and typed but not evaluated (C17 6.6p3), so what fails there does not fail the initializer.
+    Anything else on an address (`| 1`, `* 2`, a cast to `int`, two
+    symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; `check.sh`
+    keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
+    address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
     `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
@@ -949,17 +964,24 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
       the result's type before any use.
     - **The callee** relies on neither: it reads its parameter's low byte or word on entry and converts at `return`
       (#5556), so its objects also work with a caller that leaves the upper bits alone.
-    Every call path converts: a `char` or `short` parameter among the first six is a bit of the function binding's
-    bits 58..63 (`wf_bind_fn_narrow_mask`; a plain signature has only `int` and pointer parameters), so the hot
-    direct-call path keeps such calls. `wf_eval_direct_call_hot` narrows the leaf arguments after loading them
-    (`wf_call_leaf_narrow_cold`), `wf_eval_call_1nl_pm` and `wf_eval_call_multi_cold` the others
-    (`wf_call_arg_narrow_cold`: a load of the parameter's own type and a constant in its range need nothing), and a
-    narrow result is extended from `al` or `ax` into the destination in place of the `mov`
-    (`wf_emit_call_ret_narrow_cold`, in `wf_eval_call_reg_warm` and `wf_emit_call_full_cold` too, which convert by
-    the signature). `_Bool` parameters and results, and a narrow parameter passed on the stack, still mark the
-    function for the full paths. Sending every narrow-signature call through those paths instead cost about 1% of
-    each gated corpus's compile time on the 9700X. The definition's prologue, which narrows such parameters already,
-    is unchanged. Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25
+    Every call path converts, and only the calls that need it pay ([#5747](https://github.com/buster14a/buster/issues/5747)).
+    A function with a `_Bool`, `char` or `short` result, or a `char` or `short` parameter among the first six, carries
+    `BUSTER_WF_FUNC_NARROW_BIT` (bit 55, free when bit 32 is clear: with bit 32 it is the variadic `GP_VAR` mark) and
+    the parameters in bits 58..63 (`wf_bind_fn_narrow_mask`). `wf_eval_direct_call_hot` tests that bit with bit 32 and
+    otherwise has no conversion code: the call body (`wf_direct_call_body`) and `wf_eval_call_1nl_body` are one
+    implementation each, instantiated with a constant `narrow` flag, false in the hot path and true in
+    `wf_eval_direct_call_narrow_cold` and `wf_eval_call_1nl_narrow_cold`. There `wf_call_arg_load_narrow_cold` loads
+    each such argument converted in one mop where it can: a constant as its converted value, an lvalue of the
+    parameter's size by a load with the parameter's extension, a register-held local of the parameter's size and
+    signedness by a move (every write to such a local narrows it, and the hot assignment paths refuse those targets),
+    any other register value by one `movzx`/`movsx`. Any other lvalue is read at its own width and then converted:
+    the lvalue does not say whether it is volatile, and `narrow_width.c` checks that no such argument reads a volatile
+    or `_Atomic` object narrower than it is. A narrow result is extended from `al` or `ax` into the destination in place
+    of the `mov` (`wf_emit_call_ret_narrow_cold`, in `wf_eval_call_reg_warm` and `wf_emit_call_full_cold` too, which
+    convert by the signature). `_Bool` parameters and a narrow parameter passed on the stack still mark the function
+    for the full paths. Converting on the hot path for every call cost `sqlite3.c` 0.87 instructions per body token;
+    sending every narrow-signature call through the full paths cost about 1% of each gated corpus's compile time. The
+    definition's prologue, which narrows such parameters already, is unchanged. Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25
     pairings of a callee build with a caller build, linked with clang's `narrow_call_main.c`, must print what clang
     `-O0` with clang `-O0` prints (9 pairings without gcc); the callee file calls back into the caller file, so each
     is on both sides. Both are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`.
@@ -1142,6 +1164,27 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
       --speedtest /path/to/speedtest1.c --lua /path/to/lua-5.4.8/src
   ```
   Covers the restored 28-kernel array/numeric loop suite (`tests/wavefront/opt_bench/array_loops.c`, `tests/wavefront/opt_bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`tests/wavefront/opt_bench/track2_plain.c`, `tests/wavefront/opt_bench/track2_legality.c`, `tests/wavefront/opt_bench/track2_c17_static.c`, `tests/wavefront/opt_bench/track2_hand.c`, `tests/wavefront/opt_bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5 scripts), and `speedtest1` (`--verify`).
+
+- **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
+  #4967 T1.1):**
+  ```sh
+  clang -std=c17 -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc -Itools/wavefront \
+      tools/wavefront/wf_opt_b1_test.c -o build/wf_opt_b1_test -lm
+  ./build/wf_opt_b1_test --t1-self-test
+  ./build/wf_opt_b1_test --file tests/wavefront/opt_bench/track2_plain.c --t1-list
+  ./build/wf_opt_b1_test --batch units.list --t1-report [flags...]
+  ```
+  Finds strict floating sums in innermost loops of B1's IR, a register sum (a floating header phi whose latch value is
+  a chain of `fadd`/`fsub`/`fma` links back to it) or a memory sum (a store of such a chain from a load of the same
+  loop-invariant address), and gives each the first of #4967's conditions the IR shows it fails: `fast` (reassociation
+  allowed), `single` (no enclosing loop), `effect` (a call, inline asm, volatile or atomic access, or another store in
+  the inner loop), `bound` (the inner trip count may move with the outer index), `stride` (an operand or the result is
+  not affine with unit stride across the outer index, as in matrix times vector) or `unit` (a T1 candidate; overlap
+  stays a run-time check). `--t1-list` prints one `t1-sum` line a sum (unit, function, shape, `reg`/`mem`, type).
+  It changes no IR and is not linked into `buster-wf-opt`. `wf_gates`' self step runs `--t1-self-test`'s 15 shape
+  fixtures with `--op-families`. The census over the corpora, its clang 23 remark cross-check and the scripts that
+  rerun both are in
+  [buster-performance's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/t1-recognizer-census-2026-12-21).
 
 ## Inline assembly templates (#5574)
 
