@@ -219,12 +219,14 @@
 # in a variadic function or beside over 96 bytes of stack arguments) fails with its diagnostic and no object, and
 # the largest supported cases run as clang's.
 # complex.c (#5562) covers float, double and long double _Complex: SysV argument and return classes (long double
-# _Complex returns in st(0) and st(1)), imaginary constants, + - * / with complex and real operands (two complex
-# operands multiply and divide through libgcc's __mul?c3/__div?c3 as clang -O0 does, Annex G infinities included),
-# == and !=, unary operators, conversions, conditions, compound assignment and static, automatic and braced
-# initializers. __STDC_NO_COMPLEX__ stays undefined; integer imaginary constants, _Complex with an integer type,
-# imaginary constants in #if and GNU's __real__/__imag__ are refused with a diagnostic and no object, while dormant
-# macro bodies, skipped groups and stringized and unused macro arguments compile.
+# _Complex returns in st(0) and st(1)), imaginary constants, GNU __real__/__imag__ (parts as lvalues and rvalues,
+# real operands and their +0 imaginary parts, static folding and integer constant expressions), + - * / with complex
+# and real operands (two complex operands multiply and divide through libgcc's __mul?c3/__div?c3 as clang -O0 does,
+# Annex G infinities included), == and !=, unary operators, conversions, conditions, compound assignment and static,
+# automatic and braced initializers. __STDC_NO_COMPLEX__ stays undefined; integer imaginary constants, _Complex with
+# an integer type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a
+# diagnostic and no object, while dormant macro bodies, skipped groups and stringized and unused macro arguments
+# compile.
 # predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines and x86-64 target,
 # atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
 # unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
@@ -1944,9 +1946,9 @@ asm_refuse asm_syscall_plain_r 'long f(long n, long x) { long r; __asm__ volatil
 asm_refuse asm_cpuid_three 'unsigned f(void) { unsigned a, b, c; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c) : "a"(0u) : "rdx"); return a ^ b ^ c; }' 'cpuid'
 asm_refuse asm_pause_operand 'void f(int x) { __asm__ volatile("pause" : : "r"(x)); }' 'pause'
 # Complex types (#5562): __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; complex.c checks the values.
-# Integer imaginary constants, _Complex with an integer type, imaginary constants in #if and GNU's __real__ and
-# __imag__ are refused with a diagnostic and no object, while dormant macro bodies, skipped groups, stringized and
-# unused macro arguments stay accepted.
+# Integer imaginary constants, _Complex with an integer type, imaginary constants in #if and __real__/__imag__ of
+# pointers or aggregates are refused with a diagnostic and no object, while dormant macro bodies, skipped groups,
+# stringized and unused macro arguments stay accepted.
 complex_bad=0
 mkdir -p "$out/complex"
 cat > "$out/complex/macro.c" <<'EOF'
@@ -1985,6 +1987,14 @@ const char *complex_str_d = STR_IMAG(0x1.0p0i);
 const char *complex_str_e = WRAP_STR_IMAG(IMAG_VALUE);
 const char *complex_str_float = STR_IMAG(1.0f);
 const char *complex_str_float_space = STR_IMAG(1.0 f);
+const char *complex_str_real = STR_IMAG(__real__);
+const char *complex_str_imag = STR_IMAG(__imag__);
+const char *complex_str_real_short = STR_IMAG(__real);
+const char *complex_str_imag_short = STR_IMAG(__imag);
+#define COMPLEX_REAL __real__
+#define COMPLEX_IMAG __imag__
+double complex_macro_real(double _Complex z);
+double complex_macro_real(double _Complex z) { return COMPLEX_REAL z + COMPLEX_IMAG z; }
 int complex_unused_arg = IGNORE_IMAG(1i);
 #define i
 double complex_float_space = 1.0 i;
@@ -2016,9 +2026,9 @@ complex_refuse imag_int_local 'imaginary' 'double f(void) { double _Complex z = 
 complex_refuse imag_macro_int 'imaginary' '#define X 3i@@double _Complex f(void) { return X; }'
 complex_refuse imag_if 'imaginary' '#if 1.0iF@@int x;@@#endif'
 complex_refuse imag_if_exp_signed 'imaginary' '#if 1e+5i@@int x;@@#endif'
-complex_refuse real_op '__real__' 'double f(double _Complex z) { return __real__ z; }'
-complex_refuse imag_op '__imag__' 'double f(double _Complex z) { return __imag__ z; }'
-complex_refuse real_op_short '__real__' 'double f(double _Complex z) { return __real z; }'
+complex_refuse real_pointer 'invalid operand' 'double f(double *p) { return __real__ p; }'
+complex_refuse imag_pointer 'invalid operand' 'double f(double *p) { return __imag__ p; }'
+complex_refuse real_struct 'invalid operand' 'struct S { int a; }; double f(struct S s) { return __real__ s; }'
 bad=$((bad + complex_bad))
 # The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
 # available, and GNU modes still accept `asm` barriers and renames.

@@ -5893,6 +5893,42 @@ static inline WfVal wf_cx_part_val(const WfEngine* eng, WfVal v, bool imag)
     return wf_val_pack(wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), flags, ety, wf_val_disp(v) + off);
 }
 
+// GNU's `__real__` and `__imag__` (#5562): of a complex value, the addressed part as an lvalue of its element type;
+// of an ordinary arithmetic value, the value itself or a +0 of its type; of a pointer or aggregate, a diagnostic.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_cx_part_cold(WfEngine* eng, bool imag, WfVal v)
+{
+    WfVal result;
+    const uint32_t ty = wf_ty_strip_bitfield(wf_val_type(v));
+    if (wf_ty_is_complex(eng, ty))
+    {
+        result = wf_cx_part_val(eng, v, imag);
+    }
+    else if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u)
+    {
+        if (!imag)
+        {
+            result = v;
+        }
+        else if (wf_ty_is_ldouble(ty) || wf_ty_is_i128(ty))
+        {
+            const int32_t slot = wf_vec_alloc_slot_cold(eng, 16u);
+            wf_cx_part_zero_cold(eng, 2u, WF_REG_RBP, slot);
+            result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
+        }
+        else
+        {
+            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, ty, 0);
+        }
+    }
+    else
+    {
+        wf_fail_cold(eng, "invalid operand to __real__ or __imag__");
+        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+    }
+    return result;
+}
+
 // Whether a complex value is nonzero (either part compares unequal to 0, NaN included), as an int in dst_reg.
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_cx_truth_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)

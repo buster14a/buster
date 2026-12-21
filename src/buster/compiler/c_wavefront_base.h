@@ -402,20 +402,24 @@ enum WfTokKind
     WF_TOK_KW_ATOMIC_FETCH_OR = 139,
     WF_TOK_KW_ATOMIC_FETCH_AND = 140,
     WF_TOK_KW_ATOMIC_FETCH_XOR = 141,
-    WF_TOK_KW_LAST = 141,
-    WF_TOK_MACRO_IDENT = 142,
-    WF_TOK_PP_PARAM = 143,
-    WF_TOK_PP_PASTE = 144,
-    WF_TOK_PP_STR = 145,
-    WF_TOK_PP_PLACEMARKER = 146,
-    WF_TOK_PP_EMPTY = 147,
-    WF_TOK_PP_NUMBER = 148,
-    WF_TOK_PRAGMA_PACK = 149,
-    WF_TOK_RAW_BYTES = 150,
-    WF_TOK_PRAGMA_OP = 151, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 152, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
-    WF_TOK_PP_VA_OPT_OPEN = 153, // __VA_OPT__ opening marker in a stored macro body (#5599)
-    WF_TOK_PP_VA_OPT_CLOSE = 154, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    // GNU's __real__ and __imag__ operators (#5562): keyword tokens in the keyword range so preprocessing keeps
+    // stringizing, pasting and macro expansion treating them as identifiers, while expressions parse them as unary.
+    WF_TOK_KW_REAL = 142,
+    WF_TOK_KW_IMAG = 143,
+    WF_TOK_KW_LAST = 143,
+    WF_TOK_MACRO_IDENT = 144,
+    WF_TOK_PP_PARAM = 145,
+    WF_TOK_PP_PASTE = 146,
+    WF_TOK_PP_STR = 147,
+    WF_TOK_PP_PLACEMARKER = 148,
+    WF_TOK_PP_EMPTY = 149,
+    WF_TOK_PP_NUMBER = 150,
+    WF_TOK_PRAGMA_PACK = 151,
+    WF_TOK_RAW_BYTES = 152,
+    WF_TOK_PRAGMA_OP = 153, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 154, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450)
+    WF_TOK_PP_VA_OPT_OPEN = 155, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 156, // __VA_OPT__ closing marker in a stored macro body (#5599)
     WF_TOK_HASH = 254,
     WF_TOK_OTHER = 255,
 };

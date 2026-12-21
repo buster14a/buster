@@ -1311,10 +1311,10 @@ The `-O0` engine compiles `float`, `double` and `long double _Complex` and leave
 users there take their fallback). A complex type is a synthetic struct with no fields (`wf_make_complex_type_cold`):
 two elements' size and alignment, `vec_elem_ty` its element type and `is_vector` false, so it keeps the baked
 24-byte `WfStructInfo`. Its values live in memory like other aggregates, and every operation
-(`wf_emit_cx_binop_cold`, `wf_emit_cx_unary_cold`, `wf_cx_convert_cold`, `wf_cx_to_real_cold` in
-`c_wavefront_c17_cold.c`) reads its operands' parts from memory, computes in `xmm0`-`xmm3` or on the x87 stack and
-writes a fresh frame slot, clobbering no general register but R11 (and those a real operand's conversion or a library
-call uses, which save and restore them). Semantics follow clang -O0:
+(`wf_emit_cx_binop_cold`, `wf_emit_cx_unary_cold`, `wf_emit_cx_part_cold`, `wf_cx_convert_cold`,
+`wf_cx_to_real_cold` in `c_wavefront_c17_cold.c`) reads its operands' parts from memory, computes in
+`xmm0`-`xmm3` or on the x87 stack and writes a fresh frame slot, clobbering no general register but R11 (and those a
+real operand's conversion or a library call uses, which save and restore them). Semantics follow clang -O0:
 
 - **ABI:** `float _Complex` is one SSE eightbyte (`xmm0` packed), `double _Complex` two (`xmm0:xmm1`), `long double
   _Complex` the class `WF_SYSV_X87_PAIR`: in memory as an argument, in `st(0)` (real) and `st(1)` (imaginary) as a
@@ -1325,7 +1325,16 @@ call uses, which save and restore them). Semantics follow clang -O0:
   libgcc's `__mulsc3`/`__muldc3`/`__mulxc3` and `__divsc3`/`__divdc3`/`__divxc3`, as do a real dividend and a complex
   divisor, so Annex G's infinities and NaNs match. `==` and `!=` compare both parts, unary `-` flips both signs, `~`
   (GNU) conjugates, `!` and conditions test either part against zero, and `++`/`--` add or subtract 1 from the
-  real part.
+  real part. GNU `__real__`/`__imag__` are in `wf_emit_cx_part_cold`.
+- **Parts and operators:** GNU's `__real__` and `__imag__` (also spelled without the final `__`,
+  `__real`/`__imag`) are keyword token kinds recognized when interned (`wf_kw_kind_for_eng`), kept in the keyword
+  range so the preprocessor keeps treating them as identifiers for stringizing, pasting and macros, and given
+  `BUSTER_WF_ROLE_UNARY` so expressions parse them like unary `-`. On a complex value they yield the addressed part
+  as an lvalue of the element type (`__real__ z = x`, `&__imag__ z`, `__imag__ p->d`, `__real__ arr[i]`); on an
+  arithmetic value `__imag__` yields a +0 of its type and `__real__` the value itself. `wf_emit_cx_part_cold` emits
+  those, constant initializers fold them in `wf_float_init_cast_term_cold` and `wf_float_init_group_cold`, integer
+  constant expressions in `wf_eval_const_expr_typed_cold`, and their addresses in `wf_eval_global_addr_cold`;
+  pointers and other aggregates fail with a diagnostic.
 - **Conversions:** to a complex type takes a real value and +0, or the parts converted through one correctly rounded
   x87 store. A complex value converted to a real type gives its real part, to `_Bool` whether either part is nonzero.
   Assignments, initializers, arguments, returns and conditional-operator arms convert this way.
@@ -1335,11 +1344,11 @@ call uses, which save and restore them). Semantics follow clang -O0:
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 
-Integer complex types (`_Complex int`, GNU) and integer imaginary constants (`1i`) fail with a diagnostic, as do an
-imaginary constant in a `#if` expression and GNU's `__real__`/`__imag__` operators (an undeclared identifier with
-either spelling). Dormant macro bodies, skipped groups and stringized or unused macro arguments still compile.
-`tests/wavefront/values/check.sh` runs `complex.c` against clang at every tile target and checks the refusals;
-musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark series.
+Integer complex types (`_Complex int`, GNU), integer imaginary constants (`1i`) and imaginary constants in a `#if`
+expression fail with a diagnostic. Dormant macro bodies, skipped groups and stringized or unused macro arguments
+still compile. `tests/wavefront/values/check.sh` runs `complex.c` against clang at every tile target and checks the
+refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
+series.
 
 ## GNU `__auto_type` (#5576)
 
