@@ -11,9 +11,10 @@
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
-# agg_copy.c copies aggregates of 8 to 72 bytes at every copy site and zeroes 8 to 504 bytes, with guard bytes around
+# agg_copy.c copies aggregates of 8 to 72 bytes at every copy site and zeroes 8 to 520 bytes, with guard bytes around
 # each destination: copies of 9 to 64 bytes are 8-byte moves and zeroing of 16 to 504 goes through xmm15, both with
-# overlapping tails (#5287).
+# overlapping tails (#5287); also checked at every tile target, since its copies to stack arguments mix ordinary mops
+# with raw ones.
 # macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
 # nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
 # instead of compiling an argument cut short. A function-like macro's '#' without a parameter is refused with clang's
@@ -342,6 +343,7 @@ wide
 zero_fill
 "
 tiled="
+agg_copy
 array_param
 atomic_layout
 auto_type

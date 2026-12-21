@@ -114,8 +114,8 @@ AC_SIZES(AC_ARG_FN)
     }
 AC_SIZES(AC_ZERO_FN)
 
-// Zero initializers from 8 to 504 bytes, every multiple of 8, each tested for nonzero bytes inside and for the guard
-// words on both sides.
+// Zero initializers from 8 to 520 bytes (504 the last movups zeroing, 512 the first rep stosq), each tested for
+// nonzero bytes inside and for the guard words on both sides.
 #define AC_ZERO_BIG(K)                                                          \
     typedef struct AcZ##K                                                       \
     {                                                                           \
@@ -162,13 +162,15 @@ AC_ZERO_BIG(32)
 AC_ZERO_BIG(33)
 AC_ZERO_BIG(62)
 AC_ZERO_BIG(63)
+AC_ZERO_BIG(64)
+AC_ZERO_BIG(65)
 
 uint64_t ac_zero_big(void)
 {
     return ac_zero_big_1() ^ ac_zero_big_2() ^ ac_zero_big_3() ^ ac_zero_big_4() ^ ac_zero_big_5() ^ ac_zero_big_6() ^
            ac_zero_big_7() ^ ac_zero_big_8() ^ ac_zero_big_9() ^ ac_zero_big_15() ^ ac_zero_big_16() ^
            ac_zero_big_17() ^ ac_zero_big_31() ^ ac_zero_big_32() ^ ac_zero_big_33() ^ ac_zero_big_62() ^
-           ac_zero_big_63();
+           ac_zero_big_63() ^ ac_zero_big_64() ^ ac_zero_big_65();
 }
 
 // 16-byte scalars: __int128 and long double copies (assignment, initializer, argument, return).

@@ -720,7 +720,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     Verified against clang and at every tile target from 16 to 80.
   - `agg_copy.c` (#5287): aggregate copies of 8 to 72 bytes at every copy site (assignment through pointers and
     locals, initializers, array elements, by-value arguments in registers and on the stack, returns, `__int128`,
-    `long double`) and zeroing of 8 to 504 bytes, with guard bytes around each destination.
+    `long double`) and zeroing of 8 to 520 bytes (both sides of the 512-byte `rep stosq` crossover), with guard bytes around each destination.
   - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
     ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
     function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
