@@ -3281,7 +3281,7 @@ static void wf_note_local_section_cold(WfEngine* eng, uint32_t sym_idx)
     }
 }
 
-static inline void wf_note_decl_link(WfEngine* eng, uint32_t name_id)
+static inline __attribute__((always_inline)) void wf_note_decl_link(WfEngine* eng, uint32_t name_id)
 {
     if (BUSTER_UNLIKELY(eng->decl_link_attrs != 0u))
     {
@@ -24194,7 +24194,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         eng->bss_used = wf_section_end(eng, boff, fsz);
                         sym_idx = wf_add_sym_id(eng, vid, BUSTER_WF_SH_BSS, boff, fsz, STB_LOCAL, STT_OBJECT);
                     }
-                    if (BUSTER_UNLIKELY(eng->decl_section_id != 0u))
+                    if (BUSTER_UNLIKELY((eng->decl_link_attrs & BUSTER_WF_LINK_SECTION) != 0u))
                     {
                         wf_note_local_section_cold(eng, sym_idx);
                     }
@@ -24358,7 +24358,6 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
     // The enclosing function's own attributes were taken when it was declared; the hook reads the other fields only
     // under decl_link_attrs' bits.
     eng->decl_link_attrs = 0u;
-    eng->decl_section_id = 0u;
     eng->decl_attr_mode = 0u;
     eng->decl_cleanup_fn = cleanup_fn;
     if (wf_parse_type_spec(eng, &dp, body_end, &base_ty, &is_static, &is_extern, &is_typedef))
@@ -31275,7 +31274,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 eng->decl_vec_size = 0u;
                 eng->decl_attr_align = 0u;
                 eng->decl_alias_target_id = 0u;
-                wf_reset_decl_link_attrs(eng);
+                // The other #5572 fields are read only under decl_link_attrs' bits.
+                eng->decl_link_attrs = 0u;
+                eng->decl_attr_mode = 0u;
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
                 {

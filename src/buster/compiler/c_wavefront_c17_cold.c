@@ -2659,10 +2659,6 @@ static inline bool wf_attr_is(const uint8_t* name, uint32_t len, const char* wan
     return (size_t)len == wl && memcmp(name, want, wl) == 0;
 }
 
-// One item of an attribute list that wf_attr_kind knows: NAME (without the __ __ wrapping) and the tokens of its
-// parenthesized arguments, [args, args_end), empty when it has none. Attributes that only advise (cold, pure, nonnull,
-// format, unused, ...) are ignored; those that change layout, linkage, the calling convention or control flow are
-// applied or refuse the compile (#5572).
 enum WfAttrKind
 {
     WF_ATTR_NONE = 0,
@@ -2697,63 +2693,105 @@ enum WfAttrKind
     WF_ATTR_WEAKREF,
 };
 
-// The attribute an item names (its name without the __ __ wrapping), or WF_ATTR_NONE for one that only advises:
-// a switch on the length, then fixed-length compares, as glibc's headers put several attributes on every declaration.
+// The attribute an identifier names, spelled `name` or `__name__`, or WF_ATTR_NONE for one that only advises: a switch
+// on the length and one byte before any compare, as cheap a test as the parser had before #5572, since glibc's headers
+// put several advisory attributes on every declaration.
 static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
 {
     uint32_t kind = WF_ATTR_NONE;
     switch (len)
     {
         case 4u:
-            kind = memcmp(name, "mode", 4u) == 0 ? (uint32_t)WF_ATTR_MODE : kind;
-            kind = memcmp(name, "used", 4u) == 0 ? (uint32_t)WF_ATTR_USED : kind;
-            kind = memcmp(name, "weak", 4u) == 0 ? (uint32_t)WF_ATTR_WEAK : kind;
+            kind = (name[0] == 'm' && memcmp(name, "mode", 4u) == 0) ? (uint32_t)WF_ATTR_MODE : kind;
+            kind = (name[0] == 'u' && memcmp(name, "used", 4u) == 0) ? (uint32_t)WF_ATTR_USED : kind;
+            kind = (name[0] == 'w' && memcmp(name, "weak", 4u) == 0) ? (uint32_t)WF_ATTR_WEAK : kind;
             break;
         case 5u:
-            kind = memcmp(name, "alias", 5u) == 0 ? (uint32_t)WF_ATTR_ALIAS : kind;
-            kind = memcmp(name, "ifunc", 5u) == 0 ? (uint32_t)WF_ATTR_IFUNC : kind;
-            kind = memcmp(name, "naked", 5u) == 0 ? (uint32_t)WF_ATTR_NAKED : kind;
+            kind = (name[0] == 'a' && memcmp(name, "alias", 5u) == 0) ? (uint32_t)WF_ATTR_ALIAS : kind;
+            kind = (name[0] == 'i' && memcmp(name, "ifunc", 5u) == 0) ? (uint32_t)WF_ATTR_IFUNC : kind;
+            kind = (name[0] == 'n' && memcmp(name, "naked", 5u) == 0) ? (uint32_t)WF_ATTR_NAKED : kind;
             break;
         case 6u:
-            kind = memcmp(name, "ms_abi", 6u) == 0 ? (uint32_t)WF_ATTR_MS_ABI : kind;
-            kind = memcmp(name, "packed", 6u) == 0 ? (uint32_t)WF_ATTR_PACKED : kind;
+            kind = (name[0] == 'm' && memcmp(name, "ms_abi", 6u) == 0) ? (uint32_t)WF_ATTR_MS_ABI : kind;
+            kind = (name[0] == 'p' && memcmp(name, "packed", 6u) == 0) ? (uint32_t)WF_ATTR_PACKED : kind;
             break;
         case 7u:
-            kind = memcmp(name, "aligned", 7u) == 0 ? (uint32_t)WF_ATTR_ALIGNED : kind;
-            kind = memcmp(name, "cleanup", 7u) == 0 ? (uint32_t)WF_ATTR_CLEANUP : kind;
-            kind = memcmp(name, "section", 7u) == 0 ? (uint32_t)WF_ATTR_SECTION : kind;
-            kind = memcmp(name, "weakref", 7u) == 0 ? (uint32_t)WF_ATTR_WEAKREF : kind;
+            kind = (name[0] == 'a' && memcmp(name, "aligned", 7u) == 0) ? (uint32_t)WF_ATTR_ALIGNED : kind;
+            kind = (name[0] == 'c' && memcmp(name, "cleanup", 7u) == 0) ? (uint32_t)WF_ATTR_CLEANUP : kind;
+            kind = (name[0] == 's' && memcmp(name, "section", 7u) == 0) ? (uint32_t)WF_ATTR_SECTION : kind;
+            kind = (name[0] == 'w' && memcmp(name, "weakref", 7u) == 0) ? (uint32_t)WF_ATTR_WEAKREF : kind;
+            break;
+        case 8u:
+            kind = (name[2] == 'm' && memcmp(name, "__mode__", 8u) == 0) ? (uint32_t)WF_ATTR_MODE : kind;
+            kind = (name[2] == 'u' && memcmp(name, "__used__", 8u) == 0) ? (uint32_t)WF_ATTR_USED : kind;
+            kind = (name[2] == 'w' && memcmp(name, "__weak__", 8u) == 0) ? (uint32_t)WF_ATTR_WEAK : kind;
             break;
         case 9u:
-            kind = memcmp(name, "interrupt", 9u) == 0 ? (uint32_t)WF_ATTR_INTERRUPT : kind;
-            kind = memcmp(name, "ms_struct", 9u) == 0 ? (uint32_t)WF_ATTR_MS_STRUCT : kind;
+            kind = (name[2] == 'a' && memcmp(name, "__alias__", 9u) == 0) ? (uint32_t)WF_ATTR_ALIAS : kind;
+            kind = (name[2] == 'i' && memcmp(name, "__ifunc__", 9u) == 0) ? (uint32_t)WF_ATTR_IFUNC : kind;
+            kind = (name[2] == 'n' && memcmp(name, "__naked__", 9u) == 0) ? (uint32_t)WF_ATTR_NAKED : kind;
+            kind = (name[0] == 'i' && memcmp(name, "interrupt", 9u) == 0) ? (uint32_t)WF_ATTR_INTERRUPT : kind;
+            kind = (name[0] == 'm' && memcmp(name, "ms_struct", 9u) == 0) ? (uint32_t)WF_ATTR_MS_STRUCT : kind;
             break;
         case 10u:
-            kind = memcmp(name, "destructor", 10u) == 0 ? (uint32_t)WF_ATTR_DESTRUCTOR : kind;
-            kind = memcmp(name, "gnu_inline", 10u) == 0 ? (uint32_t)WF_ATTR_GNU_INLINE : kind;
-            kind = memcmp(name, "vectorcall", 10u) == 0 ? (uint32_t)WF_ATTR_VECTORCALL : kind;
-            kind = memcmp(name, "visibility", 10u) == 0 ? (uint32_t)WF_ATTR_VISIBILITY : kind;
+            kind = (name[2] == 'm' && memcmp(name, "__ms_abi__", 10u) == 0) ? (uint32_t)WF_ATTR_MS_ABI : kind;
+            kind = (name[2] == 'p' && memcmp(name, "__packed__", 10u) == 0) ? (uint32_t)WF_ATTR_PACKED : kind;
+            kind = (name[0] == 'd' && memcmp(name, "destructor", 10u) == 0) ? (uint32_t)WF_ATTR_DESTRUCTOR : kind;
+            kind = (name[0] == 'g' && memcmp(name, "gnu_inline", 10u) == 0) ? (uint32_t)WF_ATTR_GNU_INLINE : kind;
+            kind = (name[0] == 'v' && memcmp(name, "vectorcall", 10u) == 0) ? (uint32_t)WF_ATTR_VECTORCALL : kind;
+            kind = (name[0] == 'v' && memcmp(name, "visibility", 10u) == 0) ? (uint32_t)WF_ATTR_VISIBILITY : kind;
             break;
         case 11u:
-            kind = memcmp(name, "constructor", 11u) == 0 ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
-            kind = memcmp(name, "vector_size", 11u) == 0 ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
+            kind = (name[2] == 'a' && memcmp(name, "__aligned__", 11u) == 0) ? (uint32_t)WF_ATTR_ALIGNED : kind;
+            kind = (name[2] == 'c' && memcmp(name, "__cleanup__", 11u) == 0) ? (uint32_t)WF_ATTR_CLEANUP : kind;
+            kind = (name[2] == 's' && memcmp(name, "__section__", 11u) == 0) ? (uint32_t)WF_ATTR_SECTION : kind;
+            kind = (name[2] == 'w' && memcmp(name, "__weakref__", 11u) == 0) ? (uint32_t)WF_ATTR_WEAKREF : kind;
+            kind = (name[0] == 'c' && memcmp(name, "constructor", 11u) == 0) ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
+            kind = (name[0] == 'v' && memcmp(name, "vector_size", 11u) == 0) ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
             break;
         case 12u:
-            kind = memcmp(name, "overloadable", 12u) == 0 ? (uint32_t)WF_ATTR_OVERLOADABLE : kind;
-            kind = memcmp(name, "preserve_all", 12u) == 0 ? (uint32_t)WF_ATTR_PRESERVE_ALL : kind;
+            kind = (name[0] == 'o' && memcmp(name, "overloadable", 12u) == 0) ? (uint32_t)WF_ATTR_OVERLOADABLE : kind;
+            kind = (name[0] == 'p' && memcmp(name, "preserve_all", 12u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_ALL : kind;
             break;
         case 13u:
-            kind = memcmp(name, "address_space", 13u) == 0 ? (uint32_t)WF_ATTR_ADDRESS_SPACE : kind;
-            kind = memcmp(name, "always_inline", 13u) == 0 ? (uint32_t)WF_ATTR_ALWAYS_INLINE : kind;
-            kind = memcmp(name, "preserve_most", 13u) == 0 ? (uint32_t)WF_ATTR_PRESERVE_MOST : kind;
-            kind = memcmp(name, "preserve_none", 13u) == 0 ? (uint32_t)WF_ATTR_PRESERVE_NONE : kind;
-            kind = memcmp(name, "target_clones", 13u) == 0 ? (uint32_t)WF_ATTR_TARGET_CLONES : kind;
+            kind = (name[2] == 'i' && memcmp(name, "__interrupt__", 13u) == 0) ? (uint32_t)WF_ATTR_INTERRUPT : kind;
+            kind = (name[2] == 'm' && memcmp(name, "__ms_struct__", 13u) == 0) ? (uint32_t)WF_ATTR_MS_STRUCT : kind;
+            kind = (name[0] == 'a' && memcmp(name, "address_space", 13u) == 0) ? (uint32_t)WF_ATTR_ADDRESS_SPACE : kind;
+            kind = (name[0] == 'a' && memcmp(name, "always_inline", 13u) == 0) ? (uint32_t)WF_ATTR_ALWAYS_INLINE : kind;
+            kind = (name[0] == 'p' && memcmp(name, "preserve_most", 13u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_MOST : kind;
+            kind = (name[0] == 'p' && memcmp(name, "preserve_none", 13u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_NONE : kind;
+            kind = (name[0] == 't' && memcmp(name, "target_clones", 13u) == 0) ? (uint32_t)WF_ATTR_TARGET_CLONES : kind;
+            break;
+        case 14u:
+            kind = (name[2] == 'd' && memcmp(name, "__destructor__", 14u) == 0) ? (uint32_t)WF_ATTR_DESTRUCTOR : kind;
+            kind = (name[2] == 'g' && memcmp(name, "__gnu_inline__", 14u) == 0) ? (uint32_t)WF_ATTR_GNU_INLINE : kind;
+            kind = (name[2] == 'v' && memcmp(name, "__vectorcall__", 14u) == 0) ? (uint32_t)WF_ATTR_VECTORCALL : kind;
+            kind = (name[2] == 'v' && memcmp(name, "__visibility__", 14u) == 0) ? (uint32_t)WF_ATTR_VISIBILITY : kind;
             break;
         case 15u:
-            kind = memcmp(name, "ext_vector_type", 15u) == 0 ? (uint32_t)WF_ATTR_EXT_VECTOR_TYPE : kind;
+            kind = (name[2] == 'c' && memcmp(name, "__constructor__", 15u) == 0) ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
+            kind = (name[2] == 'v' && memcmp(name, "__vector_size__", 15u) == 0) ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
+            kind = (name[0] == 'e' && memcmp(name, "ext_vector_type", 15u) == 0) ? (uint32_t)WF_ATTR_EXT_VECTOR_TYPE : kind;
+            break;
+        case 16u:
+            kind = (name[2] == 'o' && memcmp(name, "__overloadable__", 16u) == 0) ? (uint32_t)WF_ATTR_OVERLOADABLE : kind;
+            kind = (name[2] == 'p' && memcmp(name, "__preserve_all__", 16u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_ALL : kind;
+            break;
+        case 17u:
+            kind = (name[2] == 'a' && memcmp(name, "__address_space__", 17u) == 0) ? (uint32_t)WF_ATTR_ADDRESS_SPACE : kind;
+            kind = (name[2] == 'a' && memcmp(name, "__always_inline__", 17u) == 0) ? (uint32_t)WF_ATTR_ALWAYS_INLINE : kind;
+            kind = (name[2] == 'p' && memcmp(name, "__preserve_most__", 17u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_MOST : kind;
+            kind = (name[2] == 'p' && memcmp(name, "__preserve_none__", 17u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_NONE : kind;
+            kind = (name[2] == 't' && memcmp(name, "__target_clones__", 17u) == 0) ? (uint32_t)WF_ATTR_TARGET_CLONES : kind;
+            break;
+        case 19u:
+            kind = (name[2] == 'e' && memcmp(name, "__ext_vector_type__", 19u) == 0) ? (uint32_t)WF_ATTR_EXT_VECTOR_TYPE : kind;
             break;
         case 25u:
-            kind = memcmp(name, "no_caller_saved_registers", 25u) == 0 ? (uint32_t)WF_ATTR_NO_CALLER_SAVED_REGISTERS : kind;
+            kind = (name[0] == 'n' && memcmp(name, "no_caller_saved_registers", 25u) == 0) ? (uint32_t)WF_ATTR_NO_CALLER_SAVED_REGISTERS : kind;
+            break;
+        case 29u:
+            kind = (name[2] == 'n' && memcmp(name, "__no_caller_saved_registers__", 29u) == 0) ? (uint32_t)WF_ATTR_NO_CALLER_SAVED_REGISTERS : kind;
             break;
         default:
             break;
@@ -2761,6 +2799,10 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
     return kind;
 }
 
+// One item of an attribute list that wf_attr_kind knows: NAME (without the __ __ wrapping) and the tokens of its
+// parenthesized arguments, [args, args_end), empty when it has none. Attributes that only advise (cold, pure, nonnull,
+// format, unused, ...) are ignored; those that change layout, linkage, the calling convention or control flow are
+// applied or refuse the compile (#5572).
 BUSTER_WF_PRESERVE_COLD
 static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t* name, uint32_t len, uint32_t args,
                                     uint32_t args_end, uint32_t* out_align)
@@ -2983,25 +3025,25 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                 if (k == WF_TOK_KW_ATTRIBUTE && inner_s < p && kinds[inner_s] == WF_TOK_LPAREN)
                 {
                     // `__attribute__((item, item(args), ...))`: one pass over the inner list, as cheap a token as
-                    // before #5572. An identifier at the list's own paren depth names an item; only one that
-                    // wf_attr_kind knows looks for the end of its arguments.
+                    // before #5572. An identifier wf_attr_kind knows, at the list's own paren depth, names an item;
+                    // only it looks for the end of its arguments.
                     const uint32_t* const datas = tile->data;
                     const uint8_t item_pd = pdepths[inner_s + 1u];
                     for (uint32_t q = inner_s + 1u; q < p; q += 1u)
                     {
-                        if (kinds[q] == WF_TOK_IDENT && pdepths[q] == item_pd)
+                        if (kinds[q] == WF_TOK_IDENT)
                         {
                             const uint32_t aid = datas[q];
                             const uint8_t* name = wf_ident_ptr(eng, aid);
                             uint32_t len = eng->ident_str_len[aid];
-                            if (len > 4u && name[0] == '_' && name[1] == '_' && name[len - 1u] == '_' && name[len - 2u] == '_')
-                            {
-                                name += 2u;
-                                len -= 4u;
-                            }
                             const uint32_t kind = wf_attr_kind(name, len);
-                            if (BUSTER_UNLIKELY(kind != WF_ATTR_NONE))
+                            if (BUSTER_UNLIKELY(kind != WF_ATTR_NONE && pdepths[q] == item_pd))
                             {
+                                if (name[0] == '_')
+                                {
+                                    name += 2u;
+                                    len -= 4u;
+                                }
                                 uint32_t args = q + 1u;
                                 uint32_t args_end = q + 1u;
                                 if (kinds[q + 1u] == WF_TOK_LPAREN)

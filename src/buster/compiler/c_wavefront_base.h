@@ -3320,7 +3320,8 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
 static inline uint8_t wf_decl_vis(const WfEngine* eng)
 {
     const uint8_t av = eng->decl_attr_vis;
-    return av == 0u ? eng->pragma_visibility : (av == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint8_t)STV_DEFAULT : av);
+    return (eng->decl_link_attrs & BUSTER_WF_LINK_VIS) == 0u ? eng->pragma_visibility
+                                                             : (av == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint8_t)STV_DEFAULT : av);
 }
 
 static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
