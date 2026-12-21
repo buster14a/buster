@@ -7642,7 +7642,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         if (kind == WF_TOK_ASSIGN)
         {
             if (lhs_lval && wf_ty_is_bitfield(raw_lty) && wf_val_is_imm(rhs) && !wf_ty_is_float(rty) &&
-                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= 32u)
+                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= (8u << (raw_lty & 3u)))
             {
                 result = wf_emit_bitfield_store_imm_cold(eng, lhs, rhs, val_reg);
                 done = true;
@@ -16826,7 +16826,7 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
                 wf_fail_cold(eng, "data section capacity exceeded");
             }
         }
-        else if (BUSTER_LIKELY(data_off + 8u <= eng->data_cap))
+        else if (BUSTER_LIKELY(data_off + (end_bit > 64u ? 9u : 8u) <= eng->data_cap))
         {
             uint8_t* const dp = eng->data_sec + data_off;
             uint64_t cur64;
@@ -16834,6 +16834,12 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
             const uint64_t m64 = mask << boff;
             cur64 = (cur64 & ~m64) | (((uint64_t)val << boff) & m64);
             memcpy(dp, &cur64, 8u);
+            if (end_bit > 64u)
+            {
+                // A packed long field starting at bit boff > 0 of its byte ends in the ninth byte (#5558).
+                const uint8_t m8 = (uint8_t)(mask >> (64u - boff));
+                dp[8] = (uint8_t)((dp[8] & (uint8_t)~m8) | ((uint8_t)((uint64_t)val >> (64u - boff)) & m8));
+            }
         }
         else
         {

@@ -65,6 +65,9 @@
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
 # to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+# packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
+# unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
+# (#5558).
 # call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 # types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 # expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -254,6 +257,7 @@ memb_sat
 narrow_cast
 nested_regs
 numeric_literals
+packed_bitfield
 paren_depth
 pointee_addr
 pp_tmpl
