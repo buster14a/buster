@@ -21,6 +21,7 @@
 #include <buster/compiler/c_wavefront_opt_ir_text.c>
 #include <buster/compiler/c_wavefront_opt_interp.c>
 #include <buster/compiler/c_wavefront_opt_b1_sink.c>
+#include <buster/compiler/c_wavefront_opt_t3.c>
 #include <buster/compiler/c_wavefront_opt_t1.c>
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
@@ -75,6 +76,23 @@ static bool b1_log_refusals = false;
 
 static bool b1_skip_finalize = false;
 
+// T3.1 (#4969): report-only census of early-exit scans, one TSV row per natural loop (--t3-report PATH).
+static FILE* b1_t3_tsv = NULL;
+static WfT3Work b1_t3_work;
+static WfT3Census b1_t3_census;
+static bool b1_t3_on = false;
+static bool b1_t3_failed = false;
+static bool b1_t3_expect = false;
+
+static void b1_t3_unit(const WfOptModule* mod, const char* unit)
+{
+    if (b1_t3_on)
+    {
+        wf_t3_census_module(mod, &b1_t3_work, &b1_t3_census, b1_t3_tsv, unit);
+    }
+}
+
+
 static bool b1_build_unit(WfEngine* eng, WfOptModule* mod, WfOptSsaBuilder* ssa, WfB1Stats* out_stats)
 {
     return wf_b1_sink_build_unit_ex(eng, mod, ssa, out_stats, b1_log_refusals, b1_skip_finalize);
@@ -113,6 +131,54 @@ static bool b1_read_whole_file(const char* path, char** out_buf, size_t* out_len
         }
         fclose(fp);
     }
+    return ok;
+}
+
+// --t3-expect: every `// t3: FN ORDINAL VERDICT FORM` line of the source must match the census row of that loop, and
+// every census row must have such a line (tests/wavefront/opt_t3/scans.c).
+static bool b1_t3_check_expectations(const char* src_path, FILE* tsv)
+{
+    char* src = NULL;
+    size_t src_len = 0u;
+    uint32_t expected = 0u;
+    uint32_t matched = 0u;
+    uint32_t rows = 0u;
+    bool ok = b1_read_whole_file(src_path, &src, &src_len);
+    char line[1024];
+    rewind(tsv);
+    while (ok && fgets(line, (int)sizeof(line), tsv) != NULL)
+    {
+        char unit[512];
+        char fn[128];
+        unsigned ordinal = 0u;
+        unsigned header = 0u;
+        unsigned blocks = 0u;
+        char verdict[32];
+        char form[32];
+        if (sscanf(line, "%511[^\t]\t%127[^\t]\t%u\t%u\t%u\t%31[^\t]\t%31[^\t]", unit, fn, &ordinal, &header, &blocks,
+                   verdict, form) != 7)
+        {
+            continue;
+        }
+        rows += 1u;
+        char want[256];
+        snprintf(want, sizeof(want), "// t3: %s %u %s %s\n", fn, ordinal, verdict, form);
+        if (strstr(src, want) != NULL)
+        {
+            matched += 1u;
+        }
+        else
+        {
+            fprintf(stderr, "  [t3 expect] FAIL: %s loop %u is `%s %s`, which no `// t3:` line names\n", fn, ordinal, verdict, form);
+        }
+    }
+    for (const char* at = src != NULL ? strstr(src, "// t3: ") : NULL; at != NULL; at = strstr(at + 1, "// t3: "))
+    {
+        expected += 1u;
+    }
+    ok = ok && rows == expected && matched == rows;
+    printf("  [t3 expect] %s: %u/%u loops match, %u expectations\n", ok ? "PASS" : "FAIL", matched, rows, expected);
+    free(src);
     return ok;
 }
 
@@ -1153,6 +1219,10 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
                 printf("\n");
             }
             ok = vr.ok && tok_cov >= min_tok_cov_pct;
+            if (vr.ok)
+            {
+                b1_t3_unit(&mod, label);
+            }
             if (vr.ok && b1_t1_report)
             {
                 b1_t1_scan(label, &mod, true);
@@ -1320,6 +1390,24 @@ int main(int argc, char** argv)
         {
             dump_bin_path = argv[++i];
         }
+        else if (strcmp(argv[i], "--t3-expect") == 0)
+        {
+            b1_t3_tsv = tmpfile();
+            b1_t3_on = b1_t3_tsv != NULL && wf_t3_work_init(&b1_t3_work);
+            b1_t3_expect = true;
+            b1_t3_failed = !b1_t3_on;
+        }
+        else if (strcmp(argv[i], "--t3-report") == 0 && i + 1 < argc)
+        {
+            const char* const t3_path = argv[++i];
+            b1_t3_tsv = fopen(t3_path, "a");
+            b1_t3_on = b1_t3_tsv != NULL && wf_t3_work_init(&b1_t3_work);
+            if (!b1_t3_on)
+            {
+                fprintf(stderr, "cannot open %s or reserve the T3 scratch\n", t3_path);
+                b1_t3_failed = true;
+            }
+        }
         else if (strcmp(argv[i], "--t1-self-test") == 0)
         {
             run_t1_self = true;
@@ -1459,6 +1547,7 @@ int main(int argc, char** argv)
                 if (vok)
                 {
                     u_ok += 1u;
+                    b1_t3_unit(&mod, line);
                     if (b1_t1_report)
                     {
                         b1_t1_scan(line, &mod, false);
@@ -1511,6 +1600,19 @@ int main(int argc, char** argv)
         wf_engine_destroy(&b1_eng);
         b1_eng_inited = false;
     }
-    rc = all_ok ? 0 : 1;
+    if (b1_t3_on && b1_t3_expect && (single_file == NULL || !b1_t3_check_expectations(single_file, b1_t3_tsv)))
+    {
+        b1_t3_failed = true;
+    }
+    if (b1_t3_on)
+    {
+        wf_t3_print_census(stdout, single_file != NULL ? single_file : batch_file != NULL ? batch_file : "units", &b1_t3_census);
+        wf_t3_work_destroy(&b1_t3_work);
+    }
+    if (b1_t3_tsv != NULL)
+    {
+        fclose(b1_t3_tsv);
+    }
+    rc = all_ok && !b1_t3_failed ? 0 : 1;
     return rc;
 }

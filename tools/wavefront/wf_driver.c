@@ -498,6 +498,13 @@ static bool wf_test_census_cfg(void)
             1u, 0u, 0u, 0u,
         },
         {
+            "irred_duff_jump_table",
+            "#define C(k) case k: s += k;\n#define C8(k) C(k + 7) C(k + 6) C(k + 5) C(k + 4) C(k + 3) C(k + 2) C(k + 1) C(k)\n"
+            "int f(int n) { int s = 0; switch (n & 63) { case 0: do { s += 1; C8(56) C8(48) C8(40) C8(32) C8(24) C8(16) C8(8) "
+            "C(7) C(6) C(5) C(4) C(3) C(2) C(1) } while ((n -= 64) > 0); } return s; }\n",
+            1u, 0u, 0u, 0u,
+        },
+        {
             "reducible_loop_and_alias_labels",
             "int f(int x, int y) { if (x) { goto L1; } else { goto L2; } L1: L2: while (y > 0) { y -= 1; if (y == 3) { goto done; } } done: return y; }\n",
             0u, 0u, 0u, 0u,
@@ -592,7 +599,7 @@ static bool wf_test_census_cfg(void)
     }
     if (ok)
     {
-        printf("wf_test_census_cfg: PASS (%zu/10 exact lowered-CFG + unresolved-indirect + incomplete cases)\n",
+        printf("wf_test_census_cfg: PASS (%zu/11 exact lowered-CFG + unresolved-indirect + incomplete cases)\n",
                (sizeof(cases) / sizeof(cases[0])) + 2u);
     }
     return ok;
