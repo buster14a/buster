@@ -1084,9 +1084,23 @@ compiled them all.
 `pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87 `fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/
 `fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
 assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does the same through
-`wf_fail_file_scope_asm_cold`; neither writes an object. Existing template lowering is unchanged, and
-`tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `cpuid` with in-out operands and `addl`, plus both
-file-scope spellings, while the GNU/strict keyword fixtures and the musl gate keep the supported forms.
+`wf_fail_file_scope_asm_cold`; neither writes an object.
+
+Each template is matched whole (after collapsing whitespace), never by prefix or substring, and only with the
+operand count, constraint strings and operand types its bytes were written for (`wf_asm_shape_cold`,
+`wf_asm_op_class_cold`): the atomics take 32- or 64-bit integers or pointers of one size, `lock ; incl`/`decl`
+32-bit and `incq`/`decq` 64-bit, `bsr` and `mov %%fs:0` 64-bit, the SSE forms floats or doubles as their mnemonic
+says. `syscall` takes at most one `"=a"` output and the inputs `"a"`, `"D"`, `"S"`, `"d"`, then `"r"` register
+variables bound to `r10`, `r8` and `r9` in that order. `cpuid` takes `"=a"` or `"+a"`, `"=b"` (or `"=r"` in clang's
+`<cpuid.h>` template, which swaps `rbx` through it), `"=c"` or `"+c"` and `"=d"`, with the leaf as an `"a"` or `"0"`
+input unless eax is in-out and an optional subleaf as `"c"` or `"2"`. A statement of more than 16 operands is
+refused. Until this matching, musl's `a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was
+compiled as an atomic OR, so `pthread_mutex_unlock` and `pthread_spin_unlock` stored nothing; 15 of musl's units
+changed, every other object is byte-identical. `tests/wavefront/values/gnu_asm.c` checks musl's atomics and both
+`cpuid` forms against clang, and `tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `addl`, both file-scope
+spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
+`long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
+an operand).
 
 ## Unsupported complex types (#5562)
 
