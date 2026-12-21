@@ -140,6 +140,10 @@ _Static_assert((unsigned long long)9007199254740993.0L == 9007199254740993ULL,
                "long double unsigned cast keeps low bits");
 _Static_assert((unsigned long long)18446744073709551615.0L == 18446744073709551615ULL,
                "long double unsigned cast keeps the full 64 bits");
+_Static_assert((_Bool)__imag__ 1.5L == 0, "long double __imag__ constant is zero");
+_Static_assert((unsigned long long)__imag__ 18446744073709551615.0L == 0ULL,
+               "long double __imag__ ignores the real value in a cast");
+_Static_assert((_Bool)__real__ 0.5L == 1, "long double __real__ constant keeps its value");
 
 static int ldc_ce_array[(_Bool)0.5L + 1];
 

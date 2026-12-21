@@ -2514,15 +2514,17 @@ static int64_t wf_const_float_cast_bits_cold(long double lv, __float128 qv, bool
         {
             if (is_q)
             {
-                result = qv < 0 ? 0
-                                : (qv >= (__float128)18446744073709551616.0L ? (int64_t)UINT64_MAX
-                                                                             : (int64_t)(uint64_t)qv);
+                result = qv != qv ? 0
+                                  : (qv < 0 ? 0
+                                            : (qv >= (__float128)18446744073709551616.0L ? (int64_t)UINT64_MAX
+                                                                                         : (int64_t)(uint64_t)qv));
             }
             else
             {
-                result = lv < 0.0L ? 0
-                                   : (lv >= 18446744073709551616.0L ? (int64_t)UINT64_MAX
-                                                                    : (int64_t)(uint64_t)lv);
+                result = lv != lv ? 0
+                                  : (lv < 0.0L ? 0
+                                               : (lv >= 18446744073709551616.0L ? (int64_t)UINT64_MAX
+                                                                                : (int64_t)(uint64_t)lv));
             }
             cls = 3u;
         }
@@ -2893,6 +2895,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     vtop = ~vtop;
                     vtop = vty == 1u ? (int64_t)(uint32_t)vtop : vtop;
+                    vflt_kind = 0u;
                 }
                 else if (uk == WF_TOK_LNOT)
                 {
@@ -2920,6 +2923,14 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                     // A real constant's imaginary part is +0 of its type; complex constants are folded by the
                     // floating initializer evaluator, not this integer constant-expression evaluator.
                     vtop = 0;
+                    if (vflt_kind == 1u)
+                    {
+                        vflt = 0.0L;
+                    }
+                    else if (vflt_kind == 2u)
+                    {
+                        vqflt = 0;
+                    }
                 }
                 else if (uk == WF_TOK_LPAREN)
                 {
@@ -2958,6 +2969,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                     const uint32_t cty = wf_const_common(tty, vty);
                     vtop = wf_const_norm(cval != 0 ? tval : vtop, cty);
                     vty = cty;
+                    vflt_kind = 0u;
                 }
             }
             else if (vsp > 0u)
@@ -2965,6 +2977,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 const int64_t lv = vstack[--vsp];
                 const uint8_t bk = (uint8_t)((op >> 9) & 0x3fu);
                 const uint32_t lty = tstack[vsp];
+                vflt_kind = 0u;
                 if (BUSTER_UNLIKELY((lty | vty) != 0u))
                 {
                     vtop = wf_const_binop_typed_cold(bk, lv, lty, vtop, &vty);
