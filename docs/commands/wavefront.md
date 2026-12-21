@@ -659,12 +659,14 @@ compiled them all.
     --debug-dump=frames` must parse every wavefront FDE without warnings.
   - `ctor_dtor.c`, `ctor_dtor_peer.c`, `ctor_dtor_main.c` ([#5572](https://github.com/buster14a/buster/issues/5572)):
     ordinary ELF `.init_array`/`.fini_array` constructor and destructor attributes on static, global, `static inline`
-    and declaration-propagated functions, with priority suffixes 0, 101, 120, 150 and 200 and the plain default
-    section (a later declaration before the definition, or the definition's own priority, replaces an earlier one; a
-    destructor on a definition combines with a constructor on its declaration). Each object is built by clang and
+    and declaration-propagated functions, with priority suffixes 0, 101, 120, 150, 200 and 65534 and the plain default
+    section for 65535 (a later declaration before the definition, or the definition's own priority, replaces an earlier
+    one; a destructor on a definition combines with a constructor on its declaration). Each object is built by clang and
     wavefront, linked with clang's main and a clang or wavefront peer object in all four mixed pairings, and must print
     clang's before-main, main-ready and after-main order; `--wf-opt -O2` cold and batch objects must match too.
-    `readelf` checks every emitted `.init_array[.N]`/`.fini_array[.N]` section and its `.rela.` `R_X86_64_64` entries.
+    `readelf` checks every emitted `.init_array[.N]`/`.fini_array[.N]` section and its `.rela.` `R_X86_64_64` entries,
+    that 65534 gets numbered sections while 65535 lands in the default arrays, and non-integer priorities are refused
+    with their diagnostic and no object.
   - `zero_fill.c` (#5315): local stack-slot zero-fill, including a 64 MiB zero-initialized local array (run on a
     72 MiB pthread stack after dirtying the stack), 512-byte `rep stosq` threshold boundaries (`503..520` B),
     partial and designated initializers, string-array and struct-array initializers, and deep expressions
@@ -1115,7 +1117,8 @@ and entries follow definition order within each section. Non-integer priority ar
 diagnostic. Objects without constructor or destructor definitions are byte-identical to before. Both the ordinary driver and
 `--wf-opt -O2` emit the same sections and entries. `tests/wavefront/values/ctor_dtor.c`, `ctor_dtor_peer.c` and
 `ctor_dtor_main.c` link clang and wavefront objects in all four pairings and check the before-main/after-main order,
-`--wf-opt` cold/batch parity, and the emitted sections and relocations.
+`--wf-opt` cold/batch parity, the priority 65534/65535 section boundary and non-integer refusals, and the emitted sections
+and relocations.
 
 ## Unsupported complex types (#5562)
 

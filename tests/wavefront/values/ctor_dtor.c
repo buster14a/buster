@@ -13,6 +13,16 @@ __attribute__((constructor(101))) static void ctor_101a(void)
     puts("ctor 101 a");
 }
 
+__attribute__((constructor(65534))) static void ctor_65534(void)
+{
+    puts("ctor 65534");
+}
+
+__attribute__((constructor(65535))) static void ctor_65535(void)
+{
+    puts("ctor 65535");
+}
+
 __attribute__((constructor)) static void ctor_default(void)
 {
     ready = 1;
@@ -46,6 +56,16 @@ __attribute__((constructor)) void ctor_and_dtor(void);
 __attribute__((destructor(200))) static void dtor_200(void)
 {
     puts("dtor 200");
+}
+
+__attribute__((destructor(65534))) static void dtor_65534(void)
+{
+    puts("dtor 65534");
+}
+
+__attribute__((destructor(65535))) static void dtor_65535(void)
+{
+    puts("dtor 65535");
 }
 
 __attribute__((destructor)) static void dtor_default(void)

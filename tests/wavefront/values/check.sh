@@ -2120,9 +2120,15 @@ else
     done
     if command -v readelf > /dev/null 2>&1; then
         readelf -SW "$ctor/ctor_dtor-wf.o" > "$ctor/sections.txt"
-        for sec in .init_array .init_array.0 .init_array.101 .init_array.120 .init_array.150 .fini_array .fini_array.101 .fini_array.200; do
+        for sec in .init_array .init_array.0 .init_array.101 .init_array.120 .init_array.150 .init_array.65534 .fini_array .fini_array.101 .fini_array.200 .fini_array.65534; do
             if ! grep -Eq " ${sec} +INIT_ARRAY | ${sec} +FINI_ARRAY " "$ctor/sections.txt"; then
                 echo "ctor_dtor: missing ELF section $sec"
+                ctor_bad=$((ctor_bad + 1))
+            fi
+        done
+        for sec in .init_array.65535 .fini_array.65535; do
+            if grep -Eq " ${sec} +INIT_ARRAY | ${sec} +FINI_ARRAY " "$ctor/sections.txt"; then
+                echo "ctor_dtor: priority 65535 did not use the default section ($sec present)"
                 ctor_bad=$((ctor_bad + 1))
             fi
         done
@@ -2131,13 +2137,34 @@ else
             ctor_bad=$((ctor_bad + 1))
         fi
         readelf -Wr "$ctor/ctor_dtor-wf.o" > "$ctor/relocs.txt"
-        for sec in .rela.init_array .rela.init_array.0 .rela.init_array.101 .rela.init_array.120 .rela.init_array.150 .rela.fini_array .rela.fini_array.101 .rela.fini_array.200; do
+        for sec in .rela.init_array .rela.init_array.0 .rela.init_array.101 .rela.init_array.120 .rela.init_array.150 .rela.init_array.65534 .rela.fini_array .rela.fini_array.101 .rela.fini_array.200 .rela.fini_array.65534; do
             if ! awk -v s="'$sec'" '$0 ~ ("^Relocation section " s " ") { p = 1; next } /^Relocation section / { p = 0 } p && /R_X86_64_64/' "$ctor/relocs.txt" | grep -q R_X86_64_64; then
                 echo "ctor_dtor: $sec has no R_X86_64_64 entry"
                 ctor_bad=$((ctor_bad + 1))
             fi
         done
+        if ! awk -v s="'.rela.init_array'" '$0 ~ ("^Relocation section " s " ") { p = 1; next } /^Relocation section / { p = 0 } p' "$ctor/relocs.txt" | grep -q ' ctor_65535 + 0'; then
+            echo "ctor_dtor: priority 65535 constructor is not in the default .init_array"
+            ctor_bad=$((ctor_bad + 1))
+        fi
+        if ! awk -v s="'.rela.fini_array'" '$0 ~ ("^Relocation section " s " ") { p = 1; next } /^Relocation section / { p = 0 } p' "$ctor/relocs.txt" | grep -q ' dtor_65535 + 0'; then
+            echo "ctor_dtor: priority 65535 destructor is not in the default .fini_array"
+            ctor_bad=$((ctor_bad + 1))
+        fi
     fi
 fi
+for attr in constructor destructor; do
+    for arg in 1.5 n; do
+        printf 'int n = 3;\n__attribute__((%s(%s))) void f(void) {}\nint main(void) { return 0; }\n' "$attr" "$arg" > "$out/ctor_refuse.c"
+        rm -f "$out/ctor_refuse.o"
+        status=0
+        "$ctor_cc" -c -w "$out/ctor_refuse.c" -o "$out/ctor_refuse.o" > "$out/ctor_refuse.txt" 2>&1 || status=$?
+        if [ "$status" -eq 0 ] || [ -e "$out/ctor_refuse.o" ] || ! grep -q "'$attr' attribute requires an integer constant" "$out/ctor_refuse.txt"; then
+            echo "ctor_dtor: $attr($arg) was not refused with its diagnostic and no object (exit $status)"
+            cat "$out/ctor_refuse.txt"
+            ctor_bad=$((ctor_bad + 1))
+        fi
+    done
+done
 echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $ctor_bad constructor/destructor cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$ctor_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
