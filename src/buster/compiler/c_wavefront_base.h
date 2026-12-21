@@ -5190,6 +5190,47 @@ typedef enum WfCensusDirKind
     WF_CDIR_COUNT = 12,
 } WfCensusDirKind;
 
+// C3 (#5715): every lowerer arm that consumes tokens without emitting either records its inert tokens here or fails. The
+// trace build counts tokens and invocations by arm; a gate matches the corpora's counts against the reviewed list.
+typedef enum WfCensusSkipArm
+{
+    WF_CSKIP_FILE_SEMI = 0,
+    WF_CSKIP_FILE_EXTENSION,
+    WF_CSKIP_FILE_STATIC_ASSERT,
+    WF_CSKIP_FILE_PRAGMA_PACK,
+    WF_CSKIP_FILE_BAD_TYPE,
+    WF_CSKIP_FILE_UNPARSED_DECL,
+    WF_CSKIP_FILE_DECL_TAIL,
+    WF_CSKIP_FILE_TYPEDEF_STALL,
+    WF_CSKIP_STMT_SEMI,
+    WF_CSKIP_STMT_ASSERT_VOID0,
+    WF_CSKIP_STMT_EXTENSION,
+    WF_CSKIP_STMT_STATIC_ASSERT,
+    WF_CSKIP_STMT_PRAGMA_PACK,
+    WF_CSKIP_STMT_EXPR_STALL,
+    WF_CSKIP_LOCAL_BAD_TYPE,
+    WF_CSKIP_LOCAL_DECL_STALL,
+    WF_CSKIP_LOCAL_TYPEDEF_STALL,
+    WF_CSKIP_STRUCT_SEMI,
+    WF_CSKIP_STRUCT_BAD_TYPE,
+    WF_CSKIP_STRUCT_MEMBER_STALL,
+    WF_CSKIP_STRUCT_NESTED_STALL,
+    WF_CSKIP_ENUM_STALL,
+    WF_CSKIP_PARAM_BAD_TYPE,
+    WF_CSKIP_PARAM_STALL,
+    WF_CSKIP_KR_PARAM_STALL,
+    WF_CSKIP_CALL_ARG_STALL,
+    WF_CSKIP_EXTENSION_TOK,
+    WF_CSKIP_ATTR_TOK,
+    WF_CSKIP_ASM_TOK,
+    WF_CSKIP_INIT_EXCESS_ARRAY,
+    WF_CSKIP_INIT_EXCESS_STRUCT,
+    WF_CSKIP_INIT_EXCESS_SCALAR,
+    WF_CSKIP_INIT_LOCAL_STALL,
+    WF_CSKIP_INIT_GLOBAL_STALL,
+    WF_CSKIP_COUNT,
+} WfCensusSkipArm;
+
 typedef enum WfRecEvKind
 {
     WF_REV_LEAF = 0,
@@ -5285,6 +5326,8 @@ struct WfCensus
     uint64_t dir_lines[WF_CDIR_COUNT];
     uint64_t skip_group_bytes;
     uint64_t skip_group_lines;
+    uint64_t skip_toks[WF_CSKIP_COUNT];
+    uint64_t skip_hits[WF_CSKIP_COUNT];
 
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
@@ -5615,6 +5658,21 @@ static inline void wf_census_dir(WfEngine* eng, uint32_t dir_kind)
 #else
     BUSTER_UNUSED(eng);
     BUSTER_UNUSED(dir_kind);
+#endif
+}
+
+static inline void wf_census_skip(WfEngine* eng, uint32_t arm, uint32_t toks)
+{
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->census != NULL && toks != 0u))
+    {
+        eng->census->skip_toks[arm] += toks;
+        eng->census->skip_hits[arm] += 1u;
+    }
+#else
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(arm);
+    BUSTER_UNUSED(toks);
 #endif
 }
 

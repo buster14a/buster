@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 static WfEngine eng;
 static WfCli wf_driver_cli;
@@ -605,6 +606,72 @@ static bool wf_test_census_cfg(void)
     return ok;
 }
 
+static bool wf_test_census_skip_expect(const WfCensus* cen);
+
+// C3 (#5715): the skip census counts inert tokens by arm in the trace build and leaves the production build alone.
+static bool wf_test_census_skip(void)
+{
+    bool ok = false;
+    if (wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        static const char src[] =
+            "__extension__ ;\n"
+            "_Static_assert(1, \"ok\");\n"
+            "int f(void)\n"
+            "{\n"
+            "    ;\n"
+            "    __extension__ ;\n"
+            "    _Static_assert(1, \"ok\");\n"
+            "    ((void)(0));\n"
+            "    return 0;\n"
+            "}\n";
+        WfCensus cen;
+        memset(&cen, 0, sizeof(cen));
+        eng.census = &cen;
+        eng.trace_on = 1u;
+        const size_t slen = strlen(src);
+        memcpy(eng.src_arena, src, slen);
+        memset(eng.src_arena + slen, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = (uint64_t)slen;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((slen + 4095u) & ~(size_t)4095u) + 4096u);
+        wf_init_src_frame_0(&eng, "census_skip.c", (uint64_t)slen);
+        if (!wf_compile_memory(&eng, false))
+        {
+            fprintf(stderr, "FAIL: wf_test_census_skip compile: %s\n", eng.fail_reason != NULL ? eng.fail_reason : "err");
+        }
+        else if (cen.skip_toks[WF_CSKIP_FILE_SEMI] != 1u || cen.skip_toks[WF_CSKIP_FILE_EXTENSION] != 1u ||
+                 cen.skip_toks[WF_CSKIP_STMT_SEMI] != 2u || cen.skip_toks[WF_CSKIP_STMT_EXTENSION] != 1u ||
+                 cen.skip_toks[WF_CSKIP_STMT_ASSERT_VOID0] != 9u || cen.skip_hits[WF_CSKIP_STMT_ASSERT_VOID0] != 1u ||
+                 cen.skip_toks[WF_CSKIP_FILE_STATIC_ASSERT] == 0u || cen.skip_toks[WF_CSKIP_STMT_STATIC_ASSERT] == 0u)
+        {
+            fprintf(stderr,
+                    "FAIL: wf_test_census_skip counts: file_semi=%llu file_ext=%llu stmt_semi=%llu stmt_ext=%llu void0=%llu/%llu file_assert=%llu stmt_assert=%llu\n",
+                    (unsigned long long)cen.skip_toks[WF_CSKIP_FILE_SEMI], (unsigned long long)cen.skip_toks[WF_CSKIP_FILE_EXTENSION],
+                    (unsigned long long)cen.skip_toks[WF_CSKIP_STMT_SEMI], (unsigned long long)cen.skip_toks[WF_CSKIP_STMT_EXTENSION],
+                    (unsigned long long)cen.skip_toks[WF_CSKIP_STMT_ASSERT_VOID0], (unsigned long long)cen.skip_hits[WF_CSKIP_STMT_ASSERT_VOID0],
+                    (unsigned long long)cen.skip_toks[WF_CSKIP_FILE_STATIC_ASSERT], (unsigned long long)cen.skip_toks[WF_CSKIP_STMT_STATIC_ASSERT]);
+        }
+        else if (!wf_test_census_skip_expect(&cen))
+        {
+            ok = false;
+        }
+        else
+        {
+            printf("wf_test_census_skip: PASS (file/stmt inert tokens, the 9-token assert pattern, and reviewed-list checks)\n");
+            ok = true;
+        }
+        wf_census_release_cold(&cen);
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_census_skip init\n");
+    }
+    return ok;
+}
+
 static int wf_run_oracle_test(void)
 {
     int result;
@@ -1112,6 +1179,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_census_cfg())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_census_skip())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -1952,6 +2027,17 @@ static const char* const g_wf_dir_names[WF_CDIR_COUNT] = {
     "include", "include_next", "define", "undef", "if", "ifdef",
     "ifndef", "elif", "else", "endif", "pragma", "other",
 };
+static const char* const g_wf_skip_names[WF_CSKIP_COUNT] = {
+    "file_semi", "file_extension", "file_static_assert", "file_pragma_pack",
+    "file_bad_type", "file_unparsed_decl", "file_decl_tail", "file_typedef_stall",
+    "stmt_semi", "stmt_assert_void0", "stmt_extension", "stmt_static_assert",
+    "stmt_pragma_pack", "stmt_expr_stall",
+    "local_bad_type", "local_decl_stall", "local_typedef_stall",
+    "struct_semi", "struct_bad_type", "struct_member_stall", "struct_nested_stall", "enum_stall",
+    "param_bad_type", "param_stall", "kr_param_stall", "call_arg_stall",
+    "extension_tok", "attr_tok", "asm_tok",
+    "init_excess_array", "init_excess_struct", "init_excess_scalar", "init_local_stall", "init_global_stall",
+};
 static const char* const g_wf_ev_names[WF_REV_COUNT] = {
     "leaf", "binop", "unary", "assign", "call", "member", "index", "cast",
     "sc_and", "sc_or", "ternary", "if", "else", "while", "for", "for_step",
@@ -2116,6 +2202,24 @@ static void wf_print_census_report(const WfCensus* c)
            (unsigned long long)c->fn_acyclic, (unsigned long long)c->fn_cfg_unresolved_ind,
            (unsigned long long)c->fn_cfg_incomplete, (unsigned long long)c->fn_leaf_true,
            (unsigned long long)c->fn_leaf_explicit_only, (unsigned long long)c->fn_acyclic_leaf);
+
+    uint64_t skip_toks = 0u;
+    uint64_t skip_hits = 0u;
+    for (uint32_t i = 0u; i < WF_CSKIP_COUNT; i += 1u)
+    {
+        skip_toks += c->skip_toks[i];
+        skip_hits += c->skip_hits[i];
+    }
+    printf("11. skip census (#5715 C3): total_toks=%llu total_hits=%llu\n   by_arm:",
+           (unsigned long long)skip_toks, (unsigned long long)skip_hits);
+    for (uint32_t i = 0u; i < WF_CSKIP_COUNT; i += 1u)
+    {
+        if (c->skip_toks[i] != 0u)
+        {
+            printf(" %s=%llu", g_wf_skip_names[i], (unsigned long long)c->skip_toks[i]);
+        }
+    }
+    printf("\n");
 }
 
 static bool wf_write_census_json(const WfCensus* c, const char* path)
@@ -2237,7 +2341,7 @@ static bool wf_write_census_json(const WfCensus* c, const char* path)
                 (unsigned long long)c->idiom_vec, (unsigned long long)c->idiom_static_local,
                 (unsigned long long)c->idiom_local_type, (unsigned long long)c->idiom_atomic,
                 (unsigned long long)c->idiom_bf_assign);
-        fprintf(fp, "  \"cfg_leaf\": {\"mops\":%llu,\"struct_loop\":%llu,\"fwd_goto\":%llu,\"bwd_goto\":%llu,\"bwd_goto_no_struct_loop\":%llu,\"computed_goto\":%llu,\"irreducible_goto_duff\":%llu,\"acyclic\":%llu,\"cfg_unresolved_ind\":%llu,\"cfg_incomplete\":%llu,\"leaf_true\":%llu,\"leaf_explicit_only_with_implicit\":%llu,\"acyclic_leaf\":%llu}\n",
+        fprintf(fp, "  \"cfg_leaf\": {\"mops\":%llu,\"struct_loop\":%llu,\"fwd_goto\":%llu,\"bwd_goto\":%llu,\"bwd_goto_no_struct_loop\":%llu,\"computed_goto\":%llu,\"irreducible_goto_duff\":%llu,\"acyclic\":%llu,\"cfg_unresolved_ind\":%llu,\"cfg_incomplete\":%llu,\"leaf_true\":%llu,\"leaf_explicit_only_with_implicit\":%llu,\"acyclic_leaf\":%llu},\n",
                 (unsigned long long)c->fn_total_mops, (unsigned long long)c->fn_with_struct_loop,
                 (unsigned long long)c->fn_with_fwd_goto, (unsigned long long)c->fn_with_bwd_goto,
                 (unsigned long long)c->fn_bwd_goto_no_struct_loop, (unsigned long long)c->fn_with_computed_goto,
@@ -2245,11 +2349,276 @@ static bool wf_write_census_json(const WfCensus* c, const char* path)
                 (unsigned long long)c->fn_cfg_unresolved_ind, (unsigned long long)c->fn_cfg_incomplete,
                 (unsigned long long)c->fn_leaf_true, (unsigned long long)c->fn_leaf_explicit_only,
                 (unsigned long long)c->fn_acyclic_leaf);
-        fprintf(fp, "}\n");
+        fprintf(fp, "  \"skip_census\": {\"toks\":{");
+        for (uint32_t i = 0u; i < WF_CSKIP_COUNT; i += 1u)
+        {
+            fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_skip_names[i], (unsigned long long)c->skip_toks[i]);
+        }
+        fprintf(fp, "},\"hits\":{");
+        for (uint32_t i = 0u; i < WF_CSKIP_COUNT; i += 1u)
+        {
+            fprintf(fp, "%s\"%s\":%llu", i == 0u ? "" : ",", g_wf_skip_names[i], (unsigned long long)c->skip_hits[i]);
+        }
+        fprintf(fp, "}}\n}\n");
         fclose(fp);
         result = true;
     }
     return result;
+}
+
+// Writes the C3 skip census as a TSV of arm, tokens and hits: the format a reviewed list is generated from.
+static bool wf_write_skip_tsv(const WfCensus* c, const char* path)
+{
+    bool result;
+    FILE* const fp = fopen(path, "wb");
+    if (fp == NULL)
+    {
+        result = false;
+    }
+    else
+    {
+        fprintf(fp, "# arm\ttokens\thits\n");
+        for (uint32_t i = 0u; i < WF_CSKIP_COUNT; i += 1u)
+        {
+            fprintf(fp, "%s\t%llu\t%llu\n", g_wf_skip_names[i],
+                    (unsigned long long)c->skip_toks[i], (unsigned long long)c->skip_hits[i]);
+        }
+        result = fclose(fp) == 0;
+    }
+    return result;
+}
+
+static int wf_skip_arm_index(const char* name)
+{
+    int result = -1;
+    for (uint32_t i = 0u; i < WF_CSKIP_COUNT && result < 0; i += 1u)
+    {
+        result = strcmp(name, g_wf_skip_names[i]) == 0 ? (int)i : -1;
+    }
+    return result;
+}
+
+// Whether a reviewed-list decision is one of the four C3 outcomes.
+static bool wf_skip_decision_known(const char* decision)
+{
+    return strcmp(decision, "inert") == 0 || strcmp(decision, "handled") == 0 ||
+           strcmp(decision, "refuse") == 0 || strcmp(decision, "fix") == 0;
+}
+
+// Compares the census's tokens per arm against a reviewed TSV (arm<TAB>tokens<TAB>decision<TAB>reason, comments #).
+// Every arm must appear exactly once, including arms that took no tokens, so a new skip arm or changed count fails.
+static bool wf_check_skip_expect_log(const WfCensus* c, const char* path, FILE* log)
+{
+    bool result = true;
+    bool seen[WF_CSKIP_COUNT];
+    memset(seen, 0, sizeof(seen));
+    FILE* const fp = fopen(path, "rb");
+    if (fp == NULL)
+    {
+        if (log != NULL)
+        {
+            fprintf(log, "C3 skip census: cannot open reviewed list %s\n", path);
+        }
+        result = false;
+    }
+    else
+    {
+        char line[4096];
+        uint32_t lineno = 0u;
+        while (fgets(line, sizeof(line), fp) != NULL)
+        {
+            lineno += 1u;
+            char* p = line;
+            while (*p == ' ' || *p == '\t')
+            {
+                p += 1u;
+            }
+            if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#')
+            {
+                continue;
+            }
+            char* const tab1 = strchr(p, '\t');
+            char* const tab2 = tab1 != NULL ? strchr(tab1 + 1u, '\t') : NULL;
+            char* const tab3 = tab2 != NULL ? strchr(tab2 + 1u, '\t') : NULL;
+            if (tab1 == NULL || tab2 == NULL || tab3 == NULL)
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s:%u: expected arm<TAB>tokens<TAB>decision<TAB>reason\n", path, lineno);
+                }
+                result = false;
+                continue;
+            }
+            *tab1 = '\0';
+            *tab2 = '\0';
+            *tab3 = '\0';
+            char* const decision = tab2 + 1u;
+            char* const reason = tab3 + 1u;
+            size_t rlen = strlen(reason);
+            while (rlen > 0u && (reason[rlen - 1u] == '\n' || reason[rlen - 1u] == '\r' ||
+                                  reason[rlen - 1u] == ' ' || reason[rlen - 1u] == '\t'))
+            {
+                reason[--rlen] = '\0';
+            }
+            if (strchr(reason, '\t') != NULL)
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s:%u: reason of %s holds a tab\n", path, lineno, p);
+                }
+                result = false;
+                continue;
+            }
+            const int idx = wf_skip_arm_index(p);
+            if (idx < 0)
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s:%u: unknown arm %s\n", path, lineno, p);
+                }
+                result = false;
+                continue;
+            }
+            if (seen[idx])
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s:%u: duplicate arm %s\n", path, lineno, p);
+                }
+                result = false;
+                continue;
+            }
+            seen[idx] = true;
+            if (!wf_skip_decision_known(decision))
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s:%u: arm %s has unknown decision %s\n", path, lineno, p, decision);
+                }
+                result = false;
+                continue;
+            }
+            if (rlen == 0u)
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s:%u: arm %s has no reason\n", path, lineno, p);
+                }
+                result = false;
+                continue;
+            }
+            const char* const num = tab1 + 1u;
+            char* end = NULL;
+            const unsigned long long want = (num[0] >= '0' && num[0] <= '9') ? strtoull(num, &end, 10) : 0u;
+            if (num[0] < '0' || num[0] > '9' || end == NULL || *end != '\0')
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s:%u: expected a token count after %s<TAB>\n", path, lineno, p);
+                }
+                result = false;
+                continue;
+            }
+            if (c->skip_toks[idx] != want)
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s: arm %s tokens=%llu, reviewed list wants %llu\n",
+                            path, p, (unsigned long long)c->skip_toks[idx], want);
+                }
+                result = false;
+            }
+        }
+        if (ferror(fp))
+        {
+            if (log != NULL)
+            {
+                fprintf(log, "C3 skip census: error reading %s\n", path);
+            }
+            result = false;
+        }
+        fclose(fp);
+        for (uint32_t i = 0u; i < WF_CSKIP_COUNT; i += 1u)
+        {
+            if (!seen[i])
+            {
+                if (log != NULL)
+                {
+                    fprintf(log, "C3 skip census: %s does not review arm %s\n", path, g_wf_skip_names[i]);
+                }
+                result = false;
+            }
+        }
+    }
+    return result;
+}
+
+static bool wf_check_skip_expect(const WfCensus* c, const char* path)
+{
+    return wf_check_skip_expect_log(c, path, stderr);
+}
+
+// Writes the fixture reviewed list for one expect-check case: 0 valid, 1 wrong tokens, 2 missing arm, 3 duplicate arm,
+// 4 unknown arm, 5 unknown decision, 6 empty reason.
+static bool wf_test_write_skip_expect(const WfCensus* c, const char* path, uint32_t mode)
+{
+    bool result = false;
+    FILE* const fp = fopen(path, "wb");
+    if (fp != NULL)
+    {
+        for (uint32_t i = 0u; i < WF_CSKIP_COUNT && !ferror(fp); i += 1u)
+        {
+            if (mode == 2u && i + 1u == WF_CSKIP_COUNT)
+            {
+                continue;
+            }
+            const char* const decision = mode == 5u && i == 0u ? "skip" : "inert";
+            const char* const reason = mode == 6u && i == 0u ? "" : "unit reviewed list";
+            const char* const name = g_wf_skip_names[i];
+            const unsigned long long toks = (unsigned long long)c->skip_toks[i] + (mode == 1u && i == 0u ? 1u : 0u);
+            fprintf(fp, "%s\t%llu\t%s\t%s\n", name, toks, decision, reason);
+        }
+        if (mode == 3u)
+        {
+            fprintf(fp, "%s\t%llu\tinert\tduplicate\n", g_wf_skip_names[0], (unsigned long long)c->skip_toks[0]);
+        }
+        if (mode == 4u)
+        {
+            fprintf(fp, "not_an_arm\t0\tinert\tunknown\n");
+        }
+        result = fclose(fp) == 0;
+    }
+    return result;
+}
+
+static bool wf_test_census_skip_expect(const WfCensus* cen)
+{
+    bool ok = true;
+    char path[] = "/tmp/buster_wf_skip_expect_XXXXXX";
+    const int fd = mkstemp(path);
+    if (fd < 0)
+    {
+        fprintf(stderr, "FAIL: wf_test_census_skip_expect mkstemp\n");
+        ok = false;
+    }
+    else
+    {
+        close(fd);
+        for (uint32_t mode = 0u; mode <= 6u; mode += 1u)
+        {
+            const bool wrote = wf_test_write_skip_expect(cen, path, mode);
+            const bool got = wrote && wf_check_skip_expect_log(cen, path, NULL);
+            const bool want = mode == 0u;
+            if (!wrote || got != want)
+            {
+                fprintf(stderr, "FAIL: wf_test_census_skip_expect case %u: wrote=%d got=%d want=%d\n",
+                        mode, (int)wrote, (int)got, (int)want);
+                ok = false;
+            }
+        }
+        (void)unlink(path);
+    }
+    return ok;
 }
 
 typedef struct WfPerfEvSpec WfPerfEvSpec;
@@ -3780,6 +4149,8 @@ int main(int argc, char** argv)
                                                         bool preamble_stats = false;
                                                         const char* census_json_path = NULL;
                                                         const char* census_fns_path = NULL;
+                                                        const char* census_skip_tsv_path = NULL;
+                                                        const char* census_skip_expect_path = NULL;
                                                         const char* record_path = NULL;
                                                         cli->tool = "buster-wf";
                                                         for (int i = 1; i < argc; i += 1)
@@ -3806,6 +4177,16 @@ int main(int argc, char** argv)
                                                             {
                                                                 do_census = true;
                                                                 census_fns_path = argv[++i];
+                                                            }
+                                                            else if (strcmp(a, "--census-skip-tsv") == 0 && i + 1 < argc)
+                                                            {
+                                                                do_census = true;
+                                                                census_skip_tsv_path = argv[++i];
+                                                            }
+                                                            else if (strcmp(a, "--census-skip-expect") == 0 && i + 1 < argc)
+                                                            {
+                                                                do_census = true;
+                                                                census_skip_expect_path = argv[++i];
                                                             }
                                                             else if (strcmp(a, "--record") == 0 && i + 1 < argc)
                                                             {
@@ -3848,7 +4229,7 @@ int main(int argc, char** argv)
                                                         const char* const out_path = cli->out_path;
                                                         if (!wf_cli_check(cli))
                                                         {
-                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--record out.wfr] [--no-write] -c input.c [-o output.o] [@manifest]\n");
+                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--no-write] -c input.c [-o output.o] [@manifest]\n");
                                                             result = 1;
                                                         }
                                                         else if (cli->manifest_path != NULL)
@@ -4002,9 +4383,22 @@ int main(int argc, char** argv)
                                                                     }
                                                                     wf_census_release_cold(&g_census);
                                                                     wf_print_census_report(&g_census);
-                                                                    if (census_json_path != NULL && !wf_write_census_json(&g_census, census_json_path))
+                                                                    if (!done && census_json_path != NULL && !wf_write_census_json(&g_census, census_json_path))
                                                                     {
                                                                         fprintf(stderr, "fatal error: failed to write census json %s\n", census_json_path);
+                                                                        wf_rec_destroy_cold(&g_rec);
+                                                                        result = 1;
+                                                                        done = true;
+                                                                    }
+                                                                    if (!done && census_skip_tsv_path != NULL && !wf_write_skip_tsv(&g_census, census_skip_tsv_path))
+                                                                    {
+                                                                        fprintf(stderr, "fatal error: failed to write skip census tsv %s\n", census_skip_tsv_path);
+                                                                        wf_rec_destroy_cold(&g_rec);
+                                                                        result = 1;
+                                                                        done = true;
+                                                                    }
+                                                                    if (!done && census_skip_expect_path != NULL && !wf_check_skip_expect(&g_census, census_skip_expect_path))
+                                                                    {
                                                                         wf_rec_destroy_cold(&g_rec);
                                                                         result = 1;
                                                                         done = true;

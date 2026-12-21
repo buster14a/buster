@@ -2565,6 +2565,9 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
             const uint8_t k = kinds[p];
             if (k == WF_TOK_KW_EXTENSION)
             {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
                 p += 1u;
                 continue;
             }
@@ -3313,6 +3316,9 @@ static uint32_t wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_
             }
             if (p == old_p)
             {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_ENUM_STALL, 1u);
+#endif
                 p += 1u;
             }
         }
@@ -4075,6 +4081,9 @@ static void wf_parse_struct_body_cold(
                     }
                     if (p == old_d)
                     {
+#if BUSTER_WF_ENABLE_TRACE
+                        wf_census_skip(eng, WF_CSKIP_STRUCT_NESTED_STALL, 1u);
+#endif
                         p += 1u;
                     }
                 }
@@ -4088,6 +4097,9 @@ static void wf_parse_struct_body_cold(
 
         if (kinds[p] == WF_TOK_SEMI)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_STRUCT_SEMI, 1u);
+#endif
             p += 1u;
             continue;
         }
@@ -4159,6 +4171,9 @@ static void wf_parse_struct_body_cold(
         eng->spec_td_align = 0u;
         if (!wf_parse_type_flat_spec(eng, &p, limit, &ftype))
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_STRUCT_BAD_TYPE, 1u);
+#endif
             p = old_p + 1u;
             continue;
         }
@@ -4463,6 +4478,9 @@ static void wf_parse_struct_body_cold(
             }
             if (p == old_d)
             {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_STRUCT_MEMBER_STALL, 1u);
+#endif
                 p += 1u;
             }
         }
@@ -4808,6 +4826,9 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         }
         else if (k == WF_TOK_KW_EXTENSION)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
             p += 1u;
         }
         else if (k == WF_TOK_KW_CONST)
@@ -5454,6 +5475,9 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     p += 1u;
                     continue;
                 case WF_TOK_KW_EXTENSION:
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
                     p += 1u;
                     continue;
                 case WF_TOK_KW_RESTRICT:
@@ -7764,6 +7788,9 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
     p += 1u; // skip sizeof / _Alignof
     while (p < end && kinds[p] == WF_TOK_KW_EXTENSION)
     {
+#if BUSTER_WF_ENABLE_TRACE
+        wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
         p += 1u;
     }
     uint32_t sz = 4u;
@@ -9903,6 +9930,12 @@ static uint32_t wf_call_reg_extra_arg_cold(WfEngine* eng, uint32_t q, uint32_t e
     const uint32_t before = q;
     const WfExprOut extra = wf_eval_expr(eng, q, 0u);
     q = extra.next_p;
+#if BUSTER_WF_ENABLE_TRACE
+    if (q < end && eng->tile->kind[q] != WF_TOK_COMMA && q == before)
+    {
+        wf_census_skip(eng, WF_CSKIP_CALL_ARG_STALL, 1u);
+    }
+#endif
     q += (uint32_t)((q < end && eng->tile->kind[q] == WF_TOK_COMMA) || q == before);
     return q;
 }
@@ -10027,6 +10060,12 @@ static uint32_t wf_call_reg_eval_nl_cold(
     const WfExprOut ar = wf_eval_expr(eng, q, (uint32_t)eval_dst << 8);
     q = ar.next_p;
     const bool at_rparen = (q < end && kinds[q] == WF_TOK_RPAREN);
+#if BUSTER_WF_ENABLE_TRACE
+    if (q < end && kinds[q] != WF_TOK_COMMA && q == before)
+    {
+        wf_census_skip(eng, WF_CSKIP_CALL_ARG_STALL, 1u);
+    }
+#endif
     q += (uint32_t)((q < end && kinds[q] == WF_TOK_COMMA) || q == before);
 
     if (pk == 13u)
@@ -10674,6 +10713,9 @@ static uint32_t wf_eval_call_multi_cold(
         }
         else if (p == before)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_CALL_ARG_STALL, 1u);
+#endif
             p += 1u;
         }
     }
@@ -10811,6 +10853,9 @@ static inline __attribute__((always_inline)) uint32_t wf_eval_call_1nl_body(
         }
         else if (p == before)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_CALL_ARG_STALL, 1u);
+#endif
             p += 1u;
         }
         result = p;
@@ -13441,6 +13486,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 }
                 if (k == WF_TOK_KW_EXTENSION)
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
                     p += 1u;
                     continue;
                 }
@@ -13756,6 +13804,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 }
                 if (k == WF_TOK_KW_EXTENSION)
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
                     p += 1u;
                     continue;
                 }
@@ -17023,6 +17074,12 @@ static uint32_t wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limi
         }
         else
         {
+            if (kinds[q] == WF_TOK_KW_EXTENSION)
+            {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
+            }
             q += 1u;
         }
     }
@@ -18504,6 +18561,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             {
                                 // Excess initializer element inside a braced array: skip it, as clang does, instead of
                                 // storing it past the array's end (#5494).
+#if BUSTER_WF_ENABLE_TRACE
+                                const uint32_t skip_s = p;
+#endif
                                 p = wf_init_find_elem_end_cold(kinds, bdepths, pdepths, p, limit);
                                 if (p < limit && kinds[p] == WF_TOK_COMMA)
                                 {
@@ -18513,6 +18573,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 {
                                     p += 1u;
                                 }
+#if BUSTER_WF_ENABLE_TRACE
+                                wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_ARRAY, p - skip_s);
+#endif
                                 continue;
                             }
                             target_off = fr->base_off + (int32_t)(fr->idx * fr->stride);
@@ -18541,6 +18604,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             else
                             {
                                 // Excess initializer element inside braced struct: skip expression.
+#if BUSTER_WF_ENABLE_TRACE
+                                const uint32_t skip_s = p;
+#endif
                                 p = wf_init_find_elem_end_cold(kinds, bdepths, pdepths, p, limit);
                                 if (p < limit && kinds[p] == WF_TOK_COMMA)
                                 {
@@ -18550,6 +18616,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 {
                                     p += 1u;
                                 }
+#if BUSTER_WF_ENABLE_TRACE
+                                wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_STRUCT, p - skip_s);
+#endif
                                 continue;
                             }
                         }
@@ -18740,7 +18809,17 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         }
                         if (scalar_braced && p < limit)
                         {
+#if BUSTER_WF_ENABLE_TRACE
+                            const uint32_t skip_s = p;
+                            const bool skip_excess = kinds[p] != WF_TOK_RBRACE;
+#endif
                             p = BUSTER_UNLIKELY(kinds[p] != WF_TOK_RBRACE) ? wf_init_scalar_excess_end_cold(eng, p, limit) : p + 1u;
+#if BUSTER_WF_ENABLE_TRACE
+                            if (skip_excess)
+                            {
+                                wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_SCALAR, p - skip_s);
+                            }
+#endif
                         }
                         if (p < limit && kinds[p] == WF_TOK_COMMA)
                         {
@@ -18748,6 +18827,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         }
                         if (p == op)
                         {
+#if BUSTER_WF_ENABLE_TRACE
+                            wf_census_skip(eng, WF_CSKIP_INIT_LOCAL_STALL, 1u);
+#endif
                             p += 1u;
                         }
                     }
@@ -19641,6 +19723,9 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         bool have = false;
         if (kinds[p] == WF_TOK_KW_EXTENSION)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
             p += 1u;
         }
         else if (p + 1u < limit && kinds[p] == WF_TOK_LPAREN &&
@@ -20956,6 +21041,9 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
             un = k == WF_TOK_KW_IMAG ? WF_AC_OP_IMAG : un;
             if (k == WF_TOK_KW_EXTENSION)
             {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
                 c->p += 1u;
             }
             else if (un != 0u)
@@ -21188,6 +21276,9 @@ static bool wf_eval_global_scalar_cold(
     {
         if (kinds[p] == WF_TOK_KW_EXTENSION)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
             p += 1u;
             continue;
         }
@@ -21575,7 +21666,17 @@ static bool wf_init_global_scalar_run_cold(
         }
         if (rs->scalar_braced && p < limit)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            const uint32_t skip_s = p;
+            const bool skip_excess = kinds[p] != WF_TOK_RBRACE;
+#endif
             p = BUSTER_UNLIKELY(kinds[p] != WF_TOK_RBRACE) ? wf_init_scalar_excess_end_cold(eng, p, limit) : p + 1u;
+#if BUSTER_WF_ENABLE_TRACE
+            if (skip_excess)
+            {
+                wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_SCALAR, p - skip_s);
+            }
+#endif
         }
         if (p < limit && kinds[p] == WF_TOK_COMMA)
         {
@@ -21583,6 +21684,9 @@ static bool wf_init_global_scalar_run_cold(
         }
         if (p == rs->op)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_INIT_GLOBAL_STALL, 1u);
+#endif
             p += 1u;
         }
     }
@@ -25216,6 +25320,9 @@ static uint32_t wf_init_global_step_cold(
                 {
                     p += 1u;
                 }
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_INIT_EXCESS_STRUCT, p - op);
+#endif
                 continue;
             }
         }
@@ -26208,6 +26315,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
             }
             if (p == old_p)
             {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_LOCAL_DECL_STALL, 1u);
+#endif
                 p += 1u;
             }
     }
@@ -26381,6 +26491,9 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
                 }
                 if (p == old_p)
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_LOCAL_TYPEDEF_STALL, 1u);
+#endif
                     p += 1u;
                 }
             }
@@ -26396,6 +26509,9 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
     }
     else
     {
+#if BUSTER_WF_ENABLE_TRACE
+        wf_census_skip(eng, WF_CSKIP_LOCAL_BAD_TYPE, 1u);
+#endif
         result = p + 1u;
     }
     return result;
@@ -27149,7 +27265,13 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                 {
                     if (k == WF_TOK_KW_STATIC_ASSERT)
                     {
+#if BUSTER_WF_ENABLE_TRACE
+                        const uint32_t skip_s = p;
+#endif
                         p = wf_static_assert_cold(eng, p, body_end);
+#if BUSTER_WF_ENABLE_TRACE
+                        wf_census_skip(eng, WF_CSKIP_STMT_STATIC_ASSERT, p - skip_s);
+#endif
                         const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
                         result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
                     }
@@ -27158,6 +27280,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                         if (k == WF_TOK_PRAGMA_PACK)
                         {
                             wf_apply_pragma_pack(eng, datas[p]);
+#if BUSTER_WF_ENABLE_TRACE
+                            wf_census_skip(eng, WF_CSKIP_STMT_PRAGMA_PACK, 1u);
+#endif
                             const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
                             result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)(p + 1u);
                         }
@@ -27165,6 +27290,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                         {
                             if (k == WF_TOK_KW_EXTENSION)
                             {
+#if BUSTER_WF_ENABLE_TRACE
+                                wf_census_skip(eng, WF_CSKIP_STMT_EXTENSION, 1u);
+#endif
                                 const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
                                 result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)(p + 1u);
                             }
@@ -27243,6 +27371,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                         }
                                         else if (k == WF_TOK_SEMI)
                                         {
+#if BUSTER_WF_ENABLE_TRACE
+                                            wf_census_skip(eng, WF_CSKIP_STMT_SEMI, 1u);
+#endif
                                             p += 1u;
                                         }
                                         else if (k == WF_TOK_LBRACE)
@@ -27277,6 +27408,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                             }
                                             else if (p == before)
                                             {
+#if BUSTER_WF_ENABLE_TRACE
+                                                wf_census_skip(eng, WF_CSKIP_STMT_EXPR_STALL, 1u);
+#endif
                                                 p += 1u;
                                             }
                                         }
@@ -28098,6 +28232,9 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     }
     else if (result == before)
     {
+#if BUSTER_WF_ENABLE_TRACE
+        wf_census_skip(eng, WF_CSKIP_STMT_EXPR_STALL, 1u);
+#endif
         result += 1u;
     }
     else
@@ -28210,6 +28347,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                                        ((uint64_t)WF_TOK_RPAREN << 48) | ((uint64_t)WF_TOK_SEMI << 56);
             if (BUSTER_LIKELY(p + 9u <= body_end && sig8 == pat_vv0_9))
             {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_STMT_ASSERT_VOID0, 9u);
+#endif
                 p += 9u;
             }
             else
@@ -28247,6 +28387,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         }
         else if (k == WF_TOK_SEMI)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_STMT_SEMI, 1u);
+#endif
             p += 1u;
         }
         else if (k == WF_TOK_LBRACE)
@@ -28504,6 +28647,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                                        ((uint64_t)WF_TOK_RPAREN << 48) | ((uint64_t)WF_TOK_SEMI << 56);
             if (BUSTER_LIKELY(sig8 == pat_vv0_9))
             {
+#if BUSTER_WF_ENABLE_TRACE
+                wf_census_skip(eng, WF_CSKIP_STMT_ASSERT_VOID0, 9u);
+#endif
                 p += 9u;
             }
             else
@@ -28591,6 +28737,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         }
         else if (k == WF_TOK_SEMI)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_STMT_SEMI, 1u);
+#endif
             p += 1u;
         }
         else if (k == WF_TOK_LBRACE)
@@ -29380,6 +29529,9 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
                 const uint8_t k = kinds[p];
                 if (k == WF_TOK_KW_EXTENSION)
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
                     p += 1u;
                 }
                 else if (k == WF_TOK_KW_ATTRIBUTE)
@@ -29959,6 +30111,9 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     {
                         p += 1u;
                     }
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_FILE_DECL_TAIL, p - q0);
+#endif
                     stop_list = true;
                 }
                 else
@@ -30432,6 +30587,9 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         }
         if (p == old_p)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_FILE_TYPEDEF_STALL, 1u);
+#endif
             p += 1u;
         }
     }
@@ -31870,7 +32028,13 @@ static uint32_t wf_parse_fn_param_slow_cold(
     }
     else
     {
+#if BUSTER_WF_ENABLE_TRACE
+        const uint32_t skip_s = p;
+#endif
         p = tp + 1u;
+#if BUSTER_WF_ENABLE_TRACE
+        wf_census_skip(eng, WF_CSKIP_PARAM_BAD_TYPE, p - skip_s);
+#endif
     }
     *nparams_io = nparams;
     return p;
@@ -32067,6 +32231,9 @@ static uint32_t wf_parse_fn_params_cold(
         }
         if (p == old_pp && p < count)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_PARAM_STALL, 1u);
+#endif
             p += 1u;
         }
     }
@@ -32706,6 +32873,9 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
         }
         else
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
+#endif
             p += 1u;
         }
     }
@@ -32804,6 +32974,9 @@ static uint32_t wf_lower_global_decl_tail_cold(WfEngine* eng, uint32_t p, uint32
             {
                 p += 1u;
             }
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_FILE_DECL_TAIL, p - q0);
+#endif
             done = true;
         }
         else
@@ -33017,6 +33190,9 @@ static uint32_t wf_parse_kr_params_cold(
         }
         if (p == old_kp)
         {
+#if BUSTER_WF_ENABLE_TRACE
+            wf_census_skip(eng, WF_CSKIP_KR_PARAM_STALL, 1u);
+#endif
             p += 1u;
         }
     }
@@ -33243,6 +33419,9 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
             wf_fail_undeclared_cold(eng, datas[p], "unknown type name");
         }
         p = tp + 1u;
+#if BUSTER_WF_ENABLE_TRACE
+        wf_census_skip(eng, WF_CSKIP_FILE_BAD_TYPE, p - io->p);
+#endif
     }
     else
     {
@@ -33553,11 +33732,17 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                 }
                 else if (kinds[p] != WF_TOK_IDENT)
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    const uint32_t skip_s = p;
+#endif
                     p = wf_next_bit(tile->semi_mask, p, count);
                     if (p < count)
                     {
                         p += 1u;
                     }
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_FILE_UNPARSED_DECL, p - skip_s);
+#endif
                 }
                 else
                 {
@@ -33713,12 +33898,21 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 const uint8_t k0 = kinds[p];
                 if (k0 == WF_TOK_SEMI)
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_FILE_SEMI, 1u);
+#endif
                     p += 1u;
                     continue;
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_STATIC_ASSERT))
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    const uint32_t skip_s = p;
+#endif
                     p = wf_static_assert_cold(eng, p, count);
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_FILE_STATIC_ASSERT, p - skip_s);
+#endif
                     continue;
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_PRAGMA_PACK))
@@ -33728,6 +33922,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         wf_flush_queued_fns(eng);
                     }
                     wf_apply_pragma_pack(eng, datas[p++]);
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_FILE_PRAGMA_PACK, 1u);
+#endif
                     continue;
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_ASM))
@@ -33737,6 +33934,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_EXTENSION))
                 {
+#if BUSTER_WF_ENABLE_TRACE
+                    wf_census_skip(eng, WF_CSKIP_FILE_EXTENSION, 1u);
+#endif
                     p += 1u;
                     continue;
                 }
