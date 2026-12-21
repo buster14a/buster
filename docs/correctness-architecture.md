@@ -9,7 +9,8 @@ transformation, which can be verified during an ordinary compile and which need 
 It extends two plans and replaces neither: the optimizing path's verification stack
 ([#5524](https://github.com/buster14a/buster/issues/5524): IR verifier, interpreter, `--bisect-fn`, certificates) and
 the battletesting plan ([#5630](https://github.com/buster14a/buster/issues/5630): projects, oracles, reconciliation of
-expected results). [The wavefront guide](commands/wavefront.md) has the gates that exist.
+expected results). [The wavefront guide](commands/wavefront.md) has the gates that exist. The censuses and the order of
+work are tracked in [#5715](https://github.com/buster14a/buster/issues/5715).
 
 **What is measured and what is planned.** The cycle prices are the 9700X's, from existing records, and each is cited.
 The defect counts, the unit counts and the self-hosting probe were taken for this design in a cloud container and are
