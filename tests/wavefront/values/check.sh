@@ -638,11 +638,13 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign i128_shl i128_s
         i128_shl | i128_shr_vec | ld_shl | q_shl) vd_diag="vector shift of this element type is not supported" ;;
         i128_lt | i128_eq | i128_sizeof_lt | ld_lt | q_lt) vd_diag="vector comparison of this element type is not supported" ;;
         ld_div_assign) vd_clang_ok=1 ;;
-        ld_shl | q_shl | ld_rem | float_rem) vd_clang_ok=0 ;;
     esac
     case "$vd_case" in
         ld_rem) vd_diag="vector remainder of this element type is not supported" ;;
         float_rem) vd_diag="vector remainder of floating-point element type is not supported" ;;
+    esac
+    case "$vd_case" in
+        ld_shl | q_shl | ld_rem | float_rem) vd_clang_ok=0 ;;
     esac
     if [ "$vd_clang_ok" -eq 1 ] &&
        ! "$clang" -w -c "$out/vd_$vd_case.c" -o "$out/vd_$vd_case-clang.o" 2> /dev/null; then
