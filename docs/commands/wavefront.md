@@ -13,6 +13,11 @@ evaluation and lowering, and proves which three dependences stay ordered. It is 
 linker as checked while compiling (by a certificate) or qualified offline (enumerated tables, differential, generated
 and metamorphic tests, self-hosting), with the price of each inline check. It is a design; nothing in it is built.
 
+[A data-parallel preprocessor](../preprocessor-digest-spine.md) splits directive processing into file digests with no
+order and one ordered step per directive event, with the exact rules for macro semantics, locations and diagnostics
+and the measurements of what can run concurrently ([#5717](https://github.com/buster14a/buster/issues/5717)). It is a
+design with a measured prototype; the engine does not use it.
+
 Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
 clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
 `.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
