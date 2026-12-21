@@ -1,0 +1,17 @@
+# c17-diag-01 (#5636): six C17 constraint violations, one per -bad unit, each with a minimally changed -ok control.
+# id  half  clause  class  line  token  clang  buster-wf-cc  sha256 (tab-separated; unit = id-half.c)
+# line: where the violation is (a -bad half); token: what the diagnostic must name, case-insensitive, outside
+# the file name (and a control must not report); promises: refuse-object = nonzero exit and no object,
+# refuse-all = also no depfile, compile = exit 0 with a fresh object and depfile.
+assert-file	bad	6.7.10p2,p3	constraint-message	1	char must be two bytes	refuse-object	refuse-all	dd7196d7b138a737fdf94cb6c7e9bc1521c56590af9197dae97fe2dc55f9bea0
+assert-file	ok	6.7.10p2,p3	control	-	char must be two bytes	compile	compile	e15f88ed32e1a0283d603bef587f3f1c56db25588a49ee4fe17703924670cd90
+assert-block	bad	6.7.10p2,p3	constraint-message	3	integer division truncates toward zero	refuse-object	refuse-all	e75e0d5d3972260a4903f7c8641138001ef98bbaa2fbed172e33ef1441cdc202
+assert-block	ok	6.7.10p2,p3	control	-	integer division truncates toward zero	compile	compile	663e338f64a8c0413a19758f2fb54f5bf0c4b5eb960ea3ea3e9d46b5c0fb10e3
+call-count	bad	6.5.2.2p2	constraint	5	argument	refuse-object	refuse-all	b816093ca7b53ea3b5e28af9bb2c3b1328a88e1eea3a6a6089869c6adbcfc406
+call-count	ok	6.5.2.2p2	control	-	argument	compile	compile	39b559c1510dec75022bdfda5daf434357b8f2c0b95a2ca1962bcea05163b6b4
+break-context	bad	6.8.6.3p1	constraint	6	break	refuse-object	refuse-all	cb2143a061e6ae377e1a300dd878cfe04d32771988184573a04904a08fe08da2
+break-context	ok	6.8.6.3p1	control	-	break	compile	compile	caddf3ee546db0769f14d7675875cec5b1cd00a48014dfad17cd07923ca8382f
+continue-context	bad	6.8.6.2p1	constraint	6	continue	refuse-object	refuse-all	05a47878203245fa5f586cbad7efdaf0b4158ea70491dce525743e1428c0e412
+continue-context	ok	6.8.6.2p1	control	-	continue	compile	compile	ad30f3d31ee2cde3d274bdd66f96504edee9e66bbbdc026147c78b5a5f4b227a
+case-value	bad	6.8.4.2p3	constraint	7	case	refuse-object	refuse-all	53109ae91bfc2a6fb0fa896ce29d82edda17d60e57999ded4d03cca5a265ed9d
+case-value	ok	6.8.4.2p3	control	-	case	compile	compile	a30d625a262ebee308480843671dd08195e244193c9c16be9f64f7341bf0c457
