@@ -2736,6 +2736,14 @@ struct WfEngine
     uint32_t cur_fn_name_id;
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
+    // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
+    // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
+    // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
+    // tail so no hot field moves.
+    uint32_t init_self_id;
+    uint32_t init_self_ty;
+    uint32_t init_self_off;
+    bool init_self_local;
     // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
     // `aligned` value among a declaration's specifiers and declarators, and spec_td_align, apart from it, the
     // alignment of an `aligned` typedef its specifiers name; each consumer clears both before it parses a

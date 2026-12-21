@@ -598,6 +598,21 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     unclosed before `,`, `)`, `;`, `{` or `}` is refused with `array parameter has no closing ']'` instead of
     swallowing the next parameter. Verified against clang at every tile target from 16 to 80 and under ASan+UBSan
     in `san`.
+  - `addr_const.c` ([#5577](https://github.com/buster14a/buster/issues/5577)): address constants in static
+    initializers that are cast, offset, subtracted, compared or tested for truth: `(char*)&s.c + 4` is 4 bytes past
+    `s.c`, `(uintptr_t)&a[1] + 8` adds 8 bytes, `&a[7] - &a[2]` is 5, `(char*)&s.m - (char*)&s` and
+    `(long)&((struct S*)0)->m` are offsets, `_Bool b = a` and `&a[1] == &a[1]` are 1 and `!a` is 0, in file-scope
+    objects, static locals and struct arrays with function pointers. `wf_eval_global_addr_cold` evaluates an
+    initializer that names an object or function, takes an address or casts to a pointer whole, by operator precedence
+    with explicit 64-entry stacks (no recursion, which `check-call-graph` refuses): a value is an integer, a pointer (whose type scales what is added to it) or an lvalue, each
+    with a symbol and a byte offset. Integer arithmetic is `wf_const_binop_typed_cold`'s; an address may be offset,
+    cast to a pointer or a 64-bit integer, subtracted from or compared with an address in the same symbol, compared
+    with a null pointer and tested for truth. The arm of `?:` and the operand of `&&` or `||` the condition does not
+    select are parsed and typed but not evaluated (C17 6.6p3), so what fails there does not fail the initializer.
+    Anything else on an address (`| 1`, `* 2`, a cast to `int`, two
+    symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; `check.sh`
+    keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
+    address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
     `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
