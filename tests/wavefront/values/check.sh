@@ -121,6 +121,10 @@
 # long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
 # float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields, assignments,
 # arguments, returns and conditional arms, at every tile target too.
+# i128_array.c checks one-dimensional signed and unsigned __int128 array elements (#5575): subscript expressions have
+# 16-byte width and __int128/unsigned __int128 type in _Generic for file-scope and local arrays, and values with
+# nonzero high 64 bits round-trip through array stores and loads with both 64-bit halves preserved, without going
+# through floating point; checked at every tile target too.
 # variadic_long_double_callee.c and variadic_long_double_caller.c are the two sides of variadic calls with
 # long double fixed parameters and trailing long-double arguments (#5575): each listed source type converts to the
 # named parameter types, each trailing long double crosses in a 16-byte stack slot, and the callee reads both fixed
@@ -203,6 +207,7 @@ gnu_field_designator
 gnu_asm
 hide_chain
 holes
+i128_array
 if_depth
 init_arith
 init_string
@@ -288,6 +293,7 @@ for_scope
 func_name
 gnu_asm
 hide_chain
+i128_array
 init_arith
 init_string
 kr_call
