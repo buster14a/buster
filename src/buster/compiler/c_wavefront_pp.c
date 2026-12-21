@@ -34,7 +34,7 @@ static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes)
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, uint32_t len)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, uint32_t len)
 {
     const uint32_t off = wf_src_arena_alloc_cold(eng, len + 1u);
     if (off != 0u || !eng->failed)
@@ -53,7 +53,7 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
 // their own boundary, even when reusing an arena with dirty alignment gaps.
 // prefix is 0, L, u or U, or 2 for u8 (#5448).
 BUSTER_WF_WARM_FE
-static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* data, uint32_t len, uint8_t prefix)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* data, uint32_t len, uint8_t prefix)
 {
     uint32_t result;
     const uint32_t extra = prefix == 2u ? 4u : 3u;
@@ -85,7 +85,7 @@ static uint32_t wf_src_arena_copy_literal_cold(WfEngine* eng, const uint8_t* dat
 // The int value of a WF_TOK_SPELL literal at eng->src[off]: a leading-zero integer constant or a plain/L character
 // constant, both int (#5448). The source offset keeps ordinary 32-bit literals out of the fixed i64 pool.
 BUSTER_WF_COLD
-static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
+BUSTER_WF_PRESERVE_NONE static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
 {
     int64_t result;
     const uint8_t* const src = eng->src;
@@ -297,7 +297,7 @@ static void wf_spell_decode_batch(WfEngine* eng, uint32_t* datas, const uint32_t
 // text has left L2 by now and a literal's bytes are read a second time: the walk gathers the literals' offsets and
 // token positions and decodes them in batches, so that their loads overlap and no literal costs a call (#5704).
 BUSTER_WF_WARM_FE
-static void wf_restore_spelled_ints_range(WfEngine* eng, uint32_t start, uint32_t end)
+BUSTER_WF_PRESERVE_NONE static void wf_restore_spelled_ints_range(WfEngine* eng, uint32_t start, uint32_t end)
 {
     WfTile* const tile = eng->tile;
     uint8_t* const kinds = tile->kind;
@@ -391,7 +391,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_vfs_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, uint32_t len)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_vfs_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, uint32_t len)
 {
     const uint32_t off = wf_vfs_arena_alloc_cold(eng, len + 1u, 8u);
     if (off != 0u)
@@ -540,7 +540,7 @@ static void wf_dep_note_reinclude_cold(WfEngine* eng, const WfHdrCacheEntry* ce,
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
 {
     const __m512i vnl = _mm512_set1_epi8('\n');
     uint32_t c0 = 0u;
@@ -577,7 +577,7 @@ static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
 }
 
 BUSTER_WF_WARM_FE
-static int32_t wf_pp_line_at_off_cold(WfEngine* eng, uint32_t off)
+BUSTER_WF_PRESERVE_NONE static int32_t wf_pp_line_at_off_cold(WfEngine* eng, uint32_t off)
 {
     WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
     if (off < fr->src_start)
@@ -747,7 +747,7 @@ static __attribute__((noinline)) uint64_t wf_pp_intern_baked_ymm24(
 }
 
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) uint64_t wf_pp_intern_baked_zmm56(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) uint64_t wf_pp_intern_baked_zmm56(
     WfEngine* eng, __m512i vk, uint32_t len)
 {
     const uint32_t hash = wf_t1l_hash_zmm(vk);
@@ -778,7 +778,7 @@ static __attribute__((noinline)) uint64_t wf_pp_intern_baked_zmm56(
 
 // Fast intern for buffers guaranteed to have >= 64B readable tail padding (eng->src, spliced stack/arena buffers).
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) uint64_t wf_pp_intern_baked_padded(WfEngine* eng, const uint8_t* name, uint32_t len)
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) uint64_t wf_pp_intern_baked_padded(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     uint64_t ret = 0u;
     if (BUSTER_LIKELY(len != 0u))
@@ -807,7 +807,7 @@ static __attribute__((noinline)) uint64_t wf_pp_intern_baked_padded(WfEngine* en
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_pp_intern_baked(WfEngine* eng, const uint8_t* name, uint32_t len)
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_pp_intern_baked(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     uint64_t res = 0u;
     if (len != 0u)
@@ -1011,10 +1011,10 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
     }
 }
 
-BUSTER_WF_WARM_FE static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in);
-BUSTER_WF_WARM_FE static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid);
+BUSTER_WF_PRESERVE_NONE BUSTER_WF_WARM_FE static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in);
+BUSTER_WF_PRESERVE_NONE BUSTER_WF_WARM_FE static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid);
 
-static inline void wf_pp_pdep_add(
+BUSTER_WF_PRESERVE_NONE static inline void wf_pp_pdep_add(
     uint32_t* pdeps, uint32_t* io_n, uint64_t bloom[4], bool* io_ovf, uint32_t self_id, uint32_t id)
 {
     if (id != 0u && id != self_id && id < BUSTER_WF_MAX_IDENTS && !*io_ovf)
@@ -1071,7 +1071,7 @@ static inline __attribute__((always_inline)) void wf_pp_pdep_add_cached(
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_pp_save_plan_deps_cold(
+BUSTER_WF_PRESERVE_NONE static bool wf_pp_save_plan_deps_cold(
     WfEngine* eng, uint32_t mid, const uint32_t* dep_ids, uint32_t dep_cnt, bool overflow, bool set_dep_bits)
 {
     bool ok = false;
@@ -1265,7 +1265,7 @@ static inline __attribute__((always_inline)) WfMacro* wf_pp_get_macro(WfEngine* 
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_t* dep_mids, uint32_t dep_cnt)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_t* dep_mids, uint32_t dep_cnt)
 {
     bool done = false;
     if (!(!(eng->batch_mode || eng->hdr_cache_enabled) || mid == 0u || mid >= BUSTER_WF_MAX_MACROS))
@@ -1466,7 +1466,7 @@ BUSTER_WF_WARM_FE
 static void wf_hdr_rec_clear_tables_cold(WfHdrRecorder* rec);
 
 BUSTER_WF_COLD
-static void wf_hdr_pool_reset_cold(WfEngine* eng)
+BUSTER_WF_PRESERVE_NONE static void wf_hdr_pool_reset_cold(WfEngine* eng)
 {
     WfHdrReplayPool* const pool = eng->hdr_pool;
     eng->hdr_rec_active = false;
@@ -2245,7 +2245,7 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
 // A compositional recording reaches an #include in its header's own text: it keeps an include point and stops
 // recording until the child is done, so the child's tokens, definitions and dependencies stay out of its variant.
 BUSTER_WF_WARM_FE
-static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next)
+BUSTER_WF_PRESERVE_NONE static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next)
 {
     WfHdrIncPoint* result = NULL;
     WfHdrRecorder* const rec = eng->hdr_rec;
@@ -5753,7 +5753,7 @@ static inline bool wf_pp_has_backslash_avx512(const uint8_t* p, uint32_t len)
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_copy_spliced_cold(const uint8_t* src, uint64_t p, uint64_t end, uint8_t* dst, uint32_t cap)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_copy_spliced_cold(const uint8_t* src, uint64_t p, uint64_t end, uint8_t* dst, uint32_t cap)
 {
     const __m512i vbs = _mm512_set1_epi8('\\');
     uint32_t w = 0u;
@@ -5809,7 +5809,7 @@ static uint32_t wf_pp_copy_spliced_cold(const uint8_t* src, uint64_t p, uint64_t
 // The offset in eng->src where text's n bytes are spelled: src_off when they already match there, else a copy in the
 // source arena. UINT32_MAX if the arena is full (#5448).
 BUSTER_WF_COLD
-static uint32_t wf_pp_lit_src_keep_cold(WfEngine* eng, const uint8_t* text, uint32_t n, uint32_t src_off)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_lit_src_keep_cold(WfEngine* eng, const uint8_t* text, uint32_t n, uint32_t src_off)
 {
     uint32_t result;
     if (src_off <= eng->src_arena_cap && text == eng->src + src_off)
@@ -5834,7 +5834,7 @@ static uint32_t wf_pp_lit_src_keep_cold(WfEngine* eng, const uint8_t* text, uint
 // A macro body's character constant token: a u or U constant is a WF_TOK_INT64 pool entry for its type, while a
 // plain or L constant is WF_TOK_SPELL naming its source text so it costs no pool entry (#5448).
 BUSTER_WF_COLD
-static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t* out_kind,
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t* out_kind,
                                           const uint8_t* text, uint32_t n, uint32_t src_off)
 {
     uint32_t result;
@@ -5869,7 +5869,7 @@ static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t
 }
 
 BUSTER_WF_WARM_FE
-static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t nlen, uint32_t src_off, uint8_t flags)
+BUSTER_WF_PRESERVE_NONE static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t nlen, uint32_t src_off, uint8_t flags)
 {
     WfPpTok result;
     bool done = false;
@@ -6306,7 +6306,7 @@ static uint32_t wf_pp_lex_stray_cold(WfEngine* eng, const uint8_t* buf, uint32_t
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_t len, uint32_t base_src_off,
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_t len, uint32_t base_src_off,
                                       bool in_src_arena, WfPpTok* out, uint32_t out_cap)
 {
     // Every caller gives room for a token; their capacities were all constants until #5364.
@@ -6631,7 +6631,7 @@ static bool wf_pp_reject_stray_tokens_cold(WfEngine* eng, const WfPpTok* toks, u
 // The spelling of the literal that starts at eng->src[off], copied to dst (#5448): a character constant, prefix and
 // escapes included, or a pp-number (C17 6.4.8), whose exponent may take a sign. Returns its length, at most cap.
 BUSTER_WF_COLD
-static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint8_t* dst, uint32_t cap)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint8_t* dst, uint32_t cap)
 {
     const uint8_t* const src = eng->src;
     const uint64_t lim = eng->src_arena_cap;
@@ -6670,7 +6670,7 @@ static uint32_t wf_pp_lit_src_spell_cold(const WfEngine* eng, uint32_t off, uint
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint8_t* dst, uint32_t cap)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint8_t* dst, uint32_t cap)
 {
     uint32_t result;
     if (cap == 0u)
@@ -6925,7 +6925,7 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
 }
 
 BUSTER_WF_WARM_FE
-static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t count, uint32_t src_off, uint8_t flags)
+BUSTER_WF_PRESERVE_NONE static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t count, uint32_t src_off, uint8_t flags)
 {
     uint8_t buf[4096];
     uint32_t w = 0u;
@@ -6973,7 +6973,7 @@ static WfPpTok wf_pp_stringify_cold(WfEngine* eng, const WfPpTok* toks, uint32_t
 }
 
 BUSTER_WF_WARM_FE
-static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpTok* rhs)
+BUSTER_WF_PRESERVE_NONE static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpTok* rhs)
 {
     WfPpTok result;
     bool done = false;
@@ -7179,7 +7179,7 @@ static inline bool wf_pp_hs_contains(const WfEngine* eng, const WfPpTok* t, uint
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_hs_union_add(WfEngine* eng, uint32_t base_off, uint8_t base_len, uint32_t add_id,
+BUSTER_WF_PRESERVE_NONE static void wf_pp_hs_union_add(WfEngine* eng, uint32_t base_off, uint8_t base_len, uint32_t add_id,
                                uint32_t* out_off, uint8_t* out_len)
 {
     uint32_t n = 0u;
@@ -7403,7 +7403,7 @@ static inline __attribute__((always_inline)) void wf_pp_hs_intersect_add_fast(
 // Fast token-paste for common IDENT##IDENT, IDENT##INT, and INT##(U|L|UL|LL|ULL) pairs!
 // Uses register-only u64 shift-or (<=8B) and AVX512VBMI vpermi2b (<=24B YMM / <=56B ZMM) to eliminate STLF stalls!
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
     WfEngine* eng, uint8_t ck, uint8_t cl, uint32_t cd, uint8_t rk, uint8_t rl, uint32_t rd,
     uint8_t* out_k, uint8_t* out_l, uint32_t* out_d)
 {
@@ -7665,7 +7665,7 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
 }
 
 BUSTER_WF_WARM_FE
-static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
+BUSTER_WF_PRESERVE_NONE static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
 {
     WfPpTok out;
     memset(&out, 0, sizeof(out));
@@ -8999,7 +8999,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 
 // The expander on BUSTER_WF_PP_EXP_FRAMES_LOCAL frames of its own stack; UINT32_MAX when a prescan needs more.
 BUSTER_WF_COLD
-static uint32_t wf_pp_expand_stream_local(
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_expand_stream_local(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
     WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
     bool* out_truncated)
@@ -9041,7 +9041,7 @@ static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng, bool* out_truncated
 // engine and runs the expander on the local frames; deep nesting (#5378) runs it again on the engine's. The loop
 // stays a function of its own, so deep nesting leaves it, and the callers, as they were.
 BUSTER_WF_COLD
-static uint32_t wf_pp_expand_stream_cold(
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_expand_stream_cold(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
     WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
     bool* out_truncated)
@@ -9292,7 +9292,7 @@ static bool wf_pp_body_stray_cold(WfEngine* eng, const uint8_t* bp, uint32_t p, 
 }
 
 BUSTER_WF_COLD
-static __attribute__((noinline)) uint32_t wf_pp_pack_paste_pmasks_cold(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) uint32_t wf_pp_pack_paste_pmasks_cold(
     const uint8_t* tk, const uint8_t* tfl, const uint32_t* td, uint32_t tstart, uint32_t tw)
 {
     uint16_t raw_pm = 0u;
@@ -9317,7 +9317,7 @@ static __attribute__((noinline)) uint32_t wf_pp_pack_paste_pmasks_cold(
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
 {
     BUSTER_UNUSED(allow_work_in);
     WfMacro* const slot = &eng->macros[mid];
@@ -10334,7 +10334,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
 {
     wf_note_mac_cache_mut(eng, mid, 0u);
     const uint32_t saved_src_used = eng->src_arena_used;
@@ -10347,7 +10347,7 @@ static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end)
 {
     if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
     {
@@ -10686,7 +10686,7 @@ static void wf_pp_clang_include_dir(char* out, uint32_t capacity, uint32_t versi
     (void)wf_str_put(out, capacity, used, "/include", 8u);
 }
 
-static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
 {
     if (!eng->pp_sys_dirs_inited)
     {
@@ -10766,7 +10766,7 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-static int wf_pp_ensure_dir_fd_cold(WfEngine* eng, uint32_t d)
+BUSTER_WF_PRESERVE_NONE static int wf_pp_ensure_dir_fd_cold(WfEngine* eng, uint32_t d)
 {
     int dfd = eng->inc_dir_fds[d];
     if (dfd == -2)
@@ -10782,7 +10782,7 @@ static int wf_pp_ensure_dir_fd_cold(WfEngine* eng, uint32_t d)
 }
 
 BUSTER_WF_COLD
-static void wf_pp_build_dir_bloom_cold(WfEngine* eng, uint32_t d)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_build_dir_bloom_cold(WfEngine* eng, uint32_t d)
 {
     const int dfd = eng->inc_dir_fds[d];
     if (!(dfd < 0 || eng->inc_dir_has_bloom[d] || eng->inc_dir_empty[d]))
@@ -11308,7 +11308,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
 }
 
 BUSTER_WF_WARM_FE
-static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t comp_len, uint32_t start_d,
+BUSTER_WF_PRESERVE_NONE static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t comp_len, uint32_t start_d,
                                        char* out_path, uint32_t out_cap, uint32_t* out_dir_idx)
 {
     int result = -1;
@@ -11470,7 +11470,7 @@ static inline uint32_t wf_guard_skip_ws_cmt(const uint8_t* src, uint32_t p, uint
 
 // Check only the opening `#ifndef GUARD` + `#define GUARD` prefix (~50 bytes).
 BUSTER_WF_COLD
-static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t start, uint32_t end, uint32_t* out_off, uint32_t* out_after)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t start, uint32_t end, uint32_t* out_off, uint32_t* out_after)
 {
     uint32_t result = 0u;
     uint32_t p = wf_guard_skip_ws_cmt(src, start, end);
@@ -12945,7 +12945,7 @@ static bool wf_cond_hdr_try_cold(
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay)
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay)
 {
     uint64_t result;
     bool done = false;
@@ -13129,7 +13129,7 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
 // limit and 2,048: the kernel closes them at exit for less than close() costs here (0.047 M cycles for 75 files on
 // the 9700X, #4961). Not with a limit under 512, in a batch, or in the pipe driver.
 BUSTER_WF_WARM_FE
-static void wf_hdr_fd_done(WfEngine* eng, int fd)
+BUSTER_WF_PRESERVE_NONE static void wf_hdr_fd_done(WfEngine* eng, int fd)
 {
     if (!eng->hdr_fd_checked)
     {
@@ -13151,7 +13151,7 @@ static void wf_hdr_fd_done(WfEngine* eng, int fd)
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_pp_push_fd_cold(
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_pp_push_fd_cold(
     WfEngine* eng, int fd, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay, int32_t* out_hdr_idx)
 {
     uint64_t result;
@@ -13403,7 +13403,7 @@ static inline uint32_t wf_vfs_key_hash(uint8_t mode, uint32_t dir_key, uint32_t 
 }
 
 BUSTER_WF_COLD
-static int32_t wf_vfs_ht_find_cold(
+BUSTER_WF_PRESERVE_NONE static int32_t wf_vfs_ht_find_cold(
     const WfEngine* eng, uint8_t mode, uint32_t dir_key, const char* cdp, uint32_t cdlen, uint32_t cdh,
     const char* name, uint32_t nlen, uint32_t nhash, uint32_t* out_slot)
 {
@@ -13450,7 +13450,7 @@ static int32_t wf_vfs_ht_find_cold(
 }
 
 BUSTER_WF_COLD
-static int32_t wf_vfs_ht_put_cold(
+BUSTER_WF_PRESERVE_NONE static int32_t wf_vfs_ht_put_cold(
     WfEngine* eng, uint8_t mode, uint32_t dir_key, const char* cdp, uint32_t cdlen, uint32_t cdh,
     const char* name, uint32_t nlen, uint32_t nhash, uint64_t dev, uint64_t ino,
     uint32_t src_start, uint32_t src_end, uint32_t path_off, uint32_t path_len, uint32_t dir_idx)
@@ -13503,7 +13503,7 @@ static int32_t wf_vfs_ht_put_cold(
 // Cold miss path for `#include`: checks canonical `/..` dir cache (`QUOTE_CANON`), cur_dir Bloom + `-I` cache
 // (`QUOTE_INC`, also seeding `QUOTE_DIR` so later TUs in the same subdir hit inline), then opens via cached dirfd.
 BUSTER_WF_WARM_FE
-static int wf_pp_open_or_vfs_cold(
+BUSTER_WF_PRESERVE_NONE static int wf_pp_open_or_vfs_cold(
     WfEngine* eng, bool is_abs, bool is_quoted_rel, uint32_t start_d, const char* cp, uint32_t slash,
     const char* dir_ptr, uint32_t dir_len, uint32_t cdh, const char* name, uint32_t nlen, uint32_t nhash,
     char* resolved, uint32_t resolved_cap, uint32_t* out_dir_idx, uint32_t* out_canon_id, int32_t* out_vhit)
@@ -13747,7 +13747,7 @@ static bool wf_pp_parse_computed_inc_cold(
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_pp_handle_include_impl_cold(
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_pp_handle_include_impl_cold(
     WfEngine* eng, uint64_t q, uint64_t next, bool is_next, WfHdrIncPoint* ip_cache)
 {
     uint64_t result = next;
@@ -14293,7 +14293,7 @@ static uint64_t wf_pp_handle_include_ip_cold(WfEngine* eng, WfHdrIncPoint* ip)
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next)
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next)
 {
     WfHdrIncPoint* const ip = wf_hdr_rec_note_include_cold(eng, q, next, is_next);
     const uint64_t r = wf_pp_handle_include_impl_cold(eng, q, next, is_next, ip);
@@ -14302,7 +14302,7 @@ static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t ne
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_pp_pop_include_cold(WfEngine* eng)
+BUSTER_WF_PRESERVE_NONE static bool wf_pp_pop_include_cold(WfEngine* eng)
 {
     bool result;
     if (eng->inc_depth == 0u)
@@ -15065,7 +15065,7 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 // ---------------------------------------------------------------------------
 
 BUSTER_WF_WARM_FE
-static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
+BUSTER_WF_PRESERVE_NONE static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
 {
     int64_t result;
     bool done = false;
@@ -15185,7 +15185,7 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, uint32_t nin, WfPpTok* out, uint32_t cap)
 {
     __builtin_assume(cap != 0u);
     uint32_t w = 0u;
@@ -15270,7 +15270,7 @@ struct WfPpVal
     bool uns;
 };
 
-static inline void wf_pp_eval_apply_cold(WfPpVal* vs, uint32_t* vsp_io, uint8_t op)
+BUSTER_WF_PRESERVE_NONE static inline void wf_pp_eval_apply_cold(WfPpVal* vs, uint32_t* vsp_io, uint8_t op)
 {
     uint32_t vsp = *vsp_io;
     if (op >= 20u && op <= 23u)
@@ -15885,7 +15885,7 @@ static int64_t wf_pp_eval_if_long_cold(WfEngine* eng, uint64_t p, uint64_t end)
 // again first in the next lex, where nothing waits. Text alone, and a directive with nothing lexed before it, count
 // as they did. The flat evaluator (wf_try_eval_if_flat) refuses dynamic macros, so every read comes here.
 BUSTER_WF_WARM_FE
-static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
+BUSTER_WF_PRESERVE_NONE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end)
 {
     const uint32_t counter = eng->pp_counter;
     int64_t result = 0;
@@ -16040,7 +16040,7 @@ static inline WfIfxTok wf_ifx_num(int64_t v, bool uns)
 }
 
 // A macro body token (or a SINGLE macro's token) as an evaluator token. False to refuse.
-static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfIfxTok* o)
+BUSTER_WF_PRESERVE_NONE static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfIfxTok* o)
 {
     bool ok = true;
     *o = wf_ifx_num(0, false);
@@ -16130,7 +16130,7 @@ static inline bool wf_ifx_push(WfIfxTok* out, uint32_t* n, const WfIfxTok* t)
     return ok;
 }
 
-static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* out, uint32_t* nout, bool keep_fn_names, uint32_t depth);
+BUSTER_WF_PRESERVE_NONE static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* out, uint32_t* nout, bool keep_fn_names, uint32_t depth);
 
 // `defined` at toks[i]: writes 0 or 1 and the index after its operand. False to refuse.
 static bool wf_ifx_defined(WfIfx* x, const WfIfxTok* toks, uint32_t n, uint32_t i, int64_t* val, uint32_t* next)
@@ -16324,7 +16324,7 @@ static bool wf_ifx_invoke(WfIfx* x, uint32_t mid, const WfIfxTok* toks, uint32_t
 
 // Expands toks[0..n) into out. keep_fn_names keeps a function-like macro's name that ends the run as a name, for an
 // argument's prescan; elsewhere such a name refuses the line, since the tokens after the run could invoke it.
-static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* out, uint32_t* nout, bool keep_fn_names, uint32_t depth)
+BUSTER_WF_PRESERVE_NONE static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* out, uint32_t* nout, bool keep_fn_names, uint32_t depth)
 {
     WfEngine* const eng = x->eng;
     bool ok = depth < BUSTER_WF_IFX_MAX_DEPTH;
@@ -16826,10 +16826,10 @@ struct WfIfxParse
     bool ok;
 };
 
-static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec);
+BUSTER_WF_PRESERVE_NONE static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec);
 
 // A unary expression over expanded tokens (numbers and operators).
-static WfPpVal wf_ifx_parse_unary(WfIfxParse* ps)
+BUSTER_WF_PRESERVE_NONE static WfPpVal wf_ifx_parse_unary(WfIfxParse* ps)
 {
     WfPpVal v = { .v = 0, .uns = false };
     ps->depth += 1u;
@@ -16868,7 +16868,7 @@ static WfPpVal wf_ifx_parse_unary(WfIfxParse* ps)
 }
 
 // Precedence climbing over the general evaluator's levels: ?: is 2 (right to left), || 3 ... * / % 12.
-static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
+BUSTER_WF_PRESERVE_NONE static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
 {
     WfPpVal lhs = wf_ifx_parse_unary(ps);
     bool more = true;
@@ -17132,7 +17132,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_skip_balanced_parens
     return res;
 }
 
-static inline uint8_t wf_pp_space_flag_at(
+BUSTER_WF_PRESERVE_NONE static inline uint8_t wf_pp_space_flag_at(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti)
 {
     const uint8_t ck = kinds[ti];
@@ -17385,7 +17385,7 @@ static uint32_t wf_pp_spell_int_src_cold(const uint8_t* src, uint64_t p, uint64_
 // the value as before. Runs only while stringizing an integer token (WF_TOK_INT, or WF_TOK_INT64 for a u, U or negative
 // constant, #5419).
 BUSTER_WF_COLD
-static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti,
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t ti,
                                           uint8_t* dst, uint32_t cap)
 {
     uint32_t result = 0u;
@@ -17457,7 +17457,7 @@ static uint32_t wf_pp_spell_char_src_cold(WfEngine* eng, const uint8_t* kinds, c
 
 // Direct SoA `#param` stringifier (matches wf_pp_stringify_cold byte-for-byte without WfPpTok AoS round-trip!).
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
     WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t as, uint32_t ae, bool src_is_body)
 {
     uint32_t res = UINT32_MAX;
@@ -17566,7 +17566,7 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
     return res;
 }
 
-static inline uint32_t wf_pp_resolve_inv_soff(
+BUSTER_WF_PRESERVE_NONE static inline uint32_t wf_pp_resolve_inv_soff(
     const WfEngine* eng, const WfTile* tile, uint32_t start_count,
     const uint8_t* out_k, const uint32_t* out_d, uint32_t out_n,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t src_base,
@@ -17632,7 +17632,7 @@ static inline uint32_t wf_pp_resolve_inv_soff(
 }
 
 BUSTER_WF_WARM_FE
-static const WfMacro* wf_pp_resolve_single_chain_cold(WfEngine* eng, const WfMacro* mac)
+BUSTER_WF_PRESERVE_NONE static const WfMacro* wf_pp_resolve_single_chain_cold(WfEngine* eng, const WfMacro* mac)
 {
     uint32_t seen[8];
     uint32_t nseen = 0u;
@@ -17765,7 +17765,7 @@ static inline void wf_flat_copy_slice_or_hs(
 }
 
 BUSTER_WF_WARM_FE
-static inline void wf_flat_copy_pp_lit(
+BUSTER_WF_PRESERVE_NONE static inline void wf_flat_copy_pp_lit(
     WfFlatSoA* restrict dst, uint32_t dst_off, const WfEngine* eng, uint32_t src_off, uint32_t cnt, uint8_t flag_mask, uint32_t nhs)
 {
     const __m512i vfm = _mm512_set1_epi8((char)flag_mask);
@@ -17918,7 +17918,7 @@ static inline bool wf_flat_range_has_raw_bad(const WfFlatSoA* cur, uint32_t lo, 
 }
 
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
     WfEngine* eng, WfFlatSoA* buf, uint32_t base, uint32_t n, uint32_t* out_n, bool* out_changed, bool* out_has_rt_paste, bool mark_raw_params)
 {
     uint32_t w = 0u;
@@ -18078,7 +18078,7 @@ static inline uint32_t wf_pp_exp_matches(const uint32_t* exp_ids, uint32_t nexp,
 // 64-wide SoA macro-name bitmask builder: one aligned ZMM load per 64 tokens, zero permutes,
 // and branchless is_macro_bits filtering into 128-byte mac_mask[16].
 BUSTER_WF_WARM_FE
-static uint64_t wf_pp_flat_mac_mask_soa(const WfEngine* eng, const WfFlatSoA* cur, uint32_t n, uint64_t mac_mask[16])
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_pp_flat_mac_mask_soa(const WfEngine* eng, const WfFlatSoA* cur, uint32_t n, uint64_t mac_mask[16])
 {
     const __m512i vident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i vkw0 = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
@@ -18446,7 +18446,7 @@ static bool wf_pp_flat_active_disjoint(
 }
 
 BUSTER_WF_COLD
-static void wf_pp_merge_plan_deps(
+BUSTER_WF_PRESERVE_NONE static void wf_pp_merge_plan_deps(
     const WfEngine* eng, uint32_t smid, uint32_t sid, uint32_t self_id,
     uint32_t* pdeps, uint32_t* io_npdeps, uint64_t pdep_bloom[4], bool* io_ovf, uint32_t pdep_cache[64])
 {
@@ -18464,7 +18464,7 @@ static void wf_pp_merge_plan_deps(
 }
 
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
     WfEngine* eng, WfMacro* sm_mut, uint32_t smid, uint32_t sid, uint32_t self_id, uint32_t mac_gen,
     WfFlatSoA* restrict nxt, const WfFlatSoA* restrict cur, uint32_t* io_wn,
     const uint64_t mac_mask[16], const uint32_t* exp_ids, uint32_t nexp, uint32_t t_hs, uint32_t nhs,
@@ -18657,7 +18657,7 @@ static __attribute__((noinline)) bool wf_pp_try_compose_func_cold(
 }
 
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
     WfEngine* eng, uint32_t mid, WfMacro* mac, uint32_t mac_gen, WfVaSpecOut* va_out)
 {
     const bool is_func = (mac->mac_kind == WF_MAC_FUNC);
@@ -20850,7 +20850,7 @@ static void wf_pp_batch_va_store_cold(
 // Unified compact macro-template bytecode compiler: zero-stack fast path for clean bodies (~75% of macros),
 // delegating only ## / nested-macro bodies to wf_pp_compile_tmpl_complex_cold.
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     WfEngine* eng, uint32_t mid, WfMacro* mac, uint32_t mac_gen)
 {
     wf_pp_sync_mac_fast_cache(eng, mid, mac);
@@ -21380,7 +21380,7 @@ static void wf_pp_emit_or_spill_soa_cold(
 
 // Outlined General Case E (keeps wf_pp_expand_subtile_cold compact in L1I with minimal stack spills!).
 BUSTER_WF_COLD
-static uint32_t wf_pp_phase2_case_e_cold(
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_phase2_case_e_cold(
     WfEngine* eng, WfTile* tile, uint32_t start_count,
     const uint8_t* kinds, const uint32_t* datas, uint32_t src_base, uint32_t count,
     uint32_t in_i, bool is_eof, uint32_t half, uint32_t seg_cap, uint32_t saved_cap,
@@ -21546,7 +21546,7 @@ struct WfSoaCtx
     bool need_defer;
 };
 
-static inline uint32_t wf_pp_ctx_inv_soff(WfSoaCtx* ctx)
+BUSTER_WF_PRESERVE_NONE static inline uint32_t wf_pp_ctx_inv_soff(WfSoaCtx* ctx)
 {
     if (BUSTER_UNLIKELY(ctx->inv_soff == UINT32_MAX))
     {
@@ -21588,7 +21588,7 @@ static inline bool wf_pp_tok_is_active_func(WfEngine* eng, uint8_t k, uint32_t d
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_pp_collect_args_soa(
+BUSTER_WF_PRESERVE_NONE static bool wf_pp_collect_args_soa(
     WfEngine* eng, const uint8_t* src_k, const uint32_t* src_d, uint32_t start_i, uint32_t src_end,
     bool src_is_body, bool kw_mac, uint32_t param_count, bool is_var,
     uint32_t* arg_s, uint32_t* arg_e, uint16_t* out_arg_mac_mask, uint32_t* out_rparen_i)
@@ -21746,11 +21746,11 @@ static inline __attribute__((always_inline)) void wf_soa_copy_unmasked_16(
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_exec_mac_soa(
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_exec_mac_soa(
     WfSoaCtx* ctx, uint32_t mid,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end_flags);
 
-static inline uint32_t wf_pp_exec_mac_soa_to(
+BUSTER_WF_PRESERVE_NONE static inline uint32_t wf_pp_exec_mac_soa_to(
     WfSoaCtx* ctx, uint32_t mid,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end, bool src_is_body,
     uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t out_cap)
@@ -21780,7 +21780,7 @@ static inline uint32_t wf_pp_exec_mac_soa_to(
 
 // Expands a SoA token slice `[start_i .. end_i)` directly into `out_k/out_d`: used for BOTH recursive arg prescan AND Direct-SoA X-lists!
 BUSTER_WF_WARM_FE
-static bool wf_pp_expand_range_soa(
+BUSTER_WF_PRESERVE_NONE static bool wf_pp_expand_range_soa(
     WfSoaCtx* ctx, const uint8_t* src_k, const uint32_t* src_d,
     uint32_t start_i, uint32_t end_i, bool src_is_body,
     uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t out_cap)
@@ -21917,7 +21917,7 @@ struct WfSoaArgs
 
 // Outlined BUSTER_WF_BC_PASTE executor: keeps cold ## pasting out of wf_pp_exec_mac_soa's hot instruction footprint.
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
     WfSoaCtx* ctx, const WfSoaArgs* sa,
     const uint8_t* bks, const uint8_t* bls, const uint32_t* bds,
     const uint32_t* bc, uint32_t bc_len, uint32_t* io_pc, uint32_t nop,
@@ -22833,7 +22833,7 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
 // Outlined slow bytecode / prescan / paste / stringify template executor (holds the 512B WfSoaArgs frame
 // so wf_pp_exec_mac_soa stays ~160B with 6 register args and zero stack arguments).
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     WfSoaCtx* ctx, uint32_t mid, const WfMacro* mac, const WfPpTmpl* tmpl,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t src_end_flags,
     uint32_t next_i, const uint32_t* in_arg_s, const uint32_t* in_arg_e, uint16_t arg_mac_mask)
@@ -23552,7 +23552,7 @@ static __attribute__((noinline)) uint32_t wf_pp_resolve_single_func_alias_cold(W
 // bytecode directly and delegates prescan/paste/stringify to wf_pp_exec_tmpl_slow_cold.
 // Returns consumed next_i on success, or UINT32_MAX to roll back cleanly to Prosser.
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_exec_mac_soa(
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_exec_mac_soa(
     WfSoaCtx* ctx, uint32_t mid,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end_flags)
 {
@@ -24765,7 +24765,7 @@ static uint32_t wf_pp_expand_raw_rec_cold(
 // Streams from L1D-pinned `src_k/src_d[0..src_end]` directly into `tile->kind/data[out_n..]`,
 // using branch-free 1-load `eng->mac_fast_id[mac_id]` and compact switch jump-table dispatch.
 BUSTER_WF_HOT_FE
-static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
     WfEngine* eng, uint8_t* src_k, const uint32_t* src_d, uint32_t src_end,
     uint32_t src_base, uint32_t start_count, uint32_t out_n, bool is_eof)
 {
@@ -25094,7 +25094,7 @@ static void wf_pp_materialize_for_tile_cold(WfEngine* eng, const uint8_t* kinds,
 // and overwrites 1-for-1 Tag 2/3 macros with ZERO literal copies; on a shrinking/growing/slow macro it
 // detaches the remaining tail [pos..count) into alt_kind/alt_data and streams back via wf_pp_expand_raw_to_tile.
 BUSTER_WF_HOT_FE
-static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_eof)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_eof)
 {
     WfTile* const tile = eng->tile;
     const uint32_t count = tile->count;
@@ -25201,7 +25201,7 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
 // ---------------------------------------------------------------------------
 
 BUSTER_WF_WARM_FE
-static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
 {
     bool done = false;
     const uint8_t* const raw = (const uint8_t*)line;
@@ -25709,7 +25709,7 @@ static void wf_pp_materialize_all_lazy_cold(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
+BUSTER_WF_PRESERVE_NONE static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 {
 #if BUSTER_WF_OPT
     const bool has_opt_predefs = (eng->opt != NULL && eng->opt->cfg.opt_active);

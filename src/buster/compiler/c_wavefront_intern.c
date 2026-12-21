@@ -991,7 +991,7 @@ static void wf_t1s_grow_cold(WfEngine* eng)
 }
 
 BUSTER_WF_WARM_FE
-static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint64_t k, uint32_t h32)
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint64_t k, uint32_t h32)
 {
     uint64_t result = 0u;
     bool done = false;
@@ -1119,7 +1119,7 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const uint8_t* restrict p, uint32_t len, uint32_t h32)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const uint8_t* restrict p, uint32_t len, uint32_t h32)
 {
     uint32_t result;
     bool done = false;
@@ -1164,7 +1164,7 @@ static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const
 }
 
 BUSTER_WF_WARM_FE
-static void wf_t1s_update_kind(WfEngine* restrict eng, uint64_t k, uint32_t h32, uint32_t len, uint32_t id, uint8_t kind, bool dyn_line)
+BUSTER_WF_PRESERVE_NONE static void wf_t1s_update_kind(WfEngine* restrict eng, uint64_t k, uint32_t h32, uint32_t len, uint32_t id, uint8_t kind, bool dyn_line)
 {
     kind = wf_t1_store_kind(eng, id, kind);
     const uint64_t kstore = dyn_line ? (k | UINT64_C(0x80)) : k;
@@ -1262,7 +1262,7 @@ static void wf_caches_install_baked(WfEngine* eng, const uint8_t* p, uint32_t le
 
 // Compact 8-way AVX2 L2 probe & insert exclusively for >24B identifiers; mode: 0=raw id, 1=baked.
 BUSTER_WF_WARM_FE
-static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
 {
     uint64_t result;
     bool done = false;
@@ -1438,7 +1438,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
 }
 
 BUSTER_WF_COLD
-static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
+BUSTER_WF_PRESERVE_NONE static void wf_populate_t1_l2_from_pool_cold(WfEngine* eng, uint32_t max_id)
 {
     eng->id_lazy_mode = 0u;
     const uint16_t* const str_len = eng->ident_str_len;
@@ -1584,7 +1584,7 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 
 // Read-only L2 8-way AVX2 lookup exclusively for >24B identifiers.
 BUSTER_WF_WARM_FE
-static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash)
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash)
 {
     uint32_t result;
     bool done = false;
@@ -1963,7 +1963,7 @@ static void wf_pre_note_id_cold(WfEngine* eng, uint32_t id, bool tested)
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len)
+BUSTER_WF_PRESERVE_NONE static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
     if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
     {
@@ -2027,7 +2027,7 @@ static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t nam
 }
 
 BUSTER_WF_WARM_FE
-static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val)
+BUSTER_WF_PRESERVE_NONE static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val)
 {
     bool result;
     if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
@@ -2439,7 +2439,7 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
 }
 
 BUSTER_WF_WARM_FE __attribute__((noinline))
-static void wf_register_define_prehashed(
+BUSTER_WF_PRESERVE_NONE static void wf_register_define_prehashed(
     WfEngine* restrict eng, const uint8_t* restrict name, uint64_t pre_h64, uint32_t va, uint64_t meta)
 {
     const uint32_t name_len = (uint32_t)meta;
@@ -2516,7 +2516,7 @@ static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t
 // while overlapping T1M/T1S L1D prefetches in Phase A (including <=64B complex defines via BUSTER_WF_DEF_KIND_FULL so
 // streaks never abort or double-parse), then dispatches register-only 5-arg wf_register_define_prehashed in order.
 BUSTER_WF_WARM_FE __attribute__((noinline))
-static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0)
+BUSTER_WF_PRESERVE_NONE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0)
 {
     const uint8_t* const restrict src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
@@ -2691,7 +2691,7 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
 }
 
 BUSTER_WF_WARM_FE
-static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len)
+BUSTER_WF_PRESERVE_NONE static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
     if (name_len != 0u)
     {
@@ -3021,7 +3021,7 @@ static void wf_intern_t1s_miss_ctx(
 
 // 4-way SoA T1S batch interner for 1..8B identifiers.
 BUSTER_WF_HOT_FE
-static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
+BUSTER_WF_PRESERVE_NONE static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
 {
     WfTile* const restrict tile = eng->tile;
     uint8_t* const restrict kinds = tile->kind + seg_base;
@@ -3433,7 +3433,7 @@ static inline __attribute__((always_inline)) uint32_t wf_t1m_probe4_both(
 // 64-item chunks (single 64-bit GPR miss mask, zero key/bucket scratch arrays or stack canary,
 // ~2.4 KiB body to stay well under Zen 5's 4 KiB L1I way budget while keeping missed sets warm in L1D).
 BUSTER_WF_HOT_FE
-static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
+BUSTER_WF_PRESERVE_NONE static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
 {
     WfTile* const restrict tile = eng->tile;
     _Static_assert(sizeof(tile->intern_m_key) >= BUSTER_WF_T1M_CHUNK * sizeof(uint32_t),
@@ -3653,7 +3653,7 @@ static __attribute__((noinline)) void wf_intern_batch_t1_2w_mac(
 
 // Dedicated 512-bit ZMM Tier-1L batch interner for >24B identifiers (zero T1 pollution!).
 BUSTER_WF_WARM_FE
-static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t nm)
+BUSTER_WF_PRESERVE_NONE static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t nm)
 {
     WfTile* const restrict tile = eng->tile;
     uint8_t* const restrict kinds = tile->kind + seg_base;
@@ -3752,7 +3752,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
 // Marks a run of 4-byte 0xHH hex literals as WF_TOK_SPELL, keeping their source offset in data so `#` spells them
 // as written and `wf_restore_spelled_ints` decodes their value later (#5448); invalid hex falls back per token.
 BUSTER_WF_WARM_FE
-static uint32_t wf_parse_hex16_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_parse_hex16_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
                                      uint8_t* restrict kinds, const uint32_t* restrict datas,
                                      const uint16_t* restrict idxs, uint32_t k4, uint32_t nint4p)
 {
@@ -3781,7 +3781,7 @@ static uint32_t wf_parse_hex16_burst(const uint8_t* restrict src, const uint8_t*
 
 // 8-token form of wf_parse_hex16_burst for shorter hex runs.
 BUSTER_WF_WARM_FE
-static uint32_t wf_parse_hex8_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_parse_hex8_burst(const uint8_t* restrict src, const uint8_t* restrict lens,
                                     uint8_t* restrict kinds, const uint32_t* restrict datas,
                                     const uint16_t* restrict idxs, uint32_t k4, uint32_t nint4p)
 {
@@ -3811,7 +3811,7 @@ static uint32_t wf_parse_hex8_burst(const uint8_t* restrict src, const uint8_t* 
 // Isolated scalar-only post-scan integer parser: ZERO live ZMM registers (zero vzeroupper/spills),
 // 1-load 2-digit & 3-digit (VPDPWSSD) fast paths + SWAR64/PEXT 4+ digit decimal/hex!
 BUSTER_WF_HOT_FE
-static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1, uint32_t nint2, uint32_t nint3, uint32_t nint4p)
+BUSTER_WF_PRESERVE_NONE static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1, uint32_t nint2, uint32_t nint3, uint32_t nint4p)
 {
     WfTile* const restrict tile = eng->tile;
     const uint8_t* const restrict src = eng->src;
@@ -4608,7 +4608,7 @@ static inline __attribute__((always_inline)) void wf_intern_chunk64(
 
 // L1D-resident single-pass sub-block scan (dot-float + char->int + int-parse); returns n_id8 | (n_id24 << 16).
 BUSTER_WF_HOT_FE
-static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t blk_start, uint32_t blk_end,
+BUSTER_WF_PRESERVE_NONE static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t blk_start, uint32_t blk_end,
                                      uint32_t count, bool saw_char, bool* saw_float_hole, uint32_t* io_nxlong)
 {
     WfTile* const tile = eng->tile;
@@ -4772,7 +4772,7 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
 }
 
 BUSTER_WF_HOT_FE
-static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
+BUSTER_WF_PRESERVE_NONE static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
 {
     if (BUSTER_UNLIKELY(eng->batch_ident_persist && eng->has_macros))
     {

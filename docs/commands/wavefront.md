@@ -204,9 +204,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 ## Build commands (Zen 5 / `benchpress`)
 
 ```sh
-clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
@@ -214,7 +214,10 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 `buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
-it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
+it runs none of them. The engine builds with `-mllvm -enable-ipra`: its 197 min-cut functions carry
+`BUSTER_WF_PRESERVE_NONE` (clang's `preserve_none`, compiled out under sanitizers where ASan's frame pointer cannot
+cross a callee that clobbers `rbp`), and `wf_cc_start_glibc` calls the naked start trampoline through a volatile
+pointer so IPRA does not assume the trampoline clobbers nothing (#5746). It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
 and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
@@ -1524,7 +1527,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
   ```sh
   for n in 0 16 32 48 1040; do
-    clang -O3 -march=znver5 -fno-strict-aliasing -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
+    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
     clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
   done
   build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040

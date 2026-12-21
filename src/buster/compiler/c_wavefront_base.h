@@ -139,6 +139,22 @@ __asm__(
 #define BUSTER_WF_HOT_SUBLINE
 #endif
 
+// Clang's preserve_none calling convention for the min-cut functions (#5746). Sanitizer builds keep the frame
+// pointer for their stack checks; a callee that clobbers rbp makes that frame address unavailable across the call.
+#if defined(__clang__) && defined(__x86_64__)
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#define BUSTER_WF_PRESERVE_NONE
+#else
+#define BUSTER_WF_PRESERVE_NONE __attribute__((preserve_none))
+#endif
+#else
+#define BUSTER_WF_PRESERVE_NONE __attribute__((preserve_none))
+#endif
+#else
+#define BUSTER_WF_PRESERVE_NONE
+#endif
+
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
 #define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm_be")))
@@ -3002,7 +3018,7 @@ static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t i
 
 // off when the n bytes at text are also the bytes at eng->src[off], which then spells that literal; else UINT32_MAX.
 // A directive's tokens may be lexed from a copy of the line (#5448).
-static inline uint32_t wf_lit_src_at(const WfEngine* eng, const uint8_t* text, uint32_t off, uint32_t n)
+BUSTER_WF_PRESERVE_NONE static inline uint32_t wf_lit_src_at(const WfEngine* eng, const uint8_t* text, uint32_t off, uint32_t n)
 {
     const bool same = (uint64_t)off + n <= eng->src_arena_cap && memcmp(text, eng->src + off, n) == 0;
     return same ? off : UINT32_MAX;

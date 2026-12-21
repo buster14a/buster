@@ -315,7 +315,7 @@ static void wf_elf_map_abort_cold(WfEngine* eng, bool unlink_file)
 }
 
 BUSTER_WF_COLD
-static bool wf_elf_map_begin_cold(
+BUSTER_WF_PRESERVE_NONE static bool wf_elf_map_begin_cold(
     WfEngine* eng, const char* out_path, uint32_t initial_reserve,
     bool allow_fresh, bool keep_alive, uint64_t fallback_huge_bytes)
 {
@@ -1507,7 +1507,7 @@ static void wf_clear_data_reloc_cold(WfEngine* eng, uint32_t data_off)
 // reads/compacts relocs[0..nrel) in place without touching elements >= nrel, and patches eng->text[off..off+3] only
 // when off <= eng->text_used - 4 and the exact signed 64-bit displacement fits int32_t.
 __attribute__((noinline))
-static void wf_fold_local_text_relocs(WfEngine* eng)
+BUSTER_WF_PRESERVE_NONE static void wf_fold_local_text_relocs(WfEngine* eng)
 {
     _Static_assert(sizeof(WfObjSym) == 16u, "WfObjSym must be 16 bytes");
     _Static_assert(offsetof(WfObjSym, value) == 4u, "WfObjSym.value offset");
@@ -1973,7 +1973,7 @@ static uint32_t wf_eh_mark_realigned(WfEngine* eng, uint32_t* list, uint32_t cou
 }
 
 __attribute__((noinline, cold, section(".text.wf_eh")))
-static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* count_out)
+BUSTER_WF_PRESERVE_NONE static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* count_out)
 {
     bool ok = true;
     uint32_t total = BUSTER_WF_EH_CIE_SIZE;
@@ -2045,7 +2045,7 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
 }
 
 __attribute__((noinline, cold, section(".text.wf_eh")))
-static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, uint32_t total, uint32_t count)
+BUSTER_WF_PRESERVE_NONE static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, uint32_t total, uint32_t count)
 {
     bool ok = true;
     memcpy(dst, wf_eh_cie, BUSTER_WF_EH_CIE_SIZE);
@@ -2506,7 +2506,7 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
 }
 
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
-static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
     wf_flush_and_patch_tile(eng);
     if (BUSTER_UNLIKELY(eng->pragma_weak_count != 0u))
