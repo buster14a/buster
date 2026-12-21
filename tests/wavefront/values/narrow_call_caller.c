@@ -229,6 +229,19 @@ int nc_run_args(const NcIn* in, long* out)
     NC_OUT(nc_stack5(1, 2, 3, 4, 5, 6, big, neg, lbig, lneg, neg));
     NC_OUT(nc_stack5(big, neg, 3, 4, 5, 6, big + 1, neg + 1, lbig + 1, lneg + 1, neg - 1));
     NC_OUT(nc_stack5(1, 2, 3, 4, 5, 6, 0x1234, 0x1280, 0x12345678, 0x18000, 0x17f));
+    // Volatile and _Atomic objects wider than the parameter, read whole and then converted (narrow_width.c checks the
+    // access widths).
+    {
+        static volatile int vol_i = 0x12345;
+        static volatile long vol_l = 0x12348765L;
+        static _Atomic int at_i = 0x1280;
+        volatile int* vp = &vol_i;
+        NC_OUT(nc_arg_u8(vol_i));
+        NC_OUT(nc_arg_s16(vol_l));
+        NC_OUT(nc_arg_s8(at_i));
+        NC_OUT(nc_arg_u16(*vp));
+        NC_OUT(nc_mix5(vol_i, at_i, vol_l, *vp, vol_i + 1));
+    }
     NC_OUT(nc_mix6_rev(in->i[3], in->i[4], in->l[1], in->l[0], in->i[1], in->i[0]));
     NC_OUT(nc_fp_mix(in->d[0], big, 1.5f, lneg, big, in->d[1], neg));
     NC_OUT(nc_fp_mix(0.25, 0x1234, in->d[0], 0x18000, 256, 2.0, 0x1280));

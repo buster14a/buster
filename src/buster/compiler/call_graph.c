@@ -126,17 +126,14 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
 };
 
 // The wavefront B1 reduction-sink build (#5523, BUSTER_WF_IR_SINK=1): replaces wf_lower_local_decl_loop_cold with
-// iterative wf_sink_local_decl, which disconnects two pre-existing #5443 global-initializer recursions from the
-// wf_eval_expr-anchored component into exact 2- and 3-function components. Zero new B1 functions are allowed in any
+// iterative wf_sink_local_decl, which disconnects a pre-existing #5443 floating-point initializer recursion from the
+// wf_eval_expr-anchored component into an exact 2-function component. Zero new B1 functions are allowed in any
 // cycle outside the interim #5443 expression-lowering component.
 static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
     {
         .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
         .anchored = true,
     },
-    // Interim (#5443): global compound-literal / scalar initializer descent (c_wavefront_lower.c), bounded by the
-    // tile's 256-brace / parenthesis nesting cap (#5373); in -O0 builds this is absorbed into the wf_eval_expr SCC.
-    { .functions = BUSTER_S8_INIT("wf_init_global_step_cold wf_eval_global_scalar_cold wf_init_global_mem_cold") },
     // Interim (#5443): parenthesized floating-point constant initializer descent (c_wavefront_lower.c, #5449), bounded
     // by the tile's 256-parenthesis nesting cap (#5373); in -O0 builds this is absorbed into the wf_eval_expr SCC.
     { .functions = BUSTER_S8_INIT("wf_float_init_group_cold wf_float_init_cast_term_cold") },
