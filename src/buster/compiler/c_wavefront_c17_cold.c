@@ -3166,7 +3166,10 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
             for (uint32_t i = 0u; i < nparams; i += 1u)
             {
                 const uint32_t pt = param_types[i];
-                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
+                // The direct call converts a char or short argument in a register (#5557); one on the stack takes
+                // the full path.
+                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || (i >= 6u && wf_ty_is_narrow_int(pt)) || wf_ty_is_i128(pt) ||
+                    wf_ty_is_ldouble(pt) ||
                     ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
                     full = true;
@@ -5776,7 +5779,9 @@ static WfVal wf_emit_call_full_cold(
             }
             uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
             // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
-            if ((has_param_ty && pty != aty) ||
+            // A computed value of the parameter's own narrow type is converted too: the caller owns the extension to
+            // 32 bits (#5557), and the register of such a value is not always extended (an assignment's value).
+            if ((has_param_ty && (pty != aty || (wf_ty_is_narrow_int(pty) && (av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u))) ||
                 (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty))))
             {
                 av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, known_nonvar_gp, &aty);
@@ -5947,6 +5952,11 @@ static WfVal wf_emit_call_full_cold(
             if (BUSTER_UNLIKELY(wf_ty_is_float(rty)))
             {
                 wf_emit_xmm_mov_gp_cold(eng, false, wf_ty_is_f64(rty), 0u, dst_reg);
+                out_r = dst_reg;
+            }
+            else if (wf_ty_is_narrow_int(rty))
+            {
+                wf_emit_call_ret_narrow_cold(eng, rty, dst_reg);
                 out_r = dst_reg;
             }
             else if (dst_reg != WF_REG_RAX)

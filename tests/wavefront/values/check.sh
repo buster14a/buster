@@ -138,6 +138,11 @@
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
 # the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment.
+# narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
+# results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
+# from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
+# clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's narrow_call_main.c, must print the
+# same values; both files are checked at every tile target too.
 # vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 # int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 # compound assignment and nested expressions.
@@ -1649,6 +1654,55 @@ else
     echo "long_double header: batch compile failed"
     bad=$((bad + 1))
 fi
+# narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
+# by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
+# prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
+# default is C23, where () declares no parameters).
+nc="$out/narrow_call"
+mkdir -p "$nc"
+nc_bad=0
+nc_pairs=0
+nc_builds="wf clang-O0 clang-O2"
+if command -v gcc > /dev/null 2>&1; then nc_builds="$nc_builds gcc-O0 gcc-O2"; fi
+nc_ready=1
+"$clang" -std=c17 -w -c "$here/narrow_call_main.c" -o "$nc/main.o" || nc_ready=0
+for nc_side in callee caller; do
+    for nc_b in $nc_builds; do
+        case "$nc_b" in
+            wf) "$cc" -std=c17 -c -w "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$nc_b.o" || nc_ready=0 ;;
+            clang-*) "$clang" -std=c17 -w "-${nc_b#clang-}" -c "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$nc_b.o" || nc_ready=0 ;;
+            gcc-*) gcc -std=c17 -w "-${nc_b#gcc-}" -c "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$nc_b.o" || nc_ready=0 ;;
+        esac
+    done
+done
+if [ "$nc_ready" -eq 1 ] && "$clang" "$nc/main.o" "$nc/callee-clang-O0.o" "$nc/caller-clang-O0.o" -o "$nc/run-ref" && "$nc/run-ref" > "$nc/ref.txt"; then
+    for nc_callee in $nc_builds; do
+        for nc_caller in $nc_builds; do
+            nc_pairs=$((nc_pairs + 1))
+            nc_run="$nc/run-$nc_callee-$nc_caller"
+            if ! "$clang" "$nc/main.o" "$nc/callee-$nc_callee.o" "$nc/caller-$nc_caller.o" -o "$nc_run" 2> "$nc_run.log"; then
+                echo "narrow_call: callee $nc_callee with caller $nc_caller does not link"
+                head -5 "$nc_run.log"
+                nc_bad=$((nc_bad + 1))
+            elif ! "$nc_run" > "$nc_run.txt" 2> /dev/null || ! cmp -s "$nc/ref.txt" "$nc_run.txt"; then
+                echo "narrow_call: callee $nc_callee with caller $nc_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                diff "$nc/ref.txt" "$nc_run.txt" | head -10 || true
+                nc_bad=$((nc_bad + 1))
+            fi
+        done
+    done
+    t=16
+    while [ "$t" -le 80 ]; do
+        for nc_side in callee caller; do
+            "$cc" --tile-target "$t" -std=c17 -c -w "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$t.o" 2> /dev/null || true
+            if ! cmp -s "$nc/$nc_side-$t.o" "$nc/$nc_side-wf.o"; then echo "narrow_call_$nc_side.c: tile target $t gives another object"; nc_bad=$((nc_bad + 1)); fi
+        done
+        t=$((t + 1))
+    done
+else
+    echo "narrow_call: a build or the reference run failed"
+    nc_bad=$((nc_bad + 1))
+fi
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do
     (
@@ -1715,5 +1769,5 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

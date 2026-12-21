@@ -562,6 +562,15 @@ static inline __attribute__((always_inline)) bool wf_ty_is_i128(uint32_t t)
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_I128)) == BUSTER_WF_TY_I128;
 }
 
+// _Bool, char, short and their signed and unsigned forms: the integer types narrower than int. An argument of such a
+// parameter type is extended to 32 bits by the caller, and a result of such a type is extended from al or ax by the
+// caller, as clang and gcc do under the SysV x86-64 ABI (#5557, #5669).
+static inline __attribute__((always_inline)) bool wf_ty_is_narrow_int(uint32_t t)
+{
+    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128;
+    return (t & other) == 0u && (t & 3u) < 2u;
+}
+
 static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_BITFIELD;
@@ -1204,7 +1213,24 @@ static inline uint32_t wf_bind_fn_call_sig(WfBind b)
     return wf_bind_fn_has_plain_sig(b) ? 0u : wf_bind_fn_sig(b);
 }
 
-// Upper flags on WF_SYM_FUNC bindings (bits 55..57):
+// A char or short parameter (not _Bool) among the first six: the direct call converts its argument by the signature
+// (#5557).
+static inline __attribute__((always_inline)) bool wf_ty_is_narrow_reg_param(uint32_t t)
+{
+    return wf_ty_is_narrow_int(t) && !wf_ty_is_bool(t);
+}
+
+// Bits [58:63] of a function binding without a plain signature mark the parameters among the first six that
+// wf_ty_is_narrow_reg_param names; a plain signature has none (its parameters are int or pointers).
+#define BUSTER_WF_FUNC_NARROW_SHIFT 58u
+
+static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
+{
+    return wf_bind_fn_has_plain_sig(b) ? 0u : (uint32_t)(b >> BUSTER_WF_FUNC_NARROW_SHIFT);
+}
+
+// Upper flags on WF_SYM_FUNC bindings (bits 55..57; bits 58..63 hold the plain signature's count or the narrow
+// parameters):
 //   bit 55: variadic all-GP fast call (set by wf_bind_func_sig_cold)
 //   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
 //   bit 57: prior file-scope `static` declaration also had `inline` (C17 6.7.4p6)

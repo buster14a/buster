@@ -4131,6 +4131,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "local_init",
                                 "macro_nest",
                                 "memb_sat",
+                                "narrow_call_callee",
+                                "narrow_call_caller",
                                 "narrow_cast",
                                 "nested_regs",
                                 "paren_depth",
