@@ -1602,3 +1602,53 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's.
   `check.sh` writes the deep units (`gen/deepN_*.c`, `gen/good_deep.c`) at run time.
+
+## Required diagnostics (#5564)
+
+C17 5.1.1.3 requires a diagnostic for every violated syntax rule or constraint. The lowerer used to step over what it
+did not recognise and treat a lookup that missed as a usable value, so most invalid units compiled to an arbitrary
+object. These now stop the compile with exit 1, a message and no object:
+
+- **Static assertions** (`wf_static_assert_cold`, C17 6.7.10): `_Static_assert` and `<assert.h>`'s `static_assert`
+  at file scope, in a struct or union body and in a block. The condition goes through `wf_eval_const_expr_cold`; a
+  zero condition fails with `static assertion failed: MESSAGE` (the message's pieces joined as spelled, no quotes),
+  and so does a non-constant name, which evaluates to zero. A condition the evaluator does not consume up to the `,`
+  fails as not an integer constant expression; a false condition with a floating operand fails as unsupported. The
+  message may be left out, as clang allows. A failing assertion in a `static inline` function that is never emitted
+  is not seen, since its body is not lowered.
+- **Undeclared names** (`wf_fail_undeclared_cold`): an identifier or a called function with no binding and no symbol
+  (`use of undeclared identifier 'y'`, `call of undeclared function 'foo'`), at every lookup that already fell back to
+  `wf_func_name_bind_cold`. The GNU builtin families (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) are left to
+  their own lowering (#5565). In a static initializer the object being declared may name itself
+  (`T nil = { &nil };`, `wf_init_ident_bind_cold` finds the name among the declaration's tokens).
+- **Members**: a member a complete struct or union does not have, in an expression, a designator or `offsetof`
+  (`wf_fail_no_member_cold`, on the member table's miss paths).
+- **Statements**: `break` outside a loop or switch and `continue` outside a loop (`wf_fail_break_cont_cold`); a
+  `goto` or `&&` naming a label the function never places, checked once per function that names labels
+  (`fn_pad0 & 2`, `wf_check_goto_labels_cold`), and a label placed twice (`BUSTER_WF_GOTO_LABEL_PLACED`); two case
+  labels with the same value after conversion, or overlapping GNU ranges (`wf_switch_dup_check_cold`, eight
+  comparisons per instruction when the switch closes); `return` with a non-void value in a void function, or without
+  one in a function that returns a value (`return f();` of a void `f` stays accepted, as in clang).
+- **Structure**: a unit whose last tile ends inside a `(` or `{` (`wf_fail_unclosed_cold`, from the tile's carried
+  depths), and a file-scope declaration that starts `name name` or `name *` where the first name is no type
+  (`unknown type name`).
+- **Directives**: an active directive whose name C17 does not define (`invalid preprocessing directive '#bogus'`,
+  `wf_pp_unknown_directive_cold`, after a splice in the name is rewritten). `#warning`, `#ident`, `#sccs`, `#assert`
+  and `#unassert` stay ignored; skipped groups are not looked at.
+
+The B1 IR sink re-walks bodies the `-O0` pass has already checked, with its locals bound in the sink, so none of these
+fire there (`wf_checks_on`). Two miscompiles the checks exposed are fixed: a parenthesized object declarator
+(`static const char *(azHelp[]) = {...}` in SQLite's `shell.c`) was skipped to its `;` and never laid out, and a member
+named like a typedef after `int`, `signed` or `unsigned` (`typedef int s; struct A { int a; int s; };`) was dropped
+from its struct. Objects are otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,781 units).
+
+Not yet diagnosed (type constraints, step 4 of #5564): argument counts against a prototype, struct operands in scalar
+contexts, pointer/integer/floating conversions clang refuses, `const` and non-lvalue assignment, `*` and calls of
+non-pointers, `%` and shifts on floating operands, incomplete object types, negative array sizes, redeclarations, and
+a missing `;` after an expression.
+
+- **Fixtures**: `tests/wavefront/diag/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: each `bad` unit
+  (one per rule above) must be refused by clang and by `buster-wf-cc` with its message and no object; each `ok` unit,
+  a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
+  named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
+  values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.

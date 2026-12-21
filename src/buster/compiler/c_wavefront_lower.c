@@ -13394,6 +13394,42 @@ static void wf_emit_switch_cases_cold(WfEngine* eng, uint32_t case_start, uint32
     }
 }
 
+// Two case labels of one switch whose values are equal once converted to the promoted controlling type, or GNU
+// ranges that overlap (C17 6.8.4.2p3, #5564). Each case is compared with every later one, eight lanes at a time.
+BUSTER_WF_PRESERVE_COLD
+static void wf_switch_dup_check_cold(WfEngine* eng, uint32_t case_start, uint32_t cond_ty)
+{
+    int64_t lo[2048];
+    int64_t hi[2048];
+    const uint32_t n = eng->switch_case_count - case_start;
+    const bool wide_unsigned = wf_ty_size_log2(cond_ty) == 3u && (cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        lo[i] = wf_switch_case_norm(eng->switch_cases[case_start + i].val, cond_ty);
+        hi[i] = wf_switch_case_norm(eng->switch_cases[case_start + i].hi, cond_ty);
+    }
+    bool dup = false;
+    for (uint32_t i = 0u; i + 1u < n && !dup; i += 1u)
+    {
+        const __m512i alo = _mm512_set1_epi64(lo[i]);
+        const __m512i ahi = _mm512_set1_epi64(hi[i]);
+        for (uint32_t j = i + 1u; j < n && !dup; j += 8u)
+        {
+            const __mmask8 m = (__mmask8)(n - j >= 8u ? 0xffu : (1u << (n - j)) - 1u);
+            const __m512i blo = _mm512_maskz_loadu_epi64(m, lo + j);
+            const __m512i bhi = _mm512_maskz_loadu_epi64(m, hi + j);
+            const __mmask8 ov = wide_unsigned
+                                    ? (__mmask8)(_mm512_mask_cmple_epu64_mask(m, alo, bhi) & _mm512_mask_cmple_epu64_mask(m, blo, ahi))
+                                    : (__mmask8)(_mm512_mask_cmple_epi64_mask(m, alo, bhi) & _mm512_mask_cmple_epi64_mask(m, blo, ahi));
+            dup = ov != 0u;
+        }
+    }
+    if (dup)
+    {
+        wf_fail_cold(eng, "duplicate case value");
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_switch_dispatch_cold(WfEngine* eng)
 {
@@ -13410,6 +13446,10 @@ static void wf_emit_switch_dispatch_cold(WfEngine* eng)
         if (wide_cases)
         {
             eng->switch_wide &= (uint16_t)~(1u << eng->switch_depth);
+        }
+        if (BUSTER_UNLIKELY(eng->switch_case_count - sf.case_start >= 2u && wf_checks_on(eng)))
+        {
+            wf_switch_dup_check_cold(eng, sf.case_start, sf.cond_ty);
         }
         wf_emit_switch_cases_cold(eng, sf.case_start, rsz, sf.cond_ty, wide_cases);
         const uint32_t def_lbl = sf.default_lbl != UINT32_MAX ? sf.default_lbl : sf.end_lbl;
@@ -23246,6 +23286,18 @@ static uint64_t wf_close_brace_slow_cold(WfEngine* eng, uint32_t p, uint32_t bod
     return ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_ctrl_bd) << 32) | (uint64_t)p;
 }
 
+// A `return` with a value in a function returning void, or without one in a function returning a value (C17
+// 6.8.6.4p1, #5564). Returning a void expression from a void function (`return f();`) is the GNU extension clang
+// accepts, and is kept.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_return_cold(WfEngine* eng, bool has_value)
+{
+    if (wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, has_value ? "void function should not return a value" : "non-void function should return a value");
+    }
+}
+
 // A `break` outside every loop and switch, or a `continue` outside every loop (C17 6.8.6.2p1, 6.8.6.3p1, #5564).
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_break_cont_cold(WfEngine* eng, bool is_break)
@@ -24878,6 +24930,11 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 }
                 const uint32_t fty = eng->fn_ret_type;
                 const uint32_t rty = wf_val_type(rv);
+                if (BUSTER_UNLIKELY((fty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID &&
+                                    (rty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_VOID))
+                {
+                    wf_fail_return_cold(eng, true);
+                }
                 if (BUSTER_UNLIKELY(wf_ty_is_float(fty) || wf_ty_is_bool(fty) || wf_ty_is_float(rty) ||
                                      wf_ty_is_i128(fty) || wf_ty_is_i128(rty) || wf_ty_is_ldouble(fty) || wf_ty_is_ldouble(rty) ||
                                      ((fty & BUSTER_WF_TY_STRUCT) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) == 0u)))
@@ -24903,6 +24960,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                         wf_emit_widen32_warm(eng, rty, WF_REG_RAX);
                     }
                 }
+            }
+            else if (BUSTER_UNLIKELY((eng->fn_ret_type & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_VOID))
+            {
+                wf_fail_return_cold(eng, false);
             }
             if (kinds[p] == WF_TOK_SEMI)
             {
@@ -29105,6 +29166,13 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
     bool pt_td = false;
     if (!wf_parse_type_spec(eng, &tp, count, &pt_spec, &pt_st, &pt_ex, &pt_td))
     {
+        // A file-scope declaration that starts `name name` or `name *`, where the first name is no type: an unknown
+        // type name (#5564), which used to be stepped over a token at a time.
+        if (BUSTER_UNLIKELY(tp == p && p + 1u < count && kinds[p] == WF_TOK_IDENT &&
+                            (kinds[p + 1u] == WF_TOK_IDENT || kinds[p + 1u] == WF_TOK_STAR)))
+        {
+            wf_fail_undeclared_cold(eng, datas[p], "unknown type name");
+        }
         p = tp + 1u;
     }
     else
@@ -29503,6 +29571,13 @@ static void wf_unit_resolve_unity_cold(WfEngine* eng)
     }
 }
 
+// The unit's last tile ends inside a parenthesis or a brace that nothing closes (#5564): `return (1 + 2;`.
+BUSTER_WF_COLD
+static void wf_fail_unclosed_cold(WfEngine* eng)
+{
+    wf_fail_cold(eng, eng->carry_paren != 0u ? "a '(' is never closed (expected ')')" : "a '{' is never closed (expected '}')");
+}
+
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 {
     uint32_t result;
@@ -29510,6 +29585,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
     if (BUSTER_UNLIKELY(!eng->unity_checked))
     {
         wf_unit_resolve_unity_cold(eng);
+    }
+    if (BUSTER_UNLIKELY(is_eof && (eng->carry_brace | eng->carry_paren) != 0u))
+    {
+        wf_fail_unclosed_cold(eng);
     }
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FILE_SCOPE);
     if (BUSTER_UNLIKELY(eng->stream_init.active))
