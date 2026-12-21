@@ -4397,6 +4397,11 @@ static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVa
         wf_fail_cold(eng, "vector multiplication of this element type is not supported");
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, vty, lslot);
     }
+    else if (kind == WF_TOK_SLASH && !is_flt)
+    {
+        wf_fail_cold(eng, "vector division of this element type is not supported");
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, vty, lslot);
+    }
     else if (kind == WF_TOK_STAR && !is_flt && esz_log2 != 1u && esz_log2 != 2u)
     {
         const int32_t rslot_in = wf_vec_val_to_slot_cold(eng, rhs, vty);
@@ -4497,6 +4502,42 @@ static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVa
                 {
                     static const uint8_t b[5] = { 0x66u, 0x0Fu, 0x38u, 0x40u, 0xC1u }; // pmulld
                     wf_emit_raw_cold(eng, b, 5u);
+                }
+            }
+            else if (kind == WF_TOK_SLASH && is_flt)
+            {
+                if (esz_log2 == 3u)
+                {
+                    if (step == 8u)
+                    {
+                        static const uint8_t b[4] = { 0xF2u, 0x0Fu, 0x5Eu, 0xC1u }; // divsd
+                        wf_emit_raw_cold(eng, b, 4u);
+                    }
+                    else
+                    {
+                        static const uint8_t b[4] = { 0x66u, 0x0Fu, 0x5Eu, 0xC1u }; // divpd
+                        wf_emit_raw_cold(eng, b, 4u);
+                    }
+                }
+                else if (step == 4u)
+                {
+                    static const uint8_t b[4] = { 0xF3u, 0x0Fu, 0x5Eu, 0xC1u }; // divss
+                    wf_emit_raw_cold(eng, b, 4u);
+                }
+                else if (step == 8u)
+                {
+                    // Two floats in the low 64 bits: duplicate that half so divps sees present lanes, not 0/0.
+                    static const uint8_t dup0[4] = { 0x66u, 0x0Fu, 0x14u, 0xC0u }; // unpcklpd xmm0, xmm0
+                    static const uint8_t dup1[4] = { 0x66u, 0x0Fu, 0x14u, 0xC9u }; // unpcklpd xmm1, xmm1
+                    static const uint8_t b[3] = { 0x0Fu, 0x5Eu, 0xC1u }; // divps
+                    wf_emit_raw_cold(eng, dup0, 4u);
+                    wf_emit_raw_cold(eng, dup1, 4u);
+                    wf_emit_raw_cold(eng, b, 3u);
+                }
+                else
+                {
+                    static const uint8_t b[3] = { 0x0Fu, 0x5Eu, 0xC1u }; // divps
+                    wf_emit_raw_cold(eng, b, 3u);
                 }
             }
             else if (kind == WF_TOK_EQ || kind == WF_TOK_NE)

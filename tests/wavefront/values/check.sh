@@ -141,6 +141,9 @@
 # vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 # int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 # compound assignment and nested expressions.
+# vector_div.c covers ordinary float and double GCC/clang vector division (#5573): 8, 16, 32 and 64-byte
+# vectors, vector by vector, vector by scalar on both sides, compound assignment and nested expressions; 8-byte
+# divides also check MXCSR so absent lanes cannot raise FE_INVALID, and integer vector / and /= are refused.
 # Unsupported IEEE binary128 spellings __float128 and _Float128 (#5600) are refused with a diagnostic and no
 # object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
 set -eu
@@ -234,6 +237,7 @@ uint_fold
 unity
 unity_grow
 va_opt
+vector_div
 vector_mul
 wide
 zero_fill
@@ -303,6 +307,7 @@ two_phase
 unity
 va_opt
 zero_fill
+vector_div
 vector_mul
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
@@ -360,6 +365,60 @@ for unit in $units; do
     count=$((count + 1))
     cat "$out/$unit.msg"
     if [ -e "$out/$unit.bad" ]; then bad=$((bad + 1)); fi
+done
+# 8-byte float and double vector divides load MOVQ and must not evaluate the absent upper lanes as 0/0: check
+# MXCSR exception flags with FE_INVALID unmasked around each actual divide.
+cat > "$out/vector_div_fenv.c" <<'EOF'
+#include <stdio.h>
+#include <xmmintrin.h>
+void vd_f2_div(const float*, const float*, float*);
+void vd_d1_div(const double*, const double*, double*);
+int main(void)
+{
+    const float fa[2] = { 10.0f, 20.0f };
+    const float fb[2] = { 2.0f, 5.0f };
+    const double da[1] = { 10.0 };
+    const double db[1] = { 4.0 };
+    float fo[2] = { 0.0f };
+    double dout[1] = { 0.0 };
+    const unsigned saved = _mm_getcsr();
+    const unsigned armed = saved & ~0xbfu;
+    _mm_setcsr(armed);
+    vd_f2_div(fa, fb, fo);
+    const unsigned f_flags = _mm_getcsr() & 0x3fu;
+    _mm_setcsr(armed);
+    vd_d1_div(da, db, dout);
+    const unsigned d_flags = _mm_getcsr() & 0x3fu;
+    _mm_setcsr(saved);
+    printf("f2_flags=%u d1_flags=%u\n", f_flags, d_flags);
+    return 0;
+}
+EOF
+if [ -f "$out/vector_div-wf.o" ] &&
+   "$clang" -w -c "$out/vector_div_fenv.c" -o "$out/vector_div_fenv.o" &&
+   "$clang" -pthread "$out/vector_div_fenv.o" "$out/vector_div-wf.o" -o "$out/vector_div_fenv" &&
+   "$out/vector_div_fenv" > "$out/vector_div_fenv.txt" &&
+   [ "$(cat "$out/vector_div_fenv.txt")" = "f2_flags=0 d1_flags=0" ]; then :; else
+    echo "vector_div: 8-byte vector divide raised an FP exception from an absent lane"
+    cat "$out/vector_div_fenv.txt" 2> /dev/null || true
+    bad=$((bad + 1))
+fi
+printf 'typedef int V4i __attribute__((vector_size(16)));\nV4i vd_bin(V4i a, V4i b) { return a / b; }\n' > "$out/vector_div_int_div.c"
+printf 'typedef int V4i __attribute__((vector_size(16)));\nV4i vd_assign(V4i a, V4i b) { a /= b; return a; }\n' > "$out/vector_div_int_assign.c"
+for vd_int in vector_div_int_div vector_div_int_assign; do
+    if ! "$clang" -w -c "$out/$vd_int.c" -o "$out/$vd_int-clang.o" 2> /dev/null; then
+        echo "vector_div: clang refuses integer $vd_int fixture"
+        bad=$((bad + 1))
+    fi
+    rm -f "$out/$vd_int.o"
+    status=0
+    "$cc" -c -w "$out/$vd_int.c" -o "$out/$vd_int.o" > "$out/$vd_int.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/$vd_int.o" ] ||
+       ! grep -q "vector division of this element type is not supported" "$out/$vd_int.txt"; then
+        echo "vector_div: integer $vd_int was not refused with its diagnostic (exit $status)"
+        cat "$out/$vd_int.txt"
+        bad=$((bad + 1))
+    fi
 done
 # #5308: directive names after phase-2 splices and after phase-3 whitespace or comments between '#' and the name, in
 # skipped and active groups, LF and CRLF. Compiling with the wavefront driver must match clang and gcc in both exit
