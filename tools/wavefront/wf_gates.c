@@ -834,6 +834,32 @@ static bool wf_rad_layout(WfGateCfg* cfg, bool force_system)
 }
 
 // ---------------------------------------------------------------------------
+// The static drivers ask the CPU which version of the engine it runs before any of the engine's code does (#5672,
+// host_tier.h), so the code that asks must be baseline x86-64 whatever the object's -march: the object's
+// .text.buster_host_start may name no vector or mask register, no general-register instruction that x86-64-v2 or
+// later added, and none of the unit's own AVX-512 memory and string functions. Writes what it finds to `report`.
+static bool wf_host_start_baseline(const WfGateCfg* cfg, const char* name, const char* obj, const char* report, const char* log)
+{
+    char* argv_start[] = {
+        "/bin/sh", "-c",
+        "{ objdump -dr -j .text.buster_host_start \"$1\" && objdump -dr --disassemble=main \"$1\"; } > \"$2.dis\" || exit 1\n"
+        "awk -F'\\t' 'NF >= 3 { print $3 }' \"$2.dis\" > \"$2.insn\"\n"
+        "test -s \"$2.insn\" || { echo 'no code in .text.buster_host_start' > \"$2\"; exit 1; }\n"
+        "grep -nE '%[xyz]mm[0-9]|%k[0-7]|^(v[a-z0-9]+|popcnt|lzcnt|tzcnt|andn|bextr|blsi|blsr|blsmsk|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx|movbe|crc32|adcx|adox) ' "
+        "\"$2.insn\" > \"$2\"\n"
+        "grep -E 'R_X86_64_[A-Z0-9]+[[:space:]]+(memcpy|memmove|memset|memcmp|bcmp|strlen|memchr|strchr|strrchr|strcmp|strncmp|strstr)([-+]|$)' \"$2.dis\" >> \"$2\"\n"
+        "test ! -s \"$2\"",
+        "sh", (char*)obj, (char*)report, NULL,
+    };
+    const bool result = wf_run_proc(argv_start, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (!result)
+    {
+        fprintf(stderr, "[build] FAIL: %s's start code (.text.buster_host_start and main) isn't baseline x86-64 on general registers:\n", name);
+        wf_print_file_tail(report, 4096u);
+    }
+    return result;
+}
+
 // Gate 1: Build Release buster-wf, static buster-wf-cc (no -lm), ASan+UBSan
 // ---------------------------------------------------------------------------
 // The build gate's compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver, buster-ld, the MSan and
@@ -919,8 +945,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     char ld_c[PATH_MAX + 64];
     char cc_obj[PATH_MAX];
     char cc_undef[PATH_MAX];
+    char cc_start[PATH_MAX];
     char opt_cc_obj[PATH_MAX];
     char opt_cc_undef[PATH_MAX];
+    char opt_cc_start[PATH_MAX];
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
     snprintf(wf_inc, sizeof(wf_inc), "-I%s/tools/wavefront", cfg->repo);
     snprintf(drv_c, sizeof(drv_c), "%s/tools/wavefront/wf_driver.c", cfg->repo);
@@ -934,6 +962,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(ld_c, sizeof(ld_c), "%s/src/buster/compiler/buster_ld.c", cfg->repo);
     snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
     snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
+    snprintf(cc_start, sizeof(cc_start), "%s/wf_cc.start", cfg->tmp_dir);
+    snprintf(opt_cc_start, sizeof(opt_cc_start), "%s/wf_opt_cc.start", cfg->tmp_dir);
     snprintf(opt_cc_obj, sizeof(opt_cc_obj), "%s/wf_opt_cc.o", cfg->tmp_dir);
     snprintf(opt_cc_undef, sizeof(opt_cc_undef), "%s/wf_opt_cc.undef", cfg->tmp_dir);
 
@@ -1309,6 +1339,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             wf_print_file_tail(cc_undef, 4096u);
             result = false;
         }
+        else if (!wf_host_start_baseline(cfg, "buster-wf-cc", cc_obj, cc_start, log[1]))
+        {
+            result = false;
+        }
         else if (wf_run_proc(argv_link, cfg->repo, NULL, log[1], log[1], NULL, 0u, 180u) != 0)
         {
             fprintf(stderr, "[build] FAIL: static buster-wf-cc (no -lm) link failed:\n");
@@ -1333,6 +1367,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         {
             fprintf(stderr, "[build] FAIL: buster-wf-opt asks glibc for functions that c_wavefront_sys.h does not gate:\n");
             wf_print_file_tail(opt_cc_undef, 4096u);
+            result = false;
+        }
+        else if (!wf_host_start_baseline(cfg, "buster-wf-opt", opt_cc_obj, opt_cc_start, log[6]))
+        {
             result = false;
         }
         else if (wf_run_proc(argv_opt_link, cfg->repo, NULL, log[6], log[6], NULL, 0u, 180u) != 0)

@@ -261,6 +261,21 @@ about 2,100 cycles.
 
 - **Own entry.** The kernel enters `wf_cc_start` (`tools/wavefront/wf_cc_start.c`), which moves the stack pointer
   256 KiB down and runs the driver. An ordinary compile ends in `exit_group` having run none of glibc.
+- **The CPU is asked first** ([#5672](https://github.com/buster14a/buster/issues/5672)). The first C that runs,
+  `wf_cc_start_c` (and `main` in a link without `-Wl,-e,wf_cc_start`), is baseline x86-64 on general registers
+  (`BUSTER_HOST_BASELINE`, `src/buster/compiler/host_tier.h`). It reads CPUID leaves 1, 7 and 0x80000001 and XCR0
+  and selects the engine's version: the Zen 5 version where the CPU and the OS have `host_isa.h`'s features (Zen 4
+  and Intel's AVX-512 CPUs from Ice Lake on too), the x86-64-v3 version otherwise. A build holds the Zen 5 version
+  alone until #5672's later steps, so an x86-64-v3 CPU, or an OS or hypervisor that hides AVX-512's state, gets
+  `buster-wf-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
+  that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
+  **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
+  is dropped before the driver reads its options; anywhere else it is an unsupported option. `buster-ld`'s `main`
+  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and fails on a
+  vector or mask register, a general-register instruction newer than baseline, or a call of the unit's AVX-512
+  `memcpy` family; `buster-wf --test` checks the selection over CPUID values frozen from the 9700X and a cloud
+  container with each needed bit cleared in turn, and this CPU's against the compiler runtime's CPU model; the
+  `driver` fixtures check the option.
 - **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved

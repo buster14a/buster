@@ -13,7 +13,10 @@ inherit its portability layers, build system, or performance-acceptance machiner
   `__attribute__`, `ext_vector_type`, AVX-512 intrinsics, and other deliberate
   Clang/x86-64 extensions are allowed. Do not add compatibility wrappers for
   GCC, MSVC, or non-Linux host operating systems. The host is AVX-512 with the
-  extensions `host_isa.h` names; older x86-64 CPUs aren't hosts (#2924).
+  extensions `host_isa.h` names (#2924); an x86-64-v3 version of the shipped
+  executables is being built beside it, and nothing older is a host
+  ([#5672](https://github.com/buster14a/buster/issues/5672), "SIMD and Zen 5"
+  below).
 - Use four spaces, no tabs, `snake_case` functions and local variables,
   `PascalCase` named structs/types, and `BUSTER_`-prefixed uppercase macros.
 - Put opening braces on their own lines. Use braces for conditionals and loops.
@@ -189,7 +192,25 @@ fully audited merely because this rule was added.
 
 - Optimize the host implementation for Zen 5: use AVX-512 intrinsics and
   `ext_vector_type` directly where they pay for themselves. Do not create a
-  cross-architecture SIMD abstraction or runtime CPU dispatch by default.
+  cross-architecture SIMD abstraction.
+- A shipped executable (`buster-wf-cc`, `buster-wf-opt`, `buster-ld`) picks
+  its version of the engine **once, when it starts**, from CPUID and XCR0
+  (the owner's decisions of 2026-12-21,
+  [#5672](https://github.com/buster14a/buster/issues/5672);
+  `src/buster/compiler/host_tier.h`): the Zen 5 version, on any CPU and OS
+  with `host_isa.h`'s features, or the x86-64-v3 version (with AES-NI), and
+  a CPU with neither gets a message, not SIGILL. Each version is the whole
+  engine compiled for its target. Never dispatch per function: no ifunc, no
+  function pointer, no feature test in a path that compiles. The code that
+  asks the CPU is `BUSTER_HOST_BASELINE` and calls nothing else. Until #5672's
+  shim and two-clone build land, a build holds the Zen 5 version alone and
+  refuses an x86-64-v3 CPU by name.
+- The x86-64-v3 version comes from the same source, through a shim that gives
+  the AVX-512 intrinsics in use on AVX2 (#5672). A stage gets a hand-written
+  AVX2 kernel beside its AVX-512 one only once the owner has approved it on
+  its own issue, with its measurement on the 9700X; it is chosen when the
+  x86-64-v3 version is compiled, never at run time. That is the only twin the
+  next two items allow.
 - Design every stage data-parallel, vectorized, and branch-free first, as
   the encoder (until #5396 deleted it) and the linker (`link.c`,
   `foreign*.c`) are built. The tools
