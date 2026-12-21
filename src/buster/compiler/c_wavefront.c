@@ -2415,6 +2415,9 @@ static void wf_unmap_source(WfEngine* eng)
     {
         (void)mmap(eng->src_arena, eng->src_mapped_len, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+        // A new mapping does not keep the arena's MADV_NOHUGEPAGE: without it the next unit's first 64 KiB read
+        // faults a 2 MiB page, cleared by the kernel, which a mapped source replaces at once (#5709).
+        (void)madvise(eng->src_arena, eng->src_mapped_len, MADV_NOHUGEPAGE);
         eng->src_mapped_len = 0u;
     }
     eng->src = eng->src_arena;
