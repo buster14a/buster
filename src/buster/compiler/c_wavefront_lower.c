@@ -6421,16 +6421,18 @@ static void wf_emit_atomic_addr_cold(WfEngine* eng, WfVal lv, uint8_t dst_reg)
     }
 }
 
+// The atomic RMW emitters below are an integer-only path: the object type and the usual-arithmetic-conversion (or,
+// for shifts, promoted-left) intermediate type must be integer scalars of at most 64 bits. Floating-point and
+// wider-than-64-bit operands are refused in wf_emit_atomic_cassign_cold instead of being lowered as integer bits.
+static inline bool wf_ty_atomic_integer(uint32_t ty)
+{
+    return (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
+                  BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
+}
+
 static inline bool wf_ty_atomic_int(uint32_t ty)
 {
-    bool result = false;
-    if (wf_ty_is_atomic(ty))
-    {
-        const uint32_t base = ty & ~BUSTER_WF_TY_ATOMIC;
-        result = (base & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
-                          BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
-    }
-    return result;
+    return wf_ty_is_atomic(ty) && wf_ty_atomic_integer(ty & ~BUSTER_WF_TY_ATOMIC);
 }
 
 // Picks a scratch register for an atomic RMW, avoiding base_reg and distinct from first/avoid. Scratch registers are
@@ -6527,6 +6529,8 @@ static WfVal wf_emit_atomic_cas_cold(
     const uint32_t uty = wf_ty_strip_atomic(wf_ty_strip_bitfield(raw_ty));
     const uint32_t lsz = wf_ty_size_log2(uty);
     const bool is_bool = wf_ty_is_bool(uty);
+    // Callers guarantee uty and rty are integer scalars of at most 64 bits, so the UAC result stays in the integer
+    // width handled by this cmpxchg loop (op_ty <= 64 bits).
     const uint32_t op_lty = wf_ty_strip_atomic(wf_ty_promote_bitfield(uty));
     const uint32_t rty = wf_ty_strip_atomic(wf_ty_promote_bitfield(wf_val_type(rhs)));
     const bool is_divmod = (kind == WF_TOK_DIV_ASSIGN || kind == WF_TOK_MOD_ASSIGN);
@@ -6649,7 +6653,13 @@ static WfVal wf_emit_atomic_cassign_cold(WfEngine* eng, uint8_t kind, WfVal lhs,
     WfVal result;
     const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lhs));
     const uint32_t uty = wf_ty_strip_atomic(lty);
-    if (!wf_ty_is_bool(uty) && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN))
+    const uint32_t rty = wf_ty_strip_atomic(wf_ty_promote_bitfield(wf_val_type(rhs)));
+    if (!wf_ty_atomic_int(lty) || !wf_ty_atomic_integer(rty))
+    {
+        wf_fail_cold(eng, "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported");
+        result = wf_val_pack(dst_reg, 0u, uty, 0);
+    }
+    else if (!wf_ty_is_bool(uty) && (kind == WF_TOK_ADD_ASSIGN || kind == WF_TOK_SUB_ASSIGN))
     {
         result = wf_emit_atomic_xadd_cold(eng, lhs, kind, rhs, true, false, dst_reg);
     }

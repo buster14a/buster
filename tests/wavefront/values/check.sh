@@ -459,6 +459,22 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_a
         bad=$((bad + 1))
     fi
 done
+# Atomic compound assignment is an integer-only RMW path: a floating-point or wider-than-64-bit operand is refused
+# with a diagnostic instead of silently running through the integer emitters.
+printf '_Atomic int atm_a; void atm_f(void) { atm_a += 1.5; }\n' > "$out/atm_float.c"
+printf '_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_int128.c"
+printf '_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }\n' > "$out/atm_ld.c"
+for atm_case in atm_float atm_int128 atm_ld; do
+    rm -f "$out/$atm_case.o"
+    status=0
+    "$cc" -c -w "$out/$atm_case.c" -o "$out/$atm_case.o" > "$out/$atm_case.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/$atm_case.o" ] ||
+       ! grep -q "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported" "$out/$atm_case.txt"; then
+        echo "atomic_rmw: $atm_case was not refused with its support-boundary diagnostic (exit $status)"
+        cat "$out/$atm_case.txt"
+        bad=$((bad + 1))
+    fi
+done
 # #5308: directive names after phase-2 splices and after phase-3 whitespace or comments between '#' and the name, in
 # skipped and active groups, LF and CRLF. Compiling with the wavefront driver must match clang and gcc in both exit
 # status and global symbol set.
