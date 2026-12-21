@@ -199,6 +199,9 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
 }
 
 #define BUSTER_WF_SPELL_BATCH 64u
+// The bytes a lane of wf_spell_decode_batch loads from its literal's offset: 0 to 7, then 3 to 10.
+#define BUSTER_WF_SPELL_WINDOW 11u
+_Static_assert(BUSTER_WF_SPELL_WINDOW <= BUSTER_WF_SRC_PAD, "the decode's loads past a source end inside its zero padding");
 
 // One 64-bit load of each of eight literals' bytes at src + offs[lane] + skip, a literal a quadword lane.
 static inline __m512i wf_spell_load8(const uint8_t* src, const uint32_t* offs, uint32_t skip)
@@ -215,6 +218,13 @@ static inline __m512i wf_spell_load8(const uint8_t* src, const uint32_t* offs, u
 // to eight hex digits and a byte that is no identifier character, under 2^31, or a plain one-character constant
 // without a backslash; wf_pp_spell_lit_value_cold finds any other. offs[] is readable, and names source bytes, up to
 // the next multiple of 8 past n.
+// A lane loads BUSTER_WF_SPELL_WINDOW bytes before any test, where the scalar reader stops at src_arena_cap. The
+// window is always mapped: every offset here is below src_arena_cap (the walk gives any other the value 0), and
+// wf_engine_init_ex maps src_arena_cap + BUSTER_WF_HUGE_PAGE bytes, of which aligning the arena to 2 MiB takes at
+// most BUSTER_WF_HUGE_PAGE - 4096; a file mapped into the arena replaces only its own pages, so no load reaches a page
+// past a file's end. Its bytes are the scalar reader's: every source in the arena is followed by BUSTER_WF_SRC_PAD
+// zero bytes (the invariant the lexer's 64-byte loads rely on too), so a lane reads zeros past the end of a file, and
+// it takes the fast path only when the scalar reader's fast path would, with the same value.
 BUSTER_WF_WARM_FE
 static void wf_spell_decode_batch(WfEngine* eng, uint32_t* datas, const uint32_t* offs, const uint32_t* pos, uint32_t n)
 {

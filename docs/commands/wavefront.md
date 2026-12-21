@@ -953,6 +953,12 @@ compiled them all.
     0.999 at four placements, with identical objects; prefetching the spellings and a four-wide decode inside the
     scan's groups did not pay
     ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5704-spelled-literal-restore-2026-12-21)).
+  - `spell_batch.c` ([#5704](https://github.com/buster14a/buster/issues/5704)): 133 spelled literals in one tile, so
+    `wf_restore_spelled_ints_range`'s batch passes 64 entries and carries the rest into the next, with cold fallbacks
+    (escapes, octal, binary, multi-character, `L` and long hex spellings) on both sides of the flush, and a last batch
+    of five fast and cold lanes whose final literal is the last byte of `spell_batch_tail.h` (no newline follows it),
+    so the decode reads into the zero padding after the file. `check.sh` compares values with clang and checks every
+    tile target from 16 to 80, where the walks' last chunks hold every number of lanes from one to eight.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
     integer or character constant from a replacement list) keeps its exact spelling at every macro level, including a
