@@ -3612,12 +3612,12 @@ static void wf_parse_struct_body_cold(
             bool is_fp = false;
             bool is_ptr_arr = false;
             uint32_t fid = 0u;
+            uint32_t extra_stars = 0u;
             if (p + 2u < limit && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_STAR)
             {
                 const uint8_t outer_pd = eng->tile->paren_depth[p];
                 p += 2u;
                 bool nested_fp = false;
-                uint32_t extra_stars = 0u;
                 while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_LPAREN ||
                                      kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT))
                 {
@@ -3811,6 +3811,10 @@ static void wf_parse_struct_body_cold(
                 if (is_ptr_arr)
                 {
                     stored_ty = (stored_ty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                    for (uint32_t es = 0u; es < extra_stars; es += 1u)
+                    {
+                        stored_ty = wf_ty_ptr(stored_ty, 0u);
+                    }
                 }
                 uint32_t falign = fr->is_packed ? 1u : wf_type_align(eng, stored_ty);
                 if (fr->pack != 0u && fr->pack < falign)
@@ -21991,6 +21995,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         dty = wf_make_array_type_cold(eng, dty, dims[di]);
                     }
                     dty = (dty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                    for (uint32_t es = 0u; es < extra_stars; es += 1u)
+                    {
+                        dty = wf_ty_ptr(dty, 0u);
+                    }
                 }
                 else
                 {
@@ -26176,6 +26184,10 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                     ty = wf_make_array_type_cold(eng, ty, dims[di]);
                 }
                 ty = (ty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                for (uint32_t es = 0u; es < extra_stars; es += 1u)
+                {
+                    ty = wf_ty_ptr(ty, 0u);
+                }
             }
             else
             {
@@ -27570,6 +27582,10 @@ static uint32_t wf_parse_fn_param_slow_cold(
                     pty = wf_make_array_type_cold(eng, pty, dims[di]);
                 }
                 pty = (pty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                for (uint32_t es = 0u; es < extra_stars; es += 1u)
+                {
+                    pty = wf_ty_ptr(pty, 0u);
+                }
             }
             else
             {
@@ -28991,6 +29007,10 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                                 fp_ty = wf_make_array_type_cold(eng, fp_ty, dims[di]);
                             }
                             fp_ty = (fp_ty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                            for (uint32_t es = 0u; es < extra_stars; es += 1u)
+                            {
+                                fp_ty = wf_ty_ptr(fp_ty, 0u);
+                            }
                         }
                         else
                         {

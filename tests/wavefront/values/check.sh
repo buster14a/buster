@@ -106,6 +106,8 @@
 # array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
 # creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
+# array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
+# out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -190,6 +192,7 @@ trap 'rm -rf "$out"' EXIT
 units="
 anon_member
 array_param
+array_typedef_ptr
 atomic_layout
 atomic_rmw
 bitfield_promote
