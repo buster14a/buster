@@ -35103,59 +35103,69 @@ static uint32_t wf_initializer_reach_cold(
     uint32_t doff, bool scalar)
 {
     const uint64_t need = 65536u > doff ? ((65536u - doff) + (uint64_t)elem_size - 1u) / (uint64_t)elem_size : 0u;
+    uint32_t result = 1u;
     if (need == 0u)
     {
-        return 2u;
+        result = 2u;
     }
-    if (need <= 1u)
+    else if (need > 1u)
     {
-        return 1u;
-    }
-    const uint8_t* const kinds = tile->kind;
-    const uint8_t* const bdepths = tile->brace_depth;
-    const uint8_t* const pdepths = tile->paren_depth;
-    const uint32_t* const datas = tile->data;
-    const uint8_t top_b = bdepths[lo - 1u];
-    const uint8_t top_p = pdepths[lo - 1u];
-    const __m512i v_b = _mm512_set1_epi8((char)top_b);
-    const __m512i v_p = _mm512_set1_epi8((char)top_p);
-    const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
-    const __m512i v_raw = _mm512_set1_epi8((char)WF_TOK_RAW_BYTES);
-    const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACKET);
-    uint64_t commas = 0u;
-    uint64_t raw_extra = 0u;
-    uint64_t raw_values = 0u;
-    for (uint32_t q = lo; q < hi; q += 64u)
-    {
-        const uint32_t n = hi - q < 64u ? hi - q : 64u;
-        const __mmask64 m = n == 64u ? ~UINT64_C(0) : ((UINT64_C(1) << n) - 1u);
-        const __m512i k = _mm512_maskz_loadu_epi8(m, kinds + q);
-        if (_mm512_mask_cmpeq_epi8_mask(m, k, v_lb) != 0u)
+        const uint8_t* const kinds = tile->kind;
+        const uint8_t* const bdepths = tile->brace_depth;
+        const uint8_t* const pdepths = tile->paren_depth;
+        const uint32_t* const datas = tile->data;
+        const uint8_t top_b = bdepths[lo - 1u];
+        const uint8_t top_p = pdepths[lo - 1u];
+        const __m512i v_b = _mm512_set1_epi8((char)top_b);
+        const __m512i v_p = _mm512_set1_epi8((char)top_p);
+        const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
+        const __m512i v_raw = _mm512_set1_epi8((char)WF_TOK_RAW_BYTES);
+        const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACKET);
+        uint64_t commas = 0u;
+        uint64_t raw_extra = 0u;
+        uint64_t raw_values = 0u;
+        bool done = false;
+        for (uint32_t q = lo; q < hi && !done; q += 64u)
         {
-            return 1u;
+            const uint32_t n = hi - q < 64u ? hi - q : 64u;
+            const __mmask64 m = n == 64u ? ~UINT64_C(0) : ((UINT64_C(1) << n) - 1u);
+            const __m512i k = _mm512_maskz_loadu_epi8(m, kinds + q);
+            if (_mm512_mask_cmpeq_epi8_mask(m, k, v_lb) != 0u)
+            {
+                result = 1u;
+                done = true;
+            }
+            else
+            {
+                const __m512i b = _mm512_maskz_loadu_epi8(m, bdepths + q);
+                const __m512i p = _mm512_maskz_loadu_epi8(m, pdepths + q);
+                const __mmask64 top = _mm512_mask_cmpeq_epi8_mask(m, b, v_b) & _mm512_mask_cmpeq_epi8_mask(m, p, v_p);
+                commas += (uint64_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(top, k, v_comma));
+                uint64_t raw_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(top, k, v_raw);
+                while (raw_m != 0u)
+                {
+                    const uint32_t at = q + (uint32_t)__builtin_ctzll(raw_m);
+                    const uint32_t len = raw_bytes[datas[at]].length;
+                    raw_values += len;
+                    if (len > 1u)
+                    {
+                        raw_extra += len - 1u;
+                    }
+                    if (scalar && raw_values >= need)
+                    {
+                        result = 2u;
+                        done = true;
+                    }
+                    raw_m &= raw_m - 1u;
+                }
+            }
         }
-        const __m512i b = _mm512_maskz_loadu_epi8(m, bdepths + q);
-        const __m512i p = _mm512_maskz_loadu_epi8(m, pdepths + q);
-        const __mmask64 top = _mm512_mask_cmpeq_epi8_mask(m, b, v_b) & _mm512_mask_cmpeq_epi8_mask(m, p, v_p);
-        commas += (uint64_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(top, k, v_comma));
-        uint64_t raw_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(top, k, v_raw);
-        while (raw_m != 0u)
+        if (!done)
         {
-            const uint32_t at = q + (uint32_t)__builtin_ctzll(raw_m);
-            const uint32_t len = raw_bytes[datas[at]].length;
-            raw_values += len;
-            if (len > 1u)
-            {
-                raw_extra += len - 1u;
-            }
-            if (scalar && raw_values >= need)
-            {
-                return 2u;
-            }
-            raw_m &= raw_m - 1u;
+            result = commas + 1u + raw_extra >= need ? 1u : 0u;
         }
     }
-    return commas + 1u + raw_extra >= need ? 1u : 0u;
+    return result;
 }
 
 // A sized .data write about to reach `end`: the unity tier collapses its first 2 MiB beforehand. Called only while
@@ -35199,42 +35209,41 @@ BUSTER_WF_PRESERVE_END_COLD
 static void wf_unity_data_unsized_ahead_cold(
     WfEngine* eng, uint32_t doff, uint32_t elem_ty, uint32_t lbrace, uint32_t limit, bool file_scope)
 {
-    if (eng->data_sec == eng->tdata)
-    {
-        return;
-    }
     const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    uint32_t rb = limit;
-    if (file_scope)
+    if (eng->data_sec != eng->tdata)
     {
-        rb = wf_next_bit_long(tile->rbrace_b0_mask, lbrace + 1u, limit);
-    }
-    else
-    {
-        const uint8_t base = (uint8_t)(tile->brace_depth[lbrace] - 1u);
-        uint32_t q = lbrace + 1u;
-        while (q < limit && !(kinds[q] == WF_TOK_RBRACE && tile->brace_depth[q] == base))
+        const uint8_t* const kinds = tile->kind;
+        uint32_t rb = limit;
+        if (file_scope)
         {
-            q += 1u;
+            rb = wf_next_bit_long(tile->rbrace_b0_mask, lbrace + 1u, limit);
         }
-        rb = q;
-    }
-    const uint32_t elem_size = wf_type_byte_size(eng, elem_ty);
-    if (rb < limit && elem_size > 0u)
-    {
-        const uint32_t reach = wf_initializer_reach_cold(
-            tile, eng->raw_bytes, lbrace + 1u, rb, elem_size, doff, !wf_ty_is_elided_aggregate(elem_ty));
-        if (reach == 2u)
+        else
         {
-            wf_pop_unity_data_cold(eng);
+            const uint8_t base = (uint8_t)(tile->brace_depth[lbrace] - 1u);
+            uint32_t q = lbrace + 1u;
+            while (q < limit && !(kinds[q] == WF_TOK_RBRACE && tile->brace_depth[q] == base))
+            {
+                q += 1u;
+            }
+            rb = q;
         }
-        else if (reach == 1u)
+        const uint32_t elem_size = wf_type_byte_size(eng, elem_ty);
+        if (rb < limit && elem_size > 0u)
         {
-            const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
-            if ((uint64_t)doff + total >= 65536u)
+            const uint32_t reach = wf_initializer_reach_cold(
+                tile, eng->raw_bytes, lbrace + 1u, rb, elem_size, doff, !wf_ty_is_elided_aggregate(elem_ty));
+            if (reach == 2u)
             {
                 wf_pop_unity_data_cold(eng);
+            }
+            else if (reach == 1u)
+            {
+                const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
+                if ((uint64_t)doff + total >= 65536u)
+                {
+                    wf_pop_unity_data_cold(eng);
+                }
             }
         }
     }
