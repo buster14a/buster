@@ -4405,6 +4405,14 @@ int main(int argc, char** argv)
                                                             {
                                                                 no_write = true;
                                                             }
+                                                            else if (strcmp(a, "--short-write") == 0 && i + 1 < argc)
+                                                            {
+                                                                i += 1;
+#if BUSTER_WF_ENABLE_TRACE
+                                                                wf_test_short_write = (uint32_t)strtoul(argv[i], NULL, 10);
+                                                                eng.elf_direct_data = true;
+#endif
+                                                            }
                                                             else if (strcmp(a, "--no-preamble-pool") == 0)
                                                             {
                                                                 preamble_pool = false;
@@ -4438,7 +4446,7 @@ int main(int argc, char** argv)
                                                         const char* const out_path = cli->out_path;
                                                         if (!wf_cli_check(cli))
                                                         {
-                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--no-write] -c input.c [-o output.o] [@manifest]\n");
+                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--no-write] [--short-write N] -c input.c [-o output.o] [@manifest]\n");
                                                             result = 1;
                                                         }
                                                         else if (cli->manifest_path != NULL)
@@ -4547,7 +4555,11 @@ int main(int argc, char** argv)
                                                                     snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
                                                                     dst_o = obuf;
                                                                 }
-                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL && dst_o != NULL)
+                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL && dst_o != NULL
+#if BUSTER_WF_ENABLE_TRACE
+                                                                    && wf_test_short_write == 0u
+#endif
+                                                                )
                                                                 {
                                                                     (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
                                                                 }

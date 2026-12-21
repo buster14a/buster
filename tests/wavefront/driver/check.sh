@@ -424,7 +424,7 @@ for drv in "$cc" "$wf"; do
 done
 
 # Large .rodata, .data and .tdata sections travel as writev spans on the file path; the object matches buster-wf's
-# (which never sets elf_direct_data), a batch unit, and stdout.
+# (which never sets elf_direct_data), a batch unit, stdout, and forced short-write recovery.
 mkdir -p spans spans/batch
 {
     printf 'const char* big_ro = "'
@@ -438,6 +438,10 @@ cmp -s spans/big_cc.o spans/big_wf.o || fail "large-section writev object differ
 cmp -s spans/big_cc.o spans/batch/big.o || fail "large-section batch object differs from single"
 "$cc" -c spans/big.c -o - > spans/big_stdout.o || fail "buster-wf-cc large-section stdout failed"
 cmp -s spans/big_cc.o spans/big_stdout.o || fail "large-section stdout object differs from the file object"
+for limit in 128 8192; do
+    "$wf" --short-write "$limit" -c spans/big.c -o "spans/big_short_$limit.o" || fail "buster-wf short-write $limit failed"
+    cmp -s spans/big_cc.o "spans/big_short_$limit.o" || fail "short-write $limit fallback object differs from the file object"
+done
 
 # UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over
 # 64 KiB and a batch whose preamble pool restores the BOM source.

@@ -27,6 +27,11 @@
 // c_wavefront_base.h, so that a tool including only the header sees no unused static declaration.
 BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: wf_driver's --short-write N makes the direct writev span path write only N bytes first.
+static uint32_t wf_test_short_write;
+#endif
+
 BUSTER_WF_COLD
 static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
 {
@@ -3016,6 +3021,32 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
     return fd;
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: write exactly LIMIT bytes across the direct spans so short-write recovery runs deterministically.
+static long wf_test_short_writev_cold(int fd, const struct iovec* vec, uint32_t nvec, uint32_t limit)
+{
+    uint32_t left = limit;
+    long total = 0;
+    for (uint32_t vi = 0u; vi < nvec && left != 0u; vi += 1u)
+    {
+        const uint32_t len = vec[vi].iov_len < (size_t)left ? (uint32_t)vec[vi].iov_len : left;
+        long w = 0;
+        do
+        {
+            w = wf_sys_write_raw(fd, vec[vi].iov_base, (size_t)len);
+        }
+        while (w == -EINTR);
+        if (w <= 0)
+        {
+            break;
+        }
+        total += w;
+        left -= (uint32_t)w;
+    }
+    return total;
+}
+#endif
+
 BUSTER_WF_COLD
 static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 {
@@ -3133,11 +3164,20 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
                     nvec += 1u;
                 }
                 long w = 0;
-                do
+#if BUSTER_WF_ENABLE_TRACE
+                if (wf_test_short_write != 0u)
                 {
-                    w = wf_sys_writev_raw(fd, vec, (int)nvec);
+                    w = wf_test_short_writev_cold(fd, vec, nvec, wf_test_short_write);
                 }
-                while (w == -EINTR);
+                else
+#endif
+                {
+                    do
+                    {
+                        w = wf_sys_writev_raw(fd, vec, (int)nvec);
+                    }
+                    while (w == -EINTR);
+                }
                 ok = w > 0;
                 if (ok)
                 {
