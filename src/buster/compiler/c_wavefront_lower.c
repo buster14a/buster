@@ -8507,6 +8507,19 @@ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t fid)
         }
     }
 #endif
+    // An undeclared `__builtin_*` name is a builtin the engine does not implement, never a user function; diagnose it
+    // by name instead of emitting an undefined call. Declared functions keep their external symbol, as in clang (#5565).
+    if (BUSTER_UNLIKELY(!eng->failed && fid != 0u && fid <= eng->ident_count && eng->binds[fid] == 0u))
+    {
+        const uint32_t flen = eng->ident_str_len[fid];
+        const char* const fname = (const char*)wf_ident_ptr(eng, fid);
+        if (flen >= 10u && memcmp(fname, "__builtin_", 10u) == 0)
+        {
+            const uint32_t keep = flen < 96u ? flen : 96u;
+            const int n = snprintf(eng->fail_text, sizeof(eng->fail_text), "unknown builtin '%.*s' is not supported", (int)keep, fname);
+            wf_fail_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
+        }
+    }
     const uint32_t sym_idx = wf_add_sym_id(eng, fid, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
     wf_set_ident_sym_idx(eng, fid, sym_idx);
     return sym_idx;
