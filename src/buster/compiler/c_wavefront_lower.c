@@ -6287,6 +6287,18 @@ static void wf_fail_expected_semi_cold(WfEngine* eng)
     }
 }
 
+// `sizeof` or `_Alignof` of a struct or union type with no body (C17 6.5.3.4p1, #5564). ty is a struct type, not a
+// pointer to one nor an array; its size has just been asked for, which parses a lazily kept body.
+BUSTER_WF_PRESERVE_COLD
+static void wf_sizeof_incomplete_check_cold(WfEngine* eng, uint32_t ty)
+{
+    if ((eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u && !wf_ty_is_vector(eng, ty) &&
+        !wf_ty_is_complex(eng, ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "sizeof or _Alignof of an incomplete struct or union type");
+    }
+}
+
 #include <buster/compiler/c_wavefront_c17_cold.c>
 
 // Anchor the wavefront code sections in their established link order, and keep the cold-end section
@@ -7801,6 +7813,10 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             if (cn == q && !(q < end && kinds[q] == WF_TOK_LBRACE))
             {
                 sz = is_align ? wf_type_align(eng, ty) : wf_type_byte_size_fast(eng, ty);
+                if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT))
+                {
+                    wf_sizeof_incomplete_check_cold(eng, ty);
+                }
                 if (BUSTER_UNLIKELY(is_align && eng->spec_td_align > sz && (ty & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
                     sz = eng->spec_td_align;
@@ -8064,6 +8080,11 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
     wf_trace_ev(eng, WF_REV_UNARY, kind, rty, rhs, 0u, u_cold, eng->cur_fn_body_start, 0u);
     if (kind == WF_TOK_AMP)
     {
+        if (BUSTER_UNLIKELY(wf_ty_is_bitfield(raw_rty) && wf_checks_on(eng)))
+        {
+            // C17 6.5.3.2p1: the operand of unary `&` is not a bit-field (#5564).
+            wf_fail_cold(eng, "the address of a bit-field cannot be taken");
+        }
         if (wf_val_is_stack(rhs))
         {
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, wf_val_disp(rhs)));
@@ -12077,7 +12098,12 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
                         if (q < end && kinds[q] == WF_TOK_RPAREN)
                         {
                             eng->expr_io[0] = (uint64_t)(q + 1u);
-                            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(3u, true), (int32_t)wf_type_byte_size(eng, ty));
+                            const uint32_t tsz = wf_type_byte_size(eng, ty);
+                            if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT))
+                            {
+                                wf_sizeof_incomplete_check_cold(eng, ty);
+                            }
+                            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(3u, true), (int32_t)tsz);
                             done = true;
                         }
                     }
@@ -27276,6 +27302,13 @@ static WfBind wf_stmt_local_struct_alloc_cold(WfEngine* eng, uint32_t ty, uint32
     (void)wf_frame_sub(eng, total_sz < 8u ? 8u : total_sz);
     // wf_type_byte_size above has completed the struct, so its alignment is known.
     wf_local_align_slot(eng, eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].align);
+    if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
+                        (eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u &&
+                        !wf_ty_is_vector(eng, ty) && wf_checks_on(eng)))
+    {
+        // C17 6.7p7: an object defined in a block has a complete type (#5564).
+        wf_fail_cold(eng, "a variable has an incomplete struct or union type");
+    }
     const int32_t slot_off = eng->fn_next_slot;
     *out_bsz = st_bsz;
     *out_slot = slot_off;
