@@ -519,7 +519,7 @@ static void test_wavefront_recipe(Test *test, const char *plan)
     }
     snprintf(path, sizeof(path), "%s/corpus/libc/musl/src/a/x86_64", workspace);
     check(test, make_dirs(path), "create fake musl corpus");
-    for (unsigned i = 0; i < 1268; i += 1)
+    for (unsigned i = 0; i < 1336; i += 1)
     {
         char file[TEST_PATH];
         snprintf(file, sizeof(file), "%s/f%04u.c", path, i);
