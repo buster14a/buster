@@ -553,6 +553,13 @@ compiled them all.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
+  - `packed_bitfield.c` ([#5558](https://github.com/buster14a/buster/issues/5558)): `char`, `short`, `int` and
+    `long` bit-fields of packed structs (`#pragma pack(1)` and `__attribute__((packed))`) whose bits cross the end of
+    their unit, so that they cover one byte more than the unit. `wf_emit_bitfield_load_split_cold` and
+    `wf_emit_bitfield_store_split_cold` access such a field as its first byte and the unit after it, never past its
+    last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
+    static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
+    structs right before a `PROT_NONE` page.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
@@ -746,6 +753,14 @@ compiled them all.
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
     string literal inside the index.
+  - `long_string.c` ([#5606](https://github.com/buster14a/buster/issues/5606)): character arrays initialized
+    from more than 4,096 characters of string literal (one literal, adjacent pieces, escapes, a `\u` sequence
+    cut by the array's end, `L`), unsized, larger and shorter, at file scope, as locals and as struct members.
+    An unsized array takes its length from `wf_adj_str_len_cold`, which counts the whole literal; a piece
+    longer than the room left keeps the bytes that fit; a local array decodes the smaller of its literal and
+    itself, and more than 4 KiB of that in the free tail of `.rodata`, cleared again afterwards
+    (`wf_emit_local_str_init_cold`). Two 9 MiB automatic arrays, larger than the whole `.rodata` buffer, hold
+    a short and a 5,000-character literal, on a 32 MiB thread stack.
   - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
     `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
     literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
@@ -870,6 +885,14 @@ compiled them all.
     descriptor (`BUSTER_WF_FN_TYPE_MARK`) with their return type and interned `WfFnSig`; declarator parsers register
     the parameter list, `wf_emit_call_full_cold` reads the signature and return type from the descriptor, and
     `wf_ty_deref_ext` resolves the descriptor's return type. Verified against clang and at every tile target from
+    16 to 80.
+  - `fn_typedef.c` ([#5598](https://github.com/buster14a/buster/issues/5598)): a function typedef (`typedef int
+    F(int);`) names a function type, the direct function pointer word without its pointer level
+    (`wf_ty_is_fn_type`: `STRUCT` and `VOID` with no `ptr_depth`), so `wf_ty_ptr` makes `F*` exactly `int (*)(int)`:
+    `*p` on it is a function designator, as for a spelled pointer, in tables, members and `**p`. A parameter `F f`
+    is adjusted to the pointer (`wf_ty_adjust_param`); the type's size and alignment are 1, as GNU C gives them. A
+    name declared `F f;` is still made an object
+    ([#5740](https://github.com/buster14a/buster/issues/5740)). Verified against clang and at every tile target from
     16 to 80.
   - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
     [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a

@@ -62,6 +62,9 @@
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
 # to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582).
+# packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
+# unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
+# (#5558).
 # call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
 # types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
 # expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
@@ -72,6 +75,8 @@
 # fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 # function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 # function, at every tile target too.
+# fn_typedef.c checks that a function typedef names a function type (#5598): `*p` on an `F*` (tables, members,
+# `**p`) calls the function, and a parameter declared `F f` is adjusted to the pointer; at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
 # arguments, parameters inside and beside it, stringizing, pasting and placemarkers at its edges, spacing seen by a
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
@@ -144,6 +149,9 @@
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 # brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
+# concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
+# shorter, at file scope, as locals and as struct members (#5606).
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -224,6 +232,7 @@ expr_depth
 expr_type
 float_init
 fn_designator
+fn_typedef
 fold64
 fold_reloc
 for_scope
@@ -246,10 +255,12 @@ literals
 local_init
 long_double
 long_double_conv
+long_string
 macro_nest
 memb_sat
 narrow_cast
 nested_regs
+packed_bitfield
 paren_depth
 pointee_addr
 pp_tmpl
@@ -315,6 +326,7 @@ expr_depth
 expr_type
 float_init
 fn_designator
+fn_typedef
 fold64
 fold_reloc
 for_scope
