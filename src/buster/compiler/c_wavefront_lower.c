@@ -35099,24 +35099,50 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
     }
 }
 
-// Whether a token range holds a raw-byte literal (which stands for as many elements as bytes after decoding) or a
-// bracket designator (whose index or GNU range can extend an unsized array beyond its number of tokens).
+// Whether an unsized initializer's token range can stand for enough elements to reach 64 KiB of `elem_size` bytes.
+// A plain token is at most one element (the span plus one covers an empty brace list or a comma-less element); a
+// raw-byte literal stands for as many elements as its decoded length; a bracket designator (index or GNU range) can
+// extend the array past its tokens, so callers count those.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_has_expanding_token_cold(const uint8_t* kinds, uint32_t lo, uint32_t hi)
+static bool wf_initializer_may_reach_cold(
+    const WfTile* tile, const WfRawBytes* raw_bytes, uint32_t lo, uint32_t hi, uint32_t elem_size)
 {
+    const uint64_t need = (65536u + (uint64_t)elem_size - 1u) / (uint64_t)elem_size;
+    uint64_t max_elems = (uint64_t)(hi - lo) + 1u;
+    if (max_elems >= need)
+    {
+        return true;
+    }
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
     const __m512i v_raw = _mm512_set1_epi8((char)WF_TOK_RAW_BYTES);
     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACKET);
-    bool found = false;
-    uint32_t q = lo;
-    while (!found && q < hi)
+    for (uint32_t q = lo; q < hi; q += 64u)
     {
         const uint32_t n = hi - q < 64u ? hi - q : 64u;
         const __mmask64 m = n == 64u ? ~UINT64_C(0) : ((UINT64_C(1) << n) - 1u);
         const __m512i k = _mm512_maskz_loadu_epi8(m, kinds + q);
-        found = (_mm512_mask_cmpeq_epi8_mask(m, k, v_raw) | _mm512_mask_cmpeq_epi8_mask(m, k, v_lb)) != 0u;
-        q += 64u;
+        if (_mm512_mask_cmpeq_epi8_mask(m, k, v_lb) != 0u)
+        {
+            return true;
+        }
+        uint64_t raw_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(m, k, v_raw);
+        while (raw_m != 0u)
+        {
+            const uint32_t at = q + (uint32_t)__builtin_ctzll(raw_m);
+            const uint32_t len = raw_bytes[datas[at]].length;
+            if (len > 1u)
+            {
+                max_elems += len - 1u;
+            }
+            if (max_elems >= need)
+            {
+                return true;
+            }
+            raw_m &= raw_m - 1u;
+        }
     }
-    return found;
+    return false;
 }
 
 // The unity tier's .data huge page must be installed before the first write that reaches 64 KiB (#5721). For an
@@ -35146,16 +35172,12 @@ static void wf_unity_data_unsized_ahead_cold(
         rb = q;
     }
     const uint32_t elem_size = wf_type_byte_size(eng, elem_ty);
-    if (rb < limit && elem_size > 0u)
+    if (rb < limit && elem_size > 0u && wf_initializer_may_reach_cold(tile, eng->raw_bytes, lbrace + 1u, rb, elem_size))
     {
-        const uint64_t span = (uint64_t)(rb - lbrace - 1u) * (uint64_t)elem_size;
-        if (span >= 65536u || wf_has_expanding_token_cold(kinds, lbrace + 1u, rb))
+        const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
+        if ((uint64_t)doff + total >= 65536u)
         {
-            const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
-            if ((uint64_t)doff + total >= 65536u)
-            {
-                wf_pop_unity_data_cold(eng);
-            }
+            wf_pop_unity_data_cold(eng);
         }
     }
 }
