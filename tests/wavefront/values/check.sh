@@ -142,7 +142,8 @@
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 # static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
-# element selected after the literal, and the plain and literal siblings after it; checked at every tile target too.
+# element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
+# casts, and the plain and literal siblings after it; checked at every tile target too.
 # builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 # __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 # and no object (#5565).
