@@ -7,6 +7,8 @@
 //       * Strict object bounds on all ordinary loads/stores/aggregates/atomics (traps OOB/UAF/NULL/RO).
 //       * T3 aligned page-safe block loads (#4969/#5524): allows same-page bytes in suppressed lanes
 //         while trapping immediately on unmapped guard pages, unaligned addresses, or OOB active lanes.
+//   - Definedness shadow (#5568): a bit per value bit for SSA values and a bit per memory bit for alloca/malloc
+//     storage; an undefined branch condition, address, divisor, external-call argument or entry return traps.
 //   - Deterministic observable trace of volatile, _Atomic, fence & extern-call events.
 //   - Explicit host libc forwarding allowlist (mechanically verified against all 220 c-testsuite files
 //     at 5c7275656d751de0e68b2d340a95b5681858ed07) with virtual in-memory FILE* table & strict refusal.
@@ -40,7 +42,7 @@ typedef struct WfInterpVal WfInterpVal;
 struct WfInterpVal
 {
     uint8_t ty;
-    uint8_t is_undef;
+    uint8_t pad0;
     uint16_t agg_size;
     uint32_t agg_off;
     union
@@ -52,6 +54,9 @@ struct WfInterpVal
         long double f80;
         uint8_t bytes[64];
     } v;
+    // Definedness shadow (#5568): bit b of sh[k] set means bit b of v.bytes[k] is undefined. An aggregate over
+    // 64 bytes keeps its shadow in WfInterpState.agg_sh at agg_off. All zero (memset) means fully defined.
+    uint8_t sh[64];
 };
 
 typedef struct WfInterpObj WfInterpObj;
@@ -62,6 +67,9 @@ struct WfInterpObj
     uint32_t size;
     uint32_t mapped_bytes;
     uint8_t* data;
+    // Shadow of data, indexed like it: bit b of sh[k] set means bit b of data[k] is undefined. NULL while every
+    // byte is defined (globals, calloc storage, objects never given an undefined byte).
+    uint8_t* sh;
     uint8_t kind;
     uint8_t readonly;
     uint8_t freed;
@@ -142,6 +150,7 @@ struct WfInterpState
     uint32_t arg_used;
 
     uint8_t* agg_buf;
+    uint8_t* agg_sh;
     uint32_t agg_used;
     uint32_t agg_cap;
 
@@ -213,7 +222,9 @@ static void wf_interp_out_append(WfInterpState* st, bool is_err, const char* s, 
 // 2. Page-Mapped Guard-Page Memory Model (#4969 / #5524)
 // ---------------------------------------------------------------------------
 
-static uint64_t wf_interp_alloc_obj(WfInterpState* st, uint32_t size, uint8_t kind, bool readonly, bool page_end_guard)
+// UNINIT gives the object's bytes an all-undefined shadow (alloca, malloc, realloc's new storage, #5568).
+static uint64_t wf_interp_alloc_obj(WfInterpState* st, uint32_t size, uint8_t kind, bool readonly, bool page_end_guard,
+                                    bool uninit)
 {
     uint64_t out = 0u;
     if (st->obj_count < st->obj_cap)
@@ -221,7 +232,8 @@ static uint64_t wf_interp_alloc_obj(WfInterpState* st, uint32_t size, uint8_t ki
         const uint32_t alloc_sz = size == 0u ? 1u : size;
         const uint32_t mapped = (alloc_sz + 4095u) & ~4095u;
         uint8_t* const data = (uint8_t*)calloc(1u, (size_t)mapped);
-        if (data != NULL)
+        uint8_t* const sh = (uninit && size != 0u) ? (uint8_t*)calloc(1u, (size_t)mapped) : NULL;
+        if (data != NULL && (sh != NULL || !uninit || size == 0u))
         {
             const uint64_t pbase = st->next_page_va;
             // Advance by mapped + one unmapped 4 KiB guard page!
@@ -242,6 +254,11 @@ static uint64_t wf_interp_alloc_obj(WfInterpState* st, uint32_t size, uint8_t ki
             o->size = size;
             o->mapped_bytes = mapped;
             o->data = data;
+            o->sh = sh;
+            if (sh != NULL)
+            {
+                memset(sh + off_in_page, 0xFF, (size_t)size);
+            }
             o->kind = kind;
             o->readonly = readonly ? 1u : 0u;
             o->freed = 0u;
@@ -250,6 +267,8 @@ static uint64_t wf_interp_alloc_obj(WfInterpState* st, uint32_t size, uint8_t ki
         }
         else
         {
+            free(data);
+            free(sh);
             wf_interp_fail(st, WF_INTERP_ERR_OOM, "interpreter object backing allocation failed");
         }
     }
@@ -287,6 +306,91 @@ static WfInterpObj* wf_interp_find_obj_by_page(WfInterpState* st, uint64_t addr)
     return found;
 }
 
+// Bounds/liveness check for an ordinary N-byte access at ADDR; returns the object or NULL after failing.
+static WfInterpObj* wf_interp_mem_locate(WfInterpState* st, uint64_t addr, uint32_t n, bool is_write)
+{
+    WfInterpObj* found = NULL;
+    if (addr == 0u)
+    {
+        wf_interp_fail(st, WF_INTERP_ERR_NULL_DEREF, is_write ? "null pointer write" : "null pointer read");
+    }
+    else
+    {
+        WfInterpObj* const o = wf_interp_find_obj_by_page(st, addr);
+        if (o == NULL)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOB, is_write ? "write to unmapped/out-of-bounds address"
+                                                           : "read from unmapped/out-of-bounds address");
+        }
+        else if (o->freed != 0u)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_UAF, is_write ? "use-after-free / dangling stack write"
+                                                           : "use-after-free / dangling stack read");
+        }
+        else if (is_write && o->readonly != 0u)
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_RO_WRITE, "write to read-only global (.rodata)");
+        }
+        else if (addr < o->base || addr - o->base > (uint64_t)o->size || n > o->size - (uint32_t)(addr - o->base))
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOB, is_write ? "ordinary write out of allocation bounds"
+                                                           : "ordinary read out of allocation bounds");
+        }
+        else
+        {
+            found = o;
+        }
+    }
+    return found;
+}
+
+static bool wf_interp_bytes_defined(const uint8_t* sh, uint32_t n)
+{
+    uint8_t any = 0u;
+    if (sh != NULL)
+    {
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            any |= sh[i];
+        }
+    }
+    return any == 0u;
+}
+
+// Read N bytes and their shadow (DST_SH may be NULL to drop it): the IR's loads and copies, which carry
+// undefined bytes along (#5568).
+static bool wf_interp_mem_read_sh(WfInterpState* st, uint64_t addr, uint8_t* dst, uint8_t* dst_sh, uint32_t n)
+{
+    bool ok = false;
+    if (n == 0u)
+    {
+        ok = true;
+    }
+    else
+    {
+        WfInterpObj* const o = wf_interp_mem_locate(st, addr, n, false);
+        if (o != NULL)
+        {
+            const size_t off = (size_t)(addr - o->page_base);
+            memcpy(dst, o->data + off, (size_t)n);
+            if (dst_sh != NULL)
+            {
+                if (o->sh != NULL)
+                {
+                    memcpy(dst_sh, o->sh + off, (size_t)n);
+                }
+                else
+                {
+                    memset(dst_sh, 0, (size_t)n);
+                }
+            }
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// Read N bytes that the interpreter or a libc function consumes as data: every byte must be defined (#5568).
 static bool wf_interp_mem_read(WfInterpState* st, uint64_t addr, uint8_t* dst, uint32_t n)
 {
     bool ok = false;
@@ -294,29 +398,64 @@ static bool wf_interp_mem_read(WfInterpState* st, uint64_t addr, uint8_t* dst, u
     {
         ok = true;
     }
-    else if (addr == 0u)
+    else
     {
-        wf_interp_fail(st, WF_INTERP_ERR_NULL_DEREF, "null pointer read");
+        WfInterpObj* const o = wf_interp_mem_locate(st, addr, n, false);
+        if (o != NULL)
+        {
+            const size_t off = (size_t)(addr - o->page_base);
+            if (o->sh != NULL && !wf_interp_bytes_defined(o->sh + off, n))
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_UNDEF_USE, "external call or interpreter reads uninitialized memory");
+            }
+            else
+            {
+                memcpy(dst, o->data + off, (size_t)n);
+                ok = true;
+            }
+        }
+    }
+    return ok;
+}
+
+// Write N bytes with shadow SRC_SH (NULL: all defined).
+static bool wf_interp_mem_write_sh(WfInterpState* st, uint64_t addr, const uint8_t* src, const uint8_t* src_sh, uint32_t n)
+{
+    bool ok = false;
+    if (n == 0u)
+    {
+        ok = true;
     }
     else
     {
-        WfInterpObj* const o = wf_interp_find_obj_by_page(st, addr);
-        if (o == NULL)
+        WfInterpObj* const o = wf_interp_mem_locate(st, addr, n, true);
+        if (o != NULL)
         {
-            wf_interp_fail(st, WF_INTERP_ERR_OOB, "read from unmapped/out-of-bounds address");
-        }
-        else if (o->freed != 0u)
-        {
-            wf_interp_fail(st, WF_INTERP_ERR_UAF, "use-after-free / dangling stack read");
-        }
-        else if (addr < o->base || addr - o->base > (uint64_t)o->size || n > o->size - (uint32_t)(addr - o->base))
-        {
-            wf_interp_fail(st, WF_INTERP_ERR_OOB, "ordinary read out of allocation bounds");
-        }
-        else
-        {
-            memcpy(dst, o->data + (size_t)(addr - o->page_base), (size_t)n);
-            ok = true;
+            const size_t off = (size_t)(addr - o->page_base);
+            if (o->sh == NULL && !wf_interp_bytes_defined(src_sh, n))
+            {
+                o->sh = (uint8_t*)calloc(1u, (size_t)o->mapped_bytes);
+            }
+            if (o->sh == NULL && !wf_interp_bytes_defined(src_sh, n))
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_OOM, "interpreter shadow allocation failed");
+            }
+            else
+            {
+                memcpy(o->data + off, src, (size_t)n);
+                if (o->sh != NULL)
+                {
+                    if (src_sh != NULL)
+                    {
+                        memcpy(o->sh + off, src_sh, (size_t)n);
+                    }
+                    else
+                    {
+                        memset(o->sh + off, 0, (size_t)n);
+                    }
+                }
+                ok = true;
+            }
         }
     }
     return ok;
@@ -324,41 +463,7 @@ static bool wf_interp_mem_read(WfInterpState* st, uint64_t addr, uint8_t* dst, u
 
 static bool wf_interp_mem_write(WfInterpState* st, uint64_t addr, const uint8_t* src, uint32_t n)
 {
-    bool ok = false;
-    if (n == 0u)
-    {
-        ok = true;
-    }
-    else if (addr == 0u)
-    {
-        wf_interp_fail(st, WF_INTERP_ERR_NULL_DEREF, "null pointer write");
-    }
-    else
-    {
-        WfInterpObj* const o = wf_interp_find_obj_by_page(st, addr);
-        if (o == NULL)
-        {
-            wf_interp_fail(st, WF_INTERP_ERR_OOB, "write to unmapped/out-of-bounds address");
-        }
-        else if (o->freed != 0u)
-        {
-            wf_interp_fail(st, WF_INTERP_ERR_UAF, "use-after-free / dangling stack write");
-        }
-        else if (o->readonly != 0u)
-        {
-            wf_interp_fail(st, WF_INTERP_ERR_RO_WRITE, "write to read-only global (.rodata)");
-        }
-        else if (addr < o->base || addr - o->base > (uint64_t)o->size || n > o->size - (uint32_t)(addr - o->base))
-        {
-            wf_interp_fail(st, WF_INTERP_ERR_OOB, "ordinary write out of allocation bounds");
-        }
-        else
-        {
-            memcpy(o->data + (size_t)(addr - o->page_base), src, (size_t)n);
-            ok = true;
-        }
-    }
-    return ok;
+    return wf_interp_mem_write_sh(st, addr, src, NULL, n);
 }
 
 static bool wf_interp_mem_read_cstr(WfInterpState* st, uint64_t addr, char* dst, size_t dst_cap, size_t* out_len)
@@ -381,8 +486,15 @@ static bool wf_interp_mem_read_cstr(WfInterpState* st, uint64_t addr, char* dst,
             const uint32_t avail = o->size - (uint32_t)(addr - o->base);
             const uint8_t* const p = o->data + (size_t)(addr - o->page_base);
             bool found_nul = false;
+            const uint8_t* const psh = o->sh != NULL ? o->sh + (size_t)(addr - o->page_base) : NULL;
+            bool undef = false;
             for (uint32_t i = 0u; i < avail && i + 1u < dst_cap; i += 1u)
             {
+                if (psh != NULL && psh[i] != 0u)
+                {
+                    undef = true;
+                    break;
+                }
                 dst[i] = (char)p[i];
                 if (p[i] == 0u)
                 {
@@ -391,7 +503,11 @@ static bool wf_interp_mem_read_cstr(WfInterpState* st, uint64_t addr, char* dst,
                     break;
                 }
             }
-            if (found_nul)
+            if (undef)
+            {
+                wf_interp_fail(st, WF_INTERP_ERR_UNDEF_USE, "C-string read reaches uninitialized bytes");
+            }
+            else if (found_nul)
             {
                 ok = true;
             }
@@ -412,21 +528,32 @@ static bool wf_interp_mem_read_cstr(WfInterpState* st, uint64_t addr, char* dst,
 // 3. Value Masking & Typed Scalar Helpers
 // ---------------------------------------------------------------------------
 
+// Value bits of each type's low 64 bits, a table lookup rather than a switch since every scalar step masks.
+static const uint64_t wf_interp_ty_mask64[WF_IR_TY_COUNT] = {
+    [WF_IR_TY_VOID] = UINT64_MAX,
+    [WF_IR_TY_I1] = UINT64_C(1),
+    [WF_IR_TY_I8] = UINT64_C(0xFF),
+    [WF_IR_TY_I16] = UINT64_C(0xFFFF),
+    [WF_IR_TY_I32] = UINT64_C(0xFFFFFFFF),
+    [WF_IR_TY_I64] = UINT64_MAX,
+    [WF_IR_TY_I128] = UINT64_MAX,
+    [WF_IR_TY_PTR] = UINT64_MAX,
+    [WF_IR_TY_F32] = UINT64_MAX,
+    [WF_IR_TY_F64] = UINT64_MAX,
+    [WF_IR_TY_F80] = UINT64_MAX,
+    [WF_IR_TY_V128] = UINT64_MAX,
+    [WF_IR_TY_V256] = UINT64_MAX,
+    [WF_IR_TY_V512] = UINT64_MAX,
+    [WF_IR_TY_K8] = UINT64_C(0xFF),
+    [WF_IR_TY_K16] = UINT64_C(0xFFFF),
+    [WF_IR_TY_K32] = UINT64_C(0xFFFFFFFF),
+    [WF_IR_TY_K64] = UINT64_MAX,
+    [WF_IR_TY_AGG] = UINT64_MAX,
+};
+
 static uint64_t wf_interp_mask_u64(uint8_t ty, uint64_t v)
 {
-    uint64_t out = v;
-    switch (ty)
-    {
-        case WF_IR_TY_I1: out = v & 1u; break;
-        case WF_IR_TY_I8:
-        case WF_IR_TY_K8: out = v & UINT64_C(0xFF); break;
-        case WF_IR_TY_I16:
-        case WF_IR_TY_K16: out = v & UINT64_C(0xFFFF); break;
-        case WF_IR_TY_I32:
-        case WF_IR_TY_K32: out = v & UINT64_C(0xFFFFFFFF); break;
-        default: out = v; break;
-    }
-    return out;
+    return v & (ty < WF_IR_TY_COUNT ? wf_interp_ty_mask64[ty] : UINT64_MAX);
 }
 
 static int64_t wf_interp_sext_i64(uint8_t ty, uint64_t v)
@@ -456,10 +583,152 @@ static void wf_interp_from_u128(WfInterpVal* dst, __uint128_t val)
     dst->v.u128[1] = (uint64_t)(val >> 64);
 }
 
-static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* val, uint8_t* dst, uint32_t* out_n)
+// ---------------------------------------------------------------------------
+// 3b. Definedness Shadow (#5568)
+// ---------------------------------------------------------------------------
+// Bit-precise for scalar integers through and/or/xor/not, shifts, extensions and truncation; add/sub/mul/neg
+// poison every bit at or above the lowest undefined bit (a carry reaches only upward); any other operation's
+// result is wholly undefined when an operand bit is. Branches, addresses, divisors, external-call arguments
+// and the entry function's return refuse an undefined bit.
+
+static bool wf_interp_ty_is_scalar_int(uint8_t ty)
+{
+    return (ty >= WF_IR_TY_I1 && ty <= WF_IR_TY_I64) || ty == WF_IR_TY_PTR || wf_ir_type_is_mask(ty);
+}
+
+static uint64_t wf_interp_sh64(const WfInterpVal* v)
+{
+    uint64_t s = 0u;
+    memcpy(&s, v->sh, 8u);
+    return wf_interp_mask_u64(v->ty, s);
+}
+
+static void wf_interp_set_sh64(WfInterpVal* v, uint64_t s)
+{
+    const uint64_t m = wf_interp_mask_u64(v->ty, s);
+    memcpy(v->sh, &m, 8u);
+}
+
+static __uint128_t wf_interp_sh128(const WfInterpVal* v)
+{
+    uint64_t w[2];
+    memcpy(w, v->sh, 16u);
+    return ((__uint128_t)w[1] << 64) | (__uint128_t)w[0];
+}
+
+static void wf_interp_set_sh128(WfInterpVal* v, __uint128_t s)
+{
+    const uint64_t w[2] = { (uint64_t)s, (uint64_t)(s >> 64) };
+    memcpy(v->sh, w, 16u);
+}
+
+// Bits at or above the lowest set bit of S: what a carry chain from an undefined bit can reach.
+static uint64_t wf_interp_smear_up64(uint64_t s)
+{
+    return s == 0u ? 0u : ~((s & (0u - s)) - 1u);
+}
+
+static __uint128_t wf_interp_smear_up128(__uint128_t s)
+{
+    return s == 0u ? (__uint128_t)0u : ~((s & (0u - s)) - 1u);
+}
+
+// The value's shadow bytes and how many of them carry meaning (f80: 10 of its 16).
+static const uint8_t* wf_interp_val_sh_bytes(const WfInterpState* st, const WfInterpVal* v, uint32_t* out_n)
+{
+    const uint8_t* p = v->sh;
+    uint32_t n = 0u;
+    if (v->ty == WF_IR_TY_AGG)
+    {
+        n = v->agg_size;
+        if (n > 64u)
+        {
+            p = (v->agg_off + n <= st->agg_used) ? st->agg_sh + v->agg_off : NULL;
+        }
+    }
+    else if (v->ty == WF_IR_TY_F80)
+    {
+        n = 10u;
+    }
+    else
+    {
+        n = wf_ir_type_bytes(v->ty);
+    }
+    *out_n = p != NULL ? n : 0u;
+    return p;
+}
+
+static bool wf_interp_val_undef_wide(const WfInterpState* st, const WfInterpVal* v)
+{
+    uint32_t n = 0u;
+    const uint8_t* const p = wf_interp_val_sh_bytes(st, v, &n);
+    return !wf_interp_bytes_defined(p, n);
+}
+
+// Scalars test their masked low shadow word inline; wider values scan their shadow bytes.
+static inline bool wf_interp_val_undef(const WfInterpState* st, const WfInterpVal* v)
+{
+    return wf_interp_ty_is_scalar_int(v->ty) ? (wf_interp_sh64(v) != 0u) : wf_interp_val_undef_wide(st, v);
+}
+
+// Make every bit of V (already typed) undefined. A large aggregate gets a fresh agg_buf range, since several
+// values may share the one it points at.
+static void wf_interp_set_sh_all(WfInterpState* st, WfInterpVal* v)
+{
+    if (v->ty == WF_IR_TY_AGG && v->agg_size > 64u)
+    {
+        const uint32_t n = v->agg_size;
+        if (v->agg_off + n <= st->agg_used && st->agg_used + n <= st->agg_cap)
+        {
+            memcpy(st->agg_buf + st->agg_used, st->agg_buf + v->agg_off, n);
+            memset(st->agg_sh + st->agg_used, 0xFF, n);
+            v->agg_off = st->agg_used;
+            st->agg_used += n;
+        }
+        else
+        {
+            wf_interp_fail(st, WF_INTERP_ERR_OOM, "agg buffer exhausted");
+        }
+    }
+    else if (v->ty == WF_IR_TY_AGG)
+    {
+        memset(v->sh, 0xFF, v->agg_size);
+    }
+    else if (wf_interp_ty_is_scalar_int(v->ty))
+    {
+        wf_interp_set_sh64(v, UINT64_MAX);
+    }
+    else
+    {
+        memset(v->sh, 0xFF, wf_ir_type_bytes(v->ty));
+    }
+}
+
+static void wf_interp_refuse_undef(WfInterpState* st, const char* what)
+{
+    char msg[160];
+    (void)snprintf(msg, sizeof(msg), "%s depends on an undefined value", what);
+    wf_interp_fail(st, WF_INTERP_ERR_UNDEF_USE, msg);
+}
+
+// True when V is defined; otherwise fails naming WHAT.
+static bool wf_interp_require_defined(WfInterpState* st, const WfInterpVal* v, const char* what)
+{
+    const bool defined = !wf_interp_val_undef(st, v);
+    if (!defined)
+    {
+        wf_interp_refuse_undef(st, what);
+    }
+    return defined;
+}
+
+// Byte image of VAL into DST and, when DST_SH is not NULL, its shadow into DST_SH.
+static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* val, uint8_t* dst, uint8_t* dst_sh,
+                                   uint32_t* out_n)
 {
     bool ok = true;
     uint32_t n = 0u;
+    const uint8_t* sh_src = val->sh;
     if (val->ty == WF_IR_TY_AGG)
     {
         n = val->agg_size;
@@ -470,6 +739,7 @@ static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* v
         else if (val->agg_off + n <= st->agg_used)
         {
             memcpy(dst, st->agg_buf + val->agg_off, n);
+            sh_src = st->agg_sh + val->agg_off;
         }
         else
         {
@@ -509,6 +779,18 @@ static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* v
             ok = false;
         }
     }
+    if (ok && dst_sh != NULL)
+    {
+        if (wf_interp_ty_is_scalar_int(val->ty))
+        {
+            const uint64_t m = wf_interp_sh64(val);
+            memcpy(dst_sh, &m, n);
+        }
+        else
+        {
+            memcpy(dst_sh, sh_src, n);
+        }
+    }
     if (out_n != NULL)
     {
         *out_n = n;
@@ -516,9 +798,12 @@ static bool wf_interp_val_to_bytes(const WfInterpState* st, const WfInterpVal* v
     return ok;
 }
 
-static bool wf_interp_bytes_to_val(WfInterpState* st, uint8_t ty, const uint8_t* src, uint32_t n, WfInterpVal* out)
+// Value of type TY from N bytes at SRC with shadow SRC_SH (NULL: all defined).
+static bool wf_interp_bytes_to_val(WfInterpState* st, uint8_t ty, const uint8_t* src, const uint8_t* src_sh, uint32_t n,
+                                   WfInterpVal* out)
 {
     bool ok = true;
+    uint8_t* sh_dst = NULL;
     memset(out, 0, sizeof(*out));
     out->ty = ty;
     if (ty == WF_IR_TY_AGG)
@@ -527,11 +812,13 @@ static bool wf_interp_bytes_to_val(WfInterpState* st, uint8_t ty, const uint8_t*
         if (n <= 64u)
         {
             memcpy(out->v.bytes, src, n);
+            sh_dst = out->sh;
         }
         else if (st->agg_used + n <= st->agg_cap)
         {
             out->agg_off = st->agg_used;
             memcpy(st->agg_buf + out->agg_off, src, n);
+            sh_dst = st->agg_sh + out->agg_off;
             st->agg_used += n;
         }
         else
@@ -569,12 +856,55 @@ static bool wf_interp_bytes_to_val(WfInterpState* st, uint8_t ty, const uint8_t*
     {
         ok = false;
     }
+    if (ok)
+    {
+        if (sh_dst == NULL)
+        {
+            sh_dst = out->sh;
+        }
+        if (src_sh != NULL)
+        {
+            memcpy(sh_dst, src_sh, n);
+        }
+        else
+        {
+            memset(sh_dst, 0, n);
+        }
+        if (wf_interp_ty_is_scalar_int(ty))
+        {
+            wf_interp_set_sh64(out, wf_interp_sh64(out));
+        }
+    }
     return ok;
 }
 
 // ---------------------------------------------------------------------------
 // 4. Safe C17 Printf Formatter Over Interpreter Values & Bounds-Checked Memory
 // ---------------------------------------------------------------------------
+
+// Whether an argument of type TY is what conversion CONV (length modifier LEN_MOD, 5 = L) reads (#5568):
+// a mismatch such as printf("%g %d", (long)5, 3.0) would print bits of the wrong register class.
+static bool wf_interp_printf_arg_matches(char conv, uint8_t len_mod, uint8_t ty)
+{
+    bool match = false;
+    if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o' || conv == 'c')
+    {
+        match = ty >= WF_IR_TY_I1 && ty <= WF_IR_TY_I64;
+    }
+    else if (conv == 's' || conv == 'p')
+    {
+        match = ty == WF_IR_TY_PTR;
+    }
+    else if (len_mod == 5u)
+    {
+        match = ty == WF_IR_TY_F80;
+    }
+    else
+    {
+        match = ty == WF_IR_TY_F64 || ty == WF_IR_TY_F32;
+    }
+    return match;
+}
 
 static bool wf_interp_format_printf(WfInterpState* st, uint64_t fmt_addr, const WfInterpVal* args, uint32_t arg_cnt,
                                     char* dst_buf, size_t dst_cap, size_t* out_len)
@@ -769,8 +1099,17 @@ static bool wf_interp_format_printf(WfInterpState* st, uint64_t fmt_addr, const 
         const WfInterpVal* const a = &args[ai++];
         char piece[512];
         int pn = -1;
+        const bool known_conv = strchr("diuxXocspfFeEgGaA", conv) != NULL;
 
-        if (conv == 'd' || conv == 'i')
+        if (known_conv && !wf_interp_printf_arg_matches(conv, len_mod, a->ty))
+        {
+            char emsg[96];
+            (void)snprintf(emsg, sizeof(emsg), "printf %%%c argument has the wrong type class", conv);
+            wf_interp_fail(st, WF_INTERP_ERR_BAD_VA, emsg);
+            ok = false;
+            break;
+        }
+        else if (conv == 'd' || conv == 'i')
         {
             if (len_mod == 4u || len_mod == 6u)
             {
@@ -830,11 +1169,19 @@ static bool wf_interp_format_printf(WfInterpState* st, uint64_t fmt_addr, const 
                 const uint32_t limit = (uint32_t)prec_val < avail ? (uint32_t)prec_val : avail;
                 const uint32_t copy = limit < sizeof(sbuf) - 1u ? limit : (uint32_t)(sizeof(sbuf) - 1u);
                 const uint8_t* const p = o->data + (size_t)(a->v.u64 - o->page_base);
+                const uint8_t* const psh = o->sh != NULL ? o->sh + (size_t)(a->v.u64 - o->page_base) : NULL;
                 uint32_t actual = 0u;
-                while (actual < copy && p[actual] != 0u)
+                bool undef = false;
+                while (actual < copy && !(undef = (psh != NULL && psh[actual] != 0u)) && p[actual] != 0u)
                 {
                     sbuf[actual] = (char)p[actual];
                     actual += 1u;
+                }
+                if (undef)
+                {
+                    wf_interp_fail(st, WF_INTERP_ERR_UNDEF_USE, "printf %.*s reads uninitialized bytes");
+                    ok = false;
+                    break;
                 }
                 sbuf[actual] = '\0';
                 pn = snprintf(piece, sizeof(piece), spec, sbuf);
@@ -1031,6 +1378,16 @@ static bool wf_opt_interp_is_allowlisted_extern(const char* name)
     return found;
 }
 
+static bool wf_interp_args_defined(const WfInterpState* st, const WfInterpVal* args, uint32_t argc)
+{
+    bool defined = true;
+    for (uint32_t k = 0u; k < argc && defined; k += 1u)
+    {
+        defined = !wf_interp_val_undef(st, &args[k]);
+    }
+    return defined;
+}
+
 static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t ret_ty,
                                   const WfInterpVal* args, uint32_t argc, WfInterpVal* out_ret)
 {
@@ -1044,6 +1401,13 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
         char emsg[256];
         (void)snprintf(emsg, sizeof(emsg), "strict refusal: unallowlisted external call @%s", name);
         wf_interp_fail(st, WF_INTERP_ERR_UNALLOWED_EXTERN, emsg);
+        ok = false;
+    }
+    else if (!wf_interp_args_defined(st, args, argc))
+    {
+        char emsg[256];
+        (void)snprintf(emsg, sizeof(emsg), "argument of external call @%s depends on an undefined value", name);
+        wf_interp_fail(st, WF_INTERP_ERR_UNDEF_USE, emsg);
         ok = false;
     }
     else if (strcmp(name, "printf") == 0)
@@ -1433,7 +1797,7 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
         if (argc >= 3u)
         {
             const uint32_t n = (uint32_t)args[2].v.u64;
-            uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
+            uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n * 2u) : NULL;
             if (n != 0u && tmp == NULL)
             {
                 wf_interp_fail(st, WF_INTERP_ERR_OOM, "memcpy/memmove scratch alloc failed");
@@ -1441,7 +1805,9 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
             }
             else
             {
-                ok = wf_interp_mem_read(st, args[1].v.u64, tmp, n) && wf_interp_mem_write(st, args[0].v.u64, tmp, n);
+                // A copy moves undefined bytes along without using them (#5568).
+                ok = wf_interp_mem_read_sh(st, args[1].v.u64, tmp, tmp + n, n) &&
+                     wf_interp_mem_write_sh(st, args[0].v.u64, tmp, tmp + n, n);
                 free(tmp);
                 out_ret->v.u64 = args[0].v.u64;
             }
@@ -1594,7 +1960,7 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
     {
         if (argc >= 1u)
         {
-            out_ret->v.u64 = wf_interp_alloc_obj(st, (uint32_t)args[0].v.u64, WF_IOBJ_HEAP, false, false);
+            out_ret->v.u64 = wf_interp_alloc_obj(st, (uint32_t)args[0].v.u64, WF_IOBJ_HEAP, false, false, true);
             ok = st->res->ok;
         }
     }
@@ -1603,7 +1969,7 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
         if (argc >= 2u)
         {
             const uint64_t total = args[0].v.u64 * args[1].v.u64;
-            out_ret->v.u64 = wf_interp_alloc_obj(st, (uint32_t)total, WF_IOBJ_HEAP, false, false);
+            out_ret->v.u64 = wf_interp_alloc_obj(st, (uint32_t)total, WF_IOBJ_HEAP, false, false, false);
             ok = st->res->ok;
         }
     }
@@ -1613,7 +1979,7 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
         {
             const uint64_t old_p = args[0].v.u64;
             const uint32_t new_sz = (uint32_t)args[1].v.u64;
-            const uint64_t np = wf_interp_alloc_obj(st, new_sz, WF_IOBJ_HEAP, false, false);
+            const uint64_t np = wf_interp_alloc_obj(st, new_sz, WF_IOBJ_HEAP, false, false, true);
             ok = st->res->ok;
             if (ok && old_p != 0u)
             {
@@ -1631,6 +1997,19 @@ static bool wf_interp_call_extern(WfInterpState* st, uint32_t sym_id, uint8_t re
                     {
                         memcpy(no->data + (size_t)(no->base - no->page_base),
                                oo->data + (size_t)(oo->base - oo->page_base), cpy);
+                        // The copied prefix keeps the old bytes' definedness; the grown tail stays undefined.
+                        if (no->sh != NULL)
+                        {
+                            if (oo->sh != NULL)
+                            {
+                                memcpy(no->sh + (size_t)(no->base - no->page_base),
+                                       oo->sh + (size_t)(oo->base - oo->page_base), cpy);
+                            }
+                            else
+                            {
+                                memset(no->sh + (size_t)(no->base - no->page_base), 0, cpy);
+                            }
+                        }
                     }
                     oo->freed = 1u;
                 }
@@ -1857,6 +2236,182 @@ static bool wf_interp_push_frame(WfInterpState* st, uint32_t fn_idx, const WfInt
 // 8. Main Iterative Execution Loop (wf_opt_interp_run)
 // ---------------------------------------------------------------------------
 
+// Shadow of an integer binary result with an undefined operand bit (#5568); a divisor or shift count that
+// reached here defined is in range.
+static void wf_interp_shadow_binop(WfInterpVal* dst, uint8_t op, uint8_t ty, const WfInterpVal* a, const WfInterpVal* b)
+{
+    if (ty == WF_IR_TY_I128)
+    {
+        const __uint128_t sa = wf_interp_sh128(a);
+        const __uint128_t sb = wf_interp_sh128(b);
+        const __uint128_t va = wf_interp_to_u128(a);
+        const __uint128_t vb = wf_interp_to_u128(b);
+        const unsigned c = (unsigned)(vb & 127u);
+        __uint128_t r = 0u;
+        switch (op)
+        {
+            case WF_IR_OP_ADD:
+            case WF_IR_OP_SUB:
+            case WF_IR_OP_MUL: r = wf_interp_smear_up128(sa | sb); break;
+            case WF_IR_OP_AND: r = (sa & sb) | (va & sb) | (sa & vb); break;
+            case WF_IR_OP_OR: r = (sa & sb) | (~va & sb) | (sa & ~vb); break;
+            case WF_IR_OP_XOR: r = sa | sb; break;
+            case WF_IR_OP_SHL: r = sb != 0u ? ~(__uint128_t)0u : sa << c; break;
+            case WF_IR_OP_LSHR: r = sb != 0u ? ~(__uint128_t)0u : sa >> c; break;
+            case WF_IR_OP_ASHR: r = sb != 0u ? ~(__uint128_t)0u : (__uint128_t)((__int128_t)sa >> c); break;
+            default: r = (sa | sb) != 0u ? ~(__uint128_t)0u : 0u; break;
+        }
+        wf_interp_set_sh128(dst, r);
+    }
+    else
+    {
+        const uint64_t sa = wf_interp_sh64(a);
+        const uint64_t sb = wf_interp_sh64(b);
+        const uint64_t va = wf_interp_mask_u64(ty, a->v.u64);
+        const uint64_t vb = wf_interp_mask_u64(ty, b->v.u64);
+        const uint32_t bits = wf_ir_type_bits(ty);
+        const uint32_t c = (uint32_t)(vb & (bits > 0u ? (bits - 1u) : 63u));
+        uint64_t r = 0u;
+        switch (op)
+        {
+            case WF_IR_OP_ADD:
+            case WF_IR_OP_SUB:
+            case WF_IR_OP_MUL: r = wf_interp_smear_up64(sa | sb); break;
+            case WF_IR_OP_AND: r = (sa & sb) | (va & sb) | (sa & vb); break;
+            case WF_IR_OP_OR: r = (sa & sb) | (~va & sb) | (sa & ~vb); break;
+            case WF_IR_OP_XOR: r = sa | sb; break;
+            case WF_IR_OP_SHL: r = sb != 0u ? UINT64_MAX : sa << c; break;
+            case WF_IR_OP_LSHR: r = sb != 0u ? UINT64_MAX : sa >> c; break;
+            case WF_IR_OP_ASHR: r = sb != 0u ? UINT64_MAX : (uint64_t)(wf_interp_sext_i64(ty, sa) >> c); break;
+            default: r = (sa | sb) != 0u ? UINT64_MAX : 0u; break;
+        }
+        wf_interp_set_sh64(dst, r);
+    }
+}
+
+// Shadow of a pure instruction's result DST from its operands' (#5568), once the value is computed. Instructions
+// that move bytes (loads, stores, copies, lanes, bitcasts, phis, calls) carry their shadow where they run.
+static void wf_interp_shadow_result(WfInterpState* st, const WfOptInst* inst, const WfInterpVal* vals, WfInterpVal* dst)
+{
+    const uint8_t op = inst->op;
+    const uint8_t ty = inst->ty;
+    switch (op)
+    {
+        case WF_IR_OP_NEG:
+        case WF_IR_OP_NOT:
+        {
+            const WfInterpVal* const a = &vals[inst->op0];
+            if (ty == WF_IR_TY_I128)
+            {
+                const __uint128_t sa = wf_interp_sh128(a);
+                wf_interp_set_sh128(dst, op == WF_IR_OP_NEG ? wf_interp_smear_up128(sa) : sa);
+            }
+            else
+            {
+                const uint64_t sa = wf_interp_sh64(a);
+                wf_interp_set_sh64(dst, op == WF_IR_OP_NEG ? wf_interp_smear_up64(sa) : sa);
+            }
+            break;
+        }
+        case WF_IR_OP_I128_MAKE:
+            wf_interp_set_sh128(dst, ((__uint128_t)wf_interp_sh64(&vals[inst->op1]) << 64) |
+                                     (__uint128_t)wf_interp_sh64(&vals[inst->op0]));
+            break;
+        case WF_IR_OP_I128_LO:
+            wf_interp_set_sh64(dst, (uint64_t)wf_interp_sh128(&vals[inst->op0]));
+            break;
+        case WF_IR_OP_I128_HI:
+            wf_interp_set_sh64(dst, (uint64_t)(wf_interp_sh128(&vals[inst->op0]) >> 64));
+            break;
+        case WF_IR_OP_FADD:
+        case WF_IR_OP_FSUB:
+        case WF_IR_OP_FMUL:
+        case WF_IR_OP_FDIV:
+        case WF_IR_OP_FNEG:
+        case WF_IR_OP_FMA:
+        {
+            const bool undef = wf_interp_val_undef(st, &vals[inst->op0]) ||
+                               (op != WF_IR_OP_FNEG && wf_interp_val_undef(st, &vals[inst->op1])) ||
+                               (op == WF_IR_OP_FMA && wf_interp_val_undef(st, &vals[inst->op2]));
+            if (undef)
+            {
+                wf_interp_set_sh_all(st, dst);
+            }
+            break;
+        }
+        case WF_IR_OP_ICMP:
+        case WF_IR_OP_FCMP:
+            if (wf_interp_val_undef(st, &vals[inst->op0]) || wf_interp_val_undef(st, &vals[inst->op1]))
+            {
+                wf_interp_set_sh64(dst, 1u);
+            }
+            break;
+        case WF_IR_OP_SELECT:
+            // A defined condition picks its operand's shadow with the value (the copy in the switch).
+            if (wf_interp_val_undef(st, &vals[inst->op0]))
+            {
+                wf_interp_set_sh_all(st, dst);
+            }
+            break;
+        case WF_IR_OP_TRUNC:
+        case WF_IR_OP_ZEXT:
+        case WF_IR_OP_SEXT:
+        {
+            const WfInterpVal* const a = &vals[inst->op0];
+            if (a->ty == WF_IR_TY_I128)
+            {
+                const __uint128_t sa = wf_interp_sh128(a);
+                if (ty == WF_IR_TY_I128)
+                {
+                    wf_interp_set_sh128(dst, sa);
+                }
+                else
+                {
+                    wf_interp_set_sh64(dst, (uint64_t)sa);
+                }
+            }
+            else
+            {
+                const uint64_t sa = wf_interp_sh64(a);
+                const uint64_t ext = op == WF_IR_OP_SEXT ? (uint64_t)wf_interp_sext_i64(a->ty, sa) : sa;
+                if (ty == WF_IR_TY_I128)
+                {
+                    const uint64_t hi = (op == WF_IR_OP_SEXT && (ext >> 63) != 0u) ? UINT64_MAX : 0u;
+                    wf_interp_set_sh128(dst, ((__uint128_t)hi << 64) | (__uint128_t)ext);
+                }
+                else
+                {
+                    wf_interp_set_sh64(dst, ext);
+                }
+            }
+            break;
+        }
+        case WF_IR_OP_FPTRUNC:
+        case WF_IR_OP_FPEXT:
+        case WF_IR_OP_SITOFP:
+        case WF_IR_OP_UITOFP:
+        case WF_IR_OP_FPTOSI:
+        case WF_IR_OP_FPTOUI:
+            if (wf_interp_val_undef(st, &vals[inst->op0]))
+            {
+                wf_interp_set_sh_all(st, dst);
+            }
+            break;
+        case WF_IR_OP_PTRTOINT:
+        case WF_IR_OP_INTTOPTR:
+            wf_interp_set_sh64(dst, wf_interp_sh64(&vals[inst->op0]));
+            break;
+        case WF_IR_OP_PTRADD:
+            if (wf_interp_val_undef(st, &vals[inst->op0]) || wf_interp_val_undef(st, &vals[inst->op1]))
+            {
+                wf_interp_set_sh_all(st, dst);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
 static void wf_opt_interp_result_destroy(WfOptInterpResult* res)
 {
     free(res->stdout_buf);
@@ -1891,11 +2446,12 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
     st.val_stack = (WfInterpVal*)calloc(BUSTER_WF_INTERP_VAL_STACK_CAP, sizeof(WfInterpVal));
     st.arg_stack = (WfInterpVal*)calloc(BUSTER_WF_INTERP_ARG_STACK_CAP, sizeof(WfInterpVal));
     st.agg_buf = (uint8_t*)calloc(1u, st.agg_cap);
+    st.agg_sh = (uint8_t*)calloc(1u, st.agg_cap);
     st.phi_tmp = (WfInterpVal*)calloc(st.phi_tmp_cap, sizeof(WfInterpVal));
 
     if (out_res->stdout_buf == NULL || out_res->stderr_buf == NULL || out_res->trace == NULL ||
         st.objs == NULL || st.sym_addr == NULL || st.frames == NULL || st.val_stack == NULL ||
-        st.arg_stack == NULL || st.agg_buf == NULL || st.phi_tmp == NULL)
+        st.arg_stack == NULL || st.agg_buf == NULL || st.agg_sh == NULL || st.phi_tmp == NULL)
     {
         wf_interp_fail(&st, WF_INTERP_ERR_OOM, "failed to allocate interpreter state");
     }
@@ -1930,7 +2486,7 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             }
             if (fhandle != 0u)
             {
-                const uint64_t addr = wf_interp_alloc_obj(&st, 8u, WF_IOBJ_GLOBAL, true, false);
+                const uint64_t addr = wf_interp_alloc_obj(&st, 8u, WF_IOBJ_GLOBAL, true, false, false);
                 if (out_res->ok)
                 {
                     WfInterpObj* const o = wf_interp_find_obj_by_page(&st, addr);
@@ -1943,7 +2499,7 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
         {
             const bool ro = (s->kind == WF_IR_SYM_GLOBAL_RODATA);
             const bool pg_end = (s->flags & BUSTER_WF_IR_SYM_PAGE_END_GUARD) != 0u;
-            const uint64_t addr = wf_interp_alloc_obj(&st, s->data_size, WF_IOBJ_GLOBAL, ro, pg_end);
+            const uint64_t addr = wf_interp_alloc_obj(&st, s->data_size, WF_IOBJ_GLOBAL, ro, pg_end, false);
             if (out_res->ok)
             {
                 st.sym_addr[si] = addr;
@@ -2024,8 +2580,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 }
                 else
                 {
+                    // A parameter the call did not pass has no value (#5568).
                     memset(dst, 0, sizeof(*dst));
                     dst->ty = ty;
+                    wf_interp_set_sh_all(&st, dst);
                 }
                 break;
             }
@@ -2070,7 +2628,7 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
                 {
                     const WfInterpVal* const sv = &vals[inst->op0];
-                    if (sv->is_undef != 0u)
+                    if (wf_interp_val_undef(&st, sv))
                     {
                         wf_interp_fail(&st, WF_INTERP_ERR_UNDEF_USE, "dynamic alloca size is undef");
                         alloc_ok = false;
@@ -2095,14 +2653,14 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     const bool pg_end = wf_ir_meta_hi(aux->meta) != 0u;
                     memset(dst, 0, sizeof(*dst));
                     dst->ty = WF_IR_TY_PTR;
-                    dst->v.u64 = wf_interp_alloc_obj(&st, sz, WF_IOBJ_STACK, false, pg_end);
+                    dst->v.u64 = wf_interp_alloc_obj(&st, sz, WF_IOBJ_STACK, false, pg_end, true);
                 }
                 break;
             }
             case WF_IR_OP_UNDEF:
                 memset(dst, 0, sizeof(*dst));
                 dst->ty = ty;
-                dst->is_undef = 1u;
+                wf_interp_set_sh_all(&st, dst);
                 break;
             case WF_IR_OP_ADD:
             case WF_IR_OP_SUB:
@@ -2120,10 +2678,32 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             {
                 const WfInterpVal* const a = &vals[inst->op0];
                 const WfInterpVal* const b = &vals[inst->op1];
-                const bool chk_nsw = (inst->flags & BUSTER_WF_IR_F_NSW) != 0u;
-                const bool chk_nuw = (inst->flags & BUSTER_WF_IR_F_NUW) != 0u;
-                const bool chk_exact = (inst->flags & BUSTER_WF_IR_F_EXACT) != 0u;
-                if (ty == WF_IR_TY_I128)
+                // #5568: an undefined operand makes the result undefined (wf_interp_shadow_result) rather than
+                // tripping a flag check on whatever bits it holds; an undefined divisor and a defined shift count
+                // not below the width are refused, as C leaves both undefined.
+                const bool a_undef = wf_interp_val_undef(&st, a);
+                const bool b_undef = wf_interp_val_undef(&st, b);
+                const bool ab_defined = !a_undef && !b_undef;
+                const bool chk_nsw = (inst->flags & BUSTER_WF_IR_F_NSW) != 0u && ab_defined;
+                const bool chk_nuw = (inst->flags & BUSTER_WF_IR_F_NUW) != 0u && ab_defined;
+                const bool chk_exact = (inst->flags & BUSTER_WF_IR_F_EXACT) != 0u && ab_defined;
+                const bool is_div = op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV || op == WF_IR_OP_SREM || op == WF_IR_OP_UREM;
+                const bool is_shift = op == WF_IR_OP_SHL || op == WF_IR_OP_LSHR || op == WF_IR_OP_ASHR;
+                const bool count_defined = is_shift && !b_undef;
+                const uint32_t width = ty == WF_IR_TY_I128 ? 128u : wf_ir_type_bits(ty);
+                const bool count_too_big = ty == WF_IR_TY_I128 ? (wf_interp_to_u128(b) >= 128u)
+                                                               : (wf_interp_mask_u64(ty, b->v.u64) >= width);
+                if (is_div && b_undef)
+                {
+                    wf_interp_refuse_undef(&st, "division/remainder divisor");
+                }
+                else if (count_defined && count_too_big)
+                {
+                    char smsg[96];
+                    (void)snprintf(smsg, sizeof(smsg), "shift count not below the operand width (%u)", (unsigned)width);
+                    wf_interp_fail(&st, WF_INTERP_ERR_SHIFT_COUNT, smsg);
+                }
+                else if (ty == WF_IR_TY_I128)
                 {
                     const __uint128_t ua = wf_interp_to_u128(a);
                     const __uint128_t ub = wf_interp_to_u128(b);
@@ -2380,6 +2960,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     memset(dst, 0, sizeof(*dst));
                     dst->ty = ty;
                     dst->v.u64 = wf_interp_mask_u64(ty, r);
+                }
+                if (!ab_defined && st.res->ok)
+                {
+                    wf_interp_shadow_binop(dst, op, ty, a, b);
                 }
                 break;
             }
@@ -2747,10 +3331,11 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_BITCAST:
             {
                 uint8_t raw[64];
+                uint8_t rsh[64];
                 uint32_t n = 0u;
-                if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, &n))
+                if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, rsh, &n))
                 {
-                    (void)wf_interp_bytes_to_val(&st, ty, raw, n, dst);
+                    (void)wf_interp_bytes_to_val(&st, ty, raw, rsh, n, dst);
                 }
                 break;
             }
@@ -2765,7 +3350,9 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 const uint64_t addr = vals[inst->op0].v.u64;
                 const uint32_t nb = wf_ir_type_bytes(ty);
                 uint8_t raw[64];
-                if (wf_interp_mem_read(&st, addr, raw, nb) && wf_interp_bytes_to_val(&st, ty, raw, nb, dst))
+                uint8_t rsh[64];
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "load address") &&
+                    wf_interp_mem_read_sh(&st, addr, raw, rsh, nb) && wf_interp_bytes_to_val(&st, ty, raw, rsh, nb, dst))
                 {
                     if (op == WF_IR_OP_ATOMIC_LOAD)
                     {
@@ -2784,8 +3371,11 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             {
                 const uint64_t addr = vals[inst->op0].v.u64;
                 uint8_t raw[64];
+                uint8_t rsh[64];
                 uint32_t nb = 0u;
-                if (wf_interp_val_to_bytes(&st, &vals[inst->op1], raw, &nb) && wf_interp_mem_write(&st, addr, raw, nb))
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "store address") &&
+                    wf_interp_val_to_bytes(&st, &vals[inst->op1], raw, rsh, &nb) &&
+                    wf_interp_mem_write_sh(&st, addr, raw, rsh, nb))
                 {
                     if (op == WF_IR_OP_ATOMIC_STORE)
                     {
@@ -2804,16 +3394,21 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_MEMMOVE:
             {
                 const uint32_t n = (uint32_t)vals[inst->op2].v.u64;
-                uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
-                if (n != 0u && tmp == NULL)
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "memcpy destination") &&
+                    wf_interp_require_defined(&st, &vals[inst->op1], "memcpy source") &&
+                    wf_interp_require_defined(&st, &vals[inst->op2], "memcpy length"))
                 {
-                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "memcpy ir op temp alloc failed");
-                }
-                else
-                {
-                    (void)(wf_interp_mem_read(&st, vals[inst->op1].v.u64, tmp, n) &&
-                           wf_interp_mem_write(&st, vals[inst->op0].v.u64, tmp, n));
-                    free(tmp);
+                    uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n * 2u) : NULL;
+                    if (n != 0u && tmp == NULL)
+                    {
+                        wf_interp_fail(&st, WF_INTERP_ERR_OOM, "memcpy ir op temp alloc failed");
+                    }
+                    else
+                    {
+                        (void)(wf_interp_mem_read_sh(&st, vals[inst->op1].v.u64, tmp, tmp + n, n) &&
+                               wf_interp_mem_write_sh(&st, vals[inst->op0].v.u64, tmp, tmp + n, n));
+                        free(tmp);
+                    }
                 }
                 break;
             }
@@ -2821,35 +3416,42 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             {
                 const uint32_t n = (uint32_t)vals[inst->op2].v.u64;
                 const uint8_t b = (uint8_t)(vals[inst->op1].v.u64 & 0xFFu);
-                uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n) : NULL;
-                if (n != 0u && tmp == NULL)
+                const uint8_t bsh = (uint8_t)(wf_interp_sh64(&vals[inst->op1]) & 0xFFu);
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "memset destination") &&
+                    wf_interp_require_defined(&st, &vals[inst->op2], "memset length"))
                 {
-                    wf_interp_fail(&st, WF_INTERP_ERR_OOM, "memset ir op temp alloc failed");
-                }
-                else
-                {
-                    if (n != 0u)
+                    uint8_t* const tmp = n != 0u ? (uint8_t*)malloc((size_t)n * 2u) : NULL;
+                    if (n != 0u && tmp == NULL)
                     {
-                        memset(tmp, (int)b, (size_t)n);
-                        (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, tmp, n);
+                        wf_interp_fail(&st, WF_INTERP_ERR_OOM, "memset ir op temp alloc failed");
                     }
-                    free(tmp);
+                    else
+                    {
+                        if (n != 0u)
+                        {
+                            memset(tmp, (int)b, (size_t)n);
+                            memset(tmp + n, (int)bsh, (size_t)n);
+                            (void)wf_interp_mem_write_sh(&st, vals[inst->op0].v.u64, tmp, tmp + n, n);
+                        }
+                        free(tmp);
+                    }
                 }
                 break;
             }
             case WF_IR_OP_AGG_LOAD:
             {
                 const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
-                uint8_t* const tmp = (uint8_t*)malloc((size_t)sz);
+                uint8_t* const tmp = (uint8_t*)malloc((size_t)sz * 2u + 1u);
                 if (tmp == NULL)
                 {
                     wf_interp_fail(&st, WF_INTERP_ERR_OOM, "agg.load temp alloc failed");
                 }
                 else
                 {
-                    if (wf_interp_mem_read(&st, vals[inst->op0].v.u64, tmp, sz))
+                    if (wf_interp_require_defined(&st, &vals[inst->op0], "agg.load address") &&
+                        wf_interp_mem_read_sh(&st, vals[inst->op0].v.u64, tmp, tmp + sz, sz))
                     {
-                        if (!wf_interp_bytes_to_val(&st, WF_IR_TY_AGG, tmp, sz, dst))
+                        if (!wf_interp_bytes_to_val(&st, WF_IR_TY_AGG, tmp, tmp + sz, sz, dst))
                         {
                             wf_interp_fail(&st, WF_INTERP_ERR_OOM, "agg buffer exhausted");
                         }
@@ -2861,21 +3463,26 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_AGG_STORE:
             {
                 const uint32_t sz = wf_ir_aux_lo(aux->imm_u64);
-                uint8_t* const tmp = (uint8_t*)malloc((size_t)sz);
+                const uint32_t have = vals[inst->op1].ty == WF_IR_TY_AGG ? vals[inst->op1].agg_size : 64u;
+                uint8_t* const tmp = (uint8_t*)malloc(((size_t)(have > sz ? have : sz)) * 2u + 1u);
                 if (tmp == NULL)
                 {
                     wf_interp_fail(&st, WF_INTERP_ERR_OOM, "agg.store temp alloc failed");
                 }
                 else
                 {
+                    const uint32_t cap = have > sz ? have : sz;
                     uint32_t got = 0u;
-                    if (wf_interp_val_to_bytes(&st, &vals[inst->op1], tmp, &got) && got == sz)
+                    if (wf_interp_require_defined(&st, &vals[inst->op0], "agg.store address"))
                     {
-                        (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, tmp, sz);
-                    }
-                    else
-                    {
-                        wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "agg.store size mismatch");
+                        if (wf_interp_val_to_bytes(&st, &vals[inst->op1], tmp, tmp + cap, &got) && got == sz)
+                        {
+                            (void)wf_interp_mem_write_sh(&st, vals[inst->op0].v.u64, tmp, tmp + cap, sz);
+                        }
+                        else
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "agg.store size mismatch");
+                        }
                     }
                     free(tmp);
                 }
@@ -2887,11 +3494,20 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 const uint32_t nb = wf_ir_type_bytes(ty);
                 const uint32_t sub = wf_ir_aux_lo(aux->imm_u64);
                 uint8_t raw[8];
-                if (wf_interp_mem_read(&st, addr, raw, nb))
+                uint8_t rsh[8];
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "atomicrmw address") &&
+                    wf_interp_mem_read_sh(&st, addr, raw, rsh, nb))
                 {
                     uint64_t old_v = 0u;
+                    uint64_t old_sh = 0u;
                     memcpy(&old_v, raw, nb);
+                    memcpy(&old_sh, rsh, nb);
                     old_v = wf_interp_mask_u64(ty, old_v);
+                    old_sh = wf_interp_mask_u64(ty, old_sh);
+                    const uint64_t arg_sh = wf_interp_sh64(&vals[inst->op1]);
+                    const uint64_t new_sh = sub == WF_IR_RMW_XCHG ? arg_sh : ((old_sh | arg_sh) != 0u ? UINT64_MAX : 0u);
+                    uint8_t nsh[8];
+                    memcpy(nsh, &new_sh, 8u);
                     const uint64_t arg_v = wf_interp_mask_u64(ty, vals[inst->op1].v.u64);
                     uint64_t new_v = old_v;
                     switch (sub)
@@ -2907,11 +3523,12 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     }
                     new_v = wf_interp_mask_u64(ty, new_v);
                     memcpy(raw, &new_v, nb);
-                    if (wf_interp_mem_write(&st, addr, raw, nb))
+                    if (wf_interp_mem_write_sh(&st, addr, raw, nsh, nb))
                     {
                         memset(dst, 0, sizeof(*dst));
                         dst->ty = ty;
                         dst->v.u64 = old_v;
+                        wf_interp_set_sh64(dst, old_sh);
                         wf_interp_trace_push(&st, WF_TRACE_ATOMIC_RMW, wf_ir_get_mo(inst->flags),
                                              (uint16_t)sub, 0u, addr, old_v, new_v);
                     }
@@ -2923,7 +3540,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 const uint64_t addr = vals[inst->op0].v.u64;
                 const uint32_t nb = wf_ir_type_bytes(ty);
                 uint8_t raw[8];
-                if (wf_interp_mem_read(&st, addr, raw, nb))
+                // The comparison decides whether memory changes: an undefined bit in it is refused (#5568).
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "cmpxchg address") &&
+                    wf_interp_require_defined(&st, &vals[inst->op1], "cmpxchg expected value") &&
+                    wf_interp_mem_read(&st, addr, raw, nb))
                 {
                     uint64_t old_v = 0u;
                     memcpy(&old_v, raw, nb);
@@ -2932,8 +3552,11 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     const uint64_t des_v = wf_interp_mask_u64(ty, vals[inst->op2].v.u64);
                     if (old_v == exp_v)
                     {
+                        uint8_t dsh[8];
+                        const uint64_t des_sh = wf_interp_sh64(&vals[inst->op2]);
+                        memcpy(dsh, &des_sh, 8u);
                         memcpy(raw, &des_v, nb);
-                        (void)wf_interp_mem_write(&st, addr, raw, nb);
+                        (void)wf_interp_mem_write_sh(&st, addr, raw, dsh, nb);
                     }
                     memset(dst, 0, sizeof(*dst));
                     dst->ty = ty;
@@ -2954,47 +3577,60 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 const WfInterpVal* const pass = &vals[inst->op2];
                 const uint32_t blk_b = wf_ir_aux_lo(aux->imm_u64);
                 const uint32_t elem_b = wf_ir_aux_hi(aux->imm_u64);
-                if (addr == 0u)
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "load.aligned_page address") &&
+                    wf_interp_require_defined(&st, &vals[inst->op1], "load.aligned_page lane mask"))
                 {
-                    wf_interp_fail(&st, WF_INTERP_ERR_NULL_DEREF, "load.aligned_page null address");
-                }
-                else if ((addr & (uint64_t)(blk_b - 1u)) != 0u)
-                {
-                    wf_interp_fail(&st, WF_INTERP_ERR_UNALIGNED, "load.aligned_page address is not block-aligned");
-                }
-                else
-                {
-                    WfInterpObj* const o = wf_interp_find_obj_by_page(&st, addr);
-                    if (o == NULL || addr + (uint64_t)blk_b > o->page_base + (uint64_t)o->mapped_bytes)
+                    if (addr == 0u)
                     {
-                        wf_interp_fail(&st, WF_INTERP_ERR_GUARD_PAGE,
-                                       "load.aligned_page crossed into unmapped 4 KiB guard page");
+                        wf_interp_fail(&st, WF_INTERP_ERR_NULL_DEREF, "load.aligned_page null address");
                     }
-                    else if (o->freed != 0u)
+                    else if ((addr & (uint64_t)(blk_b - 1u)) != 0u)
                     {
-                        wf_interp_fail(&st, WF_INTERP_ERR_UAF, "load.aligned_page on freed object");
+                        wf_interp_fail(&st, WF_INTERP_ERR_UNALIGNED, "load.aligned_page address is not block-aligned");
                     }
                     else
                     {
-                        memset(dst, 0, sizeof(*dst));
-                        dst->ty = ty;
-                        memcpy(dst->v.bytes, pass->v.bytes, blk_b);
-                        const uint32_t lanes = blk_b / elem_b;
-                        for (uint32_t l = 0u; l < lanes; l += 1u)
+                        WfInterpObj* const o = wf_interp_find_obj_by_page(&st, addr);
+                        if (o == NULL || addr + (uint64_t)blk_b > o->page_base + (uint64_t)o->mapped_bytes)
                         {
-                            const bool active = ((mask >> l) & 1u) != 0u;
-                            if (active)
+                            wf_interp_fail(&st, WF_INTERP_ERR_GUARD_PAGE,
+                                           "load.aligned_page crossed into unmapped 4 KiB guard page");
+                        }
+                        else if (o->freed != 0u)
+                        {
+                            wf_interp_fail(&st, WF_INTERP_ERR_UAF, "load.aligned_page on freed object");
+                        }
+                        else
+                        {
+                            memset(dst, 0, sizeof(*dst));
+                            dst->ty = ty;
+                            memcpy(dst->v.bytes, pass->v.bytes, blk_b);
+                            memcpy(dst->sh, pass->sh, blk_b);
+                            const uint32_t lanes = blk_b / elem_b;
+                            for (uint32_t l = 0u; l < lanes; l += 1u)
                             {
-                                const uint64_t la = addr + (uint64_t)l * (uint64_t)elem_b;
-                                if (la < o->base || la + (uint64_t)elem_b > o->base + (uint64_t)o->size)
+                                const bool active = ((mask >> l) & 1u) != 0u;
+                                if (active)
                                 {
-                                    wf_interp_fail(&st, WF_INTERP_ERR_OOB,
-                                                   "load.aligned_page active (unmasked) lane reads out of object bounds");
-                                    break;
+                                    const uint64_t la = addr + (uint64_t)l * (uint64_t)elem_b;
+                                    if (la < o->base || la + (uint64_t)elem_b > o->base + (uint64_t)o->size)
+                                    {
+                                        wf_interp_fail(&st, WF_INTERP_ERR_OOB,
+                                                       "load.aligned_page active (unmasked) lane reads out of object bounds");
+                                        break;
+                                    }
+                                    memcpy(dst->v.bytes + l * elem_b, o->data + (size_t)(la - o->page_base), elem_b);
+                                    if (o->sh != NULL)
+                                    {
+                                        memcpy(dst->sh + l * elem_b, o->sh + (size_t)(la - o->page_base), elem_b);
+                                    }
+                                    else
+                                    {
+                                        memset(dst->sh + l * elem_b, 0, elem_b);
+                                    }
                                 }
-                                memcpy(dst->v.bytes + l * elem_b, o->data + (size_t)(la - o->page_base), elem_b);
+                                // Suppressed lane (mask bit == 0): same-page bytes past object end are safe & discarded!
                             }
-                            // Suppressed lane (mask bit == 0): same-page bytes past object end are safe & discarded!
                         }
                     }
                 }
@@ -3003,15 +3639,17 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_VBROADCAST:
             {
                 uint8_t raw[64];
+                uint8_t rsh[64];
                 uint32_t eb = 0u;
                 const uint32_t vb = wf_ir_type_bytes(ty);
                 memset(dst, 0, sizeof(*dst));
                 dst->ty = ty;
-                if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, &eb) && eb != 0u)
+                if (wf_interp_val_to_bytes(&st, &vals[inst->op0], raw, rsh, &eb) && eb != 0u)
                 {
                     for (uint32_t off = 0u; off + eb <= vb; off += eb)
                     {
                         memcpy(dst->v.bytes + off, raw, eb);
+                        memcpy(dst->sh + off, rsh, eb);
                     }
                 }
                 break;
@@ -3020,7 +3658,8 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             {
                 const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
                 const uint32_t elem = wf_ir_aux_hi(aux->imm_u64);
-                (void)wf_interp_bytes_to_val(&st, ty, vals[inst->op0].v.bytes + lane * elem, elem, dst);
+                (void)wf_interp_bytes_to_val(&st, ty, vals[inst->op0].v.bytes + lane * elem, vals[inst->op0].sh + lane * elem,
+                                             elem, dst);
                 break;
             }
             case WF_IR_OP_VINSERT_LANE:
@@ -3028,11 +3667,13 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 const uint32_t lane = wf_ir_aux_lo(aux->imm_u64);
                 const uint32_t elem = wf_ir_aux_hi(aux->imm_u64);
                 uint8_t raw[64];
+                uint8_t rsh[64];
                 uint32_t got = 0u;
                 *dst = vals[inst->op0];
-                if (wf_interp_val_to_bytes(&st, &vals[inst->op1], raw, &got) && got == elem)
+                if (wf_interp_val_to_bytes(&st, &vals[inst->op1], raw, rsh, &got) && got == elem)
                 {
                     memcpy(dst->v.bytes + lane * elem, raw, elem);
+                    memcpy(dst->sh + lane * elem, rsh, elem);
                 }
                 break;
             }
@@ -3062,7 +3703,11 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                     target_addr = st.sym_addr[aux->alias_id];
                 }
                 const uint64_t tag = target_addr & BUSTER_WF_INTERP_TAG_MASK;
-                if (tag == BUSTER_WF_INTERP_TAG_FN)
+                if (op == WF_IR_OP_CALL_IND && wf_interp_val_undef(&st, &vals[inst->op0]))
+                {
+                    wf_interp_refuse_undef(&st, "indirect call target");
+                }
+                else if (tag == BUSTER_WF_INTERP_TAG_FN)
                 {
                     const uint32_t callee_fi = (uint32_t)(target_addr & 0xFFFFFFFFu);
                     bool call_ok = true;
@@ -3128,13 +3773,18 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 vs.frame_idx = st.depth - 1u;
                 vs.next_arg = fn->param_count;
                 vs.active = 1u;
-                (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "va_start va_list address"))
+                {
+                    (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
+                }
                 break;
             }
             case WF_IR_OP_VA_COPY:
             {
                 WfInterpVaState vs;
-                if (wf_interp_mem_read(&st, vals[inst->op1].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "va_copy destination") &&
+                    wf_interp_require_defined(&st, &vals[inst->op1], "va_copy source") &&
+                    wf_interp_mem_read(&st, vals[inst->op1].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
                 {
                     (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
                 }
@@ -3143,7 +3793,8 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_VA_END:
             {
                 WfInterpVaState vs;
-                if (wf_interp_mem_read(&st, vals[inst->op0].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "va_end va_list address") &&
+                    wf_interp_mem_read(&st, vals[inst->op0].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
                 {
                     vs.active = 0u;
                     (void)wf_interp_mem_write(&st, vals[inst->op0].v.u64, (const uint8_t*)&vs, (uint32_t)sizeof(vs));
@@ -3153,7 +3804,8 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             case WF_IR_OP_VA_ARG:
             {
                 WfInterpVaState vs;
-                if (wf_interp_mem_read(&st, vals[inst->op0].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "va_arg va_list address") &&
+                    wf_interp_mem_read(&st, vals[inst->op0].v.u64, (uint8_t*)&vs, (uint32_t)sizeof(vs)))
                 {
                     if (vs.magic != BUSTER_WF_INTERP_VA_MAGIC || vs.active == 0u || vs.frame_idx >= st.depth ||
                         vs.next_arg >= st.frames[vs.frame_idx].arg_count)
@@ -3180,7 +3832,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 const bool taken = (vals[inst->op0].v.u64 & 1u) != 0u;
                 const uint32_t tbb = taken ? inst->op1 : inst->op2;
                 const uint32_t ord = taken ? wf_ir_aux_lo(aux->imm_u64) : wf_ir_aux_hi(aux->imm_u64);
-                (void)wf_interp_edge_transfer(&st, fr, fn, tbb, ord);
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "cond_br condition"))
+                {
+                    (void)wf_interp_edge_transfer(&st, fr, fn, tbb, ord);
+                }
                 break;
             }
             case WF_IR_OP_BR_TABLE:
@@ -3200,14 +3855,21 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                         break;
                     }
                 }
-                (void)wf_interp_edge_transfer(&st, fr, fn, tbb, ord);
+                if (wf_interp_require_defined(&st, &vals[inst->op0], "br_table index"))
+                {
+                    (void)wf_interp_edge_transfer(&st, fr, fn, tbb, ord);
+                }
                 break;
             }
             case WF_IR_OP_INDIRECT_BR:
             {
                 advance_pc = false;
                 const uint64_t baddr = vals[inst->op0].v.u64;
-                if ((baddr & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_BLOCK ||
+                if (wf_interp_val_undef(&st, &vals[inst->op0]))
+                {
+                    wf_interp_refuse_undef(&st, "indirect_br target");
+                }
+                else if ((baddr & BUSTER_WF_INTERP_TAG_MASK) != BUSTER_WF_INTERP_TAG_BLOCK ||
                     (uint32_t)((baddr >> 24) & 0xFFFFFFu) != fr->func_idx)
                 {
                     wf_interp_fail(&st, WF_INTERP_ERR_BAD_BLOCKADDR, "indirect_br with invalid or foreign blockaddr");
@@ -3246,6 +3908,12 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 {
                     rval = vals[inst->op0];
                 }
+                // The entry function's result is what the oracle compares: it must be defined (#5568).
+                if (st.depth == 1u && wf_interp_val_undef(&st, &rval))
+                {
+                    wf_interp_refuse_undef(&st, "entry function return value");
+                    break;
+                }
                 // Mark this frame's stack ALLOCA objects freed so dangling stack pointers trap immediately!
                 for (uint32_t oi = fr->obj_mark; oi < st.obj_count; oi += 1u)
                 {
@@ -3281,6 +3949,10 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
                 break;
         }
 
+        if (out_res->ok)
+        {
+            wf_interp_shadow_result(&st, inst, vals, dst);
+        }
         if (advance_pc && out_res->ok && !out_res->exited)
         {
             fr->pc += 1u;
@@ -3295,6 +3967,7 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
         for (uint32_t i = 0u; i < st.obj_count; i += 1u)
         {
             free(st.objs[i].data);
+            free(st.objs[i].sh);
         }
     }
     for (uint32_t i = 0u; i < BUSTER_WF_INTERP_MAX_VFILES; i += 1u)
@@ -3307,6 +3980,7 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
     free(st.val_stack);
     free(st.arg_stack);
     free(st.agg_buf);
+    free(st.agg_sh);
     free(st.phi_tmp);
     return out_res->ok;
 }

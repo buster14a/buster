@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Prints every function of builtins.c; check.sh builds this with clang.
+#include <stdio.h>
+
+int bi_expect(int);
+int bi_clz(unsigned);
+int bi_clzll(unsigned long long);
+int bi_ctz(unsigned);
+int bi_ctzll(unsigned long long);
+int bi_popcount(unsigned);
+int bi_popcountl(unsigned long);
+int bi_popcountll(unsigned long long);
+int bi_bswap16(unsigned short);
+unsigned bi_bswap32(unsigned);
+unsigned long long bi_bswap64(unsigned long long);
+unsigned bi_rotl32(unsigned, int);
+unsigned long long bi_rotl64(unsigned long long, int);
+unsigned bi_rotr32(unsigned, int);
+unsigned long long bi_rotr64(unsigned long long, int);
+int bi_floor_ceil(void);
+int bi_infs(void);
+int bi_offsetof(void);
+int bi_va_list_size(void);
+int bi_va(int, ...);
+int bi_atomic(void);
+int bi_trap_unreachable(int);
+int bi_typeof(int);
+
+int main(void)
+{
+    printf("%d %d %d %d %d %d %d %d %d %u %llu %u %llu %u %llu %d %d %d %d %d %d %d %d\n",
+           bi_expect(4), bi_clz(0x10u), bi_clzll(0x100000000ull), bi_ctz(0x20u), bi_ctzll(0x200000000ull),
+           bi_popcount(0xf0u), bi_popcountl(0xf0ul), bi_popcountll(0xf00f00full),
+           bi_bswap16(0x1234), bi_bswap32(0x12345678u), bi_bswap64(0x123456789abcdef0ull),
+           bi_rotl32(0x80000001u, 1), bi_rotl64(0x8000000000000001ull, 4),
+           bi_rotr32(0x80000001u, 1), bi_rotr64(0x8000000000000001ull, 4),
+           bi_floor_ceil(), bi_infs(), bi_offsetof(), bi_va_list_size(),
+           bi_va(1, 2, 3), bi_atomic(), bi_trap_unreachable(5), bi_typeof(7));
+    return 0;
+}

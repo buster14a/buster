@@ -4064,6 +4064,58 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
     }
 }
 
+// A float fixup that starts at an exponent's digits may be the tail of a pp-number whose head is a signed exponent
+// (`1e+2.3`, `0x1p+2.3`). Walk back over adjacent pp-number pieces and a sign after e/E/p/P to the numeric head.
+BUSTER_WF_COLD
+static uint32_t wf_fixup_ppnum_start_cold(const WfEngine* eng, const WfTile* tile, uint32_t first)
+{
+    const uint8_t* const src = eng->src;
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t* const lens = tile->tok_len;
+    const uint32_t* const datas = tile->data;
+    bool moved = true;
+    while (moved && first > 1u)
+    {
+        moved = false;
+        const uint32_t sign = first - 1u;
+        const uint8_t sk = kinds[sign];
+        if ((sk == WF_TOK_PLUS || sk == WF_TOK_MINUS) && datas[sign] + 1u == datas[first] && datas[sign] > 0u)
+        {
+            const uint8_t before = src[datas[sign] - 1u];
+            if (before == 'e' || before == 'E' || before == 'p' || before == 'P')
+            {
+                uint32_t start = sign;
+                bool scanning = true;
+                while (scanning && start > 0u)
+                {
+                    const uint32_t prev = start - 1u;
+                    const uint8_t pk = kinds[prev];
+                    if ((pk == WF_TOK_INT || pk == WF_TOK_IDENT || pk == WF_TOK_DOT) &&
+                        datas[prev] + (uint32_t)lens[prev] == datas[start])
+                    {
+                        start = prev;
+                    }
+                    else
+                    {
+                        scanning = false;
+                    }
+                }
+                if (start < sign)
+                {
+                    const uint8_t hk = kinds[start];
+                    const bool numeric = hk == WF_TOK_INT || (hk == WF_TOK_DOT && start + 1u < sign && kinds[start + 1u] == WF_TOK_INT);
+                    if (numeric)
+                    {
+                        first = start;
+                        moved = true;
+                    }
+                }
+            }
+        }
+    }
+    return first;
+}
+
 BUSTER_WF_PRESERVE_FE_COLD
 static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
 {
@@ -4091,7 +4143,16 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     }
     else
     {
-        const uint32_t off0 = datas[i];
+        uint32_t first = i;
+        if (i > 0u && datas[i] > 1u &&
+            (src[datas[i] - 1u] == '+' || src[datas[i] - 1u] == '-') &&
+            (kinds[i - 1u] == WF_TOK_PLUS || kinds[i - 1u] == WF_TOK_MINUS) &&
+            datas[i - 1u] + 1u == datas[i] &&
+            ((src[datas[i] - 2u] | 32u) == 'e' || (src[datas[i] - 2u] | 32u) == 'p'))
+        {
+            first = wf_fixup_ppnum_start_cold(eng, tile, i);
+        }
+        const uint32_t off0 = datas[first];
         uint32_t last = i + 1u;
         uint32_t end_pos = datas[last] + (uint32_t)lens[last];
         if (k == WF_TOK_INT && last + 1u < count)
@@ -4136,23 +4197,92 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
                 end_pos = datas[last] + (uint32_t)lens[last];
             }
         }
+        // A pp-number continues through adjacent word characters, dots, and a sign after e/E/p/P, which the lexer
+        // splits into separate tokens. Join those pieces too: `1.2.3` and `1..2` are malformed floating constants.
+        bool joining = true;
+        while (joining && last + 1u < count && datas[last + 1u] == end_pos)
+        {
+            const uint8_t nk = kinds[last + 1u];
+            uint32_t elen = 0u;
+            bool take = false;
+            if (nk == WF_TOK_DOT || nk == WF_TOK_INT || nk == WF_TOK_IDENT)
+            {
+                elen = (uint32_t)lens[last + 1u];
+                take = true;
+            }
+            else if ((nk == WF_TOK_PLUS || nk == WF_TOK_MINUS) &&
+                     (src[end_pos - 1u] == 'e' || src[end_pos - 1u] == 'E' || src[end_pos - 1u] == 'p' || src[end_pos - 1u] == 'P'))
+            {
+                elen = (uint32_t)lens[last + 1u];
+                take = true;
+            }
+            else if (nk == WF_TOK_PP_NUMBER)
+            {
+                const uint32_t id = datas[last + 1u];
+                if (id != 0u && id < BUSTER_WF_MAX_IDENTS && id < eng->ident_count)
+                {
+                    const uint32_t sl = (uint32_t)eng->ident_str_len[id];
+                    const uint64_t lim = eng->src_len < (uint64_t)eng->src_arena_cap ? eng->src_len : (uint64_t)eng->src_arena_cap;
+                    take = sl != 0u && (uint64_t)end_pos + sl <= lim && memcmp(src + end_pos, wf_ident_ptr(eng, id), sl) == 0;
+                    elen = sl;
+                }
+            }
+            if (take && elen != 0u)
+            {
+                last += 1u;
+                end_pos += elen;
+            }
+            else
+            {
+                joining = false;
+            }
+        }
         const uint32_t end_off = end_pos;
         const uint32_t flen = end_off - off0;
-        char buf[64];
-        const uint32_t bl = flen < 60u ? flen : 60u;
-        memcpy(buf, src + off0, bl);
-        buf[bl] = '\0';
+        const uint8_t* const spelling = src + off0;
         uint64_t bits = 0u;
         uint8_t kind = WF_FLOAT_LIT_DOUBLE;
         uint16_t hi = 0u;
         uint32_t parse_end = 0u;
-        wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &parse_end);
-        if (BUSTER_UNLIKELY(parse_end < flen && wf_imaginary_suffix((const char*)src + off0 + parse_end, flen - parse_end)))
+        if (BUSTER_UNLIKELY(flen > 60u))
         {
-            kinds[i] = WF_TOK_PP_NUMBER;
-            datas[i] = wf_intern_one(eng, src + off0, flen, NULL);
-            lens[i] = (uint8_t)(flen < 255u ? flen : 255u);
-            for (uint32_t j = i + 1u; j <= last; j += 1u)
+            wf_parse_float_spelling_cold(spelling, flen, &bits, &kind, &hi, &parse_end);
+        }
+        else
+        {
+            char buf[64];
+            memcpy(buf, spelling, flen);
+            buf[flen] = '\0';
+            wf_parse_float_literal(buf, flen, &bits, &kind, &hi, &parse_end);
+        }
+        bool valid = parse_end == flen;
+        bool imaginary = false;
+        if (flen >= 2u && spelling[0] == '0' && (spelling[1] | 32u) == 'x')
+        {
+            // Every dotted hexadecimal constant is a floating constant that needs its p exponent and significand.
+            WfNumDiag error;
+            valid = !wf_num_diagnose_cold(spelling, flen, &error);
+            imaginary = valid && wf_pp_number_is_imaginary(spelling, flen);
+        }
+        else if (!valid && parse_end < flen)
+        {
+            const uint32_t rem = flen - parse_end;
+            const uint8_t sc = spelling[parse_end];
+            if (rem == 1u && (sc == 'f' || sc == 'F' || sc == 'l' || sc == 'L'))
+            {
+                valid = true;
+            }
+            else if (wf_imaginary_suffix((const char*)spelling + parse_end, rem))
+            {
+                imaginary = true;
+            }
+        }
+        if (BUSTER_UNLIKELY(imaginary || !valid))
+        {
+            kinds[first] = WF_TOK_PP_NUMBER;
+            datas[first] = wf_intern_one(eng, spelling, flen, NULL);
+            lens[first] = (uint8_t)(flen < 255u ? flen : 255u);
+            for (uint32_t j = first + 1u; j <= last; j += 1u)
             {
                 kinds[j] = WF_TOK_OTHER;
             }
@@ -4165,9 +4295,9 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             eng->f64_kind[fid] = kind;
             eng->f64_ld_hi[fid] = hi;
             wf_lit_src_put(eng, eng->f64_src, fid, off0);
-            kinds[i] = WF_TOK_FLOAT;
-            datas[i] = fid;
-            for (uint32_t j = i + 1u; j <= last; j += 1u)
+            kinds[first] = WF_TOK_FLOAT;
+            datas[first] = fid;
+            for (uint32_t j = first + 1u; j <= last; j += 1u)
             {
                 kinds[j] = WF_TOK_OTHER;
             }
