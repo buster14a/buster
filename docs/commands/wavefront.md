@@ -1533,7 +1533,8 @@ clang's object or stop the compile with a diagnostic naming them:
   `push(hidden)`.
 - **`constructor` and `destructor`, with or without a priority**, register the function (`init_fns`); `wf_build_elf`
   writes one 8-byte `R_X86_64_64` entry per function to `.init_array`, `.fini_array` or `.init_array.N` /
-  `.fini_array.N` (clang's names) with its `.rela` section. A priority outside 0 to 65535 fails.
+  `.fini_array.N` (clang's names) with its `.rela` section; 65535 and above is the default priority, as in clang, and
+  a negative one fails.
 - **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` copies each object
   out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
   else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between

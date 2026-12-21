@@ -16,6 +16,10 @@ __attribute__((destructor(200))) static void as_c(void)
 {
 }
 
+__attribute__((constructor(65535))) static void as_d(void)
+{
+}
+
 __attribute__((section("as_cmds"), used)) static const int as_k1 = 1;
 __attribute__((section("as_rw"), used)) static int as_k2 = 2;
 __attribute__((section("as_zz"), used)) static int as_k3;

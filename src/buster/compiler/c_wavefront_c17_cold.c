@@ -2739,11 +2739,12 @@ static void wf_apply_attr_item_cold(WfEngine* eng, const uint8_t* name, uint32_t
         {
             uint32_t pp = args;
             const int64_t pv = wf_eval_const_expr_cold(eng, args, args_end, &pp);
-            if (pv < 0 || pv > 65535)
+            // 65535 and above is the default priority, as clang has it.
+            if (pv < 0)
             {
-                wf_fail_cold(eng, "constructor and destructor attribute priorities are 0 to 65535");
+                wf_fail_cold(eng, "a constructor or destructor attribute's priority is negative");
             }
-            else
+            else if (pv < 65535)
             {
                 prio = (uint32_t)pv + 1u;
             }

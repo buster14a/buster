@@ -63,7 +63,7 @@ void ar_f(int *p);\nint ar_g(void *l) { int x __attribute__((cleanup(ar_f))) = 1
 int ar_tc(void) __attribute__((target_clones("avx2", "default")));
 __attribute__((naked)) void ar_naked(void) {}
 __attribute__((visibility("public"))) int ar_vis;
-__attribute__((constructor(70000))) void ar_prio(void) {}
+__attribute__((section(5))) int ar_sn;
 UNITS
 echo "attribute fixtures: $bad failures (linkage.c and sections.c against clang, $n refused units)"
 [ "$bad" -eq 0 ]
