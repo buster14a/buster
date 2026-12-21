@@ -205,6 +205,11 @@
 # vector_divmod.c covers ordinary integer GCC/clang vector division and remainder (#5573): signed and unsigned
 # byte, short, int, long, long long lanes at 8, 16, 32 and 64 bytes, vector by vector, scalar on both sides,
 # compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
+# vector_arith.c covers the rest of the supported ordinary vector arithmetic slice (#5573): integer + - * / % & | ^,
+# scalar and per-lane shifts, unary - and ~, comparisons, compound assignments and scalar broadcasts at 8, 16, 32 and
+# 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
+# comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
+# range, nonzero divisors, shift counts below the lane width).
 # float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
 # NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
 # compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
@@ -361,6 +366,7 @@ uint_fold
 unity
 unity_grow
 va_opt
+vector_arith
 vector_div
 vector_divmod
 vector_mul
@@ -446,6 +452,7 @@ two_phase
 unity
 va_opt
 zero_fill
+vector_arith
 vector_div
 vector_divmod
 vector_mul
@@ -602,28 +609,43 @@ if [ -f "$out/vector_div-wf.o" ] &&
     cat "$out/vector_div_fenv.txt" 2> /dev/null || true
     bad=$((bad + 1))
 fi
-# Unsupported vector element types for `/`, `%`, `/=` and `%=` are refused with a diagnostic. clang accepts the
-# __int128 cases and long double `/` and `/=`; it rejects floating-point `%` as C does.
+# Unsupported vector element types for `/`, `%`, `/=` and `%=` are refused with a diagnostic, as are wider-lane
+# (`__int128`, long double, `__float128`) shifts and comparisons (including comparison result type inference in
+# `sizeof`). clang accepts the __int128 cases, long double divisions and long double/__float128 comparisons; it rejects
+# floating-point `%` and long double/__float128 shifts as C does.
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a / b; }\n' > "$out/vd_i128_div.c"
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_rem(V1i a, V1i b) { return a %% b; }\n' > "$out/vd_i128_rem.c"
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a /= b; return a; }\n' > "$out/vd_i128_div_assign.c"
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a %%= b; return a; }\n' > "$out/vd_i128_rem_assign.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, int s) { return a << s; }\n' > "$out/vd_i128_shl.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a >> b; }\n' > "$out/vd_i128_shr_vec.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a < b; }\n' > "$out/vd_i128_lt.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a == b; }\n' > "$out/vd_i128_eq.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nint vd_bin(V1i a, V1i b) { return (int)sizeof(a < b); }\n' > "$out/vd_i128_sizeof_lt.c"
 printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, V1ld b) { return a / b; }\n' > "$out/vd_ld_div.c"
 printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_assign(V1ld a, V1ld b) { a /= b; return a; }\n' > "$out/vd_ld_div_assign.c"
 printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_rem(V1ld a, V1ld b) { return a %% b; }\n' > "$out/vd_ld_rem.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, V1ld b) { return a < b; }\n' > "$out/vd_ld_lt.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, int s) { return a << s; }\n' > "$out/vd_ld_shl.c"
+printf 'typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, V1q b) { return a < b; }\n' > "$out/vd_q_lt.c"
+printf 'typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, int s) { return a << s; }\n' > "$out/vd_q_shl.c"
 printf 'typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a %% b; }\n' > "$out/vd_float_rem.c"
-for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_assign ld_rem float_rem; do
+for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign i128_shl i128_shr_vec i128_lt i128_eq i128_sizeof_lt ld_div ld_div_assign ld_rem ld_lt ld_shl q_lt q_shl float_rem; do
     vd_clang_ok=1
     vd_diag="vector division of this element type is not supported"
     case "$vd_case" in
         i128_rem) vd_diag="vector remainder of this element type is not supported" ;;
         i128_rem_assign) vd_diag="vector remainder of this element type is not supported" ;;
+        i128_shl | i128_shr_vec | ld_shl | q_shl) vd_diag="vector shift of this element type is not supported" ;;
+        i128_lt | i128_eq | i128_sizeof_lt | ld_lt | q_lt) vd_diag="vector comparison of this element type is not supported" ;;
         ld_div_assign) vd_clang_ok=1 ;;
-        ld_rem | float_rem) vd_clang_ok=0 ;;
     esac
     case "$vd_case" in
         ld_rem) vd_diag="vector remainder of this element type is not supported" ;;
         float_rem) vd_diag="vector remainder of floating-point element type is not supported" ;;
+    esac
+    case "$vd_case" in
+        ld_shl | q_shl | ld_rem | float_rem) vd_clang_ok=0 ;;
     esac
     if [ "$vd_clang_ok" -eq 1 ] &&
        ! "$clang" -w -c "$out/vd_$vd_case.c" -o "$out/vd_$vd_case-clang.o" 2> /dev/null; then
