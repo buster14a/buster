@@ -143,7 +143,10 @@
 # compound assignment and nested expressions.
 # vector_div.c covers ordinary float and double GCC/clang vector division (#5573): 8, 16, 32 and 64-byte
 # vectors, vector by vector, vector by scalar on both sides, compound assignment and nested expressions; 8-byte
-# divides also check MXCSR so absent lanes cannot raise FE_INVALID, and integer vector / and /= are refused.
+# divides also check MXCSR so absent lanes cannot raise FE_INVALID.
+# vector_divmod.c covers ordinary integer GCC/clang vector division and remainder (#5573): signed and unsigned
+# byte, short, int, long, long long lanes at 8, 16, 32 and 64 bytes, vector by vector, scalar on both sides,
+# compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -236,6 +239,7 @@ unity
 unity_grow
 va_opt
 vector_div
+vector_divmod
 vector_mul
 wide
 zero_fill
@@ -306,6 +310,7 @@ unity
 va_opt
 zero_fill
 vector_div
+vector_divmod
 vector_mul
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
@@ -401,20 +406,41 @@ if [ -f "$out/vector_div-wf.o" ] &&
     cat "$out/vector_div_fenv.txt" 2> /dev/null || true
     bad=$((bad + 1))
 fi
-printf 'typedef int V4i __attribute__((vector_size(16)));\nV4i vd_bin(V4i a, V4i b) { return a / b; }\n' > "$out/vector_div_int_div.c"
-printf 'typedef int V4i __attribute__((vector_size(16)));\nV4i vd_assign(V4i a, V4i b) { a /= b; return a; }\n' > "$out/vector_div_int_assign.c"
-for vd_int in vector_div_int_div vector_div_int_assign; do
-    if ! "$clang" -w -c "$out/$vd_int.c" -o "$out/$vd_int-clang.o" 2> /dev/null; then
-        echo "vector_div: clang refuses integer $vd_int fixture"
+# Unsupported vector element types for `/`, `%`, `/=` and `%=` are refused with a diagnostic. clang accepts the
+# __int128 cases and long double `/` and `/=`; it rejects floating-point `%` as C does.
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a / b; }\n' > "$out/vd_i128_div.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_rem(V1i a, V1i b) { return a %% b; }\n' > "$out/vd_i128_rem.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a /= b; return a; }\n' > "$out/vd_i128_div_assign.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a %%= b; return a; }\n' > "$out/vd_i128_rem_assign.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, V1ld b) { return a / b; }\n' > "$out/vd_ld_div.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_assign(V1ld a, V1ld b) { a /= b; return a; }\n' > "$out/vd_ld_div_assign.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_rem(V1ld a, V1ld b) { return a %% b; }\n' > "$out/vd_ld_rem.c"
+printf 'typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a %% b; }\n' > "$out/vd_float_rem.c"
+for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_assign ld_rem float_rem; do
+    vd_clang_ok=1
+    vd_diag="vector division of this element type is not supported"
+    case "$vd_case" in
+        i128_rem) vd_diag="vector remainder of this element type is not supported" ;;
+        i128_rem_assign) vd_diag="vector remainder of this element type is not supported" ;;
+        ld_div_assign) vd_clang_ok=1 ;;
+        ld_rem | float_rem) vd_clang_ok=0 ;;
+    esac
+    case "$vd_case" in
+        ld_rem) vd_diag="vector remainder of this element type is not supported" ;;
+        float_rem) vd_diag="vector remainder of floating-point element type is not supported" ;;
+    esac
+    if [ "$vd_clang_ok" -eq 1 ] &&
+       ! "$clang" -w -c "$out/vd_$vd_case.c" -o "$out/vd_$vd_case-clang.o" 2> /dev/null; then
+        echo "vector_div: clang refuses supported $vd_case fixture"
         bad=$((bad + 1))
     fi
-    rm -f "$out/$vd_int.o"
+    rm -f "$out/vd_$vd_case.o"
     status=0
-    "$cc" -c -w "$out/$vd_int.c" -o "$out/$vd_int.o" > "$out/$vd_int.txt" 2>&1 || status=$?
-    if [ "$status" -eq 0 ] || [ -e "$out/$vd_int.o" ] ||
-       ! grep -q "vector division of this element type is not supported" "$out/$vd_int.txt"; then
-        echo "vector_div: integer $vd_int was not refused with its diagnostic (exit $status)"
-        cat "$out/$vd_int.txt"
+    "$cc" -c -w "$out/vd_$vd_case.c" -o "$out/vd_$vd_case.o" > "$out/vd_$vd_case.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/vd_$vd_case.o" ] ||
+       ! grep -q "$vd_diag" "$out/vd_$vd_case.txt"; then
+        echo "vector_div: $vd_case was not refused with its diagnostic (exit $status)"
+        cat "$out/vd_$vd_case.txt"
         bad=$((bad + 1))
     fi
 done
