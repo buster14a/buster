@@ -264,6 +264,13 @@ long double cx_real_l(cl z) { return __real__ z; }
 long double cx_imag_l(cl z) { return __imag__ z; }
 double cx_real_real(double x) { return __real__ x; }
 double cx_imag_real(double x) { return __imag__ x; }
+double cx_imag_side_effect(double x)
+{
+    double y = x;
+    const double old = __imag__ y++;
+    const double assigned = __imag__ (y += 2.5);
+    return old * 100.0 + assigned * 10.0 + y;
+}
 float cx_imag_float(float x) { return __imag__ x; }
 long double cx_imag_ldouble(long double x) { return __imag__ x; }
 long cx_imag_long(long x) { return __imag__ x; }

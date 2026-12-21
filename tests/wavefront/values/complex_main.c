@@ -108,6 +108,7 @@ long double cx_real_l(cl);
 long double cx_imag_l(cl);
 double cx_real_real(double);
 double cx_imag_real(double);
+double cx_imag_side_effect(double);
 float cx_imag_float(float);
 long double cx_imag_ldouble(long double);
 long cx_imag_long(long);
@@ -346,6 +347,7 @@ int main(void)
            cx_real_l(l1), cx_imag_l(l1));
     printf("real_ops %a %a %a %La %ld %d %d\n", cx_real_real(2.5), cx_imag_real(2.5), (double)cx_imag_float(2.5f),
            cx_imag_ldouble(2.5L), cx_imag_long(7L), cx_real_int(7), cx_imag_bool(1));
+    printf("real_side %a\n", cx_imag_side_effect(1.25));
     printf("real_lv %a %a\n", cx_real_lv(1.0), cx_real_addr(1.0));
     pd("set_parts", cx_set_parts(d1, 8.5, -9.25));
     pf("set_parts_f", cx_set_parts_f(f1, -2.5f, 3.75f));
