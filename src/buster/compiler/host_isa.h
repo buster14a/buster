@@ -4,7 +4,8 @@
 #pragma once
 
 // The host compiler's ISA: AVX-512 with these extensions, nothing narrower (the owner's decision of 2026-11-17,
-// #2924). Each function has one implementation, the vector one; a build for a host without them stops here.
+// #2924). Each function has one implementation, the vector one; a build for a host without them stops here. This is
+// the Zen 5 version's target; host_tier.h asks the CPU for these features when a shipped executable starts (#5672).
 #if !(defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512DQ__) && defined(__AVX512CD__) && \
       defined(__AVX512VBMI__) && defined(__AVX512VBMI2__) && defined(__AVX512VPOPCNTDQ__) && defined(__AVX512BITALG__) && \
       defined(__AVX512VNNI__) && defined(__GFNI__) && defined(__VAES__) && defined(__AES__) && defined(__BMI__) && \

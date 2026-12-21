@@ -124,7 +124,12 @@ the instruction set of every program it generates. Keep host ISA, generated-code
 ISA, and output ABI separate. The host needs the complete AVX-512 feature set
 `host_isa.h` names; a build for any other target stops there (#2924). `native`
 is the default, `znver5` selects approved benchmark builds and `vector` is CI's
-explicit target. The host choice is made at build time, outside compiler hot paths.
+explicit target. A shipped executable picks its version of the engine once, at
+start, from CPUID and XCR0 (`host_tier.h`): the Zen 5 version, or an
+x86-64-v3 version that
+[#5672](https://github.com/buster14a/buster/issues/5672) is building (until
+then such a CPU is refused by name, not by SIGILL). Never dispatch per
+function or inside compiler hot paths.
 Do not add other host operating systems. Broader output targets and extra
 applications are outside the current scope.
 
@@ -241,7 +246,9 @@ sorting and segmented scans, bitsets, nearest-smaller-values and pointer
 jumping. Each function has one
 implementation, the vector one: no scalar twin, oracle or `--scalar` mode
 ([#2924](https://github.com/buster14a/buster/issues/2924)); tests use external
-oracles, frozen outputs or semantic checks.
+oracles, frozen outputs or semantic checks. The x86-64-v3 version compiles the
+same source through a shim; an AVX2 kernel beside an AVX-512 one needs the
+owner's approval on its own issue (#5672).
 
 No stage is assumed inherently sequential. Where C fixes an order (macro state,
 typedef visibility), vectorize within each step and keep the ordered part small.
@@ -393,4 +400,4 @@ index](docs/commands/README.md#detailed-sections).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
-- `buster-wf, buster-wf-cc, wf_gates, wf_fuzz, wf_bench` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).
+- `buster-wf, buster-wf-cc, wf_gates, wf_fuzz, wf_bench, wf_memtrace` — `tools/wavefront/` — [guide](docs/commands/wavefront.md).

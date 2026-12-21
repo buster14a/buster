@@ -386,7 +386,9 @@ add_custom_target(compiler ALL DEPENDS "${compiler}")
 
 # Filter the multi-config database only when CMake regenerates it or the filter changes. Keeping this in Ninja's graph
 # avoids parsing the whole JSON again after every unchanged build or source edit. Direct CMake builds may leave
-# export disabled; build.sh and the presets enable it and publish the selected configuration's cached copy.
+# export disabled; build.sh and the presets enable it and publish the selected configuration's cached copy. The target
+# and every further argument, each a target build.sh publishes after (compiler and buster-ld), depend on it, so that a
+# build of either alone, in a tree that has never built the other, leaves the database to publish (#5708).
 function(buster_compile_commands target)
     if(CMAKE_EXPORT_COMPILE_COMMANDS)
         set(commands "${CMAKE_BINARY_DIR}/$<CONFIG>/compile_commands.json")
@@ -397,10 +399,11 @@ function(buster_compile_commands target)
             COMMENT "Selecting $<CONFIG> compile commands"
             VERBATIM)
         add_custom_target(${target}_compile_commands DEPENDS "${commands}")
-        add_dependencies(${target} ${target}_compile_commands)
+        foreach(dependent IN ITEMS ${target} ${ARGN})
+            add_dependencies(${dependent} ${target}_compile_commands)
+        endforeach()
     endif()
 endfunction()
-buster_compile_commands(compiler)
 
 # buster-ld, the linker's executable (docs/commands/driver.md): one unity unit with the compiler's host ISA, sanitizer,
 # optimization, linker and launcher. build.sh builds it with the compiler in Release, outside fuzzing trees, and
@@ -414,6 +417,7 @@ set_target_properties(buster-ld PROPERTIES
 )
 target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
+buster_compile_commands(compiler buster-ld)
 
 add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/compiler/buster_ld_client.c)
 target_include_directories(buster-ldc PRIVATE "${CMAKE_SOURCE_DIR}/src")

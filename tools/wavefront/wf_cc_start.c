@@ -13,6 +13,12 @@
 //
 // On the 9700X a static glibc program that only returns costs 0.168 M cycles and 26 page faults a process, and one
 // that enters at its own symbol and exits 0.029 M and 1.
+//
+// Either way in, the first C is baseline x86-64 (BUSTER_HOST_BASELINE, host_tier.h) and asks the CPU which version
+// of the engine it runs before any of the engine's code does (#5672): a CPU or OS without this build's AVX-512 gets a
+// line on standard error and exit status 1, not SIGILL. The including driver names itself in BUSTER_WF_CC_TOOL.
+
+#include <buster/compiler/host_tier.h>
 
 static int wf_cc_main(int argc, char** argv);
 
@@ -54,7 +60,10 @@ BUSTER_WF_COLD static void wf_cc_start_glibc(void)
     wf_libc_late = false;
 }
 
-__attribute__((noreturn, used)) static void wf_cc_start_c(uintptr_t* entry_sp)
+// The driver on this build's version of the engine, once wf_cc_start_c has found that the CPU runs it. wf_cc_start
+// calls it on the stack it aligned, not under wf_cc_start_c's frame: the driver's locals keep their place in their
+// 64-byte lines whatever the check's code is.
+__attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr_t* entry_sp)
 {
     wf_cc_entry_sp = entry_sp;
     wf_libc_late = true;
@@ -67,6 +76,32 @@ __attribute__((noreturn, used)) static void wf_cc_start_c(uintptr_t* entry_sp)
     exit(code);
 }
 
+// The process's first C: baseline x86-64 until the CPU is known to run this build's version of the engine (#5672).
+// Returns the frame the engine starts from, or doesn't return. A leading --host-tier=NAME is dropped by moving the
+// kernel's frame up a word: argc and argv[0] over it, with argv's rest, the environment and the auxiliary vector
+// where they were, which is the frame glibc's late start then reads.
+BUSTER_HOST_BASELINE __attribute__((used)) static uintptr_t* wf_cc_start_c(uintptr_t* entry_sp)
+{
+    bool forced = false;
+    const HostTier tier = host_tier_start(BUSTER_WF_CC_TOOL, (int)entry_sp[0], (char**)(entry_sp + 1), &forced);
+    if (tier != HOST_TIER_ZEN5)
+    {
+        if (tier == HOST_TIER_V3)
+        {
+            host_tier_unbuilt(BUSTER_WF_CC_TOOL);
+        }
+        host_tier_exit(1);
+    }
+    if (forced)
+    {
+        const uintptr_t program = entry_sp[1];
+        entry_sp[1] = entry_sp[0] - 1u;
+        entry_sp[2] = program;
+        entry_sp += 1;
+    }
+    return entry_sp;
+}
+
 // glibc's start-up, entered later at the kernel's stack pointer, runs in the 256 KiB this leaves above the compile.
 __attribute__((naked, noreturn, used)) void wf_cc_start(void);
 void wf_cc_start(void)
@@ -76,10 +111,36 @@ void wf_cc_start(void)
             "subq $262144, %rsp\n"
             "andq $-64, %rsp\n"
             "call wf_cc_start_c\n"
+            "movq %rax, %rdi\n"
+            "call wf_cc_start_engine\n"
             "ud2\n");
 }
 
-int main(int argc, char** argv)
+// The driver of a link without -Wl,-e,wf_cc_start, where main is the first of this unit's code and checks the CPU.
+BUSTER_HOST_BASELINE __attribute__((noinline)) static int wf_cc_main_checked(int argc, char** argv)
+{
+    int result = 1;
+    bool forced = false;
+    const HostTier tier = host_tier_start(BUSTER_WF_CC_TOOL, argc, argv, &forced);
+    if (tier == HOST_TIER_ZEN5)
+    {
+        if (forced)
+        {
+            argv[1] = argv[0];
+        }
+        result = wf_cc_main(forced ? argc - 1 : argc, forced ? argv + 1 : argv);
+    }
+    else if (tier == HOST_TIER_V3)
+    {
+        host_tier_unbuilt(BUSTER_WF_CC_TOOL);
+    }
+    return result;
+}
+
+// Entered by glibc: at its late start, to return into the compile that started it, or as any program's main when the
+// link has no -Wl,-e,wf_cc_start. Baseline code as the rest of the start is, but in .text, at the size it had before
+// the check: the memory functions below keep their addresses.
+BUSTER_HOST_BASELINE_CODE int main(int argc, char** argv)
 {
     int result = 0;
     if (wf_cc_resume_sp != 0u)
@@ -88,7 +149,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        result = wf_cc_main(argc, argv);
+        result = wf_cc_main_checked(argc, argv);
     }
     return result;
 }

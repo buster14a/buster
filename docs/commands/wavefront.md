@@ -6,6 +6,29 @@ requirements. [Command index](README.md).
 
 Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compiler/c_wavefront*.c`), tracked under [#4961](https://github.com/buster14a/buster/issues/4961).
 
+[C semantics as class bytes](../c-semantics-bytes.md) derives a byte representation of types, conversions, constant
+evaluation and lowering, and proves which three dependences stay ordered. It is a design; the engine does not use it.
+
+[A correctness architecture](../correctness-architecture.md) classifies every transformation of the compiler and the
+linker as checked while compiling (by a certificate) or qualified offline (enumerated tables, differential, generated
+and metamorphic tests, self-hosting), with the price of each inline check. It is a design; nothing in it is built.
+
+[A data-parallel preprocessor](../preprocessor-digest-spine.md) splits directive processing into file digests with no
+order and one ordered step per directive event, with the exact rules for macro semantics, locations and diagnostics
+and the measurements of what can run concurrently ([#5717](https://github.com/buster14a/buster/issues/5717)). It is a
+design with a measured prototype; the engine does not use it.
+
+Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
+clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
+`.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
+pushes; `sub rsp`) and epilogue (`leave; ret`), so each FDE moves CFA from `rsp+8` to `rbp+16` across `push rbp; mov
+rbp,rsp` and records the pushed registers after the push run. The FDE describes **call-site unwinding**: its body CFI
+row stays in effect through `leave; ret`, so it is not an asynchronous unwind description for arbitrary instruction
+addresses (for example, a sampling profiler in the epilogue). A C++ exception can then unwind through
+wavefront-compiled C frames, and `backtrace()` walks them. The value fixture `unwind.c` with `unwind_main.cpp` covers
+the issue's middle/deep pair, all five callee-saved pushes, static/alias/variadic/sret frames and `backtrace()` from a
+callback (call-site unwinding, not asynchronous).
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |
@@ -22,6 +45,7 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
+| `wf_memtrace` | `tools/wavefront/wf_memtrace.c` | Data-movement tracer (#5687): builds the stage-marked driver (`tools/wavefront/wf_memtrace_cc.c`) and the Intel Pin tool (`tools/wavefront/wf_memtrace.cpp`), traces one compile and reports bytes loaded and stored per source byte by stage and by named buffer ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)) |
 
 ## Command-line options and depfiles (#5301, #5324)
 
@@ -174,6 +198,8 @@ without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-ana
 it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
 and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
+The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
+`-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
 and `wf_bench` for `znver5` alongside the Release compiler and `buster-ld` on
 the 9700X; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
@@ -258,6 +284,34 @@ about 2,100 cycles.
 
 - **Own entry.** The kernel enters `wf_cc_start` (`tools/wavefront/wf_cc_start.c`), which moves the stack pointer
   256 KiB down and runs the driver. An ordinary compile ends in `exit_group` having run none of glibc.
+- **The CPU is asked first** ([#5672](https://github.com/buster14a/buster/issues/5672)). The first C that runs,
+  `wf_cc_start_c` (and `main` in a link without `-Wl,-e,wf_cc_start`), is baseline x86-64 on general registers
+  (`BUSTER_HOST_BASELINE`, `src/buster/compiler/host_tier.h`). It reads CPUID leaves 1, 7 and 0x80000001 and XCR0
+  and selects the engine's version: the Zen 5 version where the CPU and the OS have `host_isa.h`'s features (Zen 4
+  and Intel's AVX-512 CPUs from Ice Lake on too), the x86-64-v3 version otherwise. A build holds the Zen 5 version
+  alone until #5672's later steps, so an x86-64-v3 CPU, or an OS or hypervisor that hides AVX-512's state, gets
+  `buster-wf-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
+  that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
+  **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
+  is dropped before the driver reads its options; anywhere else it is an unsupported option. `buster-ld`'s `main`
+  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and `main`, and
+  the linked `buster-ld`'s `main` and `host_tier.h` functions, and fails on a vector or mask register, a
+  general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. Where
+  `qemu-x86_64` is installed it then runs the three linked executables under `-cpu Haswell` and `-cpu Nehalem`,
+  which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
+  and exit 1 (without QEMU the gate prints a note that it didn't). `buster-wf --test` checks the selection over
+  CPUID values frozen from the 9700X and a cloud container with each needed bit cleared in turn, and this CPU's
+  against the compiler runtime's CPU model; the `driver` fixtures check the option.
+  - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`
+    stays in `.text` at its size, and the engine starts on the entry's own aligned stack, not under the check's
+    frame, so every other function of the unit keeps its address. On the 9700X the check is about 100 user
+    instructions a process: `int x;` reads 0.998 to 1.007 of main's user cycles at three placements (a second copy
+    of main's binary 1.000 to 1.003), with the same page faults (65) and kernel cycles; `#include <stdio.h>` 0.997
+    to 1.006 (the copy 0.990 to 1.004); `sqlite3.c` 0.998 to 1.000 in `wf_bench --pair` (the copy 0.998 to 1.003).
+    Two earlier forms, with `main` in the start section (which moved `memcpy` and what follows it 32 bytes) or the
+    engine called under the check's frame, read up to 1.6% more user cycles on `#include <stdio.h>` at one
+    placement and less at another
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/host-tier-start-check-5672-2026-12-21)).
 - **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
@@ -571,6 +625,12 @@ compiled them all.
     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
+  - `unwind.c` ([#5615](https://github.com/buster14a/buster/issues/5615)) with the C++ harness `unwind_main.cpp`:
+    ordinary C frames carry `.eh_frame` CIEs/FDEs, so `throw` from a callback unwinds through the issue's
+    middle/deep pair, a function saving all five callee-saved registers, a static function, a weak alias, a
+    variadic frame and a hidden memory-return aggregate; `backtrace()` from a callback walks at least 8 frames
+    through `deep`; this is call-site unwinding from a callback, not asynchronous unwinding. `readelf
+    --debug-dump=frames` must parse every wavefront FDE without warnings.
   - `zero_fill.c` (#5315): local stack-slot zero-fill, including a 64 MiB zero-initialized local array (run on a
     72 MiB pthread stack after dirtying the stack), 512-byte `rep stosq` threshold boundaries (`503..520` B),
     partial and designated initializers, string-array and struct-array initializers, and deep expressions
@@ -1054,6 +1114,82 @@ file-scope spellings, while the GNU/strict keyword fixtures and the musl gate ke
   a single mean and require the sign to hold at every offset; a difference smaller than an arm's
   own placement spread (up to 2% on `sqlite3.c`) is decided on `--perf-stages` cycles and
   instructions, with an untouched stage as the control.
+
+## Data movement by stage and buffer (`wf_memtrace`, #5687)
+
+`wf_memtrace` answers how many bytes one `buster-wf-cc` compile loads and stores for each byte of source, which stage
+moves them and which buffer they move through. It counts instructions and bytes, not time, so it needs neither the
+9700X nor its lock; a cloud container gives the same numbers.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o build/wf_memtrace
+build/wf_memtrace --pin /path/to/pinkit --lean build/buster-wf-cc --out /dev/shm/trace/sqlite3 -- \
+    -c -w -I"$corpus/sqlite" "$corpus/sqlite/sqlite3.c" -o /dev/shm/trace/sqlite3.o > sqlite3.report.tsv
+build/wf_memtrace --report /dev/shm/trace/sqlite3 --top 60 --all-rows
+build/wf_memtrace --self-test
+```
+
+Everything after `--` is the compile's own command line. The first command traces it and prints the report; `--report`
+prints the report of an existing trace again (other `--top`, `--all-rows`, `--src-bytes N`). `--work DIR` (default
+`build/wf_memtrace_work`) takes the builds, `--clang`, `--gdb` and `--host-flags` (default `-march=znver5`) select the
+toolchain. An unknown option fails. `--self-test` runs the report on a made-up trace and checks its figures and its
+refusals; it needs no Pin, and CI's `Clang Static Analyzer` job runs it and compiles the stage-marked driver
+(`-fsyntax-only`), so an engine rename the tracer depends on fails there.
+
+**What it needs.** An Intel Pin kit outside the repository (`--pin` or `PIN_ROOT`: the directory that holds `pin` and
+`source/tools/Config`), `g++` and `make` for the kit's makefiles, and `gdb` and `nm` for the engine's layout. The
+record below used Pin 3.32 from Intel SDE 9.58.0 (`sde-external-9.58.0-2025-06-16-lin.tar.xz`, its `pinkit/`). The kit
+is Intel's, under its own license, and is never committed here; `tools/wavefront/wf_memtrace.cpp` is C++ because Pin's
+instrumentation API is.
+
+**How it works.**
+
+- *Stage marks.* `tools/wavefront/wf_memtrace_cc.c` is `tools/wavefront/wf_cc.c` compiled with the engine's trace hooks
+  (`BUSTER_WF_ENABLE_TRACE 1`, which `wf_cc.c` otherwise defines as 0) and a `WfPerfStages` without counters, so every
+  stage switch calls `wf_perf_switch_cold` with the new stage and the Pin tool reads it there. Its objects are the lean
+  driver's: `--lean PATH` runs a lean `buster-wf-cc` on the same arguments and fails unless `-o`'s object is
+  byte-identical. The marked driver retires about 0.1% more instructions than the lean one and makes one 24-byte
+  `read()` of `/dev/zero` a switch, which the report leaves out. The tool reads the new stage from the first argument
+  register (clang drops the constant engine argument) and checks every mark against the stage the engine then stored;
+  a trace with a misread mark, or with none, fails. `tools/wavefront/wf_memtrace_cc.c` stops compiling when
+  `WfStageId` changes; update `wfm_stage_names` with it.
+- *The trace.* The Pin tool records every user-mode load and store by 64-byte line and stage (operations, bytes, and
+  a mask of the bytes touched), the first touch of each page, every system call, calls, returns, pushes and pops, and
+  per-routine totals by address class. Masked and scattered vector operands count their live elements only.
+- *Names.* A line belongs to the most specific of: a field of the static `WfEngine` or of a `WfTile` (`gdb`'s
+  `ptype /o` of the marked driver), a static symbol of a page or more, the buffer behind an engine pointer (the tool
+  reads every data pointer of the engine and the tiles at exit; a buffer runs to the next pointer or its mapping's
+  end), a mapping.
+- *Caches.* `l1_fills`, `l2_fills` and `l3_fills` come from a modelled Zen 5 hierarchy (L1D 48 KiB 12 ways, L2 1 MiB
+  16 ways, L3 32 MiB 16 ways; LRU, no prefetcher, each level seeing the misses of the one above). They place the
+  misses; they are not hardware counts. On `sqlite3.c` the model's 1.01 M L1D fills stood against 1.12 M counted on the
+  9700X (0.42 M demand, 0.67 M prefetch).
+
+**The report** (tab-separated, on standard output): by stage; by buffer (`--top N` rows by bytes moved); stage by
+buffer (entries of at least 0.5% of all bytes moved, or every entry with `--all-rows`); what the kernel moved (pages
+given zeroed, `read()` and `write()` copies); first-touch pages by buffer; instructions and stack instructions (calls,
+returns, pushes, pops) by stage. `load_B/src` and `store_B/src` divide by the source bytes the system calls show
+(`read()` returns and source files mapped privately); `uniq_*` are distinct bytes, `rd_reuse` and `wr_reuse` bytes moved
+per distinct byte, and `wr_line_amp` is 64 bytes a dirtied line over the distinct bytes written. `START` is everything
+before the first mark. The raw files stay beside the report as `PREFIX.*`: `.lines` (binary, `WfMemtraceLine` in
+`tools/wavefront/wf_memtrace.h`), `.pages`, `.stages` (size histograms and line splits), `.rtns` and `.rtnkinds` (by
+routine), `.kinds`, `.sys`, `.maps`, `.smaps`, `.slots`, and the layout it was read with (`.engine_layout`,
+`.tile_layout`, `.nm`).
+
+**A partial trace is refused.** The Pin tool checks every open, write and close, and writes `PREFIX.manifest` (each
+file with its size in bytes, then `end COUNT`) last and only when all succeeded; the harness adds the layout files it
+wrote. Every report, `--report` included, first checks each listed file's size and that the manifest lists all it
+reads, so a trace cut short by a full disk or copied in part fails instead of understating the traffic.
+
+**Limits.** One process, user mode only; the kernel's work appears as page counts and copy sizes. The ELF stage depends
+on the output file: an existing object of 64 KiB or more is reused in place (see
+[single-threaded throughput](#single-threaded-throughput)), so trace with the object present or absent as the compile
+you describe has it. A trace of `sqlite3.c` takes about 30 s and 2 GB.
+
+**Check.** On the pinned corpus's `sqlite3.c` with musl's headers, at `611c17495`, the tool reads 96.08 M instructions,
+18.28 M loads (186.3 MB, 19.38 bytes a source byte) and 10.11 M stores (95.9 MB, 9.98), the object's SHA-256 starting
+`a0e85be1`. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5687-data-movement-2026-12-21)
+has ten units' traces, the 9700X's counters beside them, each stage's lower bounds and the designs they point to.
 
 ## Batch preamble pool (#4961 M2.6c)
 

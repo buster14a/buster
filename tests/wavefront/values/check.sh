@@ -146,6 +146,16 @@
 # vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 # int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 # compound assignment and nested expressions.
+# vector_div.c covers ordinary float and double GCC/clang vector division (#5573): 8, 16, 32 and 64-byte
+# vectors, vector by vector, vector by scalar on both sides, compound assignment and nested expressions; 8-byte
+# divides also check MXCSR so absent lanes cannot raise FE_INVALID.
+# vector_divmod.c covers ordinary integer GCC/clang vector division and remainder (#5573): signed and unsigned
+# byte, short, int, long, long long lanes at 8, 16, 32 and 64 bytes, vector by vector, scalar on both sides,
+# compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
+# Unsupported IEEE binary128 spellings __float128 and _Float128 (#5600) are refused with a diagnostic and no
+# object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
+# unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
+# unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -237,6 +247,8 @@ uint_fold
 unity
 unity_grow
 va_opt
+vector_div
+vector_divmod
 vector_mul
 wide
 zero_fill
@@ -306,6 +318,8 @@ two_phase
 unity
 va_opt
 zero_fill
+vector_div
+vector_divmod
 vector_mul
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
@@ -363,6 +377,81 @@ for unit in $units; do
     count=$((count + 1))
     cat "$out/$unit.msg"
     if [ -e "$out/$unit.bad" ]; then bad=$((bad + 1)); fi
+done
+# 8-byte float and double vector divides load MOVQ and must not evaluate the absent upper lanes as 0/0: check
+# MXCSR exception flags with FE_INVALID unmasked around each actual divide.
+cat > "$out/vector_div_fenv.c" <<'EOF'
+#include <stdio.h>
+#include <xmmintrin.h>
+void vd_f2_div(const float*, const float*, float*);
+void vd_d1_div(const double*, const double*, double*);
+int main(void)
+{
+    const float fa[2] = { 10.0f, 20.0f };
+    const float fb[2] = { 2.0f, 5.0f };
+    const double da[1] = { 10.0 };
+    const double db[1] = { 4.0 };
+    float fo[2] = { 0.0f };
+    double dout[1] = { 0.0 };
+    const unsigned saved = _mm_getcsr();
+    const unsigned armed = saved & ~0xbfu;
+    _mm_setcsr(armed);
+    vd_f2_div(fa, fb, fo);
+    const unsigned f_flags = _mm_getcsr() & 0x3fu;
+    _mm_setcsr(armed);
+    vd_d1_div(da, db, dout);
+    const unsigned d_flags = _mm_getcsr() & 0x3fu;
+    _mm_setcsr(saved);
+    printf("f2_flags=%u d1_flags=%u\n", f_flags, d_flags);
+    return 0;
+}
+EOF
+if [ -f "$out/vector_div-wf.o" ] &&
+   "$clang" -w -c "$out/vector_div_fenv.c" -o "$out/vector_div_fenv.o" &&
+   "$clang" -pthread "$out/vector_div_fenv.o" "$out/vector_div-wf.o" -o "$out/vector_div_fenv" &&
+   "$out/vector_div_fenv" > "$out/vector_div_fenv.txt" &&
+   [ "$(cat "$out/vector_div_fenv.txt")" = "f2_flags=0 d1_flags=0" ]; then :; else
+    echo "vector_div: 8-byte vector divide raised an FP exception from an absent lane"
+    cat "$out/vector_div_fenv.txt" 2> /dev/null || true
+    bad=$((bad + 1))
+fi
+# Unsupported vector element types for `/`, `%`, `/=` and `%=` are refused with a diagnostic. clang accepts the
+# __int128 cases and long double `/` and `/=`; it rejects floating-point `%` as C does.
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a / b; }\n' > "$out/vd_i128_div.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_rem(V1i a, V1i b) { return a %% b; }\n' > "$out/vd_i128_rem.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a /= b; return a; }\n' > "$out/vd_i128_div_assign.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a %%= b; return a; }\n' > "$out/vd_i128_rem_assign.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, V1ld b) { return a / b; }\n' > "$out/vd_ld_div.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_assign(V1ld a, V1ld b) { a /= b; return a; }\n' > "$out/vd_ld_div_assign.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_rem(V1ld a, V1ld b) { return a %% b; }\n' > "$out/vd_ld_rem.c"
+printf 'typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a %% b; }\n' > "$out/vd_float_rem.c"
+for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_assign ld_rem float_rem; do
+    vd_clang_ok=1
+    vd_diag="vector division of this element type is not supported"
+    case "$vd_case" in
+        i128_rem) vd_diag="vector remainder of this element type is not supported" ;;
+        i128_rem_assign) vd_diag="vector remainder of this element type is not supported" ;;
+        ld_div_assign) vd_clang_ok=1 ;;
+        ld_rem | float_rem) vd_clang_ok=0 ;;
+    esac
+    case "$vd_case" in
+        ld_rem) vd_diag="vector remainder of this element type is not supported" ;;
+        float_rem) vd_diag="vector remainder of floating-point element type is not supported" ;;
+    esac
+    if [ "$vd_clang_ok" -eq 1 ] &&
+       ! "$clang" -w -c "$out/vd_$vd_case.c" -o "$out/vd_$vd_case-clang.o" 2> /dev/null; then
+        echo "vector_div: clang refuses supported $vd_case fixture"
+        bad=$((bad + 1))
+    fi
+    rm -f "$out/vd_$vd_case.o"
+    status=0
+    "$cc" -c -w "$out/vd_$vd_case.c" -o "$out/vd_$vd_case.o" > "$out/vd_$vd_case.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/vd_$vd_case.o" ] ||
+       ! grep -q "$vd_diag" "$out/vd_$vd_case.txt"; then
+        echo "vector_div: $vd_case was not refused with its diagnostic (exit $status)"
+        cat "$out/vd_$vd_case.txt"
+        bad=$((bad + 1))
+    fi
 done
 # #5308: directive names after phase-2 splices and after phase-3 whitespace or comments between '#' and the name, in
 # skipped and active groups, LF and CRLF. Compiling with the wavefront driver must match clang and gcc in both exit
@@ -556,8 +645,10 @@ if command -v readelf > /dev/null 2>&1; then
     done
     printf 'static int fr_z(int x) { return x + 7; }\nint fr_zero_entry(int x) { return fr_z(x) + fr_z(x + 1); }\n' > "$out/fold_zero.c"
     "$cc" -c -w "$out/fold_zero.c" -o "$out/fold_zero-wf.o"
-    if readelf -Wr "$out/fold_zero-wf.o" | grep -Eq 'R_X86_64_(PLT32|PC32)'; then
-        echo "fold_reloc: all-static unit still emitted PC32/PLT32 relocations"
+    readelf -Wr "$out/fold_zero-wf.o" > "$out/fold_zero.rela"
+    awk '/^Relocation section '\''\.rela\.text'\''/{p=1;next} /^Relocation section /{p=0} p' "$out/fold_zero.rela" > "$out/fold_zero.rela.text"
+    if grep -Eq 'R_X86_64_(PLT32|PC32)' "$out/fold_zero.rela.text"; then
+        echo "fold_reloc: all-static unit still emitted PC32/PLT32 relocations in .rela.text"
         bad=$((bad + 1))
     fi
 fi
@@ -765,6 +856,66 @@ _Pragma(1) int x;
 int x = 1 _Pragma("pack(1)") + 2;
 int x; _Pragma
 UNITS
+# Unsupported IEEE binary128 spellings (#5600): every active use must fail with a diagnostic and leave no object.
+bin128_refused=0
+bin128_nrefuse=0
+while IFS= read -r body; do
+    bin128_nrefuse=$((bin128_nrefuse + 1))
+    printf '%b\n' "$body" > "$out/bin128_refuse.c"
+    rm -f "$out/bin128_refuse.o"
+    if "$cc" -c -w "$out/bin128_refuse.c" -o "$out/bin128_refuse.o" > "$out/bin128_refuse.txt" 2>&1; then
+        echo "binary128 refusal $bin128_nrefuse compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q 'binary128' "$out/bin128_refuse.txt" || [ -e "$out/bin128_refuse.o" ]; then
+        echo "binary128 refusal $bin128_nrefuse failed without its diagnostic or left an object: $body"
+        cat "$out/bin128_refuse.txt"
+        bad=$((bad + 1))
+    else
+        bin128_refused=$((bin128_refused + 1))
+    fi
+done <<'UNITS'
+__float128 q = 1;
+_Float128 r = 2;
+int f(void) { return sizeof(__float128); }
+int f(void) { return sizeof(_Float128); }
+int f(__float128 x);
+int f(_Float128 x);
+typedef __float128 T;
+typedef _Float128 T;
+struct S { __float128 x; };
+struct S { _Float128 x; };
+int f(void) { __float128 x = 1; return (int)x; }
+int f(void) { return (int)(_Float128)2; }
+#define Q __float128\nQ x;
+#define P(a, b) a##b\nint P(__float, 128);
+UNITS
+if [ "$bin128_refused" -ne "$bin128_nrefuse" ]; then bad=$((bad + 1)); fi
+# Naming binary128 in comments, strings, skipped groups, stringizing or unused macro bodies is not a use.
+cat > "$out/bin128_ok.c" <<'EOF'
+#include <stdio.h>
+/* __float128 and _Float128 in comments */
+#define NEVER __float128
+#define NEVER_FN(x) x##_Float128
+#define STR(x) #x
+const char* text = "__float128 _Float128";
+const char* spelled = STR(__float128);
+#if 0
+__float128 hidden;
+_Float128 hidden_too;
+#endif
+int main(void)
+{
+    _Float64 d = 1.5;
+    _Float32 f = 2.5f;
+    printf("%g %g %s %s\n", (double)d, (double)f, text, spelled);
+    return 0;
+}
+EOF
+if ! "$cc" -c -w "$out/bin128_ok.c" -o "$out/bin128_ok.o" > "$out/bin128_ok.txt" 2>&1; then
+    echo "binary128: comments, strings, skipped groups or unused macro bodies were refused"
+    cat "$out/bin128_ok.txt"
+    bad=$((bad + 1))
+fi
 cc_refused=0
 cc_nrefuse=0
 while IFS= read -r body; do
@@ -1477,5 +1628,45 @@ while [ "$t" -le 80 ]; do
     if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+# Ordinary C/C++ unwind interoperability (#5615): the production driver must emit a CIE and one FDE per ordinary
+# function, so a C++ exception thrown from a callback unwinds through the C frames and backtrace() walks them.
+unwind_bad=0
+cxx="${clang}++"
+if [ ! -x "$cxx" ]; then
+    cxx=$(command -v clang++ 2> /dev/null || true)
+fi
+if [ -z "$cxx" ]; then
+    echo "unwind: clang++ is missing, so the C++ throw/backtrace fixture cannot be built"
+    unwind_bad=$((unwind_bad + 1))
+else
+    "$clang" -w -c "$here/unwind.c" -o "$out/unwind-clang.o"
+    "$cc" -c -w "$here/unwind.c" -o "$out/unwind-wf.o"
+    "$cxx" -O1 -w -c "$here/unwind_main.cpp" -o "$out/unwind-main.o"
+    "$cxx" -no-pie "$out/unwind-main.o" "$out/unwind-clang.o" -o "$out/unwind-clang"
+    "$cxx" -no-pie "$out/unwind-main.o" "$out/unwind-wf.o" -o "$out/unwind-wf"
+    if ! "$out/unwind-clang" > "$out/unwind-clang.txt" || ! "$out/unwind-wf" > "$out/unwind-wf.txt"; then
+        echo "unwind: a C or C++ executable failed"
+        cat "$out/unwind-clang.txt" "$out/unwind-wf.txt"
+        unwind_bad=$((unwind_bad + 1))
+    elif ! cmp -s "$out/unwind-clang.txt" "$out/unwind-wf.txt" || ! grep -qx 'unwind ok' "$out/unwind-wf.txt"; then
+        echo "unwind: the wavefront object did not unwind like clang's"
+        cat "$out/unwind-clang.txt" "$out/unwind-wf.txt"
+        unwind_bad=$((unwind_bad + 1))
+    fi
+    if command -v readelf > /dev/null 2>&1; then
+        if ! readelf -SW "$out/unwind-wf.o" | grep -q '\.eh_frame ' ||
+           ! readelf -SW "$out/unwind-wf.o" | grep -q '\.rela\.eh_frame'; then
+            echo "unwind: the wavefront object has no .eh_frame/.rela.eh_frame section"
+            unwind_bad=$((unwind_bad + 1))
+        elif ! readelf --debug-dump=frames "$out/unwind-wf.o" > "$out/unwind.frames" 2> "$out/unwind.frames.err" || [ -s "$out/unwind.frames.err" ]; then
+            echo "unwind: readelf rejected the wavefront frame records"
+            cat "$out/unwind.frames.err"
+            unwind_bad=$((unwind_bad + 1))
+        elif [ "$(grep -c ' FDE cie=' "$out/unwind.frames")" -lt 7 ]; then
+            echo "unwind: expected an FDE for every ordinary wavefront function"
+            unwind_bad=$((unwind_bad + 1))
+        fi
+    fi
+fi
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

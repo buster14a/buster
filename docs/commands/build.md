@@ -41,7 +41,10 @@ the binutils `nm` and `readelf`. CI stages the official Clang 23.1.4, CMake
   fuzzing tree) or by `--target buster-ld`, `CONFIG/buster-ld`, as
   `build/buster-ld` (#5465), and its compile commands as
   `build/compile_commands.json`. A build without `buster-ld` removes a published
-  `build/buster-ld`. Develop leaves it out because it is one whole `-O3` unit:
+  `build/buster-ld`, and `--target buster-ld` in a tree that has never built the
+  executable publishes `build/buster-ld` and the compile commands alone,
+  removing a published `build/compiler`, so neither is ever another tree's
+  beside the other. Develop leaves it out because it is one whole `-O3` unit:
   with it, an edit of `foreign.c` took 25 s instead of 4 s in a 4-CPU container.
   **Every timing, benchmark and `perf` run measures Release**: build it with
   `./build.sh --config Release`. `shifts`, which exists to measure, defaults to
@@ -335,8 +338,9 @@ In `build/cmake/VARIANT/` (a preset's tree is the same):
   first, so that a failed step leaves no executable there.
 - `compiler_compile_commands`, when `CMAKE_EXPORT_COMPILE_COMMANDS` is enabled:
   `CONFIG/compile_commands.json`, the configuration's filtered database. The
-  `compiler` target depends on it; direct CMake builds with export disabled
-  need no compilation database.
+  `compiler` and `buster-ld` targets depend on it, so that a build of either
+  alone leaves it to publish; direct CMake builds with export disabled need no
+  compilation database.
 - `call-graph-ir` and `check-call-graph`: `call-graph/NAME.ll`, the units' IR,
   one capture for both configurations, and the check by `CONFIG/compiler`.
 - `shifts`, with `BUSTER_SHIFTS`: `CONFIG/shifts/compiler-SHIFT`.
@@ -1483,17 +1487,19 @@ The build's clean, unchanged and edited timings come from the
 [buster-performance](https://github.com/buster14a/buster-performance).
 
 `build-regression --compile-commands-only` checks the database dependencies
-with a small CMake project: both configurations, an ordinary source edit,
-changed compile arguments, a missing cached database, an edited filter and
-export disabled. It builds only the fixture. The full harness also checks
+with a small CMake project: both configurations, a further target out of
+`all` built alone in a fresh tree, as `--target buster-ld` builds it (#5708),
+an ordinary source edit, changed compile arguments, a missing cached database,
+an edited filter and export disabled. It builds only the fixture. The full harness also checks
 that missing cached or published databases are restored without recompiling
 or relinking Buster, and that configuration switches publish the right one.
 
 `build-regression --driver-only` checks the build driver's actual version,
 description and publication helpers in a disposable directory, without building the compiler.
 It checks version thresholds, publication without a database copy when the
-contents match, changed and missing databases, copy fallback, and staging
-failures that must preserve both published files. The full harness runs these
+contents match, changed and missing databases, copy fallback, a tree with
+`buster-ld` but no executable, and staging failures that must preserve both
+published files. The full harness runs these
 checks too. Keep these behavioral checks when changing the wrapper's fixed
 overhead; no-op timing thresholds would be sensitive to runner load.
 

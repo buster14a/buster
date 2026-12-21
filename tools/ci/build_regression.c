@@ -2786,13 +2786,24 @@ static void check_compile_commands(void)
         "cmake_language(EVAL CODE \"${function_text}\")\n"
         "add_executable(compiler main.c)\n"
         "target_compile_definitions(compiler PRIVATE FIXTURE_VALUE=${FIXTURE_VALUE})\n"
-        "buster_compile_commands(compiler)\n", 0644);
+        "add_executable(linker EXCLUDE_FROM_ALL main.c)\n"
+        "buster_compile_commands(compiler linker)\n", 0644);
     char source_arg[PATH_MAX + 32];
     snprintf(source_arg, sizeof(source_arg), "-DBUSTER_SOURCE=%s", root);
     char* configure[] = { "cmake", "-S", ".", "-B", "out", "-G", "Ninja Multi-Config", source_arg,
                           "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DFIXTURE_VALUE=1", 0 };
     Text log = capture(configure);
     free(log.data);
+    // A further argument, like buster-ld out of `all`, built alone in a tree that has never built the executable,
+    // leaves the database that build.sh publishes (#5708).
+    char* alone[] = { "cmake", "--build", "out", "--config", "Release", "--parallel", "1", "--target", "linker", 0 };
+    log = capture(alone);
+    free(log.data);
+    if (access("out/Release/linker", X_OK) != 0 || access("out/Release/compiler", F_OK) == 0 ||
+        !compile_commands_file_of("out/Release/compile_commands.json", "Release"))
+    {
+        fail("a further target built alone left no Release database");
+    }
     char* build[] = { "cmake", "--build", "out", "--config", "Debug", "--parallel", "1", 0 };
     const char* configurations[] = { "Debug", "Release" };
     for (uint32_t i = 0; i < 2; i += 1)
@@ -2897,7 +2908,8 @@ static void check_compile_commands(void)
     {
         fail("can't return to %s", root);
     }
-    pass("compile commands select each configuration, reuse unchanged inputs, refresh changes and allow export off");
+    pass("compile commands select each configuration, follow a further target built alone, reuse unchanged inputs, refresh changes and allow "
+         "export off");
 }
 
 // Extract the real shell functions, as the locale check extracts now(), without executing build.sh's setup.
@@ -3019,19 +3031,23 @@ static void check_driver(void)
         bool succeeds;
         // The tree has a buster-ld (#5465); build/ always holds an older one, which a tree without one removes.
         bool tree_linker;
+        // The tree has an executable: one that only --target buster-ld has built has none, and removes build/compiler.
+        bool tree_compiler;
     } publications[] = {
-        { "unchanged", "", true, true, false, false, 0, true, false },
-        { "new compiler, same database", "", false, true, false, false, 0, true, false },
-        { "changed database", "", false, false, false, false, 1, true, false },
-        { "missing published database", "", false, false, true, false, 1, true, false },
-        { "missing cached database", "", false, false, false, true, 1, false, false },
-        { "failed database copy", "database", false, false, false, false, 1, false, false },
-        { "partial database copy", "database-partial", false, false, false, false, 1, false, false },
-        { "hardlink fallback", "fallback", false, false, false, false, 2, true, false },
-        { "failed compiler staging", "compiler", false, false, false, false, 2, false, false },
-        { "buster-ld", "", true, true, false, false, 0, true, true },
-        { "buster-ld, hardlink fallback", "fallback", false, false, false, false, 3, true, true },
-        { "buster-ld, failed compiler staging", "compiler", false, false, false, false, 3, false, true },
+        { "unchanged", "", true, true, false, false, 0, true, false, true },
+        { "new compiler, same database", "", false, true, false, false, 0, true, false, true },
+        { "changed database", "", false, false, false, false, 1, true, false, true },
+        { "missing published database", "", false, false, true, false, 1, true, false, true },
+        { "missing cached database", "", false, false, false, true, 1, false, false, true },
+        { "failed database copy", "database", false, false, false, false, 1, false, false, true },
+        { "partial database copy", "database-partial", false, false, false, false, 1, false, false, true },
+        { "hardlink fallback", "fallback", false, false, false, false, 2, true, false, true },
+        { "failed compiler staging", "compiler", false, false, false, false, 2, false, false, true },
+        { "buster-ld", "", true, true, false, false, 0, true, true, true },
+        { "buster-ld, hardlink fallback", "fallback", false, false, false, false, 3, true, true, true },
+        { "buster-ld, failed compiler staging", "compiler", false, false, false, false, 3, false, true, true },
+        { "buster-ld alone", "", false, false, false, false, 1, true, true, false },
+        { "buster-ld alone, failed database copy", "database", false, false, false, false, 1, false, true, false },
     };
     for (uint32_t i = 0; i < sizeof(publications) / sizeof(publications[0]); i += 1)
     {
@@ -3043,7 +3059,10 @@ static void check_driver(void)
         }
         const char* compiler = publications[i].same_compiler ? "old compiler\n" : "new compiler\n";
         const char* commands = publications[i].same_database ? "old database\n" : "new database\n";
-        write_file("tree/Release/compiler", compiler, 0755);
+        if (publications[i].tree_compiler)
+        {
+            write_file("tree/Release/compiler", compiler, 0755);
+        }
         write_file("build/buster-ld", "old linker\n", 0755);
         write_file("expected.linker", "old linker\n", 0644);
         if (publications[i].tree_linker)
@@ -3083,8 +3102,10 @@ static void check_driver(void)
             copies += copied.data[byte] == '\n';
         }
         free(copied.data);
+        const bool compiler_removed = !publications[i].tree_compiler && publications[i].succeeds;
+        const bool compiler_kept = compiler_removed ? access("build/compiler", F_OK) != 0 : same_bytes("build/compiler", "expected.compiler");
         if ((status == 0) != publications[i].succeeds || copies != publications[i].copies ||
-            !same_bytes("build/compiler", "expected.compiler") || !same_bytes("build/compile_commands.json", "expected.commands") ||
+            !compiler_kept || !same_bytes("build/compile_commands.json", "expected.commands") ||
             ((!publications[i].succeeds || publications[i].same_compiler) && status_of("build/compiler").st_ino != before_compiler.st_ino) ||
             ((!publications[i].succeeds || publications[i].same_database) &&
              (status_of("build/compile_commands.json").st_ino != before_commands.st_ino || !same_time(status_of("build/compile_commands.json"), before_commands))))
@@ -3103,7 +3124,8 @@ static void check_driver(void)
         if (publications[i].succeeds)
         {
             write_file("tree/Release/compile_commands.json", "later cached database\n", 0644);
-            if (!same_bytes("build/compile_commands.json", "expected.commands") || access("build/compiler", X_OK) != 0)
+            if (!same_bytes("build/compile_commands.json", "expected.commands") ||
+                (publications[i].tree_compiler && access("build/compiler", X_OK) != 0))
             {
                 fail("publication '%s' aliased the cached database or lost executable permissions", publications[i].name);
             }
@@ -3132,7 +3154,7 @@ static void check_driver(void)
         fail("can't return to %s", root);
     }
     pass("driver versions and descriptions retain their contracts; publication skips unchanged copies, publishes or removes buster-ld with the "
-         "executable and preserves every output on staging failure");
+         "executable, removes build/compiler for a tree without one, and preserves every output on staging failure");
 }
 
 // BusterCodegen.cmake's mapping of llvm-config's system libraries: one named by a path the host lacks (the official

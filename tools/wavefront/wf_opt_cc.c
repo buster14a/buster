@@ -4,6 +4,7 @@
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
 #include <buster/compiler/c_wavefront.c>
+#define BUSTER_WF_CC_TOOL "buster-wf-opt"
 #include "wf_cc_start.c"
 #include "wf_cli.c"
 #include "wf_opt_cli.c"

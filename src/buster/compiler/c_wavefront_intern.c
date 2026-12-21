@@ -227,9 +227,26 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
 }
 
 // `asm` is the GNU alternate spelling only in GNU modes; strict ISO C17 keeps it an ordinary identifier.
+// The two IEEE binary128 spellings are reserved GCC/Clang type names; giving them a keyword token kind lets
+// every type parser diagnose them (#5600). Ordinary baked identifiers skip the length test; persistent batch
+// mode's wf_t1_store_kind() can call this per stored token, where the 9/10-byte filter keeps the memcmp off
+// the common path.
 static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
     uint8_t result = wf_kw_kind_for_id(id);
+    if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT))
+    {
+        const uint32_t len = eng->ident_str_len[id];
+        if (len == 10u || len == 9u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            if ((len == 10u && memcmp(name, "__float128", 10u) == 0) ||
+                (len == 9u && memcmp(name, "_Float128", 9u) == 0))
+            {
+                result = WF_TOK_KW_FLOAT128;
+            }
+        }
+    }
     if (BUSTER_UNLIKELY(id == BUSTER_WF_ASM_KW_ID && eng->pp_strict_ansi))
     {
         result = WF_TOK_IDENT;
