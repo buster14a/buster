@@ -29,10 +29,7 @@
 #error missing integer width predefines
 #endif
 #if !defined(__CHAR32_TYPE__) || !defined(__SIG_ATOMIC_MIN__) || !defined(__code_model_small__) || \
-    !defined(__SEG_FS) || !defined(__SEG_GS) || !defined(__GCC_ASM_FLAG_OUTPUTS__) || \
-    !defined(__GCC_CONSTRUCTIVE_SIZE) || !defined(__GCC_DESTRUCTIVE_SIZE) || !defined(__GCC_HAVE_DWARF2_CFI_ASM) || \
-    !defined(__PRAGMA_REDEFINE_EXTNAME) || !defined(__STDC_EMBED_NOT_FOUND__) || !defined(__STDC_EMBED_FOUND__) || \
-    !defined(__STDC_EMBED_EMPTY__)
+    !defined(__GCC_CONSTRUCTIVE_SIZE) || !defined(__GCC_DESTRUCTIVE_SIZE)
 #error missing target or compiler predefines
 #endif
 #if __FLT_DECIMAL_DIG__ != 9 || __DBL_DECIMAL_DIG__ != 17 || __LDBL_DECIMAL_DIG__ != 21 || \
@@ -93,16 +90,8 @@ const int pd_values[] = {
     __INT_FAST64_WIDTH__,
     __SIG_ATOMIC_MIN__,
     __code_model_small__,
-    __SEG_FS,
-    __SEG_GS,
-    __GCC_ASM_FLAG_OUTPUTS__,
     __GCC_CONSTRUCTIVE_SIZE,
     __GCC_DESTRUCTIVE_SIZE,
-    __GCC_HAVE_DWARF2_CFI_ASM,
-    __PRAGMA_REDEFINE_EXTNAME,
-    __STDC_EMBED_NOT_FOUND__,
-    __STDC_EMBED_FOUND__,
-    __STDC_EMBED_EMPTY__,
 };
 const unsigned pd_value_count = sizeof(pd_values) / sizeof(pd_values[0]);
 const int pd_float_h_values[] = { FLT_DECIMAL_DIG, DBL_DECIMAL_DIG, LDBL_DECIMAL_DIG };

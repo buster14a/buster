@@ -165,7 +165,8 @@
 # names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
 # groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
 # predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines and x86-64 target,
-# atomic, integer-width and common compiler predefines against clang's values.
+# atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
+# unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
 # inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
 # has no external definition and calls the external one, while `extern inline` and plain file-scope declarations make
 # the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
@@ -397,6 +398,14 @@ for unit in $units; do
     cat "$out/$unit.msg"
     if [ -e "$out/$unit.bad" ]; then bad=$((bad + 1)); fi
 done
+# Compiler-capability macros for features Wavefront does not implement must stay undefined (#5611): the
+# redefine_extname pragma is refused (tests/wavefront/pragma/check.sh), and asm flag outputs/DWARF CFI, #embed and
+# segment-asm helpers are not supported. clang defines these macros, so check through the wavefront driver alone.
+printf '#if defined(__PRAGMA_REDEFINE_EXTNAME) || defined(__GCC_ASM_FLAG_OUTPUTS__) || defined(__GCC_HAVE_DWARF2_CFI_ASM) || defined(__STDC_EMBED_FOUND__) || defined(__SEG_FS) || defined(__SEG_GS)\n#error unsupported capability macro defined\n#endif\nint predefines_absent;\n' > "$out/predefines_absent.c"
+if ! "$cc" -c -w "$out/predefines_absent.c" -o "$out/predefines_absent.o"; then
+    echo "predefines: an unsupported compiler-capability macro is defined"
+    bad=$((bad + 1))
+fi
 # 8-byte float and double vector divides load MOVQ and must not evaluate the absent upper lanes as 0/0: check
 # MXCSR exception flags with FE_INVALID unmasked around each actual divide.
 cat > "$out/vector_div_fenv.c" <<'EOF'
