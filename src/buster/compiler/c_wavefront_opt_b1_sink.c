@@ -544,7 +544,11 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     {
         const uint32_t idx = datas[p++];
         const uint8_t kind = idx < eng->f64_count ? eng->f64_kind[idx] : WF_FLOAT_LIT_DOUBLE;
-        if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
+        if (BUSTER_UNLIKELY(kind == WF_FLOAT_LIT_FLOAT128))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 literal refused in B1");
+        }
+        else if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
         {
             out = wf_b1_make_imm_f80(idx, wf_ty_ldouble());
         }

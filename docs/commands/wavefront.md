@@ -535,6 +535,16 @@ compiled them all.
     and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
     clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
     under ASan+UBSan in `san`.
+  - `float128.c` ([#5600](https://github.com/buster14a/buster/issues/5600)): IEEE binary128 through libgcc's
+    soft-float routines, [below](#ieee-binary128-__float128-_float128-5600): `q`/`Q` literals (`0.1q`, `1e4000Q`, a
+    subnormal, a 112-bit hexadecimal constant), `+ - * /` over 15 values including signed zeros, infinities and NaN,
+    every comparison and `&&`/`||`, truth in `!`, `if` and loops, conversions to and from every integer width,
+    `__int128`, `float`, `double`, `long double` and `_Bool`, mixed operands, compound assignment (also of an `int`
+    or `double` by a binary128), `++`/`--`, file-scope, static and local initializers folded in binary128, `_Generic`,
+    pointers, ten-argument and stack-passed calls, `va_arg`, `struct { __float128 }` by value, and calls to and from
+    the clang-built harness; checked at every tile target too. `float128_gnu.c` is built by wavefront and by gcc and
+    must print gcc's values: the spellings clang lacks (`_Float128`, the `f128`/`F128` suffix) and pasted and
+    stringized binary128 tokens.
   - `holes.c`: such literals in a unit with no macro use and no `1.5`-style literal, where the joined
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
@@ -1104,6 +1114,47 @@ series, whose records keep their label). `tests/wavefront/values/check.sh` check
 stringized/unused-argument boundary cases, `_Complex` declarations, type names, casts and imaginary constants;
 `wf_opt_test` checks the same through the optimizing seam.
 
+## IEEE binary128 (`__float128`, `_Float128`, #5600)
+
+`__float128` and `_Float128` are one keyword token (`WF_TOK_KW_FLOAT128`, recognized when an identifier is interned)
+and one type: long double's encoding with the `UNSIGNED` bit (`wf_ty_float128`), which no floating type otherwise sets.
+Every path that only stores, copies, lays out, addresses or initializes to zero serves it as a 16-byte, 16-aligned
+long double (`wf_ty_is_ldouble` is true for both), and a pointer to it keeps the bit as `PUNSIGNED`, so `*p` and `p[i]`
+give binary128 back. The paths that compute test `wf_ty_is_float128` first (`wf_ty_is_x87` is the 80-bit format
+alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
+
+- **Operations** (`c_wavefront_c17_cold.c`, `wf_emit_f128_*`). A binary128 value lives in memory like a long double.
+  An operation loads its binary128 operands into `xmm0`/`xmm1` before it saves the nine caller-saved general
+  registers, calls libgcc (`__addtf3`, `__subtf3`, `__multf3`, `__divtf3`; `__eqtf2`, `__netf2`, `__lttf2`,
+  `__letf2`, `__gttf2`, `__getf2`, each relation one signed test of the int result, so NaN compares as C requires;
+  `__floatsitf`, `__floatunsitf`, `__floatditf`, `__floatunditf`, `__floattitf`, `__floatuntitf`, `__fixtfsi`,
+  `__fixunstfsi`, `__fixtfdi`, `__fixunstfdi`, `__fixtfti`, `__fixunstfti`, `__extendsftf2`, `__extenddftf2`,
+  `__trunctfsf2`, `__trunctfdf2`, and `__extendxftf2`/`__trunctfxf2` for long double), and leaves the result in a
+  fresh 16-byte frame slot, or an integer or `float`/`double` result in a slot read back past the restore. Negation
+  flips the sign bit of a copy; truth is `__netf2(x, 0)`. Floating values live in general registers between
+  operations, so no XMM register is live across these calls. A binary operator with a binary128 operand converts the
+  other one to binary128, long double included, as gcc and clang order the formats.
+- **Calls.** `wf_sysv_struct_class` gives binary128 `WF_SYSV_VEC16`, the class of a 16-byte vector, and a struct field
+  of it is SSE then SSEUP, so arguments, results, the stack slots past `xmm7`, the callee's parameters and `va_arg`
+  use the vector paths: one XMM register each, or a 16-aligned stack slot. The variadic prologue saves each of
+  `xmm0`-`xmm7` whole (`movupd`, the same 8 bytes as the `movsd` it replaces), since `va_arg` reads all 16 bytes of
+  a binary128 or 16-byte vector slot.
+- **Constants.** A `q`, `Q`, `f128` or `F128` suffix gives a `WF_FLOAT_LIT_FLOAT128` literal, read with glibc's
+  `strtof128` (gated like `strtod`); its `f64_pool` entry indexes `f128_lit_pool`, which only grows, so every copy of
+  the token (macro expansions, preamble snapshots) keeps a valid index. A stringized literal whose spelling was lost is
+  spelled as an exact hexadecimal constant. The constant evaluator has a binary128 class (`WF_FVAL_Q`, exact value in
+  `qv`) and folds file-scope and static initializers in binary128 with the host's `__float128`, so `1.0q / 3` and
+  `0.1q` are gcc's bits. The host arithmetic links libgcc's routines into the drivers; `tools/wavefront/wf_cc_glibc.allow`
+  lists them beside `strtof128`, since they use no glibc state.
+- **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
+  binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
+  lowering then compiles.
+
+The same work fixed three long double paths binary128 shares: an `int` or `double` compound-assigned a long double
+(`d += ld`) read the long double's first bytes as an integer (`wf_emit_assign_wide_cold` now does the operation in the
+wide format and converts back), `++`/`--` on a long double loaded it as a 2-byte integer (`wf_emit_ldouble_incdec_cold`),
+and the value of `a || b` or `a && b` with a long double or `__int128` last operand tested its first bytes.
+
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times
@@ -1519,7 +1570,7 @@ Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-1
 - Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`, which selects clang-only paths the wavefront engine does not implement.
 - The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, sync/atomic, integer-width and supported common predefines) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
 - Compiler-capability macros for unimplemented features stay undefined: `__PRAGMA_REDEFINE_EXTNAME` (the pragma remains refused), `__GCC_ASM_FLAG_OUTPUTS__` and `__GCC_HAVE_DWARF2_CFI_ASM` (inline-asm templates are a closed set), `__STDC_EMBED_*` (no `#embed`), and `__SEG_FS`/`__SEG_GS` (segment asm). `tests/wavefront/values/check.sh` asserts their absence through the wavefront driver, and `wf_opt_test` checks them too.
-- `__PIC__`/`__PIE__`/`__pic__`/`__pie__` and the binary128 `__SIZEOF_FLOAT128__` are omitted: the objects are not PIC, and binary128 is refused ([#5600](https://github.com/buster14a/buster/issues/5600)). Long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`) come from [#5559](https://github.com/buster14a/buster/issues/5559).
+- `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [above](#ieee-binary128-__float128-_float128-5600)); it is seeded after the other predefines, so no baked identifier id moves. Long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`) come from [#5559](https://github.com/buster14a/buster/issues/5559).
 - In the `--wf-opt` optimizing path, baseline SSE macros stay defined for every x86-64 target, while the `k8` tuning macros `__k8__`/`__k8` are undefined for `-march=x86-64-v2`, `v3`, `v4` and `znver5`, as clang's target predefines do.
 
 ## Predefine value fixture

@@ -72,7 +72,7 @@ static inline bool wf_b1d_is_type_kw(uint8_t k)
     return (k >= WF_TOK_KW_VOID && k <= WF_TOK_KW_ENUM) ||
            k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT ||
            (k >= WF_TOK_KW_BOOL && k <= WF_TOK_KW_DOUBLE) ||
-           k == WF_TOK_KW_INT128 || k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_TYPEOF;
+           k == WF_TOK_KW_INT128 || k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_TYPEOF || k == WF_TOK_KW_FLOAT128;
 }
 
 static inline bool wf_b1d_is_decl_spec_kw(uint8_t k)
@@ -80,7 +80,7 @@ static inline bool wf_b1d_is_decl_spec_kw(uint8_t k)
     return (k >= WF_TOK_KW_VOID && k <= WF_TOK_KW_RESTRICT) ||
            (k >= WF_TOK_KW_BOOL && k <= WF_TOK_KW_REGISTER) ||
            (k >= WF_TOK_KW_INT128 && k <= WF_TOK_KW_TYPEOF) ||
-           k == WF_TOK_KW_ATTRIBUTE;
+           k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_FLOAT128;
 }
 
 static bool wf_b1d_is_type_start_tok(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit)
@@ -310,6 +310,13 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         else if (k == WF_TOK_KW_DOUBLE)
         {
             saw_double = true;
+            ds.seen = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_FLOAT128 && !has_explicit_ty)
+        {
+            ds.wf_ty = wf_ty_float128();
+            has_explicit_ty = true;
             ds.seen = true;
             p += 1u;
         }
@@ -1175,6 +1182,10 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                         rel_add[nrel] = 0;
                         nrel += 1u;
                     }
+                }
+                else if (wf_ty_is_float128(wty))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 initializer refused in B1");
                 }
                 else if (wf_ty_is_float(wty) || wf_ty_is_ldouble(wty))
                 {

@@ -4146,7 +4146,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         uint8_t kind = WF_FLOAT_LIT_DOUBLE;
         uint16_t hi = 0u;
         uint32_t parse_end = 0u;
-        wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &parse_end);
+        wf_parse_float_literal(eng, buf, bl, &bits, &kind, &hi, &parse_end);
         if (BUSTER_UNLIKELY(parse_end < flen && wf_imaginary_suffix((const char*)src + off0 + parse_end, flen - parse_end)))
         {
             kinds[i] = WF_TOK_PP_NUMBER;

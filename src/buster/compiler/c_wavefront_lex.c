@@ -365,8 +365,45 @@ static inline bool wf_pp_number_is_imaginary(const uint8_t* text, uint32_t len)
     return result;
 }
 
-static void wf_parse_float_literal(const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind, uint16_t* out_hi,
-                                   uint32_t* out_end_off)
+// Appends a binary128 literal's value to f128_lit_pool and returns its index (#5600).
+BUSTER_WF_COLD
+static uint64_t wf_f128_lit_put_cold(WfEngine* eng, __float128 value)
+{
+    uint64_t result = 0u;
+    if (eng->f128_lit_count == eng->f128_lit_cap)
+    {
+        const uint32_t cap = eng->f128_lit_cap == 0u ? 64u : eng->f128_lit_cap * 2u;
+        __float128* const grown = (__float128*)realloc(eng->f128_lit_pool, (size_t)cap * sizeof(__float128));
+        if (grown != NULL)
+        {
+            eng->f128_lit_pool = grown;
+            eng->f128_lit_cap = cap;
+        }
+    }
+    if (eng->f128_lit_count < eng->f128_lit_cap)
+    {
+        result = eng->f128_lit_count;
+        eng->f128_lit_pool[eng->f128_lit_count] = value;
+        eng->f128_lit_count += 1u;
+    }
+    else
+    {
+        wf_fail_cold(eng, "binary128 literal pool exhausted");
+    }
+    return result;
+}
+
+// Whether a floating constant's spelling ends in a binary128 suffix: GNU `q`/`Q` or TS 18661-3 `f128`/`F128`.
+static inline bool wf_float_suffix_is_f128(const char* text, uint32_t len)
+{
+    const char last = len > 0u ? text[len - 1u] : '\0';
+    return last == 'q' || last == 'Q' ||
+           (len > 4u && (text[len - 4u] == 'f' || text[len - 4u] == 'F') && text[len - 3u] == '1' && text[len - 2u] == '2' &&
+            last == '8');
+}
+
+static void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
+                                   uint16_t* out_hi, uint32_t* out_end_off)
 {
     const char last = len > 0u ? text[len - 1u] : '\0';
     const bool is_ld = last == 'l' || last == 'L';
@@ -375,7 +412,16 @@ static void wf_parse_float_literal(const char* text, uint32_t len, uint64_t* out
     uint64_t bits = 0u;
     uint16_t hi = 0u;
     uint8_t kind = WF_FLOAT_LIT_DOUBLE;
-    if (is_ld)
+    if (BUSTER_UNLIKELY(wf_float_suffix_is_f128(text, len)))
+    {
+        const __float128 qv = strtof128(text, &endp);
+        bits = wf_f128_lit_put_cold(eng, qv);
+        kind = WF_FLOAT_LIT_FLOAT128;
+        // The suffix is part of the constant when the number ends right before it.
+        const uint32_t suffix_len = (last == 'q' || last == 'Q') ? 1u : 4u;
+        endp = endp == text + len - suffix_len ? (char*)text + len : endp;
+    }
+    else if (is_ld)
     {
         const long double lv = strtold(text, &endp);
         wf_ldouble_split(lv, &bits, &hi);
@@ -502,7 +548,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             uint8_t kind = WF_FLOAT_LIT_DOUBLE;
             uint16_t hi = 0u;
             uint32_t end_off = 0u;
-            wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &end_off);
+            wf_parse_float_literal(eng, buf, bl, &bits, &kind, &hi, &end_off);
             if (BUSTER_UNLIKELY(end_off < flen && wf_imaginary_suffix((const char*)p + end_off, flen - end_off)))
             {
                 tile->kind[idx] = WF_TOK_PP_NUMBER;

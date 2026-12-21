@@ -167,8 +167,12 @@
 # vector_divmod.c covers ordinary integer GCC/clang vector division and remainder (#5573): signed and unsigned
 # byte, short, int, long, long long lanes at 8, 16, 32 and 64 bytes, vector by vector, scalar on both sides,
 # compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
-# Unsupported IEEE binary128 spellings __float128 and _Float128 (#5600) are refused with a diagnostic and no
-# object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
+# float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
+# NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
+# compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
+# arguments and results (also on the stack and through va_arg), struct { __float128 } by value and calls to and from
+# the clang-built harness; at every tile target too. float128_gnu.c, compiled by wavefront and by gcc, checks the
+# spellings clang lacks (_Float128, the f128/F128 suffix) and pasted and stringized binary128 tokens.
 # unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 # unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
 # C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
@@ -219,6 +223,7 @@ elide
 esc_range
 expr_depth
 expr_type
+float128
 float_init
 fn_designator
 fold64
@@ -309,6 +314,7 @@ enum_scope
 enum_type
 expr_depth
 expr_type
+float128
 float_init
 fn_designator
 fold64
@@ -1085,65 +1091,23 @@ _Pragma(1) int x;
 int x = 1 _Pragma("pack(1)") + 2;
 int x; _Pragma
 UNITS
-# Unsupported IEEE binary128 spellings (#5600): every active use must fail with a diagnostic and leave no object.
-bin128_refused=0
-bin128_nrefuse=0
-while IFS= read -r body; do
-    bin128_nrefuse=$((bin128_nrefuse + 1))
-    printf '%b\n' "$body" > "$out/bin128_refuse.c"
-    rm -f "$out/bin128_refuse.o"
-    if "$cc" -c -w "$out/bin128_refuse.c" -o "$out/bin128_refuse.o" > "$out/bin128_refuse.txt" 2>&1; then
-        echo "binary128 refusal $bin128_nrefuse compiled, and must fail: $body"
+# IEEE binary128 spellings clang does not accept (#5600): float128_gnu.c, built by wavefront and by gcc, must print
+# the same values.
+if command -v gcc > /dev/null 2>&1; then
+    if ! gcc -std=gnu17 -w "$here/float128_gnu.c" -o "$out/float128_gnu-gcc" ||
+        ! "$out/float128_gnu-gcc" > "$out/float128_gnu-gcc.txt"; then
+        echo "float128_gnu: the gcc build or run failed"
         bad=$((bad + 1))
-    elif ! grep -q 'binary128' "$out/bin128_refuse.txt" || [ -e "$out/bin128_refuse.o" ]; then
-        echo "binary128 refusal $bin128_nrefuse failed without its diagnostic or left an object: $body"
-        cat "$out/bin128_refuse.txt"
+    elif ! "$cc" -c -w "$here/float128_gnu.c" -o "$out/float128_gnu-wf.o" ||
+        ! gcc "$out/float128_gnu-wf.o" -o "$out/float128_gnu-wf" ||
+        ! "$out/float128_gnu-wf" > "$out/float128_gnu-wf.txt"; then
+        echo "float128_gnu: the wavefront build or run failed"
         bad=$((bad + 1))
-    else
-        bin128_refused=$((bin128_refused + 1))
+    elif ! cmp -s "$out/float128_gnu-gcc.txt" "$out/float128_gnu-wf.txt"; then
+        echo "float128_gnu: values differ from gcc's (gcc <, wavefront >):"
+        diff "$out/float128_gnu-gcc.txt" "$out/float128_gnu-wf.txt" | head -20 || true
+        bad=$((bad + 1))
     fi
-done <<'UNITS'
-__float128 q = 1;
-_Float128 r = 2;
-int f(void) { return sizeof(__float128); }
-int f(void) { return sizeof(_Float128); }
-int f(__float128 x);
-int f(_Float128 x);
-typedef __float128 T;
-typedef _Float128 T;
-struct S { __float128 x; };
-struct S { _Float128 x; };
-int f(void) { __float128 x = 1; return (int)x; }
-int f(void) { return (int)(_Float128)2; }
-#define Q __float128\nQ x;
-#define P(a, b) a##b\nint P(__float, 128);
-UNITS
-if [ "$bin128_refused" -ne "$bin128_nrefuse" ]; then bad=$((bad + 1)); fi
-# Naming binary128 in comments, strings, skipped groups, stringizing or unused macro bodies is not a use.
-cat > "$out/bin128_ok.c" <<'EOF'
-#include <stdio.h>
-/* __float128 and _Float128 in comments */
-#define NEVER __float128
-#define NEVER_FN(x) x##_Float128
-#define STR(x) #x
-const char* text = "__float128 _Float128";
-const char* spelled = STR(__float128);
-#if 0
-__float128 hidden;
-_Float128 hidden_too;
-#endif
-int main(void)
-{
-    _Float64 d = 1.5;
-    _Float32 f = 2.5f;
-    printf("%g %g %s %s\n", (double)d, (double)f, text, spelled);
-    return 0;
-}
-EOF
-if ! "$cc" -c -w "$out/bin128_ok.c" -o "$out/bin128_ok.o" > "$out/bin128_ok.txt" 2>&1; then
-    echo "binary128: comments, strings, skipped groups or unused macro bodies were refused"
-    cat "$out/bin128_ok.txt"
-    bad=$((bad + 1))
 fi
 cc_refused=0
 cc_nrefuse=0

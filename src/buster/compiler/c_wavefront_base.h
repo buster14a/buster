@@ -250,6 +250,8 @@ enum WfFloatLitKind
     WF_FLOAT_LIT_DOUBLE = 0u,
     WF_FLOAT_LIT_FLOAT = 1u,
     WF_FLOAT_LIT_LONG_DOUBLE = 2u,
+    // A binary128 literal (`q`, `Q`, `f128` or `F128` suffix, #5600): its f64_pool entry indexes f128_lit_pool.
+    WF_FLOAT_LIT_FLOAT128 = 3u,
 };
 
 // Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
@@ -514,6 +516,36 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_ldouble(void)
 static inline __attribute__((always_inline)) bool wf_ty_is_ldouble(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | 3u)) == (BUSTER_WF_TY_FLOAT | 1u);
+}
+
+// IEEE binary128 (__float128, _Float128) shares long double's 16-byte, 16-aligned storage, so it is long double's
+// encoding with the UNSIGNED bit, which no floating type otherwise sets: every path that only stores, copies, lays out
+// or addresses a long double serves it unchanged (wf_ty_is_ldouble is true for both), a pointer to it keeps the bit as
+// PUNSIGNED, and the paths that compute (arithmetic, comparisons, conversions, calls) test wf_ty_is_float128 first and
+// go through libgcc's soft-float routines and the XMM calling convention instead of x87 (#5600).
+static inline __attribute__((always_inline)) uint32_t wf_ty_float128(void)
+{
+    return 1u | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_float128(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_UNSIGNED | 3u)) ==
+           (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_UNSIGNED | 1u);
+}
+
+// Both long double or both binary128: a value of one needs no conversion to the other's type.
+static inline __attribute__((always_inline)) bool wf_ty_ldouble_same(uint32_t a, uint32_t b)
+{
+    return wf_ty_is_ldouble(a) && wf_ty_is_ldouble(b) &&
+           ((a ^ b) & BUSTER_WF_TY_UNSIGNED) == 0u;
+}
+
+// The 80-bit x87 long double proper, not binary128.
+static inline __attribute__((always_inline)) bool wf_ty_is_x87(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_UNSIGNED | 3u)) ==
+           (BUSTER_WF_TY_FLOAT | 1u);
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_is_float(uint32_t t)
@@ -816,7 +848,7 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, u
     }
     else if (wf_ty_is_ldouble(a) || wf_ty_is_ldouble(b))
     {
-        out = wf_ty_ldouble();
+        out = (wf_ty_is_float128(a) || wf_ty_is_float128(b)) ? wf_ty_float128() : wf_ty_ldouble();
     }
     else if (((a | b) & BUSTER_WF_TY_FLOAT) != 0u)
     {
@@ -2625,6 +2657,11 @@ struct WfEngine
     uint32_t cur_fn_name_id;
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
+    // Values of binary128 literals, append-only so a literal's f64_pool index stays valid in every copy of its token
+    // (macro expansions, preamble snapshots); grown on the first one (#5600).
+    __float128* f128_lit_pool;
+    uint32_t f128_lit_count;
+    uint32_t f128_lit_cap;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
@@ -2642,6 +2679,21 @@ static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
         {
             result = wf_ty_ldouble();
         }
+        else if (kind == WF_FLOAT_LIT_FLOAT128)
+        {
+            result = wf_ty_float128();
+        }
+    }
+    return result;
+}
+
+// The value of a binary128 literal.
+static inline __float128 wf_f64_literal_float128(const WfEngine* eng, uint32_t fid)
+{
+    __float128 result = 0;
+    if (fid < eng->f64_count && eng->f64_kind[fid] == WF_FLOAT_LIT_FLOAT128 && eng->f64_pool[fid] < eng->f128_lit_count)
+    {
+        result = eng->f128_lit_pool[eng->f64_pool[fid]];
     }
     return result;
 }
@@ -2656,6 +2708,13 @@ static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
         if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
         {
             zero = eng->f64_pool[fid] == 0u && eng->f64_ld_hi[fid] == 0u;
+        }
+        else if (kind == WF_FLOAT_LIT_FLOAT128)
+        {
+            const __float128 q = wf_f64_literal_float128(eng, fid);
+            uint64_t w[2];
+            memcpy(w, &q, 16u);
+            zero = (w[0] | w[1]) == 0u;
         }
         else if (kind == WF_FLOAT_LIT_FLOAT)
         {
