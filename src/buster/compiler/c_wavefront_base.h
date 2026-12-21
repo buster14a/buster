@@ -151,6 +151,8 @@ __asm__(
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
+#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
@@ -168,6 +170,8 @@ __asm__(
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
+#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, section(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
@@ -2551,6 +2555,11 @@ struct WfEngine
     uint32_t enum_const_count;
     // Sign and exponent (raw bits 8..9) of each long double floating literal in f64_pool; at the tail after the other cold fields.
     uint16_t* f64_ld_hi;
+    // Current function's implicit `__func__`/`__FUNCTION__`/`__PRETTY_FUNCTION__` array object, created lazily on
+    // first use in the body so functions that never name it emit nothing (at the tail so no hot field moves).
+    uint32_t cur_fn_name_id;
+    uint32_t cur_fn_name_sym;
+    uint32_t cur_fn_name_ty;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

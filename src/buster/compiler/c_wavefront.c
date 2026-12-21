@@ -2115,6 +2115,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->local_scope_depth = 0u;
+    eng->cur_fn_name_id = 0u;
+    eng->cur_fn_name_sym = 0u;
+    eng->cur_fn_name_ty = 0u;
     eng->enum_const_count = 0u;
     if (eng->rodata_used != 0u)
     {
@@ -7030,6 +7033,9 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->local_scope_depth = 0u;
+    eng->cur_fn_name_id = 0u;
+    eng->cur_fn_name_sym = 0u;
+    eng->cur_fn_name_ty = 0u;
     eng->enum_const_count = hwm->enum_const_count;
     eng->lex_pos = 0u;
     eng->raw_bytes_count = 0u;
