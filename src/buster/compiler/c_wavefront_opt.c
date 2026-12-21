@@ -421,6 +421,10 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             wf_pp_undef_id(eng, k8_id);
         }
 
+        // The -O0 engine compiles complex types (#5562); the optimizing path still refuses _Complex and imaginary
+        // constants, so it keeps C17 6.10.8.3's feature macro and <complex.h> users take their fallback.
+        wf_pp_define_cstr_line_cold(eng, "__STDC_NO_COMPLEX__ 1");
+
         typedef struct WfOptIsaMacro WfOptIsaMacro;
         struct WfOptIsaMacro
         {

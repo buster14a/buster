@@ -5910,17 +5910,34 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
     }
     if (is_float)
     {
-        char tmp[96];
-        const uint32_t cl = nlen < 90u ? nlen : 90u;
-        memcpy(tmp, buf, cl);
-        tmp[cl] = '\0';
         uint64_t bits = 0u;
         uint8_t kind = WF_FLOAT_LIT_DOUBLE;
         uint16_t hi = 0u;
         uint32_t consumed = 0u;
-        wf_parse_float_literal(tmp, cl, &bits, &kind, &hi, &consumed);
-        const bool valid_flt_suffix = (consumed == cl) ||
-                                      (consumed + 1u == cl && (tmp[consumed] == 'f' || tmp[consumed] == 'F' || tmp[consumed] == 'l' || tmp[consumed] == 'L'));
+        if (BUSTER_UNLIKELY(nlen > 90u))
+        {
+            wf_parse_float_spelling_cold(buf, nlen, &bits, &kind, &hi, &consumed);
+        }
+        else
+        {
+            char tmp[96];
+            memcpy(tmp, buf, nlen);
+            tmp[nlen] = '\0';
+            wf_parse_float_literal(tmp, nlen, &bits, &kind, &hi, &consumed);
+        }
+        bool flt_malformed = false;
+        bool flt_imaginary = false;
+        if (is_hex)
+        {
+            // A dotted hexadecimal constant needs its p exponent and significand.
+            WfNumDiag error;
+            flt_malformed = wf_num_diagnose_cold(buf, nlen, &error);
+            flt_imaginary = !flt_malformed && wf_pp_number_is_imaginary(buf, nlen);
+        }
+        const bool valid_flt_suffix = !flt_malformed && !flt_imaginary &&
+                                      (consumed == nlen ||
+                                       (consumed + 1u == nlen && (buf[consumed] == 'f' || buf[consumed] == 'F' ||
+                                                                  buf[consumed] == 'l' || buf[consumed] == 'L')));
         if (valid_flt_suffix)
         {
             if (BUSTER_UNLIKELY(eng->f64_count >= BUSTER_WF_MAX_F64_POOL))
@@ -5949,19 +5966,17 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
         }
         else
         {
-            if (!valid_flt_suffix)
-            {
-                t.kind = WF_TOK_PP_NUMBER;
-                t.data = wf_pp_intern_raw(eng, buf, nlen);
-                result = t;
-                done = true;
-            }
+            t.kind = WF_TOK_PP_NUMBER;
+            t.data = wf_pp_intern_raw(eng, buf, nlen);
+            result = t;
+            done = true;
         }
     }
     if (!done)
     {
         uint64_t val = 0u;
         uint32_t i = 0u;
+        bool malformed = false;
         if (is_hex)
         {
             i = 2u;
@@ -5986,6 +6001,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                 }
                 i += 1u;
             }
+            malformed = i == 2u;
         }
         else if (nlen >= 2u && buf[0] == '0' && (buf[1] == 'b' || buf[1] == 'B'))
         {
@@ -5994,6 +6010,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             {
                 val = (val << 1) | (uint64_t)(buf[i++] - '0');
             }
+            malformed = i == 2u;
         }
         else if (nlen >= 2u && buf[0] == '0' && buf[1] >= '0' && buf[1] <= '7')
         {
@@ -6002,6 +6019,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             {
                 val = (val << 3) | (uint64_t)(buf[i++] - '0');
             }
+            malformed = i < nlen && (buf[i] == '8' || buf[i] == '9');
         }
         else
         {
@@ -6009,27 +6027,72 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             {
                 val = val * 10u + (uint64_t)(buf[i++] - '0');
             }
+            malformed = nlen >= 2u && buf[0] == '0' && i > 1u;
         }
+        const uint32_t digits_end = i;
         bool is_u = false;
         uint32_t l_cnt = 0u;
+        uint8_t l_case = 0u;
+        bool l_after_u = false;
+        bool suffix_ok = true;
         bool has_non_suffix = false;
         while (i < nlen)
         {
             const uint8_t c = buf[i++];
             if (c == 'u' || c == 'U')
             {
+                suffix_ok = suffix_ok && !is_u;
                 is_u = true;
             }
             else if (c == 'l' || c == 'L')
             {
-                l_cnt += 1u;
+                if (l_cnt == 0u)
+                {
+                    l_case = c;
+                    l_after_u = is_u;
+                    l_cnt = 1u;
+                }
+                else if (l_cnt == 1u && c == l_case && is_u == l_after_u)
+                {
+                    l_cnt = 2u;
+                }
+                else
+                {
+                    suffix_ok = false;
+                }
             }
             else
             {
                 has_non_suffix = true;
             }
         }
-        if (has_non_suffix)
+        bool bad = malformed || has_non_suffix || !suffix_ok;
+        if (!bad)
+        {
+            bool long_digits = false;
+            if (is_hex)
+            {
+                long_digits = digits_end - 2u > 16u;
+            }
+            else if (nlen >= 2u && buf[0] == '0' && (buf[1] == 'b' || buf[1] == 'B'))
+            {
+                long_digits = digits_end - 2u > 64u;
+            }
+            else if (nlen >= 2u && buf[0] == '0' && buf[1] >= '0' && buf[1] <= '7')
+            {
+                long_digits = digits_end - 1u > 21u;
+            }
+            else
+            {
+                long_digits = digits_end > 19u;
+            }
+            if (long_digits)
+            {
+                WfNumDiag error;
+                bad = wf_num_diagnose_cold(buf, nlen, &error);
+            }
+        }
+        if (bad)
         {
             t.kind = WF_TOK_PP_NUMBER;
             t.data = wf_pp_intern_raw(eng, buf, nlen);
@@ -14860,6 +14923,63 @@ static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out
     return ok;
 }
 
+// The position of the first byte at or after p that is not a line splice (a backslash before LF or CR LF).
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_pp_skip_splices_cold(const uint8_t* src, uint64_t p, uint64_t limit)
+{
+    uint64_t result = p;
+    bool more = true;
+    while (more)
+    {
+        const bool lf = result + 1u < limit && src[result] == '\\' && src[result + 1u] == '\n';
+        const bool crlf = result + 2u < limit && src[result] == '\\' && src[result + 1u] == '\r' && src[result + 2u] == '\n';
+        result += lf ? 2u : crlf ? 3u : 0u;
+        more = lf || crlf;
+    }
+    return result;
+}
+
+// One past the closing quote of the #line filename whose opening quote is at eng->src[soff], or 0 when the string
+// does not close on its logical line: a newline that no backslash splices, or the end of what the source arena
+// holds. A filename left open (`#line 7 "\\` at the end of the file) was scanned to the arena's capacity, through
+// bytes past the unit; in an engine reused across units those held an earlier unit's text, and the decode into the
+// arena then overlapped its own source (the libFuzzer campaign of #5761's merge-queue run). Clang refuses it with this
+// diagnostic.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_pp_line_string_end_cold(const WfEngine* eng, uint64_t soff)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t limit = eng->src_arena_used;
+    uint64_t result = 0u;
+    bool stop = false;
+    uint64_t p = soff + 1u;
+    while (!stop)
+    {
+        p = wf_pp_skip_splices_cold(src, p, limit);
+        const uint8_t c = p < limit ? src[p] : (uint8_t)'\n';
+        if (c == '"')
+        {
+            result = p + 1u;
+            stop = true;
+        }
+        else if (c == '\n')
+        {
+            stop = true;
+        }
+        else if (c == '\\')
+        {
+            // An escape takes the next byte after any splices, which cannot be a newline: a backslash before one
+            // splices it.
+            p = wf_pp_skip_splices_cold(src, p + 1u, limit) + 1u;
+        }
+        else
+        {
+            p += 1u;
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 {
@@ -14886,8 +15006,12 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         if (ne >= 2u && exp[1].kind == WF_TOK_STR)
         {
             const uint32_t soff = exp[1].data;
-            const uint64_t send = wf_scan_string(eng->src, soff, eng->src_arena_cap);
-            if (send >= soff + 2u)
+            const uint64_t send = wf_pp_line_string_end_cold(eng, soff);
+            if (send == 0u)
+            {
+                wf_fail_cold(eng, "invalid filename for #line directive");
+            }
+            else if (send >= soff + 2u)
             {
                 const uint8_t* const sp = eng->src + soff + 1u;
                 const uint32_t slen = (uint32_t)(send - soff - 2u);
@@ -15416,10 +15540,18 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             else if (k == WF_TOK_PP_NUMBER)
             {
                 const uint32_t d = fin[i].data;
-                if (d != 0u && d < BUSTER_WF_MAX_IDENTS &&
-                    wf_pp_number_is_imaginary(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]))
+                if (d != 0u && d < BUSTER_WF_MAX_IDENTS && d <= eng->ident_count)
                 {
-                    wf_fail_cold(eng, "imaginary constants are not supported");
+                    const uint8_t* const text = wf_ident_ptr(eng, d);
+                    const uint32_t len = (uint32_t)eng->ident_str_len[d];
+                    if (!wf_diagnose_numeric_cold(eng, text, len) && wf_pp_number_is_imaginary(text, len))
+                    {
+                        wf_fail_cold(eng, "imaginary constants are not supported");
+                    }
+                }
+                else
+                {
+                    wf_fail_cold(eng, "invalid numeric constant");
                 }
             }
             // Any remaining identifier (undefined macro) evaluates to 0 per C17 6.10.1!
@@ -15913,10 +16045,18 @@ static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfI
     }
     else if (k == WF_TOK_PP_NUMBER)
     {
-        if (d != 0u && d < BUSTER_WF_MAX_IDENTS &&
-            wf_pp_number_is_imaginary(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]))
+        if (d != 0u && d < BUSTER_WF_MAX_IDENTS && d <= eng->ident_count)
         {
-            wf_fail_cold(eng, "imaginary constants are not supported");
+            const uint8_t* const text = wf_ident_ptr(eng, d);
+            const uint32_t len = (uint32_t)eng->ident_str_len[d];
+            if (!wf_diagnose_numeric_cold(eng, text, len) && wf_pp_number_is_imaginary(text, len))
+            {
+                wf_fail_cold(eng, "imaginary constants are not supported");
+            }
+        }
+        else
+        {
+            wf_fail_cold(eng, "invalid numeric constant");
         }
         ok = false;
     }
@@ -25154,6 +25294,22 @@ static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
     }
 }
 
+// GNU `__auto_type` (#5576): a built-in typedef name at its fixed identifier id, whose marker type the type parsers
+// replace with the initializer's type. The baked tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_pp_seed_auto_type_cold(WfEngine* eng)
+{
+    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)"__auto_type", 11u);
+    if (id != BUSTER_WF_AUTO_TYPE_KW_ID)
+    {
+        wf_fail_cold(eng, "__auto_type is not at its fixed identifier id");
+    }
+    else
+    {
+        wf_set_bind(eng, id, wf_bind_sym(WF_SYM_TYPEDEF, BUSTER_WF_TY_AUTO_MARK));
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
 {
@@ -25464,8 +25620,9 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"asm", 3u);
     wf_pp_materialize_all_lazy_cold(eng);
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"_Atomic", 7u);
-    // C17 6.10.8.3: complex types are conditional; this engine refuses _Complex and imaginary constants (#5562).
-    wf_pp_define_cstr_line_cold(eng, "__STDC_NO_COMPLEX__ 1");
+    // The -O0 engine compiles complex types and leaves C17 6.10.8.3's __STDC_NO_COMPLEX__ undefined (#5562); the name
+    // keeps its identifier id so the fixed ids after it (__auto_type's) don't move, and --wf-opt defines it.
+    (void)wf_pp_intern_raw(eng, (const uint8_t*)"__STDC_NO_COMPLEX__", 19u);
     // Ordinary floating-point and x86-64 target predefines (#5611), defined after the fixed asm/_Atomic ids.
     static const char* const target_predefs[] = {
         "__FLT_DECIMAL_DIG__ 9",
@@ -25513,6 +25670,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
     }
     wf_pp_materialize_all_lazy_cold(eng);
+    wf_pp_seed_auto_type_cold(eng);
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED

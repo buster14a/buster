@@ -317,7 +317,7 @@ static double wf_parse_double(const char* text, char** end)
 }
 
 // Whether a literal's suffix is an imaginary-constant suffix: one i/I/j/J, optionally with one f/F/l/L in either order.
-// The engine defines __STDC_NO_COMPLEX__ and refuses such constants when they survive preprocessing (#5562).
+// Such a constant stays a pp-number token, which lowering turns into a complex value (#5562).
 static inline bool wf_imaginary_suffix(const char* text, uint32_t len)
 {
     bool imaginary = false;
@@ -365,6 +365,348 @@ static inline bool wf_pp_number_is_imaginary(const uint8_t* text, uint32_t len)
     return result;
 }
 
+// The first error clang reports for a C17 numeric constant, as its NumericLiteralParser reads one: radix, digits,
+// a period and exponent, then the integer or floating suffix. The check is cold and runs only for a constant whose
+// shape is already being rejected or deferred as WF_TOK_PP_NUMBER; a well-formed constant on a fast path pays nothing.
+typedef enum WfNumDiagKind
+{
+    WF_NUM_DIAG_NONE,
+    WF_NUM_DIAG_EXPONENT,
+    WF_NUM_DIAG_DIGIT,
+    WF_NUM_DIAG_SUFFIX,
+    WF_NUM_DIAG_HEX_EXPONENT,
+    WF_NUM_DIAG_HEX_SIGNIFICAND,
+    WF_NUM_DIAG_TOO_LARGE,
+} WfNumDiagKind;
+
+typedef struct WfNumDiag WfNumDiag;
+struct WfNumDiag
+{
+    uint32_t offset;
+    uint8_t kind;
+    uint8_t character;
+    uint8_t radix;
+    bool floating;
+};
+
+typedef struct WfNumScan WfNumScan;
+struct WfNumScan
+{
+    const uint8_t* bytes;
+    uint32_t length;
+    uint32_t at;
+    WfNumDiag error;
+};
+
+static inline uint8_t wf_num_byte(const WfNumScan* scan, uint32_t at)
+{
+    return at < scan->length ? scan->bytes[at] : 0u;
+}
+
+static inline bool wf_num_digit(uint8_t c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static inline bool wf_num_hex_digit(uint8_t c)
+{
+    return wf_num_digit(c) || ((c | 32u) >= 'a' && (c | 32u) <= 'f');
+}
+
+static void wf_num_scan_error(WfNumScan* scan, uint8_t kind, uint32_t offset)
+{
+    if (scan->error.kind == WF_NUM_DIAG_NONE)
+    {
+        scan->error.kind = kind;
+        scan->error.offset = offset;
+    }
+}
+
+static uint32_t wf_num_skip_digits(const WfNumScan* scan, uint32_t at, uint32_t radix)
+{
+    uint32_t i = at;
+    bool digit = true;
+    while (i < scan->length && digit)
+    {
+        const uint8_t c = scan->bytes[i];
+        digit = radix == 16u ? wf_num_hex_digit(c) : (c >= '0' && c < (uint8_t)('0' + radix));
+        i += digit ? 1u : 0u;
+    }
+    return i;
+}
+
+static bool wf_num_has_digits(uint32_t from, uint32_t to)
+{
+    return from < to;
+}
+
+// A decimal or octal constant's rest from a digit outside its radix: a hexadecimal digit is a wrong digit, while a
+// period or decimal exponent makes a decimal floating constant.
+static void wf_num_decimal_or_octal(WfNumScan* scan, uint32_t* radix, bool* saw_period, bool* saw_exponent)
+{
+    const uint8_t c = wf_num_byte(scan, scan->at);
+    if (wf_num_hex_digit(c) && (c | 32u) != 'e')
+    {
+        wf_num_scan_error(scan, WF_NUM_DIAG_DIGIT, scan->at);
+        scan->error.character = c;
+        scan->error.radix = (uint8_t)*radix;
+    }
+    else
+    {
+        if (c == '.')
+        {
+            scan->at += 1u;
+            *radix = 10u;
+            *saw_period = true;
+            scan->at = wf_num_skip_digits(scan, scan->at, 10u);
+        }
+        if ((wf_num_byte(scan, scan->at) | 32u) == 'e')
+        {
+            const uint32_t exponent = scan->at;
+            scan->at += 1u;
+            *radix = 10u;
+            *saw_exponent = true;
+            const uint8_t sign = wf_num_byte(scan, scan->at);
+            scan->at += (sign == '+' || sign == '-') ? 1u : 0u;
+            const uint32_t digits = wf_num_skip_digits(scan, scan->at, 10u);
+            if (wf_num_has_digits(scan->at, digits))
+            {
+                scan->at = digits;
+            }
+            else
+            {
+                wf_num_scan_error(scan, WF_NUM_DIAG_EXPONENT, exponent);
+            }
+        }
+    }
+}
+
+// A constant starting with 0: hexadecimal, binary, or octal, which a period or decimal exponent makes decimal.
+static void wf_num_zero(WfNumScan* scan, uint32_t* radix, bool* saw_period, bool* saw_exponent)
+{
+    scan->at = 1u;
+    const uint8_t c1 = (uint8_t)(wf_num_byte(scan, 1u) | 32u);
+    const uint8_t c2 = wf_num_byte(scan, 2u);
+    if (c1 == 'x' && (wf_num_hex_digit(c2) || c2 == '.'))
+    {
+        *radix = 16u;
+        scan->at = wf_num_skip_digits(scan, 2u, 16u);
+        bool significand = wf_num_has_digits(2u, scan->at);
+        if (wf_num_byte(scan, scan->at) == '.')
+        {
+            scan->at += 1u;
+            *saw_period = true;
+            const uint32_t fraction = scan->at;
+            scan->at = wf_num_skip_digits(scan, fraction, 16u);
+            significand = significand || wf_num_has_digits(fraction, scan->at);
+        }
+        if (!significand)
+        {
+            wf_num_scan_error(scan, WF_NUM_DIAG_HEX_SIGNIFICAND, scan->at);
+        }
+        else if ((wf_num_byte(scan, scan->at) | 32u) == 'p')
+        {
+            const uint32_t exponent = scan->at;
+            scan->at += 1u;
+            *saw_exponent = true;
+            const uint8_t sign = wf_num_byte(scan, scan->at);
+            scan->at += (sign == '+' || sign == '-') ? 1u : 0u;
+            const uint32_t end = wf_num_skip_digits(scan, scan->at, 10u);
+            if (!wf_num_has_digits(scan->at, end))
+            {
+                wf_num_scan_error(scan, WF_NUM_DIAG_EXPONENT, exponent);
+            }
+            else
+            {
+                scan->at = end;
+            }
+        }
+        else if (*saw_period)
+        {
+            wf_num_scan_error(scan, WF_NUM_DIAG_HEX_EXPONENT, scan->at);
+        }
+    }
+    else if (c1 == 'b' && (c2 == '0' || c2 == '1'))
+    {
+        *radix = 2u;
+        scan->at = wf_num_skip_digits(scan, 2u, 2u);
+        const uint8_t c = wf_num_byte(scan, scan->at);
+        if (scan->at != scan->length && wf_num_hex_digit(c))
+        {
+            wf_num_scan_error(scan, WF_NUM_DIAG_DIGIT, scan->at);
+            scan->error.character = c;
+            scan->error.radix = 2u;
+        }
+    }
+    else
+    {
+        *radix = 8u;
+        scan->at = wf_num_skip_digits(scan, 1u, 8u);
+        if (scan->at != scan->length)
+        {
+            // A decimal digit past the octal ones goes on as a decimal floating constant's if a period or exponent
+            // follows them.
+            if (wf_num_digit(wf_num_byte(scan, scan->at)))
+            {
+                const uint32_t end = wf_num_skip_digits(scan, scan->at, 10u);
+                const uint8_t after = wf_num_byte(scan, end);
+                scan->at = after == '.' || (after | 32u) == 'e' ? end : scan->at;
+                *radix = after == '.' || (after | 32u) == 'e' ? 10u : *radix;
+            }
+            wf_num_decimal_or_octal(scan, radix, saw_period, saw_exponent);
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDiag* diagnostic)
+{
+    WfNumScan scan;
+    scan.bytes = bytes;
+    scan.length = length;
+    scan.at = 0u;
+    scan.error.offset = 0u;
+    scan.error.kind = WF_NUM_DIAG_NONE;
+    scan.error.character = 0u;
+    scan.error.radix = 10u;
+    scan.error.floating = false;
+    uint32_t radix = 10u;
+    bool saw_period = false;
+    bool saw_exponent = false;
+    if (length != 0u && bytes[0] == '0')
+    {
+        wf_num_zero(&scan, &radix, &saw_period, &saw_exponent);
+    }
+    else
+    {
+        scan.at = wf_num_skip_digits(&scan, 0u, 10u);
+        if (scan.at != length)
+        {
+            wf_num_decimal_or_octal(&scan, &radix, &saw_period, &saw_exponent);
+        }
+    }
+    const uint32_t digits_end = scan.at;
+    const bool floating = saw_period || saw_exponent;
+    bool size = false;
+    bool is_unsigned = false;
+    bool imaginary = false;
+    bool reading = scan.error.kind == WF_NUM_DIAG_NONE;
+    while (reading && scan.at < length)
+    {
+        const uint8_t c = bytes[scan.at];
+        const uint8_t lower = (uint8_t)(c | 32u);
+        uint32_t step = 0u;
+        if (lower == 'f' && floating && !size)
+        {
+            step = 1u;
+            size = true;
+        }
+        else if (lower == 'u' && !floating && !is_unsigned)
+        {
+            step = 1u;
+            is_unsigned = true;
+        }
+        else if (lower == 'l' && !size && !(floating && scan.at + 1u < length && bytes[scan.at + 1u] == c))
+        {
+            step = scan.at + 1u < length && bytes[scan.at + 1u] == c ? 2u : 1u;
+            size = true;
+        }
+        else if ((lower == 'i' || lower == 'j') && !imaginary)
+        {
+            step = 1u;
+            imaginary = true;
+        }
+        reading = step != 0u;
+        scan.at += step;
+    }
+    if (scan.error.kind == WF_NUM_DIAG_NONE && scan.at != length)
+    {
+        wf_num_scan_error(&scan, WF_NUM_DIAG_SUFFIX, digits_end);
+        scan.error.floating = floating;
+    }
+    else if (scan.error.kind == WF_NUM_DIAG_NONE && !floating)
+    {
+        // Past 64 bits no integer type holds it (clang's integer literals are no wider than unsigned long long).
+        const uint32_t first = radix == 16u || radix == 2u ? 2u : 0u;
+        uint64_t value = 0u;
+        bool fits = true;
+        for (uint32_t i = first; i < digits_end; i += 1u)
+        {
+            const uint8_t c = bytes[i];
+            const uint32_t digit = wf_num_digit(c) ? (uint32_t)(c - '0') : (uint32_t)((c | 32u) - 'a' + 10u);
+            fits = fits && (digit >= radix || value <= (UINT64_MAX - digit) / radix);
+            value = digit < radix ? value * radix + digit : value;
+        }
+        if (!fits)
+        {
+            wf_num_scan_error(&scan, WF_NUM_DIAG_TOO_LARGE, 0u);
+        }
+    }
+    *diagnostic = scan.error;
+    return scan.error.kind != WF_NUM_DIAG_NONE;
+}
+
+BUSTER_WF_COLD
+static void wf_num_diag_fail_cold(WfEngine* eng, const uint8_t* bytes, uint32_t length, const WfNumDiag* error)
+{
+    char* const out = eng->fail_text;
+    const uint32_t cap = (uint32_t)sizeof(eng->fail_text);
+    const char* reason = "invalid numeric constant";
+    if (error->kind == WF_NUM_DIAG_EXPONENT)
+    {
+        reason = "exponent has no digits";
+    }
+    else if (error->kind == WF_NUM_DIAG_HEX_EXPONENT)
+    {
+        reason = "hexadecimal floating constant requires an exponent";
+    }
+    else if (error->kind == WF_NUM_DIAG_HEX_SIGNIFICAND)
+    {
+        reason = "hexadecimal floating constant requires a significand";
+    }
+    else if (error->kind == WF_NUM_DIAG_TOO_LARGE)
+    {
+        reason = "integer literal is too large to be represented in any integer type";
+    }
+    else if (error->kind == WF_NUM_DIAG_DIGIT)
+    {
+        const char* const radix = error->radix == 2u ? "binary" : (error->radix == 8u ? "octal" : "decimal");
+        uint32_t used = wf_str_put(out, cap, 0u, "invalid digit '", (uint32_t)(sizeof("invalid digit '") - 1u));
+        const char character = (char)error->character;
+        used = wf_str_put(out, cap, used, &character, 1u);
+        used = wf_str_put(out, cap, used, "' in ", (uint32_t)(sizeof("' in ") - 1u));
+        used = wf_str_put(out, cap, used, radix, (uint32_t)strlen(radix));
+        (void)wf_str_put(out, cap, used, " constant", (uint32_t)(sizeof(" constant") - 1u));
+        reason = out;
+    }
+    else if (error->kind == WF_NUM_DIAG_SUFFIX)
+    {
+        const uint32_t start = error->offset < length ? error->offset : length;
+        uint32_t used = wf_str_put(out, cap, 0u, "invalid suffix '", (uint32_t)(sizeof("invalid suffix '") - 1u));
+        used = wf_str_put(out, cap, used, (const char*)bytes + start, length - start);
+        used = wf_str_put(out, cap, used, "' on ", (uint32_t)(sizeof("' on ") - 1u));
+        const char* const kind = error->floating ? "floating" : "integer";
+        used = wf_str_put(out, cap, used, kind, (uint32_t)strlen(kind));
+        (void)wf_str_put(out, cap, used, " constant", (uint32_t)(sizeof(" constant") - 1u));
+        reason = out;
+    }
+    wf_fail_cold(eng, reason);
+}
+
+// Diagnoses a malformed numeric constant spelling when it becomes a token. False if the spelling is a well-formed
+// constant (including a valid imaginary one, which lowering turns into a complex value, #5562).
+BUSTER_WF_COLD
+static bool wf_diagnose_numeric_cold(WfEngine* eng, const uint8_t* bytes, uint32_t length)
+{
+    WfNumDiag error;
+    const bool bad = wf_num_diagnose_cold(bytes, length, &error);
+    if (bad)
+    {
+        wf_num_diag_fail_cold(eng, bytes, length, &error);
+    }
+    return bad;
+}
+
 static void wf_parse_float_literal(const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind, uint16_t* out_hi,
                                    uint32_t* out_end_off)
 {
@@ -403,6 +745,31 @@ static void wf_parse_float_literal(const char* text, uint32_t len, uint64_t* out
     *out_end_off = endp != NULL ? (uint32_t)(endp - text) : 0u;
 }
 
+// Decimal and hexadecimal floating constants longer than the hot prefix parse in a cold copy of their whole
+// spelling. C17 places no 60-byte cap on a floating constant; a long exponent or suffix must keep its value and type.
+#define BUSTER_WF_FLOAT_SPELLING_MAX 4095u
+BUSTER_WF_COLD
+static void wf_parse_float_spelling_cold(const uint8_t* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
+                                         uint16_t* out_hi, uint32_t* out_end_off)
+{
+    char copy[BUSTER_WF_FLOAT_SPELLING_MAX + 1u];
+    const uint32_t n = len <= BUSTER_WF_FLOAT_SPELLING_MAX ? len : BUSTER_WF_FLOAT_SPELLING_MAX;
+    memcpy(copy, text, n);
+    copy[n] = '\0';
+    if (len <= BUSTER_WF_FLOAT_SPELLING_MAX)
+    {
+        wf_parse_float_literal(copy, len, out_bits, out_kind, out_hi, out_end_off);
+    }
+    else
+    {
+        // A spelling past the standard logical-line limit is never certified from a truncated copy.
+        *out_bits = 0u;
+        *out_kind = WF_FLOAT_LIT_DOUBLE;
+        *out_hi = 0u;
+        *out_end_off = 0u;
+    }
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
@@ -413,6 +780,8 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
         uint32_t i = 0u;
         bool is_hex = false;
         bool is_oct_bin = false;
+        bool malformed = false;
+        bool leading_zero_digits = false;
         if (len >= 2u && p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
         {
             is_hex = true;
@@ -425,6 +794,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                 }
                 val = (val << 4) | (uint64_t)(d - 1u);
             }
+            malformed = i == 2u;
         }
         else if (len >= 2u && p[0] == '0' && (p[1] == 'b' || p[1] == 'B'))
         {
@@ -440,6 +810,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                     break;
                 }
             }
+            malformed = i == 2u;
         }
         else if (len >= 2u && p[0] == '0' && p[1] >= '0' && p[1] <= '7')
         {
@@ -454,6 +825,25 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                 else
                 {
                     break;
+                }
+            }
+            if (i < len && (p[i] == '8' || p[i] == '9'))
+            {
+                // A leading-zero spelling with 8 or 9 is invalid octal unless a decimal exponent follows the decimal
+                // digit run, which makes it a legacy decimal floating constant (`078e1`).
+                uint32_t j = i;
+                while (j < len && p[j] >= '0' && p[j] <= '9')
+                {
+                    j += 1u;
+                }
+                if (j < len && (p[j] == 'e' || p[j] == 'E'))
+                {
+                    i = j;
+                }
+                else
+                {
+                    malformed = true;
+                    i = j;
                 }
             }
         }
@@ -471,6 +861,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                     break;
                 }
             }
+            leading_zero_digits = len >= 2u && p[0] == '0' && i > 1u;
         }
 
         // Scientific float literal without decimal point (e.g. 1e10, 1e-5, 1e5f, 0x1p3, 0x1p-3):
@@ -494,16 +885,37 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                 tile->saw_float = true;
                 tile->exp_hole = true;
             }
-            char buf[64];
-            const uint32_t bl = flen < 60u ? flen : 60u;
-            memcpy(buf, p, bl);
-            buf[bl] = '\0';
             uint64_t bits = 0u;
             uint8_t kind = WF_FLOAT_LIT_DOUBLE;
             uint16_t hi = 0u;
             uint32_t end_off = 0u;
-            wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &end_off);
-            if (BUSTER_UNLIKELY(end_off < flen && wf_imaginary_suffix((const char*)p + end_off, flen - end_off)))
+            if (BUSTER_UNLIKELY(flen > 60u))
+            {
+                wf_parse_float_spelling_cold(p, flen, &bits, &kind, &hi, &end_off);
+            }
+            else
+            {
+                char buf[64];
+                memcpy(buf, p, flen);
+                buf[flen] = '\0';
+                wf_parse_float_literal(buf, flen, &bits, &kind, &hi, &end_off);
+            }
+            bool valid = end_off == flen;
+            bool imaginary = false;
+            if (!valid && end_off < flen)
+            {
+                const uint32_t rem = flen - end_off;
+                const uint8_t sc = p[end_off];
+                if (rem == 1u && (sc == 'f' || sc == 'F' || sc == 'l' || sc == 'L'))
+                {
+                    valid = true;
+                }
+                else if (wf_imaginary_suffix((const char*)p + end_off, rem))
+                {
+                    imaginary = true;
+                }
+            }
+            if (imaginary || !valid)
             {
                 tile->kind[idx] = WF_TOK_PP_NUMBER;
                 tile->data[idx] = wf_intern_one(eng, p, flen, NULL);
@@ -526,26 +938,72 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
         }
         else
         {
+            malformed = malformed || leading_zero_digits;
+            const uint32_t digits_end = i;
             bool has_u = false;
             uint32_t l_cnt = 0u;
+            uint8_t l_case = 0u;
+            bool l_after_u = false;
+            bool suffix_ok = true;
             bool has_non_suffix = false;
             for (; i < len; i += 1u)
             {
                 const uint8_t c = p[i];
                 if (c == 'u' || c == 'U')
                 {
+                    suffix_ok = suffix_ok && !has_u;
                     has_u = true;
                 }
                 else if (c == 'l' || c == 'L')
                 {
-                    l_cnt += 1u;
+                    if (l_cnt == 0u)
+                    {
+                        l_case = c;
+                        l_after_u = has_u;
+                        l_cnt = 1u;
+                    }
+                    else if (l_cnt == 1u && c == l_case && has_u == l_after_u)
+                    {
+                        l_cnt = 2u;
+                    }
+                    else
+                    {
+                        suffix_ok = false;
+                    }
                 }
                 else
                 {
                     has_non_suffix = true;
                 }
             }
-            if (has_non_suffix)
+            bool bad = malformed || has_non_suffix || !suffix_ok;
+            if (!bad)
+            {
+                // Only a constant long enough to pass 2^64 can be too large; check its full spelling cold.
+                bool long_digits = false;
+                if (is_hex)
+                {
+                    long_digits = digits_end - 2u > 16u;
+                }
+                else if (is_oct_bin && len >= 2u && (p[1] == 'b' || p[1] == 'B'))
+                {
+                    long_digits = digits_end - 2u > 64u;
+                }
+                else if (is_oct_bin)
+                {
+                    long_digits = digits_end - 1u > 21u;
+                }
+                else
+                {
+                    long_digits = digits_end > 19u;
+                }
+                if (long_digits)
+                {
+                    WfNumDiag error;
+                    bad = wf_num_diagnose_cold(p, len, &error);
+                }
+            }
+            if (bad)
             {
                 tile->kind[idx] = WF_TOK_PP_NUMBER;
                 tile->data[idx] = wf_intern_one(eng, p, len, NULL);
