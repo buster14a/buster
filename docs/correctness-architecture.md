@@ -40,8 +40,8 @@ Every cost of a check that does not exist yet is an estimate, marked *planned*, 
   that ORs its verdict into one word, or it is not inline.
 - **Offline, spend where the defects are.** Bounded-exhaustive generators over the lowering's own dispatch space
   (operator, type, operand form, pending depth), an initializer generator whose oracle is clang's `.data` bytes,
-  byte-exact metamorphic relations that need no execution, a registry of limits with boundary programs, and a
-  self-hosting ladder whose first rung holds today.
+  metamorphic relations judged by run-time equivalence, byte-stability relations as determinism signals, a registry
+  of limits with boundary programs, and a self-hosting ladder whose first rung holds today.
 
 ## Where the defects are
 
@@ -159,7 +159,9 @@ Its output is about 343 K physical mops (the 5,486,097-byte `WFMOP1` dump at 16 
 | Step | Kind | Certificate and its check | Inline | Offline qualification |
 | --- | --- | --- | --- | --- |
 | B1, tokens to SSA IR | Meaning | None; `wf_opt_verify` checks form, not meaning | Structural verifier if within allowance | Interpreter against `.expected`; external compilers. `-O0` against `-O1` is blind here: both share the lowerer's typing |
-| Dominators, loops, SCCs | Checkable | Immediate-dominator array; each block's immediate dominator is an ancestor of every predecessor (one pass by Euler-tour numbers), and any array that passes claims only true dominance | Yes | |
+| Dominance facts | Checkable | A tree over the reachable blocks, rooted at entry, in which each block's parent is an ancestor of every predecessor (one pass by Euler-tour numbers). It proves that every ancestor in the tree dominates; it does not prove the parent is the *immediate* dominator ([below](#what-the-dominance-certificate-proves)) | Yes, for consumers that act only on "a dominates b" | |
+| Immediate dominators | Checkable | The same tree with a low-high order of it; one pass over the edges confirms the order, and a tree with both is the dominator tree | Yes if the order's cost is within the allowance, *planned* | The verifier's own dominators, kept as the reference |
+| Loops, acyclicity | Checkable | The claimed back edges and a numbering of the blocks; every other edge goes forward in the numbering, and each back edge's target is a tree ancestor of its source | Yes | The independent SCC check that exists |
 | Liveness and DCE (`K-LiveDCE`) | Checkable | Live bits; closure (a live row's operands are live, a block's live-in covers its successors' needs): any closed set is safe | Yes, *planned* 8 instructions a row | Least-fixed-point exactness stays offline: it is quality, not safety |
 | Value numbering ([#5694](https://github.com/buster14a/buster/issues/5694)) | Checkable | A number per row; a row and its leader have the same opcode and operands of equal numbers (phis only within one block), the leader dominates, memory epochs match | Yes, and required: random-evaluation signatures are a filter, and only this check makes a merge sound | |
 | Known bits and ranges | Checkable | The facts; each row's transfer of its operands' facts is within its own fact | Yes | Transfer functions enumerated at 8 bits against the interpreter |
@@ -178,6 +180,26 @@ Its output is about 343 K physical mops (the 5,486,097-byte `WFMOP1` dump at 16 
 | Alias reasoning (TBAA, `restrict`, address-taken) | Meaning | | Nothing | An alias-assumption build that checks each asserted no-alias pair at run time on the corpora |
 | Inlining by token replay (B3) | Meaning | None: there is no callee IR instance to compare | Nothing | Inline on against off; per-call-site bisection; interpreter before and after |
 | TU IPA (dead internals, `pure`, `noreturn`) | Checkable | The summaries; each is inductive over the call graph, with fallback functions' references counted | Yes | |
+
+#### What the dominance certificate proves
+
+The parent-is-an-ancestor-of-every-predecessor rule accepts trees that are not the dominator tree: a tree that makes
+entry the parent of every block passes it, for a straight-line chain too. What a passing tree does establish is that
+each of its ancestor relations is a true dominance (its ancestor sets are below the greatest solution of the dominance
+equations), given that the checker also confirms the array is a tree rooted at entry that contains every reachable
+block. So the rule is enough for a consumer that acts only when dominance is *claimed*, and wrong for one that acts on
+its absence or on immediacy:
+
+| Consumer | Needs | Certificate |
+| --- | --- | --- |
+| A definition dominates its use; a value-numbering leader dominates the merged row; a hoisted row's operands are defined outside the loop | "a dominates b" claimed | The tree with the predecessor rule |
+| Dominance frontiers and phi placement; any pass that reads `idom` as the nearest dominator | Immediacy | The tree with a low-high order: a preorder in which each block either has its parent as a predecessor, or has one predecessor before it and one after it that is not its descendant. A tree with the predecessor rule and such an order is the dominator tree (Georgiadis and Tarjan), and the order is checked in one pass over the edges |
+| The acyclic fast path; loop transforms that must see every loop | No cycle is missed | The back-edge set and numbering of the loops row: if every edge outside the claimed set goes forward, every cycle contains a claimed back edge. A backward edge whose target the tree does not show as a dominator of its source fails the certificate, and the function falls back |
+
+A weak tree therefore costs optimizations and never soundness, provided no consumer of the first certificate reads
+more from it than the first row says; the checker's interface gives those consumers an `ancestor(a, b)` query and no
+`idom`. Producing the low-high order is extra work for the builder and is unpriced: if it does not fit the allowance,
+immediate dominators are qualified offline against the verifier's own.
 
 **The planned price.** Liveness 2.3 M instructions, cover 2.8 M, allocation 6.9 M, edges and the rest under 1 M:
 about 12 M instructions, **2.3 M cycles, 4.7% of B2's 48.16 M** and 2.6% of #5520's `-O1` hypothesis of 88.72 M.
@@ -266,10 +288,19 @@ and promotion tables against clang's `_Generic` (the 20 × 20 check of
 matcher patterns and rewrite rules against the interpreter. A receipt binds the result to the table's hash, so a
 changed table without a new receipt fails.
 
-**Differential, with two external oracles.** clang and gcc, each at `-O0` and `-O2`, on programs free of undefined
-behaviour (filtered by clang's sanitizers, MemorySanitizer included). Where the two disagree the behaviour is
-implementation-defined or the program is wrong, and it is set aside with the reason. `-O0` against the optimizing
-path qualifies the middle and back end only.
+**Differential, with two external oracles.** clang and gcc, each at `-O0` and `-O2`. Generators build programs to be
+defined by construction; clang's sanitizers (MemorySanitizer included) then remove some undefined programs, and a
+clean run is a filter, not a proof that a program is defined. A disagreement between the oracles, or between both and
+Buster, goes into one of three bins, and only the first two close it:
+
+| Bin | What puts a case there | What happens to it |
+| --- | --- | --- |
+| Documented implementation choice | The C17 clause or the ABI document that leaves the behaviour to the implementation, cited | Buster's expected result is set from the cited text and the choice it documents |
+| Invalid fixture | The undefined behaviour or constraint violation is shown in the program, not inferred from a sanitizer's silence | The program is fixed or removed, with the generator's rule that produced it |
+| Unresolved oracle disagreement | Everything else, including a suspected defect in a reference compiler | Kept in a triage list with an owner and a date, reported in every run, and counted against the suite's completeness |
+
+A reference compiler can be wrong on defined code, so agreement with one oracle against the other settles nothing by
+itself; the C17 text does. `-O0` against the optimizing path qualifies the middle and back end only.
 
 **Generated programs, aimed.** Written in C under `tools/wavefront/`:
 
@@ -277,7 +308,7 @@ path qualifies the middle and back end only.
 | --- | --- | --- | --- |
 | Expressions | Operator × type × type × operand form (immediate, home, frame, global, member, temporary) × pending depth 0 to 9, bounded-exhaustive | clang and gcc values | Wrong value |
 | ABI | Argument and result classes × counts, structs by value, variadics, narrow results, prototypes absent | 3 × 3 callers and callees among Buster, clang, gcc | Wrong value |
-| Initializers | Brace elision, designators, anonymous members, string forms, address constants, to a bounded depth | The symbol's bytes in clang's object; no execution | Static initializer |
+| Initializers | Brace elision, designators, anonymous members, string forms, address constants, to a bounded depth | The symbol's bytes and relocations in clang's and gcc's objects; no execution | Static initializer |
 | Layout | Records with packing, alignment, bit-fields crossing units | Sizes and offsets printed at run time (`_Static_assert` proves nothing until #5564) | Wrong value |
 | Declarations | Storage class × `inline` × tentative × declarator lists | `readelf -s` against clang's object | Names |
 | Lexical | Literals, escapes, splices, tile-boundary placements | clang's tokens and values | Lexing |
@@ -288,22 +319,33 @@ path qualifies the middle and back end only.
 Coverage is counted by the engine's own census: each cell of event × type × form pair that `--census` distinguishes
 is hit by a generated program or listed as unreached.
 
-**Metamorphic relations.** Byte-exact relations first: they need no execution and no oracle, and a `sqlite3.c`
-compile is 8.5 ms.
+**Metamorphic relations.** Two kinds, kept apart because they answer different questions.
+
+*Semantic relations* give verdicts. The transformed program must behave as the original: the oracle is run-time
+equivalence (the same output and exit status on the same inputs), never a byte comparison.
 
 | Relation | Transformation of the source | Required |
 | --- | --- | --- |
-| Reformat | Whitespace, comments, splices between tokens, CRLF, under fixed `#line` | Identical object |
-| Abstract | A token run replaced by a macro that expands to it | Identical object |
-| Parenthesize | Redundant parentheses around an operand or expression | Identical `.text` |
-| Rename | Locals and statics renamed | Identical `.text`, renamed symbols |
-| Permute | Independent file-scope definitions reordered | Each function's bytes equal with call fields masked |
-| Pad | Unused declarations and typedefs added | The rest identical |
-| Tile, pipe, batch, cache | Engine parameters, not source | Identical object (exists) |
 | Three evaluators | `E` in `#if`, in a static initializer, and at run time on `volatile` operands | Equal values |
-| Static and automatic | One initializer for a static and an automatic object | Equal bytes |
+| Static and automatic | One initializer for a static and an automatic object | Equal bytes of the two objects at run time |
 | Operand form, depth | One expression over each operand form and at each pending depth | Equal values |
+| Parenthesize | Redundant parentheses around an operand or expression | Equal run-time behaviour |
+| Rename | Locals and statics renamed | Equal run-time behaviour |
+| Permute | Independent file-scope definitions reordered | Equal run-time behaviour |
+| Pad | Unused declarations, typedefs and static functions added | Equal run-time behaviour |
 | EMI | Code unexecuted on an input deleted or mutated | Equal output, optimizing path |
+
+*Byte-stability relations* give signals. They ask whether the compiler is a function of what it should be a function
+of; they need no execution, and a `sqlite3.c` compile is 8.5 ms. A difference is a determinism finding to triage (a
+lexer or preprocessor defect, state leaking between units, an order taken from a hash table), not a wrong-code
+verdict, and an equal result proves nothing about the code's meaning.
+
+| Relation | What varies | Expected |
+| --- | --- | --- |
+| Tile, pipe, batch, cache | Engine parameters; the source is the same bytes | Identical object (exists) |
+| Reformat | Whitespace, comments, splices between tokens, CRLF, under fixed `#line` | Identical object: the token stream is the same |
+| Abstract | A token run replaced by a macro that expands to it | Identical object: the expanded token stream is the same |
+| Parenthesize, rename, permute, pad | The semantic relations' transformations | Reported, not required. Reordering definitions legitimately moves data, changes PC-relative references and renumbers local symbols, so objects are compared only after normalizing every relocation, symbol index and section offset, and what still differs is listed for triage |
 
 **Corpora and projects.** #5630's inventory and its rule that a missing result is a failure apply to every run in
 this layer.
@@ -342,7 +384,7 @@ A check proves something only if it can disagree with what it checks.
 | When | What |
 | --- | --- |
 | Every compile | Layer 0; layer 1 within its allowance |
-| Every pull request (`wf_gates`) | The existing gates; byte-exact relations on the corpora; the object validator on corpus objects; table enumerations when a table changed; S0 |
+| Every pull request (`wf_gates`) | The existing gates; byte-stability relations on the corpora; the object validator on corpus objects; table enumerations when a table changed; S0 |
 | Merge queue | MSan, TSan and the fuzzers (exist); validators under `--opt-strict` |
 | Nightly | Bounded-exhaustive generators; Csmith; limit registry; alias-assumption build; project profiles |
 | Qualification of a release or a benchmark build | YARPGen, torture suites, S1 to S3, mutation of the checkers; a receipt naming the binary's hash, the tables' hashes, generator seeds and oracle versions |
@@ -378,7 +420,7 @@ By defects addressed for the effort, from the classification:
 
 1. Refusal discipline, the skip census and the limit registry: 38 of 100, no hot cost (C3).
 2. The expression, ABI and initializer generators with their relations: 39 of 100 (C4, C5).
-3. The lexical differential and the byte-exact relations: 14 of 100.
+3. The lexical differential and the byte-stability relations over identical token streams: 14 of 100.
 4. The declaration generator and the object validator: 9 of 100, and C2.
 5. C1, then the optimizing path's checkers in the order C1 gives; from then on, each new pass with its row.
 6. S0 as a gate now; S1 to S3 as their blockers close.
