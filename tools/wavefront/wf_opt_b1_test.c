@@ -6,6 +6,8 @@
 //   - Part 2: Corpus IR construction, verification & coverage census on sqlite3.c (>=90% + sqlite3VdbeExec + yy_reduce),
 //             Lua 5.4.8 (lua33 + luaV_execute), RAD Debugger (raddbg_main.c), and musl 1.2.5.
 //   - Also dumps canonical textual IR (--dump-fn) and neutral WFIRBIN1 dumps (--dump-bin) for B1 equivalence & B2.
+//   - Loop transform T1's report-only recognizer (#4967 T1.1, c_wavefront_opt_t1.c): --t1-self-test runs its shape
+//     fixtures; --t1-report (with --t1-list for one line a sum) counts strict floating sums in nests over --file/--batch.
 #define _GNU_SOURCE
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
@@ -20,6 +22,7 @@
 #include <buster/compiler/c_wavefront_opt_interp.c>
 #include <buster/compiler/c_wavefront_opt_b1_sink.c>
 #include <buster/compiler/c_wavefront_opt_t3.c>
+#include <buster/compiler/c_wavefront_opt_t1.c>
 #include "wf_cli.c"
 #include "wf_opt_cli.c"
 
@@ -824,6 +827,335 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
 // Suite 3: Single File / Corpus Verification, Coverage & Dump Helper
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Suite 3: Loop transform T1 recognizer fixtures (#4967 T1.1, report-only)
+// ---------------------------------------------------------------------------
+
+typedef struct B1T1Case B1T1Case;
+struct B1T1Case
+{
+    const char* name;
+    const char* src;
+    uint32_t expect[WF_T1_SHAPE_COUNT];
+    uint32_t expect_mem_unit;
+    uint32_t expect_contract_off;
+};
+
+static bool b1_t1_report = false;
+static bool b1_t1_list = false;
+static WfT1Census b1_t1_total;
+
+#define BUSTER_B1_T1_PRELUDE "typedef unsigned long size_t;\n"
+
+static bool b1_run_t1_self_test(void)
+{
+    // expect[] is fast, single, effect, bound, stride, unit. Each nest case fails exactly one of #4967's conditions
+    // that the IR can show; the unit cases are the M0 suite's kernels (tests/wavefront/opt_bench/track2_plain.c).
+    static const B1T1Case cases[] = {
+        {
+            "matmul_f32_ijk",
+            BUSTER_B1_T1_PRELUDE
+            "void f(size_t n, const float* a, const float* b, float* c) {\n"
+            "    for (size_t i = 0; i < n; i += 1)\n"
+            "        for (size_t j = 0; j < n; j += 1) {\n"
+            "            float s = 0.0f;\n"
+            "            for (size_t k = 0; k < n; k += 1) s += a[i * n + k] * b[k * n + j];\n"
+            "            c[i * n + j] = s;\n"
+            "        }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 1u},
+            0u,
+            0u,
+        },
+        {
+            "matmul_f64_ijk",
+            BUSTER_B1_T1_PRELUDE
+            "void f(size_t n, const double* a, const double* b, double* c) {\n"
+            "    for (size_t i = 0; i < n; i += 1)\n"
+            "        for (size_t j = 0; j < n; j += 1) {\n"
+            "            double s = 0.0;\n"
+            "            for (size_t k = 0; k < n; k += 1) s += a[i * n + k] * b[k * n + j];\n"
+            "            c[i * n + j] = s;\n"
+            "        }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 1u},
+            0u,
+            0u,
+        },
+        {
+            "matmul_f32_contract_off",
+            BUSTER_B1_T1_PRELUDE
+            "#pragma STDC FP_CONTRACT OFF\n"
+            "void f(size_t n, const float* a, const float* b, float* c) {\n"
+            "    for (size_t i = 0; i < n; i += 1)\n"
+            "        for (size_t j = 0; j < n; j += 1) {\n"
+            "            float s = 0.0f;\n"
+            "            for (size_t k = 0; k < n; k += 1) s += a[i * n + k] * b[k * n + j];\n"
+            "            c[i * n + j] = s;\n"
+            "        }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 1u},
+            0u,
+            1u,
+        },
+        {
+            "matmul_f32_memory_sum",
+            BUSTER_B1_T1_PRELUDE
+            "void f(int n, const float* a, const float* b, float* c) {\n"
+            "    for (int i = 0; i < n; i++)\n"
+            "        for (int j = 0; j < n; j++)\n"
+            "            for (int k = 0; k < n; k++) c[i * n + j] += a[i * n + k] * b[k * n + j];\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 1u},
+            1u,
+            0u,
+        },
+        {
+            "fir_f32",
+            BUSTER_B1_T1_PRELUDE
+            "void f(float* y, const float* x, const float* h, size_t outputs, size_t taps) {\n"
+            "    for (size_t i = 0; i < outputs; i += 1) {\n"
+            "        float s = 0.0f;\n"
+            "        for (size_t j = 0; j < taps; j += 1) s += h[j] * x[i + j];\n"
+            "        y[i] = s;\n"
+            "    }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 1u},
+            0u,
+            0u,
+        },
+        {
+            "fir_f32_window_moves_with_i",
+            BUSTER_B1_T1_PRELUDE
+            "void f(float* y, const float* x, const float* h, int outputs, int taps) {\n"
+            "    for (int i = 0; i < outputs; i++) {\n"
+            "        float s = 0.0f;\n"
+            "        for (int j = i; j < i + taps; j++) s += h[j - i] * x[j];\n"
+            "        y[i] = s;\n"
+            "    }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 1u},
+            0u,
+            0u,
+        },
+        {
+            "matvec_rows_not_contiguous",
+            BUSTER_B1_T1_PRELUDE
+            "void f(size_t n, const float* a, const float* x, float* y) {\n"
+            "    for (size_t i = 0; i < n; i += 1) {\n"
+            "        float s = 0.0f;\n"
+            "        for (size_t k = 0; k < n; k += 1) s += a[i * n + k] * x[k];\n"
+            "        y[i] = s;\n"
+            "    }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 1u, 0u},
+            0u,
+            0u,
+        },
+        {
+            "operand_stride_two",
+            BUSTER_B1_T1_PRELUDE
+            "void f(float* y, const float* x, const float* h, int outputs, int taps) {\n"
+            "    for (int i = 0; i < outputs; i++) {\n"
+            "        float s = 0.0f;\n"
+            "        for (int j = 0; j < taps; j++) s += h[j] * x[2 * i + j];\n"
+            "        y[i] = s;\n"
+            "    }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 1u, 0u},
+            0u,
+            0u,
+        },
+        {
+            "result_transposed",
+            BUSTER_B1_T1_PRELUDE
+            "void f(int n, const float* a, const float* b, float* c) {\n"
+            "    for (int i = 0; i < n; i++)\n"
+            "        for (int j = 0; j < n; j++) {\n"
+            "            float s = 0.0f;\n"
+            "            for (int k = 0; k < n; k++) s += a[i * n + k] * b[k * n + j];\n"
+            "            c[j * n + i] = s;\n"
+            "        }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 1u, 0u},
+            0u,
+            0u,
+        },
+        {
+            "triangular_bound",
+            BUSTER_B1_T1_PRELUDE
+            "void f(int n, const double* a, const double* x, double* y) {\n"
+            "    for (int i = 0; i < n; i++) {\n"
+            "        double s = 0.0;\n"
+            "        for (int k = 0; k < i; k++) s += a[k] * x[i + k];\n"
+            "        y[i] = s;\n"
+            "    }\n"
+            "}\n",
+            {0u, 0u, 0u, 1u, 0u, 0u},
+            0u,
+            0u,
+        },
+        {
+            "call_in_inner_loop",
+            BUSTER_B1_T1_PRELUDE
+            "float g(float);\n"
+            "void f(float* y, const float* x, int outputs, int taps) {\n"
+            "    for (int i = 0; i < outputs; i++) {\n"
+            "        float s = 0.0f;\n"
+            "        for (int j = 0; j < taps; j++) s += g(x[i + j]);\n"
+            "        y[i] = s;\n"
+            "    }\n"
+            "}\n",
+            {0u, 0u, 1u, 0u, 0u, 0u},
+            0u,
+            0u,
+        },
+        {
+            "second_store_in_inner_loop",
+            BUSTER_B1_T1_PRELUDE
+            "void f(int n, const double* a, const double* p, const double* r, double* s, double* q) {\n"
+            "    for (int i = 0; i < n; i++) {\n"
+            "        q[i] = 0.0;\n"
+            "        for (int j = 0; j < n; j++) {\n"
+            "            s[j] = s[j] + r[i] * a[i * n + j];\n"
+            "            q[i] = q[i] + a[i * n + j] * p[j];\n"
+            "        }\n"
+            "    }\n"
+            "}\n",
+            {0u, 0u, 1u, 0u, 0u, 0u},
+            0u,
+            0u,
+        },
+        {
+            "memory_difference_lu",
+            BUSTER_B1_T1_PRELUDE
+            "void f(int n, double* a) {\n"
+            "    for (int i = 0; i < n; i++)\n"
+            "        for (int j = i; j < n; j++)\n"
+            "            for (int k = 0; k < i; k++) a[i * n + j] -= a[i * n + k] * a[k * n + j];\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 1u},
+            1u,
+            0u,
+        },
+        {
+            "single_sum",
+            BUSTER_B1_T1_PRELUDE
+            "double f(const double* x, size_t n) {\n"
+            "    double s = 0.0;\n"
+            "    for (size_t i = 0; i < n; i += 1) s += x[i];\n"
+            "    return s;\n"
+            "}\n",
+            {0u, 1u, 0u, 0u, 0u, 0u},
+            0u,
+            0u,
+        },
+        {
+            "no_sum",
+            BUSTER_B1_T1_PRELUDE
+            "void f(int n, const float* a, const float* b, float* c, int* t) {\n"
+            "    for (int i = 0; i < n; i++)\n"
+            "        for (int k = 0; k < n; k++)\n"
+            "            for (int j = 0; j < n; j++) c[i * n + j] += a[i * n + k] * b[k * n + j];\n"
+            "    for (int i = 0; i < n; i++) { int s = 0; for (int j = 0; j < n; j++) s += t[i + j]; t[i] = s; }\n"
+            "    for (int i = 0; i < n; i++) { float s = 0; for (int j = 0; j < n; j++) { s += a[i + j]; c[j] = s; } }\n"
+            "}\n",
+            {0u, 0u, 0u, 0u, 0u, 0u},
+            0u,
+            0u,
+        },
+    };
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(64) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(32) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "FAIL [t1]: arena init\n");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t ncases = (uint32_t)(sizeof(cases) / sizeof(cases[0]));
+        uint32_t passed = 0u;
+        for (uint32_t ci = 0u; ci < ncases; ci += 1u)
+        {
+            const B1T1Case* const tc = &cases[ci];
+            WfB1Stats st;
+            memset(&st, 0, sizeof(st));
+            wf_opt_mod_reset(&mod);
+            WfT1Census cen;
+            memset(&cen, 0, sizeof(cen));
+            cen.label = tc->name;
+            cen.list_candidates = b1_t1_list;
+            cen.list_out = stdout;
+            bool case_ok = b1_compile_and_build_mem(tc->name, tc->src, &mod, &ssa, &st) && st.refused_fns == 0u;
+            if (case_ok)
+            {
+                const WfOptVerifyResult vr = wf_opt_verify_module(&scratch, &mod);
+                case_ok = vr.ok;
+            }
+            if (case_ok)
+            {
+                wf_t1_scan_module(&scratch, &mod, &cen);
+                for (uint32_t s = 0u; s < WF_T1_SHAPE_COUNT; s += 1u)
+                {
+                    case_ok = case_ok && wf_t1_shape_total(&cen, s) == tc->expect[s];
+                }
+                const uint64_t mem_unit = cen.sums[WF_T1_SHAPE_UNIT][WF_T1_KIND_MEM][WF_T1_FTY_F32] +
+                                          cen.sums[WF_T1_SHAPE_UNIT][WF_T1_KIND_MEM][WF_T1_FTY_F64];
+                case_ok = case_ok && mem_unit == tc->expect_mem_unit && cen.unit_contract_off == tc->expect_contract_off;
+            }
+            if (case_ok)
+            {
+                passed += 1u;
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [t1/%s]: (build %s) ", tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "ok");
+                wf_t1_print_census(stderr, tc->name, &cen);
+                ok = false;
+            }
+        }
+        printf("[t1] %u/%u PASS\n", passed, ncases);
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+static void b1_t1_scan(const char* label, const WfOptModule* mod, bool print_unit)
+{
+    WfOptIrArena scratch;
+    if (wf_opt_ir_arena_init(&scratch, UINT64_C(256) << 20))
+    {
+        WfT1Census cen;
+        memset(&cen, 0, sizeof(cen));
+        cen.label = label;
+        cen.list_candidates = b1_t1_list;
+        cen.list_out = stdout;
+        const uint64_t t0 = b1_now_ns();
+        wf_t1_scan_module(&scratch, mod, &cen);
+        const uint64_t t1 = b1_now_ns();
+        if (print_unit)
+        {
+            // A second scan on the now-faulted scratch: the cost a persistent arena would see.
+            WfT1Census warm;
+            memset(&warm, 0, sizeof(warm));
+            const uint64_t t2 = b1_now_ns();
+            wf_t1_scan_module(&scratch, mod, &warm);
+            const uint64_t t3 = b1_now_ns();
+            wf_t1_print_census(stdout, label, &cen);
+            printf("  t1 scan: %.3f ms first, %.3f ms warm\n", (double)(t1 - t0) / 1e6, (double)(t3 - t2) / 1e6);
+        }
+        wf_t1_census_add(&b1_t1_total, &cen);
+        wf_opt_ir_arena_destroy(&scratch);
+    }
+}
+
+
 static bool b1_run_single_unit(const char* label, const char* path, char* const* extra_args, uint32_t extra_argc,
                                bool unity_lazy_static, const char* const* req_fns, uint32_t req_fn_cnt,
                                double min_tok_cov_pct, const char* dump_fn_name, const char* dump_fn_path,
@@ -890,6 +1222,10 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
             if (vr.ok)
             {
                 b1_t3_unit(&mod, label);
+            }
+            if (vr.ok && b1_t1_report)
+            {
+                b1_t1_scan(label, &mod, true);
             }
             if (!vr.ok)
             {
@@ -985,6 +1321,7 @@ int main(int argc, char** argv)
     char* extra_args[96];
     uint32_t extra_argc = 0u;
     bool run_op_fam = false;
+    bool run_t1_self = false;
     bool dump_ir = false;
     bool unity_lazy = false;
     uint32_t max_fail = 10u;
@@ -1071,6 +1408,19 @@ int main(int argc, char** argv)
                 b1_t3_failed = true;
             }
         }
+        else if (strcmp(argv[i], "--t1-self-test") == 0)
+        {
+            run_t1_self = true;
+        }
+        else if (strcmp(argv[i], "--t1-report") == 0)
+        {
+            b1_t1_report = true;
+        }
+        else if (strcmp(argv[i], "--t1-list") == 0)
+        {
+            b1_t1_report = true;
+            b1_t1_list = true;
+        }
         else if (strcmp(argv[i], "--batch") == 0 && i + 1 < argc)
         {
             batch_file = argv[++i];
@@ -1081,7 +1431,7 @@ int main(int argc, char** argv)
         }
     }
 
-    if (!run_op_fam && ctest_dir == NULL && single_file == NULL && batch_file == NULL)
+    if (!run_op_fam && !run_t1_self && ctest_dir == NULL && single_file == NULL && batch_file == NULL)
     {
         run_op_fam = true;
     }
@@ -1093,6 +1443,10 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
+    }
+    if (run_t1_self && !b1_run_t1_self_test())
+    {
+        all_ok = false;
     }
     if (ctest_dir != NULL)
     {
@@ -1194,6 +1548,10 @@ int main(int argc, char** argv)
                 {
                     u_ok += 1u;
                     b1_t3_unit(&mod, line);
+                    if (b1_t1_report)
+                    {
+                        b1_t1_scan(line, &mod, false);
+                    }
                 }
             }
             fclose(bf);
@@ -1222,6 +1580,10 @@ int main(int argc, char** argv)
                     }
                 }
                 printf("\n");
+            }
+            if (b1_t1_report)
+            {
+                wf_t1_print_census(stdout, batch_file, &b1_t1_total);
             }
             if (fe_fail != 0u || v_fail != 0u)
             {
