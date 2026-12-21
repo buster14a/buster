@@ -2742,8 +2742,9 @@ static inline uint32_t wf_ty_decay_array(const WfEngine* eng, uint32_t t)
 }
 
 // Parses the abstract declarator suffix after a parsed base type: `(*)[N]`, `(*)(params)`, arrays, or pointers.
-// Updates *pos_io, *io_ty and *io_ex when a suffix is present; leaves them alone otherwise.
-BUSTER_WF_PRESERVE_COLD
+// Updates *pos_io, *io_ty and *io_ex when a suffix is present; leaves them alone otherwise. Kept in the cold tail
+// section, out of the hot sections; only cold type-name and `_Generic` paths reach it.
+BUSTER_WF_PRESERVE_TAIL_COLD
 static void wf_parse_abstract_declarator_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, uint32_t* io_ty, uint8_t* io_ex)
 {
     const WfTile* const tile = eng->tile;
@@ -2758,7 +2759,8 @@ static void wf_parse_abstract_declarator_cold(WfEngine* eng, uint32_t* pos_io, u
         uint32_t q = p + 1u;
         uint32_t nstars = 0u;
         while (q < end && (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_RESTRICT ||
-                           kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_ATTRIBUTE))
+                           kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_ATTRIBUTE ||
+                           wf_tok_is_atomic_kw(kinds[q], tile->data[q])))
         {
             if (kinds[q] == WF_TOK_KW_ATTRIBUTE)
             {
@@ -3330,7 +3332,8 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
     return ty;
 }
 
-BUSTER_WF_PRESERVE_COLD
+// `_Generic` lowering is cold; keep its expanded signature-matching code out of the hot sections.
+BUSTER_WF_PRESERVE_TAIL_COLD
 static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint8_t dst_reg, uint32_t outer_live, uint32_t* out_next)
 {
     WfVal result;
@@ -5900,6 +5903,80 @@ static uint32_t wf_asm_load_mem_addr_cold(WfEngine* eng, uint32_t es, uint32_t e
 }
 
 BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_asm_operand_ty_cold(WfEngine* eng, const WfAsmOp* op)
+{
+    const uint32_t result = wf_ty_strip_bitfield(wf_infer_expr_type_cold(eng, op->expr_s, op->expr_e, NULL, NULL));
+    return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_ldouble_addr_cold(WfEngine* eng, const WfAsmOp* op, uint8_t dst_reg)
+{
+    bool result = false;
+    const WfVal lv = wf_lower_expr_slice_ex(eng, op->expr_s, op->expr_e, dst_reg, 0u);
+    const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lv));
+    if (wf_ty_is_ldouble(lty) && wf_val_is_lval(lv))
+    {
+        const uint8_t base = wf_val_is_stack(lv) ? WF_REG_RBP : wf_val_reg(lv);
+        const int32_t disp = wf_val_disp(lv);
+        if (disp != 0 || base != dst_reg)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, dst_reg, base, 0u, 0u, disp));
+        }
+        result = true;
+    }
+    return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_asm_x87_unary_cold(WfEngine* eng, const WfAsmOp* op, const char* tmpl, const uint8_t* insn, uint32_t insn_len)
+{
+    if (wf_ty_is_ldouble(wf_asm_operand_ty_cold(eng, op)) && wf_asm_ldouble_addr_cold(eng, op, WF_REG_R11))
+    {
+        wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_R11, 0u); // fldt [r11]
+        wf_emit_raw_cold(eng, insn, insn_len);
+        wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_R11, 0u); // fstpt [r11]
+    }
+    else
+    {
+        wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_fail_file_scope_asm_cold(WfEngine* eng, uint32_t p, uint32_t body_end)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t* const pdepths = tile->paren_depth;
+    uint8_t tmpl_raw[512];
+    uint32_t tlen = 0u;
+    uint32_t q = p + 1u;
+    while (q < body_end && (kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_INLINE || kinds[q] == WF_TOK_KW_GOTO))
+    {
+        q += 1u;
+    }
+    if (q < body_end && kinds[q] == WF_TOK_LPAREN)
+    {
+        const uint8_t pd = pdepths[q];
+        const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, q + 1u, body_end, pd);
+        if (q + 1u < end_p && kinds[q + 1u] == WF_TOK_STR)
+        {
+            uint32_t sp = q + 1u;
+            tlen = wf_unescape_adj_str_cold(eng, &sp, end_p, tmpl_raw, sizeof(tmpl_raw) - 1u);
+        }
+    }
+    tmpl_raw[tlen] = 0;
+    wf_fail_named_cold(eng, (const char*)tmpl_raw, " unsupported inline assembly");
+    p = wf_next_bit(tile->semi_mask, p, body_end);
+    if (p < body_end && kinds[p] == WF_TOK_SEMI)
+    {
+        p += 1u;
+    }
+    return p;
+}
+
+BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t body_end)
 {
     uint32_t result;
@@ -6338,6 +6415,120 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             wf_asm_store_op_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_RAX);
             static const uint8_t fence[5] = { 0xF0u, 0x83u, 0x0Cu, 0x24u, 0x00u };
             wf_emit_raw_cold(eng, fence, 5u);
+        }
+        else if (strcmp(tmpl, "mov %1,%%rsp ; jmp *%0") == 0 && n_outs == 0u && n_ops == 2u &&
+                 strcmp(ops[0].constr, "r") == 0 && strcmp(ops[1].constr, "r") == 0)
+        {
+            const uint32_t pty = wf_asm_operand_ty_cold(eng, &ops[0]);
+            const uint32_t sty = wf_asm_operand_ty_cold(eng, &ops[1]);
+            const bool p_ok = (pty & BUSTER_WF_TY_PTR_MASK) != 0u || pty == wf_ty_scalar(3u, false) || pty == wf_ty_scalar(3u, true);
+            const bool s_ok = (sty & BUSTER_WF_TY_PTR_MASK) != 0u || sty == wf_ty_scalar(3u, false) || sty == wf_ty_scalar(3u, true);
+            if (p_ok && s_ok)
+            {
+                eng->fn_next_slot -= 16;
+                const int32_t pslot = eng->fn_next_slot;
+                const int32_t sslot = pslot + 8;
+                const WfVal pv = wf_lower_expr_slice_ex(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_RAX, 0u);
+                wf_emit_load_lval(eng, pv, WF_REG_RAX);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, pslot));
+                const WfVal sv = wf_lower_expr_slice_ex(eng, ops[1].expr_s, ops[1].expr_e, WF_REG_RAX, 0u);
+                wf_emit_load_lval(eng, sv, WF_REG_RAX);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, sslot));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, pslot));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, WF_REG_RBP, 0u, 0u, sslot));
+                static const uint8_t crtjmp[5] = { 0x48u, 0x89u, 0xCCu, 0xFFu, 0xE0u }; // mov %rcx,%rsp ; jmp *%rax
+                wf_emit_raw_cold(eng, crtjmp, 5u);
+            }
+            else
+            {
+                wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
+            }
+        }
+        else if (strcmp(tmpl, "fabs") == 0 && n_outs == 1u && n_ops == 1u && strcmp(ops[0].constr, "+t") == 0)
+        {
+            static const uint8_t fabs_b[2] = { 0xD9u, 0xE1u };
+            wf_asm_x87_unary_cold(eng, &ops[0], tmpl, fabs_b, 2u);
+        }
+        else if (strcmp(tmpl, "fsqrt") == 0 && n_outs == 1u && n_ops == 1u && strcmp(ops[0].constr, "+t") == 0)
+        {
+            static const uint8_t fsqrt_b[2] = { 0xD9u, 0xFAu };
+            wf_asm_x87_unary_cold(eng, &ops[0], tmpl, fsqrt_b, 2u);
+        }
+        else if (strcmp(tmpl, "frndint") == 0 && n_outs == 1u && n_ops == 1u && strcmp(ops[0].constr, "+t") == 0)
+        {
+            static const uint8_t frndint_b[2] = { 0xD9u, 0xFCu };
+            wf_asm_x87_unary_cold(eng, &ops[0], tmpl, frndint_b, 2u);
+        }
+        else if (strcmp(tmpl, "fistpll %0") == 0 && n_outs == 1u && n_ops == 2u &&
+                 strcmp(ops[0].constr, "=m") == 0 && strcmp(ops[1].constr, "t") == 0)
+        {
+            const bool ok = wf_asm_operand_ty_cold(eng, &ops[0]) == wf_ty_scalar(3u, false) &&
+                            wf_ty_is_ldouble(wf_asm_operand_ty_cold(eng, &ops[1])) &&
+                            wf_asm_ldouble_addr_cold(eng, &ops[1], WF_REG_R11);
+            if (ok)
+            {
+                wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_R11, 0u); // fldt x
+                eng->fn_next_slot -= 8;
+                const int32_t rslot = eng->fn_next_slot;
+                wf_emit_x87_mem_cold(eng, 0xDFu, 7u, WF_REG_RBP, rslot); // fistpll [rbp+rslot]
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, rslot));
+                wf_asm_store_op_cold(eng, ops[0].expr_s, ops[0].expr_e, WF_REG_RAX);
+            }
+            else
+            {
+                wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
+            }
+        }
+        else if ((strcmp(tmpl, "fprem; fnstsw %%ax") == 0 || strcmp(tmpl, "fprem1; fnstsw %%ax") == 0) &&
+                 n_outs == 2u && n_ops == 3u && strcmp(ops[0].constr, "+t") == 0 &&
+                 strcmp(ops[1].constr, "=a") == 0 && strcmp(ops[2].constr, "u") == 0)
+        {
+            const uint32_t fty = wf_asm_operand_ty_cold(eng, &ops[1]);
+            bool ok = (fty == wf_ty_scalar(1u, true) || fty == wf_ty_scalar(2u, true)) &&
+                      wf_ty_is_ldouble(wf_asm_operand_ty_cold(eng, &ops[0])) &&
+                      wf_ty_is_ldouble(wf_asm_operand_ty_cold(eng, &ops[2]));
+            int32_t yslot = 0;
+            int32_t xslot = 0;
+            if (ok)
+            {
+                eng->fn_next_slot -= 16;
+                yslot = eng->fn_next_slot;
+                xslot = yslot + 8;
+                ok = wf_asm_ldouble_addr_cold(eng, &ops[2], WF_REG_R11);
+                if (ok)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, yslot));
+                    ok = wf_asm_ldouble_addr_cold(eng, &ops[0], WF_REG_R11);
+                }
+                if (ok)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, xslot));
+                }
+            }
+            if (ok)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, yslot));
+                wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_R11, 0u); // fldt y
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, xslot));
+                wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_R11, 0u); // fldt x; r11 stays x's address
+                static const uint8_t fprem_b[2] = { 0xD9u, 0xF8u };
+                static const uint8_t fprem1_b[2] = { 0xD9u, 0xF5u };
+                wf_emit_raw_cold(eng, strcmp(tmpl, "fprem1; fnstsw %%ax") == 0 ? fprem1_b : fprem_b, 2u);
+                static const uint8_t fnstsw_ax[2] = { 0xDFu, 0xE0u };
+                wf_emit_raw_cold(eng, fnstsw_ax, 2u); // status immediately after fprem
+                wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_R11, 0u); // fstpt x, pops st(0)
+                static const uint8_t fstp_st0[2] = { 0xDDu, 0xD8u };
+                wf_emit_raw_cold(eng, fstp_st0, 2u); // pop y
+                wf_asm_store_op_cold(eng, ops[1].expr_s, ops[1].expr_e, WF_REG_RAX);
+            }
+            else
+            {
+                wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
+            }
+        }
+        else
+        {
+            wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
         }
 
         p = end_p < body_end ? end_p + 1u : body_end;

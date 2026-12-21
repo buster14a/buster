@@ -215,6 +215,10 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
     {
         result = WF_TOK_KW_ASM;
     }
+    else if (id == BUSTER_WF_ATOMIC_KW_ID)
+    {
+        result = WF_TOK_KW_AUTO;
+    }
     else
     {
         result = WF_TOK_IDENT;
@@ -512,7 +516,11 @@ BUSTER_WF_PRESERVE_FE_COLD
 static uint32_t wf_lazy_id_lookup_cold(const WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t hash_lo)
 {
     uint32_t result;
-    if (len == 3u && p[0] == 'a' && p[1] == 's' && p[2] == 'm')
+    if (len == 7u && memcmp(p, "_Atomic", 7u) == 0)
+    {
+        result = BUSTER_WF_ATOMIC_KW_ID;
+    }
+    else if (len == 3u && p[0] == 'a' && p[1] == 's' && p[2] == 'm')
     {
         result = BUSTER_WF_ASM_KW_ID;
     }

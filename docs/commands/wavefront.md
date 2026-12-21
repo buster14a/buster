@@ -939,6 +939,16 @@ compiled them all.
   ```
   Covers the restored 28-kernel array/numeric loop suite (`tests/wavefront/opt_bench/array_loops.c`, `tests/wavefront/opt_bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`tests/wavefront/opt_bench/track2_plain.c`, `tests/wavefront/opt_bench/track2_legality.c`, `tests/wavefront/opt_bench/track2_c17_static.c`, `tests/wavefront/opt_bench/track2_hand.c`, `tests/wavefront/opt_bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5 scripts), and `speedtest1` (`--verify`).
 
+## Inline assembly templates (#5574)
+
+`wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (empty barriers,
+`pause`/`hlt`/`mfence`/`syscall`, atomics, bit scans, SSE conversions, x87 `fabs`/`fsqrt`/`frndint`/`fprem`/`fprem1`/
+`fistpll` and CRTJMP). Any other statement template stops the compile with `'<template>' unsupported inline
+assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does the same through
+`wf_fail_file_scope_asm_cold`; neither writes an object. Existing template lowering is unchanged, and
+`tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `cpuid` with in-out operands and `addl`, plus both
+file-scope spellings, while the GNU/strict keyword fixtures and the musl gate keep the supported forms.
+
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times

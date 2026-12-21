@@ -151,7 +151,8 @@ __asm__(
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
-#define BUSTER_WF_PRESERVE_TAIL_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_tail")))
+#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
@@ -169,7 +170,8 @@ __asm__(
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
-#define BUSTER_WF_PRESERVE_TAIL_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_tail")))
+#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, section(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
@@ -443,6 +445,11 @@ static inline const char* wf_stray_reason(uint8_t c)
 // The GNU alternate spelling `asm` aliases WF_TOK_KW_ASM. It has a fixed identifier id after the baked predef
 // names so baked and fresh engines agree without shifting any existing identifier id.
 #define BUSTER_WF_ASM_KW_ID 323u
+// `_Atomic` is C17's atomic type qualifier and type specifier. It aliases the auto storage-class token kind (which
+// the fast warm parsers do not shortcut and attribute skippers do not consume) and is distinguished by this fixed
+// identifier id after the baked predef names, so baked tables keep their ids and layout while non-atomic fast paths
+// stay unchanged.
+#define BUSTER_WF_ATOMIC_KW_ID 327u
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
@@ -470,6 +477,11 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
 #define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
 #define BUSTER_WF_TY_MASK 0x00ffffffu
+
+static inline bool wf_tok_is_atomic_kw(uint8_t kind, uint32_t data)
+{
+    return kind == WF_TOK_KW_AUTO && data == BUSTER_WF_ATOMIC_KW_ID;
+}
 
 static inline uint32_t wf_ty_void(void)
 {

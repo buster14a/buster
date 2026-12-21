@@ -1795,6 +1795,92 @@ static inline __attribute__((always_inline)) bool wf_parse_type_flat_spec(WfEngi
 {
     return wf_parse_type_flat_impl(eng, pos_io, limit, out_type, false);
 }
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, uint32_t* out_ty);
+
+// Clang's x86-64 atomic type layout: an aggregate up to 16 bytes is rounded up to the next power-of-two size with
+// that alignment; larger aggregates keep their layout. A synthetic struct type with the same fields carries it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty)
+{
+    uint32_t result = ty;
+    if ((ty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT)) == BUSTER_WF_TY_STRUCT)
+    {
+        const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        wf_ensure_struct_parsed(eng, sid);
+        if (sid != 0u && sid <= eng->struct_count)
+        {
+            const uint32_t osize = eng->structs[sid].size;
+            if (osize <= 16u)
+            {
+                uint32_t nsize = 1u;
+                while (nsize < osize)
+                {
+                    nsize <<= 1u;
+                }
+                if (nsize != osize || eng->structs[sid].align != nsize)
+                {
+                    uint32_t found = 0u;
+                    for (uint32_t i = 1u; i <= eng->struct_count; i += 1u)
+                    {
+                        const WfStructInfo* const si = &eng->structs[i];
+                        if (!si->is_vector && !si->has_lazy && si->vec_elem_ty == ty && si->size == nsize &&
+                            si->align == nsize && si->first_field == eng->structs[sid].first_field &&
+                            si->last_field == eng->structs[sid].last_field)
+                        {
+                            found = i;
+                            break;
+                        }
+                    }
+                    if (found != 0u)
+                    {
+                        result = BUSTER_WF_TY_STRUCT | ((found & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
+                    }
+                    else if (wf_ensure_struct_cap(eng))
+                    {
+                        const uint32_t nsid = ++eng->struct_count;
+                        eng->structs[nsid] = eng->structs[sid];
+                        eng->structs[nsid].size = nsize;
+                        eng->structs[nsid].align = nsize;
+                        eng->structs[nsid].vec_elem_ty = ty;
+                        result = BUSTER_WF_TY_STRUCT | ((nsid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "struct table capacity exceeded");
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// Parses the C17 `_Atomic ( type-name )` type specifier at *pos_io (an `_Atomic` token).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_ty)
+{
+    bool result = false;
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t p = *pos_io;
+    if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)
+    {
+        const uint32_t lparen = p + 1u;
+        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lparen + 1u, limit, tile->paren_depth[lparen]);
+        if (rp < limit && kinds[rp] == WF_TOK_RPAREN)
+        {
+            uint32_t ty = 0u;
+            const uint32_t next = wf_parse_type_name_cold(eng, lparen + 1u, rp + 1u, &ty);
+            if (next == rp + 1u)
+            {
+                *out_ty = ty;
+                *pos_io = next;
+                result = true;
+            }
+        }
+    }
+    return result;
+}
 BUSTER_WF_PRESERVE_COLD static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* out_ex);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count);
@@ -1806,7 +1892,7 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, 
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, uint8_t* out_cls);
-BUSTER_WF_PRESERVE_TAIL_COLD static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_END_COLD static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_pos, uint32_t limit, uint32_t top_elems);
 BUSTER_WF_PRESERVE_COLD static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit, uint32_t* out_count);
@@ -3298,7 +3384,8 @@ static void wf_parse_struct_body_cold(
                 {
                     const uint32_t old_d = p;
                     uint32_t dty = nested_ty;
-                    while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE))
+                    while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
+                                         kinds[p] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
                     {
                         if (kinds[p] == WF_TOK_STAR)
                         {
@@ -3452,7 +3539,8 @@ static void wf_parse_struct_body_cold(
             bool top_c = (field_base_ex & BUSTER_WF_TYEX_TOP_CONST) != 0u;
             bool top_v = (field_base_ex & BUSTER_WF_TYEX_TOP_VOLATILE) != 0u;
             bool ptr_c = (field_base_ex & BUSTER_WF_TYEX_PTR_CONST) != 0u;
-            while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE))
+            while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
+                                 kinds[p] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
             {
                 if (kinds[p] == WF_TOK_STAR)
                 {
@@ -4012,13 +4100,36 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
     bool is_explicit_signed = false, base_const = false, base_vol = false;
     uint32_t long_count = 0u;
     uint8_t td_ex = 0u;
+    bool atomic_qual = false;
     uint32_t size_log2 = 2u;
     uint32_t ty = wf_ty_scalar(2u, false);
 
     while (p < limit)
     {
         const uint8_t k = kinds[p];
-        if (k == WF_TOK_KW_EXTENSION)
+        if (BUSTER_UNLIKELY(wf_tok_is_atomic_kw(k, datas[p])))
+        {
+            seen = true;
+            atomic_qual = true;
+            if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)
+            {
+                uint32_t aty = 0u;
+                if (wf_parse_atomic_type_spec_cold(eng, &p, limit, &aty))
+                {
+                    ty = aty;
+                    have_base = true;
+                }
+                else
+                {
+                    p += 1u;
+                }
+            }
+            else
+            {
+                p += 1u;
+            }
+        }
+        else if (k == WF_TOK_KW_EXTENSION)
         {
             p += 1u;
         }
@@ -4202,13 +4313,18 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
                 ty = wf_ty_scalar(size_log2, is_unsigned);
             }
         }
+        if (atomic_qual)
+        {
+            ty = wf_atomic_adjust_type_cold(eng, ty);
+        }
         bool top_c = base_const || ((td_ex & BUSTER_WF_TYEX_TOP_CONST) != 0u);
         bool top_v = base_vol || ((td_ex & BUSTER_WF_TYEX_TOP_VOLATILE) != 0u);
         bool ptr_c = (td_ex & BUSTER_WF_TYEX_PTR_CONST) != 0u;
         if (consume_stars)
         {
             while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
-                                 kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                                 kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE ||
+                                 wf_tok_is_atomic_kw(kinds[p], datas[p])))
             {
                 if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
                 {
@@ -4556,11 +4672,35 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
         bool is_void = false, is_bool = false, is_float = false, is_double = false, is_i128 = false, have_base = false;
         bool base_const = false, ptr_const = false, top_const = false;
         bool base_vol = false, top_vol = false;
+        bool atomic_qual = false;
         uint32_t long_count = 0u, size_log2 = 2u, ty = wf_ty_scalar(2u, false);
         uint8_t td_ex = 0u;
         while (p < limit)
         {
             const uint8_t k = kinds[p];
+            if (BUSTER_UNLIKELY(wf_tok_is_atomic_kw(k, datas[p])))
+            {
+                seen = true;
+                atomic_qual = true;
+                if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)
+                {
+                    uint32_t aty = 0u;
+                    if (wf_parse_atomic_type_spec_cold(eng, &p, limit, &aty))
+                    {
+                        ty = aty;
+                        have_base = true;
+                    }
+                    else
+                    {
+                        p += 1u;
+                    }
+                }
+                else
+                {
+                    p += 1u;
+                }
+                continue;
+            }
             switch (k)
             {
                 case WF_TOK_KW_STATIC:
@@ -4761,14 +4901,15 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
             top_const = base_const || ((td_ex & 8u) != 0u);
             top_vol = base_vol || ((td_ex & 16u) != 0u);
             ptr_const = (td_ex & 1u) != 0u;
+            if (atomic_qual)
+            {
+                ty = wf_atomic_adjust_type_cold(eng, ty);
+            }
             if (consume_stars)
             {
                 while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
-                                     kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE
-#if BUSTER_WF_OPT
-                                     || wf_opt_is_atomic_tok(eng, kinds[p], datas[p])
-#endif
-                                     ))
+                                     kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE ||
+                                     wf_tok_is_atomic_kw(kinds[p], datas[p])))
                 {
                     if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
                     {
@@ -5352,14 +5493,16 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
 
 #include <buster/compiler/c_wavefront_c17_cold.c>
 
-// Keep the code sections in their established link order: the compiler may emit a function of
-// .text.wf_cold_tail before the hot sections, which would otherwise pull the tail section ahead of them.
+// Anchor the wavefront code sections in their established link order, and keep the cold-end section
+// (the __func__ helper and its layout offset) after every hot and warm section.
 __asm__(
+    ".pushsection .text.wf_cold_tail,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_warm_be,\"ax\",@progbits\n"
+    ".popsection\n"
     ".pushsection .text.wf_warm_fe,\"ax\",@progbits\n"
     ".popsection\n"
     ".pushsection .text.wf_cold,\"ax\",@progbits\n"
-    ".popsection\n"
-    ".pushsection .text.wf_warm_be,\"ax\",@progbits\n"
     ".popsection\n"
     ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
     ".popsection\n"
@@ -5367,14 +5510,14 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.wf_hot_fe,\"ax\",@progbits\n"
     ".popsection\n"
-    ".pushsection .text.wf_cold_tail,\"ax\",@progbits\n"
+    ".pushsection .text.wf_cold_end,\"ax\",@progbits\n"
     ".popsection\n"
 );
 
 // The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
 // spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
 // the function; the object and its array type are cached across inner block scopes so every use names the same array.
-BUSTER_WF_PRESERVE_TAIL_COLD
+BUSTER_WF_PRESERVE_END_COLD
 static WfBind wf_func_name_bind_cold(WfEngine* eng, uint32_t id)
 {
     WfBind result = 0u;
@@ -13104,7 +13247,9 @@ static inline void wf_expr_promote_int(uint32_t* ty_io, uint8_t* ex_io)
     *ex_io = ex;
 }
 
-static inline void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
+// Out-of-line helpers for the cold expression typer; the cold tail section keeps them out of .text.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
 {
     uint32_t t = *ty_io;
     uint8_t ex = *ex_io;
@@ -13120,7 +13265,8 @@ static inline void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, uint8_t* 
     *ex_io = ex;
 }
 
-static inline void wf_expr_apply_deref(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_expr_apply_deref(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
 {
     const uint32_t t = *ty_io;
     const uint8_t ex = *ex_io;
@@ -13177,6 +13323,7 @@ static inline void wf_expr_apply_addr(uint32_t* ty_io, uint8_t* ex_io)
     *ex_io = out_ex;
 }
 
+BUSTER_WF_PRESERVE_TAIL_COLD
 static void wf_expr_usual_arith(WfEngine* eng, uint32_t a, uint8_t ae, uint32_t b, uint8_t be, uint32_t* out_ty, uint8_t* out_ex)
 {
     wf_expr_decay_value(eng, &a, &ae);
@@ -21187,7 +21334,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
         bool top_c = (base_ex & 8u) != 0u;
         bool top_v = (base_ex & 16u) != 0u;
         bool ptr_c = (base_ex & 1u) != 0u;
-        while (p < stmt_semi && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE))
+        while (p < stmt_semi && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
+                                 kinds[p] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
         {
             if (kinds[p] == WF_TOK_STAR)
             {
@@ -21219,7 +21367,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 uint32_t extra_stars = 0u;
                 while (p < stmt_semi && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_LPAREN ||
                                          kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
-                                         kinds[p] == WF_TOK_KW_VOLATILE))
+                                         kinds[p] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
                 {
                     if (kinds[p] == WF_TOK_LPAREN)
                     {
@@ -21800,7 +21948,8 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                 bool top_c = (base_ex & 8u) != 0u;
                 bool top_v = (base_ex & 16u) != 0u;
                 bool ptr_c = (base_ex & 1u) != 0u;
-                while (p < stmt_semi && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE))
+                while (p < stmt_semi && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
+                                         kinds[p] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
                 {
                     if (kinds[p] == WF_TOK_STAR)
                     {
@@ -24595,7 +24744,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
                     top_c = true;
                     p += 1u;
                 }
-                else if (k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_VOLATILE)
+                else if (k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(k, datas[p]))
                 {
                     p += 1u;
                 }
@@ -25395,7 +25544,8 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         bool top_v = (base_ex & 16u) != 0u;
         bool ptr_c = (base_ex & 1u) != 0u;
         while (p < count && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
-                             kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                             kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE ||
+                             wf_tok_is_atomic_kw(kinds[p], datas[p])))
         {
             if (kinds[p] == WF_TOK_STAR)
             {
@@ -26590,7 +26740,8 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                 bool top_c = (pt_base_ex & 8u) != 0u;
                 bool ptr_c = (pt_base_ex & 1u) != 0u;
                 while (p < count && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
-                                     kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                                     kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE ||
+                                     wf_tok_is_atomic_kw(kinds[p], datas[p])))
                 {
                     if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
                     {
@@ -26727,7 +26878,8 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t p = *pos_io;
     while (p < count && (kinds[p] == WF_TOK_KW_STATIC || kinds[p] == WF_TOK_KW_CONST ||
-                         kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE))
+                         kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE ||
+                         wf_tok_is_atomic_kw(kinds[p], eng->tile->data[p])))
     {
         p += 1u;
     }
@@ -27302,8 +27454,8 @@ static uint32_t wf_parse_fnptr_type_cold(
                 break;
             }
             uint32_t stars = 0u;
-            while (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST ||
-                   kinds[q] == WF_TOK_KW_RESTRICT || kinds[q] == WF_TOK_KW_VOLATILE)
+            while (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_RESTRICT ||
+                   kinds[q] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[q], datas[q]))
             {
                 if (kinds[q] == WF_TOK_STAR)
                 {
@@ -28071,7 +28223,8 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
             bool top_c = (pt_base_ex & 8u) != 0u;
             bool ptr_c = (pt_base_ex & 1u) != 0u;
             while (p < count && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
-                                 kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                                 kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_ATTRIBUTE ||
+                                 wf_tok_is_atomic_kw(kinds[p], datas[p])))
             {
                 if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
                 {
@@ -28490,6 +28643,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         wf_flush_queued_fns(eng);
                     }
                     wf_apply_pragma_pack(eng, datas[p++]);
+                    continue;
+                }
+                if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_ASM))
+                {
+                    p = wf_fail_file_scope_asm_cold(eng, p, count);
                     continue;
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_EXTENSION))

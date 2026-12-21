@@ -25320,6 +25320,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, predefs[i]);
     }
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"asm", 3u);
+    (void)wf_pp_intern_raw(eng, (const uint8_t*)"_Atomic", 7u);
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
