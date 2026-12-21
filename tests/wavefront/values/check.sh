@@ -118,6 +118,8 @@
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
+# element selected after the literal, and the plain and literal siblings after it; checked at every tile target too.
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
@@ -265,6 +267,7 @@ splice_skip_crlf
 splice_token
 splice_token_crlf
 static_linkage
+static_lit
 str_char
 str_int
 str_lit
@@ -347,6 +350,7 @@ splice_skip_crlf
 splice_token
 splice_token_crlf
 static_linkage
+static_lit
 stream_depth
 t1l_pp
 tag_scope
