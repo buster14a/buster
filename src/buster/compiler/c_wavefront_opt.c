@@ -1725,6 +1725,11 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
                 v = 8;
                 has_v = true;
             }
+            else if (tk == WF_TOK_KW_FLOAT128)
+            {
+                v = 16;
+                has_v = true;
+            }
             p = rp < end ? rp : end;
         }
         if (has_v)
@@ -1851,6 +1856,12 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
         else if (k == WF_TOK_KW_DOUBLE)
         {
             is_double = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_FLOAT128)
+        {
+            ty = wf_ty_float128();
+            have_base = true;
             p += 1u;
         }
         else if ((k == WF_TOK_KW_STRUCT || k == WF_TOK_KW_UNION) && p + 1u < end && kinds[p + 1u] == WF_TOK_IDENT)
@@ -2157,6 +2168,11 @@ static inline WfOptTypeId wf_opt_simple_prim_ty(const WfOptCtx* opt, uint8_t k)
     {
         id = opt->prim_ty[WF_OPT_TY_DOUBLE];
     }
+    else if (k == WF_TOK_KW_FLOAT128)
+    {
+        // The side tables have no binary128 kind: it shares long double's size, alignment and alias class (#5600).
+        id = opt->prim_ty[WF_OPT_TY_LDOUBLE];
+    }
     else if (k == WF_TOK_KW_FLOAT)
     {
         id = opt->prim_ty[WF_OPT_TY_FLOAT];
@@ -2401,6 +2417,13 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
                         i_double = true;
                         ip += 1u;
                     }
+                    else if (ik == WF_TOK_KW_FLOAT128)
+                    {
+                        // As long double in the side tables (#5600).
+                        i_double = true;
+                        i_long = 1u;
+                        ip += 1u;
+                    }
                     else if (ik == WF_TOK_KW_INT128)
                     {
                         i_i128 = true;
@@ -2582,6 +2605,14 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
         else if (k == WF_TOK_KW_DOUBLE)
         {
             is_double = true;
+            res.seen = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_FLOAT128)
+        {
+            // As long double in the side tables (#5600).
+            is_double = true;
+            long_cnt = 1u;
             res.seen = true;
             p += 1u;
         }

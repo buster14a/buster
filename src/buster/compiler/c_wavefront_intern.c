@@ -4246,14 +4246,14 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         uint32_t parse_end = 0u;
         if (BUSTER_UNLIKELY(flen > 60u))
         {
-            wf_parse_float_spelling_cold(spelling, flen, &bits, &kind, &hi, &parse_end);
+            wf_parse_float_spelling_cold(eng, spelling, flen, &bits, &kind, &hi, &parse_end);
         }
         else
         {
             char buf[64];
             memcpy(buf, spelling, flen);
             buf[flen] = '\0';
-            wf_parse_float_literal(buf, flen, &bits, &kind, &hi, &parse_end);
+            wf_parse_float_literal(eng, buf, flen, &bits, &kind, &hi, &parse_end);
         }
         bool valid = parse_end == flen;
         bool imaginary = false;
