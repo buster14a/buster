@@ -10,8 +10,9 @@
 // marker, so that a refusal that leaves them, or a success that doesn't rewrite them, shows. Nothing is linked or run.
 //
 // Each run is judged on separate questions (C17 5.1.1.3 asks for a diagnostic, not for a refusal):
-//   diagnostic  a -bad unit's diagnostic names the manifest's token (outside the unit's file name): pass, missing (no
-//               diagnostic at all), wrong (diagnostics, none naming it: a wrong-stage failure) or crash;
+//   diagnostic  a -bad unit's diagnostic names the manifest's token in its message (after `error:` or `warning:`,
+//               paths and the file name blanked): pass, missing (no diagnostic at all), wrong (diagnostics, none
+//               naming it: a wrong-stage failure) or crash;
 //   promise     what the driver promises for the unit: refuse-object (nonzero exit, no object), refuse-all (also no
 //               depfile) or compile (exit 0, a fresh object and depfile, no diagnostic naming the token);
 //   location    the line of the naming diagnostic against the manifest's (recorded, not judged);
@@ -21,9 +22,10 @@
 //
 // The units' SHA-256 must match the manifest, and the reference must pass every pair with the manifest's lines: they
 // check the shard. The self-test, run first, feeds the judge a missing diagnostic, a rejected control, a pair rejected
-// on both halves, a wrong diagnostic, a token only in the file name, a warning that does not refuse and stale outputs,
-// and runs `true` as a candidate; each must fail. The exit status covers those; the candidate's results are advisory
-// (they print and go to REPORT) until every pair passes and check.sh makes them required.
+// on both halves, a wrong diagnostic, a token only in a file or directory name or before the label, a warning that
+// does not refuse and stale outputs, and runs `true` as a candidate; each must fail. The exit status covers those; the
+// candidate's results are advisory (they print and go to REPORT) until every pair passes and check.sh makes them
+// required.
 //
 // Layout: SHA-256 (sha256_*); the manifest (PairUnit, pairs_read_manifest); a run (PairRun, pairs_spawn,
 // pairs_observe); the judge (PairVerdict, pairs_judge); the self-test (pairs_self_test); main.
@@ -465,6 +467,7 @@ static int pairs_spawn(char* const* argv, const char* directory, const char* log
         {
             alarm(PAIRS_TIMEOUT_SECONDS);
             execvp(argv[0], argv);
+            dprintf(2, "check_pairs: cannot run %s: %s\n", argv[0], strerror(errno));
         }
         _exit(127);
     }
@@ -576,20 +579,31 @@ static bool pairs_contains(const char* text, const char* token)
     return found;
 }
 
-// Blanks every occurrence of `name` in `line`, so that a token in the unit's file name does not count.
-static void pairs_blank(char* line, const char* name)
+// Blanks every word of `message` that is a path or holds the unit's file name, so that a token in a file or
+// directory name does not count. A word is a run of characters that are not spaces, parentheses, quotes, commas or
+// colons; a path word holds a '/'.
+static void pairs_blank_paths(char* message, const char* name)
 {
-    size_t length = strlen(name);
-    char* hit = length != 0u ? strstr(line, name) : NULL;
-    while (hit != NULL)
+    char* cursor = message;
+    while (*cursor != '\0')
     {
-        memset(hit, ' ', length);
-        hit = strstr(hit + length, name);
+        size_t length = strcspn(cursor, " \t()'\"`,:");
+        char saved = cursor[length];
+        cursor[length] = '\0';
+        bool path = strchr(cursor, '/') != NULL || (name[0] != '\0' && strstr(cursor, name) != NULL);
+        cursor[length] = saved;
+        if (path)
+        {
+            memset(cursor, ' ', length);
+        }
+        cursor += length;
+        cursor += *cursor != '\0' ? 1 : 0;
     }
 }
 
-// Judges a run of `unit` against `promise`. A diagnostic is a line with "error:" or "warning:"; one names the token
-// when the token is in it once the unit's file name is blanked.
+// Judges a run of `unit` against `promise`. A diagnostic is a line with "error:" or "warning:"; its message is what
+// follows the first of those labels, and it names the token when the token is in the message once its paths and
+// the unit's file name are blanked. Nothing before the label (a location, a program name) counts.
 static PairVerdict pairs_judge(const PairUnit* unit, PairPromise promise, const PairRun* run)
 {
     PairVerdict verdict;
@@ -607,24 +621,27 @@ static PairVerdict pairs_judge(const PairUnit* unit, PairPromise promise, const 
         const char* error = strstr(line, "error:");
         const char* warning = strstr(line, "warning:");
         bool diagnostic = error != NULL || warning != NULL;
+        bool is_error = error != NULL && (warning == NULL || error < warning);
+        const char* label = is_error ? error : warning;
         verdict.diagnostic_count += diagnostic ? 1u : 0u;
-        pairs_blank(line, unit->file);
-        bool names = diagnostic && pairs_contains(line, unit->token);
+        const char* text = diagnostic ? strchr(label, ':') + 1 : line + kept;
+        while (*text == ' ')
+        {
+            text += 1;
+        }
+        char message[PAIRS_TEXT_BYTES];
+        snprintf(message, sizeof(message), "%s", text);
+        pairs_blank_paths(message, unit->file);
+        bool names = diagnostic && pairs_contains(message, unit->token);
         if (names && !verdict.targeted)
         {
             verdict.targeted = true;
-            const char* label = error != NULL ? error : warning;
-            bool fatal = error != NULL && error >= line + 6 && memcmp(error - 6, "fatal ", 6u) == 0;
-            snprintf(verdict.severity, sizeof(verdict.severity), "%s", fatal ? "fatal error" : error != NULL ? "error" : "warning");
-            const char* text = strchr(label, ':') + 1;
-            while (*text == ' ')
-            {
-                text += 1;
-            }
+            bool fatal = is_error && error >= line + 6 && memcmp(error - 6, "fatal ", 6u) == 0;
+            snprintf(verdict.severity, sizeof(verdict.severity), "%s", fatal ? "fatal error" : is_error ? "error" : "warning");
             snprintf(verdict.message, sizeof(verdict.message), "%s", text);
             // A location is `FILE:LINE:` before the severity.
-            const char* at = strstr(cursor, unit->file);
-            bool located = at != NULL && at < cursor + (label - line) && at[strlen(unit->file)] == ':';
+            const char* at = strstr(line, unit->file);
+            bool located = at != NULL && at < label && at[strlen(unit->file)] == ':';
             verdict.reported_line = located ? (uint32_t)strtoul(at + strlen(unit->file) + 1, NULL, 10) : 0u;
         }
         cursor += length;
@@ -689,6 +706,11 @@ static bool pairs_self_test(void)
         { "control naming the token", false, PAIR_PROMISE_COMPILE, 0, 0, "break-context-ok.c:6:9: warning: 'break' looks odd\n", PAIR_OUTPUT_FRESH, PAIR_OUTPUT_FRESH, PAIR_DIAGNOSTIC_NONE, false },
         { "wrong diagnostic", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "fatal error: wavefront compile failed (break-context-bad.c): undeclared identifier\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_WRONG, false },
         { "token only in the file name", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "break-context-bad.c:6:9: error: expected expression\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_WRONG, false },
+        { "token only in a parent directory", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "fatal error: wavefront compile failed (/tmp/break/break-context-bad.c): expected expression\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_WRONG, false },
+        { "token only in a located parent directory", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "/src/break/break-context-bad.c:6:9: error: expected expression\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_WRONG, false },
+        { "token only in a relative directory", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "fatal error: cannot open break/x.h included from break-context-bad.c\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_WRONG, false },
+        { "token only before the label", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "break: error: expected expression\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_WRONG, false },
+        { "diagnostic beside a path with the token", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "fatal error: wavefront compile failed (/tmp/break/break-context-bad.c): 'break' outside a loop\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_PASS, true },
         { "stale object after refusal", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "error: 'break' outside a loop\n", PAIR_OUTPUT_STALE, PAIR_OUTPUT_ABSENT, PAIR_DIAGNOSTIC_PASS, false },
         { "depfile left after refusal", true, PAIR_PROMISE_REFUSE_ALL, 1, 0, "error: 'break' outside a loop\n", PAIR_OUTPUT_ABSENT, PAIR_OUTPUT_FRESH, PAIR_DIAGNOSTIC_PASS, false },
         { "warning that does not refuse", true, PAIR_PROMISE_REFUSE_ALL, 0, 0, "break-context-bad.c:6:9: warning: 'break' outside a loop\n", PAIR_OUTPUT_FRESH, PAIR_OUTPUT_FRESH, PAIR_DIAGNOSTIC_PASS, false },
@@ -724,11 +746,11 @@ static bool pairs_self_test(void)
             ok = false;
         }
     }
-    // Pairs: "refused with the diagnostic" (11) beside "rejected control" (1) rejects both halves and fails; beside
-    // "compiled control" (12) it passes; "missing diagnostic" (0) beside "compiled control" fails.
-    bool both_rejected = pairs_pair_passes(&verdicts[11], &verdicts[1]);
-    bool good = pairs_pair_passes(&verdicts[11], &verdicts[12]);
-    bool silent = pairs_pair_passes(&verdicts[0], &verdicts[12]);
+    // Pairs: "refused with the diagnostic" (16) beside "rejected control" (1) rejects both halves and fails; beside
+    // "compiled control" (17) it passes; "missing diagnostic" (0) beside "compiled control" fails.
+    bool both_rejected = pairs_pair_passes(&verdicts[16], &verdicts[1]);
+    bool good = pairs_pair_passes(&verdicts[16], &verdicts[17]);
+    bool silent = pairs_pair_passes(&verdicts[0], &verdicts[17]);
     if (both_rejected || !good || silent)
     {
         fprintf(stderr, "FAIL: self-test pairs: both halves rejected %s, both correct %s, silent acceptance %s\n", both_rejected ? "passes" : "fails", good ? "passes" : "fails", silent ? "passes" : "fails");
@@ -852,6 +874,16 @@ static bool pairs_run_shard(const char* label, const char* compiler, bool refere
     return ok;
 }
 
+static bool pairs_copy_path(char* destination, const char* source)
+{
+    bool fits = strlen(source) < PAIRS_PATH_BYTES;
+    if (fits)
+    {
+        strcpy(destination, source);
+    }
+    return fits;
+}
+
 static void pairs_print_score(const char* label, const PairScore* score)
 {
     printf("c17-diag-01 %s: diagnostics %u/%u, refusals %u/%u, controls %u/%u, pairs %u/%u, location parity %u/%u\n", label, score->diagnostics, score->ids, score->promises_bad, score->ids, score->controls, score->ids, score->pairs, score->ids, score->located, score->ids);
@@ -870,16 +902,22 @@ int main(int argc, char** argv)
     }
     else
     {
-        // The compilers run in the shard's directory, so the work directory's paths must not be relative.
+        // The compilers run in the shard's directory, so the work directory and a compiler named by a relative path
+        // are made absolute; a bare name is looked up on PATH.
         static char shard[PAIRS_PATH_BYTES];
         static char work[PAIRS_PATH_BYTES];
+        static char reference_compiler[PAIRS_PATH_BYTES];
+        static char candidate_compiler[PAIRS_PATH_BYTES];
         bool ok = realpath(argv[1], shard) != NULL && realpath(argv[2], work) != NULL;
+        ok = ok && (strchr(argv[3], '/') == NULL ? pairs_copy_path(reference_compiler, argv[3]) : realpath(argv[3], reference_compiler) != NULL);
+        ok = ok && (strchr(argv[4], '/') == NULL ? pairs_copy_path(candidate_compiler, argv[4]) : realpath(argv[4], candidate_compiler) != NULL);
         if (!ok)
         {
-            fprintf(stderr, "FAIL: no directory %s or %s\n", argv[1], argv[2]);
+            fprintf(stderr, "FAIL: no directory %s or %s, or no compiler %s or %s\n", argv[1], argv[2], argv[3], argv[4]);
         }
-        ok = pairs_self_test() && ok;
-        printf("self-test (missing diagnostic, rejected control, wrong diagnostic, token in the file name, stale outputs, a warning that does not refuse, crash): %s\n", ok ? "PASS" : "FAIL");
+        bool self_ok = pairs_self_test();
+        printf("self-test (missing diagnostic, rejected control, wrong diagnostic, token in a file or directory name, stale outputs, a warning that does not refuse, crash): %s\n", self_ok ? "PASS" : "FAIL");
+        ok = self_ok && ok;
         uint32_t count = ok ? pairs_read_manifest(shard, units) : 0u;
         ok = count != 0u;
         FILE* report = NULL;
@@ -894,7 +932,7 @@ int main(int argc, char** argv)
         }
         // The reference must pass every pair at the manifest's lines, or the shard is wrong.
         PairScore reference;
-        ok = ok && pairs_run_shard("clang", argv[3], true, true, shard, work, units, count, report, &reference, reference_runs);
+        ok = ok && pairs_run_shard("clang", reference_compiler, true, true, shard, work, units, count, report, &reference, reference_runs);
         if (ok)
         {
             pairs_print_score("clang", &reference);
@@ -915,7 +953,7 @@ int main(int argc, char** argv)
             ok = caught;
         }
         PairScore candidate;
-        ok = ok && pairs_run_shard("buster-wf-cc", argv[4], false, true, shard, work, units, count, report, &candidate, candidate_runs);
+        ok = ok && pairs_run_shard("buster-wf-cc", candidate_compiler, false, true, shard, work, units, count, report, &candidate, candidate_runs);
         if (ok)
         {
             pairs_print_score("buster-wf-cc", &candidate);

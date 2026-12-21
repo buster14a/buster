@@ -1639,8 +1639,9 @@ control: exit 0 with a fresh object and depfile.
   linked or run. REPORT is a TSV with one row per run: argv, exit, verdicts, outputs, location, severity, message
   and the whole of standard error.
 - **Judgement:** The checker answers separate questions:
-  - **Diagnostic:** does a diagnostic (a line with `error:` or `warning:`) name the token outside the unit's file
-    name? The answer is `pass`, `missing`, `wrong` (diagnostics, none naming it: a wrong-stage failure) or `crash`.
+  - **Diagnostic:** does a diagnostic (a line with `error:` or `warning:`) name the token in its message? The
+    message is what follows the first label. Its path words (any word holding a `/`) and the unit's file name are
+    blanked first, so a token in a file or directory name does not count. The answer is `pass`, `missing`, `wrong` (diagnostics, none naming it: a wrong-stage failure) or `crash`.
   - **Promise:** did the driver keep its promise?
   - **Location and wording:** the reported line against the manifest's, and the severity and message. These are
     recorded, not judged.
@@ -1651,8 +1652,8 @@ control: exit 0 with a fresh object and depfile.
   parity L/6`.
 - **Required:** the digests, Clang passing all six pairs at the manifest's lines and the checker's self-test. The
   self-test judges a missing diagnostic, a rejected control, a control that reports the token, a wrong diagnostic, a
-  token that appears only in the file name, a stale object and a leftover depfile after a refusal, a warning without
-  a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
+  token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
+  after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
 - **Advisory:** `buster-wf-cc`'s results print after the gate's PASS line and do not fail it while any pair fails.
   At `e5323c4` it compiled all twelve units with exit 0 and no output: diagnostics 0/6, refusals 0/6, controls 6/6.
