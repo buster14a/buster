@@ -38,9 +38,9 @@
 #define BUSTER_INFLATE_STEP_COPY 32
 // A literal step's shift (InflateCodes): past any step's bits, and a bit no match's shift has.
 #define BUSTER_INFLATE_STEP_LITERAL 32
-// The output a block must still have room for before its step table is built: below it the careful loop is cheaper
-// than the table.
-#define BUSTER_INFLATE_STEP_FROM 1024
+// The output a block must still have room for before its step table is built: below it the symbol fast loop is
+// cheaper than the table (measured on the 9700X's compressed debug inputs, buster#5730).
+#define BUSTER_INFLATE_STEP_FROM 3584
 // A table entry's kind (InflateCode). A table's empty entry, 0, is of kind INVALID, so that one compare tells a literal
 // (the fast loop's commonest case) from every other entry.
 #define BUSTER_INFLATE_KIND_INVALID 0u
@@ -469,7 +469,9 @@ static InflateError inflate_stored(InflateBits* in, uint8_t* output, uint64_t si
     return error;
 }
 
-// A block's symbols, through its codes, to its end; `stepped` when the codes' steps are built (inflate_steps).
+// A block's symbols, through its codes, to its end; `stepped` when the codes' steps are built (inflate_steps). A
+// block with its steps uses the step loop; one without them (short streams and blocks) uses the symbol-at-a-time fast
+// loop, and the careful loop takes both blocks' rest.
 static InflateError inflate_symbols(InflateBits* in, const InflateCodes* codes, bool stepped, uint8_t* output, uint64_t size, uint64_t* at)
 {
     const InflateCode* const literals = &codes->literals;
@@ -559,6 +561,95 @@ static InflateError inflate_symbols(InflateBits* in, const InflateCodes* codes, 
             {
                 const uint32_t length_extra = (symbol >> 8) & 15;
                 const uint32_t length = (symbol >> 16) + (uint32_t)(bits & ((1u << length_extra) - 1));
+                bits >>= length_extra;
+                count -= length_extra;
+                uint32_t place = distances->table[bits & mask];
+                place = place != 0 ? place : inflate_decode_long(bits, count, distances);
+                bits >>= place & 63;
+                count -= place & 15;
+                const uint32_t distance_extra = (place >> 8) & 15;
+                const uint32_t distance = (place >> 16) + (uint32_t)(bits & ((1u << distance_extra) - 1));
+                bits >>= distance_extra;
+                count -= distance_extra;
+                const uint64_t done = (uint64_t)(out - output);
+                error = (place & BUSTER_INFLATE_KIND_MASK) != BUSTER_INFLATE_KIND_BASE << 12 || distance > done ? INFLATE_ERROR_DATA : INFLATE_ERROR_NONE;
+                if (error == INFLATE_ERROR_NONE)
+                {
+                    inflate_copy(output, done, size, length, distance);
+                    out += length;
+                }
+            }
+            else
+            {
+                ended = kind == BUSTER_INFLATE_KIND_END << 12;
+                error = ended ? INFLATE_ERROR_NONE : INFLATE_ERROR_DATA;
+            }
+        }
+    }
+    // A block without steps: the symbol-at-a-time fast loop main had before the step table, its state in registers,
+    // while a refill takes eight bytes and the output has room for three literals, a longest match and a copy's
+    // overshoot. Each turn takes up to three literals or the literals before a match and the match, and a match's
+    // codes and extra bits take 48 bits at most, which a second refill gives when the literals left fewer.
+    while (!stepped && error == INFLATE_ERROR_NONE && !ended && end - next >= 8 && limit - out >= 2 + 258 + 16)
+    {
+        uint64_t word = 0;
+        memcpy(&word, next, sizeof(word));
+        bits |= word << count;
+        next += (63 - count) >> 3;
+        count |= 56;
+        uint32_t entry = literals->table[bits & mask];
+        uint32_t literal_count = 0;
+        if ((entry & BUSTER_INFLATE_KIND_MASK) == BUSTER_INFLATE_KIND_LITERAL << 12)
+        {
+            out[0] = (uint8_t)(entry >> 16);
+            bits >>= entry & 63;
+            count -= entry & 15;
+            entry = literals->table[bits & mask];
+            literal_count = 1;
+            if ((entry & BUSTER_INFLATE_KIND_MASK) == BUSTER_INFLATE_KIND_LITERAL << 12)
+            {
+                out[1] = (uint8_t)(entry >> 16);
+                bits >>= entry & 63;
+                count -= entry & 15;
+                entry = literals->table[bits & mask];
+                literal_count = 2;
+                if ((entry & BUSTER_INFLATE_KIND_MASK) == BUSTER_INFLATE_KIND_LITERAL << 12)
+                {
+                    out[2] = (uint8_t)(entry >> 16);
+                    bits >>= entry & 63;
+                    count -= entry & 15;
+                    literal_count = 3;
+                }
+            }
+        }
+        out += literal_count;
+        if (literal_count < 3 && count < 48 && end - next >= 8)
+        {
+            memcpy(&word, next, sizeof(word));
+            bits |= word << count;
+            next += (63 - count) >> 3;
+            count |= 56;
+        }
+        if (literal_count == 3 || count < 48)
+        {
+            // Three literals, or a match without the bits it may take in the buffer: the next turn (or the careful
+            // loop) goes on from here.
+        }
+        else
+        {
+            entry = entry != 0 ? entry : inflate_decode_long(bits, count, literals);
+            bits >>= entry & 63;
+            count -= entry & 15;
+            const uint32_t kind = entry & BUSTER_INFLATE_KIND_MASK;
+            if (kind == BUSTER_INFLATE_KIND_LITERAL << 12)
+            {
+                *out = (uint8_t)(entry >> 16);
+                out += 1;
+            }
+            else if (kind == BUSTER_INFLATE_KIND_BASE << 12)
+            {
+                const uint32_t length_extra = (entry >> 8) & 15;
+                const uint32_t length = (entry >> 16) + (uint32_t)(bits & ((1u << length_extra) - 1));
                 bits >>= length_extra;
                 count -= length_extra;
                 uint32_t place = distances->table[bits & mask];
