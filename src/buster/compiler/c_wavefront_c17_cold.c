@@ -2579,7 +2579,9 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         {
             result = wf_cx_to_real_cold(eng, src, dst_ty, dst_reg);
         }
-        else if (BUSTER_UNLIKELY(wf_cast_invalid_cold(eng, src_ty, dst_ty)))
+        else if (BUSTER_UNLIKELY((((src_ty & BUSTER_WF_TY_PTR_MASK) == 0u && (src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) ||
+                                  (((src_ty | dst_ty) & BUSTER_WF_TY_FLOAT) != 0u && ((src_ty | dst_ty) & BUSTER_WF_TY_PTR_MASK) != 0u)) &&
+                                 wf_cast_invalid_cold(eng, src_ty, dst_ty)))
         {
             result = wf_val_pack(dst_reg, 0u, dst_ty, 0);
         }

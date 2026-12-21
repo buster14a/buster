@@ -1954,10 +1954,30 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-Not yet diagnosed (type constraints, step 4 of #5564): argument counts against a prototype, struct operands in scalar
-contexts, pointer/integer/floating conversions clang refuses, `const` and non-lvalue assignment, `*` and calls of
-non-pointers, `%` and shifts on floating operands, incomplete object types, negative array sizes, redeclarations, and
-a missing `;` after an expression.
+- **Operands and conversions** (step 4): a struct or union value as a binary operator's operand, and a floating
+  operand of `%`, a shift or a bitwise operator (`wf_binop_operands_invalid_cold`, on the path that already takes
+  float and struct operands); unary `*` of a local variable whose type is no pointer, and a call through a name bound
+  to a non-pointer (both trust only a variable's own type: an element of an array of function pointers is not typed
+  as a pointer); unary `&` of a bit-field; a conversion to a scalar type from a struct or union value, from a void
+  expression, or between a floating value and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+- **Argument counts** (`wf_call_count_check_cold`): a direct call whose argument count its prototype refuses. A
+  compact signature (GP-register parameters, never variadic) carries its count in the binding and is checked on the
+  inlined direct-call path and the multi-argument path; a full signature (floating, struct or variadic parameters)
+  on the signature call path. `f()` and `f(void)` declarations carry no count and are not checked, nor are old-style
+  definitions or a variadic call's missing fixed arguments on its own path.
+- **Statements and types**: an expression statement or a local initializer whose expression ends before its `;`
+  (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
+  `_Alignof` of one (`wf_sizeof_incomplete_check_cold`).
+
+The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
+was not parsed, and the assignment stored an uninitialized register. `wf_parse_abstract_declarator_cold` now takes
+nested declarators level by level, without recursion (the call-graph check refuses cycles): the outermost level's
+stars and suffix (`wf_abstract_suffix_cold`) apply to the base type first, and each inner level must end at the
+enclosing `)`.
+
+Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
+`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
+outside initializers, and argument counts of `f()`/`f(void)` declarations.
 
 - **Fixtures**: `tests/wavefront/diag/required.sh BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' `check.sh` runs
   after the pairs (`wf_gates`' `self` gate): each `bad` unit
