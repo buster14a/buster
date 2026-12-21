@@ -416,6 +416,37 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "27 27 10\n",
         },
+        {
+            // A `static inline` prototype before a plain definition leaves the call only the opt signature: its narrow and
+            // __int128 fixed arguments still convert (memfun.h's MemFind in RAD's raddbg_main.c, #5711).
+            "static_inline_proto_narrow_args",
+            "#include <stdio.h>\n"
+            "static inline unsigned long find(const void* p, unsigned long n, unsigned char v);\n"
+            "static inline int narrow(signed char c, short s, unsigned short u, _Bool b);\n"
+            "static inline int wide(__int128 s, unsigned __int128 u);\n"
+            "unsigned long find(const void* p, unsigned long n, unsigned char v) {\n"
+            "    const unsigned char* b = p;\n"
+            "    unsigned long i = 0;\n"
+            "    while (i < n && b[i] != v) i++;\n"
+            "    return i;\n"
+            "}\n"
+            "int narrow(signed char c, short s, unsigned short u, _Bool b) {\n"
+            "    return c * 1000000 + s * 10 + (int)(u == 65535u) + (b ? 100000 : 0);\n"
+            "}\n"
+            "int wide(__int128 s, unsigned __int128 u) {\n"
+            "    return (int)(s >> 64) * 1000 + (int)(u >> 120);\n"
+            "}\n"
+            "int main(void) {\n"
+            "    const char s[] = \"ab\\0cd\";\n"
+            "    int big = 0x200;\n"
+            "    int minus = -1;\n"
+            "    printf(\"%lu %lu %d %d\\n\", find(s, sizeof(s), 0), find(s, sizeof(s), big + 'c'), narrow(300, 0x10007, -1, 256),\n"
+            "           wide(minus, minus));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "2 3 44100071 -745\n",
+        },
     };
 
     bool ok = true;
