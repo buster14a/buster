@@ -56,7 +56,10 @@ __attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
 // Returns once main has come back here with glibc initialised.
 BUSTER_WF_COLD static void wf_cc_start_glibc(void)
 {
-    wf_cc_enter_glibc();
+    // The naked trampoline runs all of glibc's start-up; a call through a pointer the optimizer cannot see has the
+    // C convention's clobbers, which is what -enable-ipra must assume of it.
+    void (*volatile enter)(void) = wf_cc_enter_glibc;
+    enter();
     wf_libc_late = false;
 }
 
