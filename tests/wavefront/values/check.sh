@@ -2021,19 +2021,21 @@ const char *complex_str_kw_short = STR_IMAG(__complex);
 #define COMPLEX_REAL __real__
 #define COMPLEX_IMAG __imag__
 #define COMPLEX_KW __complex__
+#define COMPLEX_KW_SHORT __complex
 double complex_macro_real(double _Complex z);
 double complex_macro_real(double _Complex z) { return COMPLEX_REAL z + COMPLEX_IMAG z; }
-__complex__ double complex_macro_kw(__complex__ double z);
-__complex__ double complex_macro_kw(__complex__ double z) { return COMPLEX_KW z; }
+__complex__ double complex_macro_kw(COMPLEX_KW double z);
+__complex__ double complex_macro_kw(COMPLEX_KW double z) { return z; }
 _Static_assert(sizeof(__complex__ double) == 16, "GNU __complex__ double");
-_Static_assert(sizeof(__complex double) == 16, "GNU __complex double");
+_Static_assert(sizeof(COMPLEX_KW_SHORT double) == 16, "GNU __complex double");
 int complex_unused_arg = IGNORE_IMAG(1i);
 #define i
 double complex_float_space = 1.0 i;
 #undef i
 EOF
-if ! "$cc" -c -w "$out/complex/boundary.c" -o "$out/complex/boundary.o"; then
-    echo "complex: stringized or unused imaginary macro arguments failed to compile"
+if ! "$cc" -c -w "$out/complex/boundary.c" -o "$out/complex/boundary.o" ||
+   ! "$clang" -std=gnu17 -w -c "$out/complex/boundary.c" -o "$out/complex/boundary-clang.o"; then
+    echo "complex: stringized or unused imaginary macro arguments failed to compile with wavefront and clang"
     complex_bad=$((complex_bad + 1))
 fi
 complex_refuse()
@@ -2070,6 +2072,7 @@ complex_refuse imag_generic 'integer imaginary' 'int f(void) { return _Generic(1
 complex_refuse imag_typeof 'integer imaginary' '__typeof__(1i) x;'
 complex_refuse imag_sizeof_real 'integer imaginary' 'int f(void) { return sizeof(__real__ 1i); }'
 complex_refuse imag_array_size 'integer imaginary' 'int a[sizeof(1i)];'
+complex_refuse imag_sizeof_binary128 'binary128 imaginary' 'int x = sizeof(1.0qi);'
 complex_refuse imag_if 'imaginary' '#if 1.0iF@@int x;@@#endif'
 complex_refuse imag_if_exp_signed 'imaginary' '#if 1e+5i@@int x;@@#endif'
 complex_refuse real_pointer 'invalid operand' 'double f(double *p) { return __real__ p; }'
