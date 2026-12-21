@@ -1626,9 +1626,11 @@ object. These now stop the compile with exit 1, a message and no object:
 - **Statements**: `break` outside a loop or switch and `continue` outside a loop (`wf_fail_break_cont_cold`); a
   `goto` or `&&` naming a label the function never places, checked once per function that names labels
   (`fn_pad0 & 2`, `wf_check_goto_labels_cold`), and a label placed twice (`BUSTER_WF_GOTO_LABEL_PLACED`); two case
-  labels with the same value after conversion, or overlapping GNU ranges (`wf_switch_dup_check_cold`, eight
-  comparisons per instruction when the switch closes); `return` with a non-void value in a void function, or without
-  one in a function that returns a value (`return f();` of a void `f` stays accepted, as in clang).
+  labels with the same value after conversion, or overlapping GNU ranges (`wf_switch_dup_check_cold` when the
+  switch closes: one pass confirms cases listed rising, as most switches list them; values within 16,384 of each
+  other set a bit each; the rest are compared eight lanes at a time); `return` with a non-void value in a void
+  function, or without one in a function that returns a value (`return f();` of a void `f` stays accepted, as in
+  clang).
 - **Structure**: a unit whose last tile ends inside a `(` or `{` (`wf_fail_unclosed_cold`, from the tile's carried
   depths), and a file-scope declaration that starts `name name` or `name *` where the first name is no type
   (`unknown type name`).
@@ -1640,7 +1642,10 @@ The B1 IR sink re-walks bodies the `-O0` pass has already checked, with its loca
 fire there (`wf_checks_on`). Two miscompiles the checks exposed are fixed: a parenthesized object declarator
 (`static const char *(azHelp[]) = {...}` in SQLite's `shell.c`) was skipped to its `;` and never laid out, and a member
 named like a typedef after `int`, `signed` or `unsigned` (`typedef int s; struct A { int a; int s; };`) was dropped
-from its struct. Objects are otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,781 units).
+from its struct (`wf_int_spec_before_cold`, asked only once a typedef name follows other specifiers). Objects are
+otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,781 units). On the 9700X the checks cost
+0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
+placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
 Not yet diagnosed (type constraints, step 4 of #5564): argument counts against a prototype, struct operands in scalar
 contexts, pointer/integer/floating conversions clang refuses, `const` and non-lvalue assignment, `*` and calls of

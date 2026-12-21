@@ -4283,6 +4283,20 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     return result;
 }
 
+// Whether `int`, `signed` or `unsigned` stands among the specifiers from start to p: a typedef name after one of them is
+// the declarator, not a second type (a member's name is in its struct's own name space, `typedef int s; struct A {
+// int s; };`, #5564). Asked only once a typedef name follows other specifiers.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_int_spec_before_cold(const uint8_t* kinds, uint32_t start, uint32_t p)
+{
+    bool found = false;
+    for (uint32_t q = start; q < p && !found; q += 1u)
+    {
+        found = kinds[q] == WF_TOK_KW_INT || kinds[q] == WF_TOK_KW_SIGNED || kinds[q] == WF_TOK_KW_UNSIGNED;
+    }
+    return found;
+}
+
 BUSTER_WF_COLD_OZ
 static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type, bool consume_stars)
 {
@@ -4292,9 +4306,6 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
 
     bool seen = false, is_unsigned = false, is_void = false, is_bool = false, is_float = false, is_double = false, is_i128 = false, have_base = false;
     bool is_explicit_signed = false, base_const = false, base_vol = false;
-    // After `int`, `signed` or `unsigned` an identifier is the declarator, even when it names a typedef (a member's
-    // name is in its struct's own name space, `typedef int s; struct A { int s; };`, #5564).
-    bool int_kw = false;
     uint32_t long_count = 0u;
     uint8_t td_ex = 0u;
     bool atomic_qual = false;
@@ -4401,7 +4412,6 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         else if (k == WF_TOK_KW_INT)
         {
             seen = true;
-            int_kw = true;
             p += 1u;
         }
         else if (k == WF_TOK_KW_LONG)
@@ -4457,8 +4467,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
             ty = wf_parse_typeof_cold(eng, &p, limit, &td_ex);
             have_base = true;
         }
-        else if (k == WF_TOK_IDENT && !have_base && !is_void && !is_float && !is_double && !is_bool && !is_i128 && size_log2 == 2u &&
-                 !int_kw && !is_unsigned && !is_explicit_signed)
+        else if (k == WF_TOK_IDENT && !have_base && !is_void && !is_float && !is_double && !is_bool && !is_i128 && size_log2 == 2u)
         {
 #if BUSTER_WF_OPT
             if (wf_opt_is_atomic_tok(eng, k, datas[p]))
@@ -4476,7 +4485,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
             }
 #endif
             const WfBind b = eng->binds[datas[p]];
-            if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF)
+            if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && !(seen && wf_int_spec_before_cold(kinds, *pos_io, p)))
             {
                 ty = wf_val_type(b);
                 td_ex = (uint8_t)(eng->ident_ty_extra[datas[p]] & BUSTER_WF_IDENT_TY_MASK);
@@ -4884,7 +4893,6 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
         bool base_const = false, ptr_const = false, top_const = false;
         bool base_vol = false, top_vol = false;
         bool atomic_qual = false;
-        bool int_kw = false; // as in wf_parse_type_flat_impl
         uint32_t long_count = 0u, size_log2 = 2u, ty = wf_ty_scalar(2u, false);
         uint8_t td_ex = 0u;
         while (p < limit)
@@ -5004,7 +5012,6 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     continue;
                 case WF_TOK_KW_INT:
                     seen = true;
-                    int_kw = true;
                     p += 1u;
                     continue;
                 case WF_TOK_KW_LONG:
@@ -5071,11 +5078,10 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         continue;
                     }
 #endif
-                    if (!have_base && !is_void && !is_float && !is_double && !is_bool && !is_i128 && long_count == 0u && size_log2 == 2u &&
-                        !int_kw && !is_unsigned && !is_explicit_signed)
+                    if (!have_base && !is_void && !is_float && !is_double && !is_bool && !is_i128 && long_count == 0u && size_log2 == 2u)
                     {
                         const WfBind b = eng->binds[datas[p]];
-                        if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF)
+                        if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && !(seen && wf_int_spec_before_cold(kinds, *pos_io, p)))
                         {
                             ty = wf_val_type(b);
                             td_ex = (uint8_t)(eng->ident_ty_extra[datas[p]] & BUSTER_WF_IDENT_TY_MASK);
@@ -13395,33 +13401,62 @@ static void wf_emit_switch_cases_cold(WfEngine* eng, uint32_t case_start, uint32
 }
 
 // Two case labels of one switch whose values are equal once converted to the promoted controlling type, or GNU
-// ranges that overlap (C17 6.8.4.2p3, #5564). Each case is compared with every later one, eight lanes at a time.
+// ranges that overlap (C17 6.8.4.2p3, #5564). Most switches list their cases rising, which one pass confirms; others
+// whose values lie within 16,384 of each other set a bit per value; the rest compare each case with every later one,
+// eight lanes at a time. Values are compared as the controlling type's: unsigned for an unsigned 64-bit one.
 BUSTER_WF_PRESERVE_COLD
 static void wf_switch_dup_check_cold(WfEngine* eng, uint32_t case_start, uint32_t cond_ty)
 {
     int64_t lo[2048];
     int64_t hi[2048];
     const uint32_t n = eng->switch_case_count - case_start;
-    const bool wide_unsigned = wf_ty_size_log2(cond_ty) == 3u && (cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    const uint64_t flip = wf_ty_size_log2(cond_ty) == 3u && (cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? UINT64_C(1) << 63 : 0u;
+    bool rising = true;
     for (uint32_t i = 0u; i < n; i += 1u)
     {
-        lo[i] = wf_switch_case_norm(eng->switch_cases[case_start + i].val, cond_ty);
-        hi[i] = wf_switch_case_norm(eng->switch_cases[case_start + i].hi, cond_ty);
+        // Flipping the sign bit of an unsigned 64-bit value makes signed order its unsigned order.
+        lo[i] = (int64_t)((uint64_t)wf_switch_case_norm(eng->switch_cases[case_start + i].val, cond_ty) ^ flip);
+        hi[i] = (int64_t)((uint64_t)wf_switch_case_norm(eng->switch_cases[case_start + i].hi, cond_ty) ^ flip);
+        rising = rising && (i == 0u || lo[i] > hi[i - 1u]);
     }
     bool dup = false;
-    for (uint32_t i = 0u; i + 1u < n && !dup; i += 1u)
+    if (!rising)
     {
-        const __m512i alo = _mm512_set1_epi64(lo[i]);
-        const __m512i ahi = _mm512_set1_epi64(hi[i]);
-        for (uint32_t j = i + 1u; j < n && !dup; j += 8u)
+        int64_t min_lo = lo[0];
+        int64_t max_hi = hi[0];
+        for (uint32_t i = 1u; i < n; i += 1u)
         {
-            const __mmask8 m = (__mmask8)(n - j >= 8u ? 0xffu : (1u << (n - j)) - 1u);
-            const __m512i blo = _mm512_maskz_loadu_epi64(m, lo + j);
-            const __m512i bhi = _mm512_maskz_loadu_epi64(m, hi + j);
-            const __mmask8 ov = wide_unsigned
-                                    ? (__mmask8)(_mm512_mask_cmple_epu64_mask(m, alo, bhi) & _mm512_mask_cmple_epu64_mask(m, blo, ahi))
-                                    : (__mmask8)(_mm512_mask_cmple_epi64_mask(m, alo, bhi) & _mm512_mask_cmple_epi64_mask(m, blo, ahi));
-            dup = ov != 0u;
+            min_lo = lo[i] < min_lo ? lo[i] : min_lo;
+            max_hi = hi[i] > max_hi ? hi[i] : max_hi;
+        }
+        if ((uint64_t)max_hi - (uint64_t)min_lo < 16384u)
+        {
+            uint64_t bits[256];
+            memset(bits, 0, sizeof(bits));
+            for (uint32_t i = 0u; i < n && !dup; i += 1u)
+            {
+                for (uint64_t v = (uint64_t)lo[i] - (uint64_t)min_lo; v <= (uint64_t)hi[i] - (uint64_t)min_lo && !dup; v += 1u)
+                {
+                    const uint64_t bit = UINT64_C(1) << (v & 63u);
+                    dup = (bits[v >> 6] & bit) != 0u;
+                    bits[v >> 6] |= bit;
+                }
+            }
+        }
+        else
+        {
+            for (uint32_t i = 0u; i + 1u < n && !dup; i += 1u)
+            {
+                const __m512i alo = _mm512_set1_epi64(lo[i]);
+                const __m512i ahi = _mm512_set1_epi64(hi[i]);
+                for (uint32_t j = i + 1u; j < n && !dup; j += 8u)
+                {
+                    const __mmask8 m = (__mmask8)(n - j >= 8u ? 0xffu : (1u << (n - j)) - 1u);
+                    const __m512i blo = _mm512_maskz_loadu_epi64(m, lo + j);
+                    const __m512i bhi = _mm512_maskz_loadu_epi64(m, hi + j);
+                    dup = (_mm512_mask_cmple_epi64_mask(m, alo, bhi) & _mm512_mask_cmple_epi64_mask(m, blo, ahi)) != 0u;
+                }
+            }
         }
     }
     if (dup)
