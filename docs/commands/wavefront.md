@@ -9,6 +9,10 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 [C semantics as class bytes](../c-semantics-bytes.md) derives a byte representation of types, conversions, constant
 evaluation and lowering, and proves which three dependences stay ordered. It is a design; the engine does not use it.
 
+[A correctness architecture](../correctness-architecture.md) classifies every transformation of the compiler and the
+linker as checked while compiling (by a certificate) or qualified offline (enumerated tables, differential, generated
+and metamorphic tests, self-hosting), with the price of each inline check. It is a design; nothing in it is built.
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |
