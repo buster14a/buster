@@ -4288,9 +4288,15 @@ static void wf_parse_struct_body_cold(
                 // SysV x86-64 ABI bitfield packing!
                 p += 1u;
                 const int64_t bw_s = wf_eval_const_expr_cold(eng, p, limit, &p);
-                const uint32_t bw = bw_s > 0 ? (uint32_t)bw_s : 0u;
                 const uint32_t usz = wf_type_byte_size_fast(eng, dty);
                 const uint32_t ubits = (usz > 0u ? usz : 4u) * 8u;
+                if (BUSTER_UNLIKELY(bw_s > (int64_t)ubits))
+                {
+                    // C17 6.7.2.1p4: the width may not exceed the type's. The compile fails; the width is clamped so
+                    // the rest of the unit, lowered before the failure stops it, never sees an impossible field.
+                    wf_fail_cold(eng, "width of bit-field exceeds the width of its type");
+                }
+                const uint32_t bw = bw_s > 0 ? (bw_s > (int64_t)ubits ? ubits : (uint32_t)bw_s) : 0u;
                 uint32_t falign = fr->is_packed ? 1u : wf_type_align(eng, dty);
                 if (fr->pack != 0u && fr->pack < falign)
                 {
@@ -11671,11 +11677,26 @@ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz
     else if (nbytes64 < (uint64_t)BUSTER_WF_ZERO_REP_THRESHOLD)
     {
         const uint32_t nbytes = (uint32_t)nbytes64;
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
-        for (uint32_t zo = 0u; zo < nbytes; zo += 8u)
+        if (nbytes >= 16u)
         {
+            // xorps xmm15, xmm15, then a movups store per 16 bytes; a multiple of 8 that is not one of 16 ends with a
+            // store overlapping the one before it (#5287).
+            wf_emit_raw_u32(eng, UINT32_C(0xFF570F45), 4u);
+            for (uint32_t zo = 0u; zo + 16u < nbytes; zo += 16u)
+            {
+                wf_maybe_flush_mops(eng);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVUPS_STORE, 2u, BUSTER_WF_XMM_SCRATCH, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+            }
             wf_maybe_flush_mops(eng);
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVUPS_STORE, 2u, BUSTER_WF_XMM_SCRATCH, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)(nbytes - 16u)));
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+            for (uint32_t zo = 0u; zo < nbytes; zo += 8u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+            }
         }
     }
     else if (slot_off >= 0 || (int64_t)slot_off + (int64_t)nbytes64 > 0)

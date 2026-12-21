@@ -11,6 +11,10 @@
 # tile target too.
 # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
 # anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
+# agg_copy.c copies aggregates of 8 to 72 bytes at every copy site and zeroes 8 to 520 bytes, with guard bytes around
+# each destination: copies of 9 to 64 bytes are 8-byte moves and zeroing of 16 to 504 goes through xmm15, both with
+# overlapping tails (#5287); also checked at every tile target, since its copies to stack arguments mix ordinary mops
+# with raw ones.
 # macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
 # nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
 # instead of compiling an argument cut short. A function-like macro's '#' without a parameter is refused with clang's
@@ -240,6 +244,7 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
 addr_const
+agg_copy
 anon_member
 array_param
 array_typedef_ptr
@@ -351,6 +356,7 @@ wide
 zero_fill
 "
 tiled="
+agg_copy
 array_param
 attr_cleanup
 attr_init
@@ -1177,6 +1183,26 @@ elif ! grep -q 'token capacity' "$out/if_cap.txt"; then
     cat "$out/if_cap.txt"
     bad=$((bad + 1))
 fi
+# A bit-field wider than its type is refused, as clang refuses it (C17 6.7.2.1p4): the packed split load and store
+# paths of #5558 shifted past 31 bits on such a field (#5790, a libFuzzer finding).
+for body in 'struct A { unsigned a : 33; }; int f(struct A* p) { return p->a; }' \
+            'struct __attribute__((packed)) A { unsigned char x : 3; unsigned c : 64; }; void f(struct A* p) { p->c = 1; }' \
+            'struct A { char a : 9; }; int f(struct A* p) { return p->a; }' \
+            'struct A { short a : 17; }; int f(struct A* p) { return p->a; }' \
+            'struct A { long a : 65; }; long f(struct A* p) { return p->a; }'; do
+    printf '%s\n' "$body" > "$out/bf_wide.c"
+    if "$cc" -c -w "$out/bf_wide.c" -o "$out/bf_wide.o" > "$out/bf_wide.txt" 2>&1; then
+        echo "bf_wide: a bit-field wider than its type compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q 'width of bit-field exceeds the width of its type' "$out/bf_wide.txt"; then
+        echo "bf_wide: a bit-field wider than its type failed without its diagnostic: $body"
+        cat "$out/bf_wide.txt"
+        bad=$((bad + 1))
+    elif "$clang" -c -w "$out/bf_wide.c" -o "$out/bf_wide.o" > /dev/null 2>&1; then
+        echo "bf_wide: clang compiles a case meant to be refused: $body"
+        bad=$((bad + 1))
+    fi
+done
 refused=0
 nrefuse=0
 while IFS= read -r body; do
