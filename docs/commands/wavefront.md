@@ -249,8 +249,8 @@ single-TU and unity compiles targeting regular `tmpfs` files, the file drivers r
 chunked `MADV_POPULATE_WRITE` when extending or creating fresh unity objects) so `.text`
 and ELF tail tables emit straight into the destination file without an anonymous output
 buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, `/dev/null`,
-FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
-`writev`). Stores through the mapping leave the file's mtime alone, so when the object keeps its size (no
+FIFOs and `-o -` fall back to the slab path (which passes large `.rodata`, `.data` and
+`.tdata` sections straight to `writev`). Stores through the mapping leave the file's mtime alone, so when the object keeps its size (no
 `ftruncate`) the driver sets its times with `utimensat(fd, NULL, NULL, 0)`; otherwise make, ninja and
 `buster-ld --daemon` would take the rewritten object for the old one (#5399). The in-memory driver keeps a
 contiguous ELF image.

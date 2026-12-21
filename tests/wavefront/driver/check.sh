@@ -363,7 +363,8 @@ fi
 #  - symlinked directory + `..` include resolves against physical target directory (never textual collapse), matching clang in single and batch modes with -MD/-MMD;
 #  - fresh vs overwrite (including shrinking an existing larger .o) and batch fresh+overwrite in a subdirectory produce byte-identical objects;
 #  - boundary TU sizes (0 B, exact 8,192 B, exact 65,536 B) compile identically across single and batch modes;
-#  - #include_next across a batch matches clang values and -MD depfiles.
+#  - #include_next across a batch matches clang values and -MD depfiles;
+#  - large .rodata, .data and .tdata sections emitted through writev spans match the contiguous memory image (#5238).
 mkdir -p sym/real/sub sym/fake
 printf 'int which = 11;\n' > sym/real/x.h
 printf 'int which = 22;\n' > sym/fake/x.h
@@ -421,6 +422,22 @@ for drv in "$cc" "$wf"; do
     "$drv" -c io/sz8k.c -o io/sz8k_s.o && cmp -s io/sz8k_s.o io/bsz/sz8k.o || fail "$name 8192 B single vs batch differs"
     "$drv" -c io/sz64k.c -o io/sz64k_s.o && cmp -s io/sz64k_s.o io/bsz/sz64k.o || fail "$name 65536 B single vs batch differs"
 done
+
+# Large .rodata, .data and .tdata sections travel as writev spans on the file path; the object matches buster-wf's
+# (which never sets elf_direct_data), a batch unit, and stdout.
+mkdir -p spans spans/batch
+{
+    printf 'const char* big_ro = "'
+    awk 'BEGIN { for (i = 0; i < 6000; i += 1) printf "a" }'
+    printf '";\nunsigned char big_data[5000] = {1};\n__thread unsigned char big_tls[5000] = {2};\nint get(void) { return big_ro[0] + big_data[0] + big_tls[0]; }\n'
+} > spans/big.c
+"$cc" -c spans/big.c -o spans/big_cc.o || fail "buster-wf-cc failed on large sections"
+"$wf" -c spans/big.c -o spans/big_wf.o || fail "buster-wf failed on large sections"
+cmp -s spans/big_cc.o spans/big_wf.o || fail "large-section writev object differs from buster-wf's"
+(cd spans/batch && "$cc" -c ../big.c) || fail "buster-wf-cc batch failed on large sections"
+cmp -s spans/big_cc.o spans/batch/big.o || fail "large-section batch object differs from single"
+"$cc" -c spans/big.c -o - > spans/big_stdout.o || fail "buster-wf-cc large-section stdout failed"
+cmp -s spans/big_cc.o spans/big_stdout.o || fail "large-section stdout object differs from the file object"
 
 # UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over
 # 64 KiB and a batch whose preamble pool restores the BOM source.

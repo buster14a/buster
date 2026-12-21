@@ -21,6 +21,31 @@
 #define BUSTER_WF_SH_TDATA 12u
 #define BUSTER_WF_SH_TBSS 13u
 
+// Section layout offsets shared by wf_build_elf and the slab writev emitter (#5238). Large .rodata, .data and .tdata
+// sections (at least BUSTER_WF_DIRECT_SECTION_MIN bytes) are sent straight from their slabs on the file path; memory
+// consumers still get a contiguous image.
+#define BUSTER_WF_DIRECT_SECTION_MIN 4096u
+
+static inline uint32_t wf_elf_rodata_offset(const WfEngine* eng)
+{
+    return (64u + eng->text_used + 15u) & ~15u;
+}
+
+static inline uint32_t wf_elf_data_offset(const WfEngine* eng)
+{
+    return (wf_elf_rodata_offset(eng) + eng->rodata_used + 15u) & ~15u;
+}
+
+static inline uint32_t wf_elf_tdata_offset(const WfEngine* eng)
+{
+    return (wf_elf_data_offset(eng) + eng->data_used + 15u) & ~15u;
+}
+
+static inline bool wf_elf_section_direct(const WfEngine* eng, bool mapped, uint32_t used)
+{
+    return !mapped && eng->elf_direct_data && used >= BUSTER_WF_DIRECT_SECTION_MIN;
+}
+
 enum WfEncFmt
 {
     WF_FMT_RR_SD = 0,
@@ -2640,9 +2665,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         sh_count += xl != NULL ? xl->sh_count : 0u;
 
         const uint32_t text_off = 64u;
-        const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
-        const uint32_t data_off = (rodata_off + eng->rodata_used + 15u) & ~15u;
-        const uint32_t tdata_off = (data_off + eng->data_used + 15u) & ~15u;
+        const uint32_t rodata_off = wf_elf_rodata_offset(eng);
+        const uint32_t data_off = wf_elf_data_offset(eng);
+        const uint32_t tdata_off = wf_elf_tdata_offset(eng);
         const uint32_t rela_off = (tdata_off + eng->tdata_used + 7u) & ~7u;
         const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
         const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
@@ -2666,6 +2691,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 
         ok = ok && strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
         const bool mapped = eng->elf_map != NULL;
+        const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);
+        const bool direct_tdata = wf_elf_section_direct(eng, mapped, eng->tdata_used);
         if (ok && mapped && (strtab_off + 1u > eng->elf_map_file_size || strtab_off + 1u > eng->elf_map_pop_end))
         {
             ok = wf_elf_map_ensure_cold(eng, strtab_off + 1u, 4096u);
@@ -2699,7 +2726,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 memset(out + text_off + eng->text_used, 0, rodata_off - (text_off + eng->text_used));
             }
-            if (eng->rodata_used != 0u)
+            if (eng->rodata_used != 0u && !direct_rodata)
             {
                 memcpy(out + rodata_off, eng->rodata, eng->rodata_used);
             }
@@ -2707,7 +2734,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
             }
-            eng->elf_data_off = (!mapped && eng->elf_direct_data && eng->data_used >= 4096u) ? data_off : 0u;
+            eng->elf_data_off = (!mapped && eng->elf_direct_data && eng->data_used >= BUSTER_WF_DIRECT_SECTION_MIN) ? data_off : 0u;
             if (eng->elf_data_off == 0u && eng->data_used != 0u)
             {
                 memcpy(out + data_off, eng->data_sec, eng->data_used);
@@ -2716,7 +2743,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 memset(out + data_off + eng->data_used, 0, tdata_off - (data_off + eng->data_used));
             }
-            if (eng->tdata_used != 0u)
+            if (eng->tdata_used != 0u && !direct_tdata)
             {
                 memcpy(out + tdata_off, eng->tdata, eng->tdata_used);
             }
