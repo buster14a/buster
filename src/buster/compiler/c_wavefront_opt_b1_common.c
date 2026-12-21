@@ -2957,6 +2957,71 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
 // 10. Call, Atomic & Builtin IR Lowering
 // ---------------------------------------------------------------------------
 
+// The WfType a fixed argument converts to when a direct call knows its callee only by the canonical opt signature: a
+// function binding that the front end made without a WfFnSig, such as one whose prototype was `static inline` before
+// a plain definition (memfun.h's MemFind in RAD's raddbg_main.c, #5711). Every scalar parameter kind converts, the
+// narrow ones included, so the call's argument types match the callee's parameters. UINT32_MAX leaves the argument as
+// it is (an enum, whose width the opt type does not record, an aggregate or anything else); plain char's WfType is 0.
+static uint32_t wf_b1_opt_param_wfty(uint8_t kind)
+{
+    uint32_t result = UINT32_MAX;
+    switch (kind)
+    {
+        case WF_OPT_TY_BOOL:
+            result = wf_ty_bool();
+            break;
+        case WF_OPT_TY_CHAR:
+        case WF_OPT_TY_SCHAR:
+            result = wf_ty_scalar(0u, false);
+            break;
+        case WF_OPT_TY_UCHAR:
+            result = wf_ty_scalar(0u, true);
+            break;
+        case WF_OPT_TY_SHORT:
+            result = wf_ty_scalar(1u, false);
+            break;
+        case WF_OPT_TY_USHORT:
+            result = wf_ty_scalar(1u, true);
+            break;
+        case WF_OPT_TY_INT:
+            result = wf_ty_scalar(2u, false);
+            break;
+        case WF_OPT_TY_UINT:
+            result = wf_ty_scalar(2u, true);
+            break;
+        case WF_OPT_TY_LONG:
+        case WF_OPT_TY_LLONG:
+            result = wf_ty_scalar(3u, false);
+            break;
+        case WF_OPT_TY_ULONG:
+        case WF_OPT_TY_ULLONG:
+            result = wf_ty_scalar(3u, true);
+            break;
+        case WF_OPT_TY_INT128:
+            result = wf_ty_i128(false);
+            break;
+        case WF_OPT_TY_UINT128:
+            result = wf_ty_i128(true);
+            break;
+        case WF_OPT_TY_FLOAT:
+            result = wf_ty_float(false);
+            break;
+        case WF_OPT_TY_DOUBLE:
+            result = wf_ty_float(true);
+            break;
+        case WF_OPT_TY_LDOUBLE:
+            result = wf_ty_ldouble();
+            break;
+        case WF_OPT_TY_POINTER:
+            result = wf_ty_ptr(wf_ty_scalar(0u, false), 0u);
+            break;
+        default:
+            result = UINT32_MAX;
+            break;
+    }
+    return result;
+}
+
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
 {
@@ -3107,41 +3172,12 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 else if (opt_sig != NULL && i < opt_sig->nparams)
                 {
                     const uint32_t poty = fc->opt->fn_sig_params[opt_sig->param_off + i];
-                    if (poty != 0u && poty < fc->opt->type_count)
+                    const uint32_t pwty = (poty != 0u && poty < fc->opt->type_count)
+                                              ? wf_b1_opt_param_wfty(fc->opt->types[poty].kind)
+                                              : UINT32_MAX;
+                    if (pwty != UINT32_MAX)
                     {
-                        const WfOptType* const pt = &fc->opt->types[poty];
-                        if (pt->kind == WF_OPT_TY_FLOAT)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_float(false));
-                        }
-                        else if (pt->kind == WF_OPT_TY_DOUBLE)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_float(true));
-                        }
-                        else if (pt->kind == WF_OPT_TY_LDOUBLE)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_ldouble());
-                        }
-                        else if (pt->kind == WF_OPT_TY_LONG || pt->kind == WF_OPT_TY_LLONG)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_scalar(3u, false));
-                        }
-                        else if (pt->kind == WF_OPT_TY_ULONG || pt->kind == WF_OPT_TY_ULLONG)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_scalar(3u, true));
-                        }
-                        else if (pt->kind == WF_OPT_TY_INT)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_scalar(2u, false));
-                        }
-                        else if (pt->kind == WF_OPT_TY_UINT)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_scalar(2u, true));
-                        }
-                        else if (pt->kind == WF_OPT_TY_POINTER)
-                        {
-                            aid = wf_b1_convert_id(fc, aid, aty, wf_ty_ptr(wf_ty_scalar(0u, false), 0u));
-                        }
+                        aid = wf_b1_convert_id(fc, aid, aty, pwty);
                     }
                 }
                 mat_args[i] = aid;

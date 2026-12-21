@@ -1625,7 +1625,8 @@ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t)
         }
         else
         {
-            if ((t & BUSTER_WF_TY_STRUCT) != 0u)
+            // A function type (STRUCT with VOID, #5598) has GNU C's size and alignment 1, as void has.
+            if ((t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT)
             {
                 const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 wf_ensure_struct_parsed(eng, sid);
@@ -1707,7 +1708,8 @@ static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t)
     }
     else
     {
-        if ((t & BUSTER_WF_TY_STRUCT) != 0u)
+        // A function type (STRUCT with VOID, #5598) has GNU C's size and alignment 1, as void has.
+        if ((t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT)
         {
             const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
             wf_ensure_struct_parsed(eng, sid);
@@ -1896,6 +1898,7 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_infer_expr_type_cold(WfEngine* eng, u
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end, bool is_align, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
+BUSTER_WF_PRESERVE_COLD static void wf_emit_packed_str_bytes_cold(WfEngine* eng, int32_t dst_off, const uint8_t* src, uint32_t ncpy, bool slot_known_zero);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, uint8_t* out_cls);
@@ -5827,14 +5830,14 @@ static void wf_esc_oct_range_fail_cold(WfEngine* eng)
     wf_fail_cold(eng, "octal escape sequence out of range in a string literal");
 }
 
-// A narrow or u8 string literal piece with a universal character name, decoded by wf_unescape_wide_cold as width 1
-// (#5345): returns its byte count, writing the bytes to dp when it is not NULL, and fails the unit for a \x or octal
-// escape past a byte (#5429).
+// A narrow or u8 string literal piece decoded by wf_unescape_wide_cold as width 1: one with a universal character
+// name (#5345), or one cut to the end of its array (#5606). Returns its byte count, writing the bytes that fit in
+// dp[0, dp_cap) when dp is not NULL, and fails the unit for a \x or octal escape past a byte (#5429).
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_unescape_ucn_narrow_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp)
+static uint32_t wf_unescape_ucn_narrow_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp, uint32_t dp_cap)
 {
     uint32_t range = 0u;
-    const uint32_t result = wf_unescape_wide_cold(sp, slen, 1u, dp, dp != NULL ? UINT32_MAX : 0u, &range);
+    const uint32_t result = wf_unescape_wide_cold(sp, slen, 1u, dp, dp != NULL ? dp_cap : 0u, &range);
     if ((range & BUSTER_WF_ESC_RANGE_HEX) != 0u)
     {
         wf_esc_hex_range_fail_cold(eng);
@@ -6052,7 +6055,7 @@ static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t 
                     {
                         // A universal character name is its code point's UTF-8 sequence (#5345): the literal is decoded
                         // again, from its start, by the shared decoder, which this loop needs no registers for.
-                        out = wf_unescape_ucn_narrow_cold(eng, sp, slen, dp);
+                        out = wf_unescape_ucn_narrow_cold(eng, sp, slen, dp, UINT32_MAX);
                         break;
                     }
                     else
@@ -7669,7 +7672,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         if (kind == WF_TOK_ASSIGN)
         {
             if (lhs_lval && wf_ty_is_bitfield(raw_lty) && wf_val_is_imm(rhs) && !wf_ty_is_float(rty) &&
-                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= 32u)
+                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= (8u << (raw_lty & 3u)))
             {
                 result = wf_emit_bitfield_store_imm_cold(eng, lhs, rhs, val_reg);
                 done = true;
@@ -13423,10 +13426,15 @@ static uint32_t wf_unescape_wide_cold(const uint8_t* sp, uint32_t slen, uint32_t
         }
         if (!skip && width == 1u && !unit)
         {
-            const uint32_t n = wf_utf8_put(NULL, v);
-            if (dp != NULL && out + n <= dp_cap)
+            // A sequence cut by dp_cap keeps its leading bytes, as an array shorter than its literal does (#5606).
+            uint8_t seq[4];
+            const uint32_t n = wf_utf8_put(seq, v);
+            for (uint32_t k = 0u; k < n; k += 1u)
             {
-                (void)wf_utf8_put(dp + out, v);
+                if (dp != NULL && out + k < dp_cap)
+                {
+                    dp[out + k] = seq[k];
+                }
             }
             out += n;
         }
@@ -13518,16 +13526,65 @@ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32
         }
         else if (cur < dst_cap)
         {
-            uint8_t tmp[512];
-            const uint32_t chunk = slen < sizeof(tmp) ? wf_unescape_str_cold(eng, sp, slen, tmp) : 0u;
-            const uint32_t cp = (cur + chunk <= dst_cap) ? chunk : (dst_cap - cur);
-            memcpy(dst + cur, tmp, cp);
-            cur += cp;
+            // A piece longer than the room left keeps the bytes that fit, however long it is (#5606).
+            const uint32_t room = dst_cap - cur;
+            const uint32_t need = wf_unescape_ucn_narrow_cold(eng, sp, slen, dst + cur, room);
+            cur += need < room ? need : room;
         }
         p += 1u;
     }
     *pos_io = p;
     return cur;
+}
+
+// The byte length of the string literal whose adjacent pieces start at token p, without the terminating NUL: what
+// wf_unescape_adj_str_cold writes given room for all of it, however long (#5606).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_adj_str_len_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    const uint32_t width = wf_str_adj_width(eng, p, limit);
+    uint32_t total = 0u;
+    uint32_t range = 0u;
+    while (p < limit && kinds[p] == WF_TOK_STR)
+    {
+        const uint32_t d = datas[p];
+        const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+        const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
+        total += width > 1u ? wf_unescape_wide_cold(eng->src + d + 1u, slen, width, NULL, 0u, &range)
+                            : wf_unescape_str_cold(eng, eng->src + d + 1u, slen, NULL);
+        p += 1u;
+    }
+    return total;
+}
+
+// Stores the string literal whose adjacent pieces start at token *pos_io into the local character array of total
+// bytes at rbp + dst_off, cut to the array (wf_emit_packed_str_bytes_cold), and moves *pos_io past the pieces. The
+// bytes it decodes are the smaller of the literal and the array; more than 4 KiB of them are decoded in the free tail
+// of .rodata, which is cleared again because that tail must stay zero (#5606).
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_local_str_init_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, int32_t dst_off, uint32_t total, bool slot_known_zero)
+{
+    uint8_t tmp[4096];
+    const uint32_t len = total <= (uint32_t)sizeof(tmp) ? total : wf_adj_str_len_cold(eng, *pos_io, limit);
+    const uint32_t need = len < total ? len : total;
+    if (need <= (uint32_t)sizeof(tmp))
+    {
+        const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, tmp, need);
+        wf_emit_packed_str_bytes_cold(eng, dst_off, tmp, ulen, slot_known_zero);
+    }
+    else if (need <= eng->rodata_cap - eng->rodata_used)
+    {
+        uint8_t* const buf = eng->rodata + eng->rodata_used;
+        const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, buf, need);
+        wf_emit_packed_str_bytes_cold(eng, dst_off, buf, ulen, slot_known_zero);
+        memset(buf, 0, ulen);
+    }
+    else
+    {
+        wf_fail_cold(eng, "rodata buffer capacity exceeded");
+    }
 }
 
 // Whether the brace-enclosed initializer at lbrace_pos is a lone string literal (with optional trailing comma) for a
@@ -16136,11 +16193,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                 // A wide literal's elements come as their code units' bytes (#5345), stored as a narrow one's.
                 if (esz == 1u || esz == 2u || esz == 4u)
                 {
-                    const uint32_t total = wf_type_byte_size(eng, ty);
-                    uint8_t tmp[4096];
-                    const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, total < sizeof(tmp) ? total : (uint32_t)sizeof(tmp));
-                    const uint32_t ncpy = ulen < total ? ulen : total;
-                    wf_emit_packed_str_bytes_cold(eng, base_slot, tmp, ncpy, true);
+                    wf_emit_local_str_init_cold(eng, &p, limit, base_slot, wf_type_byte_size(eng, ty), true);
                     *pos_io = p;
                     done = true;
                 }
@@ -16184,12 +16237,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                     const uint32_t esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
                     if (esz == 1u || esz == 2u || esz == 4u)
                     {
-                        const uint32_t total = wf_type_byte_size(eng, ty);
-                        uint8_t tmp[4096];
                         uint32_t sp_cur = p0;
-                        const uint32_t ulen = wf_unescape_adj_str_cold(eng, &sp_cur, sp_end, tmp, total < sizeof(tmp) ? total : (uint32_t)sizeof(tmp));
-                        const uint32_t ncpy = ulen < total ? ulen : total;
-                        wf_emit_packed_str_bytes_cold(eng, base_slot, tmp, ncpy, true);
+                        wf_emit_local_str_init_cold(eng, &sp_cur, sp_end, base_slot, wf_type_byte_size(eng, ty), true);
                         *pos_io = rb_pos + 1u;
                         done = true;
                     }
@@ -16613,12 +16662,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             {
                                 p += 1u;
                             }
-                            const uint32_t total = wf_type_byte_size(eng, target_ty);
-                            uint8_t tmp[4096];
                             // A wide literal's elements come as their code units' bytes (#5345).
-                            const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, tmp, total < sizeof(tmp) ? total : (uint32_t)sizeof(tmp));
-                            const uint32_t ncpy = ulen < total ? ulen : total;
-                            wf_emit_packed_str_bytes_cold(eng, target_off, tmp, ncpy, false);
+                            wf_emit_local_str_init_cold(eng, &p, limit, target_off, wf_type_byte_size(eng, target_ty), false);
                             if (wrapped && p < limit && kinds[p] == WF_TOK_RBRACE)
                             {
                                 p += 1u;
@@ -16864,7 +16909,7 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
                 wf_fail_cold(eng, "data section capacity exceeded");
             }
         }
-        else if (BUSTER_LIKELY(data_off + 8u <= eng->data_cap))
+        else if (BUSTER_LIKELY(data_off + (end_bit > 64u ? 9u : 8u) <= eng->data_cap))
         {
             uint8_t* const dp = eng->data_sec + data_off;
             uint64_t cur64;
@@ -16872,6 +16917,12 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
             const uint64_t m64 = mask << boff;
             cur64 = (cur64 & ~m64) | (((uint64_t)val << boff) & m64);
             memcpy(dp, &cur64, 8u);
+            if (end_bit > 64u)
+            {
+                // A packed long field starting at bit boff > 0 of its byte ends in the ninth byte (#5558).
+                const uint8_t m8 = (uint8_t)(mask >> (64u - boff));
+                dp[8] = (uint8_t)((dp[8] & (uint8_t)~m8) | ((uint8_t)((uint64_t)val >> (64u - boff)) & m8));
+            }
         }
         else
         {
@@ -18038,6 +18089,923 @@ static bool wf_expr_has_float_cold(WfEngine* eng, uint32_t p, uint32_t end)
     return result;
 }
 
+// Static-initializer address constants (#5578): ordinary objects, arrays and members through `&`, `*`, `[]`, `.`, `->`,
+// pointers and parentheses in any combination. The evaluator is iterative and scalar (cold path, one initializer).
+enum
+{
+    WF_ADDR_NONE = 0u,
+    WF_ADDR_OK = 1u,
+    WF_ADDR_FAIL = 2u,
+};
+
+enum
+{
+    WF_ADDR_OP_GROUP = 0x100u,
+    WF_ADDR_OP_BRACKET = 0x101u,
+    WF_ADDR_OP_ADDR = 0x110u,
+    WF_ADDR_OP_DEREF = 0x111u,
+    WF_ADDR_OP_PLUS = 0x112u,
+    WF_ADDR_OP_NEG = 0x113u,
+    WF_ADDR_OP_LNOT = 0x114u,
+    WF_ADDR_OP_BNOT = 0x115u,
+    WF_ADDR_OP_CAST = 0x116u,
+};
+
+typedef struct WfAddrVal WfAddrVal;
+struct WfAddrVal
+{
+    uint32_t sym_idx;
+    uint32_t ty;
+    int64_t disp;
+    uint8_t lval;
+    uint8_t is_func;
+};
+
+typedef struct WfAddrOp WfAddrOp;
+struct WfAddrOp
+{
+    uint32_t kind;
+    uint32_t prec;
+    uint32_t arg;
+};
+
+static inline bool wf_addr_is_ptr_ty(uint32_t ty)
+{
+    return (ty & BUSTER_WF_TY_PTR_MASK) != 0u && (ty & BUSTER_WF_TY_ARRAY) == 0u;
+}
+
+static inline bool wf_addr_is_int_ty(uint32_t ty)
+{
+    return (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT |
+                  BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
+}
+
+static inline bool wf_addr_op_is_prefix(uint32_t kind)
+{
+    return kind >= WF_ADDR_OP_ADDR && kind <= WF_ADDR_OP_CAST;
+}
+
+static inline uint32_t wf_addr_ty_from_class(uint32_t cls)
+{
+    return wf_ty_scalar(cls >= 2u ? 3u : 2u, (cls & 1u) != 0u);
+}
+
+static inline void wf_addr_decay_cold(WfEngine* eng, WfAddrVal* v)
+{
+    if (v->lval != 0u && (v->ty & BUSTER_WF_TY_ARRAY) != 0u)
+    {
+        v->ty = wf_ty_decay_array(eng, v->ty);
+        v->lval = 0u;
+    }
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_apply_cast_cold(WfAddrVal* v, uint32_t cty)
+{
+    bool result = false;
+    const bool array_lval = v->lval != 0u && (v->ty & BUSTER_WF_TY_ARRAY) != 0u;
+    if (v->lval != 0u && !array_lval)
+    {
+        result = false;
+    }
+    else if (wf_addr_is_ptr_ty(cty))
+    {
+        v->ty = cty;
+        v->lval = 0u;
+        v->is_func = 0u;
+        result = true;
+    }
+    else if (wf_addr_is_int_ty(cty))
+    {
+        if (v->sym_idx != 0u)
+        {
+            if (wf_ty_is_bool(cty))
+            {
+                v->sym_idx = 0u;
+                v->disp = 1;
+                v->ty = cty;
+                v->lval = 0u;
+                v->is_func = 0u;
+                result = true;
+            }
+            else if ((cty & BUSTER_WF_TY_SIZE_MASK) == 3u)
+            {
+                v->ty = cty;
+                v->lval = 0u;
+                v->is_func = 0u;
+                result = true;
+            }
+            else
+            {
+                result = false;
+            }
+        }
+        else
+        {
+            WfFloatVal fv;
+            fv.iv = v->disp;
+            fv.fv = 0.0L;
+            fv.cls = 0u;
+            wf_float_val_apply_cast_cold(&fv, cty);
+            v->disp = fv.iv;
+            v->ty = cty;
+            v->lval = 0u;
+            v->is_func = 0u;
+            result = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_apply_unary_cold(WfEngine* eng, WfAddrVal* v, uint32_t op, uint32_t arg)
+{
+    bool result = false;
+    if (op == WF_ADDR_OP_CAST)
+    {
+        result = wf_addr_apply_cast_cold(v, arg);
+    }
+    else if (op == WF_ADDR_OP_ADDR)
+    {
+        if (v->lval != 0u)
+        {
+            v->ty = wf_ty_ptr(v->ty, 0u);
+            v->lval = 0u;
+            v->is_func = 0u;
+            result = true;
+        }
+        else if (v->is_func != 0u)
+        {
+            result = true;
+        }
+    }
+    else if (op == WF_ADDR_OP_DEREF)
+    {
+        if (v->lval != 0u && (v->ty & BUSTER_WF_TY_ARRAY) != 0u)
+        {
+            wf_addr_decay_cold(eng, v);
+        }
+        if (v->lval == 0u && v->is_func != 0u)
+        {
+            result = true;
+        }
+        else if (v->lval == 0u && v->sym_idx != 0u && wf_addr_is_ptr_ty(v->ty))
+        {
+            v->ty = wf_ty_deref_ext(eng, v->ty);
+            v->lval = 1u;
+            v->is_func = 0u;
+            result = true;
+        }
+    }
+    else if (v->lval == 0u && v->is_func == 0u && wf_addr_is_int_ty(v->ty) && v->sym_idx == 0u)
+    {
+        const uint32_t cls = wf_const_class(v->ty);
+        if (op == WF_ADDR_OP_PLUS)
+        {
+            v->disp = wf_const_norm(v->disp, cls);
+            v->ty = wf_addr_ty_from_class(cls);
+            result = true;
+        }
+        else if (op == WF_ADDR_OP_NEG)
+        {
+            v->disp = wf_const_norm((int64_t)(UINT64_C(0) - (uint64_t)v->disp), cls);
+            v->ty = wf_addr_ty_from_class(cls);
+            result = true;
+        }
+        else if (op == WF_ADDR_OP_BNOT)
+        {
+            v->disp = wf_const_norm(~v->disp, cls);
+            v->ty = wf_addr_ty_from_class(cls);
+            result = true;
+        }
+        else if (op == WF_ADDR_OP_LNOT)
+        {
+            v->disp = v->disp == 0 ? 1 : 0;
+            v->ty = wf_ty_scalar(2u, false);
+            result = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_int_arith_cold(WfAddrVal* lhs, const WfAddrVal* rhs, uint8_t op)
+{
+    bool result = false;
+    const uint32_t lcls = wf_const_class(lhs->ty);
+    const uint32_t rcls = wf_const_class(rhs->ty);
+    if (lhs->sym_idx == 0u && rhs->sym_idx == 0u)
+    {
+        uint32_t outcls = rcls;
+        const int64_t rv = wf_const_binop_typed_cold(op, lhs->disp, lcls, rhs->disp, &outcls);
+        lhs->disp = rv;
+        lhs->ty = wf_addr_ty_from_class(outcls);
+        lhs->lval = 0u;
+        lhs->is_func = 0u;
+        result = true;
+    }
+    else if (op == WF_TOK_PLUS || op == WF_TOK_MINUS)
+    {
+        if (op == WF_TOK_PLUS && lhs->sym_idx == 0u && rhs->sym_idx != 0u)
+        {
+            uint32_t outcls = lcls;
+            const int64_t rv = wf_const_binop_typed_cold(op, rhs->disp, rcls, lhs->disp, &outcls);
+            lhs->sym_idx = rhs->sym_idx;
+            lhs->disp = rv;
+            lhs->ty = wf_addr_ty_from_class(outcls);
+            lhs->lval = 0u;
+            lhs->is_func = 0u;
+            result = true;
+        }
+        else if (lhs->sym_idx != 0u && rhs->sym_idx == 0u)
+        {
+            uint32_t outcls = rcls;
+            const int64_t rv = wf_const_binop_typed_cold(op, lhs->disp, lcls, rhs->disp, &outcls);
+            lhs->disp = rv;
+            lhs->ty = wf_addr_ty_from_class(outcls);
+            lhs->lval = 0u;
+            lhs->is_func = 0u;
+            result = true;
+        }
+        else if (op == WF_TOK_MINUS && lhs->sym_idx != 0u && lhs->sym_idx == rhs->sym_idx)
+        {
+            uint32_t outcls = rcls;
+            const int64_t rv = wf_const_binop_typed_cold(op, lhs->disp, lcls, rhs->disp, &outcls);
+            lhs->sym_idx = 0u;
+            lhs->disp = rv;
+            lhs->ty = wf_addr_ty_from_class(outcls);
+            lhs->lval = 0u;
+            lhs->is_func = 0u;
+            result = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_apply_binary_cold(WfEngine* eng, WfAddrVal* lhs, WfAddrVal rhs, uint8_t op)
+{
+    bool result = false;
+    wf_addr_decay_cold(eng, lhs);
+    wf_addr_decay_cold(eng, &rhs);
+    if (lhs->lval == 0u && rhs.lval == 0u)
+    {
+        const bool lp = wf_addr_is_ptr_ty(lhs->ty);
+        const bool rp = wf_addr_is_ptr_ty(rhs.ty);
+        if (lp && lhs->sym_idx != 0u && !rp && rhs.sym_idx == 0u && wf_addr_is_int_ty(rhs.ty) && (op == WF_TOK_PLUS || op == WF_TOK_MINUS))
+        {
+            uint32_t scale = wf_type_pointee_size(eng, lhs->ty);
+            if (scale == 0u)
+            {
+                scale = 1u;
+            }
+            const int64_t delta = rhs.disp * (int64_t)scale;
+            lhs->disp = op == WF_TOK_PLUS ? (int64_t)((uint64_t)lhs->disp + (uint64_t)delta)
+                                           : (int64_t)((uint64_t)lhs->disp - (uint64_t)delta);
+            lhs->lval = 0u;
+            result = true;
+        }
+        else if (!lp && rp && lhs->sym_idx == 0u && rhs.sym_idx != 0u && wf_addr_is_int_ty(lhs->ty) && op == WF_TOK_PLUS)
+        {
+            uint32_t scale = wf_type_pointee_size(eng, rhs.ty);
+            if (scale == 0u)
+            {
+                scale = 1u;
+            }
+            const int64_t delta = lhs->disp * (int64_t)scale;
+            WfAddrVal out = rhs;
+            out.disp = (int64_t)((uint64_t)rhs.disp + (uint64_t)delta);
+            out.lval = 0u;
+            *lhs = out;
+            result = true;
+        }
+        else if (lp && rp && op == WF_TOK_MINUS && lhs->sym_idx != 0u && lhs->sym_idx == rhs.sym_idx)
+        {
+            uint32_t esize = wf_type_pointee_size(eng, lhs->ty);
+            if (esize == 0u)
+            {
+                esize = 1u;
+            }
+            const int64_t bytes = (int64_t)((uint64_t)lhs->disp - (uint64_t)rhs.disp);
+            lhs->sym_idx = 0u;
+            lhs->disp = bytes / (int64_t)esize;
+            lhs->ty = wf_ty_scalar(3u, false);
+            lhs->lval = 0u;
+            lhs->is_func = 0u;
+            result = true;
+        }
+        else if (!lp && !rp && wf_addr_is_int_ty(lhs->ty) && wf_addr_is_int_ty(rhs.ty))
+        {
+            result = wf_addr_int_arith_cold(lhs, &rhs, op);
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_apply_subscript_cold(WfEngine* eng, WfAddrVal* base, WfAddrVal index)
+{
+    bool result = false;
+    wf_addr_decay_cold(eng, base);
+    wf_addr_decay_cold(eng, &index);
+    if (base->lval == 0u && index.lval == 0u)
+    {
+        WfAddrVal ptr;
+        WfAddrVal idx;
+        bool ok = false;
+        if (wf_addr_is_ptr_ty(base->ty) && base->sym_idx != 0u && wf_addr_is_int_ty(index.ty) && index.sym_idx == 0u)
+        {
+            ptr = *base;
+            idx = index;
+            ok = true;
+        }
+        else if (wf_addr_is_ptr_ty(index.ty) && index.sym_idx != 0u && wf_addr_is_int_ty(base->ty) && base->sym_idx == 0u)
+        {
+            ptr = index;
+            idx = *base;
+            ok = true;
+        }
+        if (ok)
+        {
+            uint32_t scale = wf_type_pointee_size(eng, ptr.ty);
+            if (scale == 0u)
+            {
+                scale = 1u;
+            }
+            ptr.disp = (int64_t)((uint64_t)ptr.disp + (uint64_t)(idx.disp * (int64_t)scale));
+            ptr.ty = wf_ty_deref_ext(eng, ptr.ty);
+            ptr.lval = 1u;
+            ptr.is_func = 0u;
+            *base = ptr;
+            result = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_apply_member_cold(WfEngine* eng, WfAddrVal* v, bool arrow, uint32_t member_id)
+{
+    bool result = false;
+    uint32_t struct_ty = 0u;
+    bool ok = false;
+    if (arrow)
+    {
+        wf_addr_decay_cold(eng, v);
+        if (v->lval == 0u && v->sym_idx != 0u && wf_addr_is_ptr_ty(v->ty))
+        {
+            struct_ty = wf_ty_deref_ext(eng, v->ty);
+            ok = (struct_ty & BUSTER_WF_TY_STRUCT) != 0u && (struct_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+        }
+    }
+    else if (v->lval != 0u && (v->ty & BUSTER_WF_TY_STRUCT) != 0u && (v->ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+    {
+        struct_ty = v->ty;
+        ok = true;
+    }
+    if (ok)
+    {
+        const uint32_t sid = (struct_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        if (sid != 0u && sid <= eng->struct_count)
+        {
+            const WfVal mf = wf_member_lookup(eng, sid, member_id);
+            v->disp += (int64_t)wf_val_disp(mf);
+            v->ty = wf_val_type(mf);
+            v->lval = 1u;
+            v->is_func = 0u;
+            result = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_reduce_one_cold(WfEngine* eng, WfAddrOp op, WfAddrVal* vals, uint32_t* vsp)
+{
+    bool result = false;
+    if (wf_addr_op_is_prefix(op.kind))
+    {
+        if (*vsp >= 1u)
+        {
+            result = wf_addr_apply_unary_cold(eng, &vals[*vsp - 1u], op.kind, op.arg);
+        }
+    }
+    else if (op.prec != 0u)
+    {
+        if (*vsp >= 2u)
+        {
+            const WfAddrVal rhs = vals[*vsp - 1u];
+            *vsp -= 1u;
+            result = wf_addr_apply_binary_cold(eng, &vals[*vsp - 1u], rhs, (uint8_t)op.kind);
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_reduce_prefix_cold(WfEngine* eng, WfAddrOp* ops, uint32_t* osp, WfAddrVal* vals, uint32_t* vsp)
+{
+    bool ok = true;
+    while (ok && *osp > 0u && wf_addr_op_is_prefix(ops[*osp - 1u].kind))
+    {
+        *osp -= 1u;
+        const WfAddrOp op = ops[*osp];
+        ok = wf_addr_reduce_one_cold(eng, op, vals, vsp);
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_addr_maybe_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    while (p < limit && kinds[p] == WF_TOK_KW_EXTENSION)
+    {
+        p += 1u;
+    }
+    bool result = false;
+    if (p < limit)
+    {
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_AMP || k == WF_TOK_STAR || k == WF_TOK_LPAREN)
+        {
+            result = true;
+        }
+        else if (k == WF_TOK_IDENT)
+        {
+            if (p + 1u < limit)
+            {
+                const uint8_t nk = kinds[p + 1u];
+                result = nk != WF_TOK_COMMA && nk != WF_TOK_RBRACE && nk != WF_TOK_SEMI &&
+                         nk != WF_TOK_RPAREN && nk != WF_TOK_RBRACKET;
+            }
+        }
+        else if (k == WF_TOK_INT || k == WF_TOK_CHAR || k == WF_TOK_INT64)
+        {
+            if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LBRACKET)
+            {
+                result = true;
+            }
+            else if (p + 2u < limit && (kinds[p + 1u] == WF_TOK_PLUS || kinds[p + 1u] == WF_TOK_MINUS) &&
+                     kinds[p + 2u] == WF_TOK_IDENT)
+            {
+                const WfBind b = eng->binds[datas[p + 2u]];
+                result = !wf_val_is_imm(b) && !wf_bind_is_enum_const(b) && wf_bind_sym_kind(b) != WF_SYM_TYPEDEF;
+            }
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD_END
+static uint32_t wf_eval_addr_const_cold(WfEngine* eng, uint32_t start, uint32_t limit, WfAddrVal* out_val, uint32_t* out_next)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    WfAddrVal vals[64];
+    WfAddrOp ops[64];
+    uint32_t vsp = 0u;
+    uint32_t osp = 0u;
+    const uint32_t end = wf_float_init_expr_end_cold(eng, start, limit);
+    uint32_t p = start;
+    bool expect = true;
+    bool saw_addr = false;
+    bool declined = false;
+    bool ok = true;
+    uint32_t status = WF_ADDR_NONE;
+
+    while (ok && p < end)
+    {
+        const uint8_t k = kinds[p];
+        if (expect)
+        {
+            if (k == WF_TOK_KW_EXTENSION)
+            {
+                p += 1u;
+            }
+            else if (k == WF_TOK_AMP || k == WF_TOK_STAR || k == WF_TOK_PLUS || k == WF_TOK_MINUS ||
+                     k == WF_TOK_LNOT || k == WF_TOK_BITNOT)
+            {
+                uint32_t opk = WF_ADDR_OP_PLUS;
+                if (k == WF_TOK_AMP)
+                {
+                    opk = WF_ADDR_OP_ADDR;
+                    saw_addr = true;
+                }
+                else if (k == WF_TOK_STAR)
+                {
+                    opk = WF_ADDR_OP_DEREF;
+                }
+                else if (k == WF_TOK_MINUS)
+                {
+                    opk = WF_ADDR_OP_NEG;
+                }
+                else if (k == WF_TOK_LNOT)
+                {
+                    opk = WF_ADDR_OP_LNOT;
+                }
+                else if (k == WF_TOK_BITNOT)
+                {
+                    opk = WF_ADDR_OP_BNOT;
+                }
+                if (osp < 64u)
+                {
+                    ops[osp] = (WfAddrOp){ .kind = opk, .prec = 0u, .arg = 0u };
+                    osp += 1u;
+                    p += 1u;
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+            else if (k == WF_TOK_LPAREN)
+            {
+                uint32_t cty = 0u;
+                uint32_t cn = 0u;
+                if (p + 1u < end && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
+                {
+                    cn = wf_parse_type_name_cold(eng, p + 1u, end, &cty);
+                }
+                if (cn != 0u)
+                {
+                    if (cn < end && kinds[cn] == WF_TOK_LBRACE)
+                    {
+                        declined = true;
+                        ok = false;
+                    }
+                    else if (osp < 64u)
+                    {
+                        if (wf_addr_is_ptr_ty(cty))
+                        {
+                            saw_addr = true;
+                        }
+                        ops[osp] = (WfAddrOp){ .kind = WF_ADDR_OP_CAST, .prec = 0u, .arg = cty };
+                        osp += 1u;
+                        p = cn;
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
+                }
+                else if (osp < 64u)
+                {
+                    ops[osp] = (WfAddrOp){ .kind = WF_ADDR_OP_GROUP, .prec = 0u, .arg = 0u };
+                    osp += 1u;
+                    p += 1u;
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+            else if (vsp >= 64u)
+            {
+                ok = false;
+            }
+            else if (k == WF_TOK_INT || k == WF_TOK_CHAR)
+            {
+                vals[vsp] = (WfAddrVal){
+                    .sym_idx = 0u,
+                    .ty = wf_ty_scalar(2u, false),
+                    .disp = (int64_t)(int32_t)datas[p],
+                    .lval = 0u,
+                    .is_func = 0u,
+                };
+                vsp += 1u;
+                p += 1u;
+                expect = false;
+            }
+            else if (k == WF_TOK_INT64)
+            {
+                const uint32_t iid = datas[p];
+                uint32_t ty = wf_ty_scalar(3u, false);
+                int64_t iv = 0;
+                if (iid < eng->i64_count)
+                {
+                    ty = eng->i64_type[iid];
+                    iv = (int64_t)eng->i64_pool[iid];
+                }
+                vals[vsp] = (WfAddrVal){
+                    .sym_idx = 0u,
+                    .ty = ty,
+                    .disp = wf_const_norm(iv, wf_const_class(ty)),
+                    .lval = 0u,
+                    .is_func = 0u,
+                };
+                vsp += 1u;
+                p += 1u;
+                expect = false;
+            }
+            else if (k == WF_TOK_IDENT)
+            {
+                const uint32_t id = datas[p];
+                WfBind b = eng->binds[id];
+                if (b == 0u)
+                {
+                    b = wf_func_name_bind_cold(eng, id);
+                }
+                const uint32_t bk = wf_bind_sym_kind(b);
+                if (wf_bind_is_enum_const(b) || wf_val_is_imm(b))
+                {
+                    const uint32_t ty = wf_val_type(b);
+                    int64_t iv = 0;
+                    if (wf_bind_const_i64(eng, b, &iv))
+                    {
+                        vals[vsp] = (WfAddrVal){
+                            .sym_idx = 0u,
+                            .ty = ty,
+                            .disp = wf_const_norm(iv, wf_const_class(ty)),
+                            .lval = 0u,
+                            .is_func = 0u,
+                        };
+                        vsp += 1u;
+                        p += 1u;
+                        expect = false;
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
+                }
+                else if (bk == WF_SYM_FUNC)
+                {
+                    const uint32_t type = wf_ty_fnptr_fn_bind_cold(eng, id, b);
+                    uint32_t sym_idx = eng->ident_sym_idx[id];
+                    if (sym_idx == 0u)
+                    {
+                        sym_idx = wf_intern_undef_sym_cold(eng, id);
+                    }
+                    vals[vsp] = (WfAddrVal){
+                        .sym_idx = sym_idx,
+                        .ty = type,
+                        .disp = 0,
+                        .lval = 0u,
+                        .is_func = 1u,
+                    };
+                    vsp += 1u;
+                    p += 1u;
+                    expect = false;
+                    saw_addr = true;
+                }
+                else if (bk == WF_SYM_GLOBAL_DATA || bk == WF_SYM_GLOBAL_RODATA || bk == WF_SYM_GLOBAL_BSS || bk == WF_SYM_NONE)
+                {
+                    const bool has_bsym = bk >= WF_SYM_GLOBAL_DATA && bk <= WF_SYM_GLOBAL_BSS;
+                    uint32_t sym_idx = has_bsym ? (uint32_t)(b >> 32) : 0u;
+                    if (sym_idx == 0u)
+                    {
+                        sym_idx = eng->ident_sym_idx[id];
+                    }
+                    if (sym_idx == 0u)
+                    {
+                        sym_idx = wf_intern_undef_sym_cold(eng, id);
+                    }
+                    const uint32_t ty = bk == WF_SYM_NONE ? wf_ty_scalar(0u, true) : wf_val_type(b);
+                    vals[vsp] = (WfAddrVal){
+                        .sym_idx = sym_idx,
+                        .ty = ty,
+                        .disp = 0,
+                        .lval = 1u,
+                        .is_func = 0u,
+                    };
+                    vsp += 1u;
+                    p += 1u;
+                    expect = false;
+                    saw_addr = true;
+                }
+                else if (bk == WF_SYM_LOCAL_REG || bk == WF_SYM_LOCAL_STACK || bk == WF_SYM_TLS ||
+                         bk == WF_SYM_TYPEDEF)
+                {
+                    saw_addr = true;
+                    ok = false;
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+            else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
+            {
+                const int64_t sv = (int64_t)wf_eval_sizeof_size_cold(eng, p, end, k == WF_TOK_KW_ALIGNOF, &p);
+                vals[vsp] = (WfAddrVal){
+                    .sym_idx = 0u,
+                    .ty = wf_ty_scalar(3u, true),
+                    .disp = sv,
+                    .lval = 0u,
+                    .is_func = 0u,
+                };
+                vsp += 1u;
+                expect = false;
+            }
+            else if (k == WF_TOK_KW_BUILTIN_OFFSETOF)
+            {
+                const int64_t ov = wf_eval_offsetof_cold(eng, p, end, &p);
+                vals[vsp] = (WfAddrVal){
+                    .sym_idx = 0u,
+                    .ty = wf_ty_scalar(3u, true),
+                    .disp = ov,
+                    .lval = 0u,
+                    .is_func = 0u,
+                };
+                vsp += 1u;
+                expect = false;
+            }
+            else if (k == WF_TOK_FLOAT || k == WF_TOK_STR || k == WF_TOK_LBRACE || k == WF_TOK_LAND ||
+                     k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF)
+            {
+                declined = true;
+                ok = false;
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        else if (k == WF_TOK_LBRACKET)
+        {
+            if (osp < 64u)
+            {
+                ops[osp] = (WfAddrOp){ .kind = WF_ADDR_OP_BRACKET, .prec = 0u, .arg = 0u };
+                osp += 1u;
+                p += 1u;
+                expect = true;
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        else if (k == WF_TOK_DOT || k == WF_TOK_ARROW)
+        {
+            if (p + 1u < end && kinds[p + 1u] == WF_TOK_IDENT && vsp >= 1u &&
+                wf_addr_apply_member_cold(eng, &vals[vsp - 1u], k == WF_TOK_ARROW, datas[p + 1u]))
+            {
+                p += 2u;
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        else
+        {
+            const uint32_t prec = wf_float_binop_prec(k);
+            if (prec != 0u)
+            {
+                ok = wf_addr_reduce_prefix_cold(eng, ops, &osp, vals, &vsp);
+                while (ok && osp > 0u && ops[osp - 1u].prec >= prec)
+                {
+                    osp -= 1u;
+                    const WfAddrOp op = ops[osp];
+                    ok = wf_addr_reduce_one_cold(eng, op, vals, &vsp);
+                }
+                if (ok && osp < 64u)
+                {
+                    ops[osp] = (WfAddrOp){ .kind = k, .prec = prec, .arg = 0u };
+                    osp += 1u;
+                    p += 1u;
+                    expect = true;
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+            else if (k == WF_TOK_RPAREN)
+            {
+                ok = wf_addr_reduce_prefix_cold(eng, ops, &osp, vals, &vsp);
+                while (ok && osp > 0u && ops[osp - 1u].kind != WF_ADDR_OP_GROUP)
+                {
+                    if (ops[osp - 1u].prec == 0u)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        osp -= 1u;
+                        const WfAddrOp op = ops[osp];
+                        ok = wf_addr_reduce_one_cold(eng, op, vals, &vsp);
+                    }
+                }
+                if (ok && osp > 0u && ops[osp - 1u].kind == WF_ADDR_OP_GROUP)
+                {
+                    osp -= 1u;
+                    p += 1u;
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+            else if (k == WF_TOK_RBRACKET)
+            {
+                ok = wf_addr_reduce_prefix_cold(eng, ops, &osp, vals, &vsp);
+                while (ok && osp > 0u && ops[osp - 1u].kind != WF_ADDR_OP_BRACKET)
+                {
+                    if (ops[osp - 1u].prec == 0u)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        osp -= 1u;
+                        const WfAddrOp op = ops[osp];
+                        ok = wf_addr_reduce_one_cold(eng, op, vals, &vsp);
+                    }
+                }
+                if (ok && osp > 0u && ops[osp - 1u].kind == WF_ADDR_OP_BRACKET && vsp >= 2u)
+                {
+                    osp -= 1u;
+                    vsp -= 1u;
+                    const WfAddrVal idx = vals[vsp];
+                    ok = wf_addr_apply_subscript_cold(eng, &vals[vsp - 1u], idx);
+                    if (ok)
+                    {
+                        p += 1u;
+                    }
+                }
+                else
+                {
+                    ok = false;
+                }
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+    }
+
+    if (ok && p >= end)
+    {
+        if (expect)
+        {
+            ok = false;
+        }
+        else
+        {
+            ok = wf_addr_reduce_prefix_cold(eng, ops, &osp, vals, &vsp);
+            while (ok && osp > 0u)
+            {
+                osp -= 1u;
+                const WfAddrOp op = ops[osp];
+                if (op.kind == WF_ADDR_OP_GROUP || op.kind == WF_ADDR_OP_BRACKET)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    ok = wf_addr_reduce_one_cold(eng, op, vals, &vsp);
+                }
+            }
+        }
+    }
+    if (ok && p >= end && !expect && vsp == 1u && saw_addr)
+    {
+        *out_val = vals[0];
+        status = WF_ADDR_OK;
+    }
+    else if (!declined && saw_addr)
+    {
+        status = WF_ADDR_FAIL;
+    }
+    *out_next = end;
+    return status;
+}
+
+BUSTER_WF_COLD_END
+static bool wf_store_addr_const_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, WfAddrVal v)
+{
+    bool result = false;
+    wf_addr_decay_cold(eng, &v);
+    if (v.lval == 0u && !wf_ty_is_float(target_ty) && !wf_ty_is_ldouble(target_ty))
+    {
+        if (wf_ty_is_bool(target_ty))
+        {
+            const bool truthy = v.sym_idx != 0u || v.disp != 0;
+            wf_store_global_int_inline(eng, data_off, target_ty, truthy ? 1 : 0);
+            result = true;
+        }
+        else if (v.sym_idx != 0u)
+        {
+            const bool wide_ptr = wf_addr_is_ptr_ty(target_ty);
+            if (wide_ptr || (wf_addr_is_int_ty(target_ty) && (target_ty & BUSTER_WF_TY_SIZE_MASK) == 3u))
+            {
+                wf_add_data_reloc_cold(eng, data_off, v.sym_idx, (int32_t)v.disp, R_X86_64_64);
+                result = true;
+            }
+        }
+        else
+        {
+            wf_store_global_int_inline(eng, data_off, target_ty, v.disp);
+            result = true;
+        }
+    }
+    return result;
+}
+
 // Evaluates one global/static constant scalar initializer (int, float/double, bitfield, &sym+off, func, "str", (Type){...}) into eng->data_sec + data_off.
 BUSTER_WF_PRESERVE_MOST
 BUSTER_WF_COLD_OZ
@@ -18051,8 +19019,37 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
 
     // Peel outer parentheses, casts `(Type)`, and handle global compound literals `(Type){...}` / `&(Type){...}`!
     const uint32_t saved_p = p;
+    if (wf_addr_maybe_expr_cold(eng, saved_p, limit))
+    {
+        WfAddrVal av;
+        uint32_t anext = saved_p;
+        const uint32_t ar = wf_eval_addr_const_cold(eng, saved_p, limit, &av, &anext);
+        if (ar == WF_ADDR_OK)
+        {
+            if (wf_store_addr_const_cold(eng, data_off, target_ty, av))
+            {
+                p = anext;
+                *pos_io = p;
+                done = true;
+            }
+            else
+            {
+                wf_fail_cold(eng, "unsupported static address constant initializer");
+                p = anext;
+                *pos_io = p;
+                done = true;
+            }
+        }
+        else if (ar == WF_ADDR_FAIL)
+        {
+            wf_fail_cold(eng, "unsupported static address constant initializer");
+            p = anext;
+            *pos_io = p;
+            done = true;
+        }
+    }
     uint32_t open_parens = 0u;
-    while (p < limit)
+    while (!done && p < limit)
     {
         if (kinds[p] == WF_TOK_KW_EXTENSION)
         {
@@ -22352,9 +23349,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 {
                     if (kinds[p + 1u] == WF_TOK_STR)
                     {
-                        uint32_t sp_tmp = p + 1u;
-                        uint8_t tmp[4096];
-                        const uint32_t blen = wf_unescape_adj_str_cold(eng, &sp_tmp, stmt_semi, tmp, sizeof(tmp));
+                        const uint32_t blen = wf_adj_str_len_cold(eng, p + 1u, stmt_semi);
                         // A wide literal's elements are code units of its width (#5345).
                         const uint32_t esz = nd == 1u ? wf_str_adj_width(eng, p + 1u, stmt_semi) : 1u;
                         dims[0] = blen / esz + 1u;
@@ -22749,6 +23744,11 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                     for (int di = (int)nd - 1; di >= 0; di -= 1)
                     {
                         ty = wf_make_array_type_cold(eng, ty, dims[di]);
+                    }
+                    if (p < stmt_semi && kinds[p] == WF_TOK_LPAREN)
+                    {
+                        // `typedef int Fn(int);` names the function type (#5598), as at file scope.
+                        ty = wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, ty, p, stmt_semi, &p));
                     }
                     wf_bind_push(eng, tid, wf_bind_sym(WF_SYM_TYPEDEF, ty));
                     wf_set_ty_extra(eng, tid, tex);
@@ -25760,9 +26760,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                                    kinds[p] == WF_TOK_ASSIGN && kinds[p + 1u] == WF_TOK_LBRACE;
         if (unsized_arr && nd > 0u && dims[0] == 0u && p + 1u < count && kinds[p] == WF_TOK_ASSIGN && kinds[p + 1u] == WF_TOK_STR)
         {
-            uint32_t sp_tmp = p + 1u;
-            uint8_t tmp[4096];
-            const uint32_t blen = wf_unescape_adj_str_cold(eng, &sp_tmp, count, tmp, sizeof(tmp));
+            const uint32_t blen = wf_adj_str_len_cold(eng, p + 1u, count);
             // A wide literal's elements are code units of its width (#5345).
             const uint32_t esz = nd == 1u ? wf_str_adj_width(eng, p + 1u, count) : 1u;
             dims[0] = blen / esz + 1u;
@@ -25792,6 +26790,11 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             uint32_t sym_off = 0u;
             uint32_t written = 0u;
             const uint8_t stype = is_tls ? STT_TLS : STT_OBJECT;
+            if (eng->binds[cur_name] == 0u)
+            {
+                // A static initializer may take the address (and members) of the object being defined.
+                wf_set_bind(eng, cur_name, wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, gty));
+            }
             if (is_tls)
             {
                 uint8_t* const saved_ds = eng->data_sec;
@@ -26471,13 +27474,9 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             }
             if (p < count && kinds[p] == WF_TOK_LPAREN)
             {
-                // Function type typedef `typedef int Fn(int);` -> treat as function/ptr type
-                const uint8_t pd2 = pdepths[p];
-                p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, count, pd2);
-                if (p < count && kinds[p] == WF_TOK_RPAREN)
-                {
-                    p += 1u;
-                }
+                // A function type typedef `typedef int Fn(int);` names the function type (#5598), so `Fn*` is
+                // `int (*)(int)` and a parameter `Fn f` is adjusted to that pointer.
+                ty = wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, ty, p, count, &p));
             }
         }
         if (p < count && kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -27855,9 +28854,9 @@ static uint32_t wf_parse_fn_param_slow_cold(
                 pty = wf_make_array_type_cold(eng, pty, dims[di]);
             }
         }
-        if ((pty & BUSTER_WF_TY_ARRAY) != 0u)
+        if ((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty))
         {
-            pty = wf_ty_decay_array(eng, pty);
+            pty = wf_ty_adjust_param(eng, pty);
         }
         if (p < count && kinds[p] == WF_TOK_KW_ATTRIBUTE)
         {
@@ -28051,9 +29050,9 @@ static uint32_t wf_parse_fn_params_cold(
             const uint8_t sep = kinds[end];
             if (BUSTER_LIKELY((sep == WF_TOK_COMMA || sep == WF_TOK_RPAREN) && (bk != WF_TOK_KW_VOID || stars != 0u)))
             {
-                if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u))
+                if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
                 {
-                    pty = wf_ty_decay_array(eng, pty);
+                    pty = wf_ty_adjust_param(eng, pty);
                 }
                 const bool is_ptr = (pty & BUSTER_WF_TY_PTR_MASK) != 0u;
                 if (!is_ptr && pty != wf_ty_scalar(2u, false))
@@ -28260,9 +29259,9 @@ static uint32_t wf_parse_fnptr_type_cold(
                 ok = false;
                 break;
             }
-            if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u))
+            if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
             {
-                pty = wf_ty_decay_array(eng, pty);
+                pty = wf_ty_adjust_param(eng, pty);
             }
             if (BUSTER_UNLIKELY(nparams >= BUSTER_WF_MAX_PARAMS))
             {
