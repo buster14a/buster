@@ -13279,7 +13279,9 @@ static void wf_emit_switch_dispatch_cold(WfEngine* eng)
         }
         const uint32_t def_lbl = sf.default_lbl != UINT32_MAX ? sf.default_lbl : sf.end_lbl;
         uint64_t lo_key = 0u;
-        const uint32_t entries = wf_switch_table_plan_cold(eng, sf.case_start, sf.cond_ty, &lo_key);
+        const uint32_t entries = eng->switch_case_count - sf.case_start >= BUSTER_WF_SWITCH_TABLE_MIN_CASES
+                                     ? wf_switch_table_plan_cold(eng, sf.case_start, sf.cond_ty, &lo_key)
+                                     : 0u;
         if (entries != 0u)
         {
             wf_emit_switch_table_cold(eng, sf, rsz, lo_key, entries, def_lbl);
