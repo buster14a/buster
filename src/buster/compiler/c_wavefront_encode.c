@@ -2295,11 +2295,21 @@ static inline Elf64_Rela wf_extra_rela(const WfEngine* eng, const WfObjReloc* r,
 }
 
 // Writes the sections' contents and relocations at `region` (file offset region_off), their names at shstr (offset
-// shstr_base in .shstrtab) and their headers from sh_first; the symbol remap must be complete.
+// shstr_base in .shstrtab), their headers from sh_first and the section index of the symbols in them; the symbol
+// table and its remap must be complete.
 BUSTER_WF_COLD
 static void wf_extra_write_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, uint32_t region_off, uint8_t* shstr,
-                                uint32_t shstr_base, Elf64_Shdr* sh, uint32_t sh_first)
+                                uint32_t shstr_base, Elf64_Shdr* sh, uint32_t sh_first, Elf64_Sym* esyms)
 {
+    // The symbol table writer left the moved objects' symbols (and their aliases') pseudo index; give them theirs.
+    for (uint32_t si = 1u; si < eng->sym_count; si += 1u)
+    {
+        const uint16_t shndx = eng->syms[si].shndx;
+        if ((shndx & BUSTER_WF_SH_EXTRA) != 0u && shndx != SHN_UNDEF && shndx < SHN_LORESERVE)
+        {
+            esyms[eng->sym_remap[si]].st_shndx = (uint16_t)(sh_first + xl->secs[shndx & ~BUSTER_WF_SH_EXTRA].sh);
+        }
+    }
     uint8_t* const region = out + region_off;
     memset(region, 0, xl->region_size);
     for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
@@ -2739,9 +2749,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 uint16_t esh = s->shndx;
                 if (BUSTER_UNLIKELY(esh >= BUSTER_WF_SH_TDATA))
                 {
-                    esh = (esh == BUSTER_WF_SH_TDATA)   ? (uint16_t)sh_tdata
-                          : (esh == BUSTER_WF_SH_TBSS) ? (uint16_t)sh_tbss
-                                                       : (uint16_t)(sh_extra + xl_store.secs[esh & ~BUSTER_WF_SH_EXTRA].sh);
+                    esh = (esh == BUSTER_WF_SH_TDATA) ? (uint16_t)sh_tdata : (uint16_t)sh_tbss;
                 }
                 esyms[dst_idx] = (Elf64_Sym){
                     .st_name = st_name,
@@ -2855,7 +2863,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         {
                             memset(out + eh_layout.rela_off + eh_layout.rela_size, 0, extra_off - (eh_layout.rela_off + eh_layout.rela_size));
                         }
-                        wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_base_size, shstrtab_base_size, sh, sh_extra);
+                        wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_base_size, shstrtab_base_size, sh, sh_extra,
+                                            (Elf64_Sym*)(out + symtab_off));
                         wf_extra_write_drel_cold(eng, xl, out, extra_off, (Elf64_Rela*)(out + data_rela_off));
                     }
 

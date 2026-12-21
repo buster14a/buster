@@ -3171,8 +3171,9 @@ static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
         }
         for (uint32_t kind = 0u; kind < 2u; kind += 1u)
         {
+            const bool set = (la & (kind == 0u ? BUSTER_WF_LINK_CTOR : BUSTER_WF_LINK_DTOR)) != 0u;
             const uint32_t prio = kind == 0u ? eng->decl_ctor_prio : eng->decl_dtor_prio;
-            if (prio != 0u)
+            if (set && prio != 0u)
             {
                 uint32_t at = eng->init_fn_count;
                 for (uint32_t i = 0u; i < eng->init_fn_count; i += 1u)
@@ -24354,8 +24355,11 @@ static uint32_t wf_lower_local_decl_attr_cold(WfEngine* eng, uint32_t p, uint32_
     uint32_t base_ty = 0u;
     bool is_static = false, is_extern = false, is_typedef = false;
     eng->decl_is_tls = false;
-    // The enclosing function's own attributes were taken when it was declared.
-    wf_reset_decl_link_attrs(eng);
+    // The enclosing function's own attributes were taken when it was declared; the hook reads the other fields only
+    // under decl_link_attrs' bits.
+    eng->decl_link_attrs = 0u;
+    eng->decl_section_id = 0u;
+    eng->decl_attr_mode = 0u;
     eng->decl_cleanup_fn = cleanup_fn;
     if (wf_parse_type_spec(eng, &dp, body_end, &base_ty, &is_static, &is_extern, &is_typedef))
     {

@@ -2982,29 +2982,16 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                 p = wf_find_rparen_depth(tile->rparen_mask, pdepths, inner_s, limit, pd);
                 if (k == WF_TOK_KW_ATTRIBUTE && inner_s < p && kinds[inner_s] == WF_TOK_LPAREN)
                 {
-                    // `__attribute__((item, item(args), ...))`: walk the items of the inner parentheses.
-                    const uint32_t list_end = wf_find_rparen_depth(tile->rparen_mask, pdepths, inner_s + 1u, p, pdepths[inner_s]);
-                    uint32_t q = inner_s + 1u;
-                    while (q < list_end)
+                    // `__attribute__((item, item(args), ...))`: one pass over the inner list, as cheap a token as
+                    // before #5572. An identifier at the list's own paren depth names an item; only one that
+                    // wf_attr_kind knows looks for the end of its arguments.
+                    const uint32_t* const datas = tile->data;
+                    const uint8_t item_pd = pdepths[inner_s + 1u];
+                    for (uint32_t q = inner_s + 1u; q < p; q += 1u)
                     {
-                        const uint8_t qk = kinds[q];
-                        if (qk == WF_TOK_COMMA)
+                        if (kinds[q] == WF_TOK_IDENT && pdepths[q] == item_pd)
                         {
-                            q += 1u;
-                            continue;
-                        }
-                        uint32_t args = q + 1u;
-                        uint32_t args_end = q + 1u;
-                        uint32_t next = q + 1u;
-                        if (q + 1u < list_end && kinds[q + 1u] == WF_TOK_LPAREN)
-                        {
-                            args = q + 2u;
-                            args_end = wf_find_rparen_depth(tile->rparen_mask, pdepths, args, list_end, pdepths[q + 1u]);
-                            next = args_end + 1u;
-                        }
-                        if (qk == WF_TOK_IDENT)
-                        {
-                            const uint32_t aid = tile->data[q];
+                            const uint32_t aid = datas[q];
                             const uint8_t* name = wf_ident_ptr(eng, aid);
                             uint32_t len = eng->ident_str_len[aid];
                             if (len > 4u && name[0] == '_' && name[1] == '_' && name[len - 1u] == '_' && name[len - 2u] == '_')
@@ -3013,12 +3000,18 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                 len -= 4u;
                             }
                             const uint32_t kind = wf_attr_kind(name, len);
-                            if (kind != WF_ATTR_NONE)
+                            if (BUSTER_UNLIKELY(kind != WF_ATTR_NONE))
                             {
+                                uint32_t args = q + 1u;
+                                uint32_t args_end = q + 1u;
+                                if (kinds[q + 1u] == WF_TOK_LPAREN)
+                                {
+                                    args = q + 2u;
+                                    args_end = wf_find_rparen_depth(tile->rparen_mask, pdepths, args, p, pdepths[q + 1u]);
+                                }
                                 wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
                             }
                         }
-                        q = next;
                     }
                 }
                 if (out_align != NULL && k == WF_TOK_KW_ALIGNAS && inner_s < p)
