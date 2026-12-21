@@ -54,7 +54,7 @@ layouts and placements with clang, and `unwind.c`'s
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`; refuses undeclared unknown `__builtin_*` names wherever an expression lowers or infers (#5565)) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,268u + 68 refused src/complex inventory + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 7/7 op-families, the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
@@ -103,8 +103,7 @@ header (clang's `FileCharacteristic`); a `__has_include` hit counts by its direc
 callback does; and a path is listed when any of its entries is a user one, as clang lists a file one user inclusion
 reaches (a system header re-included from a user file is noted, `wf_dep_note_reinclude_cold`).
 The preamble pool captures and restores `dep_extra` with the rest of the unit's state.
-Every unit of Lua (33), musl's 1,268 supported units (its 68 `src/complex` units are refused under
-`__STDC_NO_COMPLEX__`), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
+Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
 for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a temporary file renamed over the depfile;
@@ -470,7 +469,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
-    sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,268u, c-testsuite 220u, value fixtures and
+    sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
     `tests/wavefront/preamble/check.sh`.
   - `tsan` builds at `-O0` with `-fsanitize=thread -fno-omit-frame-pointer`, requires at least 2 CPUs in affinity so
     the pipeline actually spawns its frontend thread, and runs `--test` plus `--wf-pipe` on SQLite (default and 4,096 /
@@ -1223,21 +1222,42 @@ spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a 
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with
 an operand).
 
-## Unsupported complex types (#5562)
+## Complex types (#5562)
 
-C17 6.10.8.3 makes complex types conditional. The engine defines `__STDC_NO_COMPLEX__` to `1` in its seeded and baked
-predefines and refuses active uses instead of compiling them as real numbers: a declaration or type name containing
-`_Complex` fails with `_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)`, and an imaginary constant
-(`1.0i`, `1.0iF`, `1.0fi`, `1i`, `0x1p0iF`, ...) fails with `imaginary constants are not supported` when it survives
-preprocessing into code (including a macro expansion that produces it) or is evaluated in a `#if` expression. Both
-exit 1 and write no object. The preprocessing-token boundary is preserved: a `1.0i` spelling in a stringized macro
-argument (`#x`), an unused macro argument, a dormant macro body, a skipped group, or a `<complex.h>` fallback branch
-guarded by `__STDC_NO_COMPLEX__` still compiles because it never becomes an active imaginary constant token. `wf_gates`
-inventories musl's 1,268 selected units and 68 excluded `src/complex` units and checks that every excluded unit is
-refused with its `_Complex` diagnostic (the 1,268-unit timing series is separate from the historical 1,336-unit
-series, whose records keep their label). `tests/wavefront/values/check.sh` checks the feature macro, dormant and
-stringized/unused-argument boundary cases, `_Complex` declarations, type names, casts and imaginary constants;
-`wf_opt_test` checks the same through the optimizing seam.
+The `-O0` engine compiles `float`, `double` and `long double _Complex` and leaves C17 6.10.8.3's
+`__STDC_NO_COMPLEX__` undefined (the `--wf-opt` path still refuses `_Complex` and defines it, so `<complex.h>`
+users there take their fallback). A complex type is a synthetic struct with no fields (`wf_make_complex_type_cold`):
+two elements' size and alignment, `vec_elem_ty` its element type and `is_vector` false, so it keeps the baked
+24-byte `WfStructInfo`. Its values live in memory like other aggregates, and every operation
+(`wf_emit_cx_binop_cold`, `wf_emit_cx_unary_cold`, `wf_cx_convert_cold`, `wf_cx_to_real_cold` in
+`c_wavefront_c17_cold.c`) reads its operands' parts from memory, computes in `xmm0`-`xmm3` or on the x87 stack and
+writes a fresh frame slot, clobbering no general register but R11 (and those a real operand's conversion or a library
+call uses, which save and restore them). Semantics follow clang -O0:
+
+- **ABI:** `float _Complex` is one SSE eightbyte (`xmm0` packed), `double _Complex` two (`xmm0:xmm1`), `long double
+  _Complex` the class `WF_SYSV_X87_PAIR`: in memory as an argument, in `st(0)` (real) and `st(1)` (imaginary) as a
+  return value. A complex member of a struct marks the eightbytes it touches SSE.
+- **Arithmetic:** the usual arithmetic conversions give the complex type of the operands' common real type. `+` and
+  `-` work by parts, and a real operand contributes no imaginary part (`a - z` negates `z`'s imaginary part, keeping
+  signed zeros). `*` and `/` by a real operand work by parts. Two complex operands multiply and divide through
+  libgcc's `__mulsc3`/`__muldc3`/`__mulxc3` and `__divsc3`/`__divdc3`/`__divxc3`, as do a real dividend and a complex
+  divisor, so Annex G's infinities and NaNs match. `==` and `!=` compare both parts, unary `-` flips both signs, `~`
+  (GNU) conjugates, `!` and conditions test either part against zero, and `++`/`--` add or subtract 1 from the
+  real part.
+- **Conversions:** to a complex type takes a real value and +0, or the parts converted through one correctly rounded
+  x87 store. A complex value converted to a real type gives its real part, to `_Bool` whether either part is nonzero.
+  Assignments, initializers, arguments, returns and conditional-operator arms convert this way.
+- **Constants:** an imaginary constant (`1.0i`, `2.5iF`, `1.0fi`, `0x1p-3j`, `1e3iL`) is a complex value with a +0
+  real part, float with an `f` suffix and long double with `l`. Static initializers fold complex constant
+  expressions in `wf_float_init_group_cold` (`WfFloatVal`'s imaginary part); braces around a complex initializer give
+  its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
+  makes a value from two real floating operands of one type.
+
+Integer complex types (`_Complex int`, GNU) and integer imaginary constants (`1i`) fail with a diagnostic, as do an
+imaginary constant in a `#if` expression and GNU's `__real__`/`__imag__` operators (an undeclared identifier with
+either spelling). Dormant macro bodies, skipped groups and stringized or unused macro arguments still compile.
+`tests/wavefront/values/check.sh` runs `complex.c` against clang at every tile target and checks the refusals;
+musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark series.
 
 ## GNU `__auto_type` (#5576)
 
@@ -1286,6 +1306,9 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   `qv`) and folds file-scope and static initializers in binary128 with the host's `__float128`, so `1.0q / 3` and
   `0.1q` are gcc's bits. The host arithmetic links libgcc's routines into the drivers; `tools/wavefront/wf_cc_glibc.allow`
   lists them beside `strtof128`, since they use no glibc state.
+- **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
+  arithmetic with a `__float128` operand and a binary128 imaginary constant fail with a diagnostic instead of computing
+  as long double; conversions between `__float128` and the complex types go through the real part.
 - **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
   binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
   lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching

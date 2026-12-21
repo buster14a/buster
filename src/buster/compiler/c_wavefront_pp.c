@@ -25639,8 +25639,9 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"asm", 3u);
     wf_pp_materialize_all_lazy_cold(eng);
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"_Atomic", 7u);
-    // C17 6.10.8.3: complex types are conditional; this engine refuses _Complex and imaginary constants (#5562).
-    wf_pp_define_cstr_line_cold(eng, "__STDC_NO_COMPLEX__ 1");
+    // The -O0 engine compiles complex types and leaves C17 6.10.8.3's __STDC_NO_COMPLEX__ undefined (#5562); the name
+    // keeps its identifier id so the fixed ids after it (__auto_type's) don't move, and --wf-opt defines it.
+    (void)wf_pp_intern_raw(eng, (const uint8_t*)"__STDC_NO_COMPLEX__", 19u);
     // Ordinary floating-point and x86-64 target predefines (#5611), defined after the fixed asm/_Atomic ids.
     static const char* const target_predefs[] = {
         "__FLT_DECIMAL_DIG__ 9",

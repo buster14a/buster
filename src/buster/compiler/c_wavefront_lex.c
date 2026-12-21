@@ -317,7 +317,7 @@ static double wf_parse_double(const char* text, char** end)
 }
 
 // Whether a literal's suffix is an imaginary-constant suffix: one i/I/j/J, optionally with one f/F/l/L in either order.
-// The engine defines __STDC_NO_COMPLEX__ and refuses such constants when they survive preprocessing (#5562).
+// Such a constant stays a pp-number token, which lowering turns into a complex value (#5562).
 static inline bool wf_imaginary_suffix(const char* text, uint32_t len)
 {
     bool imaginary = false;
@@ -740,7 +740,7 @@ static void wf_num_diag_fail_cold(WfEngine* eng, const uint8_t* bytes, uint32_t 
 }
 
 // Diagnoses a malformed numeric constant spelling when it becomes a token. False if the spelling is a well-formed
-// constant (including a valid imaginary one, which the caller refuses separately because __STDC_NO_COMPLEX__).
+// constant (including a valid imaginary one, which lowering turns into a complex value, #5562).
 BUSTER_WF_COLD
 static bool wf_diagnose_numeric_cold(WfEngine* eng, const uint8_t* bytes, uint32_t length)
 {
