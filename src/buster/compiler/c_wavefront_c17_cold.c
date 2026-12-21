@@ -3696,6 +3696,9 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
     const uint32_t* const datas = tile->data;
     const uint8_t* const pdepths = tile->paren_depth;
     uint32_t p = *pos_io;
+#if BUSTER_WF_ENABLE_TRACE
+    const uint32_t skip_s = p;
+#endif
     if (!(p >= limit || kinds[p] != WF_TOK_KW_ASM))
     {
         p += 1u;
@@ -3775,6 +3778,9 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
         }
         *pos_io = p;
     }
+#if BUSTER_WF_ENABLE_TRACE
+    wf_census_skip(eng, WF_CSKIP_ASM_TOK, p - skip_s);
+#endif
 }
 
 BUSTER_WF_PRESERVE_COLD

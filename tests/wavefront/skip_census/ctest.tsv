@@ -29,6 +29,7 @@ kr_param_stall	0	refuse	K&R parameter list loop made no progress and skipped a t
 call_arg_stall	0	refuse	call argument evaluation consumed no token and skipped one; must fail
 extension_tok	0	inert	GNU __extension__ prefix inside declarations and expressions; no code effect
 attr_tok	64386	handled	attribute/alignas sequence consumed by wf_skip_attr_cold; known attributes are applied or refused, advisory ones ignored
+asm_tok	1870	handled	GNU asm rename sequence consumed by wf_parse_asm_rename_cold; sets the symbol's asm name or fails
 init_excess_array	0	inert	excess braced array initializer elements skipped like clang; values past the array are discarded
 init_excess_struct	0	inert	excess braced struct initializer elements skipped like clang; values past the fields are discarded
 init_excess_scalar	0	inert	excess braced scalar values skipped like clang; values past the first are discarded
