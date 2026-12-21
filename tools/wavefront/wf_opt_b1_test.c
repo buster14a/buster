@@ -416,6 +416,37 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "27 27 10\n",
         },
+        {
+            // A `static inline` prototype before a plain definition leaves the call only the opt signature: its narrow and
+            // __int128 fixed arguments still convert (memfun.h's MemFind in RAD's raddbg_main.c, #5711).
+            "static_inline_proto_narrow_args",
+            "#include <stdio.h>\n"
+            "static inline unsigned long find(const void* p, unsigned long n, unsigned char v);\n"
+            "static inline int narrow(signed char c, short s, unsigned short u, _Bool b);\n"
+            "static inline int wide(__int128 s, unsigned __int128 u);\n"
+            "unsigned long find(const void* p, unsigned long n, unsigned char v) {\n"
+            "    const unsigned char* b = p;\n"
+            "    unsigned long i = 0;\n"
+            "    while (i < n && b[i] != v) i++;\n"
+            "    return i;\n"
+            "}\n"
+            "int narrow(signed char c, short s, unsigned short u, _Bool b) {\n"
+            "    return c * 1000000 + s * 10 + (int)(u == 65535u) + (b ? 100000 : 0);\n"
+            "}\n"
+            "int wide(__int128 s, unsigned __int128 u) {\n"
+            "    return (int)(s >> 64) * 1000 + (int)(u >> 120);\n"
+            "}\n"
+            "int main(void) {\n"
+            "    const char s[] = \"ab\\0cd\";\n"
+            "    int big = 0x200;\n"
+            "    int minus = -1;\n"
+            "    printf(\"%lu %lu %d %d\\n\", find(s, sizeof(s), 0), find(s, sizeof(s), big + 'c'), narrow(300, 0x10007, -1, 256),\n"
+            "           wide(minus, minus));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "2 3 44100071 -745\n",
+        },
     };
 
     bool ok = true;
@@ -505,6 +536,33 @@ static bool b1_run_op_families(bool dump_ir)
 // Suite 2: c-testsuite 220/220 Single-Exec (Zero Fallback, Verify + Interp)
 // ---------------------------------------------------------------------------
 
+// c-testsuite programs whose C behaviour is undefined, so the interpreter refuses them by design (#5568): the
+// program passes when interpretation stops with exactly this error.
+typedef struct WfB1CtestRefusal WfB1CtestRefusal;
+struct WfB1CtestRefusal
+{
+    const char* name;
+    uint8_t err;
+};
+
+static const WfB1CtestRefusal b1_ctest_refusals[] = {
+    // `int i, *q; ... i = i ? 0 : 0l;` branches on the uninitialized automatic `i`, whose address is never taken.
+    { "00144.c", WF_INTERP_ERR_UNDEF_USE },
+};
+
+static uint8_t b1_ctest_expected_refusal(const char* base)
+{
+    uint8_t err = WF_INTERP_OK;
+    for (size_t i = 0u; i < sizeof(b1_ctest_refusals) / sizeof(b1_ctest_refusals[0]); i += 1u)
+    {
+        if (strcmp(base, b1_ctest_refusals[i].name) == 0)
+        {
+            err = b1_ctest_refusals[i].err;
+        }
+    }
+    return err;
+}
+
 static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump_ir, uint32_t max_fail)
 {
     bool ok = false;
@@ -551,6 +609,7 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
         {
             uint32_t passed = 0u;
             uint32_t failed = 0u;
+            uint32_t refused = 0u;
             uint64_t total_insts = 0u;
             uint64_t total_steps = 0u;
             uint64_t total_b1_ns = 0u;
@@ -614,7 +673,23 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
                         tc_ok = false;
                     }
                 }
-                if (tc_ok)
+                const uint8_t expected_refusal = b1_ctest_expected_refusal(base);
+                if (tc_ok && expected_refusal != WF_INTERP_OK)
+                {
+                    WfOptInterpResult ir;
+                    if (b1_run_interp_main(&mod, &ir) || ir.err != expected_refusal)
+                    {
+                        fprintf(stderr, "  FAIL [%s]: expected interp refusal err=%u, got ok=%d err=%u (%s)\n",
+                                base, (unsigned)expected_refusal, ir.ok ? 1 : 0, (unsigned)ir.err, ir.msg);
+                        tc_ok = false;
+                    }
+                    else
+                    {
+                        refused += 1u;
+                    }
+                    wf_opt_interp_result_destroy(&ir);
+                }
+                else if (tc_ok)
                 {
                     WfOptInterpResult ir;
                     if (!b1_run_interp_main(&mod, &ir))
@@ -663,8 +738,8 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
                     }
                 }
             }
-            printf("[ctest] %u/%u PASS (failed=%u, insts=%llu, interp_steps=%llu, b1_ms=%.2f)\n",
-                   passed, cnt, failed, (unsigned long long)total_insts,
+            printf("[ctest] %u/%u PASS (failed=%u, expected UB refusals=%u, insts=%llu, interp_steps=%llu, b1_ms=%.2f)\n",
+                   passed, cnt, failed, refused, (unsigned long long)total_insts,
                    (unsigned long long)total_steps, (double)total_b1_ns / 1e6);
             ok = (failed == 0u && (only_test != NULL || passed >= 220u));
             wf_opt_ir_arena_destroy(&vscratch);
