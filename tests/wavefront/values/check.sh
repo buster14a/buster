@@ -40,6 +40,9 @@
 # INT32_MAX instead of overflowing when lines move on (#5527).
 # line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 # clang (#5613).
+# numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
+# stringizing, skipped groups and unused macro bodies; its values match clang's, and check.sh refuses the malformed
+# shapes with clang's ordinary numeric-literal diagnostic.
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
 # arguments and replacement lists and through nested expanded operands (#5448).
 # str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
@@ -260,6 +263,7 @@ macro_nest
 memb_sat
 narrow_cast
 nested_regs
+numeric_literals
 packed_bitfield
 paren_depth
 pointee_addr
@@ -348,6 +352,7 @@ long_double_conv
 macro_nest
 narrow_cast
 nested_regs
+numeric_literals
 paren_depth
 pointee_addr
 pp_tmpl
@@ -1244,6 +1249,72 @@ int x = 0B;
 #define B 0b@@int x = B;
 UNITS
 if [ "$num_refused" -ne "$num_nrefuse" ]; then bad=$((bad + 1)); fi
+# Malformed numeric constants (#5719) are refused when they become tokens, with clang's ordinary numeric-literal
+# diagnostic. Every row is refused by clang under -std=c17; wavefront's diagnostic must be the same first error and
+# no object may remain. The valid neighbours are covered by numeric_literals.c.
+num_diag_refused=0
+num_diag_nrefuse=0
+while IFS= read -r body; do
+    num_diag_nrefuse=$((num_diag_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/num_diag.c"
+    rm -f "$out/num_diag.o"
+    clang_out=$("$clang" -std=c17 -c -w "$out/num_diag.c" -o "$out/num_diag.o" 2>&1) && clang_status=0 || clang_status=$?
+    clang_msg=$(printf '%s\n' "$clang_out" | sed -n 's/^[^:]*:[0-9]*:[0-9]*: error: //p' | head -1)
+    rm -f "$out/num_diag.o"
+    wf_status=0
+    wf_out=$("$cc" -std=c17 -c -w "$out/num_diag.c" -o "$out/num_diag.o" 2>&1) || wf_status=$?
+    wf_msg=$(printf '%s\n' "$wf_out" | sed -n 's/^.*wavefront compile failed ([^)]*): //p' | head -1)
+    if [ "$clang_status" -eq 0 ] || [ -z "$clang_msg" ]; then
+        echo "numeric literal diagnostic $num_diag_nrefuse: clang accepts or gives no error: $body"
+        bad=$((bad + 1))
+    elif [ "$wf_status" -eq 0 ] || [ -e "$out/num_diag.o" ] || [ "$wf_msg" != "$clang_msg" ]; then
+        echo "numeric literal diagnostic $num_diag_nrefuse: clang '$clang_msg', wavefront '$wf_msg' (exit $wf_status): $body"
+        cat "$wf_out"
+        bad=$((bad + 1))
+    else
+        num_diag_refused=$((num_diag_refused + 1))
+    fi
+done <<'UNITS'
+int x = 0x1g;
+int x = 0xg1;
+int x = 0x1_;
+int x = 0b12;
+int x = 08;
+int x = 09;
+int x = 0789;
+int x = 12q;
+int x = 123abc;
+int x = 1e;
+int x = 1.5x;
+int x = 0x;
+int x = 0b;
+int x = 0x1p;
+int x = 1e+;
+int x = 1.5e;
+int x = 0x1.;
+int x = 0x.p1;
+int x = 078e;
+int x = 08u;
+int x = 0789L;
+int x = 1lul;
+int x = 1u2;
+int x = 1.2.3;
+int x = 1..2;
+int x = 1e+2.3;
+int x = 0x1p+1.2;
+int x = 1234567890123456789012345;
+#if 0x1g@@#endif
+#if 1e@@#endif
+#define B 0b12@@int x = B;
+#define B 0x1p@@#if B@@#endif
+int x = sizeof(1.5x);
+int x = sizeof(0x1g);
+_Static_assert(0x1g, "");
+_Static_assert(1.5x, "");
+int f(void) { return 08; }
+int f(void) { switch (0) { case 1.5x: return 1; } return 0; }
+UNITS
+if [ "$num_diag_refused" -ne "$num_diag_nrefuse" ]; then bad=$((bad + 1)); fi
 printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
 if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
 for p in u U L; do
@@ -2061,5 +2132,5 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
