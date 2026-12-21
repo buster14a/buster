@@ -6,6 +6,9 @@ requirements. [Command index](README.md).
 
 Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compiler/c_wavefront*.c`), tracked under [#4961](https://github.com/buster14a/buster/issues/4961).
 
+[C semantics as class bytes](../c-semantics-bytes.md) derives a byte representation of types, conversions, constant
+evaluation and lowering, and proves which three dependences stay ordered. It is a design; the engine does not use it.
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |
