@@ -171,8 +171,9 @@
 # definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
 # array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
-# brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
-# the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
+# with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
+# expressions converted only after evaluation.
 # long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 # concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 # shorter, at file scope, as locals and as struct members (#5606).

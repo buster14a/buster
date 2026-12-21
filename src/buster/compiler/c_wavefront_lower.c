@@ -18668,6 +18668,10 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             }
                             // A wide literal's elements come as their code units' bytes (#5345).
                             wf_emit_local_str_init_cold(eng, &p, limit, target_off, wf_type_byte_size(eng, target_ty), false);
+                            if (wrapped && p < limit && kinds[p] == WF_TOK_COMMA && p + 1u < limit && kinds[p + 1u] == WF_TOK_RBRACE)
+                            {
+                                p += 1u;
+                            }
                             if (wrapped && p < limit && kinds[p] == WF_TOK_RBRACE)
                             {
                                 p += 1u;
@@ -25431,6 +25435,10 @@ static uint32_t wf_init_global_step_cold(
                 if (end_off > written)
                 {
                     written = end_off;
+                }
+                if (wrapped && p < limit && kinds[p] == WF_TOK_COMMA && p + 1u < limit && kinds[p + 1u] == WF_TOK_RBRACE)
+                {
+                    p += 1u;
                 }
                 if (wrapped && p < limit && kinds[p] == WF_TOK_RBRACE)
                 {
