@@ -199,28 +199,153 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
     return result;
 }
 
-// Puts a WF_TOK_SPELL token back to WF_TOK_INT with its decoded value before lowering (#5448).
+#define BUSTER_WF_SPELL_BATCH 64u
+// The bytes a lane of wf_spell_decode_batch loads from its literal's offset: 0 to 7, then 3 to 10.
+#define BUSTER_WF_SPELL_WINDOW 11u
+_Static_assert(BUSTER_WF_SPELL_WINDOW <= BUSTER_WF_SRC_PAD, "the decode's loads past a source end inside its zero padding");
+
+// One 64-bit load of each of eight literals' bytes at src + offs[lane] + skip, a literal a quadword lane.
+static inline __m512i wf_spell_load8(const uint8_t* src, const uint32_t* offs, uint32_t skip)
+{
+    const __m128i q0 = _mm_castpd_si128(_mm_loadh_pd(_mm_castsi128_pd(_mm_loadl_epi64((const __m128i*)(const void*)(src + offs[0] + skip))), (const double*)(const void*)(src + offs[1] + skip)));
+    const __m128i q1 = _mm_castpd_si128(_mm_loadh_pd(_mm_castsi128_pd(_mm_loadl_epi64((const __m128i*)(const void*)(src + offs[2] + skip))), (const double*)(const void*)(src + offs[3] + skip)));
+    const __m128i q2 = _mm_castpd_si128(_mm_loadh_pd(_mm_castsi128_pd(_mm_loadl_epi64((const __m128i*)(const void*)(src + offs[4] + skip))), (const double*)(const void*)(src + offs[5] + skip)));
+    const __m128i q3 = _mm_castpd_si128(_mm_loadh_pd(_mm_castsi128_pd(_mm_loadl_epi64((const __m128i*)(const void*)(src + offs[6] + skip))), (const double*)(const void*)(src + offs[7] + skip)));
+    return _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_inserti128_si256(_mm256_castsi128_si256(q0), q1, 1)), _mm256_inserti128_si256(_mm256_castsi128_si256(q2), q3, 1), 1);
+}
+
+// Decodes the n WF_TOK_SPELL literals at src + offs[] in registers, eight at a time, a literal a quadword lane, and
+// stores each value at datas[pos[]] (#5704). A lane holds its literal's value when the literal is `0x` or `0X`, one
+// to eight hex digits and a byte that is no identifier character, under 2^31, or a plain one-character constant
+// without a backslash; wf_pp_spell_lit_value_cold finds any other. offs[] is readable, and names source bytes, up to
+// the next multiple of 8 past n.
+// A lane loads BUSTER_WF_SPELL_WINDOW bytes before any test, where the scalar reader stops at src_arena_cap. The
+// window is always mapped: every offset here is below src_arena_cap (the walk gives any other the value 0), and
+// wf_engine_init_ex maps src_arena_cap + BUSTER_WF_HUGE_PAGE bytes, of which aligning the arena to 2 MiB takes at
+// most BUSTER_WF_HUGE_PAGE - 4096; a file mapped into the arena replaces only its own pages, so no load reaches a page
+// past a file's end. Its bytes are the scalar reader's: every source in the arena is followed by BUSTER_WF_SRC_PAD
+// zero bytes (the invariant the lexer's 64-byte loads rely on too), so a lane reads zeros past the end of a file, and
+// it takes the fast path only when the scalar reader's fast path would, with the same value.
+BUSTER_WF_WARM_FE
+static void wf_spell_decode_batch(WfEngine* eng, uint32_t* datas, const uint32_t* offs, const uint32_t* pos, uint32_t n)
+{
+    const uint8_t* const src = eng->src;
+    const __m512i one = _mm512_set1_epi64(1);
+    for (uint32_t j = 0u; j < n; j += 8u)
+    {
+        const __m512i a = wf_spell_load8(src, offs + j, 0u);
+        const __m512i b = wf_spell_load8(src, offs + j, 3u);
+        // The eight bytes after `0x`, and in each a value that is zero for a hex digit.
+        const __m512i dg = _mm512_or_si512(_mm512_and_si512(_mm512_srli_epi64(a, 16), _mm512_set1_epi64(0xff)), _mm512_slli_epi64(b, 8));
+        const __m512i dg_digit = _mm512_subs_epu8(_mm512_sub_epi8(dg, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+        const __m512i dg_alpha = _mm512_subs_epu8(_mm512_sub_epi8(_mm512_or_si512(dg, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(5));
+        const __m512i not_hex = _mm512_min_epu8(dg_digit, dg_alpha);
+        // The digits before the first byte that is none: 0 to 8.
+        const __m512i first = _mm512_and_si512(not_hex, _mm512_sub_epi64(_mm512_setzero_si512(), not_hex));
+        const __m512i count = _mm512_srli_epi64(_mm512_popcnt_epi64(_mm512_sub_epi64(first, one)), 3);
+        // The byte after the digits is byte count - 1 of b: it has to be no identifier character.
+        const __m512i b_digit = _mm512_subs_epu8(_mm512_sub_epi8(b, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+        const __m512i b_alpha = _mm512_subs_epu8(_mm512_sub_epi8(_mm512_or_si512(b, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(25));
+        const __m512i not_ident = _mm512_min_epu8(_mm512_min_epu8(b_digit, b_alpha), _mm512_xor_si512(b, _mm512_set1_epi8('_')));
+        const __m512i end = _mm512_srlv_epi64(not_ident, _mm512_slli_epi64(_mm512_sub_epi64(count, one), 3));
+        // The digits' values, those past the count zeroed; a pair a byte; the four bytes as the number, shifted down
+        // by the digits that are missing from eight.
+        const __m512i letter = _mm512_and_si512(_mm512_srli_epi64(dg, 6), _mm512_set1_epi8(1));
+        const __m512i nibbles = _mm512_add_epi8(_mm512_and_si512(dg, _mm512_set1_epi8(0x0f)), _mm512_add_epi8(letter, _mm512_slli_epi64(letter, 3)));
+        const __m512i keep = _mm512_sub_epi64(_mm512_sllv_epi64(one, _mm512_slli_epi64(count, 3)), one);
+        const __m512i pairs = _mm512_maddubs_epi16(_mm512_and_si512(nibbles, keep), _mm512_set1_epi16(0x0110));
+        const __m512i number = _mm512_shuffle_epi8(pairs, _mm512_broadcast_i32x4(_mm_setr_epi8(6, 4, 2, 0, -1, -1, -1, -1, 14, 12, 10, 8, -1, -1, -1, -1)));
+        const __m512i hex_value = _mm512_srlv_epi64(number, _mm512_sub_epi64(_mm512_set1_epi64(32), _mm512_slli_epi64(count, 2)));
+        const __mmask8 hex_ok = _mm512_cmpeq_epi64_mask(_mm512_and_si512(a, _mm512_set1_epi64(0xdfff)), _mm512_set1_epi64(0x5830)) &
+                                _mm512_test_epi64_mask(end, _mm512_set1_epi64(0xff)) &
+                                _mm512_testn_epi64_mask(hex_value, _mm512_set1_epi64(INT64_C(0x80000000)));
+        const __mmask8 char_ok = _mm512_cmpeq_epi64_mask(_mm512_and_si512(a, _mm512_set1_epi64(0xff00ff)), _mm512_set1_epi64(0x270027)) &
+                                 _mm512_cmpneq_epi64_mask(_mm512_and_si512(a, _mm512_set1_epi64(0xff00)), _mm512_set1_epi64(0x5c00));
+        const __m512i char_value = _mm512_srai_epi64(_mm512_slli_epi64(a, 48), 56);
+        _Alignas(32) uint32_t vals[8];
+        _mm256_store_si256((__m256i*)(void*)vals, _mm512_cvtepi64_epi32(_mm512_mask_mov_epi64(hex_value, char_ok, char_value)));
+        const uint32_t lanes = n - j >= 8u ? 0xffu : ((1u << (n - j)) - 1u);
+        uint32_t slow = ~(uint32_t)(hex_ok | char_ok) & lanes;
+        if (BUSTER_LIKELY(lanes == 0xffu))
+        {
+            datas[pos[j]] = vals[0];
+            datas[pos[j + 1u]] = vals[1];
+            datas[pos[j + 2u]] = vals[2];
+            datas[pos[j + 3u]] = vals[3];
+            datas[pos[j + 4u]] = vals[4];
+            datas[pos[j + 5u]] = vals[5];
+            datas[pos[j + 6u]] = vals[6];
+            datas[pos[j + 7u]] = vals[7];
+        }
+        else
+        {
+            for (uint32_t l = 0u; l < n - j; l += 1u)
+            {
+                datas[pos[j + l]] = vals[l];
+            }
+        }
+        while (slow != 0u)
+        {
+            const uint32_t l = j + (uint32_t)_tzcnt_u32(slow);
+            slow &= slow - 1u;
+            datas[pos[l]] = (uint32_t)wf_pp_spell_lit_value_cold(eng, offs[l]);
+        }
+    }
+}
+
+// Puts a WF_TOK_SPELL token back to WF_TOK_INT with its decoded value before lowering (#5448). The tile's source
+// text has left L2 by now and a literal's bytes are read a second time: the walk gathers the literals' offsets and
+// token positions and decodes them in batches, so that their loads overlap and no literal costs a call (#5704).
 BUSTER_WF_WARM_FE
 static void wf_restore_spelled_ints_range(WfEngine* eng, uint32_t start, uint32_t end)
 {
     WfTile* const tile = eng->tile;
     uint8_t* const kinds = tile->kind;
     uint32_t* const datas = tile->data;
+    _Alignas(64) uint32_t offs[BUSTER_WF_SPELL_BATCH + 16u];
+    _Alignas(64) uint32_t pos[BUSTER_WF_SPELL_BATCH + 16u];
+    uint32_t n = 0u;
+    // A batch's last eight may run past its count: every entry names source bytes from the start.
+    memset(offs, 0, sizeof(offs));
     const __m512i vspell = _mm512_set1_epi8((char)WF_TOK_SPELL);
+    const __m512i iota = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     for (uint32_t i = start; i < end; i += 64u)
     {
         const uint32_t rem = end - i;
         const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
-        uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vspell) & valid;
-        while (m != 0u)
+        const uint64_t all = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vspell) & valid;
+        if (all != 0u)
         {
-            const uint32_t b = (uint32_t)_tzcnt_u64(m);
-            m &= m - 1u;
-            const uint32_t off = datas[i + b];
-            const int64_t val = off < eng->src_arena_cap ? wf_pp_spell_lit_value_cold(eng, off) : 0;
-            kinds[i + b] = WF_TOK_INT;
-            datas[i + b] = (uint32_t)val;
+            _mm512_mask_storeu_epi8((void*)(kinds + i), all, _mm512_set1_epi8((char)WF_TOK_INT));
+            uint64_t m = all;
+            do
+            {
+                const uint32_t g = (uint32_t)_tzcnt_u64(m) & ~15u;
+                const __mmask16 k = (__mmask16)(m >> g);
+                m &= ~(UINT64_C(0xffff) << g);
+                const __m512i d = _mm512_maskz_loadu_epi32(k, (const void*)(datas + i + g));
+                // An offset past the arena names no literal: its value is 0.
+                const __mmask16 in = _mm512_mask_cmplt_epu32_mask(k, d, _mm512_set1_epi32((int)eng->src_arena_cap));
+                if (BUSTER_UNLIKELY(in != k))
+                {
+                    _mm512_mask_storeu_epi32((void*)(datas + i + g), (__mmask16)(k & ~in), _mm512_setzero_si512());
+                }
+                _mm512_storeu_si512((void*)(offs + n), _mm512_maskz_compress_epi32(in, d));
+                _mm512_storeu_si512((void*)(pos + n), _mm512_maskz_compress_epi32(in, _mm512_add_epi32(iota, _mm512_set1_epi32((int)(i + g)))));
+                n += (uint32_t)_mm_popcnt_u32(in);
+                if (n > BUSTER_WF_SPELL_BATCH)
+                {
+                    wf_spell_decode_batch(eng, datas, offs, pos, BUSTER_WF_SPELL_BATCH);
+                    n -= BUSTER_WF_SPELL_BATCH;
+                    _mm512_store_si512((void*)offs, _mm512_load_si512((const void*)(offs + BUSTER_WF_SPELL_BATCH)));
+                    _mm512_store_si512((void*)pos, _mm512_load_si512((const void*)(pos + BUSTER_WF_SPELL_BATCH)));
+                }
+            } while (m != 0u);
         }
+    }
+    if (n != 0u)
+    {
+        wf_spell_decode_batch(eng, datas, offs, pos, n);
     }
 }
 

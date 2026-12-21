@@ -44,6 +44,9 @@
 # arguments and replacement lists and through nested expanded operands (#5448).
 # str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
 # spelling at every macro level (#5448).
+# spell_batch.c's spelled literals are restored in batches (#5704): 133 in one tile, so a batch passes 64 entries and
+# carries the rest, cold fallbacks on both sides of the flush, and the last batch is a partial chunk of fast and cold
+# lanes whose last literal is the last byte of spell_batch_tail.h; checked at every tile target too.
 # str_lit.c stringizes literals the engine keeps in its pools (suffixed and wide integers, floating constants, u, U and
 # negative character constants, and plain integers and character constants in a replacement list), which keep their
 # exact spelling at every macro level (#5448); check.sh also generates a non-stringizing 138,240-literal TU to check
@@ -229,6 +232,7 @@ pragma_pack_body
 prefetch
 return_expressions
 scalar_excess
+spell_batch
 splice_skip
 splice_skip_crlf
 splice_token
@@ -308,6 +312,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 scalar_excess
+spell_batch
 splice_skip
 splice_skip_crlf
 splice_token
