@@ -882,14 +882,15 @@ static bool wf_host_start_baseline(const WfGateCfg* cfg, const char* name, const
     return result;
 }
 
-// A linked executable, whose sections no longer tell the start code apart: main and every host_tier.h function left
-// as a symbol, which between them must hold the CPUID that the check starts with.
+// A linked executable, whose sections no longer tell the start code apart: its entry and main (buster_ld_entry,
+// buster_ld_start_c and main for buster-ld) and every host_tier.h function left as a symbol, which between them must
+// hold the CPUID that the check starts with.
 static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
 {
     char* argv_start[] = {
         "/bin/sh", "-c",
         ": > \"$2.dis\"\n"
-        "for s in $(nm --defined-only \"$1\" | awk '$2 ~ /^[tT]$/ && ($3 == \"main\" || $3 ~ /^host_(tier|cpu)_/) { print $3 }' | sort -u); do\n"
+        "for s in $(nm --defined-only \"$1\" | awk '$2 ~ /^[tT]$/ && ($3 == \"main\" || $3 == \"buster_ld_entry\" || $3 == \"buster_ld_start_c\" || $3 ~ /^host_(tier|cpu)_/) { print $3 }' | sort -u); do\n"
         "    objdump -d --disassemble=\"$s\" \"$1\" >> \"$2.dis\" || exit 1\n"
         "done\n"
         "awk -F'\\t' 'NF >= 3 { print $3 }' \"$2.dis\" > \"$2.insn\"\n"
@@ -901,24 +902,8 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
     const bool result = wf_run_proc(argv_start, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
     if (!result)
     {
-        fprintf(stderr, "[build] FAIL: %s's start code (main and host_tier.h's functions) isn't baseline x86-64 on general registers:\n", name);
+        fprintf(stderr, "[build] FAIL: %s's start code (buster-ld entry and main and host_tier.h's functions) isn't baseline x86-64 on general registers:\n", name);
         wf_print_file_tail(report, 4096u);
-    }
-    return result;
-}
-
-// An executable's ELF ISA-needed property (#5672): clang records the AVX-512 set the engine's code uses, and a
-// glibc dynamic loader refuses a process whose property exceeds the CPU before main can refuse by name. Strip the
-// property from buster-ld once linked, as CMake does for the published executable, so its baseline main runs on any
-// x86-64 CPU and its own gate checks remain possible.
-static bool wf_host_start_strip_isa_note(const WfGateCfg* cfg, const char* exe, const char* log)
-{
-    char* argv_strip[] = { "objcopy", "--remove-section=.note.gnu.property", (char*)exe, NULL };
-    const bool result = wf_run_proc(argv_strip, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
-    if (!result)
-    {
-        fprintf(stderr, "[build] FAIL: cannot remove the ELF ISA-needed property note from %s:\n", exe);
-        wf_print_file_tail(log, 4096u);
     }
     return result;
 }
@@ -1039,15 +1024,13 @@ static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
         }
         else if (i == 3u)
         {
-            // buster-ld checks the CPU in its main (#5672): the executable's start code is baseline, and it refuses
-            // a CPU without AVX-512 by name.
+            // buster-ld's entry checks the CPU before glibc starts (#5672): the executable's start code is baseline,
+            // and it refuses a CPU without AVX-512 by name.
             char log[PATH_MAX + 32];
             char report[PATH_MAX + 32];
             snprintf(log, sizeof(log), "%s/buster_ld_start.log", cfg->tmp_dir);
             snprintf(report, sizeof(report), "%s/buster_ld.start", cfg->tmp_dir);
-            result = wf_host_start_strip_isa_note(cfg, cfg->ld_bin, log) &&
-                     wf_host_start_linked(cfg, "buster-ld", cfg->ld_bin, report, log) &&
-                     wf_host_start_emulated(cfg, "buster-ld", cfg->ld_bin, report, log);
+            result = wf_host_start_linked(cfg, "buster-ld", cfg->ld_bin, report, log) && wf_host_start_emulated(cfg, "buster-ld", cfg->ld_bin, report, log);
         }
     }
     return result;
@@ -1149,6 +1132,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[3][k++] = (char*)cfg->clang_bin;
     av[3][k++] = "-O3";
     k = wf_host_args(cfg, av[3], k);
+    av[3][k++] = "-static";
+    av[3][k++] = "-Wl,-e,buster_ld_entry";
     av[3][k++] = "-fwrapv";
     av[3][k++] = "-funsigned-char";
     av[3][k++] = "-fno-strict-aliasing";
