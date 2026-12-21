@@ -40,6 +40,9 @@
 # INT32_MAX instead of overflowing when lines move on (#5527).
 # line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 # clang (#5613).
+# numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
+# stringizing, skipped groups and unused macro bodies; its values match clang's, and check.sh refuses the malformed
+# shapes with clang's ordinary numeric-literal diagnostic.
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
 # arguments and replacement lists and through nested expanded operands (#5448).
 # str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
@@ -114,6 +117,8 @@
 # array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
 # creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
+# array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
+# out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -165,8 +170,9 @@
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
 # the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`
-# integer read-modify-write slice: `++`, `--` and compound assignment on all declaration forms, members, array elements,
-# pointer dereferences and shared globals across four pthreads.
+# read-modify-write slice: `++`, `--` and compound assignment on integer, float and double objects in all declaration
+# forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
+# integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail.
 # narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 # results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 # from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -205,6 +211,7 @@ units="
 addr_const
 anon_member
 array_param
+array_typedef_ptr
 atomic_layout
 atomic_rmw
 bitfield_promote
@@ -264,6 +271,7 @@ macro_nest
 memb_sat
 narrow_cast
 nested_regs
+numeric_literals
 packed_bitfield
 paren_depth
 pointee_addr
@@ -352,6 +360,7 @@ long_double_conv
 macro_nest
 narrow_cast
 nested_regs
+numeric_literals
 paren_depth
 pointee_addr
 pp_tmpl
@@ -514,17 +523,42 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_a
         bad=$((bad + 1))
     fi
 done
-# Atomic compound assignment is an integer-only RMW path: a floating-point or wider-than-64-bit operand is refused
-# with a diagnostic instead of silently running through the integer emitters.
-printf '_Atomic int atm_a; void atm_f(void) { atm_a += 1.5; }\n' > "$out/atm_float.c"
+# atomic_rmw.c's ar_mixed_exact holds the two forms clang 23 lowers against C17 6.5.16.2p3 (#5570), so the clang
+# differential cannot check them: an explicit harness asserts the expression results and stored values.
+cat > "$out/atomic_mixed_exact.c" <<'EOF'
+#include <stdio.h>
+void ar_mixed_exact(long out[4]);
+int main(void)
+{
+    long v[4] = { 0, 0, 0, 0 };
+    ar_mixed_exact(v);
+    printf("%ld %ld %ld %ld\n", v[0], v[1], v[2], v[3]);
+    return 0;
+}
+EOF
+if [ -f "$out/atomic_rmw-wf.o" ] &&
+   "$clang" -w -c "$out/atomic_mixed_exact.c" -o "$out/atomic_mixed_exact.o" &&
+   "$clang" -pthread "$out/atomic_mixed_exact.o" "$out/atomic_rmw-wf.o" -o "$out/atomic_mixed_exact" &&
+   "$out/atomic_mixed_exact" > "$out/atomic_mixed_exact.txt" &&
+   [ "$(cat "$out/atomic_mixed_exact.txt")" = "139 139 10 10" ]; then :; else
+    echo "atomic_rmw: _Atomic int 240 -= 100.75 and _Atomic long -6 *= -1.75 must give 139 139 10 10"
+    cat "$out/atomic_mixed_exact.txt" 2> /dev/null || true
+    bad=$((bad + 1))
+fi
+# Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
+# wider-than-64-bit operand, and an operator C does not allow on a floating operand, is refused with a diagnostic
+# instead of silently running through the other emitters.
 printf '_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_int128.c"
 printf '_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }\n' > "$out/atm_ld.c"
-for atm_case in atm_float atm_int128 atm_ld; do
+printf '_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }\n' > "$out/atm_fp_ld.c"
+printf '_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_fp_int128.c"
+printf '_Atomic double atm_a; void atm_f(void) { atm_a %%= 2; }\n' > "$out/atm_fp_mod.c"
+for atm_case in atm_int128 atm_ld atm_fp_ld atm_fp_int128 atm_fp_mod; do
     rm -f "$out/$atm_case.o"
     status=0
     "$cc" -c -w "$out/$atm_case.c" -o "$out/$atm_case.o" > "$out/$atm_case.txt" 2>&1 || status=$?
     if [ "$status" -eq 0 ] || [ -e "$out/$atm_case.o" ] ||
-       ! grep -q "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported" "$out/$atm_case.txt"; then
+       ! grep -q "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported" "$out/$atm_case.txt"; then
         echo "atomic_rmw: $atm_case was not refused with its support-boundary diagnostic (exit $status)"
         cat "$out/$atm_case.txt"
         bad=$((bad + 1))
@@ -1277,6 +1311,72 @@ int x = 0B;
 #define B 0b@@int x = B;
 UNITS
 if [ "$num_refused" -ne "$num_nrefuse" ]; then bad=$((bad + 1)); fi
+# Malformed numeric constants (#5719) are refused when they become tokens, with clang's ordinary numeric-literal
+# diagnostic. Every row is refused by clang under -std=c17; wavefront's diagnostic must be the same first error and
+# no object may remain. The valid neighbours are covered by numeric_literals.c.
+num_diag_refused=0
+num_diag_nrefuse=0
+while IFS= read -r body; do
+    num_diag_nrefuse=$((num_diag_nrefuse + 1))
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/num_diag.c"
+    rm -f "$out/num_diag.o"
+    clang_out=$("$clang" -std=c17 -c -w "$out/num_diag.c" -o "$out/num_diag.o" 2>&1) && clang_status=0 || clang_status=$?
+    clang_msg=$(printf '%s\n' "$clang_out" | sed -n 's/^[^:]*:[0-9]*:[0-9]*: error: //p' | head -1)
+    rm -f "$out/num_diag.o"
+    wf_status=0
+    wf_out=$("$cc" -std=c17 -c -w "$out/num_diag.c" -o "$out/num_diag.o" 2>&1) || wf_status=$?
+    wf_msg=$(printf '%s\n' "$wf_out" | sed -n 's/^.*wavefront compile failed ([^)]*): //p' | head -1)
+    if [ "$clang_status" -eq 0 ] || [ -z "$clang_msg" ]; then
+        echo "numeric literal diagnostic $num_diag_nrefuse: clang accepts or gives no error: $body"
+        bad=$((bad + 1))
+    elif [ "$wf_status" -eq 0 ] || [ -e "$out/num_diag.o" ] || [ "$wf_msg" != "$clang_msg" ]; then
+        echo "numeric literal diagnostic $num_diag_nrefuse: clang '$clang_msg', wavefront '$wf_msg' (exit $wf_status): $body"
+        cat "$wf_out"
+        bad=$((bad + 1))
+    else
+        num_diag_refused=$((num_diag_refused + 1))
+    fi
+done <<'UNITS'
+int x = 0x1g;
+int x = 0xg1;
+int x = 0x1_;
+int x = 0b12;
+int x = 08;
+int x = 09;
+int x = 0789;
+int x = 12q;
+int x = 123abc;
+int x = 1e;
+int x = 1.5x;
+int x = 0x;
+int x = 0b;
+int x = 0x1p;
+int x = 1e+;
+int x = 1.5e;
+int x = 0x1.;
+int x = 0x.p1;
+int x = 078e;
+int x = 08u;
+int x = 0789L;
+int x = 1lul;
+int x = 1u2;
+int x = 1.2.3;
+int x = 1..2;
+int x = 1e+2.3;
+int x = 0x1p+1.2;
+int x = 1234567890123456789012345;
+#if 0x1g@@#endif
+#if 1e@@#endif
+#define B 0b12@@int x = B;
+#define B 0x1p@@#if B@@#endif
+int x = sizeof(1.5x);
+int x = sizeof(0x1g);
+_Static_assert(0x1g, "");
+_Static_assert(1.5x, "");
+int f(void) { return 08; }
+int f(void) { switch (0) { case 1.5x: return 1; } return 0; }
+UNITS
+if [ "$num_diag_refused" -ne "$num_diag_nrefuse" ]; then bad=$((bad + 1)); fi
 printf 'int x = L\047\351\351\047;\n' > "$out/cc_refuse.c"
 if "$cc" -c -w "$out/cc_refuse.c" -o "$out/cc_refuse.o" > /dev/null 2>&1; then echo "character constant: a prefixed one holding a byte that is not UTF-8 compiled, and must fail"; bad=$((bad + 1)); fi
 for p in u U L; do
@@ -2094,5 +2194,5 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
 [ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

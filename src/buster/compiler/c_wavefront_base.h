@@ -480,8 +480,9 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
 #define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
-// `_Atomic` qualifier for scalar integer objects uses bit 17 of the type encoding, which lies inside the otherwise
-// unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee marker.
+// `_Atomic` qualifier for scalar integer, float and double objects uses bit 17 of the type encoding, which lies inside
+// the otherwise unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee
+// marker. An atomic pointer object has no such bit (struct pointers use the whole id field for the struct id).
 // Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
 // the marker to scalar types and plain scalar pointers.
 #define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
@@ -670,9 +671,11 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_fn_type_of_fnptr(uin
     return wf_ty_is_fnptr(fnptr) && (fnptr & 3u) == 3u ? (fnptr & ~BUSTER_WF_TY_PTR_MASK) : fnptr;
 }
 
+// The array id of an array or of a pointer to an array (pointer depth one). A pointer to a pointer to an array keeps
+// the id and the marker at depth two and more, but its pointee is a pointer, so it has no array id (#5589).
 static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
 {
-    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u &&
+    return (t & BUSTER_WF_TY_PTR_MASK) == (1u << BUSTER_WF_TY_PTR_SHIFT) && (t & BUSTER_WF_TY_STRUCT) == 0u &&
                    (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u
                ? ((t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT)
                : 0u;
@@ -710,6 +713,15 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
     if ((base & BUSTER_WF_TY_ARRAY) != 0u)
     {
         result = (base & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+    }
+    else if ((base & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_COMPLEX_ARR)) == BUSTER_WF_TY_COMPLEX_ARR &&
+             (base & BUSTER_WF_TY_PTR_MASK) != 0u)
+    {
+        // A pointer to a pointer to an array, `T (**)[N]`: one more level, keeping the array id and marker, which
+        // wf_ty_deref's depth step gives back (#5589).
+        const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
+        const uint32_t capped = depth > 7u ? 7u : depth;
+        result = (base & ~BUSTER_WF_TY_PTR_MASK) | (capped << BUSTER_WF_TY_PTR_SHIFT);
     }
     else if (wf_ty_is_fn_type(base))
     {

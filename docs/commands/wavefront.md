@@ -426,6 +426,10 @@ compiled them all.
 
 ## M0 instrumentation and verification commands
 
+The [real-project qualification matrix](../wavefront-project-qualification.md) gives the proposed order and
+independent acceptance criteria for [#5630](https://github.com/buster14a/buster/issues/5630). The commands below
+cover only part of that matrix. In particular, the default Lua gate makes four of the twelve link combinations.
+
 - **All correctness & sanitizer gates (one command):**
   ```sh
   ./build/wf_gates
@@ -507,6 +511,13 @@ compiled them all.
   - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
     and arithmetic. A signed exponent without a `.` (`1e-3f`, `0x1p-120L`, `12e-3f`) lexes as `1e` `-` `3f`,
     and intern parses the pieces in length buckets, so either piece may be parsed first.
+  - `numeric_literals.c` ([#5719](https://github.com/buster14a/buster/issues/5719)): valid C17 numeric constants
+    adjacent to the malformed rows (radix, leading zero, suffix, exponent, hexadecimal-significand and size limits)
+    and malformed pp-numbers kept only in stringizing, skipped groups and unused macro bodies. `check.sh` refuses
+    the malformed constants directly, in `#if`, macro bodies, `sizeof`, `_Static_assert` and `case` with clang's
+    ordinary numeric-literal diagnostic and no object; long decimal floats past the 60-byte hot parse prefix keep
+    clang's values and types; a malformed spelling is classified cold only when its shape is found irregular, so
+    well-formed constants keep the fast paths.
   - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
     type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
     x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)
@@ -582,6 +593,12 @@ compiled them all.
     symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; `check.sh`
     keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
     address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+  - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
+    typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
+    `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
+    A pointer to a pointer to an array (`Pair**`, `elem (**)[N]`, one level more) keeps the array id and marker at
+    depth two and more (`wf_ty_ptr_slow_cold`; `wf_ty_arr_id` reads it only at depth one, so the pointer steps by 8),
+    and a parenthesized declarator's extra `*`s apply in locals, globals, typedefs, members and parameters.
   - `narrow_cast.c` ([#5449](https://github.com/buster14a/buster/issues/5449)): casts to integer types narrower
     than 64 bits in constant expressions, in `long`, `long long`, `unsigned long`, `short` and `int` arrays
     (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand
