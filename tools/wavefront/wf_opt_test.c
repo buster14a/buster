@@ -560,8 +560,25 @@ static bool test_opt1_fnptr_sigs(void)
     return ok;
 }
 
+// A function definition's section attribute (#5572): wavefront keeps functions in .text, so the compile fails
+// naming the attribute instead of dropping the placement.
+static bool test_opt1_fn_section_refused(void)
+{
+    bool ok = true;
+    const char* const src = "void sec_fn(void) __attribute__((section(\".text.custom\"))) {}\n";
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_opt_test_compile_mem(src, &cfg, 0u) || t_eng.fail_reason == NULL ||
+        strstr(t_eng.fail_reason, "section attribute on a function") == NULL)
+    {
+        fprintf(stderr, "FAIL [fn_section]: a function's section attribute was not refused\n");
+        ok = false;
+    }
+    return ok;
+}
+
 // Test 6: Opt-1.3 function & struct-field attributes (noreturn, returns_twice, pure, const, always_inline,
-// noinline, cold, hot, packed, aligned, may_alias, target, section).
+// noinline, cold, hot, packed, aligned, may_alias, target). A function's section attribute fails the compile, since
+// the engine keeps functions in .text (#5572); test_opt1_fn_section_refused checks that.
 static bool test_opt1_attrs_and_struct_fields(void)
 {
     bool ok = true;
@@ -571,7 +588,7 @@ static bool test_opt1_attrs_and_struct_fields(void)
         "int my_setjmp(void *buf) __attribute__((returns_twice));\n"
         "int sq(int x) __attribute__((const, hot, always_inline));\n"
         "int peek(const int *p) __attribute__((pure, noinline));\n"
-        "void vec_fn(void) __attribute__((target(\"avx512f,avx512vbmi\"), section(\".text.custom\"), aligned(64))) {}\n"
+        "void vec_fn(void) __attribute__((target(\"avx512f,avx512vbmi\"), aligned(64))) {}\n"
         "struct __attribute__((packed)) SField {\n"
         "    volatile unsigned char a;\n"
         "    const int * restrict p;\n"
@@ -629,13 +646,12 @@ static bool test_opt1_attrs_and_struct_fields(void)
         else
         {
             const WfOptDeclAttr* const da = &t_opt.attrs[vf->attr_idx];
-            if ((da->flags & (BUSTER_WF_OPT_ATTR_TARGET | BUSTER_WF_OPT_ATTR_SECTION | BUSTER_WF_OPT_ATTR_ALIGNED)) !=
-                    (BUSTER_WF_OPT_ATTR_TARGET | BUSTER_WF_OPT_ATTR_SECTION | BUSTER_WF_OPT_ATTR_ALIGNED) ||
+            if ((da->flags & (BUSTER_WF_OPT_ATTR_TARGET | BUSTER_WF_OPT_ATTR_ALIGNED)) !=
+                    (BUSTER_WF_OPT_ATTR_TARGET | BUSTER_WF_OPT_ATTR_ALIGNED) ||
                 da->align != 64u ||
-                strcmp(t_opt.str_pool + da->target_off, "avx512f,avx512vbmi") != 0 ||
-                strcmp(t_opt.str_pool + da->section_off, ".text.custom") != 0)
+                strcmp(t_opt.str_pool + da->target_off, "avx512f,avx512vbmi") != 0)
             {
-                fprintf(stderr, "FAIL [attrs_fields]: vec_fn target/section/align mismatch\n");
+                fprintf(stderr, "FAIL [attrs_fields]: vec_fn target/align mismatch\n");
                 ok = false;
             }
         }
@@ -688,6 +704,7 @@ static bool test_opt1_attrs_and_struct_fields(void)
     {
         printf("  [opt1_attrs_and_struct_fields] PASS\n");
     }
+    ok = test_opt1_fn_section_refused() && ok;
     return ok;
 }
 

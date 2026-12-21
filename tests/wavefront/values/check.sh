@@ -223,6 +223,10 @@
 # the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
 # batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
 # definition fails like clang.
+# attr_cleanup.c (#5572) runs cleanup(fn) on every way out of a scope (closing brace, return of each value class,
+# break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
+# section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
+# target too.
 # auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
 # initializer's type after lvalue, array and function conversions, statement-expression initializers and the
 # temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
@@ -239,6 +243,8 @@ addr_const
 anon_member
 array_param
 array_typedef_ptr
+attr_cleanup
+attr_init
 atomic_layout
 atomic_rmw
 auto_type
@@ -346,6 +352,8 @@ zero_fill
 "
 tiled="
 array_param
+attr_cleanup
+attr_init
 atomic_layout
 auto_type
 bitfield_promote

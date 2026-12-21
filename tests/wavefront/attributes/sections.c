@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// The sections attributes add (#5572): constructors and destructors with and without priorities, and section(...)
+// on read-only, writable, zero, .bss.*-named, .rodata.*-named and relocated objects. check.sh compares each added
+// section's name, type and flags with clang's.
+
+__attribute__((constructor(101))) static void as_a(void)
+{
+}
+
+__attribute__((constructor)) void as_b(void)
+{
+}
+
+__attribute__((destructor(200))) static void as_c(void)
+{
+}
+
+__attribute__((constructor(65535))) static void as_d(void)
+{
+}
+
+__attribute__((section("as_cmds"), used)) static const int as_k1 = 1;
+__attribute__((section("as_rw"), used)) static int as_k2 = 2;
+__attribute__((section("as_zz"), used)) static int as_k3;
+__attribute__((section(".bss.as_foo"), used)) static int as_k4;
+__attribute__((section(".rodata.as_x"), used)) static const int as_k5 = 5;
+__attribute__((section("as_ptrs"), used)) static const void* as_k6 = &as_k5;
