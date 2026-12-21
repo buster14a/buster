@@ -8066,6 +8066,13 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
     {
         if (kind == WF_TOK_STAR)
         {
+            if (BUSTER_UNLIKELY((rty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == 0u && (rhs & BUSTER_WF_VAL_FAST_LOCAL) != 0u &&
+                                wf_checks_on(eng)))
+            {
+                // C17 6.5.3.2p2: the operand of unary `*` has pointer type (#5564). Only a local variable's own type is
+                // trusted here: an element of an array of function pointers (`*fp[i]`) is not typed as a pointer.
+                wf_fail_cold(eng, "indirection requires a pointer operand");
+            }
             wf_emit_load_lval(eng, rhs, dst_reg);
             if (wf_ty_is_fnptr(rty) && (rty & 3u) == 3u)
             {
@@ -8783,6 +8790,26 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
     return result;
 }
 
+// Operands a binary operator does not take (C17 6.5.5p2, 6.5.6p2-3, 6.5.7p2, 6.5.8p2, 6.5.9p2, 6.5.10-12p2, #5564):
+// a struct or union value (a vector or complex value is lowered before this), or a floating operand of `%`, a shift
+// or a bitwise operator. Fails the unit; the caller stands an int in for the result.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_binop_operands_invalid_cold(WfEngine* eng, uint8_t kind, uint32_t lty, uint32_t rty)
+{
+    const uint32_t agg = BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY;
+    const bool aggregate = (lty & agg) == BUSTER_WF_TY_STRUCT || (rty & agg) == BUSTER_WF_TY_STRUCT;
+    const bool integer_op = kind == WF_TOK_PERCENT || kind == WF_TOK_SHL || kind == WF_TOK_SHR || kind == WF_TOK_AMP ||
+                            kind == WF_TOK_BITOR || kind == WF_TOK_BITXOR;
+    const bool floating = wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(lty) || wf_ty_is_ldouble(rty);
+    const bool invalid = wf_checks_on(eng) && (aggregate || (integer_op && floating));
+    if (invalid)
+    {
+        wf_fail_cold(eng, aggregate ? "invalid operands to a binary operator: a struct or union value"
+                                    : "invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value");
+    }
+    return invalid;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_binop_fp_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint32_t lty, uint32_t rty, uint8_t dst_reg)
 {
@@ -9052,6 +9079,11 @@ static bool wf_emit_binop_special_cold(
     else if (wf_ty_is_complex(eng, lty) || wf_ty_is_complex(eng, rty))
     {
         *out_v = wf_emit_cx_binop_cold(eng, kind, lhs, rhs, dst_reg);
+        result = true;
+    }
+    else if (BUSTER_UNLIKELY(wf_binop_operands_invalid_cold(eng, kind, lty, rty)))
+    {
+        *out_v = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
         result = true;
     }
     else
@@ -10277,6 +10309,11 @@ static WfExprOut wf_expr_call_slow_cold(
         WfVal rv;
         if (bk != WF_SYM_FUNC && bk != WF_SYM_NONE)
         {
+            if (BUSTER_UNLIKELY((wf_val_type(fb0) & BUSTER_WF_TY_PTR_MASK) == 0u && wf_checks_on(eng)))
+            {
+                // C17 6.5.2.2p1: a called name must designate a function or a pointer to one (#5564).
+                wf_fail_cold(eng, "called object is not a function or function pointer");
+            }
             const WfVal cv = wf_bind_is_fast(fb0) ? fb0 : wf_leaf_slow(eng, lparen - 1u, WF_REG_RAX);
             rv = wf_emit_call_full_cold(eng, 0u, lparen, rp, call_dst, call_live, cv, true);
         }
