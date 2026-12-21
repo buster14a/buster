@@ -580,6 +580,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     unclosed before `,`, `)`, `;`, `{` or `}` is refused with `array parameter has no closing ']'` instead of
     swallowing the next parameter. Verified against clang at every tile target from 16 to 80 and under ASan+UBSan
     in `san`.
+  - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
+    typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
+    `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.
+    A pointer to a pointer to an array (`Pair**`, `elem (**)[N]`, one level more) keeps the array id and marker at
+    depth two and more (`wf_ty_ptr_slow_cold`; `wf_ty_arr_id` reads it only at depth one, so the pointer steps by 8),
+    and a parenthesized declarator's extra `*`s apply in locals, globals, typedefs, members and parameters.
   - `narrow_cast.c` ([#5449](https://github.com/buster14a/buster/issues/5449)): casts to integer types narrower
     than 64 bits in constant expressions, in `long`, `long long`, `unsigned long`, `short` and `int` arrays
     (global and static local), scalars, struct members, enumerators and case labels. The cast converts its operand
