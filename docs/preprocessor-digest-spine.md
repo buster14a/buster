@@ -216,7 +216,7 @@ and it held for every run measured.
 
 ### Generations and the ordered commit
 
-A worker may finish a later run before an earlier run discovers a barrier. Two rules keep what it produced from
+A worker may finish a later run before an earlier run discovers a barrier. Three rules keep what it produced from
 reaching anything.
 
 - **Nothing a worker makes is an effect until it is committed, and commits are in item order.** A run's tokens, its
@@ -224,18 +224,27 @@ reaching anything.
   stitch commits item `i` only after items `0` to `i − 1`; committing is what hands tokens to file scope, adds the
   count to the prefix sum and appends the diagnostics. A barrier found in item `i` is acted on at `i`'s commit, when
   no later item has committed, so a rollback never has to undo an effect.
-- **Every item carries a generation.** The spine holds a generation number and stamps it on each item it emits, on
-  each store row it writes and on each task it hands out. A rollback to clock `c` happens in this order: the spine
-  raises the generation; it removes the store rows that start after `c` and clears the ends after `c`; it drops the
-  staged outputs of every item after `c`, and the templates whose interval starts after `c` or was closed by a row
-  after `c`; it takes the pragma as an event at `c` and emits the items after it again, under the new generation. A
-  worker compares its task's generation with the spine's when it stages; a result of an older generation for an item
-  after `c` is discarded, whenever it arrives. Removed rows are marked dead and not freed, so a worker of the old
-  generation that still reads them reads valid memory, and what it stages is discarded. The spine's own state at `c`
-  (the include stack, the `once` set, the line map) is rebuilt from the item list and the store, which are logs by
-  clock.
+- **Every item carries a generation, and the store is never changed in place.** The spine holds a generation number
+  and stamps it on each item it emits, on each store row it writes (a version's start, and separately its end) and on
+  each task it hands out. A rollback to clock `c` raises the generation and appends one record, (new generation, `c`),
+  to a short list; it removes nothing. A reader's view is the pair (generation `G`, clock): a start or an end written
+  under generation `g` at a clock after `c` does not exist for `G` when a record (`g'`, `c`) with `g < g' <= G` is in
+  the list. Rows are written once and published by the item that follows them, so a reader needs no lock and sees
+  one consistent table for its pair, whatever happens meanwhile: a rollback changes which pairs are current, not what
+  any pair reads. With no rollback the list is empty and every row exists for every reader. The spine's own
+  state at `c` (the include stack, the `once` set, the line map) is rebuilt from the item list and the store, which
+  are logs by clock.
+- **The committing thread validates the generation when it accepts a result, and it is the thread that rolls back.**
+  Each item slot holds the generation of its latest emission. A worker's result carries its task's generation and is
+  staged whenever it arrives; the worker's own check is only a way to stop early. When the stitch reaches item `i` it
+  accepts the staged result whose generation equals the slot's and no other, so a worker that checked just before a
+  rollback and staged just after it is refused there. A barrier is acted on by the same thread at the same point:
+  the stitch asks the spine to roll back and commits nothing more until the spine has re-emitted from `c`. Checking
+  a generation and publishing an effect are therefore one step of one thread, with no window between them. Templates
+  follow the same rule: a template records the pair it was built under and is used only by readers for whom every
+  row it consulted exists.
 
-The same two rules serve the other cases where a result is replaced: the runs an open run was joined with, and a run
+The same rules serve the other cases where a result is replaced: the runs an open run was joined with, and a run
 that reached `__COUNTER__` without its flag and goes to the ordered chain. Rollback stops the spine and repeats work;
 it is exact, not cheap, and it has not occurred in a measured workload.
 
@@ -381,8 +390,10 @@ larger serial part than the spine.
      tokens, counter counts and diagnostics must not appear, and the object must be the serial one.
 5. **Diagnostics**: the merged list byte for byte the serial engine's on its negative fixtures, a fatal error
    included.
-6. **Concurrent scheduling**: gates 2 and 4 on real threads at 1, 2, 4 and 8 workers, TSan clean. No multi-thread run
-   exists yet.
+6. **Concurrent scheduling**: gates 2 and 4 on real threads at 1, 2, 4 and 8 workers, TSan clean. The schedules
+   include the two interleavings of a rollback: a worker that reads the store while the rollback is recorded, and a
+   worker that checks its generation before the rollback and stages its result after it. No multi-thread run exists
+   yet.
 
 Gates 1 to 6 are all open. The prototype passes none of them: it checks final macro tables and entered headers.
 
