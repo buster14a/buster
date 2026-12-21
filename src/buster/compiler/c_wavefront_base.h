@@ -2092,6 +2092,9 @@ struct WfEngine
     // A unity unit (three `#include "x.c"` lines in its first 64 KiB) emits a plain static function only once
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
+    // A function typedef has been bound in this engine's life (#5740): only then do declarations look for one
+    // among their specifiers. Never cleared, so it holds across batch units and preamble restores.
+    bool seen_fn_typedef;
     bool unity_checked;
     bool inl_store_huge;
     uint32_t unit_text_start;

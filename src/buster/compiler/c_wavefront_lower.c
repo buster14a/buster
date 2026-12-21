@@ -22806,12 +22806,9 @@ static uint32_t wf_init_global_step_cold(
     return p;
 }
 
-// fn_td is the binding of the function typedef the specifiers name, or 0: a plain declarator through it declares a
-// function (#5740).
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_loop_cold(
-    WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, uint8_t base_ex, bool is_static, bool is_extern, bool is_tls,
-    WfBind fn_td)
+    WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, uint8_t base_ex, bool is_static, bool is_extern, bool is_tls)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -23013,29 +23010,6 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 {
                     wf_parse_asm_rename_cold(eng, &p, stmt_semi, vid);
                 }
-            }
-            if (vid != 0u && BUSTER_UNLIKELY(fn_td != 0u && !is_fp && !is_ptr_to_arr && dty == base_ty &&
-                                              (p >= stmt_semi || kinds[p] == WF_TOK_COMMA)))
-            {
-                // `F f;` through a function typedef declares a function, as `int f(char *);` below does (#5740).
-                const WfBind prev_fb = eng->binds[vid];
-                if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC)
-                {
-                    const WfBind fb = wf_bind_block_fn_typedef_cold(eng, vid, fn_td);
-                    if (prev_fb != 0u)
-                    {
-                        wf_bind_push(eng, vid, fb);
-                    }
-                    else
-                    {
-                        wf_set_bind(eng, vid, fb);
-                    }
-                }
-                if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
-                {
-                    p += 1u;
-                }
-                continue;
             }
             if (vid != 0u)
             {
@@ -23437,6 +23411,55 @@ static uint32_t wf_lower_local_decl_loop_cold(
     return stmt_semi < body_end ? stmt_semi + 1u : body_end;
 }
 
+// Lowers a block-scope declaration list whose specifiers name function typedef fn_td, from its first declarator at p
+// (#5740). Each plain identifier declares a function (`F f;` in a body, as `int f(char *);` does): an existing
+// function binding is kept, any other is hidden for the block. The first other declarator (`*p`, `a[2]`) hands the
+// rest of the list to wf_lower_local_decl_loop_cold.
+BUSTER_WF_COLD
+static uint32_t wf_lower_local_fn_typedef_decls_cold(
+    WfEngine* eng, uint32_t p, uint8_t decl_bd, WfBind fn_td, uint32_t base_ty, uint8_t base_ex)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const uint32_t body_end = eng->fn_body_end;
+    uint32_t stmt_semi = wf_next_bit(tile->semi_mask, p, body_end);
+    while (stmt_semi < body_end && tile->brace_depth[stmt_semi] != decl_bd)
+    {
+        stmt_semi = wf_next_bit(tile->semi_mask, stmt_semi + 1u, body_end);
+    }
+    uint32_t result = stmt_semi < body_end ? stmt_semi + 1u : body_end;
+    bool done = false;
+    while (!done && p < stmt_semi)
+    {
+        if (kinds[p] == WF_TOK_IDENT && (p + 1u >= stmt_semi || kinds[p + 1u] == WF_TOK_COMMA))
+        {
+            const uint32_t vid = datas[p];
+            const WfBind prev_fb = eng->binds[vid];
+            if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC)
+            {
+                const WfBind fb = wf_bind_block_fn_typedef_cold(eng, vid, fn_td);
+                if (prev_fb != 0u)
+                {
+                    wf_bind_push(eng, vid, fb);
+                }
+                else
+                {
+                    wf_set_bind(eng, vid, fb);
+                }
+            }
+            p += 2u;
+            done = eng->failed;
+        }
+        else
+        {
+            result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, base_ex, false, false, false);
+            done = true;
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
 {
@@ -23459,7 +23482,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
         p = dp;
         if (is_typedef)
         {
-            const uint32_t spec_fn_tid = wf_spec_fn_typedef_cold(eng, spec_start, p);
+            const uint32_t spec_fn_tid = eng->seen_fn_typedef ? wf_spec_fn_typedef_cold(eng, spec_start, p) : 0u;
             const WfBind spec_fn_td = spec_fn_tid != 0u ? eng->binds[spec_fn_tid] : 0u;
             uint32_t stmt_semi = wf_next_bit(tile->semi_mask, p, body_end);
             while (stmt_semi < body_end && bdepths[stmt_semi] != decl_bd)
@@ -23562,9 +23585,10 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
         }
         else
         {
-            const uint32_t fn_tid = wf_spec_fn_typedef_cold(eng, spec_start, p);
-            result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, base_ex, is_static, is_extern, is_tls,
-                                                   fn_tid != 0u ? eng->binds[fn_tid] : 0u);
+            const uint32_t fn_tid = BUSTER_UNLIKELY(eng->seen_fn_typedef) ? wf_spec_fn_typedef_cold(eng, spec_start, p) : 0u;
+            result = BUSTER_UNLIKELY(fn_tid != 0u)
+                         ? wf_lower_local_fn_typedef_decls_cold(eng, p, decl_bd, eng->binds[fn_tid], base_ty, base_ex)
+                         : wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, base_ex, is_static, is_extern, is_tls);
         }
     }
     else
@@ -24793,10 +24817,6 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
     const uint32_t body_end = eng->fn_body_end;
     const uint32_t decl_start = p;
     const uint8_t decl_bd = bdepths[decl_start];
-    // A plain declarator through a function typedef declares a function (#5740): the cold paths bind it.
-    const WfBind spec_fn_td = (kinds[decl_start] == WF_TOK_IDENT && wf_bind_typedef_is_fn(eng->binds[datas[decl_start]]))
-                                  ? eng->binds[datas[decl_start]]
-                                  : 0u;
     uint32_t q = p;
     uint8_t saved_base_ex = 0u;
     uint32_t base_ty = UINT32_MAX;
@@ -24867,8 +24887,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
             const bool is_void0 = (ty & BUSTER_WF_TY_VOID) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
             if (BUSTER_UNLIKELY(q + 1u >= body_end || kinds[q] != WF_TOK_IDENT || is_void0 ||
                                  (wf_role_lut[after] & BUSTER_WF_ROLE_DECL_AFTER) == 0u ||
-                                 (after == WF_TOK_ASSIGN && (q + 2u >= body_end || kinds[q + 2u] == WF_TOK_LBRACE)) ||
-                                 (spec_fn_td != 0u && ty == base_ty)))
+                                 (after == WF_TOK_ASSIGN && (q + 2u >= body_end || kinds[q + 2u] == WF_TOK_LBRACE))))
             {
                 if (after == WF_TOK_ASSIGN && q + 2u < body_end && kinds[q] == WF_TOK_IDENT && !is_void0 &&
                     kinds[q + 2u] == WF_TOK_LBRACE)
@@ -24890,7 +24909,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 }
                 result = (q == decl_start || p == decl_start)
                              ? wf_lower_local_decl_cold(eng, decl_start)
-                             : wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, saved_base_ex, false, false, false, spec_fn_td);
+                             : wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, saved_base_ex, false, false, false);
                 break;
             }
             const uint32_t vid = datas[q];
@@ -25404,7 +25423,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             const WfBind lb = eng->binds[datas[p]];
             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
             {
-                p = wf_stmt_local_decl_warm(eng, p);
+                // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
+                p = BUSTER_UNLIKELY(wf_bind_typedef_is_fn(lb) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
+                                                                                    : wf_stmt_local_decl_warm(eng, p);
             }
             else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
                      (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT))
@@ -29276,6 +29297,7 @@ static WfBind wf_bind_fn_typedef_cold(WfEngine* eng, uint32_t tid, uint32_t fn_t
             eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = off, .tok_len = plen, .ret_type = ret_ty, .name_id = tid };
         }
     }
+    eng->seen_fn_typedef = true;
     return wf_bind_sym(WF_SYM_TYPEDEF, fn_ty) | BUSTER_WF_TYPEDEF_FN_BIT | ((uint64_t)pidx << 32);
 }
 
@@ -30156,7 +30178,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         io->spec_ex = pt_base_ex;
         p = tp;
         // The function typedef the specifiers name (#5740): `typedef F G;` and `F f;` keep the function type.
-        const uint32_t pt_fn_tid = (kinds[p] != WF_TOK_SEMI) ? wf_spec_fn_typedef_cold(eng, io->p, p) : 0u;
+        const uint32_t pt_fn_tid = (eng->seen_fn_typedef && kinds[p] != WF_TOK_SEMI) ? wf_spec_fn_typedef_cold(eng, io->p, p) : 0u;
         if (kinds[p] == WF_TOK_SEMI)
         {
             p += 1u;
