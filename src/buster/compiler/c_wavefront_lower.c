@@ -17834,6 +17834,679 @@ static bool wf_expr_has_float_cold(WfEngine* eng, uint32_t p, uint32_t end)
     return result;
 }
 
+// Address constants in static initializers (#5577). A value is an integer (kind INT), a pointer (PTR) or an lvalue
+// designating an object or function (LV). An integer or a pointer with a nonzero sym is that symbol's address plus v
+// bytes; a pointer's ty is its type, which scales the integers added to it, and an lvalue's ty is its object's type.
+// An integer keeps the class wf_const_class() gives its type. Arithmetic on integers without a symbol is
+// wf_const_binop_typed_cold's; an address may be offset, cast to a pointer or a 64-bit integer, subtracted from an
+// address in the same symbol, compared with one or with a null pointer, and tested for truth.
+enum
+{
+    WF_AC_INT = 0,
+    WF_AC_PTR = 1,
+    WF_AC_LV = 2,
+};
+
+// Nesting limit of wf_ac_cond_cold's recursion; deeper initializers fail the unit.
+#define BUSTER_WF_AC_MAX_DEPTH 48u
+
+typedef struct WfAcVal
+{
+    int64_t v;
+    uint32_t sym;
+    uint32_t ty;
+    uint8_t kind;
+    uint8_t cls;
+    bool is_fn;
+} WfAcVal;
+
+typedef struct WfAcCtx
+{
+    const char* why;
+    uint32_t p;
+    uint32_t limit;
+    uint32_t depth;
+    bool ptr_target;
+    bool saw_addr;
+    bool bad;
+} WfAcCtx;
+
+static inline WfAcVal wf_ac_int(int64_t v, uint32_t cls)
+{
+    return (WfAcVal){
+        .v = v,
+        .sym = 0u,
+        .ty = 0u,
+        .kind = WF_AC_INT,
+        .cls = (uint8_t)cls,
+        .is_fn = false,
+    };
+}
+
+// The context holds no engine pointer: every function takes eng as its own argument, so that interprocedural
+// constant propagation still sees the one engine the callers pass, as it does for the rest of the lowering.
+
+// Records the first construct the evaluator cannot fold; the value it returns is then meaningless.
+BUSTER_WF_COLD
+static void wf_ac_bad_cold(WfAcCtx* c, const char* why)
+{
+    if (!c->bad)
+    {
+        c->bad = true;
+        c->why = why;
+    }
+}
+
+static inline bool wf_ac_is_plain_int(WfAcVal x)
+{
+    return x.kind == WF_AC_INT && x.sym == 0u;
+}
+
+// The bytes one unit of a pointer of type ty steps: void and function pointers step one byte, as GNU C does.
+BUSTER_WF_COLD
+static int64_t wf_ac_scale_cold(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t s = wf_type_pointee_size(eng, ty);
+    return (int64_t)(s != 0u ? s : 1u);
+}
+
+// An lvalue used as a value: an array decays to a pointer to its first element (its own type scales as that
+// pointer's) and a function to a pointer to it. Reading an object is not a constant.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_rvalue_cold(WfAcCtx* c, WfAcVal x)
+{
+    WfAcVal r = x;
+    if (x.kind == WF_AC_LV)
+    {
+        r.kind = WF_AC_PTR;
+        r.is_fn = false;
+        if (x.is_fn)
+        {
+            r.ty = wf_ty_ptr(wf_ty_void(), 0u);
+        }
+        else if ((x.ty & BUSTER_WF_TY_ARRAY) == 0u)
+        {
+            wf_ac_bad_cold(c, "initializer element is not a compile-time constant: it reads an object");
+            r = wf_ac_int(0, 0u);
+        }
+    }
+    return r;
+}
+
+// Whether an rvalue is nonzero: the address of an object or function never is null.
+static inline bool wf_ac_truth(WfAcVal x)
+{
+    return x.sym != 0u || x.v != 0;
+}
+
+// The integer v converted to the integer type cty (C17 6.3.1.2, 6.3.1.3); *out_cls receives the class.
+BUSTER_WF_COLD
+static int64_t wf_ac_conv_int_cold(int64_t v, uint32_t cty, uint32_t* out_cls)
+{
+    int64_t result;
+    if (wf_ty_is_bool(cty))
+    {
+        result = v != 0 ? 1 : 0;
+        *out_cls = 0u;
+    }
+    else
+    {
+        const uint32_t size = cty & BUSTER_WF_TY_SIZE_MASK;
+        const uint32_t bits = UINT32_C(8) << size;
+        const uint64_t low = size == 3u ? (uint64_t)v : ((uint64_t)v & ((UINT64_C(1) << bits) - 1u));
+        const uint64_t sign = size == 3u ? 0u : (UINT64_C(1) << (bits - 1u));
+        result = (cty & BUSTER_WF_TY_UNSIGNED) != 0u ? (int64_t)low : (int64_t)((low ^ sign) - sign);
+        *out_cls = wf_const_class(cty);
+    }
+    return result;
+}
+
+// The cast `(cty)x` of an rvalue.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_cast_cold(WfAcCtx* c, WfAcVal x, uint32_t cty0)
+{
+    WfAcVal r = x;
+    const uint32_t cty = wf_ty_strip_atomic(cty0);
+    const bool is_ptr = (cty & BUSTER_WF_TY_PTR_MASK) != 0u && (cty & BUSTER_WF_TY_ARRAY) == 0u;
+    const bool is_int = (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID |
+                                BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
+    if (is_ptr)
+    {
+        c->saw_addr = true;
+        r.kind = WF_AC_PTR;
+        r.ty = cty;
+    }
+    else if (is_int && x.sym == 0u)
+    {
+        uint32_t cls = 0u;
+        const int64_t v = wf_ac_conv_int_cold(x.v, cty, &cls);
+        r = wf_ac_int(v, cls);
+    }
+    else if (is_int && wf_ty_is_bool(cty))
+    {
+        r = wf_ac_int(1, 0u);
+    }
+    else if (is_int && (cty & BUSTER_WF_TY_SIZE_MASK) == 3u)
+    {
+        r.kind = WF_AC_INT;
+        r.ty = 0u;
+        r.cls = (uint8_t)wf_const_class(cty);
+    }
+    else if (is_int)
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: an address cast to an integer narrower than a pointer");
+    }
+    else
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unsupported cast");
+    }
+    return r;
+}
+
+// The binary operator bk applied to two rvalues.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l, WfAcVal r)
+{
+    WfAcVal res = l;
+    const bool lp = wf_ac_is_plain_int(l);
+    const bool rp = wf_ac_is_plain_int(r);
+    const bool cmp = bk >= WF_TOK_EQ && bk <= WF_TOK_GE;
+    if (lp && rp)
+    {
+        uint32_t vty = r.cls;
+        const int64_t v = wf_const_binop_typed_cold(bk, l.v, l.cls, r.v, &vty);
+        res = wf_ac_int(v, vty);
+    }
+    else if (bk == WF_TOK_LAND || bk == WF_TOK_LOR)
+    {
+        const bool b = bk == WF_TOK_LAND ? (wf_ac_truth(l) && wf_ac_truth(r)) : (wf_ac_truth(l) || wf_ac_truth(r));
+        res = wf_ac_int(b ? 1 : 0, 0u);
+    }
+    else if (bk == WF_TOK_PLUS && l.kind == WF_AC_PTR && rp)
+    {
+        res.v = (int64_t)((uint64_t)l.v + (uint64_t)r.v * (uint64_t)wf_ac_scale_cold(eng, l.ty));
+    }
+    else if (bk == WF_TOK_PLUS && r.kind == WF_AC_PTR && lp)
+    {
+        res = r;
+        res.v = (int64_t)((uint64_t)r.v + (uint64_t)l.v * (uint64_t)wf_ac_scale_cold(eng, r.ty));
+    }
+    else if (bk == WF_TOK_PLUS && l.kind == WF_AC_INT && rp)
+    {
+        res.v = (int64_t)((uint64_t)l.v + (uint64_t)r.v);
+    }
+    else if (bk == WF_TOK_PLUS && r.kind == WF_AC_INT && lp)
+    {
+        res = r;
+        res.v = (int64_t)((uint64_t)r.v + (uint64_t)l.v);
+    }
+    else if (bk == WF_TOK_MINUS && l.kind == WF_AC_PTR && rp)
+    {
+        res.v = (int64_t)((uint64_t)l.v - (uint64_t)r.v * (uint64_t)wf_ac_scale_cold(eng, l.ty));
+    }
+    else if (bk == WF_TOK_MINUS && l.kind == WF_AC_INT && rp)
+    {
+        res.v = (int64_t)((uint64_t)l.v - (uint64_t)r.v);
+    }
+    else if (bk == WF_TOK_MINUS && l.kind == WF_AC_PTR && r.kind == WF_AC_PTR && l.sym == r.sym)
+    {
+        // ptrdiff_t: the byte distance in elements of the left operand's pointee (C17 6.5.6p9).
+        res = wf_ac_int((int64_t)((uint64_t)l.v - (uint64_t)r.v) / wf_ac_scale_cold(eng, l.ty), 2u);
+    }
+    else if (bk == WF_TOK_MINUS && l.kind == WF_AC_INT && r.kind == WF_AC_INT && l.sym == r.sym)
+    {
+        const uint32_t cls = wf_const_common(l.cls, r.cls);
+        res = wf_ac_int(wf_const_norm((int64_t)((uint64_t)l.v - (uint64_t)r.v), cls), cls);
+    }
+    else if (cmp && l.sym == r.sym)
+    {
+        // Two addresses in one symbol compare as their offsets do; pointers compare unsigned.
+        uint32_t vty = 3u;
+        const int64_t v = wf_const_binop_typed_cold(bk, l.v, 3u, r.v, &vty);
+        res = wf_ac_int(v, 0u);
+    }
+    else if ((bk == WF_TOK_EQ || bk == WF_TOK_NE) && ((l.sym != 0u && r.sym == 0u && r.v == 0) || (r.sym != 0u && l.sym == 0u && l.v == 0)))
+    {
+        // The address of an object or function is never a null pointer (C17 6.3.2.3p3).
+        res = wf_ac_int(bk == WF_TOK_NE ? 1 : 0, 0u);
+    }
+    else
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unsupported operation on an address");
+    }
+    return res;
+}
+
+static WfAcVal wf_ac_cond_cold(WfEngine* eng, WfAcCtx* c);
+
+// `&x`: the address of an lvalue, a pointer to its type (to a function, a void pointer: GNU C steps it by bytes).
+BUSTER_WF_COLD
+static WfAcVal wf_ac_addr_of_cold(WfAcCtx* c, WfAcVal x)
+{
+    WfAcVal r = x;
+    c->saw_addr = true;
+    r.kind = WF_AC_PTR;
+    r.is_fn = false;
+    r.ty = x.is_fn ? wf_ty_ptr(wf_ty_void(), 0u) : wf_ty_ptr(x.ty, 0u);
+    if (x.kind != WF_AC_LV)
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: '&' of a non-lvalue");
+    }
+    return r;
+}
+
+// Consumes the token kind k at the cursor, or records that the initializer is malformed.
+BUSTER_WF_COLD
+static void wf_ac_expect_cold(WfEngine* eng, WfAcCtx* c, uint8_t k)
+{
+    if (c->p < c->limit && eng->tile->kind[c->p] == k)
+    {
+        c->p += 1u;
+    }
+    else
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unexpected token");
+    }
+}
+
+// An identifier as a primary expression: an enumeration or immediate constant, or the object or function a global or
+// static binding names. An undeclared name initializing a pointer is an external function, as before.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_ident_cold(WfEngine* eng, WfAcCtx* c, uint32_t id)
+{
+    WfAcVal r = wf_ac_int(0, 0u);
+    WfBind b = eng->binds[id];
+    if (BUSTER_UNLIKELY(b == 0u))
+    {
+        b = wf_func_name_bind_cold(eng, id);
+    }
+    const uint32_t bk = wf_bind_sym_kind(b);
+    if (id == eng->init_self_id)
+    {
+        // The object being initialized: a static local by its offset in .data, which has no symbol yet; a
+        // file-scope object by its symbol, which its definition completes after the initializer.
+        uint32_t sym_idx = UINT32_C(0x80000003);
+        if (!eng->init_self_local)
+        {
+            sym_idx = eng->ident_sym_idx[id] != 0u ? eng->ident_sym_idx[id] : wf_intern_undef_sym_cold(eng, id);
+        }
+        c->saw_addr = true;
+        r.kind = WF_AC_LV;
+        r.sym = sym_idx;
+        r.v = eng->init_self_local ? (int64_t)eng->init_self_off : 0;
+        r.ty = eng->init_self_ty;
+    }
+    else if (wf_bind_is_enum_const(b))
+    {
+        const uint32_t idx = wf_bind_enum_index(b);
+        const uint32_t cls = wf_const_class(wf_val_type(b));
+        r = wf_ac_int(wf_const_norm(idx < eng->enum_const_count ? (int64_t)eng->enum_const_pool[idx] : 0, cls), cls);
+    }
+    else if (wf_val_is_imm(b))
+    {
+        const uint32_t cls = wf_const_class(wf_val_type(b));
+        r = wf_ac_int(wf_const_norm((int64_t)wf_val_disp(b), cls), cls);
+    }
+    else if (bk == WF_SYM_FUNC || (bk >= WF_SYM_GLOBAL_DATA && bk <= WF_SYM_GLOBAL_BSS) || (bk == WF_SYM_NONE && c->ptr_target))
+    {
+        const uint32_t bsym = (bk >= WF_SYM_GLOBAL_DATA && bk <= WF_SYM_GLOBAL_BSS) ? (uint32_t)(b >> 32) : 0u;
+        uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[id];
+        if (sym_idx == 0u)
+        {
+            sym_idx = wf_intern_undef_sym_cold(eng, id);
+        }
+        c->saw_addr = true;
+        r.kind = WF_AC_LV;
+        r.sym = sym_idx;
+        r.is_fn = bk < WF_SYM_GLOBAL_DATA || bk > WF_SYM_GLOBAL_BSS;
+        r.ty = r.is_fn ? 0u : wf_val_type(b);
+    }
+    else
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: it names an automatic object");
+    }
+    return r;
+}
+
+// A primary expression followed by its postfix operators: subscripts, `.` and `->`.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_postfix_cold(WfEngine* eng, WfAcCtx* c)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    WfAcVal x = wf_ac_int(0, 0u);
+    const uint8_t k = c->p < c->limit ? kinds[c->p] : WF_TOK_EOF;
+    if (k == WF_TOK_INT || k == WF_TOK_CHAR)
+    {
+        x = wf_ac_int((int64_t)(int32_t)datas[c->p], 0u);
+        c->p += 1u;
+    }
+    else if (k == WF_TOK_INT64)
+    {
+        const uint32_t iid = datas[c->p];
+        x = iid < eng->i64_count ? wf_ac_int((int64_t)eng->i64_pool[iid], wf_const_class(eng->i64_type[iid])) : wf_ac_int(0, 0u);
+        c->p += 1u;
+    }
+    else if (k == WF_TOK_IDENT)
+    {
+        x = wf_ac_ident_cold(eng, c, datas[c->p]);
+        c->p += 1u;
+    }
+    else if (k == WF_TOK_STR)
+    {
+        uint32_t q = c->p;
+        while (q < c->limit && kinds[q] == WF_TOK_STR)
+        {
+            q += 1u;
+        }
+        if (q < c->limit && kinds[q] == WF_TOK_LBRACKET)
+        {
+            const int64_t v = wf_eval_str_subscript_cold(eng, c->p, c->limit, &c->p);
+            x = wf_ac_int(v, v > INT32_MAX ? 1u : 0u);
+        }
+        else
+        {
+            wf_ac_bad_cold(c, "initializer element is not a compile-time constant: a string literal inside an address expression");
+        }
+    }
+    else if (k == WF_TOK_KW_BUILTIN_OFFSETOF)
+    {
+        x = wf_ac_int(wf_eval_offsetof_cold(eng, c->p, c->limit, &c->p), 3u);
+    }
+    else if (k == WF_TOK_LPAREN)
+    {
+        c->p += 1u;
+        x = wf_ac_cond_cold(eng, c);
+        wf_ac_expect_cold(eng, c, WF_TOK_RPAREN);
+    }
+    else
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unsupported expression");
+    }
+    while (!c->bad && c->p < c->limit &&
+           (kinds[c->p] == WF_TOK_LBRACKET || kinds[c->p] == WF_TOK_DOT || kinds[c->p] == WF_TOK_ARROW))
+    {
+        const uint8_t pk = kinds[c->p];
+        c->p += 1u;
+        if (pk == WF_TOK_LBRACKET)
+        {
+            const WfAcVal base = wf_ac_rvalue_cold(c, x);
+            const WfAcVal idx = wf_ac_rvalue_cold(c, wf_ac_cond_cold(eng, c));
+            wf_ac_expect_cold(eng, c, WF_TOK_RBRACKET);
+            const WfAcVal ptr = wf_ac_binop_cold(eng, c, WF_TOK_PLUS, base, idx);
+            if (ptr.kind == WF_AC_PTR)
+            {
+                x = ptr;
+                x.kind = WF_AC_LV;
+                x.ty = wf_ty_deref_ext(eng, ptr.ty);
+            }
+            else
+            {
+                wf_ac_bad_cold(c, "initializer element is not a compile-time constant: subscript of a non-pointer");
+            }
+        }
+        else
+        {
+            WfAcVal obj = x;
+            if (pk == WF_TOK_ARROW)
+            {
+                const WfAcVal ptr = wf_ac_rvalue_cold(c, x);
+                obj = ptr;
+                obj.kind = WF_AC_LV;
+                obj.ty = wf_ty_deref_ext(eng, ptr.ty);
+                if (ptr.kind != WF_AC_PTR)
+                {
+                    wf_ac_bad_cold(c, "initializer element is not a compile-time constant: '->' on a non-pointer");
+                }
+            }
+            const bool is_struct = (obj.ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+            if (obj.kind == WF_AC_LV && !obj.is_fn && is_struct && c->p < c->limit && kinds[c->p] == WF_TOK_IDENT)
+            {
+                const WfVal mf = wf_member_lookup(eng, (obj.ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT, datas[c->p]);
+                c->p += 1u;
+                x = obj;
+                x.v = (int64_t)((uint64_t)obj.v + (uint64_t)(int64_t)wf_val_disp(mf));
+                x.ty = wf_val_type(mf);
+            }
+            else
+            {
+                wf_ac_bad_cold(c, "initializer element is not a compile-time constant: member access on a non-structure");
+            }
+        }
+    }
+    return x;
+}
+
+// A unary expression: casts, `&`, `*`, `+`, `-`, `~`, `!`, sizeof and _Alignof over a postfix expression.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_unary_cold(WfEngine* eng, WfAcCtx* c)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    WfAcVal r = wf_ac_int(0, 0u);
+    const uint8_t k = c->p < c->limit ? kinds[c->p] : WF_TOK_EOF;
+    c->depth += 1u;
+    if (c->depth > BUSTER_WF_AC_MAX_DEPTH)
+    {
+        wf_ac_bad_cold(c, "initializer element nested too deeply");
+    }
+    else if (k == WF_TOK_KW_EXTENSION)
+    {
+        c->p += 1u;
+        r = wf_ac_unary_cold(eng, c);
+    }
+    else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
+    {
+        r = wf_ac_int((int64_t)wf_eval_sizeof_size_cold(eng, c->p, c->limit, k == WF_TOK_KW_ALIGNOF, &c->p), 3u);
+    }
+    else if (k == WF_TOK_AMP)
+    {
+        c->p += 1u;
+        r = wf_ac_addr_of_cold(c, wf_ac_unary_cold(eng, c));
+    }
+    else if (k == WF_TOK_STAR)
+    {
+        c->p += 1u;
+        const WfAcVal x = wf_ac_rvalue_cold(c, wf_ac_unary_cold(eng, c));
+        r = x;
+        r.kind = WF_AC_LV;
+        r.ty = wf_ty_deref_ext(eng, x.ty);
+        if (x.kind != WF_AC_PTR)
+        {
+            wf_ac_bad_cold(c, "initializer element is not a compile-time constant: '*' of a non-pointer");
+        }
+    }
+    else if (k == WF_TOK_PLUS || k == WF_TOK_MINUS || k == WF_TOK_BITNOT || k == WF_TOK_LNOT)
+    {
+        c->p += 1u;
+        const WfAcVal x = wf_ac_rvalue_cold(c, wf_ac_unary_cold(eng, c));
+        if (k == WF_TOK_LNOT)
+        {
+            r = wf_ac_int(wf_ac_truth(x) ? 0 : 1, 0u);
+        }
+        else if (!wf_ac_is_plain_int(x))
+        {
+            wf_ac_bad_cold(c, "initializer element is not a compile-time constant: arithmetic on an address");
+        }
+        else if (k == WF_TOK_MINUS)
+        {
+            r = wf_ac_int(wf_const_norm((int64_t)(UINT64_C(0) - (uint64_t)x.v), x.cls), x.cls);
+        }
+        else if (k == WF_TOK_BITNOT)
+        {
+            r = wf_ac_int(wf_const_norm(~x.v, x.cls), x.cls);
+        }
+        else
+        {
+            r = x;
+        }
+    }
+    else if (k == WF_TOK_LPAREN && c->p + 1u < c->limit && wf_can_start_type(eng, kinds[c->p + 1u], datas[c->p + 1u]))
+    {
+        uint32_t cty = 0u;
+        const uint32_t cn = wf_parse_type_name_cold(eng, c->p + 1u, c->limit, &cty);
+        if (cn == 0u || (cn < c->limit && kinds[cn] == WF_TOK_LBRACE))
+        {
+            wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unsupported cast or compound literal");
+        }
+        else
+        {
+            c->p = cn;
+            r = wf_ac_cast_cold(c, wf_ac_rvalue_cold(c, wf_ac_unary_cold(eng, c)), cty);
+        }
+    }
+    else
+    {
+        r = wf_ac_postfix_cold(eng, c);
+    }
+    c->depth -= 1u;
+    return r;
+}
+
+// Binding strength of the binary operator k, 0 for a token that is none: C's precedence from || (1) to * (10).
+static inline uint32_t wf_ac_prec(uint8_t k)
+{
+    static const uint8_t prec[WF_TOK_PERCENT + 1] = {
+        [WF_TOK_LOR] = 1u,
+        [WF_TOK_LAND] = 2u,
+        [WF_TOK_BITOR] = 3u,
+        [WF_TOK_BITXOR] = 4u,
+        [WF_TOK_AMP] = 5u,
+        [WF_TOK_EQ] = 6u,
+        [WF_TOK_NE] = 6u,
+        [WF_TOK_LT] = 7u,
+        [WF_TOK_LE] = 7u,
+        [WF_TOK_GT] = 7u,
+        [WF_TOK_GE] = 7u,
+        [WF_TOK_SHL] = 8u,
+        [WF_TOK_SHR] = 8u,
+        [WF_TOK_PLUS] = 9u,
+        [WF_TOK_MINUS] = 9u,
+        [WF_TOK_STAR] = 10u,
+        [WF_TOK_SLASH] = 10u,
+        [WF_TOK_PERCENT] = 10u,
+    };
+    return k <= WF_TOK_PERCENT ? prec[k] : 0u;
+}
+
+// Binary operators of at least min_prec, left-associative by precedence climbing; the right operand of each recurses
+// one level higher, so the recursion is bounded by the ten levels and BUSTER_WF_AC_MAX_DEPTH.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_binary_cold(WfEngine* eng, WfAcCtx* c, uint32_t min_prec)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    WfAcVal l = wf_ac_unary_cold(eng, c);
+    while (!c->bad && c->p < c->limit && wf_ac_prec(kinds[c->p]) >= min_prec && wf_ac_prec(kinds[c->p]) != 0u)
+    {
+        const uint8_t bk = kinds[c->p];
+        c->p += 1u;
+        const WfAcVal lv = wf_ac_rvalue_cold(c, l);
+        const WfAcVal rv = wf_ac_rvalue_cold(c, wf_ac_binary_cold(eng, c, wf_ac_prec(bk) + 1u));
+        l = c->bad ? lv : wf_ac_binop_cold(eng, c, bk, lv, rv);
+    }
+    return l;
+}
+
+// A conditional expression, `a ? b : c` included; both arms are evaluated and the condition picks one.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_cond_cold(WfEngine* eng, WfAcCtx* c)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    WfAcVal r = wf_ac_binary_cold(eng, c, 1u);
+    if (!c->bad && c->p < c->limit && kinds[c->p] == WF_TOK_QUESTION)
+    {
+        c->p += 1u;
+        c->depth += 1u;
+        const bool take = wf_ac_truth(wf_ac_rvalue_cold(c, r));
+        const WfAcVal a = wf_ac_rvalue_cold(c, wf_ac_cond_cold(eng, c));
+        wf_ac_expect_cold(eng, c, WF_TOK_COLON);
+        const WfAcVal b = wf_ac_rvalue_cold(c, wf_ac_cond_cold(eng, c));
+        c->depth -= 1u;
+        r = take ? a : b;
+        if (wf_ac_is_plain_int(a) && wf_ac_is_plain_int(b))
+        {
+            const uint32_t cls = wf_const_common(a.cls, b.cls);
+            r = wf_ac_int(wf_const_norm(r.v, cls), cls);
+        }
+    }
+    return r;
+}
+
+// Evaluates the initializer at saved_p for an object of type target_ty at data_off when it involves an address
+// (#5577): it names an object or function, takes an address with `&` or casts to a pointer type. Stores an integer,
+// a 64-bit relocation, or a _Bool's 1, and returns true; an address expression it cannot fold fails the unit. An
+// integer expression it folds is stored the same way. Returns false, consuming nothing, for an initializer with no
+// address that it cannot fold (a floating operand, for one), which the callers' integer and float paths evaluate.
+BUSTER_WF_COLD
+static bool wf_eval_global_addr_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, uint32_t saved_p, uint32_t limit, uint32_t* pos_io)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    WfAcCtx c = {
+        .why = NULL,
+        .p = saved_p,
+        .limit = limit,
+        .depth = 0u,
+        .ptr_target = (target_ty & BUSTER_WF_TY_PTR_MASK) != 0u,
+        .saw_addr = false,
+        .bad = false,
+    };
+    // `f` and `&x` alone, most of the address initializers in tables, skip the descent.
+    const bool amp = saved_p < limit && kinds[saved_p] == WF_TOK_AMP;
+    const uint32_t q = saved_p + (amp ? 1u : 0u);
+    const uint8_t after = q + 1u < limit ? kinds[q + 1u] : WF_TOK_SEMI;
+    const bool lone = q < limit && kinds[q] == WF_TOK_IDENT && (after == WF_TOK_COMMA || after == WF_TOK_RBRACE || after == WF_TOK_SEMI);
+    WfAcVal r;
+    if (lone)
+    {
+        const WfAcVal x = wf_ac_ident_cold(eng, &c, eng->tile->data[q]);
+        c.p = q + 1u;
+        r = amp ? wf_ac_addr_of_cold(&c, x) : wf_ac_rvalue_cold(&c, x);
+    }
+    else
+    {
+        r = wf_ac_rvalue_cold(&c, wf_ac_cond_cold(eng, &c));
+    }
+    if (!c.bad && c.p < limit && kinds[c.p] != WF_TOK_COMMA && kinds[c.p] != WF_TOK_RBRACE && kinds[c.p] != WF_TOK_SEMI)
+    {
+        wf_ac_bad_cold(&c, "initializer element is not a compile-time constant: unexpected token");
+    }
+    // An integer expression this evaluator folds whole is stored here too, saving the integer path a second parse.
+    const bool handled = c.saw_addr || !c.bad;
+    if (handled)
+    {
+        const bool target_wide = (target_ty & BUSTER_WF_TY_PTR_MASK) != 0u ||
+                                 ((target_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY |
+                                                BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u &&
+                                  (target_ty & BUSTER_WF_TY_SIZE_MASK) == 3u);
+        if (c.bad)
+        {
+            wf_fail_cold(eng, c.why);
+        }
+        else if (r.sym == 0u)
+        {
+            wf_store_global_int_inline(eng, data_off, target_ty, r.v);
+        }
+        else if (wf_ty_is_bool(target_ty))
+        {
+            wf_store_global_int_inline(eng, data_off, target_ty, 1);
+        }
+        else if (!target_wide)
+        {
+            wf_fail_cold(eng, "initializer element is not a compile-time constant: an address stored in an object narrower than a pointer");
+        }
+        else if (r.v < INT32_MIN || r.v > INT32_MAX)
+        {
+            wf_fail_cold(eng, "initializer element is not a compile-time constant: an address offset outside 32 bits");
+        }
+        else
+        {
+            wf_add_data_reloc_cold(eng, data_off, r.sym, (int32_t)r.v, R_X86_64_64);
+        }
+        *pos_io = c.p;
+    }
+    return handled;
+}
+
 // Evaluates one global/static constant scalar initializer (int, float/double, bitfield, &sym+off, func, "str", (Type){...}) into eng->data_sec + data_off.
 BUSTER_WF_PRESERVE_MOST
 BUSTER_WF_COLD_OZ
@@ -18064,14 +18737,18 @@ static void wf_eval_global_scalar_cold(WfEngine* eng, uint32_t data_off, uint32_
             }
             else
             {
-                // 2. Symbol address (`&sym`, `&sym.f[i]`, `func`, `global_arr + n`) -> R_X86_64_64 reloc!
+                // 2. An initializer involving an address: an address constant, or an integer computed from addresses,
+                // evaluated whole (#5577).
+                done = !wf_ty_is_float(target_ty) && !wf_ty_is_ldouble(target_ty) &&
+                       wf_eval_global_addr_cold(eng, data_off, target_ty, saved_p, limit, pos_io);
+                // 2b. A symbol address the evaluator declined (`&sym`, `func`, `global_arr + n`) -> R_X86_64_64 reloc!
                 bool is_addr = false;
-                if (p < limit && kinds[p] == WF_TOK_AMP && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT)
+                if (!done && p < limit && kinds[p] == WF_TOK_AMP && p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT)
                 {
                     is_addr = true;
                     p += 1u;
                 }
-                if (p < limit && kinds[p] == WF_TOK_IDENT)
+                if (!done && p < limit && kinds[p] == WF_TOK_IDENT)
                 {
                     const uint32_t id = datas[p];
                     WfBind b = eng->binds[id];
@@ -22276,7 +22953,12 @@ static uint32_t wf_lower_local_decl_loop_cold(
                                 wf_fail_cold(eng, "data section capacity exceeded");
                             }
                             eng->data_used = doff + bsz;
+                            eng->init_self_id = vid;
+                            eng->init_self_ty = var_ty;
+                            eng->init_self_off = doff;
+                            eng->init_self_local = true;
                             const uint32_t wr = wf_init_global_mem_cold(eng, doff, var_ty, &p, stmt_semi);
+                            eng->init_self_id = 0u;
                             if (unsized_static_brace)
                             {
                                 const uint32_t esz = wf_type_byte_size(eng, elem_ty);
@@ -25661,7 +26343,12 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     wf_fail_cold(eng, "data section capacity exceeded");
                 }
                 eng->data_used = doff + min_sz;
+                eng->init_self_id = cur_name;
+                eng->init_self_ty = gty;
+                eng->init_self_off = doff;
+                eng->init_self_local = false;
                 written = wf_init_global_mem_cold(eng, doff, gty, &p, count);
+                eng->init_self_id = 0u;
                 if (unsized_brace)
                 {
                     const uint32_t esz = wf_type_byte_size(eng, elem_ty);
