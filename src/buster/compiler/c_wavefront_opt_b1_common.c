@@ -1518,7 +1518,12 @@ BUSTER_WF_OPT_B1_OS
 static uint32_t wf_b1_convert_id_slow(WfB1FnCtx* fc, uint32_t val_id, uint32_t src_wty, uint32_t dst_wty)
 {
     uint32_t out = val_id;
-    if (BUSTER_LIKELY(wf_b1_ok(fc) && val_id != BUSTER_WF_IR_VAL_NONE))
+    if (BUSTER_UNLIKELY(wf_ty_is_float128(src_wty) || wf_ty_is_float128(dst_wty)))
+    {
+        // The IR has no binary128 type; the base lowering compiles it through libgcc (#5600).
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 conversion refused in B1");
+    }
+    else if (BUSTER_LIKELY(wf_b1_ok(fc) && val_id != BUSTER_WF_IR_VAL_NONE))
     {
     const uint8_t sty = wf_opt_ssa_val_ty(fc->ssa, val_id);
     const uint8_t dty = wf_b1_ir_ty_from_wfty(fc->eng, dst_wty);
@@ -1578,13 +1583,17 @@ static uint32_t wf_b1_convert_id_slow(WfB1FnCtx* fc, uint32_t val_id, uint32_t s
     else if (wf_ir_type_is_int(sty) && wf_ir_type_is_fp(dty))
     {
         const bool s_uns = (sty == WF_IR_TY_I1) || wf_b1_wfty_is_unsigned(src_wty);
-        out = wf_b1_emit_checked(fc, s_uns ? WF_IR_OP_UITOFP : WF_IR_OP_SITOFP, dty, fc->fp_flags,
+        // x86-64 lowers i128 -> fp to __floatti*f/__floatunti*f (#5787).
+        const uint16_t helper = sty == WF_IR_TY_I128 ? BUSTER_WF_IR_F_IMPLICIT_HELPER : 0u;
+        out = wf_b1_emit_checked(fc, s_uns ? WF_IR_OP_UITOFP : WF_IR_OP_SITOFP, dty, (uint16_t)(fc->fp_flags | helper),
                                  val_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
     }
     else if (wf_ir_type_is_fp(sty) && wf_ir_type_is_int(dty))
     {
         const bool d_uns = wf_b1_wfty_is_unsigned(dst_wty);
-        out = wf_b1_emit_checked(fc, d_uns ? WF_IR_OP_FPTOUI : WF_IR_OP_FPTOSI, dty, fc->fp_flags,
+        // x86-64 lowers fp -> i128 to __fix*fti/__fixuns*fti (#5787).
+        const uint16_t helper = dty == WF_IR_TY_I128 ? BUSTER_WF_IR_F_IMPLICIT_HELPER : 0u;
+        out = wf_b1_emit_checked(fc, d_uns ? WF_IR_OP_FPTOUI : WF_IR_OP_FPTOSI, dty, (uint16_t)(fc->fp_flags | helper),
                                  val_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
     }
     else if (sty == WF_IR_TY_PTR && wf_ir_type_is_int(dty))
@@ -2247,8 +2256,13 @@ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1
         const bool l_is_ptr = (lty & BUSTER_WF_TY_PTR_MASK) != 0u;
         const bool r_is_ptr = (rty & BUSTER_WF_TY_PTR_MASK) != 0u;
 
+        // 0. binary128 operands: the IR has no binary128 type; the base lowering compiles them through libgcc (#5600).
+        if (BUSTER_UNLIKELY(wf_ty_is_float128(lty) || wf_ty_is_float128(rty)))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 operation refused in B1");
+        }
         // 1. Pointer +/- integer or Pointer - Pointer
-        if ((tok_op == WF_TOK_PLUS && (l_is_ptr != r_is_ptr)) || (tok_op == WF_TOK_MINUS && (l_is_ptr || r_is_ptr)))
+        else if ((tok_op == WF_TOK_PLUS && (l_is_ptr != r_is_ptr)) || (tok_op == WF_TOK_MINUS && (l_is_ptr || r_is_ptr)))
         {
             res = wf_b1_emit_binop_ptr_cold(fc, tok_op, lhs, rhs, lty, rty, l_is_ptr, r_is_ptr);
         }
@@ -2367,6 +2381,11 @@ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1
                 }
                 else
                 {
+                    if (BUSTER_UNLIKELY(ir_ty == WF_IR_TY_I128 && wf_ir_op_is_divrem(op)))
+                    {
+                        // x86-64 lowers i128 division/remainder to __divti3/__udivti3/__modti3/__umodti3 (#5787).
+                        fl = BUSTER_WF_IR_F_IMPLICIT_HELPER;
+                    }
                     const uint32_t out_v = fl == 0u ? wf_b1_emit_op2(fc, op, ir_ty, lv, rv)
                                                     : wf_b1_emit_checked(fc, op, ir_ty, fl, lv, rv, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
                     res = wf_b1_make_rval(out_v, cty, 0u);

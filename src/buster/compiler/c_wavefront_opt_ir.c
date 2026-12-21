@@ -279,6 +279,11 @@ static bool wf_ir_op_is_phi(uint8_t op)
     return op == WF_IR_OP_PHI2 || op == WF_IR_OP_PHI;
 }
 
+static bool wf_ir_op_is_divrem(uint8_t op)
+{
+    return (uint32_t)(op - WF_IR_OP_SDIV) <= (uint32_t)(WF_IR_OP_UREM - WF_IR_OP_SDIV);
+}
+
 static bool wf_ir_inst_is_nonleaf_call(const WfOptInst* inst)
 {
     bool nonleaf = false;
@@ -292,10 +297,10 @@ static bool wf_ir_inst_is_nonleaf_call(const WfOptInst* inst)
         nonleaf = true;
     }
     else if (inst->ty == WF_IR_TY_I128 &&
-             (inst->op == WF_IR_OP_SDIV || inst->op == WF_IR_OP_UDIV ||
-              inst->op == WF_IR_OP_SREM || inst->op == WF_IR_OP_UREM))
+             (wf_ir_op_is_divrem(inst->op) || inst->op == WF_IR_OP_FPTOSI || inst->op == WF_IR_OP_FPTOUI))
     {
-        // 128-bit division/remainder lowers to __divti3/__udivti3/__modti3/__umodti3 runtime calls on x86-64.
+        // 128-bit division/remainder and fp -> i128 lower to __divti3/__udivti3/__modti3/__umodti3 and
+        // __fix*fti/__fixuns*fti runtime calls on x86-64 (#5787). i128 -> fp carries the flag from B1.
         nonleaf = true;
     }
     return nonleaf;

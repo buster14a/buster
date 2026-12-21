@@ -516,6 +516,32 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "2 3 44100071 -745\n",
         },
+        {
+            // x86-64 lowers i128 division/remainder and i128 <-> fp conversions to runtime helpers, so single-block
+            // functions using them are not LEAF (lane_test_cost_lane in lane_test.c, #5787). Every nonleaf_* function
+            // must come out without BUSTER_WF_IR_FN_LEAF.
+            "i128_helpers_not_leaf",
+            "#include <stdio.h>\n"
+            "unsigned long long nonleaf_udiv(unsigned __int128 a, unsigned long long b) { return (unsigned long long)(a / b); }\n"
+            "unsigned long long nonleaf_urem(unsigned __int128 a, unsigned long long b) { return (unsigned long long)(a % b); }\n"
+            "long long nonleaf_sdiv(__int128 a, long long b) { return (long long)(a / b); }\n"
+            "long long nonleaf_srem(__int128 a, long long b) { return (long long)(a % b); }\n"
+            "double nonleaf_sitofp(__int128 a) { return (double)a; }\n"
+            "double nonleaf_uitofp(unsigned __int128 a) { return (double)a; }\n"
+            "long long nonleaf_fptosi(double d) { __int128 v = (__int128)d; return (long long)(v >> 8); }\n"
+            "unsigned long long nonleaf_fptoui(double d) { unsigned __int128 v = (unsigned __int128)d; return (unsigned long long)(v >> 8); }\n"
+            "int main(void) {\n"
+            "    unsigned __int128 big = ((unsigned __int128)3u << 64) | 7u;\n"
+            "    printf(\"%llu %llu %lld %lld\\n\", nonleaf_udiv(big, 1000u), nonleaf_urem(big, 1000u),\n"
+            "           nonleaf_sdiv(-(__int128)big, 1000), nonleaf_srem(-(__int128)big, 1000));\n"
+            "    printf(\"%.0f %.0f %lld %llu\\n\", nonleaf_sitofp(-((__int128)1 << 70)), nonleaf_uitofp(big),\n"
+            "           nonleaf_fptosi(-1e20), nonleaf_fptoui(1e20));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "55340232221128654 855 -55340232221128654 -855\n"
+            "-1180591620717411303424 55340232221128654848 -390625000000000000 390625000000000000\n",
+        },
     };
 
     bool ok = true;
@@ -571,6 +597,21 @@ static bool b1_run_op_families(bool dump_ir)
                 ok = false;
                 continue;
             }
+            const char* fake_leaf = NULL;
+            for (uint32_t fi = 0u; fi < mod.func_count && fake_leaf == NULL; fi += 1u)
+            {
+                const char* const fnm = mod.str_pool + mod.syms[mod.funcs[fi].sym_id].name_off;
+                if (strncmp(fnm, "nonleaf_", 8u) == 0 && (mod.funcs[fi].flags & BUSTER_WF_IR_FN_LEAF) != 0u)
+                {
+                    fake_leaf = fnm;
+                }
+            }
+            if (fake_leaf != NULL)
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: %s claims LEAF despite an implicit helper call\n", tc->name, fake_leaf);
+                ok = false;
+                continue;
+            }
             WfOptInterpResult ir;
             if (!b1_run_interp_main(&mod, &ir))
             {
@@ -594,6 +635,82 @@ static bool b1_run_op_families(bool dump_ir)
             wf_opt_interp_result_destroy(&ir);
         }
         printf("[op_families] %u/%u PASS\n", passed, ncases);
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1b: binary128 refusal (#5600). The IR has no binary128 type, so B1 must refuse each function that computes with
+// __float128 (an operation, a comparison, a conversion, a literal) as an unsupported expression and leave the base
+// lowering to compile it; a plain function beside them still builds. A matching program result through the
+// fallback-enabled driver cannot tell B1 support from fallback, so this checks the refusals themselves.
+static bool b1_run_float128_refusal(void)
+{
+    static const char* const src =
+        "typedef __float128 Q;\n"
+        "int plain(int x) { return x * 3 + 1; }\n"
+        "Q q_add(Q a, Q b) { return a + b; }\n"
+        "int q_cmp(Q a, Q b) { return a < b; }\n"
+        "Q q_from_int(int x) { return (Q)x; }\n"
+        "double q_to_double(Q x) { return (double)x; }\n"
+        "Q q_literal(void) { Q x; x = 0.1q; return x; }\n";
+    static const char* const refused_names[5] = { "q_add", "q_cmp", "q_from_int", "q_to_double", "q_literal" };
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) ||
+        !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) ||
+        !wf_opt_ir_arena_init(&vscratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [float128_refusal]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        uint32_t fi = 0u;
+        if (!b1_compile_and_build_mem("float128_refusal", src, &mod, &ssa, &st))
+        {
+            fprintf(stderr, "FAIL [float128_refusal]: compile/build failed (%s)\n",
+                    b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
+            ok = false;
+        }
+        else if (st.total_fns != 6u || st.refused_fns != 5u || st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] != 5u)
+        {
+            fprintf(stderr, "FAIL [float128_refusal]: fns=%u refused=%u unsupported_expr=%u (want 6, 5, 5)\n",
+                    st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR]);
+            ok = false;
+        }
+        else if (!b1_find_func_by_name(&mod, "plain", &fi))
+        {
+            fprintf(stderr, "FAIL [float128_refusal]: the plain function is missing from the IR module\n");
+            ok = false;
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < 5u; i += 1u)
+            {
+                if (b1_find_func_by_name(&mod, refused_names[i], &fi))
+                {
+                    fprintf(stderr, "FAIL [float128_refusal]: %s has an IR body\n", refused_names[i]);
+                    ok = false;
+                }
+            }
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+            if (!vr.ok)
+            {
+                fprintf(stderr, "FAIL [float128_refusal]: verify err=%u (%s)\n", (unsigned)vr.err, vr.msg);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            printf("[float128_refusal] PASS (5 of 6 fns refused as unsupported_expr, plain built)\n");
+        }
         wf_opt_ir_arena_destroy(&vscratch);
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
@@ -1440,6 +1557,10 @@ int main(int argc, char** argv)
     if (run_op_fam)
     {
         if (!b1_run_op_families(dump_ir))
+        {
+            all_ok = false;
+        }
+        if (!b1_run_float128_refusal())
         {
             all_ok = false;
         }

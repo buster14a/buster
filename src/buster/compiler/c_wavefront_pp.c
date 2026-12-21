@@ -5916,14 +5916,14 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
         uint32_t consumed = 0u;
         if (BUSTER_UNLIKELY(nlen > 90u))
         {
-            wf_parse_float_spelling_cold(buf, nlen, &bits, &kind, &hi, &consumed);
+            wf_parse_float_spelling_cold(eng, buf, nlen, &bits, &kind, &hi, &consumed);
         }
         else
         {
             char tmp[96];
             memcpy(tmp, buf, nlen);
             tmp[nlen] = '\0';
-            wf_parse_float_literal(tmp, nlen, &bits, &kind, &hi, &consumed);
+            wf_parse_float_literal(eng, tmp, nlen, &bits, &kind, &hi, &consumed);
         }
         bool flt_malformed = false;
         bool flt_imaginary = false;
@@ -6750,6 +6750,25 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         {
                             const long double lv = wf_f64_literal_ldouble(eng, t->data);
                             w = snprintf((char*)dst, cap, "%.21Lg", lv);
+                        }
+                        else if (kind == WF_FLOAT_LIT_FLOAT128)
+                        {
+                            // A binary128 constant spelled exactly as a hexadecimal one (#5600).
+                            const __float128 qv = wf_f64_literal_float128(eng, t->data);
+                            uint64_t qw[2];
+                            memcpy(qw, &qv, 16u);
+                            const uint32_t qexp = (uint32_t)(qw[1] >> 48) & 0x7fffu;
+                            const unsigned long long frac_hi = (unsigned long long)(qw[1] & UINT64_C(0xffffffffffff));
+                            const char* const sign = (qw[1] >> 63) != 0u ? "-" : "";
+                            if (qexp == 0x7fffu)
+                            {
+                                w = snprintf((char*)dst, cap, "%s1e5000q", sign);
+                            }
+                            else
+                            {
+                                w = snprintf((char*)dst, cap, "%s0x%u.%012llx%016llxp%dq", sign, qexp != 0u ? 1u : 0u, frac_hi,
+                                             (unsigned long long)qw[0], qexp != 0u ? (int)qexp - 16383 : -16382);
+                            }
                         }
                         else
                         {
@@ -25671,6 +25690,10 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     }
     wf_pp_materialize_all_lazy_cold(eng);
     wf_pp_seed_auto_type_cold(eng);
+    // IEEE binary128 is supported through libgcc's soft-float routines (#5600), as gcc and clang define it; defined
+    // after __auto_type's fixed identifier id.
+    wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");
+    wf_pp_materialize_all_lazy_cold(eng);
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED

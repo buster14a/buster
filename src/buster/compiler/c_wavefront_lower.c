@@ -760,7 +760,6 @@ static void wf_structure_tile(WfEngine* eng)
     const __m512i v_amp = _mm512_set1_epi8(WF_TOK_AMP);
     const __m512i v_comma = _mm512_set1_epi8(WF_TOK_COMMA);
     const __m512i v_id = _mm512_set1_epi8(WF_TOK_IDENT);
-    const __m512i v_bin128 = _mm512_set1_epi8((char)WF_TOK_KW_FLOAT128);
     const __m512i v_one = _mm512_set1_epi8(1);
     const __m512i v_three = _mm512_set1_epi8(3);
     const __m512i v_ends_bp = _mm512_setr_epi32(0x3f2f1f0f, 0, 0x7f6f5f4f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -783,7 +782,6 @@ static void wf_structure_tile(WfEngine* eng)
     __m512i lb_max = _mm512_setzero_si512();
     uint64_t rp_underflow = 0u;
     uint64_t rb_underflow = 0u;
-    uint64_t bin128_any = 0u;
     const __m512i v_all_ones = _mm512_set1_epi8(-1);
 
     const uint32_t full_end = count & ~63u;
@@ -799,7 +797,6 @@ static void wf_structure_tile(WfEngine* eng)
         const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
         const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, v_amp);
         const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
-        bin128_any |= (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_bin128);
         const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_id);
         const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), v_three) |
                                (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbr);
@@ -862,15 +859,6 @@ static void wf_structure_tile(WfEngine* eng)
     if (i < count)
     {
         amp_any |= wf_structure_tail_cold(eng, i, count, cb, cp, prev_val);
-    }
-    for (uint32_t j = i; j < count && bin128_any == 0u; j += 1u)
-    {
-        bin128_any |= (uint64_t)(kinds[j] == WF_TOK_KW_FLOAT128);
-    }
-    if (BUSTER_UNLIKELY(bin128_any != 0u))
-    {
-        wf_fail_binary128(eng);
-        tile->count = 0u;
     }
     const uint32_t w_end = (count + 63u) >> 6;
     tile->semi_mask[w_end] = ~UINT64_C(0);
@@ -2004,7 +1992,12 @@ static uint32_t wf_complex_spec_type_cold(WfEngine* eng, uint32_t ty)
     // The optimizing path keeps refusing complex types and defines __STDC_NO_COMPLEX__ (c_wavefront_opt.c).
     wf_fail_cold(eng, "_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)");
 #endif
-    if ((ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT)
+    if (wf_ty_is_float128(ty))
+    {
+        // gcc has no _Complex __float128 spelling, and the complex paths would compute its parts as long double (#5600).
+        wf_fail_cold(eng, "_Complex is supported only with float, double and long double");
+    }
+    else if ((ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT)
     {
         result = wf_make_complex_type_cold(eng, ty);
     }
@@ -2597,6 +2590,14 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                     if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
                     {
                         vtop = wf_const_float_to_i64(wf_f64_literal_ldouble(eng, fid));
+                    }
+                    else if (kind == WF_FLOAT_LIT_FLOAT128)
+                    {
+                        // Truncate in binary128; a long double rounding first could carry a fraction up to the next integer.
+                        const __float128 q = wf_f64_literal_float128(eng, fid);
+                        vtop = q >= (__float128)9223372036854775808.0L
+                                   ? INT64_MAX
+                                   : (q < (__float128)-9223372036854775808.0L ? INT64_MIN : (q == q ? (int64_t)q : 0));
                     }
                     else if (kind == WF_FLOAT_LIT_FLOAT)
                     {
@@ -3918,7 +3919,7 @@ static void wf_parse_struct_body_cold(
             if (BUSTER_UNLIKELY(total == 16u && eng->structs[fr->sid].first_field != 0u))
             {
                 const uint32_t fty = eng->struct_fields[eng->structs[fr->sid].first_field].field_type;
-                if (wf_ty_is_ldouble(fty))
+                if (wf_ty_is_x87(fty))
                 {
                     cbits = 3u;
                 }
@@ -3929,7 +3930,7 @@ static void wf_parse_struct_body_cold(
                     {
                         wf_ensure_struct_parsed(eng, sid2);
                         if (eng->structs[sid2].first_field != 0u &&
-                            wf_ty_is_ldouble(eng->struct_fields[eng->structs[sid2].first_field].field_type))
+                            wf_ty_is_x87(eng->struct_fields[eng->structs[sid2].first_field].field_type))
                         {
                             cbits = 3u;
                         }
@@ -4889,7 +4890,8 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         }
         else if (k == WF_TOK_KW_FLOAT128)
         {
-            wf_fail_binary128(eng);
+            ty = wf_ty_float128();
+            have_base = true;
             seen = true;
             p += 1u;
         }
@@ -5509,7 +5511,8 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     p += 1u;
                     continue;
                 case WF_TOK_KW_FLOAT128:
-                    wf_fail_binary128(eng);
+                    ty = wf_ty_float128();
+                    have_base = true;
                     seen = true;
                     p += 1u;
                     continue;
@@ -6502,7 +6505,9 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
     const uint32_t tty = (uint32_t)((saved >> 8) & BUSTER_WF_TY_MASK);
     const uint32_t fty = wf_val_type(fv);
     const bool t_agg = wf_ty_tern_in_memory(tty);
-    uint32_t rty = (wf_ty_is_ldouble(tty) || wf_ty_is_ldouble(fty)) ? wf_ty_ldouble() : (t_agg ? tty : fty);
+    uint32_t rty = (wf_ty_is_float128(tty) || wf_ty_is_float128(fty))
+                       ? wf_ty_float128()
+                       : ((wf_ty_is_ldouble(tty) || wf_ty_is_ldouble(fty)) ? wf_ty_ldouble() : (t_agg ? tty : fty));
     const bool cx = wf_ty_is_complex(eng, tty) || wf_ty_is_complex(eng, fty);
     if (BUSTER_UNLIKELY(cx))
     {
@@ -6513,7 +6518,7 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
         rty = ct;
     }
     WfVal v = fv;
-    if ((wf_ty_is_ldouble(rty) && !wf_ty_is_ldouble(fty)) || (cx && fty != rty))
+    if ((wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(fty, rty)) || (cx && fty != rty))
     {
         v = wf_emit_cast_cold(eng, v, rty, WF_REG_RAX);
     }
@@ -6522,7 +6527,7 @@ static WfVal wf_tern_reduce_mem_cold(WfEngine* eng, uint64_t saved, WfVal fv)
         v = wf_emit_i128_cast_cold(eng, v, rty, WF_REG_RAX);
     }
     wf_emit_tern_addr(eng, v, treg);
-    if (!t_agg || (wf_ty_is_ldouble(rty) && !wf_ty_is_ldouble(tty)) || (cx && tty != rty))
+    if (!t_agg || (wf_ty_is_ldouble(rty) && !wf_ty_ldouble_same(tty, rty)) || (cx && tty != rty))
     {
         const uint32_t lbl_join = eng->label_count++;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_join));
@@ -6858,6 +6863,7 @@ static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t 
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_ldouble_literal_cold(WfEngine* eng, uint32_t fid, uint8_t scratch_reg)
 {
+    const bool is_f128 = eng->f64_kind[fid] == WF_FLOAT_LIT_FLOAT128;
     const uint32_t old_used = eng->rodata_used;
     const uint32_t roff = (old_used + 15u) & ~15u;
     if (BUSTER_UNLIKELY(roff + 16u > eng->rodata_cap))
@@ -6874,12 +6880,20 @@ static WfVal wf_emit_ldouble_literal_cold(WfEngine* eng, uint32_t fid, uint8_t s
             memset(eng->rodata + old_used, 0, roff - old_used);
         }
         memset(dst, 0, 16u);
-        memcpy(dst, &lo, 8u);
-        memcpy(dst + 8u, &hi, 2u);
+        if (is_f128)
+        {
+            const __float128 q = wf_f64_literal_float128(eng, fid);
+            memcpy(dst, &q, 16u);
+        }
+        else
+        {
+            memcpy(dst, &lo, 8u);
+            memcpy(dst + 8u, &hi, 2u);
+        }
         eng->rodata_used = roff + 16u;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
     }
-    return wf_val_pack(scratch_reg, BUSTER_WF_VAL_LVAL, wf_ty_ldouble(), 0);
+    return wf_val_pack(scratch_reg, BUSTER_WF_VAL_LVAL, is_f128 ? wf_ty_float128() : wf_ty_ldouble(), 0);
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -6930,7 +6944,7 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
             {
                 const uint64_t bits = eng->f64_pool[d];
                 const uint8_t kind = eng->f64_kind[d];
-                if (BUSTER_UNLIKELY(kind == WF_FLOAT_LIT_LONG_DOUBLE))
+                if (BUSTER_UNLIKELY(kind == WF_FLOAT_LIT_LONG_DOUBLE || kind == WF_FLOAT_LIT_FLOAT128))
                 {
                     result = wf_emit_ldouble_literal_cold(eng, d, scratch_reg);
                 }
@@ -7635,6 +7649,10 @@ static WfVal wf_emit_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc, uin
     {
         result = wf_emit_i128_post_incdec_cold(eng, lhs, is_inc);
     }
+    else if (wf_ty_is_ldouble(clean_ty) && wf_val_is_lval(lhs))
+    {
+        result = wf_emit_ldouble_incdec_cold(eng, lhs, is_inc, true);
+    }
     else if (wf_ty_is_complex(eng, clean_ty))
     {
         result = wf_emit_cx_incdec_cold(eng, lhs, is_inc, true);
@@ -8154,6 +8172,10 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
             {
                 result = wf_emit_i128_unary_cold(eng, kind, rhs, dst_reg);
             }
+            else if (wf_ty_is_ldouble(rty) && wf_val_is_lval(rhs) && (kind == WF_TOK_INC || kind == WF_TOK_DEC))
+            {
+                result = wf_emit_ldouble_incdec_cold(eng, rhs, kind == WF_TOK_INC, false);
+            }
             else
             {
                 if (wf_ty_is_vector(eng, rty))
@@ -8514,7 +8536,7 @@ static WfVal wf_emit_assign_agg_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
         if (wf_ty_is_ldouble(lty))
         {
             // Converting the right side goes through RAX: a target address there waits in a stack slot.
-            const bool keep_rax = !lhs_stack && lhs_reg == WF_REG_RAX && !wf_ty_is_ldouble(wf_val_type(rhs));
+            const bool keep_rax = !lhs_stack && lhs_reg == WF_REG_RAX && !wf_ty_ldouble_same(wf_val_type(rhs), lty);
             int32_t aslot = 0;
             if (keep_rax)
             {
@@ -8523,9 +8545,9 @@ static WfVal wf_emit_assign_agg_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, aslot));
             }
             WfVal src = (kind == WF_TOK_ASSIGN) ? rhs : wf_emit_ldouble_binop_cold(eng, kind, lhs, rhs, WF_REG_RAX);
-            if (!wf_ty_is_ldouble(wf_val_type(src)))
+            if (!wf_ty_ldouble_same(wf_val_type(src), lty))
             {
-                src = wf_emit_ldouble_cast_cold(eng, src, wf_ty_ldouble(), WF_REG_RAX);
+                src = wf_emit_ldouble_cast_cold(eng, src, wf_ty_is_float128(lty) ? wf_ty_float128() : wf_ty_ldouble(), WF_REG_RAX);
             }
             if (keep_rax)
             {
@@ -8563,6 +8585,30 @@ static void wf_emit_assign_fp_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal
     {
         const WfVal back = wf_emit_cast_cold(eng, wf_val_pack(cur_reg, 0u, cty, 0), lty, cur_reg);
         wf_emit_load_lval(eng, back, cur_reg);
+    }
+}
+
+// lhs op= rhs for an arithmetic or floating lhs and a long double or binary128 rhs: the value goes to cur_reg, converted
+// back to lhs's type, for the caller to store. The helpers the wide operation calls may clobber RAX and R11, so a target
+// address in a register waits in a stack slot.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_emit_assign_wide_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint32_t lty, uint8_t cur_reg, bool lhs_lval, bool lhs_stack, uint8_t lhs_reg)
+{
+    const bool keep_addr = lhs_lval && !lhs_stack;
+    int32_t aslot = 0;
+    if (keep_addr)
+    {
+        eng->fn_next_slot -= 8;
+        aslot = eng->fn_next_slot;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, lhs_reg, WF_REG_RBP, 0u, 0u, aslot));
+    }
+    const WfVal lv = lhs_lval ? lhs : wf_val_pack(lhs_reg, 0u, lty, 0);
+    const WfVal r = wf_emit_ldouble_binop_cold(eng, kind, lv, rhs, cur_reg == WF_REG_RAX ? WF_REG_RCX : WF_REG_RAX);
+    const WfVal back = wf_emit_cast_cold(eng, r, lty, cur_reg);
+    wf_emit_load_lval(eng, back, cur_reg);
+    if (keep_addr)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, lhs_reg, WF_REG_RBP, 0u, 0u, aslot));
     }
 }
 
@@ -8678,6 +8724,18 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
                     result = wf_val_pack(lhs_reg, 0u, lty, 0);
                     done = true;
                 }
+            }
+        }
+        else if (BUSTER_UNLIKELY(wf_ty_is_ldouble(rty) && !wf_ty_is_bitfield(raw_lty)))
+        {
+            // An arithmetic or floating object compound-assigned a long double or binary128 value: the operation is
+            // done in the wider format and its result converted back (C17 6.5.16.2).
+            const uint8_t cur_reg = !lhs_lval ? lhs_reg : val_reg;
+            wf_emit_assign_wide_cold(eng, kind, lhs, rhs, lty, cur_reg, lhs_lval, lhs_stack, lhs_reg);
+            if (!lhs_lval)
+            {
+                result = wf_val_pack(lhs_reg, 0u, lty, 0);
+                done = true;
             }
         }
         else if (BUSTER_UNLIKELY(wf_ty_is_float(lty) || wf_ty_is_float(rty)))
@@ -12954,19 +13012,23 @@ BUSTER_WF_UNLIKELY_OZ
 static WfVal wf_expr_sc_val_reduce_cold(WfEngine* eng, WfVal vtop, uint8_t target_reg, uint32_t lbl_sc, uint32_t sc)
 {
     const uint32_t lbl_done = eng->label_count++;
-    uint32_t vty = wf_val_type(vtop);
-    if (BUSTER_UNLIKELY((vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
+    const uint32_t vty = wf_val_type(vtop);
+    if (wf_ty_is_i128(vty) || wf_ty_is_ldouble(vty) ||
+        BUSTER_UNLIKELY((vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
     {
-        vtop = wf_emit_cast_cold(eng, vtop, wf_ty_bool(), target_reg); // a complex operand (#5562)
-        vty = wf_ty_bool();
+        // A 16-byte or complex (#5562) operand is in memory: its truth is a conversion to _Bool, not a test of its
+        // first bytes.
+        const WfVal b = wf_emit_cast_cold(eng, vtop, wf_ty_bool(), target_reg);
+        wf_emit_load_lval(eng, b, target_reg);
     }
-    wf_emit_load_warm(eng, vtop, target_reg);
-    if (wf_ty_is_float(vty))
+    else if (wf_ty_is_float(vty))
     {
+        wf_emit_load_warm(eng, vtop, target_reg);
         wf_emit_fp_to_bool_cold(eng, wf_ty_is_f64(vty), target_reg, target_reg, false);
     }
     else
     {
+        wf_emit_load_warm(eng, vtop, target_reg);
         const uint32_t rsz = wf_ty_size_log2(vty) < 2u ? 2u : wf_ty_size_log2(vty);
         wf_em_rr(eng, WF_MOP_TEST_RR | (rsz << 6), target_reg, target_reg);
         wf_em_raw(eng, WF_MOP_SETCC | (2u << 6) | ((uint32_t)target_reg << 8) | ((uint32_t)WF_CC_NE << 16), 0u);
@@ -15460,14 +15522,14 @@ static void wf_expr_usual_arith(WfEngine* eng, uint32_t a, uint8_t ae, uint32_t 
     if (BUSTER_UNLIKELY(wf_ty_is_complex(eng, a) || wf_ty_is_complex(eng, b)))
     {
         // The complex type of the operands' common real type (C17 6.3.1.8).
-        const uint32_t ka = wf_ty_is_complex(eng, a) ? wf_cx_kind(wf_complex_elem_ty(eng, a)) : wf_cx_real_kind(a);
-        const uint32_t kb = wf_ty_is_complex(eng, b) ? wf_cx_kind(wf_complex_elem_ty(eng, b)) : wf_cx_real_kind(b);
+        const uint32_t ka = wf_ty_is_complex(eng, a) ? wf_cx_kind(wf_complex_elem_ty(eng, a)) : wf_cx_real_kind(eng, a);
+        const uint32_t kb = wf_ty_is_complex(eng, b) ? wf_cx_kind(wf_complex_elem_ty(eng, b)) : wf_cx_real_kind(eng, b);
         *out_ty = wf_make_complex_type_cold(eng, wf_cx_kind_ty(ka > kb ? ka : kb));
         *out_ex = 0u;
     }
     else if (wf_ty_is_ldouble(a) || wf_ty_is_ldouble(b))
     {
-        *out_ty = wf_ty_ldouble();
+        *out_ty = (wf_ty_is_float128(a) || wf_ty_is_float128(b)) ? wf_ty_float128() : wf_ty_ldouble();
         *out_ex = 0u;
     }
     else if (((a | b) & BUSTER_WF_TY_FLOAT) != 0u)
@@ -18588,9 +18650,9 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                             }
                             else if (wf_ty_is_ldouble(target_ty))
                             {
-                                if (!wf_ty_is_ldouble(wf_val_type(iv)))
+                                if (!wf_ty_ldouble_same(wf_val_type(iv), target_ty))
                                 {
-                                    iv = wf_emit_ldouble_cast_cold(eng, iv, wf_ty_ldouble(), WF_REG_RAX);
+                                    iv = wf_emit_ldouble_cast_cold(eng, iv, wf_ty_is_float128(target_ty) ? wf_ty_float128() : wf_ty_ldouble(), WF_REG_RAX);
                                 }
                                 const uint8_t sbase = wf_val_is_stack(iv) ? WF_REG_RBP : wf_val_reg(iv);
                                 for (uint32_t ri = 0u; ri < range_cnt; ri += 1u)
@@ -18798,6 +18860,8 @@ struct WfFloatVal
     int64_t iv;
     long double fv;
     long double im; // the imaginary part of a complex value (#5562)
+    // The exact value of a binary128 (WF_FVAL_Q) constant; fv holds it rounded to long double (#5600).
+    __float128 qv;
     uint32_t cls;
     bool cx;
 };
@@ -18808,6 +18872,7 @@ enum WfFloatClass
     WF_FVAL_F32 = 4,
     WF_FVAL_F64 = 5,
     WF_FVAL_LD = 6,
+    WF_FVAL_Q = 7,
 };
 
 static inline __attribute__((always_inline)) WfFloatVal wf_float_val_int(int64_t iv, uint32_t cls)
@@ -18816,8 +18881,23 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_int(int64_t
     result.iv = wf_const_norm(iv, cls);
     result.fv = 0.0L;
     result.im = 0.0L;
+    result.qv = 0;
     result.cls = cls;
     result.cx = false;
+    return result;
+}
+
+static inline __float128 wf_float_val_to_q(const WfFloatVal* v)
+{
+    __float128 result;
+    if (v->cls <= 3u)
+    {
+        result = (v->cls & 1u) != 0u ? (__float128)(uint64_t)v->iv : (__float128)v->iv;
+    }
+    else
+    {
+        result = v->cls == WF_FVAL_Q ? v->qv : (__float128)v->fv;
+    }
     return result;
 }
 
@@ -18839,13 +18919,17 @@ static inline __attribute__((always_inline)) void wf_float_val_neg(WfFloatVal* v
     {
         v->fv = -v->fv;
         v->im = -v->im;
+        if (v->cls == WF_FVAL_Q)
+        {
+            v->qv = -v->qv;
+        }
     }
 }
 
 // Whether a typed constant value is nonzero, as C's logical and conditional operators test it.
 static inline __attribute__((always_inline)) bool wf_float_val_truthy(WfFloatVal v)
 {
-    return v.cls <= 3u ? v.iv != 0 : (v.fv != 0.0L || (v.cx && v.im != 0.0L));
+    return v.cls <= 3u ? v.iv != 0 : (v.cls == WF_FVAL_Q ? v.qv != 0 : (v.fv != 0.0L || (v.cx && v.im != 0.0L)));
 }
 
 // Converts a typed constant value to one of the floating kinds, rounding as C does.
@@ -18870,7 +18954,21 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_as_kind(WfF
 {
     WfFloatVal result = wf_float_val_int(0, 0u);
     result.cls = kind;
-    result.fv = wf_float_round_kind(wf_float_val_to_ld(&v), kind);
+    if (kind == WF_FVAL_Q)
+    {
+        result.qv = wf_float_val_to_q(&v);
+        result.fv = (long double)result.qv;
+    }
+    else if (v.cls == WF_FVAL_Q)
+    {
+        // Round the binary128 value once, straight to the narrower format.
+        result.fv = kind == WF_FVAL_F32 ? (long double)(float)v.qv
+                                        : (kind == WF_FVAL_F64 ? (long double)(double)v.qv : (long double)v.qv);
+    }
+    else
+    {
+        result.fv = wf_float_round_kind(wf_float_val_to_ld(&v), kind);
+    }
     result.cx = v.cx;
     result.im = v.cx ? wf_float_round_kind(v.im, kind) : 0.0L;
     return result;
@@ -19015,6 +19113,67 @@ static WfFloatVal wf_float_val_cx_binop_cold(uint8_t op, WfFloatVal a, WfFloatVa
     return result;
 }
 
+// One binary operator on two binary128 constants.
+BUSTER_WF_COLD
+static WfFloatVal wf_float_val_binop_q(uint8_t op, __float128 x, __float128 y)
+{
+    WfFloatVal result;
+    if (op == WF_TOK_EQ || op == WF_TOK_NE || op == WF_TOK_LT || op == WF_TOK_LE || op == WF_TOK_GT || op == WF_TOK_GE)
+    {
+        bool cmp = false;
+        if (op == WF_TOK_EQ)
+        {
+            cmp = x == y;
+        }
+        else if (op == WF_TOK_NE)
+        {
+            cmp = x != y;
+        }
+        else if (op == WF_TOK_LT)
+        {
+            cmp = x < y;
+        }
+        else if (op == WF_TOK_LE)
+        {
+            cmp = x <= y;
+        }
+        else if (op == WF_TOK_GT)
+        {
+            cmp = x > y;
+        }
+        else
+        {
+            cmp = x >= y;
+        }
+        result = wf_float_val_int(cmp ? 1 : 0, 0u);
+    }
+    else
+    {
+        __float128 qr = 0;
+        if (op == WF_TOK_PLUS)
+        {
+            qr = x + y;
+        }
+        else if (op == WF_TOK_MINUS)
+        {
+            qr = x - y;
+        }
+        else if (op == WF_TOK_STAR)
+        {
+            qr = x * y;
+        }
+        else if (op == WF_TOK_SLASH)
+        {
+            qr = x / y;
+        }
+        result = wf_float_val_int(0, 0u);
+        result.cls = WF_FVAL_Q;
+        result.qv = qr;
+        result.fv = (long double)qr;
+    }
+    return result;
+}
+
 // C17 usual arithmetic conversions for one binary operator of the constant evaluator's typed values.
 static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8_t op, WfFloatVal a, WfFloatVal b)
 {
@@ -19034,7 +19193,11 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
     else
     {
         uint32_t kind = WF_FVAL_F32;
-        if (a.cls == WF_FVAL_LD || b.cls == WF_FVAL_LD)
+        if (a.cls == WF_FVAL_Q || b.cls == WF_FVAL_Q)
+        {
+            kind = WF_FVAL_Q;
+        }
+        else if (a.cls == WF_FVAL_LD || b.cls == WF_FVAL_LD)
         {
             kind = WF_FVAL_LD;
         }
@@ -19049,6 +19212,10 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_binop(uint8
         if (BUSTER_UNLIKELY(a.cx || b.cx))
         {
             result = wf_float_val_cx_binop_cold(op, a, b, kind);
+        }
+        else if (kind == WF_FVAL_Q)
+        {
+            result = wf_float_val_binop_q(op, ka.qv, kb.qv);
         }
         else if (op == WF_TOK_EQ || op == WF_TOK_NE || op == WF_TOK_LT || op == WF_TOK_LE || op == WF_TOK_GT || op == WF_TOK_GE)
         {
@@ -19178,7 +19345,9 @@ static void wf_float_val_apply_cast_cold(WfEngine* eng, WfFloatVal* v, uint32_t 
     {
         if (wf_ty_is_ldouble(cty) || wf_ty_is_float(cty))
         {
-            const uint32_t kind = wf_ty_is_ldouble(cty) ? WF_FVAL_LD : (wf_ty_is_f64(cty) ? WF_FVAL_F64 : WF_FVAL_F32);
+            const uint32_t kind = wf_ty_is_float128(cty)
+                                      ? WF_FVAL_Q
+                                      : (wf_ty_is_ldouble(cty) ? WF_FVAL_LD : (wf_ty_is_f64(cty) ? WF_FVAL_F64 : WF_FVAL_F32));
             *v = wf_float_val_as_kind(*v, kind);
         }
         else if (wf_ty_is_bool(cty))
@@ -19196,6 +19365,13 @@ static void wf_float_val_apply_cast_cold(WfEngine* eng, WfFloatVal* v, uint32_t 
             if (v->cls <= 3u)
             {
                 iv = v->iv;
+            }
+            else if (v->cls == WF_FVAL_Q)
+            {
+                const __float128 qv = v->qv;
+                const bool in_signed = qv >= (__float128)-9223372036854775808.0L && qv < (__float128)9223372036854775808.0L;
+                const bool in_unsigned = qv >= 0 && qv < (__float128)18446744073709551616.0L;
+                iv = in_signed ? (int64_t)qv : (in_unsigned ? (int64_t)(uint64_t)qv : 0);
             }
             else
             {
@@ -19232,7 +19408,11 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_conditional
         uint32_t kind = WF_FVAL_F32;
         const uint32_t ak = a.cls <= 3u ? 0u : a.cls;
         const uint32_t bk = b.cls <= 3u ? 0u : b.cls;
-        if (ak == WF_FVAL_LD || bk == WF_FVAL_LD)
+        if (ak == WF_FVAL_Q || bk == WF_FVAL_Q)
+        {
+            kind = WF_FVAL_Q;
+        }
+        else if (ak == WF_FVAL_LD || bk == WF_FVAL_LD)
         {
             kind = WF_FVAL_LD;
         }
@@ -19335,7 +19515,7 @@ struct WfFloatOp
 };
 
 BUSTER_WF_COLD
-static bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
+static bool wf_float_reduce_op(WfEngine* eng, WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
 {
     bool ok = true;
     if (op.kind == WF_FLOAT_OP_C)
@@ -19352,6 +19532,10 @@ static bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
             const WfFloatVal true_v = vals[*vsp];
             *vsp -= 1u;
             const WfFloatVal cond_v = vals[*vsp];
+            if (BUSTER_UNLIKELY((true_v.cx || false_v.cx) && (true_v.cls == WF_FVAL_Q || false_v.cls == WF_FVAL_Q)))
+            {
+                wf_fail_cold(eng, "complex arithmetic with a __float128 operand is not supported");
+            }
             vals[*vsp] = wf_float_val_conditional(cond_v, true_v, false_v);
             *vsp += 1u;
         }
@@ -19370,6 +19554,11 @@ static bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
         const WfFloatVal right = vals[*vsp];
         *vsp -= 1u;
         const WfFloatVal left = vals[*vsp];
+        if (BUSTER_UNLIKELY((left.cx || right.cx) && (left.cls == WF_FVAL_Q || right.cls == WF_FVAL_Q)))
+        {
+            // There is no complex binary128 type; the function path refuses the same mix (wf_cx_real_kind, #5600).
+            wf_fail_cold(eng, "complex arithmetic with a __float128 operand is not supported");
+        }
         vals[*vsp] = wf_float_val_binop(op.kind, left, right);
         *vsp += 1u;
     }
@@ -19479,10 +19668,17 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         {
             const uint8_t kind = eng->f64_kind[fi];
             val.iv = 0;
+            val.qv = 0;
             if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
             {
                 val.fv = wf_f64_literal_ldouble(eng, fi);
                 val.cls = WF_FVAL_LD;
+            }
+            else if (kind == WF_FLOAT_LIT_FLOAT128)
+            {
+                val.qv = wf_f64_literal_float128(eng, fi);
+                val.fv = (long double)val.qv;
+                val.cls = WF_FVAL_Q;
             }
             else if (kind == WF_FLOAT_LIT_FLOAT)
             {
@@ -19504,6 +19700,7 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         {
             val.iv = 0;
             val.fv = 0.0L;
+            val.qv = 0;
             val.cls = WF_FVAL_F64;
         }
     }
@@ -19519,6 +19716,7 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         double dv = 0.0;
         memcpy(&dv, &inf_bits, 8u);
         val.iv = 0;
+        val.qv = 0;
         if (is_f32)
         {
             const float fv = (float)dv;
@@ -19736,7 +19934,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                     while (!failed && osp > 0u && ops[osp - 1u].prec > 0u)
                     {
                         osp -= 1u;
-                        failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                        failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                     }
                     if (!failed && osp < 32u)
                     {
@@ -19755,7 +19953,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                     while (!failed && osp > 0u && ops[osp - 1u].kind != WF_FLOAT_OP_Q)
                     {
                         osp -= 1u;
-                        failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                        failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                     }
                     if (!failed && osp > 0u && ops[osp - 1u].kind == WF_FLOAT_OP_Q && vsp >= 2u && osp < 32u)
                     {
@@ -19782,7 +19980,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                         while (!failed && osp > 0u && ops[osp - 1u].prec >= prec)
                         {
                             osp -= 1u;
-                            failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                            failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                         }
                         if (!failed && osp < 32u)
                         {
@@ -19804,7 +20002,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
             while (!failed && osp > 0u)
             {
                 osp -= 1u;
-                failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
             }
             if (!failed && vsp == 1u)
             {
@@ -19873,14 +20071,20 @@ static uint32_t wf_float_init_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t 
 BUSTER_WF_COLD
 static void wf_float_init_store_real_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, WfFloatVal val)
 {
-    const long double ld = wf_float_val_to_ld(&val);
     const uint32_t size = wf_ty_is_ldouble(target_ty) ? 16u : (wf_ty_is_f64(target_ty) ? 8u : 4u);
+    const uint32_t kind = wf_ty_is_float128(target_ty) ? WF_FVAL_Q : (size == 16u ? WF_FVAL_LD : (size == 8u ? WF_FVAL_F64 : WF_FVAL_F32));
+    const WfFloatVal kv = wf_float_val_as_kind(val, kind);
+    const long double ld = kv.fv;
     if (data_off + size <= eng->data_cap)
     {
         const double dv = (double)ld;
         const float fv = (float)ld;
         memset(eng->data_sec + data_off, 0, size);
-        if (size == 16u)
+        if (kind == WF_FVAL_Q)
+        {
+            memcpy(eng->data_sec + data_off, &kv.qv, 16u);
+        }
+        else if (size == 16u)
         {
             wf_ldouble_store_bytes(eng->data_sec + data_off, ld);
         }
@@ -23486,6 +23690,14 @@ static void wf_init_global_raw_bytes_cold(
                 }
             }
         }
+        else if (wf_ty_is_float128(tty))
+        {
+            const __float128 qv = (__float128)bv;
+            if (toff + 16u <= eng->data_cap)
+            {
+                memcpy(eng->data_sec + toff, &qv, 16u);
+            }
+        }
         else if (wf_ty_is_ldouble(tty))
         {
             const long double ldv = (long double)bv;
@@ -25811,7 +26023,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         else if (is_ld)
                         {
                             WfVal iv = wf_lower_expr_slice(eng, es, p, WF_REG_RAX);
-                            if (!wf_ty_is_ldouble(wf_val_type(iv)))
+                            if (!wf_ty_ldouble_same(wf_val_type(iv), var_ty))
                             {
                                 iv = wf_emit_ldouble_cast_cold(eng, iv, var_ty, WF_REG_RAX);
                             }
@@ -27625,9 +27837,17 @@ static const uint64_t wf_epilog_mops[6][8] __attribute__((aligned(64))) = {
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
 {
-    if (wf_ty_is_ldouble(fty))
+    if (wf_ty_is_float128(fty))
     {
-        if (!wf_ty_is_ldouble(wf_val_type(rv)))
+        if (!wf_ty_is_float128(wf_val_type(rv)))
+        {
+            rv = wf_emit_ldouble_cast_cold(eng, rv, fty, WF_REG_RAX);
+        }
+        wf_emit_f128_load_xmm_cold(eng, 0u, rv); // binary128 returns in xmm0
+    }
+    else if (wf_ty_is_ldouble(fty))
+    {
+        if (!wf_ty_ldouble_same(wf_val_type(rv), fty))
         {
             rv = wf_emit_ldouble_cast_cold(eng, rv, fty, WF_REG_RAX);
         }

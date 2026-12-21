@@ -22,3 +22,26 @@ realloc
 free
 pthread_create
 pthread_join
+strtof128
+# libgcc's binary128 soft-float routines, which fold and convert __float128 constants (#5600). They are libgcc's, not
+# glibc's, and use no glibc state, so they need no gate.
+__addtf3
+__subtf3
+__multf3
+__divtf3
+__eqtf2
+__netf2
+__lttf2
+__letf2
+__gttf2
+__getf2
+__unordtf2
+__extendxftf2
+__trunctfxf2
+__trunctfdf2
+__trunctfsf2
+__floatsitf
+__floatditf
+__floatunditf
+__fixtfdi
+__fixunstfdi
