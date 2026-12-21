@@ -3042,6 +3042,10 @@ static long wf_test_short_writev_cold(int fd, const struct iovec* vec, uint32_t 
         }
         total += w;
         left -= (uint32_t)w;
+        if ((uint32_t)w < len)
+        {
+            break;
+        }
     }
     return total;
 }
