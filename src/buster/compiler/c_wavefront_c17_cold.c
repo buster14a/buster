@@ -1086,6 +1086,92 @@ static void wf_emit_clz_ctz_bswap_cold(WfEngine* eng, uint8_t kw, uint8_t dst_re
 // 2. Bitfield Load/Store & Full C17 Type Casts
 // ---------------------------------------------------------------------------
 
+// In a packed struct a bit-field starts at any bit of its first byte, so a field of a U-byte unit whose bits cross
+// the unit's end covers U + 1 bytes (#5558). Such a field is read and written as its first byte and the U bytes after
+// it, never past its last byte, so the access stays inside the object. These helpers take the scratch registers they
+// need from a fixed pool, push them first and pop them after.
+BUSTER_WF_PRESERVE_COLD
+static uint8_t wf_bitfield_scratch_cold(uint32_t avoid_mask)
+{
+    static const uint8_t pool[6] = { WF_REG_RAX, WF_REG_RCX, WF_REG_RDX, WF_REG_R11, WF_REG_RSI, WF_REG_RDI };
+    uint8_t result = WF_REG_RAX;
+    bool found = false;
+    for (uint32_t k = 0u; k < 6u && !found; k += 1u)
+    {
+        if ((avoid_mask & (1u << pool[k])) == 0u)
+        {
+            result = pool[k];
+            found = true;
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_bitfield_load_split_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t ssz, uint32_t boff, uint32_t bw, bool is_uns, uint8_t dst_reg)
+{
+    const uint8_t lo = wf_bitfield_scratch_cold((1u << dst_reg) | (1u << base));
+    const uint32_t hop = ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, lo, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP8U, 2u, lo, base, 0u, 0u, disp));
+    wf_emit_mop_fast(eng, wf_mop_pack(hop, ssz == 3u ? 3u : 2u, dst_reg, base, 0u, 0u, disp + 1));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)(8u - boff)));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 2u, lo, 0u, 0u, 0u, (int32_t)boff));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, dst_reg, lo, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, lo, 0u, 0u, 0u, 0));
+    if (bw < 64u)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)(64u - bw)));
+        wf_emit_mop_fast(eng, wf_mop_pack(is_uns ? WF_MOP_SHR_RI : WF_MOP_SAR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)(64u - bw)));
+    }
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_bitfield_store_split_cold(WfEngine* eng, uint8_t base, int32_t disp, uint32_t ssz, uint32_t boff, uint32_t bw, uint8_t val_reg)
+{
+    uint32_t avoid = (1u << val_reg) | (1u << base);
+    const uint8_t tmp = wf_bitfield_scratch_cold(avoid);
+    avoid |= 1u << tmp;
+    const uint8_t rmw = wf_bitfield_scratch_cold(avoid);
+    avoid |= 1u << rmw;
+    const uint8_t low = wf_bitfield_scratch_cold(avoid);
+    const uint32_t hb = boff + bw - 8u;
+    const uint32_t hsz = ssz == 3u ? 3u : 2u;
+    const uint32_t hop = ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
+    const uint32_t hsop = ssz == 0u ? WF_MOP_STORE_DISP8 : (ssz == 1u ? WF_MOP_STORE_DISP16 : WF_MOP_STORE_DISP);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, tmp, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, rmw, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, low, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, tmp, val_reg, 0u, 0u, 0));
+    if (bw < 64u)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(64u - bw)));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(64u - bw)));
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, low, tmp, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 2u, low, 0u, 0u, 0u, (int32_t)boff));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP8U, 2u, rmw, base, 0u, 0u, disp));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, rmw, 0u, 0u, 0u, (int32_t)((1u << boff) - 1u)));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 2u, rmw, low, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP8, 2u, rmw, base, 0u, 0u, disp));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(8u - boff)));
+    wf_emit_mop_fast(eng, wf_mop_pack(hop, hsz, rmw, base, 0u, 0u, disp + 1));
+    if (ssz <= 2u)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, rmw, 0u, 0u, 0u, (int32_t)~((1u << hb) - 1u)));
+    }
+    else
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, rmw, 0u, 0u, 0u, (int32_t)hb));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, rmw, 0u, 0u, 0u, (int32_t)hb));
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, hsz, rmw, tmp, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(hsop, hsz, rmw, base, 0u, 0u, disp + 1));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, low, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, rmw, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
 {
@@ -1103,44 +1189,51 @@ static void wf_emit_bitfield_load_cold(WfEngine* eng, WfVal v, uint8_t dst_reg)
     const uint8_t base = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
     const int32_t disp = wf_val_disp(v);
     const uint32_t lop = ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
-    wf_emit_mop_fast(eng, wf_mop_pack(lop, ssz == 3u ? 3u : 2u, dst_reg, base, 0u, 0u, disp));
-    if (is_uns)
+    if (BUSTER_UNLIKELY(boff + bw > (8u << ssz)))
     {
-        if (boff > 0u)
-        {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)boff));
-        }
-        if (bw < 64u)
-        {
-            const uint64_t mask = (UINT64_C(1) << bw) - 1u;
-            if (bw <= 31u)
-            {
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, dst_reg, 0u, 0u, 0u, (int32_t)mask));
-            }
-            else if (dst_reg == WF_REG_R11)
-            {
-                const uint32_t sh = 64u - bw;
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)sh));
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)sh));
-            }
-            else
-            {
-                wf_emit_movabs_i64_cold(eng, WF_REG_R11, mask);
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RR, 3u, dst_reg, WF_REG_R11, 0u, 0u, 0));
-            }
-        }
+        wf_emit_bitfield_load_split_cold(eng, base, disp, ssz, boff, bw, is_uns, dst_reg);
     }
     else
     {
-        const uint32_t shl_amt = 64u - boff - bw;
-        const uint32_t sar_amt = 64u - bw;
-        if (shl_amt > 0u && shl_amt < 64u)
+        wf_emit_mop_fast(eng, wf_mop_pack(lop, ssz == 3u ? 3u : 2u, dst_reg, base, 0u, 0u, disp));
+        if (is_uns)
         {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)shl_amt));
+            if (boff > 0u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)boff));
+            }
+            if (bw < 64u)
+            {
+                const uint64_t mask = (UINT64_C(1) << bw) - 1u;
+                if (bw <= 31u)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, dst_reg, 0u, 0u, 0u, (int32_t)mask));
+                }
+                else if (dst_reg == WF_REG_R11)
+                {
+                    const uint32_t sh = 64u - bw;
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)sh));
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)sh));
+                }
+                else
+                {
+                    wf_emit_movabs_i64_cold(eng, WF_REG_R11, mask);
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RR, 3u, dst_reg, WF_REG_R11, 0u, 0u, 0));
+                }
+            }
         }
-        if (sar_amt > 0u && sar_amt < 64u)
+        else
         {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SAR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)sar_amt));
+            const uint32_t shl_amt = 64u - boff - bw;
+            const uint32_t sar_amt = 64u - bw;
+            if (shl_amt > 0u && shl_amt < 64u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)shl_amt));
+            }
+            if (sar_amt > 0u && sar_amt < 64u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SAR_RI, 3u, dst_reg, 0u, 0u, 0u, (int32_t)sar_amt));
+            }
         }
     }
 }
@@ -1169,67 +1262,74 @@ static void wf_emit_bitfield_store_cold(WfEngine* eng, WfVal lhs, uint8_t val_re
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SETCC, 2u, val_reg, 0u, WF_CC_NE, 0u, 0));
     }
 
-    static const uint8_t scratch_pool[4] = { WF_REG_RAX, WF_REG_RCX, WF_REG_RDX, WF_REG_R11 };
-    uint8_t tmp = WF_REG_RAX;
-    uint8_t rmw = WF_REG_RCX;
-    uint32_t picked = 0u;
-    for (uint32_t k = 0u; k < 4u && picked < 2u; k += 1u)
+    if (BUSTER_UNLIKELY(boff + bw > (8u << ssz)))
     {
-        const uint8_t cand = scratch_pool[k];
-        if (cand == val_reg || cand == base)
-        {
-            continue;
-        }
-        if (picked == 0u)
-        {
-            tmp = cand;
-        }
-        else
-        {
-            rmw = cand;
-        }
-        picked += 1u;
-    }
-
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, tmp, 0u, 0u, 0u, 0));
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, rmw, 0u, 0u, 0u, 0));
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, tmp, val_reg, 0u, 0u, 0));
-    if (bw < 64u)
-    {
-        if (bw <= 31u)
-        {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, tmp, 0u, 0u, 0u, (int32_t)mask));
-        }
-        else
-        {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(64u - bw)));
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(64u - bw)));
-        }
-    }
-    if (boff > 0u)
-    {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)boff));
-    }
-
-    const uint32_t lop = ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
-    const uint32_t sop = ssz == 0u ? WF_MOP_STORE_DISP8 : (ssz == 1u ? WF_MOP_STORE_DISP16 : WF_MOP_STORE_DISP);
-    wf_emit_mop_fast(eng, wf_mop_pack(lop, ssz == 3u ? 3u : 2u, rmw, base, 0u, 0u, disp));
-    if (ssz <= 2u)
-    {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, rmw, 0u, 0u, 0u, (int32_t)(uint32_t)(~shifted_mask)));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 2u, rmw, tmp, 0u, 0u, 0));
+        wf_emit_bitfield_store_split_cold(eng, base, disp, ssz, boff, bw, val_reg);
     }
     else
     {
+        static const uint8_t scratch_pool[4] = { WF_REG_RAX, WF_REG_RCX, WF_REG_RDX, WF_REG_R11 };
+        uint8_t tmp = WF_REG_RAX;
+        uint8_t rmw = WF_REG_RCX;
+        uint32_t picked = 0u;
+        for (uint32_t k = 0u; k < 4u && picked < 2u; k += 1u)
+        {
+            const uint8_t cand = scratch_pool[k];
+            if (cand == val_reg || cand == base)
+            {
+                continue;
+            }
+            if (picked == 0u)
+            {
+                tmp = cand;
+            }
+            else
+            {
+                rmw = cand;
+            }
+            picked += 1u;
+        }
+
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, tmp, 0u, 0u, 0u, 0));
-        wf_emit_movabs_i64_cold(eng, tmp, ~shifted_mask);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RR, 3u, rmw, tmp, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, rmw, 0u, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, tmp, val_reg, 0u, 0u, 0));
+        if (bw < 64u)
+        {
+            if (bw <= 31u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, tmp, 0u, 0u, 0u, (int32_t)mask));
+            }
+            else
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(64u - bw)));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)(64u - bw)));
+            }
+        }
+        if (boff > 0u)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, 3u, tmp, 0u, 0u, 0u, (int32_t)boff));
+        }
+
+        const uint32_t lop = ssz == 0u ? WF_MOP_LOAD_DISP8U : (ssz == 1u ? WF_MOP_LOAD_DISP16U : WF_MOP_LOAD_DISP);
+        const uint32_t sop = ssz == 0u ? WF_MOP_STORE_DISP8 : (ssz == 1u ? WF_MOP_STORE_DISP16 : WF_MOP_STORE_DISP);
+        wf_emit_mop_fast(eng, wf_mop_pack(lop, ssz == 3u ? 3u : 2u, rmw, base, 0u, 0u, disp));
+        if (ssz <= 2u)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, rmw, 0u, 0u, 0u, (int32_t)(uint32_t)(~shifted_mask)));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 2u, rmw, tmp, 0u, 0u, 0));
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, tmp, 0u, 0u, 0u, 0));
+            wf_emit_movabs_i64_cold(eng, tmp, ~shifted_mask);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RR, 3u, rmw, tmp, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, rmw, tmp, 0u, 0u, 0));
+        }
+        wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz == 3u ? 3u : 2u, rmw, base, 0u, 0u, disp));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, rmw, 0u, 0u, 0u, 0));
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, 3u, rmw, tmp, 0u, 0u, 0));
     }
-    wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz == 3u ? 3u : 2u, rmw, base, 0u, 0u, disp));
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, rmw, 0u, 0u, 0u, 0));
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
 
     if (bw < 64u)
     {
@@ -2999,6 +3099,13 @@ static inline uint32_t wf_ty_decay_array(const WfEngine* eng, uint32_t t)
         }
     }
     return result;
+}
+
+// A parameter's declared type as C17 6.7.6.3p7-8 adjusts it: an array to a pointer to its element and a function type
+// (a function typedef, #5598) to a pointer to the function.
+static inline uint32_t wf_ty_adjust_param(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_is_fn_type(t) ? wf_ty_ptr(t, 0u) : wf_ty_decay_array(eng, t);
 }
 
 // Parses the abstract declarator suffix after a parsed base type: `(*)[N]`, `(*)(params)`, arrays, or pointers.
