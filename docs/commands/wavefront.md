@@ -1317,7 +1317,7 @@ against clang, at every tile target too, and `check.sh` the refusals.
   read `sqlite3.c` up to 1.1% apart in `--pair`'s after-itself medians. Each copy's figure holds from round to round, so
   one file per arm can put a ratio off by as much. `--pair`'s A/A control runs the first arm's file again and does not
   see this. The cause is where the file's page-cache pages sit in physical memory: the measurements are in
-  buster-performance `docs/measurements/wf-bench-copies-5789-2026-12-21`.
+  [buster-performance `docs/measurements/wf-bench-copies-5789-2026-12-21`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wf-bench-copies-5789-2026-12-21).
   - No copy and no much-run original holds a large folio or THP (`/proc/kpageflags`). `buster-wf-cc`'s text mapping
     is 1.5 MiB, under the aligned 2 MiB that khugepaged needs to fold file text (`CONFIG_READ_ONLY_THP_FOR_FS`).
   - Dropping a copy's pages (`POSIX_FADV_DONTNEED`) and reading it back moves its counts. Folding each copy's first
@@ -1348,13 +1348,13 @@ against clang, at every tile target too, and `check.sh` the refusals.
     and the records' scripts read them unchanged. A copy has no sibling files: `--wf-opt`, which execs
     `buster-wf-opt` beside the executable, fails from one.
   - `--copies 1` gives every arm one fresh file at no extra cost. An arm that repeats the first arm's command is then
-    the files' A/A control. The 9700X workflow's wavefront step runs `--copies 1 --copy-dir` its `/dev/shm` directory
-    in both its pair and its compare modes, so the compare's `main-again` measures another file of main's bytes.
+    the files' A/A control. The 9700X workflow's wavefront step runs `--copies 1`, its `/dev/shm` directory the
+    `--copy-dir`, in both its pair and its compare modes, so the compare's `main-again` measures another file of main's bytes.
   - #5749's head b724cfc against main 6141fb5 on `sqlite3.c`, 31 rounds. One file an arm read head 1.0071 and 1.0050
     of main at p0, and 1.0027 and 1.0030 at p1040, with `main-again` on main's file at 1.0000 to 1.0025. Four fresh
-    copies an arm read 1.0054 and 1.0017 at p0 (main's copies spread 0.15% and 0.13%, one head copy +1.3%) and
-    1.0025 and 0.9998 at p1040 (main's copies spread 0.42% and 1.08%, one main copy +1.08%). So a sub-1% difference
-    needs 4 to 8 copies an arm, and the spread says how far to trust the mean.
+    copies an arm read 1.0054 and 1.0017 at p0 (main's copies spread 0.15% and 0.13%; one head copy read 1.013 of
+    main's mean) and 1.0025 and 0.9998 at p1040 (main's copies spread 0.42% and 1.08%). So a sub-1% difference needs
+    4 to 8 copies an arm, and the spread says how far to trust the mean.
 
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --copies 4 --copy-dir /dev/shm --raw pair.raw --pair -- main build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
