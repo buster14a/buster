@@ -1862,6 +1862,56 @@ struct WfSymAlias
     uint32_t target_id;
     uint8_t bind;
     uint8_t vis;
+    // `ifunc("resolver")` (#5572): the alias is an STT_GNU_IFUNC symbol at the resolver's address.
+    uint8_t is_ifunc;
+};
+
+// Attributes that change linkage, layout or control flow (#5572).
+// decl_link_attrs bits: which per-declaration attribute fields a declaration set.
+#define BUSTER_WF_LINK_WEAK 0x01u
+#define BUSTER_WF_LINK_VIS 0x02u
+#define BUSTER_WF_LINK_CTOR 0x04u
+#define BUSTER_WF_LINK_DTOR 0x08u
+#define BUSTER_WF_LINK_SECTION 0x10u
+#define BUSTER_WF_LINK_IFUNC 0x20u
+// decl_attr_vis for an explicit visibility("default"); hidden and protected keep their STV_* values.
+#define BUSTER_WF_ATTR_VIS_DEFAULT 4u
+// constructor/destructor without a priority: decl_*_prio and WfInitFn.prio hold the priority plus one.
+#define BUSTER_WF_INIT_PRIO_NONE 65536u
+// Bit 7 of ident_ty_extra: a declaration of the identifier carried `weak`; wf_build_elf binds its global symbols
+// STB_WEAK.
+#define BUSTER_WF_IDENT_WEAK_BIT 0x80u
+#define BUSTER_WF_MAX_INIT_FNS 64u
+#define BUSTER_WF_MAX_SEC_OBJS 256u
+#define BUSTER_WF_MAX_CLEANUPS 32u
+
+typedef struct WfInitFn WfInitFn;
+struct WfInitFn
+{
+    uint32_t name_id;
+    uint32_t prio;
+    uint32_t is_fini;
+};
+
+// An object placed by `section("name")`: by_sym says whether id is its symbol (a static local) or its identifier.
+typedef struct WfSecObj WfSecObj;
+struct WfSecObj
+{
+    uint32_t id;
+    uint32_t sec_id;
+    uint32_t align;
+    uint32_t by_sym;
+};
+
+// A variable with `cleanup(fn)`: its frame slot, the function, the brace depth of the block that declared it and the
+// declaration's token.
+typedef struct WfCleanup WfCleanup;
+struct WfCleanup
+{
+    int32_t slot_off;
+    uint32_t fn_id;
+    uint32_t bdepth;
+    uint32_t pos;
 };
 
 typedef struct WfSwitchCase WfSwitchCase;
@@ -2771,6 +2821,32 @@ struct WfEngine
     uint32_t tdata_align;
     uint32_t tbss_align;
     uint32_t realign_fn_count;
+    // Attributes that change linkage, layout or control flow (#5572), at the tail so no hot field moves. The decl_*
+    // fields are per declaration and reset with decl_is_weak; decl_link_attrs says which of them a declaration's
+    // attributes set, so the declarator hook (wf_note_decl_link) is one predicted branch for every other declaration.
+    uint8_t decl_link_attrs;
+    uint8_t decl_attr_vis;
+    uint8_t decl_attr_mode;
+    uint32_t decl_section_id;
+    uint32_t decl_ctor_prio;
+    uint32_t decl_dtor_prio;
+    uint32_t decl_cleanup_fn;
+    uint32_t decl_ifunc_id;
+    // Per unit: declarations that made an identifier weak (bit 7 of ident_ty_extra), constructor and destructor
+    // functions, and objects placed in named sections. Each count is in WfPreScalars and each list a captured field.
+    uint32_t attr_weak_count;
+    uint32_t init_fn_count;
+    uint32_t sec_obj_count;
+    WfInitFn init_fns[BUSTER_WF_MAX_INIT_FNS];
+    WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
+    // Per function: variables with the cleanup attribute whose scope is open, innermost last (#5572), the function
+    // body's token range (for the labels of gotos), and the frame slot that keeps a return value across the calls.
+    uint32_t cleanup_count;
+    uint32_t cleanup_body_s;
+    uint32_t cleanup_body_e;
+    int32_t cleanup_save_slot;
+    bool cleanup_fn_active;
+    WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
@@ -3298,8 +3374,9 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint8_t val)
     ty_extra[id] = val;
 }
 
-// The low five bits are type metadata; bits 5-6 keep the first non-default `#pragma GCC visibility` a declaration
-// gave the identifier (#5303), so a later definition or reference in another visibility scope keeps it.
+// The low five bits are type metadata; bits 5-6 keep the first non-default `#pragma GCC visibility` or `visibility`
+// attribute a declaration gave the identifier (#5303, #5572), so a later definition or reference in another visibility
+// scope keeps it; bit 7 is BUSTER_WF_IDENT_WEAK_BIT.
 #define BUSTER_WF_IDENT_VIS_SHIFT 5u
 #define BUSTER_WF_IDENT_TY_MASK 0x1fu
 // Expression type metadata, shared by ident_ty_extra, __typeof__ and _Generic controlling expressions.
@@ -3328,9 +3405,31 @@ static inline void wf_note_ident_vis(WfEngine* eng, uint32_t id, uint8_t vis)
         const uint8_t old = eng->ident_ty_extra[id];
         if (((old >> BUSTER_WF_IDENT_VIS_SHIFT) & 3u) == STV_DEFAULT)
         {
-            wf_set_ty_extra_full(eng, id, (uint8_t)((old & BUSTER_WF_IDENT_TY_MASK) | (vis << BUSTER_WF_IDENT_VIS_SHIFT)));
+            wf_set_ty_extra_full(eng, id, (uint8_t)((old & (uint8_t)~(3u << BUSTER_WF_IDENT_VIS_SHIFT)) | (vis << BUSTER_WF_IDENT_VIS_SHIFT)));
         }
     }
+}
+
+// Clears the per-declaration attribute fields of #5572 (see decl_link_attrs).
+static inline void wf_reset_decl_link_attrs(WfEngine* eng)
+{
+    eng->decl_link_attrs = 0u;
+    eng->decl_attr_vis = 0u;
+    eng->decl_attr_mode = 0u;
+    eng->decl_section_id = 0u;
+    eng->decl_ctor_prio = 0u;
+    eng->decl_dtor_prio = 0u;
+    eng->decl_cleanup_fn = 0u;
+    eng->decl_ifunc_id = 0u;
+}
+
+// The visibility a file-scope declaration gives its name: its own `visibility` attribute, else the
+// `#pragma GCC visibility` in effect (#5572).
+static inline uint8_t wf_decl_vis(const WfEngine* eng)
+{
+    const uint8_t av = eng->decl_attr_vis;
+    return (eng->decl_link_attrs & BUSTER_WF_LINK_VIS) == 0u ? eng->pragma_visibility
+                                                             : (av == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint8_t)STV_DEFAULT : av);
 }
 
 static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
@@ -4177,6 +4276,9 @@ struct WfPreScalars
     uint32_t decl_attr_align;
     uint32_t decl_alias_target_id;
     uint32_t keep_fn_count;
+    uint32_t attr_weak_count;
+    uint32_t init_fn_count;
+    uint32_t sec_obj_count;
     uint32_t cond_ran_mask;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
