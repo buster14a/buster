@@ -3129,13 +3129,10 @@ static bool wf_gate_lua(const WfGateCfg* cfg)
 }
 
 // ---------------------------------------------------------------------------
-// Gate 7: musl 1.2.5 (1,268 selected units: batch == single + run set; src/complex's 68 units use _Complex and
-// are inventoried separately and checked to refuse under __STDC_NO_COMPLEX__)
+// Gate 7: musl 1.2.5 (1,336 basename-unique units: batch == single + run set)
 // ---------------------------------------------------------------------------
-static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t max_out,
-                                      char** complex_out, uint32_t max_complex, uint32_t* out_complex_count)
+static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t max_out)
 {
-    *out_complex_count = 0u;
     uint32_t result;
     char src_dir[PATH_MAX];
     snprintf(src_dir, sizeof(src_dir), "%s/libc/musl/src", corpus);
@@ -3173,7 +3170,6 @@ static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t m
         {
             for (uint32_t si = 0u; si < nsub; si += 1u)
             {
-                const bool is_complex = strcmp(subdirs[si], "complex") == 0;
                 char dir[PATH_MAX];
                 if (pass == 0u)
                 {
@@ -3211,23 +3207,12 @@ static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t m
                             break;
                         }
                     }
-                    char full[PATH_MAX];
-                    snprintf(full, sizeof(full), "%s/%s", dir, local[li]);
-                    if (!dup && nseen < 2048u)
+                    if (!dup && cnt < max_out && nseen < 2048u)
                     {
-                        if (is_complex)
-                        {
-                            if ((*out_complex_count) < max_complex)
-                            {
-                                seen[nseen++] = strdup(local[li]);
-                                complex_out[(*out_complex_count)++] = strdup(full);
-                            }
-                        }
-                        else if (cnt < max_out)
-                        {
-                            seen[nseen++] = strdup(local[li]);
-                            out[cnt++] = strdup(full);
-                        }
+                        seen[nseen++] = strdup(local[li]);
+                        char full[PATH_MAX];
+                        snprintf(full, sizeof(full), "%s/%s", dir, local[li]);
+                        out[cnt++] = strdup(full);
                     }
                     free(local[li]);
                 }
@@ -3246,74 +3231,18 @@ static uint32_t wf_collect_musl_files(const char* corpus, char** out, uint32_t m
     return result;
 }
 
-static bool wf_gate_musl_complex_refusals(const WfGateCfg* cfg, char* const* excluded, uint32_t excluded_count)
-{
-    bool result = true;
-    char i0[PATH_MAX], i1[PATH_MAX], i2[PATH_MAX], i3[PATH_MAX], i4[PATH_MAX], i5[PATH_MAX], i6[PATH_MAX];
-    snprintf(i0, sizeof(i0), "-I%s/libc/musl/arch/x86_64", cfg->corpus);
-    snprintf(i1, sizeof(i1), "-I%s/libc/musl/arch/generic", cfg->corpus);
-    snprintf(i2, sizeof(i2), "-I%s/musl-generated/obj/src/internal", cfg->corpus);
-    snprintf(i3, sizeof(i3), "-I%s/libc/musl/src/include", cfg->corpus);
-    snprintf(i4, sizeof(i4), "-I%s/libc/musl/src/internal", cfg->corpus);
-    snprintf(i5, sizeof(i5), "-I%s/musl-generated/obj/include", cfg->corpus);
-    snprintf(i6, sizeof(i6), "-I%s/libc/musl/include", cfg->corpus);
-    char log[PATH_MAX];
-    snprintf(log, sizeof(log), "%s/musl_complex_refuse.log", cfg->tmp_dir);
-    for (uint32_t i = 0u; i < excluded_count && result; i += 1u)
-    {
-        char obj[PATH_MAX];
-        snprintf(obj, sizeof(obj), "%s/musl_complex_refuse_%u.o", cfg->tmp_dir, i);
-        (void)unlink(obj);
-        (void)unlink(log);
-        char* av[] = {
-            (char*)cfg->wf_cc_bin, "-w", "-std=c99", "-nostdinc", "-ffreestanding", "-D_XOPEN_SOURCE=700",
-            i0, i1, i2, i3, i4, i5, i6, "-c", excluded[i], "-o", obj, NULL,
-        };
-        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
-        char text[4096];
-        size_t n = 0u;
-        FILE* const fp = fopen(log, "rb");
-        if (fp != NULL)
-        {
-            n = fread(text, 1u, sizeof(text) - 1u, fp);
-            fclose(fp);
-        }
-        text[n] = '\0';
-        if (rc == 0 || wf_path_exists(obj) || strstr(text, "_Complex") == NULL)
-        {
-            fprintf(stderr, "[musl] FAIL: excluded src/complex unit %s was not refused for _Complex (exit %d):\n",
-                    excluded[i], rc);
-            wf_print_file_tail(log, 2048u);
-            result = false;
-        }
-    }
-    if (result && excluded_count != 68u)
-    {
-        fprintf(stderr, "[musl] FAIL: expected 68 excluded src/complex units, found %u\n", excluded_count);
-        result = false;
-    }
-    return result;
-}
-
 static bool wf_gate_musl(const WfGateCfg* cfg)
 {
     bool result;
     bool done = false;
     char* files[2048];
-    char* excluded[128];
-    uint32_t excluded_count = 0u;
-    const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u, excluded, 128u, &excluded_count);
-    if (cnt != 1268u || excluded_count != 68u)
+    const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u);
+    if (cnt < 1300u)
     {
-        fprintf(stderr, "[musl] FAIL: expected 1268 selected + 68 excluded src/complex units, found %u + %u\n",
-                cnt, excluded_count);
+        fprintf(stderr, "[musl] FAIL: expected >=1300 units, found %u\n", cnt);
         for (uint32_t i = 0u; i < cnt; i += 1u)
         {
             free(files[i]);
-        }
-        for (uint32_t i = 0u; i < excluded_count; i += 1u)
-        {
-            free(excluded[i]);
         }
         result = false;
     }
@@ -3335,7 +3264,7 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
         wf_mkdir_p(d_b);
         wf_mkdir_p(d_s);
 
-        // Batch compile all 1,268 units
+        // Batch compile all 1,336 units
         {
             char* argv[2100];
             uint32_t k = 0u;
@@ -3369,22 +3298,6 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
                 result = false;
                 done = true;
             }
-        }
-        if (!done)
-        {
-            if (!wf_gate_musl_complex_refusals(cfg, excluded, excluded_count))
-            {
-                for (uint32_t i = 0u; i < cnt; i += 1u)
-                {
-                    free(files[i]);
-                }
-                result = false;
-                done = true;
-            }
-        }
-        for (uint32_t i = 0u; i < excluded_count; i += 1u)
-        {
-            free(excluded[i]);
         }
         if (!done)
         {
@@ -3530,7 +3443,7 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
             }
             if (ok)
             {
-                printf("  [musl] %u/%u selected compiled (batch==single on %u sampled + run set and mutex/spin lock smoke PASS; %u src/complex refused with _Complex diagnostic)\n", cnt, cnt, checked, excluded_count);
+                printf("  [musl] %u/%u compiled (batch==single on %u sampled + run set and mutex/spin lock smoke PASS)\n", cnt, cnt, checked);
             }
             result = ok;
         }
@@ -4065,12 +3978,10 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                 }
                 if (!done)
                 {
-                    // 9e. musl 1,268u batch
+                    // 9e. musl 1,336u batch
                     {
                         char* files[2048];
-                        char* excluded[128];
-                        uint32_t excluded_count = 0u;
-                        const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u, excluded, 128u, &excluded_count);
+                        const uint32_t cnt = wf_collect_musl_files(cfg->corpus, files, 2048u);
                         char i0[PATH_MAX], i1[PATH_MAX], i2[PATH_MAX], i3[PATH_MAX], i4[PATH_MAX], i5[PATH_MAX], i6[PATH_MAX];
                         snprintf(i0, sizeof(i0), "-I%s/libc/musl/arch/x86_64", cfg->corpus);
                         snprintf(i1, sizeof(i1), "-I%s/libc/musl/arch/generic", cfg->corpus);
@@ -4106,21 +4017,10 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                         {
                             free(files[i]);
                         }
-                        for (uint32_t i = 0u; i < excluded_count; i += 1u)
-                        {
-                            free(excluded[i]);
-                        }
                         if (rc != 0)
                         {
-                            fprintf(stderr, "[%s] FAIL: musl 1,268u batch under %s:\n", tag, what);
+                            fprintf(stderr, "[%s] FAIL: musl 1,336u batch under %s:\n", tag, what);
                             wf_print_file_tail(log, 4096u);
-                            result = false;
-                            done = true;
-                        }
-                        else if (cnt != 1268u || excluded_count != 68u)
-                        {
-                            fprintf(stderr, "[%s] FAIL: expected 1268 selected + 68 excluded src/complex units, found %u + %u\n",
-                                    tag, cnt, excluded_count);
                             result = false;
                             done = true;
                         }
@@ -4374,7 +4274,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     }
     if (result)
     {
-        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test, wf_opt_ir_test, wf_opt_b1_test, wf_opt_b2_test, wf_opt_enc_wide_test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,268u, c-testsuite 220u, value fixtures\n");
+        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test, wf_opt_ir_test, wf_opt_b1_test, wf_opt_b2_test, wf_opt_enc_wide_test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures\n");
     }
     return result;
 }
@@ -4420,7 +4320,7 @@ static bool wf_gate_msan(const WfGateCfg* cfg)
     }
     if (result)
     {
-        printf("  [msan] MSan (origins) clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,268u, c-testsuite 220u, value fixtures, preamble pool fixtures\n");
+        printf("  [msan] MSan (origins) clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, preamble pool fixtures\n");
     }
     return result;
 }

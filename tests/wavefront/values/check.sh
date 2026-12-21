@@ -203,9 +203,13 @@
 # Its support boundary is pinned too: each refusal (a request above 4096 or not a power of two, an over-aligned local
 # in a variadic function or beside over 96 bytes of stack arguments) fails with its diagnostic and no object, and
 # the largest supported cases run as clang's.
-# C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
-# names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
-# groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
+# complex.c (#5562) covers float, double and long double _Complex: SysV argument and return classes (long double
+# _Complex returns in st(0) and st(1)), imaginary constants, + - * / with complex and real operands (two complex
+# operands multiply and divide through libgcc's __mul?c3/__div?c3 as clang -O0 does, Annex G infinities included),
+# == and !=, unary operators, conversions, conditions, compound assignment and static, automatic and braced
+# initializers. __STDC_NO_COMPLEX__ stays undefined; integer imaginary constants, _Complex with an integer type,
+# imaginary constants in #if and GNU's __real__/__imag__ are refused with a diagnostic and no object, while dormant
+# macro bodies, skipped groups and stringized and unused macro arguments compile.
 # predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines and x86-64 target,
 # atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
 # unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
@@ -243,6 +247,7 @@ call_abi
 call_conversion
 callee_save
 case_range
+complex
 char_const
 char_const_crlf
 char_residual
@@ -343,6 +348,7 @@ call_conversion
 callee_save
 char_const
 char_const_crlf
+complex
 char_residual
 cl_elide
 compact_encode
@@ -1892,39 +1898,29 @@ asm_refuse asm_bsf_short 'short f(short x) { short r; __asm__("bsf %1,%0" : "=r"
 asm_refuse asm_syscall_plain_r 'long f(long n, long x) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(1L), "S"(2L), "d"(3L), "r"(x) : "rcx", "r11", "memory"); return r; }' 'syscall'
 asm_refuse asm_cpuid_three 'unsigned f(void) { unsigned a, b, c; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c) : "a"(0u) : "rdx"); return a ^ b ^ c; }' 'cpuid'
 asm_refuse asm_pause_operand 'void f(int x) { __asm__ volatile("pause" : : "r"(x)); }' 'pause'
-# C17 6.10.8.3 makes complex types conditional (#5562): __STDC_NO_COMPLEX__ is 1, declarations using _Complex and
-# imaginary constants refuse with a diagnostic and no object, while dormant macro bodies, skipped groups, stringized
-# and unused macro arguments stay accepted.
+# Complex types (#5562): __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; complex.c checks the values.
+# Integer imaginary constants, _Complex with an integer type, imaginary constants in #if and GNU's __real__ and
+# __imag__ are refused with a diagnostic and no object, while dormant macro bodies, skipped groups, stringized and
+# unused macro arguments stay accepted.
 complex_bad=0
 mkdir -p "$out/complex"
 cat > "$out/complex/macro.c" <<'EOF'
-#if !defined(__STDC_NO_COMPLEX__) || __STDC_NO_COMPLEX__ != 1
-#error __STDC_NO_COMPLEX__ must be defined to 1
+#ifdef __STDC_NO_COMPLEX__
+#error __STDC_NO_COMPLEX__ must stay undefined
 #endif
-int complex_feature_macro(void) { return __STDC_NO_COMPLEX__; }
+#include <complex.h>
+double complex complex_header_value(double complex z) { return z * I + conj(z); }
 EOF
 if ! "$cc" -c -w "$out/complex/macro.c" -o "$out/complex/macro.o"; then
-    echo "complex: __STDC_NO_COMPLEX__ is not defined to 1"
-    complex_bad=$((complex_bad + 1))
-fi
-cat > "$out/complex/fallback.c" <<'EOF'
-#ifdef __STDC_NO_COMPLEX__
-int complex_fallback(void) { return 1; }
-#else
-#include <complex.h>
-int complex_fallback(void) { return 0; }
-#endif
-EOF
-if ! "$cc" -c -w "$out/complex/fallback.c" -o "$out/complex/fallback.o"; then
-    echo "complex: __STDC_NO_COMPLEX__ fallback branch failed to compile"
+    echo "complex: __STDC_NO_COMPLEX__ is defined or <complex.h> failed to compile"
     complex_bad=$((complex_bad + 1))
 fi
 cat > "$out/complex/dormant.c" <<'EOF'
-#define DORMANT_IMAGINARY 1.0iF
-#define DORMANT_COMPLEX _Complex
+#define DORMANT_IMAGINARY 1i
+#define DORMANT_COMPLEX _Complex int
 #if 0
-double _Complex skipped_complex;
-double skipped_imaginary = 1.0iF;
+int _Complex skipped_complex;
+double skipped_imaginary = __real__ skipped_complex;
 #endif
 int complex_dormant(void) { return 1; }
 EOF
@@ -1936,15 +1932,15 @@ cat > "$out/complex/boundary.c" <<'EOF'
 #define STR_IMAG(x) #x
 #define WRAP_STR_IMAG(x) STR_IMAG(x)
 #define IGNORE_IMAG(x) 0
-#define IMAG_VALUE 1.0iF
-const char *complex_str_a = STR_IMAG(1.0i);
+#define IMAG_VALUE 1i
+const char *complex_str_a = STR_IMAG(1i);
 const char *complex_str_b = STR_IMAG(1.0iF);
 const char *complex_str_c = STR_IMAG(1e+5i);
 const char *complex_str_d = STR_IMAG(0x1.0p0i);
 const char *complex_str_e = WRAP_STR_IMAG(IMAG_VALUE);
 const char *complex_str_float = STR_IMAG(1.0f);
 const char *complex_str_float_space = STR_IMAG(1.0 f);
-int complex_unused_arg = IGNORE_IMAG(1.0iF);
+int complex_unused_arg = IGNORE_IMAG(1i);
 #define i
 double complex_float_space = 1.0 i;
 #undef i
@@ -1968,27 +1964,16 @@ complex_refuse()
         complex_bad=$((complex_bad + 1))
     fi
 }
-complex_refuse complex_decl '_Complex' 'double _Complex x;'
-complex_refuse complex_last '_Complex' 'typedef double _Complex cx;'
-complex_refuse complex_macro '_Complex' '#define C _Complex@@double C x;'
-complex_refuse complex_param '_Complex' 'double _Complex f(double _Complex x) { return x; }'
-complex_refuse complex_field '_Complex' 'struct S { double _Complex x; };'
-complex_refuse complex_sizeof '_Complex' 'int x = (int)sizeof(double _Complex);'
-complex_refuse complex_cast '_Complex' 'double f(double x) { return (double _Complex)x; }'
-complex_refuse imag_plain 'imaginary' 'double x = 1.0i;'
-complex_refuse imag_f 'imaginary' 'double x = 1.0iF;'
-complex_refuse imag_float_first 'imaginary' 'float x = 1.0fi;'
-complex_refuse imag_j 'imaginary' 'double x = 1.0j;'
-complex_refuse imag_int 'imaginary' 'double x = 1i;'
-complex_refuse imag_hex 'imaginary' 'double x = 0x1p0iF;'
-complex_refuse imag_hex_float 'imaginary' 'double x = 0x1.0p0i;'
-complex_refuse imag_exp_signed 'imaginary' 'double x = 1e+5i;'
-complex_refuse imag_hex_exp_signed 'imaginary' 'double x = 0x1p+5i;'
-complex_refuse imag_dotted_exp_signed 'imaginary' 'double x = 1.0e+5iF;'
-complex_refuse imag_macro 'imaginary' '#define X 1.0iF@@double x = X;'
-complex_refuse imag_named_i_macro 'imaginary' '#define i@@double x = 1.0i;'
+complex_refuse complex_int '_Complex' 'int _Complex x;'
+complex_refuse complex_alone '_Complex' '_Complex x;'
+complex_refuse imag_int 'imaginary' 'double _Complex x = 1i;'
+complex_refuse imag_int_local 'imaginary' 'double f(void) { double _Complex z = 2j; return z; }'
+complex_refuse imag_macro_int 'imaginary' '#define X 3i@@double _Complex f(void) { return X; }'
 complex_refuse imag_if 'imaginary' '#if 1.0iF@@int x;@@#endif'
 complex_refuse imag_if_exp_signed 'imaginary' '#if 1e+5i@@int x;@@#endif'
+complex_refuse real_op '__real__' 'double f(double _Complex z) { return __real__ z; }'
+complex_refuse imag_op '__imag__' 'double f(double _Complex z) { return __imag__ z; }'
+complex_refuse real_op_short '__real__' 'double f(double _Complex z) { return __real z; }'
 bad=$((bad + complex_bad))
 # The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
 # available, and GNU modes still accept `asm` barriers and renames.
