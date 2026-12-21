@@ -166,8 +166,9 @@
 # groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
 # inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
 # has no external definition and calls the external one, while `extern inline` and plain file-scope declarations make
-# the definition external. They check bindings against clang, batch order and preamble-pool isolation, every tile
-# target, cross-linkings, and that linking without an external definition fails like clang.
+# the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
+# batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
+# definition fails like clang.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -648,7 +649,7 @@ if ! "$out/sl_iso/run-wf" > "$out/sl_iso/wf.txt" || ! cmp -s "$out/sl_iso/clang.
 fi
 # C99 6.7.4p7 inline definitions in ordinary multi-TU fixtures (#5605).
 inl="$out/inline_linkage"
-mkdir -p "$inl/cold" "$inl/clang" "$inl/batch" "$inl/rev" "$inl/nopool" "$inl/tiles"
+mkdir -p "$inl/cold" "$inl/clang" "$inl/opt" "$inl/optbatch" "$inl/batch" "$inl/rev" "$inl/nopool" "$inl/tiles"
 inl_cc="$cc"
 case "$inl_cc" in
     /*) ;;
@@ -669,6 +670,11 @@ for tu in $inl_tus; do
         bad=$((bad + 1))
         inl_ok=0
     fi
+    if ! "$inl_cc" --wf-opt -O2 -std=c99 -c -w "-I$here" "$here/$tu.c" -o "$inl/opt/$tu.o"; then
+        echo "inline_linkage: --wf-opt compile failed for $tu.c"
+        bad=$((bad + 1))
+        inl_ok=0
+    fi
     if ! "$clang" -std=c99 -O0 -w -c "-I$here" "$here/$tu.c" -o "$inl/clang/$tu.o"; then
         echo "inline_linkage: clang compile failed for $tu.c"
         bad=$((bad + 1))
@@ -683,13 +689,16 @@ fi
 if [ "$inl_ok" -eq 1 ]; then
     if ! "$clang" "$inl/main.o" "$inl/cold/inline_linkage_a.o" "$inl/cold/inline_linkage_b.o" \
                 "$inl/cold/inline_linkage_c.o" "$inl/cold/inline_linkage_d.o" -o "$inl/run-wf" ||
+       ! "$clang" "$inl/main.o" "$inl/opt/inline_linkage_a.o" "$inl/opt/inline_linkage_b.o" \
+                 "$inl/opt/inline_linkage_c.o" "$inl/opt/inline_linkage_d.o" -o "$inl/run-opt" ||
        ! "$clang" "$inl/main.o" "$inl/clang/inline_linkage_a.o" "$inl/clang/inline_linkage_b.o" \
                  "$inl/clang/inline_linkage_c.o" "$inl/clang/inline_linkage_d.o" -o "$inl/run-clang"; then
         echo "inline_linkage: multi-TU link failed"
         bad=$((bad + 1))
-    elif ! "$inl/run-wf" > "$inl/wf.txt" || ! "$inl/run-clang" > "$inl/clang.txt" ||
-         ! cmp -s "$inl/clang.txt" "$inl/wf.txt"; then
-        echo "inline_linkage: linked multi-TU output differs from clang"
+    elif ! "$inl/run-wf" > "$inl/wf.txt" || ! "$inl/run-opt" > "$inl/opt.txt" ||
+         ! "$inl/run-clang" > "$inl/clang.txt" ||
+         ! cmp -s "$inl/clang.txt" "$inl/wf.txt" || ! cmp -s "$inl/clang.txt" "$inl/opt.txt"; then
+        echo "inline_linkage: linked multi-TU output differs from clang or --wf-opt"
         bad=$((bad + 1))
     fi
     if ! "$clang" "$inl/main.o" "$inl/clang/inline_linkage_a.o" "$inl/clang/inline_linkage_b.o" \
@@ -716,7 +725,7 @@ if [ "$inl_ok" -eq 1 ]; then
                 bad=$((bad + 1))
             fi
         }
-        for kind in cold clang; do
+        for kind in cold clang opt; do
             obj="$inl/$kind/inline_linkage_a.o"
             for spec in il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_static_local:t il_unused_ext:- il_extern_here:-; do
                 inl_expect_sym "$obj" "${spec%:*}" "${spec#*:}"
@@ -739,6 +748,16 @@ if [ "$inl_ok" -eq 1 ]; then
         echo "inline_linkage: batch compile failed"
         bad=$((bad + 1))
     fi
+    if ! (cd "$inl/optbatch" && "$inl_cc" --wf-opt -O2 -std=c99 -c -w "-I$here" $inl_src); then
+        echo "inline_linkage: --wf-opt batch compile failed"
+        bad=$((bad + 1))
+    fi
+    for tu in $inl_tus; do
+        if ! cmp -s "$inl/optbatch/$tu.o" "$inl/opt/$tu.o"; then
+            echo "inline_linkage: --wf-opt batch $tu.o differs from its cold compile"
+            bad=$((bad + 1))
+        fi
+    done
     if ! (cd "$inl/rev" && "$inl_cc" -std=c99 -c -w "-I$here" $inl_src_rev); then
         echo "inline_linkage: reverse batch compile failed"
         bad=$((bad + 1))
@@ -775,9 +794,14 @@ int main(void)
 }
 EOF
     if "$inl_cc" -std=c99 -c -w "-I$here" "$inl/only.c" -o "$inl/only-wf.o" &&
+       "$inl_cc" --wf-opt -O2 -std=c99 -c -w "-I$here" "$inl/only.c" -o "$inl/only-opt.o" &&
        "$clang" -std=c99 -O0 -w -c "-I$here" "$inl/only.c" -o "$inl/only-clang.o"; then
         if "$clang" "$inl/only-wf.o" -o "$inl/only-wf" 2> /dev/null; then
             echo "inline_linkage: pure inline definition linked without an external definition"
+            bad=$((bad + 1))
+        fi
+        if "$clang" "$inl/only-opt.o" -o "$inl/only-opt" 2> /dev/null; then
+            echo "inline_linkage: --wf-opt pure inline definition linked without an external definition"
             bad=$((bad + 1))
         fi
         if "$clang" "$inl/only-clang.o" -o "$inl/only-clang" 2> /dev/null; then
@@ -786,6 +810,7 @@ EOF
         fi
         if command -v nm > /dev/null 2>&1; then
             inl_expect_sym "$inl/only-wf.o" il_twice U
+            inl_expect_sym "$inl/only-opt.o" il_twice U
             inl_expect_sym "$inl/only-clang.o" il_twice U
         fi
     else

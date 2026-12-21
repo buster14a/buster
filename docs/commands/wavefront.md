@@ -843,8 +843,8 @@ compiled them all.
     file-scope external declaration was not `inline` without `extern`; pure C99 inline definitions are kept in
     `WfDeferredInline` with `BUSTER_WF_INL_C99_ONLY` and skipped unless that bit is set, while GNU inline keeps its
     mode. `check.sh` compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
-    cross-linked callers and providers, every tile target from 16 to 80, and that linking without an external
-    definition fails like clang. Verified under ASan+UBSan in `san`.
+    `--wf-opt -O2` cold and batch objects and symbols, cross-linked callers and providers, every tile target from 16
+    to 80, and that linking without an external definition fails like clang. Verified under ASan+UBSan in `san`.
   - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
     pointers convert every argument to the pointed-to function's parameter types, in variables, struct members,
     array elements, callback parameters, typedefs, dereferences and `&` of a function, including variadic,
