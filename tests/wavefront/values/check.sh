@@ -201,6 +201,12 @@
 # the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
 # batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
 # definition fails like clang.
+# auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
+# initializer's type after lvalue, array and function conversions, statement-expression initializers and the
+# temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
+# included, at every tile target too. A declaration without a name and an
+# initializer, a braced, void or bit-field initializer, or a pointer declarator is refused with a diagnostic and no
+# object.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -212,6 +218,7 @@ array_param
 array_typedef_ptr
 atomic_layout
 atomic_rmw
+auto_type
 bitfield_promote
 bool_conversion
 builtins
@@ -312,6 +319,7 @@ zero_fill
 tiled="
 array_param
 atomic_layout
+auto_type
 bitfield_promote
 brace_depth
 call_abi
@@ -1190,6 +1198,33 @@ _Pragma(1) int x;
 int x = 1 _Pragma("pack(1)") + 2;
 int x; _Pragma
 UNITS
+# GNU __auto_type (#5576): forms it cannot deduce from must fail with a diagnostic and leave no object.
+auto_refused=0
+auto_nrefuse=0
+while IFS= read -r body; do
+    auto_nrefuse=$((auto_nrefuse + 1))
+    printf '%b\n' "$body" > "$out/auto_refuse.c"
+    rm -f "$out/auto_refuse.o"
+    if "$cc" -c -w "$out/auto_refuse.c" -o "$out/auto_refuse.o" > "$out/auto_refuse.txt" 2>&1; then
+        echo "__auto_type refusal $auto_nrefuse compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q '__auto_type' "$out/auto_refuse.txt" || [ -e "$out/auto_refuse.o" ]; then
+        echo "__auto_type refusal $auto_nrefuse failed without its diagnostic or left an object: $body"
+        cat "$out/auto_refuse.txt"
+        bad=$((bad + 1))
+    else
+        auto_refused=$((auto_refused + 1))
+    fi
+done <<'UNITS'
+int f(void) { __auto_type x; return 0; }
+__auto_type g;
+int f(void) { __auto_type x = { 1 }; return 0; }
+void f(void) { __auto_type x = (void)0; }
+struct S { int a; unsigned bf : 3; } s;\nint f(void) { __auto_type x = s.bf; return x; }
+struct S { int a; unsigned bf : 3; };\nint f(struct S* p) { __auto_type x = (p->bf); return x; }
+int f(int* q) { __auto_type *x = q; return *x; }
+UNITS
+if [ "$auto_refused" -ne "$auto_nrefuse" ]; then bad=$((bad + 1)); fi
 # Unsupported IEEE binary128 spellings (#5600): every active use must fail with a diagnostic and leave no object.
 bin128_refused=0
 bin128_nrefuse=0

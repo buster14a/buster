@@ -25233,6 +25233,22 @@ static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
     }
 }
 
+// GNU `__auto_type` (#5576): a built-in typedef name at its fixed identifier id, whose marker type the type parsers
+// replace with the initializer's type. The baked tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_pp_seed_auto_type_cold(WfEngine* eng)
+{
+    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)"__auto_type", 11u);
+    if (id != BUSTER_WF_AUTO_TYPE_KW_ID)
+    {
+        wf_fail_cold(eng, "__auto_type is not at its fixed identifier id");
+    }
+    else
+    {
+        wf_set_bind(eng, id, wf_bind_sym(WF_SYM_TYPEDEF, BUSTER_WF_TY_AUTO_MARK));
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
 {
@@ -25592,6 +25608,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
     }
     wf_pp_materialize_all_lazy_cold(eng);
+    wf_pp_seed_auto_type_cold(eng);
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
