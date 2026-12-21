@@ -9,7 +9,9 @@
 #     the skip's 64-bit mask; a guarded header left open, included twice, alone, in a batch and over --hdr-cache;
 #  2. a batch stops at its malformed unit, after valid units that recorded headers;
 #  3. good.c's valid conditionals (chains, nested skipped groups, guarded, dispatch and balanced headers included
-#     several times) and good_deep.c's (100 levels in a skip, 60 live) give clang's symbols, alone and in a batch.
+#     several times) and good_deep.c's (100 levels in a skip, 60 live) give clang's symbols, alone and in a batch;
+#  4. good_skip.c's groups hold comments, quotes, splices and digraphs around the directives that a skip must see or
+#     pass over, each group behind 0 to 63 bytes of text, so that every construct crosses a 64-byte block (#5264).
 # The deep units (gen/) are written here at run time.
 set -eu
 cc="$1"; clang="${2:-clang}"
@@ -92,6 +94,31 @@ deep deep99_elif_after_else.c 99 "#elif 1
     done
     printf '#else\nint never;\n#endif\nint good_deep;\n'
 } > "$out/gen/good_deep.c"
+# gen/good_skip.c: per shift, a comment holding directives; "/*" in a literal, behind // and behind an apostrophe;
+# directives behind comments; /*/ and */*; spliced comment delimiters; a digraph; a comment behind a quoted quote; a
+# spliced //; // , a literal and a directive continued onto a directive. gen/good_skip_crlf.c ends its lines in CR LF.
+{
+    pad=''
+    i=0
+    while [ "$i" -lt 64 ]; do
+        printf '#if 0\n%s /* text\n#endif\n#else\n * text */\n#else\nint skip_a_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s "/*"\n#else\nint skip_b_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s // text /* text\n#else\nint skip_c_%d;\n#endif\n' "$pad" "$i"
+        printf "#if 0\n%s it's /* text\n#else\nint skip_d_%d;\n#endif\n" "$pad" "$i"
+        printf '#if 0\n%s\n/* text */ #if 1\n/* text */ /**/ #endif\n  /* two\nlines */ # else\nint skip_e_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s /*/ #endif\n#else\n*/ /**//* #else\n#endif\n*/\n#else\nint skip_f_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s /\\\n* text\n#endif\n*\\\n/\n#else\nint skip_g_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s\n%%: else\nint skip_h_%d;\n#endif\n' "$pad" "$i"
+        printf "#if 0\n%s '\"' /* text\n#endif\n*/\n#else\nint skip_i_%d;\n#endif\n" "$pad" "$i"
+        printf '#if 0\n%s /\\\n/ text /* text\n#else\nint skip_j_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s // text \\\n#endif\n#else\nint skip_k_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s "text \\\n#endif"\n"text \\\n/* text"\n#else\nint skip_l_%d;\n#endif\n' "$pad" "$i"
+        printf '#if 0\n%s\n#define A 1 \\\n#endif\n#else\nint skip_m_%d;\n#endif\n' "$pad" "$i"
+        pad="x$pad"
+        i=$((i + 1))
+    done
+} > "$out/gen/good_skip.c"
+sed 's/$/\r/' "$out/gen/good_skip.c" > "$out/gen/good_skip_crlf.c"
 unit_path() { case "$1" in gen/*) echo "$out/$1" ;; *) echo "$here/$1" ;; esac; }
 
 n=0
@@ -125,9 +152,14 @@ if (cd "$out" && "$cc" -c "$here/good.c" "$here/hdr_open_twice.c") > "$out/err" 
 fi
 
 symbols() { nm "$1" | awk '{print $NF}' | sort | tr '\n' ' '; }
-"$clang" -std=c17 -c "$out/gen/good_deep.c" -o "$out/deep-clang.o"
-"$cc" -c "$out/gen/good_deep.c" -o "$out/deep-wf.o"
-if [ "$(symbols "$out/deep-wf.o")" != "$(symbols "$out/deep-clang.o")" ]; then fail "good_deep.c: symbols differ from clang's"; fi
+for unit in good_deep good_skip good_skip_crlf; do
+    "$clang" -std=c17 -w -c "$out/gen/$unit.c" -o "$out/$unit-clang.o"
+    if ! "$cc" -c "$out/gen/$unit.c" -o "$out/$unit-wf.o" 2> "$out/err"; then
+        fail "$unit.c: $(head -1 "$out/err")"
+    elif [ "$(symbols "$out/$unit-wf.o")" != "$(symbols "$out/$unit-clang.o")" ]; then
+        fail "$unit.c: symbols differ from clang's"
+    fi
+done
 "$clang" -std=c17 -c "$here/good.c" -o "$out/good-clang.o"
 want=$(symbols "$out/good-clang.o")
 mkdir "$out/alone" "$out/batch" "$out/stop"
