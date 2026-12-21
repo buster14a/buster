@@ -1,9 +1,40 @@
 # Buster
 
-This is the current compiler, formerly `buster-fast`, with GitHub repository ID
-`1421805693`. The maintained previous implementation is
-[`buster14a/buster-legacy`](https://github.com/buster14a/buster-legacy), repository
-ID `1071732997`. Each project retains its own history, issues and pull requests.
+Buster is an experimental C compiler and ELF linker for Linux x86-64. The
+compiler itself runs on an AVX-512 host, and its performance work targets AMD
+Zen 5. It is under active development. Known gaps include diagnostics for
+invalid programs ([#5564](https://github.com/buster14a/buster/issues/5564)),
+conversions at call boundaries
+([#5557](https://github.com/buster14a/buster/issues/5557),
+[#5669](https://github.com/buster14a/buster/issues/5669)), `_Complex` and
+some builtins and attributes; see the
+[open issues](https://github.com/buster14a/buster/issues).
+
+On one thread of a Ryzen 7 9700X, the 14 December 2026 measurement compiled
+the 9,507,037-byte SQLite amalgamation to an object file in **9.823 ms**
+(0.968 GB/s). Each trial started a fresh process, read its input from the page
+cache and wrote the object to tmpfs. The figure is the median of the medians at
+three code placements, with 25 interleaved pairs at each
+([single-threaded throughput](docs/commands/wavefront.md#single-threaded-throughput)).
+
+A current bug to reproduce in ten minutes:
+[how an unsigned byte became 273](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-call-boundary-2026-12-21).
+
+## What is here
+
+- **The wavefront C compiler**
+  ([#4961](https://github.com/buster14a/buster/issues/4961)):
+  `src/buster/compiler/c_wavefront*.c` and `tools/wavefront/`, built as
+  `buster-wf-cc` and `buster-wf` ([guide](docs/commands/wavefront.md)).
+- **The linker**: `build/compiler link-foreign` and the standalone
+  `build/buster-ld`, a separate executable, with the link representation, the
+  object import, the foreign linker and the executable writer
+  ([design](docs/object-writer-and-linker.md), [driver](docs/commands/driver.md)).
+  `build/compiler` compiles no C since the earlier C compile path was deleted
+  ([#5156](https://github.com/buster14a/buster/issues/5156)). The assembler,
+  disassembler, x86-64 encoder and object writer were deleted too
+  ([#5383](https://github.com/buster14a/buster/issues/5383),
+  [#5396](https://github.com/buster14a/buster/issues/5396)).
 
 Raw benchmark evidence and measurement history live in
 [buster14a/buster-performance](https://github.com/buster14a/buster-performance/tree/main/docs/measurements).
@@ -11,16 +42,13 @@ New logs, captures, receipts and one-off scripts belong there under
 `docs/measurements/`; this repository keeps reusable measurement harnesses
 (under `tools/`), design summaries and evidence links.
 
-A C compiler under development for Linux/x86-64, with its implementation tuned
-for AMD Zen 5. This tree holds both its backend toolkit — the x86-64 encoder,
-semantics, target tables and disassembler, a GNU-syntax assembler, the lane
-base layer, the ELF object writer, the linkers (`link-foreign` and the
-standalone `buster-ld`) and the executable writer — and the wavefront C
-compiler engine ([#4961](https://github.com/buster14a/buster/issues/4961),
-`src/buster/compiler/c_wavefront*.c`, `tools/wavefront/`, built as
-`buster-wf-cc` and `buster-wf`; [guide](docs/commands/wavefront.md)).
-`build/compiler` compiles no C since the earlier C compile path was deleted
-([#5156](https://github.com/buster14a/buster/issues/5156)).
+This repository was formerly `buster-fast` (GitHub repository ID `1421805693`).
+The maintained previous implementation is
+[`buster14a/buster-legacy`](https://github.com/buster14a/buster-legacy)
+(ID `1071732997`). Each project retains its own history, issues and pull
+requests.
+
+## Build
 
 Build on the intended host. `build.sh` builds with CI's toolchain, the official
 Clang, CMake and Ninja releases that `tools/ci/hosted-tools.lock` pins, which it
