@@ -1637,7 +1637,8 @@ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t)
         }
         else
         {
-            if ((t & BUSTER_WF_TY_STRUCT) != 0u)
+            // A function type (STRUCT with VOID, #5598) has GNU C's size and alignment 1, as void has.
+            if ((t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT)
             {
                 const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 wf_ensure_struct_parsed(eng, sid);
@@ -1719,7 +1720,8 @@ static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t)
     }
     else
     {
-        if ((t & BUSTER_WF_TY_STRUCT) != 0u)
+        // A function type (STRUCT with VOID, #5598) has GNU C's size and alignment 1, as void has.
+        if ((t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT)
         {
             const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
             wf_ensure_struct_parsed(eng, sid);
@@ -7632,7 +7634,7 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
         if (kind == WF_TOK_ASSIGN)
         {
             if (lhs_lval && wf_ty_is_bitfield(raw_lty) && wf_val_is_imm(rhs) && !wf_ty_is_float(rty) &&
-                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= 32u)
+                (raw_lty & 3u) <= 2u && wf_ty_bf_off(raw_lty) + wf_ty_bf_width(raw_lty) <= (8u << (raw_lty & 3u)))
             {
                 result = wf_emit_bitfield_store_imm_cold(eng, lhs, rhs, val_reg);
                 done = true;
@@ -16808,7 +16810,7 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
                 wf_fail_cold(eng, "data section capacity exceeded");
             }
         }
-        else if (BUSTER_LIKELY(data_off + 8u <= eng->data_cap))
+        else if (BUSTER_LIKELY(data_off + (end_bit > 64u ? 9u : 8u) <= eng->data_cap))
         {
             uint8_t* const dp = eng->data_sec + data_off;
             uint64_t cur64;
@@ -16816,6 +16818,12 @@ static inline __attribute__((always_inline)) void wf_store_global_int_inline(
             const uint64_t m64 = mask << boff;
             cur64 = (cur64 & ~m64) | (((uint64_t)val << boff) & m64);
             memcpy(dp, &cur64, 8u);
+            if (end_bit > 64u)
+            {
+                // A packed long field starting at bit boff > 0 of its byte ends in the ninth byte (#5558).
+                const uint8_t m8 = (uint8_t)(mask >> (64u - boff));
+                dp[8] = (uint8_t)((dp[8] & (uint8_t)~m8) | ((uint8_t)((uint64_t)val >> (64u - boff)) & m8));
+            }
         }
         else
         {
@@ -23492,6 +23500,11 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                     {
                         ty = wf_make_array_type_cold(eng, ty, dims[di]);
                     }
+                    if (p < stmt_semi && kinds[p] == WF_TOK_LPAREN)
+                    {
+                        // `typedef int Fn(int);` names the function type (#5598), as at file scope.
+                        ty = wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, ty, p, stmt_semi, &p));
+                    }
                     wf_bind_push(eng, tid, wf_bind_sym(WF_SYM_TYPEDEF, ty));
                     wf_set_ty_extra(eng, tid, tex);
                 }
@@ -27214,13 +27227,9 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             }
             if (p < count && kinds[p] == WF_TOK_LPAREN)
             {
-                // Function type typedef `typedef int Fn(int);` -> treat as function/ptr type
-                const uint8_t pd2 = pdepths[p];
-                p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, count, pd2);
-                if (p < count && kinds[p] == WF_TOK_RPAREN)
-                {
-                    p += 1u;
-                }
+                // A function type typedef `typedef int Fn(int);` names the function type (#5598), so `Fn*` is
+                // `int (*)(int)` and a parameter `Fn f` is adjusted to that pointer.
+                ty = wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, ty, p, count, &p));
             }
         }
         if (p < count && kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -28602,9 +28611,9 @@ static uint32_t wf_parse_fn_param_slow_cold(
                 pty = wf_make_array_type_cold(eng, pty, dims[di]);
             }
         }
-        if ((pty & BUSTER_WF_TY_ARRAY) != 0u)
+        if ((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty))
         {
-            pty = wf_ty_decay_array(eng, pty);
+            pty = wf_ty_adjust_param(eng, pty);
         }
         if (p < count && kinds[p] == WF_TOK_KW_ATTRIBUTE)
         {
@@ -28798,9 +28807,9 @@ static uint32_t wf_parse_fn_params_cold(
             const uint8_t sep = kinds[end];
             if (BUSTER_LIKELY((sep == WF_TOK_COMMA || sep == WF_TOK_RPAREN) && (bk != WF_TOK_KW_VOID || stars != 0u)))
             {
-                if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u))
+                if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
                 {
-                    pty = wf_ty_decay_array(eng, pty);
+                    pty = wf_ty_adjust_param(eng, pty);
                 }
                 const bool is_ptr = (pty & BUSTER_WF_TY_PTR_MASK) != 0u;
                 if (!is_ptr && pty != wf_ty_scalar(2u, false))
@@ -29007,9 +29016,9 @@ static uint32_t wf_parse_fnptr_type_cold(
                 ok = false;
                 break;
             }
-            if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u))
+            if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
             {
-                pty = wf_ty_decay_array(eng, pty);
+                pty = wf_ty_adjust_param(eng, pty);
             }
             if (BUSTER_UNLIKELY(nparams >= BUSTER_WF_MAX_PARAMS))
             {

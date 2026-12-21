@@ -553,6 +553,13 @@ compiled them all.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
+  - `packed_bitfield.c` ([#5558](https://github.com/buster14a/buster/issues/5558)): `char`, `short`, `int` and
+    `long` bit-fields of packed structs (`#pragma pack(1)` and `__attribute__((packed))`) whose bits cross the end of
+    their unit, so that they cover one byte more than the unit. `wf_emit_bitfield_load_split_cold` and
+    `wf_emit_bitfield_store_split_cold` access such a field as its first byte and the unit after it, never past its
+    last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
+    static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
+    structs right before a `PROT_NONE` page.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
@@ -876,6 +883,14 @@ compiled them all.
     descriptor (`BUSTER_WF_FN_TYPE_MARK`) with their return type and interned `WfFnSig`; declarator parsers register
     the parameter list, `wf_emit_call_full_cold` reads the signature and return type from the descriptor, and
     `wf_ty_deref_ext` resolves the descriptor's return type. Verified against clang and at every tile target from
+    16 to 80.
+  - `fn_typedef.c` ([#5598](https://github.com/buster14a/buster/issues/5598)): a function typedef (`typedef int
+    F(int);`) names a function type, the direct function pointer word without its pointer level
+    (`wf_ty_is_fn_type`: `STRUCT` and `VOID` with no `ptr_depth`), so `wf_ty_ptr` makes `F*` exactly `int (*)(int)`:
+    `*p` on it is a function designator, as for a spelled pointer, in tables, members and `**p`. A parameter `F f`
+    is adjusted to the pointer (`wf_ty_adjust_param`); the type's size and alignment are 1, as GNU C gives them. A
+    name declared `F f;` is still made an object
+    ([#5740](https://github.com/buster14a/buster/issues/5740)). Verified against clang and at every tile target from
     16 to 80.
   - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
     [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a

@@ -655,6 +655,21 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr_word(uint32_t 
            ((desc_id & 0x7ffu) << BUSTER_WF_TY_ID_SHIFT) | BUSTER_WF_TY_VOID;
 }
 
+// A function type, as a typedef such as `typedef int F(int);` names it (#5598): the function pointer word with no
+// pointer level, so a declarator's `*` (wf_ty_ptr) makes it exactly the direct function pointer `int (*)(int)`, and
+// `F*` and `int (*)(int)` are the same type. Only a typedef binding carries it; a parameter declared with it is
+// adjusted to the pointer (wf_ty_adjust_param).
+static inline __attribute__((always_inline)) bool wf_ty_is_fn_type(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) ==
+           (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT);
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_fn_type_of_fnptr(uint32_t fnptr)
+{
+    return wf_ty_is_fnptr(fnptr) && (fnptr & 3u) == 3u ? (fnptr & ~BUSTER_WF_TY_PTR_MASK) : fnptr;
+}
+
 // The array id of an array or of a pointer to an array (pointer depth one). A pointer to a pointer to an array keeps
 // the id and the marker at depth two and more, but its pointee is a pointer, so it has no array id (#5589).
 static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
@@ -706,6 +721,10 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t depth = ((base & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) + 1u;
         const uint32_t capped = depth > 7u ? 7u : depth;
         result = (base & ~BUSTER_WF_TY_PTR_MASK) | (capped << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if (wf_ty_is_fn_type(base))
+    {
+        result = base | (1u << BUSTER_WF_TY_PTR_SHIFT);
     }
     else if (wf_ty_is_fnptr(base))
     {
