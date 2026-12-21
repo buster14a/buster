@@ -391,6 +391,28 @@ static char* read_trimmed(const char* path)
     return data;
 }
 
+static bool first_line_equals(const char* path, const char* expected)
+{
+    FILE* file = fopen(path, "r");
+    bool equal = false;
+    if (file != NULL)
+    {
+        char buffer[4096];
+        if (fgets(buffer, sizeof(buffer), file) != NULL)
+        {
+            size_t length = strlen(buffer);
+            while (length > 0 && (buffer[length - 1] == '\n' || buffer[length - 1] == '\r'))
+            {
+                length -= 1;
+            }
+            buffer[length] = 0;
+            equal = strcmp(buffer, expected) == 0;
+        }
+        fclose(file);
+    }
+    return equal;
+}
+
 static bool write_bytes(const char* path, const char* data, size_t length)
 {
     FILE* file = fopen(path, "wb");
@@ -763,15 +785,37 @@ static bool verify_bundle_runtime(const char* builds, const char* digest)
     }
     char manifest[4096];
     format_text(manifest, sizeof(manifest), "%s/runtime.sha256", builds);
+    if (!valid)
+    {
+        fputs("campaign: bundle runtime digest is not a SHA-256\n", stderr);
+    }
     if (valid)
     {
         char actual[65];
         valid = hash_file(manifest, actual) && strcmp(actual, digest) == 0;
+        if (!valid)
+        {
+            fputs("campaign: bundle runtime manifest differs from the prepared digest\n", stderr);
+        }
+    }
+    if (valid)
+    {
+        char ownership[4096];
+        format_text(ownership, sizeof(ownership), "%s/provenance/ownership", builds);
+        valid = first_line_equals(ownership, "passed");
+        if (!valid)
+        {
+            fputs("campaign: bundle runtime has no passed unity fixture ownership provenance\n", stderr);
+        }
     }
     if (valid)
     {
         char* arguments[] = { "sha256sum", "--check", "--status", manifest, NULL };
         valid = run_argv(arguments, NULL, NULL, NULL) == 0;
+        if (!valid)
+        {
+            fputs("campaign: bundle runtime changed or is incomplete\n", stderr);
+        }
     }
     return valid;
 }
