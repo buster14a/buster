@@ -1384,7 +1384,10 @@ real operand's conversion or a library call uses, which save and restore them). 
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 
-Integer complex types (`_Complex int`, GNU), integer imaginary constants (`1i`) and imaginary constants in a `#if`
+GNU's `__complex__` and `__complex` alternate spellings of `_Complex` are recognized as the same keyword token in
+`wf_kw_kind_for_eng`, so they compile the supported element types and refuse integer ones identically. Integer complex
+types (`_Complex int`, GNU, and its `__complex__`/`__complex` spelling), integer imaginary constants (`1i`, including
+in unevaluated `sizeof`, `_Alignof`, `_Generic` and `__typeof__` operands) and imaginary constants in a `#if`
 expression fail with a diagnostic. Dormant macro bodies, skipped groups and stringized or unused macro arguments
 still compile. `tests/wavefront/values/check.sh` runs `complex.c` against clang at every tile target and checks the
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
