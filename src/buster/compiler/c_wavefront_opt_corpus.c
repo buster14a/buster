@@ -4,8 +4,10 @@
 //   - SHA-256 of frozen corpus artifacts and normalized object semantics.
 //   - Reads ELF64 ET_REL objects through llvm-objdump -d -r and llvm-readobj -r, resolves all
 //     direct branch targets to semantic instruction ordinals, normalizes instruction spellings
-//     so valid shorter encodings (#5239 short forms, rel8/rel32 jumps) compare equal, and
-//     reports semantic differences by function/instruction.
+//     so valid shorter encodings that preserve all architectural effects (rel8/rel32 jumps,
+//     imm8/imm32 operands, padding NOPs, compressed displacements) compare equal, and reports
+//     semantic differences by function/instruction.  Mnemonic-changing zero idioms are not
+//     collapsed: xor reg,reg writes EFLAGS, while mov $0,reg preserves them.
 //   - Also validates relocation entries, their attachment to instructions, and header/section
 //     bounds independently of the compiler's own ELF writer.
 #pragma once
@@ -1104,101 +1106,6 @@ static bool wf_corpus_norm_imm_token(const char* token, uint32_t width, char* ou
     return ok;
 }
 
-static bool wf_corpus_zero_idiom(const char* norm_mnem, const char* operands, char* out_mnem, size_t mnem_cap,
-                                 char* out_ops, size_t ops_cap)
-{
-    bool zero = false;
-    if (strcmp(norm_mnem, "xorl") == 0 || strcmp(norm_mnem, "xorq") == 0 || strcmp(norm_mnem, "xorb") == 0 ||
-        strcmp(norm_mnem, "xorw") == 0)
-    {
-        const char* const comma = strchr(operands, ',');
-        if (comma != NULL)
-        {
-            char a[64];
-            const size_t al = (size_t)(comma - operands);
-            snprintf(a, sizeof(a), "%.*s", (int)al, operands);
-            wf_corpus_trim_inplace(a);
-            char b[64];
-            snprintf(b, sizeof(b), "%s", comma + 1);
-            wf_corpus_trim_inplace(b);
-            if (strcmp(a, b) == 0)
-            {
-                snprintf(out_mnem, mnem_cap, "zero");
-                snprintf(out_ops, ops_cap, "%s", a);
-                zero = true;
-            }
-        }
-    }
-    else if ((strcmp(norm_mnem, "xorps") == 0 || strcmp(norm_mnem, "pxor") == 0) && strstr(operands, ",") != NULL)
-    {
-        const char* const comma = strchr(operands, ',');
-        char a[64];
-        snprintf(a, sizeof(a), "%.*s", (int)(comma - operands), operands);
-        wf_corpus_trim_inplace(a);
-        char b[64];
-        snprintf(b, sizeof(b), "%s", comma + 1);
-        wf_corpus_trim_inplace(b);
-        if (strcmp(a, b) == 0)
-        {
-            snprintf(out_mnem, mnem_cap, "zero");
-            snprintf(out_ops, ops_cap, "%s", a);
-            zero = true;
-        }
-    }
-    else if (strcmp(norm_mnem, "movl") == 0 || strcmp(norm_mnem, "movq") == 0 || strcmp(norm_mnem, "movb") == 0 ||
-             strcmp(norm_mnem, "movw") == 0)
-    {
-        const char* const comma = strchr(operands, ',');
-        if (comma != NULL)
-        {
-            char a[64];
-            snprintf(a, sizeof(a), "%.*s", (int)(comma - operands), operands);
-            wf_corpus_trim_inplace(a);
-            char b[64];
-            snprintf(b, sizeof(b), "%s", comma + 1);
-            wf_corpus_trim_inplace(b);
-            if (strcmp(a, "$0x0") == 0 && b[0] == '%' && b[1] != '\0')
-            {
-                snprintf(out_mnem, mnem_cap, "zero");
-                snprintf(out_ops, ops_cap, "%s", b);
-                zero = true;
-            }
-        }
-    }
-    else if (strcmp(norm_mnem, "vpxord") == 0 || strcmp(norm_mnem, "vpxorq") == 0 || strcmp(norm_mnem, "vxorps") == 0 ||
-             strcmp(norm_mnem, "vxorpd") == 0)
-    {
-        char parts[3][64];
-        const char* p = operands;
-        uint32_t pi = 0u;
-        bool parts_ok = true;
-        while (pi < 3u && p != NULL)
-        {
-            const char* const comma = strchr(p, ',');
-            const size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
-            if (len >= sizeof(parts[0]))
-            {
-                parts_ok = false;
-            }
-            else
-            {
-                memcpy(parts[pi], p, len);
-                parts[pi][len] = '\0';
-                wf_corpus_trim_inplace(parts[pi]);
-                pi += 1u;
-            }
-            p = comma != NULL ? comma + 1 : NULL;
-        }
-        if (parts_ok && pi == 3u && strcmp(parts[0], parts[1]) == 0 && strcmp(parts[1], parts[2]) == 0)
-        {
-            snprintf(out_mnem, mnem_cap, "zero");
-            snprintf(out_ops, ops_cap, "%s", parts[0]);
-            zero = true;
-        }
-    }
-    return zero;
-}
-
 static void wf_corpus_normalize_operands(const char* operands_in, uint32_t width, char* out,
                                          size_t cap)
 {
@@ -1824,12 +1731,6 @@ static bool wf_corpus_build_obj(const char* obj_path, const char* objdump_bin, c
                                     const uint32_t width = wf_corpus_mnemonic_width(nm);
                                     char ops[256];
                                     wf_corpus_normalize_operands(in->operands, width, ops, sizeof(ops));
-                                    char zm[48], zo[256];
-                                    if (wf_corpus_zero_idiom(nm, ops, zm, sizeof(zm), zo, sizeof(zo)))
-                                    {
-                                        snprintf(nm, sizeof(nm), "%s", zm);
-                                        snprintf(ops, sizeof(ops), "%s", zo);
-                                    }
                                     // Relocations are already sorted by (instruction, type, symbol, addend).
                                     const uint32_t owned_first = rel_count[ii] != 0u ? rel_start[ii] : UINT32_MAX;
                                     const uint32_t owned_count = rel_count[ii];

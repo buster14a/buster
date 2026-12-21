@@ -6,7 +6,7 @@
 //     CRC32C/schema/block/branch-target validation and real branch-distance accounting (#5523 handoff, reused #5650).
 //   - Part 3: #5650's WFEVEX1 synthetic wide-EVEX/T1-T5 fixture and its LLVM MC parity object, read through the
 //     existing #5650 codec and checked by the independent llvm-objdump + llvm-readobj -r semantic checker.
-// Self-test synthesizes failing controls and short-form/rel8/rel32 equivalence pairs so the checker is tested
+// Self-test synthesizes failing controls and imm8/imm32, rel8/rel32 equivalence pairs so the checker is tested
 // without external corpora; corpus modes pin the frozen digests and report counts.
 #define _GNU_SOURCE
 
@@ -35,7 +35,7 @@
 #define BUSTER_WF_CT_SQLITE_SRC_SHA256 "0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d"
 #define BUSTER_WF_CT_PART1_WFO0_SHA256 "8c338bad2d347b6c292d4e5d392695864c2593fef7cc5a19fe54a043389455d7"
 #define BUSTER_WF_CT_PART1_OBJ_SHA256 "6db9ff945c92e94956f4004ecea408b32eddbf9aa6301cfe01005e51f289137a"
-#define BUSTER_WF_CT_PART1_SEM_DIGEST "8f377ad9b2068064afb7da5f1f21887f227eb1d46ad74cc3f916b808af94cdbd"
+#define BUSTER_WF_CT_PART1_SEM_DIGEST "f39a709edf3d3f50d7e1e693e348916138192c5ebe0b7c4b04371f4305c629b5"
 #define BUSTER_WF_CT_PART1_MOPS 295651u
 #define BUSTER_WF_CT_PART1_SYMS 2824u
 #define BUSTER_WF_CT_PART1_RELOCS 3983u
@@ -47,7 +47,7 @@
 #define BUSTER_WF_CT_PART3_TEXT_BYTES 5135u
 #define BUSTER_WF_CT_PART3_INSNS 629u
 #define BUSTER_WF_CT_PART3_RELOCS 14u
-#define BUSTER_WF_CT_PART3_SEM_DIGEST "111be48313b4554b65633122a33f49c7b6228b8e42291131bfce184143558ef4"
+#define BUSTER_WF_CT_PART3_SEM_DIGEST "8b23c054cea1807bf5e9fbcb03c1fc2ce27dffaf883454d1706f094dc68468a4"
 
 typedef struct WfCtPart2Expect WfCtPart2Expect;
 struct WfCtPart2Expect
@@ -1074,16 +1074,29 @@ static bool wf_ct_self_test(const char* clang_bin, const char* objdump_bin, cons
     // External decoder equivalence and failing-control mutations.
     if (ok)
     {
-        static const char* const asm_zero_a =
-            ".text\n.globl f\n.type f,@function\nf:\n  movl $0, %eax\n  jmp .L1\n.L1:\n  ret\n";
-        static const char* const asm_zero_b =
-            ".text\n.globl f\n.type f,@function\nf:\n  xorl %eax, %eax\n  .byte 0xe9\n  .long 0\n  ret\n";
+        // Shorter encodings compare equal only when every architectural effect (including
+        // EFLAGS) is preserved: addl $1 has imm8 (83) and imm32 (81) forms, and jmp has rel8/rel32.
+        static const char* const asm_short_a =
+            ".text\n.globl f\n.type f,@function\nf:\n  addl $1, %eax\n  jmp .L1\n.L1:\n  ret\n";
+        static const char* const asm_short_b =
+            ".text\n.globl f\n.type f,@function\nf:\n  .byte 0x81, 0xc0\n  .long 1\n  .byte 0xe9\n"
+            "  .long 0\n  ret\n";
+        // XOR writes EFLAGS while MOV $0 preserves them; a later JE observes the difference.
+        static const char* const asm_zero_xor =
+            ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %edi\n  xorl %eax, %eax\n  je .L1\n"
+            "  movl $1, %eax\n.L1:\n  ret\n";
+        static const char* const asm_zero_mov =
+            ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %edi\n  movl $0, %eax\n  je .L1\n"
+            "  movl $1, %eax\n.L1:\n  ret\n";
+        // The short/long addl before leaq shifts the relocation byte offset (6 vs 9) while keeping
+        // it on the same semantic instruction ordinal.
         static const char* const asm_rel_a =
-            ".text\n.globl f\n.type f,@function\nf:\n  leaq sym(%rip), %rax\n  movl $0, %eax\n  ret\n";
+            ".text\n.globl f\n.type f,@function\nf:\n  addl $1, %eax\n  leaq sym(%rip), %rax\n  ret\n";
         static const char* const asm_rel_b =
-            ".text\n.globl f\n.type f,@function\nf:\n  leaq sym(%rip), %rax\n  xorl %eax, %eax\n  ret\n";
+            ".text\n.globl f\n.type f,@function\nf:\n  .byte 0x81, 0xc0\n  .long 1\n"
+            "  leaq sym(%rip), %rax\n  ret\n";
         static const char* const asm_rel_off =
-            ".text\n.globl f\n.type f,@function\nf:\n  leaq sym+4(%rip), %rax\n  movl $0, %eax\n  ret\n";
+            ".text\n.globl f\n.type f,@function\nf:\n  addl $1, %eax\n  leaq sym+4(%rip), %rax\n  ret\n";
         static const char* const asm_pad_a =
             ".text\n.globl f\n.type f,@function\nf:\n  movl $1, %eax\n  ret\n";
         static const char* const asm_pad_b =
@@ -1092,8 +1105,10 @@ static bool wf_ct_self_test(const char* clang_bin, const char* objdump_bin, cons
             ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %eax\n  je .L2\n  movl $1, %eax\n.L2:\n  ret\n";
         static const char* const asm_branch_b =
             ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %eax\n  je .L2\n.L2:\n  ret\n";
-        if (!wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "eq_short", asm_zero_a, asm_zero_b, true,
-                                    err, err_cap) ||
+        if (!wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "eq_short", asm_short_a, asm_short_b,
+                                    true, err, err_cap) ||
+            !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "bad_zero_flags", asm_zero_xor,
+                                    asm_zero_mov, false, err, err_cap) ||
             !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "eq_reloc", asm_rel_a, asm_rel_b, true,
                                     err, err_cap) ||
             !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "bad_reloc", asm_rel_a, asm_rel_off,
@@ -1124,7 +1139,8 @@ static bool wf_ct_self_test(const char* clang_bin, const char* objdump_bin, cons
     if (ok && !quiet)
     {
         printf("[self-test] PASS: SHA-256/CRC32C, WFO0/WFMOP1 codecs and corruption controls, "
-               "short-form/rel8/rel32 equivalence, relocation-offset independence, padding, wrong-target/wrong-addend "
+               "imm8/imm32 and rel8/rel32 equivalence, xor/mov flag-semantics rejection, "
+               "relocation-offset independence, padding, wrong-target/wrong-addend "
                "and byte-mutation controls\n");
     }
     return ok;

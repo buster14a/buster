@@ -20,7 +20,7 @@ wf --dump-mops sqlite3.wfo0 \
 | Artifact | Size | Counts | SHA-256 / semantic digest |
 | --- | ---: | --- | --- |
 | `sqlite3.wfo0` (`WFO0`+`MOP1`, CRC32C) | `2,568,422 B` | `295,651` mops, `2,824` syms, `49,078` str, `3,983` text relocs, `1,115,504 B` text | `8c338bad2d347b6c292d4e5d392695864c2593fef7cc5a19fe54a043389455d7` |
-| `sqlite3.o` | `1,576,896 B` | `265,055` decoded insns, `40,540` branches, `3,983` text relocs | object `6db9ff945c92e94956f4004ecea408b32eddbf9aa6301cfe01005e51f289137a`; semantic `8f377ad9b2068064afb7da5f1f21887f227eb1d46ad74cc3f916b808af94cdbd` |
+| `sqlite3.o` | `1,576,896 B` | `265,055` decoded insns, `40,540` branches, `3,983` text relocs | object `6db9ff945c92e94956f4004ecea408b32eddbf9aa6301cfe01005e51f289137a`; semantic `f39a709edf3d3f50d7e1e693e348916138192c5ebe0b7c4b04371f4305c629b5` |
 
 External decoder: `llvm-objdump -d -r` and `llvm-readobj -r` verify 100% of the object; direct branch
 targets resolve to instruction boundaries; `.text` inline jump-table data is identified and its entries are
@@ -54,8 +54,9 @@ clang -c -target x86_64-unknown-linux-gnu -march=znver5 -x assembler synthetic.s
 `WFEVEX1`: `629` insns, `3` syms, `10,164 B`, SHA-256
 `8868b05f4eb63a6b3261ab207f153d120101b0ca2b849c0ee00cc4851be9b6a8`.  Decoded candidate and LLVM MC
 oracle: `5,135 B` `.text`, `629` insns, `14` `.rela.text` entries, semantic digest
-`111be48313b4554b65633122a33f49c7b6228b8e42291131bfce184143558ef4` (byte-identical `.text`/RELAs; the
-semantic checker accepts valid shorter encodings too).
+`8b23c054cea1807bf5e9fbcb03c1fc2ce27dffaf883454d1706f094dc68468a4` (byte-identical `.text`/RELAs; the
+semantic checker accepts valid shorter encodings that preserve all architectural effects, including EFLAGS,
+but keeps mnemonic-changing zero idioms such as `xor reg,reg` vs `mov $0,reg` distinct).
 
 ## Commands
 
