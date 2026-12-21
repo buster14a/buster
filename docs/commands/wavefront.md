@@ -1712,7 +1712,9 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       back (dropping them from the record makes `d_2.c` and `d_3.c` differ);
     - `c_*`: a block that ends inside a conditional header's run, so `cond_ran_mask` is set at the
       capture. This only exercises the path: a header's rows read the same in every run of a batch,
-      so a missed row changes no object.
+      so a missed row changes no object;
+    - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
+      fresh, restored or sticky preamble unit, matching the unit compiled alone.
   - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
     a full store. `-include` turns the pool off.
 
