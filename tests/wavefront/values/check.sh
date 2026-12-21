@@ -128,6 +128,8 @@
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# builtins.c checks the supported ordinary builtins still compile and run, while unknown __builtin_* calls are refused
+# with a diagnostic naming the builtin and no object (#5565).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
@@ -212,6 +214,7 @@ atomic_layout
 atomic_rmw
 bitfield_promote
 bool_conversion
+builtins
 brace_depth
 enum_scope
 enum_type
@@ -444,6 +447,57 @@ if ! "$cc" -c -w "$out/predefines_absent.c" -o "$out/predefines_absent.o"; then
     echo "predefines: an unsupported compiler-capability macro is defined"
     bad=$((bad + 1))
 fi
+# Unknown ordinary __builtin_* names (#5565): every undeclared one is refused with its own diagnostic and no object
+# instead of compiling to an undefined call. Supported builtins stay accepted (builtins.c, prefetch.c), and an unused
+# macro body, skipped group, stringized name or explicitly declared user function named __builtin_* still compiles.
+cat > "$out/unknown_builtin_ok.c" <<'EOF'
+#define DORMANT_BUILTIN __builtin_constant_p(1)
+#if 0
+int skipped_builtin = __builtin_constant_p(1);
+#endif
+#define STRINGIZE(x) #x
+static const char* builtin_spelled = STRINGIZE(__builtin_constant_p(1));
+static const char* builtin_literal = "__builtin_constant_p";
+int __builtin_declared_extra(int x) { return x + 1; }
+int call_declared_extra(int x) { return __builtin_declared_extra(x); }
+int unknown_builtin_ok(void) { return (builtin_spelled != 0) + (builtin_literal != 0) + call_declared_extra(2); }
+EOF
+if ! "$cc" -c -w "$out/unknown_builtin_ok.c" -o "$out/unknown_builtin_ok.o"; then
+    echo "unknown_builtin: dormant or declared __builtin_* names must still compile"
+    bad=$((bad + 1))
+fi
+while IFS='|' read -r name body; do
+    printf '%s\n' "$body" > "$out/unknown_builtin.c"
+    rm -f "$out/unknown_builtin.o"
+    status=0
+    "$cc" -c -w "$out/unknown_builtin.c" -o "$out/unknown_builtin.o" > "$out/unknown_builtin.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/unknown_builtin.o" ] ||
+       ! grep -q "unknown builtin" "$out/unknown_builtin.txt" ||
+       ! grep -qF "'$name'" "$out/unknown_builtin.txt"; then
+        echo "unknown_builtin: $name was not refused with its diagnostic and no object (exit $status)"
+        cat "$out/unknown_builtin.txt"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+__builtin_constant_p|int f(int x) { return __builtin_constant_p(x); }
+__builtin_constant_p|int gi = __builtin_constant_p(1);
+__builtin_constant_p|int f(void) { return sizeof(__builtin_constant_p(1)); }
+__builtin_constant_p|double gd = __builtin_constant_p(1);
+__builtin_alloca|int f(int x) { char *p = __builtin_alloca(x); return p != 0; }
+__builtin_types_compatible_p|int f(void) { return __builtin_types_compatible_p(int, long); }
+__builtin_choose_expr|int f(int x) { return __builtin_choose_expr(1, x, 0); }
+__builtin_add_overflow|int f(int x) { int r; return __builtin_add_overflow(x, 1, &r); }
+__builtin_clzl|int f(unsigned long x) { return __builtin_clzl(x); }
+__builtin_memcpy|void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }
+__builtin_signbit|int f(double x) { return __builtin_signbit(x); }
+__builtin_abs|int f(int x) { return __builtin_abs(x); }
+__builtin_printf|int f(void) { return __builtin_printf("x"); }
+__builtin_expect_with_probability|int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }
+__builtin_ia32_pause|void f(void) { __builtin_ia32_pause(); }
+__builtin_not_a_real_builtin|int f(int x) { return __builtin_not_a_real_builtin(x); }
+__builtin_not_a_real_builtin|void f(void) { (void)__builtin_not_a_real_builtin; }
+__builtin_not_a_real_builtin|int f(void) { int (*p)(void) = __builtin_not_a_real_builtin; return p != 0; }
+UNITS
 # 8-byte float and double vector divides load MOVQ and must not evaluate the absent upper lanes as 0/0: check
 # MXCSR exception flags with FE_INVALID unmasked around each actual divide.
 cat > "$out/vector_div_fenv.c" <<'EOF'
