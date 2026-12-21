@@ -10532,11 +10532,26 @@ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz
     else if (nbytes64 < (uint64_t)BUSTER_WF_ZERO_REP_THRESHOLD)
     {
         const uint32_t nbytes = (uint32_t)nbytes64;
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
-        for (uint32_t zo = 0u; zo < nbytes; zo += 8u)
+        if (nbytes >= 16u)
         {
+            // xorps xmm15, xmm15, then a movups store per 16 bytes; a multiple of 8 that is not one of 16 ends with a
+            // store overlapping the one before it (#5287).
+            wf_emit_raw_u32(eng, UINT32_C(0xFF570F45), 4u);
+            for (uint32_t zo = 0u; zo + 16u < nbytes; zo += 16u)
+            {
+                wf_maybe_flush_mops(eng);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVUPS_STORE, 2u, BUSTER_WF_XMM_SCRATCH, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+            }
             wf_maybe_flush_mops(eng);
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVUPS_STORE, 2u, BUSTER_WF_XMM_SCRATCH, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)(nbytes - 16u)));
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+            for (uint32_t zo = 0u; zo < nbytes; zo += 8u)
+            {
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
+            }
         }
     }
     else if (slot_off >= 0 || (int64_t)slot_off + (int64_t)nbytes64 > 0)

@@ -28,7 +28,7 @@ enum WfEncFmt
     WF_FMT_MEM_DS = 2,
     WF_FMT_CTRL = 3,    // Branch-free RET / LEAVE_RET / JMP / CALL / JCC!
     WF_FMT_PUSHPOP = 4, // Branch-free PUSH_R / POP_R!
-    WF_FMT_0F_DS = 5,   // Guarded via bit 7: IMUL_RR / LOAD_DISP8/16 / MOVZX / MOVSX!
+    WF_FMT_0F_DS = 5,   // Guarded via bit 7: IMUL_RR / LOAD_DISP8/16 / MOVZX / MOVSX / MOVUPS!
     WF_FMT_RARE = 6,    // Truly rare formats (bit 7 == 1 -> single vpmovmskb guard)!
 };
 
@@ -58,7 +58,7 @@ static const uint8_t wf_enc_lwfmt[64] __attribute__((aligned(64))) = {
     [WF_MOP_STORE_DISP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),  [WF_MOP_STORE_DISP8] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
     [WF_MOP_STORE_DISP16] = BUSTER_WF_LF(8, WF_FMT_RARE),  [WF_MOP_LEA_DISP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
     [WF_MOP_LEA_RIP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),     [WF_MOP_LOAD_RIP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
-    [WF_MOP_STORE_RIP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),   [WF_MOP_ADD_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
+    [WF_MOP_MOVUPS_STORE] = BUSTER_WF_LF(8, WF_FMT_0F_DS), [WF_MOP_ADD_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
     [WF_MOP_SUB_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),     [WF_MOP_AND_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
     [WF_MOP_OR_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),      [WF_MOP_XOR_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
     [WF_MOP_CMP_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),     [WF_MOP_CDQ_IDIV] = BUSTER_WF_LF(5, WF_FMT_RARE),
@@ -103,7 +103,7 @@ static const uint8_t wf_enc_op0[64] __attribute__((aligned(64))) = {
     [WF_MOP_XOR_RI] = 0x81,       [WF_MOP_CMP_RI] = 0x81,       [WF_MOP_LOAD_DISP] = 0x8B,    [WF_MOP_LOAD_DISP8U] = 0xB6,
     [WF_MOP_LOAD_DISP8S] = 0xBE,  [WF_MOP_LOAD_DISP16U] = 0xB7, [WF_MOP_LOAD_DISP16S] = 0xBF, [WF_MOP_LOAD_DISP32S] = 0x63,
     [WF_MOP_STORE_DISP] = 0x89,   [WF_MOP_STORE_DISP8] = 0x88,  [WF_MOP_STORE_DISP16] = 0x89, [WF_MOP_LEA_DISP] = 0x8D,
-    [WF_MOP_LEA_RIP] = 0x8D,      [WF_MOP_LOAD_RIP] = 0x8B,     [WF_MOP_STORE_RIP] = 0x89,    [WF_MOP_ADD_MEM] = 0x03,
+    [WF_MOP_LEA_RIP] = 0x8D,      [WF_MOP_LOAD_RIP] = 0x8B,     [WF_MOP_MOVUPS_STORE] = 0x11, [WF_MOP_ADD_MEM] = 0x03,
     [WF_MOP_SUB_MEM] = 0x2B,      [WF_MOP_AND_MEM] = 0x23,      [WF_MOP_OR_MEM] = 0x0B,       [WF_MOP_XOR_MEM] = 0x33,
     [WF_MOP_CMP_MEM] = 0x3B,      [WF_MOP_JCC_REL32] = 0x0F,    [WF_MOP_JMP_REL32] = 0xE9,    [WF_MOP_CALL_REL32] = 0xE8,
     [WF_MOP_CALL_REG] = 0xFF,     [WF_MOP_MOVSXD_RR] = 0x63,    [WF_MOP_LEA_SIB] = 0x8D,      [WF_MOP_ADD_MI8] = 0x83,
@@ -122,7 +122,7 @@ static const uint8_t wf_enc_op1[64] __attribute__((aligned(64))) = {
     [WF_MOP_CMP_RI] = 0xF8,       [WF_MOP_LOAD_DISP] = 0x80,    [WF_MOP_LOAD_DISP8U] = 0x80,  [WF_MOP_LOAD_DISP8S] = 0x80,
     [WF_MOP_LOAD_DISP16U] = 0x80, [WF_MOP_LOAD_DISP16S] = 0x80, [WF_MOP_LOAD_DISP32S] = 0x80, [WF_MOP_STORE_DISP] = 0x80,
     [WF_MOP_STORE_DISP8] = 0x80,  [WF_MOP_STORE_DISP16] = 0x80, [WF_MOP_LEA_DISP] = 0x80,     [WF_MOP_LEA_RIP] = 0x05,
-    [WF_MOP_LOAD_RIP] = 0x05,     [WF_MOP_STORE_RIP] = 0x05,    [WF_MOP_ADD_MEM] = 0x80,      [WF_MOP_SUB_MEM] = 0x80,
+    [WF_MOP_LOAD_RIP] = 0x05,     [WF_MOP_MOVUPS_STORE] = 0x80, [WF_MOP_ADD_MEM] = 0x80,      [WF_MOP_SUB_MEM] = 0x80,
     [WF_MOP_AND_MEM] = 0x80,      [WF_MOP_OR_MEM] = 0x80,       [WF_MOP_XOR_MEM] = 0x80,      [WF_MOP_CMP_MEM] = 0x80,
     [WF_MOP_JCC_REL32] = 0x80,    [WF_MOP_CALL_REG] = 0xD0,     [WF_MOP_MOVSXD_RR] = 0xC0,    [WF_MOP_LEA_SIB] = 0x44,
     [WF_MOP_ADD_MI8] = 0x80,      [WF_MOP_MOVZX8_RR] = 0xC0,    [WF_MOP_MOVSX8_RR] = 0xC0,    [WF_MOP_MOVZX16_RR] = 0xC0,
@@ -166,6 +166,7 @@ static const uint8_t wf_enc_flags[64] __attribute__((aligned(64))) = {
     [WF_MOP_STORE_DISP8] = WF_EF_MEM_DISP | WF_EF_SIB_OP | WF_EF_BYTE_DST,
     [WF_MOP_STORE_DISP16] = WF_EF_MEM_DISP | WF_EF_SIB_OP | WF_EF_NO_DROP_REX,
     [WF_MOP_LEA_DISP] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
+    [WF_MOP_MOVUPS_STORE] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
     [WF_MOP_ADD_MEM] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
     [WF_MOP_SUB_MEM] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
     [WF_MOP_AND_MEM] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
@@ -486,6 +487,7 @@ static uint32_t wf_encode_flush_sib_cold(
         {
             const uint32_t mpos = ((op == WF_MOP_LOAD_DISP8U || op == WF_MOP_LOAD_DISP8S ||
                                     op == WF_MOP_LOAD_DISP16U || op == WF_MOP_LOAD_DISP16S ||
+                                    op == WF_MOP_MOVUPS_STORE ||
                                     op == WF_MOP_STORE_DISP16) ? 3u : 2u) - drop_rex;
             const uint32_t pre = mpos + 1u;
             memcpy(text_base + text_pos, insn, pre);

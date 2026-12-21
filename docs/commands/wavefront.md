@@ -655,6 +655,9 @@ compiled them all.
     partial and designated initializers, string-array and struct-array initializers, and deep expressions
     preserving live `wf_sreg[]` registers across large compound literals and GNU statement-expressions.
     Verified against clang and at every tile target from 16 to 80.
+  - `agg_copy.c` (#5287): aggregate copies of 8 to 72 bytes at every copy site (assignment through pointers and
+    locals, initializers, array elements, by-value arguments in registers and on the stack, returns, `__int128`,
+    `long double`) and zeroing of 8 to 504 bytes, with guard bytes around each destination.
   - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
     ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
     function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
@@ -1087,6 +1090,23 @@ assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does t
 `wf_fail_file_scope_asm_cold`; neither writes an object. Existing template lowering is unchanged, and
 `tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `cpuid` with in-out operands and `addl`, plus both
 file-scope spellings, while the GNU/strict keyword fixtures and the musl gate keep the supported forms.
+
+## Aggregate zeroing through xmm15, copies through r11 (#5287)
+
+Zeroing of 16 to 504 bytes (`wf_emit_zero_slot_cold`) is `xorps xmm15, xmm15` and one SSE2 `movups` store per 16
+bytes, the last ending at the slot's end; 512 bytes and more keep `rep stosq`. `movups` is baseline x86-64 (no ISA
+flag); `xmm15` is caller-saved and the engine's floating-point code uses `xmm0`..`xmm7` only. The store is
+`WF_MOP_MOVUPS_STORE` in the encoder's `0F_DS` format (`REX 0F 11 ModRM disp`, with its disp8 and disp0 narrowing and
+the SIB fallback). Copies of 9 to 64 bytes (`wf_emit_rep_movsb_cold`) are 8-byte moves through `r11`, a 4-byte
+remainder moved alone and any other as an 8-byte move ending at the size; an `[rsp+disp]` operand (stack arguments)
+is raw bytes. A copy whose destination starts inside its source on the same base, or with an overlapping remainder
+ends inside it, and copies past 64 bytes keep `rep movsb`.
+
+Copies stay out of `xmm15`: the engine writes most aggregates field by field with 8-byte stores, and on Zen 5 a
+16-byte load spanning two of them doesn't forward. `radbin --rdi raddbg` (one thread, radbin built by the engine) ran
+16.4% slower with `movups` copies of 16 to 64 bytes, with `ls_bad_status2.stli_other` up from 53 M to 137 M; with these
+8-byte copies and `movups` zeroing it ran 5.7% faster than before (9700X, buster-performance
+`wavefront-5287-zero-copy-2026-12-21`).
 
 ## Unsupported complex types (#5562)
 

@@ -973,7 +973,7 @@ enum WfMopOp
     WF_MOP_LEA_DISP = 39,
     WF_MOP_LEA_RIP = 40,
     WF_MOP_LOAD_RIP = 41,
-    WF_MOP_STORE_RIP = 42,
+    WF_MOP_MOVUPS_STORE = 42, // movups [base+disp], xmmD (0F 11; dst = the xmm register, sz = 2; #5287)
     WF_MOP_ADD_MEM = 43,
     WF_MOP_SUB_MEM = 44,
     WF_MOP_AND_MEM = 45,

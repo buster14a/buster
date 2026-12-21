@@ -86,6 +86,69 @@ static inline WfVal wf_pack_or_emit_i64(WfEngine* eng, uint32_t ty, uint64_t val
     return result;
 }
 
+// Aggregate zeroing of 16 bytes or more stores xmm15 with SSE2 movups (#5287): baseline x86-64, caller-saved in the SysV
+// ABI, and never used by the engine's floating-point code (xmm0..xmm7), so it holds nothing across these sequences.
+#define BUSTER_WF_XMM_SCRATCH 15u
+// Largest copy done with 8-byte moves through r11; longer ones keep rep movsb (#5287).
+#define BUSTER_WF_GP_COPY_MAX 64u
+
+// mov r11/r11d, [base+disp] or mov [base+disp], r11/r11d (size_log2 3 or 2). An RSP base (stack arguments) is two raw
+// mops, REX 89/8B ModRM SIB then the displacement, as wf_call_emit_stack_args_cold's stores avoid the encoder's km_sib
+// fallback; the caller leaves room in the mop ring.
+static inline __attribute__((always_inline)) void wf_emit_r11_mem(WfEngine* eng, bool is_store, uint32_t size_log2, uint8_t base, int32_t disp)
+{
+    if (base == WF_REG_RSP)
+    {
+        const bool d8 = disp >= -128 && disp <= 127;
+        const uint32_t w0 = (size_log2 == 3u ? 0x4Cu : 0x44u) | ((is_store ? 0x89u : 0x8Bu) << 8) | ((d8 ? 0x5Cu : 0x9Cu) << 16) | (0x24u << 24);
+        const uint32_t mc = eng->mop_count;
+        wf_store_mop32(eng, mc, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w0);
+        wf_store_mop32(eng, mc + 1u, ((d8 ? 1u : 4u) << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), d8 ? (uint32_t)(uint8_t)disp : (uint32_t)disp);
+        eng->mop_count = mc + 2u;
+    }
+    else
+    {
+        const uint32_t op = is_store ? WF_MOP_STORE_DISP : WF_MOP_LOAD_DISP;
+        wf_emit_mop_fast(eng, wf_mop_pack(op, size_log2, WF_REG_R11, base, 0u, 0u, disp));
+    }
+}
+
+// Copies of 9..64 bytes that wf_emit_rep_movsb_cold's 12/16/24/32-byte path leaves out (other sizes, an [rsp+disp]
+// operand) as 8-byte moves through r11 (#5287): a 4-byte remainder moves alone, any other as an 8-byte move ending at
+// nbytes that overlaps the one before it. GP loads of the source's own 8-byte stores forward on Zen 5, where a 16-byte
+// movups load spanning two of them does not (radbin --rdi raddbg ran 16% slower with movups copies, 5% faster than
+// rep movsb with these). On one base, the destination may not start inside the source (a forward copy would read what
+// it wrote) nor, with an overlapping remainder, end inside it. Returns false, emitting nothing, for a copy it leaves to
+// rep movsb.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_emit_copy_gp_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_disp, uint8_t src_base, int32_t src_disp, uint32_t nbytes)
+{
+    const uint32_t rem = nbytes & 7u;
+    const uint64_t gap = (uint64_t)((int64_t)dst_disp - (int64_t)src_disp);
+    const bool ahead = gap - 1u < (uint64_t)nbytes - 1u;
+    const bool behind = gap + nbytes - 1u < (uint64_t)nbytes - 1u && rem != 0u && rem != 4u;
+    const bool ok = nbytes - 9u < BUSTER_WF_GP_COPY_MAX - 8u && dst_base != WF_REG_R11 && src_base != WF_REG_R11 &&
+                    (dst_base != src_base || !(ahead || behind));
+    if (ok)
+    {
+        wf_maybe_flush_mops(eng);
+        uint32_t off = 0u;
+        for (; off + 8u <= nbytes; off += 8u)
+        {
+            wf_emit_r11_mem(eng, false, 3u, src_base, src_disp + (int32_t)off);
+            wf_emit_r11_mem(eng, true, 3u, dst_base, dst_disp + (int32_t)off);
+        }
+        if (rem != 0u)
+        {
+            const int32_t tail = rem == 4u ? (int32_t)off : (int32_t)nbytes - 8;
+            const uint32_t tail_log2 = rem == 4u ? 2u : 3u;
+            wf_emit_r11_mem(eng, false, tail_log2, src_base, src_disp + tail);
+            wf_emit_r11_mem(eng, true, tail_log2, dst_base, dst_disp + tail);
+        }
+    }
+    return ok;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_rep_movsb_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_disp, uint8_t src_base, int32_t src_disp, uint32_t nbytes)
 {
@@ -120,7 +183,7 @@ static void wf_emit_rep_movsb_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_
                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_R11, dst_base, 0u, 0u, dst_disp + (int32_t)off));
                 }
             }
-            else
+            else if (!wf_emit_copy_gp_cold(eng, dst_base, dst_disp, src_base, src_disp, nbytes))
             {
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RDI, 0u, 0u, 0u, 0));
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RSI, 0u, 0u, 0u, 0));
