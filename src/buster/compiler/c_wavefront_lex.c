@@ -4648,7 +4648,7 @@ static uint64_t wf_scan_char_cold(WfEngine* eng, const uint8_t* src, uint64_t po
 // The prefixed character constant whose quote is at src[pos], for a caller that stores an INT token: stores its value
 // to *out_val, or, for an INT64 (wf_char_const_tok_cold), its pool entry with bit 31 set, and returns the offset past
 // its closing quote. Its prefix starts at src[start], and src_off is where it may be spelled in eng->src (#5448).
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_TAIL_COLD_OZ
 static uint64_t wf_char_tok_tagged_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val, uint64_t start, uint32_t src_off)
 {
     const WfCharConst cc = wf_char_const_cold(eng, src, pos, len);

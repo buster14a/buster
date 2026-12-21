@@ -5352,6 +5352,25 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
 
 #include <buster/compiler/c_wavefront_c17_cold.c>
 
+// Keep the code sections in their established link order: the compiler may emit a function of
+// .text.wf_cold_tail before the hot sections, which would otherwise pull the tail section ahead of them.
+__asm__(
+    ".pushsection .text.wf_warm_fe,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_cold,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_warm_be,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_hot_enc,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_hot_fe,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_cold_tail,\"ax\",@progbits\n"
+    ".popsection\n"
+);
+
 // The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
 // spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
 // the function; the object and its array type are cached across inner block scopes so every use names the same array.
