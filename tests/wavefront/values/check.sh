@@ -206,6 +206,11 @@
 # vector_divmod.c covers ordinary integer GCC/clang vector division and remainder (#5573): signed and unsigned
 # byte, short, int, long, long long lanes at 8, 16, 32 and 64 bytes, vector by vector, scalar on both sides,
 # compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
+# vector_arith.c covers the rest of the supported ordinary vector arithmetic slice (#5573): integer + - * / % & | ^,
+# scalar and per-lane shifts, unary - and ~, comparisons, compound assignments and scalar broadcasts at 8, 16, 32 and
+# 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
+# comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
+# range, nonzero divisors, shift counts below the lane width).
 # float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
 # NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
 # compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
@@ -226,10 +231,10 @@
 # real operands and their +0 imaginary parts, static folding and integer constant expressions), + - * / with complex
 # and real operands (two complex operands multiply and divide through libgcc's __mul?c3/__div?c3 as clang -O0 does,
 # Annex G infinities included), == and !=, unary operators, conversions, conditions, compound assignment and static,
-# automatic and braced initializers. __STDC_NO_COMPLEX__ stays undefined; integer imaginary constants, _Complex with
-# an integer type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a
-# diagnostic and no object, while dormant macro bodies, skipped groups and stringized and unused macro arguments
-# compile.
+# automatic and braced initializers. __STDC_NO_COMPLEX__ stays undefined; integer imaginary constants (including in
+# unevaluated sizeof/_Alignof/_Generic/__typeof__ operands), _Complex or GNU __complex__/__complex with an integer
+# type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a diagnostic and
+# no object, while dormant macro bodies, skipped groups and stringized and unused macro arguments compile.
 # predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines, the long-double
 # __LDBL_*/__DECIMAL_DIG__/__SIZEOF_FLOAT128__ and <float.h> LDBL_* values, types and spellings, the x86-64 target,
 # atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
@@ -362,6 +367,7 @@ uint_fold
 unity
 unity_grow
 va_opt
+vector_arith
 vector_div
 vector_divmod
 vector_mul
@@ -447,6 +453,7 @@ two_phase
 unity
 va_opt
 zero_fill
+vector_arith
 vector_div
 vector_divmod
 vector_mul
@@ -603,28 +610,43 @@ if [ -f "$out/vector_div-wf.o" ] &&
     cat "$out/vector_div_fenv.txt" 2> /dev/null || true
     bad=$((bad + 1))
 fi
-# Unsupported vector element types for `/`, `%`, `/=` and `%=` are refused with a diagnostic. clang accepts the
-# __int128 cases and long double `/` and `/=`; it rejects floating-point `%` as C does.
+# Unsupported vector element types for `/`, `%`, `/=` and `%=` are refused with a diagnostic, as are wider-lane
+# (`__int128`, long double, `__float128`) shifts and comparisons (including comparison result type inference in
+# `sizeof`). clang accepts the __int128 cases, long double divisions and long double/__float128 comparisons; it rejects
+# floating-point `%` and long double/__float128 shifts as C does.
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a / b; }\n' > "$out/vd_i128_div.c"
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_rem(V1i a, V1i b) { return a %% b; }\n' > "$out/vd_i128_rem.c"
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a /= b; return a; }\n' > "$out/vd_i128_div_assign.c"
 printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_assign(V1i a, V1i b) { a %%= b; return a; }\n' > "$out/vd_i128_rem_assign.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, int s) { return a << s; }\n' > "$out/vd_i128_shl.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a >> b; }\n' > "$out/vd_i128_shr_vec.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a < b; }\n' > "$out/vd_i128_lt.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nV1i vd_bin(V1i a, V1i b) { return a == b; }\n' > "$out/vd_i128_eq.c"
+printf 'typedef __int128 V1i __attribute__((vector_size(16)));\nint vd_bin(V1i a, V1i b) { return (int)sizeof(a < b); }\n' > "$out/vd_i128_sizeof_lt.c"
 printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, V1ld b) { return a / b; }\n' > "$out/vd_ld_div.c"
 printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_assign(V1ld a, V1ld b) { a /= b; return a; }\n' > "$out/vd_ld_div_assign.c"
 printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_rem(V1ld a, V1ld b) { return a %% b; }\n' > "$out/vd_ld_rem.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, V1ld b) { return a < b; }\n' > "$out/vd_ld_lt.c"
+printf 'typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, int s) { return a << s; }\n' > "$out/vd_ld_shl.c"
+printf 'typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, V1q b) { return a < b; }\n' > "$out/vd_q_lt.c"
+printf 'typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, int s) { return a << s; }\n' > "$out/vd_q_shl.c"
 printf 'typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a %% b; }\n' > "$out/vd_float_rem.c"
-for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_assign ld_rem float_rem; do
+for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign i128_shl i128_shr_vec i128_lt i128_eq i128_sizeof_lt ld_div ld_div_assign ld_rem ld_lt ld_shl q_lt q_shl float_rem; do
     vd_clang_ok=1
     vd_diag="vector division of this element type is not supported"
     case "$vd_case" in
         i128_rem) vd_diag="vector remainder of this element type is not supported" ;;
         i128_rem_assign) vd_diag="vector remainder of this element type is not supported" ;;
+        i128_shl | i128_shr_vec | ld_shl | q_shl) vd_diag="vector shift of this element type is not supported" ;;
+        i128_lt | i128_eq | i128_sizeof_lt | ld_lt | q_lt) vd_diag="vector comparison of this element type is not supported" ;;
         ld_div_assign) vd_clang_ok=1 ;;
-        ld_rem | float_rem) vd_clang_ok=0 ;;
     esac
     case "$vd_case" in
         ld_rem) vd_diag="vector remainder of this element type is not supported" ;;
         float_rem) vd_diag="vector remainder of floating-point element type is not supported" ;;
+    esac
+    case "$vd_case" in
+        ld_shl | q_shl | ld_rem | float_rem) vd_clang_ok=0 ;;
     esac
     if [ "$vd_clang_ok" -eq 1 ] &&
        ! "$clang" -w -c "$out/vd_$vd_case.c" -o "$out/vd_$vd_case-clang.o" 2> /dev/null; then
@@ -1950,9 +1972,9 @@ asm_refuse asm_syscall_plain_r 'long f(long n, long x) { long r; __asm__ volatil
 asm_refuse asm_cpuid_three 'unsigned f(void) { unsigned a, b, c; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c) : "a"(0u) : "rdx"); return a ^ b ^ c; }' 'cpuid'
 asm_refuse asm_pause_operand 'void f(int x) { __asm__ volatile("pause" : : "r"(x)); }' 'pause'
 # Complex types (#5562): __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; complex.c checks the values.
-# Integer imaginary constants, _Complex with an integer type, imaginary constants in #if and __real__/__imag__ of
-# pointers or aggregates are refused with a diagnostic and no object, while dormant macro bodies, skipped groups,
-# stringized and unused macro arguments stay accepted.
+# Integer imaginary constants (also in unevaluated operands), _Complex or GNU __complex__/__complex with an integer
+# type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a diagnostic and
+# no object, while dormant macro bodies, skipped groups, stringized and unused macro arguments stay accepted.
 complex_bad=0
 mkdir -p "$out/complex"
 cat > "$out/complex/macro.c" <<'EOF'
@@ -1995,17 +2017,26 @@ const char *complex_str_real = STR_IMAG(__real__);
 const char *complex_str_imag = STR_IMAG(__imag__);
 const char *complex_str_real_short = STR_IMAG(__real);
 const char *complex_str_imag_short = STR_IMAG(__imag);
+const char *complex_str_kw = STR_IMAG(__complex__);
+const char *complex_str_kw_short = STR_IMAG(__complex);
 #define COMPLEX_REAL __real__
 #define COMPLEX_IMAG __imag__
+#define COMPLEX_KW __complex__
+#define COMPLEX_KW_SHORT __complex
 double complex_macro_real(double _Complex z);
 double complex_macro_real(double _Complex z) { return COMPLEX_REAL z + COMPLEX_IMAG z; }
+__complex__ double complex_macro_kw(COMPLEX_KW double z);
+__complex__ double complex_macro_kw(COMPLEX_KW double z) { return z; }
+_Static_assert(sizeof(__complex__ double) == 16, "GNU __complex__ double");
+_Static_assert(sizeof(COMPLEX_KW_SHORT double) == 16, "GNU __complex double");
 int complex_unused_arg = IGNORE_IMAG(1i);
 #define i
 double complex_float_space = 1.0 i;
 #undef i
 EOF
-if ! "$cc" -c -w "$out/complex/boundary.c" -o "$out/complex/boundary.o"; then
-    echo "complex: stringized or unused imaginary macro arguments failed to compile"
+if ! "$cc" -c -w "$out/complex/boundary.c" -o "$out/complex/boundary.o" ||
+   ! "$clang" -std=gnu17 -w -c "$out/complex/boundary.c" -o "$out/complex/boundary-clang.o"; then
+    echo "complex: stringized or unused imaginary macro arguments failed to compile with wavefront and clang"
     complex_bad=$((complex_bad + 1))
 fi
 complex_refuse()
@@ -2025,9 +2056,24 @@ complex_refuse()
 }
 complex_refuse complex_int '_Complex' 'int _Complex x;'
 complex_refuse complex_alone '_Complex' '_Complex x;'
+complex_refuse complex_kw_int '_Complex' '__complex__ int x;'
+complex_refuse complex_kw_int_short '_Complex' '__complex int x;'
+complex_refuse complex_kw_after '_Complex' 'int __complex__ unsigned long long x;'
+complex_refuse complex_kw_local '_Complex' 'int f(void) { __complex__ int x = 1; return x; }'
+complex_refuse complex_kw_param '_Complex' 'int f(__complex int x) { return 0; }'
+complex_refuse complex_kw_member '_Complex' 'struct S { __complex__ int m; };'
+complex_refuse complex_kw_typedef '_Complex' 'typedef __complex__ int CI;'
 complex_refuse imag_int 'imaginary' 'double _Complex x = 1i;'
 complex_refuse imag_int_local 'imaginary' 'double f(void) { double _Complex z = 2j; return z; }'
 complex_refuse imag_macro_int 'imaginary' '#define X 3i@@double _Complex f(void) { return X; }'
+complex_refuse imag_sizeof 'integer imaginary' 'int x = sizeof(1i);'
+complex_refuse imag_sizeof_long 'integer imaginary' 'int f(void) { return sizeof(1iL); }'
+complex_refuse imag_alignof 'integer imaginary' 'int f(void) { return _Alignof(1i); }'
+complex_refuse imag_generic 'integer imaginary' 'int f(void) { return _Generic(1i, default: 0); }'
+complex_refuse imag_typeof 'integer imaginary' '__typeof__(1i) x;'
+complex_refuse imag_sizeof_real 'integer imaginary' 'int f(void) { return sizeof(__real__ 1i); }'
+complex_refuse imag_array_size 'integer imaginary' 'int a[sizeof(1i)];'
+complex_refuse imag_sizeof_binary128 'binary128 imaginary' 'int x = sizeof(1.0qi);'
 complex_refuse imag_if 'imaginary' '#if 1.0iF@@int x;@@#endif'
 complex_refuse imag_if_exp_signed 'imaginary' '#if 1e+5i@@int x;@@#endif'
 complex_refuse real_pointer 'invalid operand' 'double f(double *p) { return __real__ p; }'

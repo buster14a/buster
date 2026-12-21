@@ -1384,7 +1384,10 @@ real operand's conversion or a library call uses, which save and restore them). 
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 
-Integer complex types (`_Complex int`, GNU), integer imaginary constants (`1i`) and imaginary constants in a `#if`
+GNU's `__complex__` and `__complex` alternate spellings of `_Complex` are recognized as the same keyword token in
+`wf_kw_kind_for_eng`, so they compile the supported element types and refuse integer ones identically. Integer complex
+types (`_Complex int`, GNU, and its `__complex__`/`__complex` spelling), integer imaginary constants (`1i`, including
+in unevaluated `sizeof`, `_Alignof`, `_Generic` and `__typeof__` operands) and imaginary constants in a `#if`
 expression fail with a diagnostic. Dormant macro bodies, skipped groups and stringized or unused macro arguments
 still compile. `tests/wavefront/values/check.sh` runs `complex.c` against clang at every tile target and checks the
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
@@ -1439,9 +1442,10 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   lists them beside `strtof128`, since they use no glibc state.
 - **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
   arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_float_reduce_op` in a static
-  initializer's fold, `?:` arms included) and a binary128 imaginary constant fail with a diagnostic and no object instead
-  of computing as long double; `check.sh` pins each. Conversions between `__float128` and the complex types go through
-  the real part, as `float128_gnu.c` checks against gcc.
+  initializer's fold, `?:` arms included) and a binary128 imaginary constant (including in unevaluated `sizeof`,
+  `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
+  double; `check.sh` pins each. Conversions between `__float128` and the complex types go through the real part, as
+  `float128_gnu.c` checks against gcc.
 - **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
   binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
   lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
