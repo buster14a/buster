@@ -63,6 +63,9 @@
 # one in active code, a used macro's body, a macro argument that survives, or a #if line, clang refuses it, and the
 # engine must fail with its stray diagnostic; a non-ASCII byte in an identifier or a used macro argument must fail with
 # the engine's own (#5450).
+# addr_const.c initializes static objects from address constants that are cast, offset, subtracted, compared or
+# tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
+# engine's not-a-compile-time-constant diagnostic and leave no object (#5577).
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
@@ -227,6 +230,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 units="
+addr_const
 anon_member
 array_param
 array_typedef_ptr
@@ -1217,6 +1221,35 @@ _Pragma(1) int x;
 int x = 1 _Pragma("pack(1)") + 2;
 int x; _Pragma
 UNITS
+# Address expressions no relocation can hold (#5577): each must fail with the engine's diagnostic and leave no object.
+addr_refused=0
+addr_nrefuse=0
+while IFS= read -r body; do
+    addr_nrefuse=$((addr_nrefuse + 1))
+    printf 'static int arr[4];\nstatic int brr[4];\n%s\n' "$body" > "$out/addr_refuse.c"
+    rm -f "$out/addr_refuse.o"
+    if "$cc" -c -w "$out/addr_refuse.c" -o "$out/addr_refuse.o" > "$out/addr_refuse.txt" 2>&1; then
+        echo "address refusal $addr_nrefuse compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q 'not a compile-time constant' "$out/addr_refuse.txt" || [ -e "$out/addr_refuse.o" ]; then
+        echo "address refusal $addr_nrefuse failed without its diagnostic or left an object: $body"
+        cat "$out/addr_refuse.txt"
+        bad=$((bad + 1))
+    else
+        addr_refused=$((addr_refused + 1))
+    fi
+done <<'UNITS'
+int x = (int)(long)&arr[1];
+unsigned long t = (unsigned long)&arr[1] | 1;
+long d = &arr[1] - &brr[0];
+int c = &arr[1] < &brr[0];
+long m = (long)&arr[1] * 2;
+int* q = &arr[1] + (long)&arr[0];
+short s = (long)arr;
+int* r = -arr;
+int f(void) { static long d = (char*)&arr[1] - (char*)&brr[1]; return (int)d; }
+UNITS
+if [ "$addr_refused" -ne "$addr_nrefuse" ]; then bad=$((bad + 1)); fi
 # GNU __auto_type (#5576): forms it cannot deduce from must fail with a diagnostic and leave no object.
 auto_refused=0
 auto_nrefuse=0
@@ -2203,6 +2236,23 @@ if [ "$nc_ready" -eq 1 ] && "$clang" "$nc/main.o" "$nc/callee-clang-O0.o" "$nc/c
         done
         t=$((t + 1))
     done
+    # Access widths (#5747): narrow_width.c's char and short arguments read volatile and _Atomic objects whole, so its
+    # nw_ functions have no byte or word load from memory.
+    if command -v objdump > /dev/null 2>&1; then
+        if "$cc" -std=c17 -c -w "$here/narrow_width.c" -o "$nc/width.o"; then
+            objdump -d --no-show-raw-insn "$nc/width.o" > "$nc/width.dis"
+            nw_fns=$(grep -c '<nw_[a-z0-9_]*>:' "$nc/width.dis")
+            nw_narrow=$(awk '/^[0-9a-f]+ <nw_/ { p = 1; next } /^[0-9a-f]+ </ { p = 0 } p && /mov[sz][bw][lqw]?[[:space:]]+[^,]*\(/' "$nc/width.dis")
+            if [ "$nw_fns" -ne 7 ] || [ -n "$nw_narrow" ]; then
+                echo "narrow_call: narrow_width.c ($nw_fns of 7 functions found) reads a volatile or _Atomic object narrower than it is:"
+                printf '%s\n' "$nw_narrow"
+                nc_bad=$((nc_bad + 1))
+            fi
+        else
+            echo "narrow_call: narrow_width.c does not compile"
+            nc_bad=$((nc_bad + 1))
+        fi
+    fi
 else
     echo "narrow_call: a build or the reference run failed"
     nc_bad=$((nc_bad + 1))
