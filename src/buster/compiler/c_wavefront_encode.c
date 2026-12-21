@@ -1784,6 +1784,12 @@ static void wf_apply_pragma_weak_cold(WfEngine* eng)
     }
 }
 
+// A data section's alignment: 16, or the largest alignment one of its objects asked for (#5571).
+static inline uint64_t wf_sec_align(uint32_t asked)
+{
+    return asked > 16u ? (uint64_t)asked : 16u;
+}
+
 // .eh_frame for ordinary C frames (#5615): one x86-64 CIE and one FDE per ordinary wavefront function. Every
 // function shares the encoder's prologue (`push rbp; mov rbp,rsp;` followed by up to five 2-byte callee-saved
 // pushes). The FDE moves CFA from rsp+8 to rbp+16 across `push rbp; mov rbp,rsp`, then records the pushed registers
@@ -1869,6 +1875,32 @@ static const uint8_t wf_eh_fde_template[6][64] __attribute__((section(".rodata.w
         0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     },
 };
+// A function that realigns its frame for an over-aligned local (#5571, wf_realign_frame_cold) runs its body on a
+// second frame record whose saved rbp is the prologue's. Its prologue's `sub rsp, imm32` is `jmp stub` and a 2-byte
+// nop, so its FDE adds one row where the body starts, 7 bytes after the push run: DW_CFA_advance_loc 7, then
+// DW_CFA_def_cfa_expression [DW_OP_breg6 0; DW_OP_deref; DW_OP_plus_uconst 16]. The CFA keeps its value, so the rows
+// that save rbp, the return address and the callee-saved registers at CFA offsets stay as they are. Its record sizes
+// by push count, and each template's CFI length.
+#define BUSTER_WF_EH_REALIGN_CFI 8u
+static const uint8_t wf_eh_fde_realign_size[6] __attribute__((section(".rodata.wf_eh"))) = {
+    36u, 36u, 40u, 40u, 44u, 44u,
+};
+static const uint8_t wf_eh_fde_cfi_len[6] __attribute__((section(".rodata.wf_eh"))) = {
+    8u, 11u, 13u, 15u, 17u, 19u,
+};
+static const uint8_t wf_eh_realign_row[BUSTER_WF_EH_REALIGN_CFI] __attribute__((section(".rodata.wf_eh"))) = {
+    0x47u, 0x0fu, 0x05u, 0x76u, 0x00u, 0x06u, 0x23u, 0x10u,
+};
+
+// Whether the function's prologue jumps to a frame realignment stub where its `sub rsp` would be: E9 rel32 66 90,
+// which no other function has there (it is 48 81 EC or 48 83 EC). The text buffer keeps 64 bytes of headroom past
+// text_used.
+static inline uint32_t wf_eh_realigned(const uint8_t* fn, uint32_t assigned)
+{
+    const uint8_t* const sub = fn + 5u + 2u * assigned;
+    return (uint32_t)(sub[0] == 0xE9u) & (uint32_t)(sub[5] == 0x66u) & (uint32_t)(sub[6] == 0x90u);
+}
+
 // Returns the number of callee-saved pushes from the function's prologue bytes, and ANDs whether the prologue and
 // epilogue bytes match the encoder's ordinary frame contract into `valid_io`. The caller guarantees 16 readable bytes
 // at `fn` (the text buffer keeps 64 bytes of headroom past text_used); the validation stays branchless so one unit only
@@ -1889,9 +1921,11 @@ static inline __attribute__((always_inline)) uint32_t wf_eh_prologue_assigned(co
     memcpy(&endword, fn + ending, sizeof(endword));
     const uint32_t ok_prefix = (uint32_t)((match & 0x1fu) == 0x1fu);
     const uint32_t ok_len = (uint32_t)(5u + 2u * assigned + 4u <= size);
+    // A realigned frame's prologue jumps to its stub there, and the stub, which ends the function, jumps back (#5571).
+    const uint32_t realigned = (uint32_t)((subword & 0xffu) == 0xe9u);
     const uint32_t ok_sub = (uint32_t)((subword & 0x00ffffffu) == 0x00ec8148u) |
-                            (uint32_t)((subword & 0x00ffffffu) == 0x00ec8348u);
-    const uint32_t ok_end = (uint32_t)(size >= 2u) & (uint32_t)(endword == 0xc3c9u);
+                            (uint32_t)((subword & 0x00ffffffu) == 0x00ec8348u) | realigned;
+    const uint32_t ok_end = (uint32_t)(size >= 2u) & ((uint32_t)(endword == 0xc3c9u) | realigned);
     *valid_io &= ok_prefix & ok_len & ok_sub & ok_end;
 #else
     BUSTER_UNUSED(size);
@@ -1912,6 +1946,28 @@ static void wf_eh_mark_aliases(WfEngine* eng)
             eng->sym_remap[asym] = 1u;
         }
     }
+}
+
+// Marks each realigned function of the compacted list (bit 23) and returns the bytes their longer records add, in a
+// pass of its own so that a unit without them pays nothing in the scan above (#5571).
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static uint32_t wf_eh_mark_realigned(WfEngine* eng, uint32_t* list, uint32_t count)
+{
+    uint32_t extra = 0u;
+    const uint8_t* const syms = (const uint8_t*)eng->syms;
+    for (uint32_t fi = 0u; fi < count; fi += 1u)
+    {
+        const uint32_t entry = list[fi];
+        const uint32_t assigned = entry >> 20u;
+        uint32_t value = 0u;
+        memcpy(&value, syms + (entry & 0xfffffu) + 4u, sizeof(value));
+        if (wf_eh_realigned(eng->text + value, assigned) != 0u)
+        {
+            list[fi] = entry | (1u << 23u);
+            extra += (uint32_t)wf_eh_fde_realign_size[assigned] - (uint32_t)wf_eh_fde_size[assigned];
+        }
+    }
+    return extra;
 }
 
 __attribute__((noinline, cold, section(".text.wf_eh")))
@@ -1977,6 +2033,10 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
         ok = false;
     }
     const uint32_t count = (uint32_t)(out - remap);
+    if (BUSTER_UNLIKELY(eng->realign_fn_count != 0u))
+    {
+        total += wf_eh_mark_realigned(eng, remap, count);
+    }
     *total_out = count != 0u ? total : 0u;
     *count_out = count;
     return ok;
@@ -1996,7 +2056,8 @@ static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, ui
     {
         const uint32_t entry = remap[fi];
         const uint32_t so = entry & 0xfffffu;
-        const uint32_t assigned = entry >> 20u;
+        const uint32_t assigned = (entry >> 20u) & 7u;
+        const uint32_t realign = entry >> 23u;
         uint32_t size = 0u;
         uint32_t value = 0u;
         memcpy(&size, syms + so + 8u, sizeof(size));
@@ -2011,7 +2072,14 @@ static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, ui
             .r_addend = (int64_t)value,
         };
         rela += 1;
-        const uint32_t rec = wf_eh_fde_size[assigned];
+        uint32_t rec = wf_eh_fde_size[assigned];
+        if (BUSTER_UNLIKELY(realign != 0u))
+        {
+            rec = wf_eh_fde_realign_size[assigned];
+            const uint32_t len = rec - 4u;
+            memcpy(p, &len, sizeof(len));
+            memcpy(p + 17u + wf_eh_fde_cfi_len[assigned], wf_eh_realign_row, sizeof(wf_eh_realign_row));
+        }
         off += rec;
         p += rec;
     }
@@ -2407,9 +2475,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
 
                     sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = 16 };
-                    sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = 16 };
-                    sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = 16 };
-                    sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = 16 };
+                    sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = wf_sec_align(eng->rodata_align) };
+                    sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = wf_sec_align(eng->data_align) };
+                    sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = wf_sec_align(eng->bss_align) };
                     sh[BUSTER_WF_SH_RELA] = (Elf64_Shdr){ .sh_name = 26, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = rela_off, .sh_size = rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_TEXT, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
                     sh[BUSTER_WF_SH_SYMTAB] = (Elf64_Shdr){ .sh_name = 37, .sh_type = SHT_SYMTAB, .sh_offset = symtab_off, .sh_size = symtab_size, .sh_link = BUSTER_WF_SH_STRTAB, .sh_info = local_count, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Sym) };
                     sh[BUSTER_WF_SH_STRTAB] = (Elf64_Shdr){ .sh_name = 45, .sh_type = SHT_STRTAB, .sh_offset = strtab_off, .sh_size = strtab_size, .sh_addralign = 1 };
@@ -2422,11 +2490,11 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     }
                     if (has_tdata)
                     {
-                        sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = 16 };
+                        sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = wf_sec_align(eng->tdata_align) };
                     }
                     if (has_tbss)
                     {
-                        sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = 16 };
+                        sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = wf_sec_align(eng->tbss_align) };
                     }
                     if (eh_layout.fdes != 0u)
                     {

@@ -131,6 +131,8 @@
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
+# element selected after the literal, and the plain and literal siblings after it; checked at every tile target too.
 # builtins.c checks the supported ordinary builtins still compile and run, while unknown __builtin_* calls are refused
 # with a diagnostic naming the builtin and no object (#5565).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
@@ -193,6 +195,11 @@
 # object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
 # unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 # unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
+# request_align.c (#5571) checks `_Alignas` and `aligned` on members, typedefs, globals, static, thread-local and
+# automatic objects against clang; unwind.c's uw_aligned throws and walks through a frame realigned for its local.
+# Its support boundary is pinned too: each refusal (a request above 4096 or not a power of two, an over-aligned local
+# in a variadic function or beside over 96 bytes of stack arguments) fails with its diagnostic and no object, and
+# the largest supported cases run as clang's.
 # complex.c (#5562) covers float, double and long double _Complex: SysV argument and return classes (long double
 # _Complex returns in st(0) and st(1)), imaginary constants, + - * / with complex and real operands (two complex
 # operands multiply and divide through libgcc's __mul?c3/__div?c3 as clang -O0 does, Annex G infinities included),
@@ -294,6 +301,7 @@ pragma_op
 pragma_pack_body
 predefines
 prefetch
+request_align
 return_expressions
 scalar_excess
 spell_batch
@@ -302,6 +310,7 @@ splice_skip_crlf
 splice_token
 splice_token_crlf
 static_linkage
+static_lit
 str_char
 str_int
 str_lit
@@ -388,6 +397,7 @@ splice_skip_crlf
 splice_token
 splice_token_crlf
 static_linkage
+static_lit
 stream_depth
 t1l_pp
 tag_scope
@@ -2263,5 +2273,78 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+# Requested alignment's support boundary (#5571): a valid request above 4096, and a local aligned above 16 in a
+# variadic function or in one with over 96 bytes of stack arguments, compile under clang but must fail here with their
+# own diagnostic and no object; a request that is not a power of two fails under both. The largest supported cases
+# (4096, and 96 bytes of stack arguments beside a 64-byte-aligned local) must compile and run as clang's do.
+align_bad=0
+align_cases=0
+while IFS='|' read -r clang_ok diag src; do
+    [ -n "$src" ] || continue
+    align_cases=$((align_cases + 1))
+    printf '%s\n' "$src" > "$out/align_refuse.c"
+    rm -f "$out/align_refuse.o"
+    clang_status=0
+    "$clang" -w -c "$out/align_refuse.c" -o "$out/align_refuse.o" > /dev/null 2>&1 || clang_status=$?
+    if { [ "$clang_ok" = yes ] && [ "$clang_status" -ne 0 ]; } || { [ "$clang_ok" = no ] && [ "$clang_status" -eq 0 ]; }; then
+        echo "align refusal: clang's status $clang_status is not the case's ($clang_ok): $src"
+        align_bad=$((align_bad + 1))
+    fi
+    rm -f "$out/align_refuse.o"
+    status=0
+    "$cc" -w -c "$out/align_refuse.c" -o "$out/align_refuse.o" > "$out/align_refuse.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/align_refuse.o" ] || ! grep -qF "$diag" "$out/align_refuse.txt"; then
+        echo "align refusal: not refused with '$diag' (exit $status): $src"
+        cat "$out/align_refuse.txt"
+        align_bad=$((align_bad + 1))
+    fi
+done <<'ALIGN_CASES'
+yes|requested alignment above 4096 is not supported|int g __attribute__((aligned(8192))) = 1;
+yes|requested alignment above 4096 is not supported|static _Alignas(8192) char b[4]; char *f(void) { return b; }
+yes|requested alignment above 4096 is not supported|struct S { char c; _Alignas(8192) char d; }; int f(void) { return (int)sizeof(struct S); }
+yes|a local aligned above 16 bytes in a variadic function is not supported|int f(int n, ...) { _Alignas(32) char b[4]; b[0] = (char)n; return b[0]; }
+yes|a local aligned above 16 bytes in a variadic function is not supported|struct __attribute__((aligned(64))) L { int v; }; int f(int n, ...) { struct L l = { n }; return l.v; }
+yes|over 96 bytes of stack arguments is not supported|struct B { long v[13]; }; long f(struct B s) { _Alignas(32) char b[4]; b[0] = 1; return s.v[12] + b[0]; }
+no|requested alignment is not a power of 2|static _Alignas(48) char b[4]; char *f(void) { return b; }
+no|requested alignment is not a power of 2|int g __attribute__((aligned(24))) = 1;
+ALIGN_CASES
+cat > "$out/align_edge.c" <<'ALIGN_EDGE'
+struct AlignEdge
+{
+    long v[12];
+};
+_Alignas(4096) int align_edge_page = 3;
+long align_edge_args(struct AlignEdge s, long tail)
+{
+    _Alignas(64) char b[3];
+    b[0] = (char)((unsigned long)b % 64u + (unsigned long)&align_edge_page % 4096u);
+    return s.v[0] + s.v[11] + tail + b[0] + align_edge_page;
+}
+ALIGN_EDGE
+cat > "$out/align_edge_main.c" <<'ALIGN_EDGE_MAIN'
+#include <stdio.h>
+struct AlignEdge
+{
+    long v[12];
+};
+long align_edge_args(struct AlignEdge s, long tail);
+int main(void)
+{
+    struct AlignEdge s = { { 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20 } };
+    printf("%ld\n", align_edge_args(s, 5));
+    return 0;
+}
+ALIGN_EDGE_MAIN
+align_cases=$((align_cases + 1))
+if ! "$cc" -w -c "$out/align_edge.c" -o "$out/align_edge-wf.o" 2> "$out/align_edge.txt" ||
+   ! "$clang" -w -c "$out/align_edge.c" -o "$out/align_edge-clang.o" ||
+   ! "$clang" -w -c "$out/align_edge_main.c" -o "$out/align_edge_main.o" ||
+   ! "$clang" -no-pie "$out/align_edge_main.o" "$out/align_edge-wf.o" -o "$out/align_edge-wf" ||
+   ! "$clang" -no-pie "$out/align_edge_main.o" "$out/align_edge-clang.o" -o "$out/align_edge-clang" ||
+   [ "$("$out/align_edge-wf")" != "$("$out/align_edge-clang")" ] || [ "$("$out/align_edge-wf")" != 38 ]; then
+    echo "align boundary: 4096 and 96 bytes of stack arguments beside a 64-byte-aligned local do not run as clang's"
+    cat "$out/align_edge.txt"
+    align_bad=$((align_bad + 1))
+fi
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant, $num_refused of $num_nrefuse incomplete pp-number and $num_diag_refused of $num_diag_nrefuse numeric-literal refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $align_bad of $align_cases requested alignment boundary cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$align_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
