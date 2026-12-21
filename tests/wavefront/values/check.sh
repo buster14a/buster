@@ -136,6 +136,9 @@
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
 # the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment.
+# vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
+# int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
+# compound assignment and nested expressions.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -226,6 +229,7 @@ uint_fold
 unity
 unity_grow
 va_opt
+vector_mul
 wide
 zero_fill
 "
@@ -293,6 +297,7 @@ two_phase
 unity
 va_opt
 zero_fill
+vector_mul
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
 crlf() { awk '{ printf "%s\r\n", $0 }' "$1" > "$2"; }
