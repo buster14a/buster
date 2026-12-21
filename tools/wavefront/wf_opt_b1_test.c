@@ -542,6 +542,32 @@ static bool b1_run_op_families(bool dump_ir)
             "55340232221128654 855 -55340232221128654 -855\n"
             "-1180591620717411303424 55340232221128654848 -390625000000000000 390625000000000000\n",
         },
+        {
+            "func_name_semantics",
+            "#include <stddef.h>\n"
+            "#include <stdio.h>\n"
+            "#include <string.h>\n"
+            "#define M(e, T) _Generic((e), T: 1, default: 0)\n"
+            "struct Rec { const char *p; size_t n; };\n"
+            "const char *name(void) { return __func__; }\n"
+            "int check(void) {\n"
+            "    static const char *const p = __func__;\n"
+            "    static const char *const t[] = { __func__, __func__ + 3 };\n"
+            "    static const struct Rec r = { __func__, sizeof __func__ };\n"
+            "    static const char *c = 1 ? __func__ : \"no\";\n"
+            "    static const char *d = &__func__[3];\n"
+            "    int ok = p == __func__ && t[0] == __func__ && strcmp(t[1], \"ck\") == 0 &&\n"
+            "             r.p == __func__ && r.n == 6 && c == __func__ && d == __func__ + 3;\n"
+            "    ok &= sizeof __func__ == 6 && sizeof *(&__func__) == 6 && _Alignof(__func__) == 1;\n"
+            "    ok &= M(__func__, const char *) && !M(__func__, char *) && M(&__func__, const char (*)[6]) &&\n"
+            "          !M(&__func__, char (*)[6]);\n"
+            "    { static const char *inner = __func__ + 1; ok &= inner == __func__ + 1; }\n"
+            "    return ok;\n"
+            "}\n"
+            "int main(void) { printf(\"ok=%d\\n\", strcmp(name(), \"name\") == 0 && check() && sizeof __func__ == 5); return 0; }\n",
+            0,
+            "ok=1\n",
+        },
     };
 
     bool ok = true;

@@ -134,9 +134,9 @@ static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
         .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
         .anchored = true,
     },
-    // Interim (#5443): parenthesized floating-point constant initializer descent (c_wavefront_lower.c, #5449), bounded
-    // by the tile's 256-parenthesis nesting cap (#5373); in -O0 builds this is absorbed into the wf_eval_expr SCC.
-    { .functions = BUSTER_S8_INIT("wf_float_init_group_cold wf_float_init_cast_term_cold") },
+    // The B1 sink's static-local initialization calls the lower static initializer evaluator, which absorbs the
+    // interim #5443 floating-point initializer pair (c_wavefront_lower.c, #5449) into the anchored component above;
+    // its recursion stays bounded by the tile's 256-parenthesis nesting cap (#5373).
     { .functions = BUSTER_S8_INIT("wf_hdr_apply_replay_cold wf_hdr_cont_advance_cold wf_hdr_cont_start_cold") },
     { .functions = BUSTER_S8_INIT("wf_ifx_expand wf_ifx_invoke") },
     { .functions = BUSTER_S8_INIT("wf_ifx_parse_expr wf_ifx_parse_unary") },

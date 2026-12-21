@@ -6401,13 +6401,10 @@ static void wf_fail_undeclared_cold(WfEngine* eng, uint32_t id, const char* what
     }
 }
 
-// The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
-// spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
-// the function; the object and its array type are cached across inner block scopes so every use names the same array.
-BUSTER_WF_PRESERVE_END_COLD
-static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
+// Whether id is one of the implicit function-name spellings in the current function body.
+static inline bool wf_func_name_is_ident(const WfEngine* eng, uint32_t id)
 {
-    WfBind result = 0u;
+    bool result = false;
     if (BUSTER_UNLIKELY(eng->cur_fn_name_id != 0u && id <= eng->ident_count))
     {
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
@@ -6424,53 +6421,64 @@ static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
         {
             ref = (const uint8_t*)"__PRETTY_FUNCTION__";
         }
-        if (ref != NULL && memcmp(wf_ident_ptr(eng, id), ref, len) == 0)
+        result = ref != NULL && memcmp(wf_ident_ptr(eng, id), ref, len) == 0;
+    }
+    return result;
+}
+
+// The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
+// spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
+// the function; the object and its array type are cached across inner block scopes so every use names the same array.
+BUSTER_WF_PRESERVE_END_COLD
+static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
+{
+    WfBind result = 0u;
+    if (wf_func_name_is_ident(eng, id))
+    {
+        if (eng->cur_fn_name_sym == 0u)
         {
-            if (eng->cur_fn_name_sym == 0u)
+            const uint32_t fn_id = eng->cur_fn_name_id;
+            const uint32_t flen = (uint32_t)eng->ident_str_len[fn_id];
+            const uint8_t* const fn_nm = wf_ident_ptr(eng, fn_id);
+            const uint32_t roff = eng->rodata_used;
+            if ((uint64_t)roff + (uint64_t)flen + 1u > (uint64_t)eng->rodata_cap)
             {
-                const uint32_t fn_id = eng->cur_fn_name_id;
-                const uint32_t flen = (uint32_t)eng->ident_str_len[fn_id];
-                const uint8_t* const fn_nm = wf_ident_ptr(eng, fn_id);
-                const uint32_t roff = eng->rodata_used;
-                if ((uint64_t)roff + (uint64_t)flen + 1u > (uint64_t)eng->rodata_cap)
+                wf_fail_cold(eng, "rodata buffer capacity exceeded");
+            }
+            else
+            {
+                memcpy(eng->rodata + roff, fn_nm, flen);
+                eng->rodata[roff + flen] = 0u;
+                eng->rodata_used = roff + flen + 1u;
+                const uint32_t ty = wf_make_array_type_cold(eng, wf_ty_scalar(0u, false), flen + 1u);
+                if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
                 {
-                    wf_fail_cold(eng, "rodata buffer capacity exceeded");
+                    (void)wf_grow_syms_cold(eng);
+                }
+                if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
+                {
+                    wf_fail_cold(eng, "symbol table capacity exceeded");
                 }
                 else
                 {
-                    memcpy(eng->rodata + roff, fn_nm, flen);
-                    eng->rodata[roff + flen] = 0u;
-                    eng->rodata_used = roff + flen + 1u;
-                    const uint32_t ty = wf_make_array_type_cold(eng, wf_ty_scalar(0u, false), flen + 1u);
-                    if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
-                    {
-                        (void)wf_grow_syms_cold(eng);
-                    }
-                    if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
-                    {
-                        wf_fail_cold(eng, "symbol table capacity exceeded");
-                    }
-                    else
-                    {
-                        const uint32_t sym = eng->sym_count++;
-                        eng->syms[sym] = (WfObjSym){
-                            .name_off = (BUSTER_WF_IDENT_SRC_BIT | id),
-                            .value = roff,
-                            .size = flen + 1u,
-                            .shndx = BUSTER_WF_SH_RODATA,
-                            .bind = STB_LOCAL,
-                            .type = STT_OBJECT,
-                        };
-                        eng->local_sym_count += 1u;
-                        eng->cur_fn_name_sym = sym;
-                        eng->cur_fn_name_ty = ty;
-                    }
+                    const uint32_t sym = eng->sym_count++;
+                    eng->syms[sym] = (WfObjSym){
+                        .name_off = (BUSTER_WF_IDENT_SRC_BIT | id),
+                        .value = roff,
+                        .size = flen + 1u,
+                        .shndx = BUSTER_WF_SH_RODATA,
+                        .bind = STB_LOCAL,
+                        .type = STT_OBJECT,
+                    };
+                    eng->local_sym_count += 1u;
+                    eng->cur_fn_name_sym = sym;
+                    eng->cur_fn_name_ty = ty;
                 }
             }
-            if (eng->cur_fn_name_sym != 0u)
-            {
-                result = wf_bind_sym(WF_SYM_GLOBAL_RODATA, eng->cur_fn_name_ty) | ((uint64_t)eng->cur_fn_name_sym << 32);
-            }
+        }
+        if (eng->cur_fn_name_sym != 0u)
+        {
+            result = wf_bind_sym(WF_SYM_GLOBAL_RODATA, eng->cur_fn_name_ty) | ((uint64_t)eng->cur_fn_name_sym << 32);
         }
     }
     return result;
@@ -15748,13 +15756,15 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 const uint32_t id = datas[fs];
                 wf_check_unknown_builtin_cold(eng, id);
                 WfBind b = eng->binds[id];
-                if (BUSTER_UNLIKELY(b == 0u))
+                const bool implicit_fn_name = BUSTER_UNLIKELY(b == 0u);
+                if (implicit_fn_name)
                 {
                     b = wf_func_name_bind_cold(eng, id);
                 }
                 const bool fn_designator = wf_bind_sym_kind(b) == WF_SYM_FUNC;
                 ty = fn_designator ? wf_ty_fnptr_fn_bind_cold(eng, id, b) : wf_val_type(b);
                 ex = (uint8_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK) |
+                               (implicit_fn_name && b != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u) |
                                (fn_designator ? BUSTER_WF_TYEX_FUNC_DESIGNATOR : 0u));
                 fast_done = true;
             }
@@ -15794,12 +15804,14 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 const uint32_t id = datas[is];
                 wf_check_unknown_builtin_cold(eng, id);
                 WfBind b = eng->binds[id];
-                if (BUSTER_UNLIKELY(b == 0u))
+                const bool implicit_fn_name = BUSTER_UNLIKELY(b == 0u);
+                if (implicit_fn_name)
                 {
                     b = wf_func_name_bind_cold(eng, id);
                 }
                 ty = (wf_bind_sym_kind(b) == WF_SYM_FUNC) ? wf_ty_fnptr_fn_bind_cold(eng, id, b) : wf_val_type(b);
-                ex = (uint8_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK);
+                ex = (uint8_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK) |
+                               (implicit_fn_name && b != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u));
                 wf_expr_apply_deref(eng, &ty, &ex);
                 fast_done = true;
             }
@@ -15834,7 +15846,8 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         {
             const uint32_t id = datas[fs];
             WfBind b = eng->binds[id];
-            if (BUSTER_UNLIKELY(b == 0u))
+            const bool implicit_fn_name = BUSTER_UNLIKELY(b == 0u);
+            if (implicit_fn_name)
             {
                 b = wf_func_name_bind_cold(eng, id);
             }
@@ -15846,7 +15859,8 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             else
             {
                 ty = bty;
-                ex = (uint8_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK);
+                ex = (uint8_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK) |
+                               (implicit_fn_name && b != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u));
                 wf_expr_apply_deref(eng, &ty, &ex);
             }
             fast_done = true;
@@ -16429,13 +16443,15 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 const uint32_t id = datas[cur_s];
                 wf_check_unknown_builtin_cold(eng, id);
                 WfBind b = eng->binds[id];
-                if (BUSTER_UNLIKELY(b == 0u))
+                const bool implicit_fn_name = BUSTER_UNLIKELY(b == 0u);
+                if (implicit_fn_name)
                 {
                     b = wf_func_name_bind_cold(eng, id);
                 }
                 const uint32_t sk = wf_bind_sym_kind(b);
                 post_start = cur_s + 1u;
-                ex = (uint8_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK);
+                ex = (uint8_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK) |
+                               (implicit_fn_name && b != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u));
                 npc = 0u;
                 if (sk == WF_SYM_FUNC)
                 {
@@ -21032,7 +21048,31 @@ static WfAcVal wf_ac_primary_cold(WfEngine* eng, WfAcCtx* c)
         }
         else
         {
-            wf_ac_syntax_cold(c, "initializer element is not a compile-time constant: a string literal inside an address expression");
+            // The literal's array lvalue (an address constant once decayed), emitted like a direct pointer initializer.
+            const uint32_t width = wf_str_adj_width(eng, c->p, c->limit);
+            const uint32_t roff = (eng->rodata_used + width - 1u) & ~(width - 1u);
+            const uint32_t avail = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
+            const uint32_t ulen = wf_unescape_adj_str_cold(eng, &c->p, c->limit, eng->rodata + roff, avail);
+            if (roff + ulen + width <= eng->rodata_cap)
+            {
+                memset(eng->rodata + roff + ulen, 0, width);
+            }
+            else
+            {
+                wf_fail_cold(eng, "rodata buffer capacity exceeded");
+            }
+            eng->rodata_used = roff + ulen + width;
+            const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, false)
+                                              : (width == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
+            c->saw_addr = true;
+            x = (WfAcVal){
+                .v = (int64_t)roff,
+                .sym = UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA,
+                .ty = wf_make_array_type_cold(eng, c_ty, ulen / width + 1u),
+                .kind = WF_AC_LV,
+                .cls = 0u,
+                .is_fn = false,
+            };
         }
     }
     else
