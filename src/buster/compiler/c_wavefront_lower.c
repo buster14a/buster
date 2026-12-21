@@ -18161,10 +18161,31 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
     return result;
 }
 
+// Whether a token range holds a raw-byte literal (which stands for as many elements as bytes after decoding) or a
+// bracket designator (whose index or GNU range can extend an unsized array beyond its number of tokens).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_has_expanding_token_cold(const uint8_t* kinds, uint32_t lo, uint32_t hi)
+{
+    const __m512i v_raw = _mm512_set1_epi8((char)WF_TOK_RAW_BYTES);
+    const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACKET);
+    bool found = false;
+    uint32_t q = lo;
+    while (!found && q < hi)
+    {
+        const uint32_t n = hi - q < 64u ? hi - q : 64u;
+        const __mmask64 m = n == 64u ? ~UINT64_C(0) : ((UINT64_C(1) << n) - 1u);
+        const __m512i k = _mm512_maskz_loadu_epi8(m, kinds + q);
+        found = (_mm512_mask_cmpeq_epi8_mask(m, k, v_raw) | _mm512_mask_cmpeq_epi8_mask(m, k, v_lb)) != 0u;
+        q += 64u;
+    }
+    return found;
+}
+
 // The unity tier's .data huge page must be installed before the first write that reaches 64 KiB (#5721). For an
 // unsized array declaration the element count is not in its type yet, so count the initializer here, only while the
-// collapse is pending: units below the threshold keep their 4 KiB pages and no hot initializer loop pays a per-row
-// check. `file_scope` reads the tile's depth-0 closing-brace mask; a static local uses its brace depth.
+// collapse is pending and only when its tokens or a raw-byte run could reach the threshold: units below the threshold
+// keep their 4 KiB pages and no hot initializer loop pays a per-row check. `file_scope` reads the tile's depth-0
+// closing-brace mask; a static local uses its brace depth.
 BUSTER_WF_PRESERVE_COLD
 static void wf_unity_data_unsized_ahead_cold(
     WfEngine* eng, uint32_t doff, uint32_t elem_ty, uint32_t lbrace, uint32_t limit, bool file_scope)
@@ -18189,11 +18210,14 @@ static void wf_unity_data_unsized_ahead_cold(
     const uint32_t elem_size = wf_type_byte_size(eng, elem_ty);
     if (rb < limit && elem_size > 0u)
     {
-        const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
-        const uint64_t end = (uint64_t)doff + total;
-        if (end >= 65536u)
+        const uint64_t span = (uint64_t)(rb - lbrace - 1u) * (uint64_t)elem_size;
+        if (span >= 65536u || wf_has_expanding_token_cold(kinds, lbrace + 1u, rb))
         {
-            wf_pop_unity_data_cold(eng);
+            const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
+            if ((uint64_t)doff + total >= 65536u)
+            {
+                wf_pop_unity_data_cold(eng);
+            }
         }
     }
 }
