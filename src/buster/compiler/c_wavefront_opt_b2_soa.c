@@ -5064,6 +5064,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
     const uint32_t* const restrict sorted_s = rs->sorted_s;
     const uint32_t* const restrict sorted_e = rs->sorted_e;
     const uint8_t* const restrict val_pref = rs->val_pref;
+    const uint32_t* const restrict val_end = rs->val_end;
+    const WfOptMop* const restrict vmops = out->vmops;
     const uint8_t* const restrict sf_op = sf->op;
     const uint8_t* const restrict sf_ty = sf->ty;
     const uint32_t* const restrict sf_op0 = sf->op0;
@@ -5108,6 +5110,26 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
             }
             const uint8_t rc = wf_b2_type_rclass(sf_ty[v]);
             uint8_t pref = val_pref[v];
+            // A two-address op's result takes its first operand's register where that operand dies at the op (#5680),
+            // which reads it before the write: the copy into a fresh register goes. A use and a def at one op share a
+            // position, and a register frees only past its value's end, so without the tie every such result paid a
+            // copy (22.7% of luaV_execute's ops). A value starting at an even s = 2k + 2 is vmops[k]'s result (phis
+            // and live-in starts are odd); an operand whose interval ends at s holds its lane unless evicted, which
+            // clears its val_reg. A live-out or phi-argument extension ends an interval at its block's end, the
+            // position of the block's last op, so there the operand may still be live: no tie at a block's last op.
+            uint32_t tie_m = 0u;
+            const uint32_t k = (s >> 1) - 1u;
+            if (__builtin_expect((s & 1u) == 0u && (vmops[k].flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u, 0))
+            {
+                const uint32_t tv = vmops[k].v_src0;
+                if (vmops[k].v_dst == v && tv < ni && val_end[tv] == s)
+                {
+                    const uint32_t b = ctx->inst_bb[v];
+                    const bool inside = k >= out->bb_vmop_off[b] && k + 1u < out->bb_vmop_off[b] + out->bb_vmop_cnt[b];
+                    const uint8_t tl = val_reg[tv];
+                    tie_m = (inside && tl < 16u) ? (UINT32_C(1) << tl) : 0u;
+                }
+            }
             if (__builtin_expect(has_phis && (((phi_bits[v >> 6] >> (v & 63u)) & UINT64_C(1)) != 0u), 0))
             {
                 if (pref == BUSTER_WF_B2_REG_NONE)
@@ -5129,7 +5151,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
                 const uint32_t allowed = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 7u];
                 const uint32_t free_m = allowed & ~gpr_busy;
                 uint8_t lane = 0xFFu;
-                if (__builtin_expect(free_m != 0u, 1))
+                if (__builtin_expect((tie_m & allowed) != 0u, 0))
+                {
+                    lane = (uint8_t)__builtin_ctz(tie_m);
+                }
+                else if (__builtin_expect(free_m != 0u, 1))
                 {
                     const uint32_t pbit = pref < 16u ? (UINT32_C(1) << (pref & 15u)) : 0u;
                     const uint32_t pok = free_m & pbit;

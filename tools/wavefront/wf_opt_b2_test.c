@@ -64,13 +64,18 @@ static void b2_print_stats(const char* label, const WfOptB2Stats* st, double ela
     const double ns_row = st->ir_insts > 0u ? (elapsed_ms * 1e6 / (double)st->ir_insts) : 0.0;
     printf("[%s] fns=%lu ir=%lu live=%lu folded=%lu vmops=%lu pmops=%lu edge=%lu crit_stubs=%lu "
            "spills(st=%lu ld=%lu fold=%lu) slots(sum=%lu max=%u) "
-           "w_mops=%lu w_spills=%lu w_sfold=%lu w_edge=%lu time=%.3fms (%.2f ns/row)\n",
+           "w_mops=%lu w_spills=%lu w_sfold=%lu w_edge=%lu fo_w_mops=%lu fo_w_spills=%lu fo_w_sfold=%lu fo_w_edge=%lu "
+           "time=%.3fms (%.2f ns/row)\n",
            label, (unsigned long)st->funcs, (unsigned long)st->ir_insts, (unsigned long)st->ir_live_insts,
            (unsigned long)st->ir_folded_insts, (unsigned long)st->vmops, (unsigned long)st->pmops,
            (unsigned long)st->edge_mops, (unsigned long)st->crit_edge_stubs, (unsigned long)st->spill_stores,
            (unsigned long)st->reload_loads, (unsigned long)st->folded_spill_mem, (unsigned long)st->total_spill_slots,
            st->max_spill_slots, (unsigned long)st->weighted_mops, (unsigned long)st->weighted_spills,
-           (unsigned long)st->weighted_spill_mem, (unsigned long)st->weighted_edge_moves, elapsed_ms, ns_row);
+           (unsigned long)st->weighted_spill_mem, (unsigned long)st->weighted_edge_moves,
+           (unsigned long)((st->fo_weighted_mops + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE),
+           (unsigned long)((st->fo_weighted_spills + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE),
+           (unsigned long)((st->fo_weighted_spill_mem + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE),
+           (unsigned long)((st->fo_weighted_edge_moves + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE), elapsed_ms, ns_row);
 }
 
 static bool b2_func_name_eq(const WfOptModule* mod, const WfOptFunc* fn, const char* want)

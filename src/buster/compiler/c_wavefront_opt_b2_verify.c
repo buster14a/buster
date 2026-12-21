@@ -1400,15 +1400,66 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     return err->ok;
 }
 
-// Accumulate exact unweighted and loop-depth-weighted (10^min(depth,4)) static code quality metrics.
+// Fan-out frequency of every reachable block (#5680), in Q16: BUSTER_WF_B2_REL_ONE is one run per run of the function
+// or per turn of the innermost loop around the block, whose iterations wf_b2_loop_weight prices. A block runs as often
+// as its immediate dominator, except where that dominator ends in a multiway branch (a switch or an indirect jump,
+// three successors or more): such a block runs the sum of its forward in-edges, an edge out of a multiway branch
+// carrying its share of that block's frequency, at most as often as the dominator. A dispatch loop's handlers then
+// weigh 1/fan-out of the dispatch instead of each counting as run on every turn, the blocks inside a handler as often
+// as its entry, and the join that all handlers reach before the back edge as often as the dispatch. Unreachable blocks
+// are left alone.
+#define BUSTER_WF_B2_REL_ONE 65536u
+
+static uint32_t wf_b2_fanout_share(uint32_t rel, uint32_t succ_count)
+{
+    return succ_count > 2u ? (rel + succ_count - 1u) / succ_count : rel;
+}
+
+static void wf_b2_fanout_rel(const WfOptFunc* fn, const uint32_t* rpo_order, const uint32_t* rpo_num,
+                             uint32_t rpo_count, uint32_t* rel)
+{
+    const uint32_t nb = fn->block_count;
+    for (uint32_t ri = 0u; ri < rpo_count; ri += 1u)
+    {
+        const uint32_t b = rpo_order[ri];
+        const WfOptBlock* const blk = &fn->blocks[b];
+        const uint32_t d = blk->dom_parent;
+        uint32_t r = BUSTER_WF_B2_REL_ONE;
+        if (ri != 0u && d < nb && d != b && rpo_num[d] < ri)
+        {
+            r = rel[d];
+            if (fn->blocks[d].succ_count > 2u)
+            {
+                uint64_t sum = 0u;
+                for (uint32_t p = 0u; p < blk->pred_count; p += 1u)
+                {
+                    const uint32_t pb = fn->preds[blk->pred_off + p];
+                    if (pb < nb && rpo_num[pb] < ri)
+                    {
+                        sum += wf_b2_fanout_share(rel[pb], fn->blocks[pb].succ_count);
+                    }
+                }
+                r = sum < (uint64_t)r ? (sum == 0u ? 1u : (uint32_t)sum) : r;
+            }
+        }
+        rel[b] = r;
+    }
+}
+
+// Accumulate exact unweighted and loop-depth-weighted (10^min(depth,4)) static code quality metrics, and the weighted
+// ones again with each block's weight times its fan-out frequency (#5680).
 static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const WfOptB2FuncOut* out, WfOptB2Stats* st)
 {
     const size_t saved = scratch->used;
     const uint32_t nb = fn->block_count;
     uint32_t* const depth = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb * sizeof(uint32_t), 64u);
-    if (depth != NULL &&
+    const uint32_t nb_nz = nb == 0u ? 1u : nb;
+    uint32_t* const rel = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)nb_nz * sizeof(uint32_t), 64u);
+    if (depth != NULL && rel != NULL &&
         wf_b2_compute_exact_loop_depth(scratch, fn, out->rpo_order, out->rpo_num, out->rpo_count, depth, NULL))
     {
+        memset(rel, 0, (size_t)nb * sizeof(uint32_t));
+        wf_b2_fanout_rel(fn, out->rpo_order, out->rpo_num, out->rpo_count, rel);
         st->funcs += 1u;
         st->ir_insts += fn->inst_count;
         st->ir_live_insts += out->live_inst_count;
@@ -1428,6 +1479,7 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
         {
             const uint32_t b = out->rpo_order[ri];
             const uint64_t w = wf_b2_loop_weight(depth[b]);
+            const uint64_t fw = w * rel[b];
             if (out->bb_vmop_cnt != NULL)
             {
                 st->vmops += out->bb_vmop_cnt[b];
@@ -1445,20 +1497,24 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
                     }
                     st->pmops += 1u;
                     st->weighted_mops += w;
+                    st->fo_weighted_mops += fw;
                     if ((pm->flags & BUSTER_WF_PMOP_F_SPILL_STORE) != 0u)
                     {
                         st->spill_stores += 1u;
                         st->weighted_spills += w;
+                        st->fo_weighted_spills += fw;
                     }
                     else if ((pm->flags & BUSTER_WF_PMOP_F_RELOAD_LOAD) != 0u)
                     {
                         st->reload_loads += 1u;
                         st->weighted_spills += w;
+                        st->fo_weighted_spills += fw;
                     }
                     else if ((pm->flags & BUSTER_WF_PMOP_F_FOLDED_SPILL) != 0u)
                     {
                         st->folded_spill_mem += 1u;
                         st->weighted_spill_mem += w;
+                        st->fo_weighted_spill_mem += fw;
                     }
                 }
             }
@@ -1474,6 +1530,7 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
                         const uint32_t succ = fn->succs[e];
                         const uint32_t ed = depth[b] < depth[succ] ? depth[b] : depth[succ];
                         const uint64_t ew = wf_b2_loop_weight(ed);
+                        const uint64_t few = ew * wf_b2_fanout_share(rel[b], blk->succ_count);
                         const uint32_t eoff = out->edge_mop_off[e];
                         for (uint32_t mi = 0u; mi < ec; mi += 1u)
                         {
@@ -1485,15 +1542,19 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
                             st->edge_mops += 1u;
                             st->weighted_edge_moves += ew;
                             st->weighted_mops += ew;
+                            st->fo_weighted_edge_moves += few;
+                            st->fo_weighted_mops += few;
                             if ((pm->flags & BUSTER_WF_PMOP_F_SPILL_STORE) != 0u)
                             {
                                 st->spill_stores += 1u;
                                 st->weighted_spills += ew;
+                                st->fo_weighted_spills += few;
                             }
                             else if ((pm->flags & BUSTER_WF_PMOP_F_RELOAD_LOAD) != 0u)
                             {
                                 st->reload_loads += 1u;
                                 st->weighted_spills += ew;
+                                st->fo_weighted_spills += few;
                             }
                         }
                         if (blk->succ_count > 1u && fn->blocks[succ].pred_count > 1u)
@@ -1501,6 +1562,8 @@ static void wf_b2_accum_stats(WfOptIrArena* scratch, const WfOptFunc* fn, const 
                             st->crit_edge_stubs += 1u;
                             st->weighted_edge_moves += ew;
                             st->weighted_mops += ew;
+                            st->fo_weighted_edge_moves += few;
+                            st->fo_weighted_mops += few;
                         }
                     }
                 }
