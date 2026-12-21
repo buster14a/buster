@@ -2886,10 +2886,13 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
     const bool is_simple_scalar = (elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) == 0u;
     if (is_simple_scalar)
     {
-        const uint32_t plog = elem_ty & 3u;
+        // Encode a one-dimensional array like a pointer to its element. An __int128 element takes FLOAT with size class
+        // 0 (wf_ty_ptr_slow_cold's encoding), so dereferencing an element yields __int128, not a 64-bit scalar.
+        const bool i128_elem = wf_ty_is_i128(elem_ty);
+        const uint32_t plog = i128_elem ? 0u : (elem_ty & 3u);
         const bool bool_elem = wf_ty_is_bool(elem_ty);
         const uint32_t puns = (elem_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? BUSTER_WF_TY_PUNSIGNED : 0u;
-        const uint32_t pflt = elem_ty & BUSTER_WF_TY_FLOAT;
+        const uint32_t pflt = i128_elem ? BUSTER_WF_TY_FLOAT : (elem_ty & BUSTER_WF_TY_FLOAT);
         result = 3u | (bool_elem ? 0u : BUSTER_WF_TY_UNSIGNED) | pflt | (1u << BUSTER_WF_TY_PTR_SHIFT) | BUSTER_WF_TY_ARRAY |
                  ((aid & 0x7ffu) << BUSTER_WF_TY_ID_SHIFT) | (plog << BUSTER_WF_TY_PELEM_SHIFT) | puns;
     }

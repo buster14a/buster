@@ -4049,6 +4049,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "va_opt",
                                 "unity_grow",
                                 "unwind",
+                                "variadic_long_double_callee",
+                                "variadic_long_double_caller",
                                 "wide",
                                 "zero_fill",
                             };
