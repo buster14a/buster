@@ -4967,6 +4967,7 @@ enum
     WF_PT_F64_POOL,
     WF_PT_F64_KIND,
     WF_PT_F64_LD_HI,
+    WF_PT_F64_SRC,
     WF_PT_STRUCTS,
     WF_PT_LAZY_STRUCTS,
     WF_PT_STRUCT_FIELDS,
@@ -5032,6 +5033,7 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_F64_POOL: base = (uint8_t*)eng->f64_pool; break;
         case WF_PT_F64_KIND: base = eng->f64_kind; break;
         case WF_PT_F64_LD_HI: base = (uint8_t*)eng->f64_ld_hi; break;
+        case WF_PT_F64_SRC: base = (uint8_t*)eng->f64_src; break;
         case WF_PT_STRUCTS: base = (uint8_t*)eng->structs; break;
         case WF_PT_LAZY_STRUCTS: base = (uint8_t*)eng->lazy_structs; break;
         case WF_PT_STRUCT_FIELDS: base = (uint8_t*)eng->struct_fields; break;
@@ -5848,6 +5850,7 @@ static void wf_pre_snapshot_sticky_hwm_cold(WfEngine* eng, WfPrePool* pool, bool
     st->hwm_asm_str_top = eng->asm_str_top;
     st->hwm_hdr_ang = eng->hdr_ang_count;
     st->sticky_src_hwm = eng->last_pre_ent != NULL ? eng->last_pre_ent->src_hwm : 0u;
+    st->sticky_f64_src_hwm = eng->f64_count;
     st->sticky_bloom_adds = 0u;
     st->undo_bind_cnt = 0u;
     st->undo_proto_cnt = 0u;
@@ -5963,6 +5966,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && wf_pre_put_tail(pool, WF_PT_F64_POOL, (const uint8_t*)eng->f64_pool, ps->f64_count * 8u, eng->f64_count * 8u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_F64_KIND, eng->f64_kind, ps->f64_count, eng->f64_count);
         ok = ok && wf_pre_put_tail(pool, WF_PT_F64_LD_HI, (const uint8_t*)eng->f64_ld_hi, ps->f64_count * 2u, eng->f64_count * 2u);
+        ok = ok && wf_pre_put_tail(pool, WF_PT_F64_SRC, (const uint8_t*)eng->f64_src, ps->f64_count * 8u, eng->f64_count * 8u);
         const uint32_t ns = eng->struct_count + 1u;
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_STRUCTS, 0u, eng->structs, ns * (uint32_t)sizeof(WfStructInfo));
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_LAZY_STRUCTS, 0u, eng->lazy_structs, ns * (uint32_t)sizeof(WfLazyStruct));
@@ -6296,6 +6300,24 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     return why;
 }
 
+// The restored preamble's f64 spellings keep their offsets in the persistent VFS arena or the captured source-arena
+// tail; tag them for this unit so stringizing a macro body from the preamble keeps the source spelling (#5448).
+BUSTER_WF_COLD
+static void wf_pre_refresh_f64_src_cold(WfEngine* eng, const WfPreEntry* ent, uint32_t from, uint32_t to)
+{
+    const uint64_t epoch = (uint64_t)(eng->warm_reset_count + 1u) << 32;
+    const uint32_t src_hwm = ent != NULL ? ent->src_hwm : 0u;
+    const uint32_t lim = to < BUSTER_WF_MAX_F64_POOL ? to : BUSTER_WF_MAX_F64_POOL;
+    for (uint32_t i = from; i < lim; i += 1u)
+    {
+        const uint32_t off = (uint32_t)eng->f64_src[i];
+        const bool in_vfs = off >= BUSTER_WF_VFS_ARENA_BASE && (uint64_t)off < eng->src_arena_cap;
+        const bool in_pre = off >= BUSTER_WF_PRE_SRC_BASE && off < src_hwm && off < BUSTER_WF_VFS_ARENA_BASE &&
+                            (uint64_t)off < eng->src_arena_cap;
+        eng->f64_src[i] = (in_vfs || in_pre) ? (epoch | (uint64_t)off) : 0u;
+    }
+}
+
 // Writes a captured preamble's records back over a reset engine whose unit source is loaded.
 BUSTER_WF_COLD
 static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPreEntry* ent, WfPreScalars* out_sc)
@@ -6317,6 +6339,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
             (UINT64_C(1) << WF_PT_I64_POOL) | (UINT64_C(1) << WF_PT_I64_TYPE) | (UINT64_C(1) << WF_PT_I64_IS_LL) |
             (UINT64_C(1) << WF_PT_ENUM_POOL) |
             (UINT64_C(1) << WF_PT_F64_POOL) | (UINT64_C(1) << WF_PT_F64_KIND) | (UINT64_C(1) << WF_PT_F64_LD_HI) |
+            (UINT64_C(1) << WF_PT_F64_SRC) |
             (UINT64_C(1) << WF_PT_ARR_INFO) | (UINT64_C(1) << WF_PT_FN_SIG_EXT) |
             (UINT64_C(1) << WF_PT_LAZY_PROTOS) |
             (UINT64_C(1) << WF_PT_LAZY_TOK_K) | (UINT64_C(1) << WF_PT_LAZY_TOK_D) |
@@ -6668,6 +6691,8 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
     {
         eng->src_arena_used = ent->src_hwm;
     }
+    const uint32_t pm_f64 = eng->predef_snap != NULL ? eng->predef_snap->f64_count : 0u;
+    wf_pre_refresh_f64_src_cold(eng, ent, pm_f64, eng->f64_count);
     if (same_ent && eng->pre_inl_emitted_dirty && (pmut & BUSTER_WF_PMUT_INL_DEFS) == 0u && eng->inl_defs != NULL)
     {
         WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -7161,6 +7186,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->last_ty_extra = hwm->last_ty_extra;
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
+    const uint32_t pm_f64 = eng->predef_snap != NULL ? eng->predef_snap->f64_count : 0u;
+    wf_pre_refresh_f64_src_cold(eng, ent, pm_f64, st->sticky_f64_src_hwm);
     eng->has_macros = hwm->has_macros;
     eng->has_defines = hwm->has_defines;
     eng->decl_is_weak = hwm->decl_is_weak;

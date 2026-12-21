@@ -171,8 +171,9 @@
 # definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
 # array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
-# brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
-# the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
+# with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
+# expressions converted only after evaluation.
 # long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 # concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 # shorter, at file scope, as locals and as struct members (#5606).
@@ -228,7 +229,8 @@
 # an integer type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a
 # diagnostic and no object, while dormant macro bodies, skipped groups and stringized and unused macro arguments
 # compile.
-# predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines and x86-64 target,
+# predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines, the long-double
+# __LDBL_*/__DECIMAL_DIG__/__SIZEOF_FLOAT128__ and <float.h> LDBL_* values, types and spellings, the x86-64 target,
 # atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
 # unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
 # inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition

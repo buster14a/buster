@@ -6748,8 +6748,9 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         int w = 0;
                         if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
                         {
+                            // Keep the x87 type when the source spelling is absent (baked predefines, preamble snapshots).
                             const long double lv = wf_f64_literal_ldouble(eng, t->data);
-                            w = snprintf((char*)dst, cap, "%.21Lg", lv);
+                            w = snprintf((char*)dst, cap, "%#.21LgL", lv);
                         }
                         else if (kind == WF_FLOAT_LIT_FLOAT128)
                         {

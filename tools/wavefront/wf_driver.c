@@ -3396,6 +3396,7 @@ static const char* const wf_br_table_names[WF_PT_COUNT] = {
     [WF_PT_F64_POOL] = "f64_pool",
     [WF_PT_F64_KIND] = "f64_kind",
     [WF_PT_F64_LD_HI] = "f64_ld_hi",
+    [WF_PT_F64_SRC] = "f64_src",
     [WF_PT_STRUCTS] = "structs",
     [WF_PT_LAZY_STRUCTS] = "lazy_structs",
     [WF_PT_STRUCT_FIELDS] = "struct_fields",
