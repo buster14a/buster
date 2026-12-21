@@ -141,6 +141,8 @@
 # vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 # int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 # compound assignment and nested expressions.
+# Unsupported IEEE binary128 spellings __float128 and _Float128 (#5600) are refused with a diagnostic and no
+# object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -760,6 +762,66 @@ _Pragma(1) int x;
 int x = 1 _Pragma("pack(1)") + 2;
 int x; _Pragma
 UNITS
+# Unsupported IEEE binary128 spellings (#5600): every active use must fail with a diagnostic and leave no object.
+bin128_refused=0
+bin128_nrefuse=0
+while IFS= read -r body; do
+    bin128_nrefuse=$((bin128_nrefuse + 1))
+    printf '%b\n' "$body" > "$out/bin128_refuse.c"
+    rm -f "$out/bin128_refuse.o"
+    if "$cc" -c -w "$out/bin128_refuse.c" -o "$out/bin128_refuse.o" > "$out/bin128_refuse.txt" 2>&1; then
+        echo "binary128 refusal $bin128_nrefuse compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q 'binary128' "$out/bin128_refuse.txt" || [ -e "$out/bin128_refuse.o" ]; then
+        echo "binary128 refusal $bin128_nrefuse failed without its diagnostic or left an object: $body"
+        cat "$out/bin128_refuse.txt"
+        bad=$((bad + 1))
+    else
+        bin128_refused=$((bin128_refused + 1))
+    fi
+done <<'UNITS'
+__float128 q = 1;
+_Float128 r = 2;
+int f(void) { return sizeof(__float128); }
+int f(void) { return sizeof(_Float128); }
+int f(__float128 x);
+int f(_Float128 x);
+typedef __float128 T;
+typedef _Float128 T;
+struct S { __float128 x; };
+struct S { _Float128 x; };
+int f(void) { __float128 x = 1; return (int)x; }
+int f(void) { return (int)(_Float128)2; }
+#define Q __float128\nQ x;
+#define P(a, b) a##b\nint P(__float, 128);
+UNITS
+if [ "$bin128_refused" -ne "$bin128_nrefuse" ]; then bad=$((bad + 1)); fi
+# Naming binary128 in comments, strings, skipped groups, stringizing or unused macro bodies is not a use.
+cat > "$out/bin128_ok.c" <<'EOF'
+#include <stdio.h>
+/* __float128 and _Float128 in comments */
+#define NEVER __float128
+#define NEVER_FN(x) x##_Float128
+#define STR(x) #x
+const char* text = "__float128 _Float128";
+const char* spelled = STR(__float128);
+#if 0
+__float128 hidden;
+_Float128 hidden_too;
+#endif
+int main(void)
+{
+    _Float64 d = 1.5;
+    _Float32 f = 2.5f;
+    printf("%g %g %s %s\n", (double)d, (double)f, text, spelled);
+    return 0;
+}
+EOF
+if ! "$cc" -c -w "$out/bin128_ok.c" -o "$out/bin128_ok.o" > "$out/bin128_ok.txt" 2>&1; then
+    echo "binary128: comments, strings, skipped groups or unused macro bodies were refused"
+    cat "$out/bin128_ok.txt"
+    bad=$((bad + 1))
+fi
 cc_refused=0
 cc_nrefuse=0
 while IFS= read -r body; do

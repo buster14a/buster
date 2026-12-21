@@ -314,9 +314,12 @@ enum WfTokKind
     WF_TOK_BINOP_LAST = WF_TOK_PERCENT,
 
     // Canonical keyword tokens (aliases like __restrict/__inline/__const map directly via wf_kw_tok_kind[]).
+    // WF_TOK_KW_FLOAT128 names the unsupported IEEE binary128 spellings __float128 and _Float128 so every
+    // declaration, cast and sizeof sees them as type syntax and diagnoses them instead of reading a 1-byte object.
     WF_TOK_KW_BASE = 64,
+    WF_TOK_KW_FLOAT128 = WF_TOK_KW_BASE,
     WF_TOK_KW_VOID = 65,
-    WF_TOK_KW_FIRST = WF_TOK_KW_VOID,
+    WF_TOK_KW_FIRST = WF_TOK_KW_FLOAT128,
     WF_TOK_KW_CHAR = 66,
     WF_TOK_KW_SHORT = 67,
     WF_TOK_KW_INT = 68,
@@ -4388,6 +4391,13 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
         eng->failed = true;
         eng->fail_reason = reason;
     }
+}
+
+// IEEE binary128 (__float128/_Float128) has no supported representation or operation lowering in the
+// wavefront engine. Refuse a use rather than compiling the spelling as a 1-byte object (#5600).
+static inline void wf_fail_binary128(WfEngine* eng)
+{
+    wf_fail_cold(eng, "__float128 and _Float128 (IEEE binary128) are not supported");
 }
 
 // Layout limits (#5311): every type and object is below 2^31 bytes, a function's frame below %rbp is below 2^31
