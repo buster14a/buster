@@ -144,6 +144,9 @@
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 # brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
+# &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
+# subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, array type and
@@ -174,6 +177,9 @@
 # C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
 # names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
 # groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
+# predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines and x86-64 target,
+# atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
+# unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
 # inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
 # has no external definition and calls the external one, while `extern inline` and plain file-scope declarations make
 # the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
@@ -234,6 +240,7 @@ hide_chain
 holes
 i128_array
 if_depth
+init_addr
 init_arith
 init_string
 kr_call
@@ -254,6 +261,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 pragma_pack_body
+predefines
 prefetch
 return_expressions
 scalar_excess
@@ -321,6 +329,7 @@ func_name
 gnu_asm
 hide_chain
 i128_array
+init_addr
 init_arith
 init_string
 kr_call
@@ -413,6 +422,14 @@ for unit in $units; do
     cat "$out/$unit.msg"
     if [ -e "$out/$unit.bad" ]; then bad=$((bad + 1)); fi
 done
+# Compiler-capability macros for features Wavefront does not implement must stay undefined (#5611): the
+# redefine_extname pragma is refused (tests/wavefront/pragma/check.sh), and asm flag outputs/DWARF CFI, #embed and
+# segment-asm helpers are not supported. clang defines these macros, so check through the wavefront driver alone.
+printf '#if defined(__PRAGMA_REDEFINE_EXTNAME) || defined(__GCC_ASM_FLAG_OUTPUTS__) || defined(__GCC_HAVE_DWARF2_CFI_ASM) || defined(__STDC_EMBED_FOUND__) || defined(__SEG_FS) || defined(__SEG_GS)\n#error unsupported capability macro defined\n#endif\nint predefines_absent;\n' > "$out/predefines_absent.c"
+if ! "$cc" -c -w "$out/predefines_absent.c" -o "$out/predefines_absent.o"; then
+    echo "predefines: an unsupported compiler-capability macro is defined"
+    bad=$((bad + 1))
+fi
 # 8-byte float and double vector divides load MOVQ and must not evaluate the absent upper lanes as 0/0: check
 # MXCSR exception flags with FE_INVALID unmasked around each actual divide.
 cat > "$out/vector_div_fenv.c" <<'EOF'

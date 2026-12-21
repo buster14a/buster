@@ -25482,6 +25482,53 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"_Atomic", 7u);
     // C17 6.10.8.3: complex types are conditional; this engine refuses _Complex and imaginary constants (#5562).
     wf_pp_define_cstr_line_cold(eng, "__STDC_NO_COMPLEX__ 1");
+    // Ordinary floating-point and x86-64 target predefines (#5611), defined after the fixed asm/_Atomic ids.
+    static const char* const target_predefs[] = {
+        "__FLT_DECIMAL_DIG__ 9",
+        "__DBL_DECIMAL_DIG__ 17",
+        "__FLT16_MANT_DIG__ 11",
+        "__FLT16_DIG__ 3",
+        "__FLT16_MIN_EXP__ (-13)",
+        "__FLT16_MIN_10_EXP__ (-4)",
+        "__FLT16_MAX_EXP__ 16",
+        "__FLT16_MAX_10_EXP__ 4",
+        "__FLT16_DECIMAL_DIG__ 5",
+        "__FLT16_HAS_DENORM__ 1",
+        "__FLT16_HAS_INFINITY__ 1",
+        "__FLT16_HAS_QUIET_NAN__ 1",
+        "__SSE__ 1",
+        "__SSE2__ 1",
+        "__MMX__ 1",
+        "__SSE_MATH__ 1",
+        "__SSE2_MATH__ 1",
+        "__FXSR__ 1",
+        "__k8__ 1",
+        "__k8 1",
+        "__code_model_small__ 1",
+        "__CHAR32_TYPE__ unsigned int",
+        "__SIG_ATOMIC_MIN__ (-__SIG_ATOMIC_MAX__ - 1)",
+        "__GCC_CONSTRUCTIVE_SIZE 64",
+        "__GCC_DESTRUCTIVE_SIZE 64",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 1",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 1",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 1",
+        "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 1",
+        "__GCC_ATOMIC_CHAR16_T_LOCK_FREE 2",
+        "__GCC_ATOMIC_CHAR32_T_LOCK_FREE 2",
+        "__GCC_ATOMIC_WCHAR_T_LOCK_FREE 2",
+        "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL 1",
+        "__INT_LEAST8_WIDTH__ 8",
+        "__INT_LEAST16_WIDTH__ 16",
+        "__INT_LEAST32_WIDTH__ 32",
+        "__INT_LEAST64_WIDTH__ 64",
+        "__INT_FAST8_WIDTH__ 8",
+        "__INT_FAST64_WIDTH__ 64",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(target_predefs) / sizeof(target_predefs[0])); i += 1u)
+    {
+        wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
+    }
+    wf_pp_materialize_all_lazy_cold(eng);
     wf_pp_seed_auto_type_cold(eng);
 }
 

@@ -181,6 +181,7 @@ __asm__(
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
+#define BUSTER_WF_COLD_END __attribute__((noinline, cold, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
@@ -457,7 +458,7 @@ static inline const char* wf_stray_reason(uint8_t c)
 // every statement and declaration dispatcher already takes it as a declaration's type at no cost to the hot paths;
 // the type parsers then replace it with its initializer's type. Its typedef type is this marker, a void array that
 // the fast type parsers refuse, so they hand it to the cold ones.
-#define BUSTER_WF_AUTO_TYPE_KW_ID 329u
+#define BUSTER_WF_AUTO_TYPE_KW_ID 368u
 #define BUSTER_WF_TY_AUTO_MARK ((UINT32_C(1) << 21) | (UINT32_C(1) << 22))
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
