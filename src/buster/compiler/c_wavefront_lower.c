@@ -29297,21 +29297,17 @@ static inline __attribute__((always_inline)) bool wf_fn_decl_needs_extdef(uint32
     return !is_static && !gnu_inline && (is_extern || !is_inline);
 }
 
+// Keeps a static inline function's body back until something names it. It flushes no queue: wf_flush_queued_fns
+// calls it from inside its own loop, with the queue already emptied, so the flush goes in wf_defer_static_inline_cold,
+// which the declarations call, and the two never call each other (#5443).
 BUSTER_WF_PRESERVE_COLD
-static bool wf_defer_static_inline_cold(
+static bool wf_defer_static_inline_store_cold(
     WfEngine* eng, uint32_t name_id, uint32_t ret_ty, uint32_t fn_flags,
     const uint32_t* pids, const uint32_t* ptys,
     uint32_t nparams, bool is_variadic, uint32_t body_start, uint32_t body_end, uint8_t extra_inl_flags)
 {
     bool result;
     bool done = false;
-    // In a unity unit wf_flush_queued_fns keeps functions back as well. The ones it still holds were defined
-    // before this one: they go first, so that the kept functions stand in the order of their definitions
-    // whatever the tile target.
-    if (BUSTER_UNLIKELY(eng->lazy_static_fns && eng->qfn_count != 0u))
-    {
-        wf_flush_queued_fns(eng);
-    }
     if (body_end <= body_start)
     {
         result = false;
@@ -29410,6 +29406,23 @@ static bool wf_defer_static_inline_cold(
         }
     }
     return result;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static bool wf_defer_static_inline_cold(
+    WfEngine* eng, uint32_t name_id, uint32_t ret_ty, uint32_t fn_flags,
+    const uint32_t* pids, const uint32_t* ptys,
+    uint32_t nparams, bool is_variadic, uint32_t body_start, uint32_t body_end, uint8_t extra_inl_flags)
+{
+    // In a unity unit wf_flush_queued_fns keeps functions back as well. The ones it still holds were defined
+    // before this one: they go first, so that the kept functions stand in the order of their definitions
+    // whatever the tile target.
+    if (BUSTER_UNLIKELY(eng->lazy_static_fns && eng->qfn_count != 0u))
+    {
+        wf_flush_queued_fns(eng);
+    }
+    return wf_defer_static_inline_store_cold(eng, name_id, ret_ty, fn_flags, pids, ptys, nparams, is_variadic, body_start,
+                                             body_end, extra_inl_flags);
 }
 
 BUSTER_WF_COLD
@@ -30799,8 +30812,9 @@ static void wf_flush_queued_fns(WfEngine* eng)
             {
                 eng->decl_keep_fn = false;
                 if ((job.fn_flags & 1u) != 0u && job.keep == 0u && eng->ident_sym_idx[job.name_id] == 0u &&
-                    wf_defer_static_inline_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off, qptys + job.p_off,
-                                                job.nparams, job.is_variadic != 0u, job.body_start, job.body_end, 0u))
+                    wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
+                                                      qptys + job.p_off, job.nparams, job.is_variadic != 0u,
+                                                      job.body_start, job.body_end, 0u))
                 {
                     continue;
                 }
