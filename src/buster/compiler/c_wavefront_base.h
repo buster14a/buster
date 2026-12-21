@@ -221,6 +221,9 @@ __asm__(
 #define BUSTER_WF_MOP_MID_FLUSH_AT (BUSTER_WF_MOP_RING_CAP - 256u)
 #define BUSTER_WF_PROLOG_TRIM_MAX_MOPS (BUSTER_WF_MOP_MID_FLUSH_AT - BUSTER_WF_MOP_FLUSH_AT)
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
+// The longest frame realignment stub wf_realign_frame_cold writes: 40 bytes and 14 per copied stack argument qword, up
+// to 12.
+#define BUSTER_WF_REALIGN_BYTES_MAX 208u
 
 #define BUSTER_WF_MAX_IDENTS 131072u
 #define BUSTER_WF_MAX_MACROS 32768u
@@ -2724,6 +2727,22 @@ struct WfEngine
     uint32_t cur_fn_name_id;
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
+    // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
+    // `aligned` value among a declaration's specifiers and declarators, and spec_td_align, apart from it, the
+    // alignment of an `aligned` typedef its specifiers name; each consumer clears both before it parses a
+    // declaration's specifiers. fn_local_align is the largest alignment above 16 a local of the function being
+    // lowered needs (0 for none: the function then realigns its frame, which clears it). The section alignments are
+    // the largest an object placed in each section asked for (16 when smaller), and realign_fn_count counts the
+    // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
+    uint32_t decl_req_align;
+    uint32_t spec_td_align;
+    uint32_t fn_local_align;
+    uint32_t rodata_align;
+    uint32_t data_align;
+    uint32_t bss_align;
+    uint32_t tdata_align;
+    uint32_t tbss_align;
+    uint32_t realign_fn_count;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

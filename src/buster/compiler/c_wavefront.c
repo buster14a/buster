@@ -2111,6 +2111,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->emitting_deferred = false;
     eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
+    eng->decl_req_align = 0u;
+    eng->spec_td_align = 0u;
     eng->decl_alias_target_id = 0u;
     eng->inl_def_count = 0u;
     eng->inl_param_used = 0u;
@@ -2146,6 +2148,13 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
     eng->tbss_used = 0u;
+    eng->rodata_align = 0u;
+    eng->data_align = 0u;
+    eng->bss_align = 0u;
+    eng->tdata_align = 0u;
+    eng->tbss_align = 0u;
+    eng->realign_fn_count = 0u;
+    eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
     eng->sym_count = 1u;
@@ -6971,6 +6980,13 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
     eng->tbss_used = 0u;
+    eng->rodata_align = 0u;
+    eng->data_align = 0u;
+    eng->bss_align = 0u;
+    eng->tdata_align = 0u;
+    eng->tbss_align = 0u;
+    eng->realign_fn_count = 0u;
+    eng->fn_local_align = 0u;
     eng->stream_init.active = false;
     eng->reloc_count = 0u;
     eng->raw_reloc_count = 0u;
