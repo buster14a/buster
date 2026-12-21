@@ -454,6 +454,12 @@ static inline const char* wf_stray_reason(uint8_t c)
 // identifier id after the baked predef names, so baked tables keep their ids and layout while non-atomic fast paths
 // stay unchanged.
 #define BUSTER_WF_ATOMIC_KW_ID 327u
+// GNU `__auto_type` (#5576) is a built-in typedef name with this fixed identifier id after the baked predef names, so
+// every statement and declaration dispatcher already takes it as a declaration's type at no cost to the hot paths;
+// the type parsers then replace it with its initializer's type. Its typedef type is this marker, a void array that
+// the fast type parsers refuse, so they hand it to the cold ones.
+#define BUSTER_WF_AUTO_TYPE_KW_ID 368u
+#define BUSTER_WF_TY_AUTO_MARK ((UINT32_C(1) << 21) | (UINT32_C(1) << 22))
 
 // Packed 24-bit WfType (fits inside a single 64-bit WfVal register alongside reg/flags/disp32!):
 //   bits [0:1]   size_log2 (0=1B, 1=2B, 2=4B, 3=8B)
