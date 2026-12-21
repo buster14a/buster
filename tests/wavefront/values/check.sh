@@ -123,7 +123,8 @@
 # gnu_asm.c checks the GNU `asm` keyword and empty inline-asm barriers keep operand values and renames (#5588);
 # asm_ident.c is compiled as strict C17 to check that `asm` stays an ordinary identifier while __asm__ works (#5588).
 # Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
-# (#5574); the musl gate keeps the supported templates and the x87/CRTJMP forms compiling.
+# (#5574), as are near misses of musl's templates (matched whole, with their constraints and operand types);
+# gnu_asm.c checks musl's atomics and the accepted cpuid forms against clang.
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -1785,6 +1786,16 @@ asm_refuse asm_fabs_constraint 'int f(int x) { __asm__("fabs" : "+r"(x)); return
 asm_refuse asm_fabs_arity 'long double f(long double x) { __asm__("fabs" : "+t"(x) : "r"(1)); return x; }' 'fabs'
 asm_refuse asm_fistpll_arity 'long long f(long double x) { long long r; __asm__("fistpll %0" : "=m"(r) : "t"(x), "r"(1)); return r; }' 'fistpll %0'
 asm_refuse asm_fprem_arity 'long double f(long double x, long double y) { unsigned short fpsr; __asm__("fprem1; fnstsw %%ax" : "+t"(x), "=a"(fpsr) : "u"(y), "r"(1)); return x; }' 'fprem1; fnstsw %%ax'
+# Templates are matched whole, with their operand constraints and types: these near misses of musl's forms used to be
+# compiled by a prefix or substring match as if they were musl's (#5574).
+asm_refuse asm_xadd_spelling 'int f(int *p, int x) { __asm__ volatile("lock ; xaddl %0, %1" : "=r"(x), "=m"(*p) : "0"(x) : "memory"); return x; }' 'lock ; xaddl %0, %1'
+asm_refuse asm_cmpxchg_constraints 'int f(int *p, int t, int s) { __asm__ volatile("lock ; cmpxchg %2, %1" : "=a"(t), "+m"(*p) : "r"(s), "0"(t) : "memory"); return t; }' 'lock ; cmpxchg %2, %1'
+asm_refuse asm_cmpxchg_char 'char f(char *p, char t, char s) { __asm__ volatile("lock ; cmpxchg %3, %1" : "=a"(t), "=m"(*p) : "a"(t), "r"(s) : "memory"); return t; }' 'lock ; cmpxchg %3, %1'
+asm_refuse asm_incl_long 'void f(long *p) { __asm__ volatile("lock ; incl %0" : "=m"(*p) : "m"(*p) : "memory"); }' 'lock ; incl %0'
+asm_refuse asm_bsf_short 'short f(short x) { short r; __asm__("bsf %1,%0" : "=r"(r) : "r"(x)); return r; }' 'bsf %1,%0'
+asm_refuse asm_syscall_plain_r 'long f(long n, long x) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(1L), "S"(2L), "d"(3L), "r"(x) : "rcx", "r11", "memory"); return r; }' 'syscall'
+asm_refuse asm_cpuid_three 'unsigned f(void) { unsigned a, b, c; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c) : "a"(0u) : "rdx"); return a ^ b ^ c; }' 'cpuid'
+asm_refuse asm_pause_operand 'void f(int x) { __asm__ volatile("pause" : : "r"(x)); }' 'pause'
 # C17 6.10.8.3 makes complex types conditional (#5562): __STDC_NO_COMPLEX__ is 1, declarations using _Complex and
 # imaginary constants refuse with a diagnostic and no object, while dormant macro bodies, skipped groups, stringized
 # and unused macro arguments stay accepted.

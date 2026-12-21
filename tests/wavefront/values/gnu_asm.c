@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // GNU alternate keyword `asm` and empty inline-asm barriers (#5588): the barrier's operand must keep its value,
-// including when `asm` is used as a trailing symbol-rename keyword. The x87 supported templates (#5574) also
-// keep their values. gnu_asm_main.c prints the results and check.sh compares them with clang's.
+// including when `asm` is used as a trailing symbol-rename keyword. The x87 supported templates, musl's atomics and
+// the accepted cpuid forms (#5574) also keep their values. gnu_asm_main.c prints the results and check.sh compares them with clang's.
 
 int ga_barrier(int x)
 {
@@ -89,4 +89,102 @@ long double ga_remainderl(long double x, long double y)
     }
     while (fpsr & 0x400);
     return x;
+}
+
+// musl's x86_64 atomics (arch/x86_64/atomic_arch.h), matched whole with their operand constraints (#5574).
+// ga_store is a_store: its template contains "lock ; or", which the substring matcher compiled as an atomic OR, so
+// a store of 0 left the old value (pthread_spin_unlock, pthread_barrier_wait's lock release).
+int ga_store(int old, int x)
+{
+    volatile int v = old;
+    __asm__ __volatile__("mov %1, %0 ; lock ; orl $0,(%%rsp)" : "=m"(v) : "r"(x) : "memory");
+    return v;
+}
+
+int ga_cas(int old, int t, int s)
+{
+    volatile int v = old;
+    __asm__ __volatile__("lock ; cmpxchg %3, %1" : "=a"(t), "=m"(v) : "a"(t), "r"(s) : "memory");
+    return t * 1000 + v;
+}
+
+long ga_cas_long(long old, long t, long s)
+{
+    volatile long v = old;
+    __asm__ __volatile__("lock ; cmpxchg %3, %1" : "=a"(t), "=m"(v) : "a"(t), "r"(s) : "memory");
+    return t * 1000 + v;
+}
+
+int ga_swap(int old, int x)
+{
+    volatile int v = old;
+    __asm__ __volatile__("xchg %0, %1" : "=r"(x), "=m"(v) : "0"(x) : "memory");
+    return x * 1000 + v;
+}
+
+int ga_fetch_add(int old, int x)
+{
+    volatile int v = old;
+    __asm__ __volatile__("lock ; xadd %0, %1" : "=r"(x), "=m"(v) : "0"(x) : "memory");
+    return x * 1000 + v;
+}
+
+int ga_and_or(int old, int a, int o)
+{
+    volatile int v = old;
+    __asm__ __volatile__("lock ; and %1, %0" : "=m"(v) : "r"(a) : "memory");
+    __asm__ __volatile__("lock ; or %1, %0" : "=m"(v) : "r"(o) : "memory");
+    return v;
+}
+
+long ga_inc_dec(int i, long l)
+{
+    volatile int vi = i;
+    volatile long vl = l;
+    __asm__ __volatile__("lock ; incl %0" : "=m"(vi) : "m"(vi) : "memory");
+    __asm__ __volatile__("lock ; incl %0" : "=m"(vi) : "m"(vi) : "memory");
+    __asm__ __volatile__("lock ; decq %0" : "=m"(vl) : "m"(vl) : "memory");
+    return vi * 1000L + vl;
+}
+
+// cpuid with the leaf as an in-out eax (the issue's form), and as clang's <cpuid.h> writes it on x86-64 (rbx swapped
+// through an "=r" operand, the leaf and subleaf through matching constraints; clang 18's xchgq and clang 23's
+// dialect-alternative spellings). Leaf 0's maximum and vendor words are
+// the same in either build on one machine.
+unsigned ga_cpuid_plus(void)
+{
+    unsigned a = 0u;
+    unsigned b;
+    unsigned c;
+    unsigned d;
+    __asm__("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    return a ^ b ^ c ^ d;
+}
+
+unsigned ga_cpuid_header(void)
+{
+    unsigned a;
+    unsigned b;
+    unsigned c;
+    unsigned d;
+    __asm("  xchgq  %%rbx,%q1\n"
+          "  cpuid\n"
+          "  xchgq  %%rbx,%q1"
+          : "=a"(a), "=r"(b), "=c"(c), "=d"(d)
+          : "0"(0u), "2"(0u));
+    return a ^ b ^ c ^ d;
+}
+
+unsigned ga_cpuid_header_dialects(void)
+{
+    unsigned a;
+    unsigned b;
+    unsigned c;
+    unsigned d;
+    __asm("  xchg{q|}  {%%|}rbx,%q1\n"
+          "  cpuid\n"
+          "  xchg{q|}  {%%|}rbx,%q1"
+          : "=a"(a), "=r"(b), "=c"(c), "=d"(d)
+          : "0"(0u));
+    return a ^ b ^ c ^ d;
 }
