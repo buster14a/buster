@@ -3876,7 +3876,8 @@ static bool wf_opt_capture_fn_cold(
     WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
-    bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len)
+    bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
+    bool c99_inline_only)
 {
     bool ok = false;
     WfOptCtx* const opt = eng->opt;
@@ -4006,6 +4007,10 @@ static bool wf_opt_capture_fn_cold(
             if (params_lazy)
             {
                 flags |= BUSTER_WF_OPT_FN_PARAMS_LAZY;
+            }
+            if (c99_inline_only)
+            {
+                flags |= BUSTER_WF_OPT_FN_C99_INLINE;
             }
             if (wf_opt_fn_in_bisect(&opt->cfg, fn_idx))
             {
@@ -4179,7 +4184,8 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
                     wf_set_bind(eng, fn->name_id, wf_bind_func(fn->wf_ret_ty, 0u, false, pr.p64_mask) | pb_linkage);
                 }
             }
-            fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) | 1u;
+            fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) |
+                       ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ? 0u : 1u);
             eng->cur_param_ids = eng->param_ids_ext;
             eng->cur_param_types = eng->param_types_ext;
             eng->fn_is_variadic = pr.is_variadic;
@@ -4273,7 +4279,9 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                 {
                     for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
                     {
-                        if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u)
+                        if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
+                            (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
+                             wf_bind_fn_needs_extdef(eng->binds[tid])))
                         {
                             wf_name_deferred_fn_cold(eng, tid);
                             break;
@@ -4292,13 +4300,25 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                     {
                         for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
                         {
-                            if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u)
+                            if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
+                                (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
+                                 wf_bind_fn_needs_extdef(eng->binds[tid])))
                             {
                                 wf_name_deferred_fn_cold(eng, tid);
                                 break;
                             }
                         }
                     }
+                }
+            }
+            for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
+            {
+                const WfOptFnDesc* const fn = &s->fns[fi];
+                if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_C99_INLINE)) ==
+                        (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_C99_INLINE) &&
+                    wf_bind_fn_needs_extdef(eng->binds[fn->name_id]) && eng->ident_sym_idx[fn->name_id] == 0u)
+                {
+                    wf_name_deferred_fn_cold(eng, fn->name_id);
                 }
             }
 
@@ -4313,6 +4333,11 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                     const uint32_t fi = eng->lazy_static_fns ? (s->fn_count - 1u - it) : it;
                     WfOptFnDesc* const fn = &s->fns[fi];
                     if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_EMITTED)) != BUSTER_WF_OPT_FN_DEFERRED_INLINE)
+                    {
+                        continue;
+                    }
+                    if ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u &&
+                        !wf_bind_fn_needs_extdef(eng->binds[fn->name_id]))
                     {
                         continue;
                     }
