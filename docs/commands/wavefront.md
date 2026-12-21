@@ -835,6 +835,16 @@ compiled them all.
     `static inline` deferral, `gnu_inline` external-linkage preservation, file-scope `static`+`extern` object
     initializers, and multi-TU link, warm-engine, header-replay, and preamble-pool isolation (`static_linkage_hdr.h`).
     Verified against clang values and `nm` bindings, at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+  - `inline_linkage_a.c`, `inline_linkage_b.c`, `inline_linkage_c.c`, `inline_linkage_d.c` and `inline_linkage_main.c`
+    with `inline_linkage.h` ([#5605](https://github.com/buster14a/buster/issues/5605)): ordinary C99 §6.7.4p7
+    multi-TU linkage. A pure `inline` definition emits no external definition and its calls, address-taken uses and
+    symbols stay undefined global references resolved by another unit; `extern inline`, a plain file-scope
+    declaration and an inline definition after either provide the external definition. A `WfBind` bit records that a
+    file-scope external declaration was not `inline` without `extern`; pure C99 inline definitions are kept in
+    `WfDeferredInline` with `BUSTER_WF_INL_C99_ONLY` and skipped unless that bit is set, while GNU inline keeps its
+    mode. `check.sh` compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
+    cross-linked callers and providers, every tile target from 16 to 80, and that linking without an external
+    definition fails like clang. Verified under ASan+UBSan in `san`.
   - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
     pointers convert every argument to the pointed-to function's parameter types, in variables, struct members,
     array elements, callback parameters, typedefs, dereferences and `&` of a function, including variadic,
