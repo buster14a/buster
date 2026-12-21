@@ -4397,6 +4397,11 @@ static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVa
         wf_fail_cold(eng, "vector multiplication of this element type is not supported");
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, vty, lslot);
     }
+    else if (kind == WF_TOK_SLASH && !is_flt && (wf_ty_is_i128(ety) || wf_ty_is_ldouble(ety)))
+    {
+        wf_fail_cold(eng, "vector division of this element type is not supported");
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, vty, lslot);
+    }
     else if (kind == WF_TOK_STAR && !is_flt && esz_log2 != 1u && esz_log2 != 2u)
     {
         const int32_t rslot_in = wf_vec_val_to_slot_cold(eng, rhs, vty);
@@ -4497,6 +4502,19 @@ static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVa
                 {
                     static const uint8_t b[5] = { 0x66u, 0x0Fu, 0x38u, 0x40u, 0xC1u }; // pmulld
                     wf_emit_raw_cold(eng, b, 5u);
+                }
+            }
+            else if (kind == WF_TOK_SLASH && is_flt)
+            {
+                if (esz_log2 == 3u)
+                {
+                    static const uint8_t b[4] = { 0x66u, 0x0Fu, 0x5Eu, 0xC1u }; // divpd
+                    wf_emit_raw_cold(eng, b, 4u);
+                }
+                else
+                {
+                    static const uint8_t b[3] = { 0x0Fu, 0x5Eu, 0xC1u }; // divps
+                    wf_emit_raw_cold(eng, b, 3u);
                 }
             }
             else if (kind == WF_TOK_EQ || kind == WF_TOK_NE)

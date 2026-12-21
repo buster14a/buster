@@ -6950,6 +6950,10 @@ static WfVal wf_emit_assign_agg_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfV
             {
                 base_op = WF_TOK_STAR;
             }
+            else if (kind == WF_TOK_DIV_ASSIGN)
+            {
+                base_op = WF_TOK_SLASH;
+            }
             else if (kind == WF_TOK_AND_ASSIGN)
             {
                 base_op = WF_TOK_AMP;

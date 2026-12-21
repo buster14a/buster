@@ -141,6 +141,8 @@
 # vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 # int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 # compound assignment and nested expressions.
+# vector_div.c covers ordinary float and double GCC/clang vector division (#5573): 8, 16, 32 and 64-byte
+# vectors, vector by vector, vector by scalar on both sides, compound assignment and nested expressions.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -232,6 +234,7 @@ uint_fold
 unity
 unity_grow
 va_opt
+vector_div
 vector_mul
 wide
 zero_fill
@@ -301,6 +304,7 @@ two_phase
 unity
 va_opt
 zero_fill
+vector_div
 vector_mul
 "
 src() { case "$1" in *_crlf) echo "$out/$1.c" ;; *) echo "$here/$1.c" ;; esac; }
