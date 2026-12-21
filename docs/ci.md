@@ -158,7 +158,7 @@ failure prevents the measurement matrix from starting. The hosted `benchmarks`
 collector requires every declared block's complete evidence. `benchmark-prepare`
 runs the full nine-gate `wf_gates` suite natively on the 9700X before sealing the
 preparation; `benchmark-blocks` includes the bounded `wavefront` block, which
-measures `wf_bench` on the pinned SQLite, Lua 33-unit, musl 1,336-unit,
+measures `wf_bench` on the pinned SQLite, Lua 33-unit, musl 1,268-unit,
 c-testsuite 220-unit and RAD `raddbg_main.c`/`radbin_main.c`/`lnk.c` corpora.
 The hosted preparation and bundle build the `znver5` Wavefront binaries and
 `buster-ld` alongside `build/compiler`.
@@ -2214,7 +2214,7 @@ multiple commands is not accepted.
 | --- | --- |
 | `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
 | `/bench assembler` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. |
-| `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-wf-cc` on the pinned SQLite, Lua 33-unit, musl 1,336-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. |
+| `/bench wavefront` | Paired `wf_bench --pair` runs of the head and base `buster-wf-cc` on the pinned SQLite, Lua 33-unit, musl 1,268-unit, c-testsuite 220-unit and RAD corpora, with SMT-sibling and CPU-pinning checks. |
 | `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool; Wavefront recipes use paired `wf_bench` arm rounds and report their after-itself medians. |
 | `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
 

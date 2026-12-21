@@ -151,6 +151,9 @@
 # object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
 # unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 # unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
+# C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
+# names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
+# groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -1381,6 +1384,104 @@ asm_refuse asm_fabs_constraint 'int f(int x) { __asm__("fabs" : "+r"(x)); return
 asm_refuse asm_fabs_arity 'long double f(long double x) { __asm__("fabs" : "+t"(x) : "r"(1)); return x; }' 'fabs'
 asm_refuse asm_fistpll_arity 'long long f(long double x) { long long r; __asm__("fistpll %0" : "=m"(r) : "t"(x), "r"(1)); return r; }' 'fistpll %0'
 asm_refuse asm_fprem_arity 'long double f(long double x, long double y) { unsigned short fpsr; __asm__("fprem1; fnstsw %%ax" : "+t"(x), "=a"(fpsr) : "u"(y), "r"(1)); return x; }' 'fprem1; fnstsw %%ax'
+# C17 6.10.8.3 makes complex types conditional (#5562): __STDC_NO_COMPLEX__ is 1, declarations using _Complex and
+# imaginary constants refuse with a diagnostic and no object, while dormant macro bodies, skipped groups, stringized
+# and unused macro arguments stay accepted.
+complex_bad=0
+mkdir -p "$out/complex"
+cat > "$out/complex/macro.c" <<'EOF'
+#if !defined(__STDC_NO_COMPLEX__) || __STDC_NO_COMPLEX__ != 1
+#error __STDC_NO_COMPLEX__ must be defined to 1
+#endif
+int complex_feature_macro(void) { return __STDC_NO_COMPLEX__; }
+EOF
+if ! "$cc" -c -w "$out/complex/macro.c" -o "$out/complex/macro.o"; then
+    echo "complex: __STDC_NO_COMPLEX__ is not defined to 1"
+    complex_bad=$((complex_bad + 1))
+fi
+cat > "$out/complex/fallback.c" <<'EOF'
+#ifdef __STDC_NO_COMPLEX__
+int complex_fallback(void) { return 1; }
+#else
+#include <complex.h>
+int complex_fallback(void) { return 0; }
+#endif
+EOF
+if ! "$cc" -c -w "$out/complex/fallback.c" -o "$out/complex/fallback.o"; then
+    echo "complex: __STDC_NO_COMPLEX__ fallback branch failed to compile"
+    complex_bad=$((complex_bad + 1))
+fi
+cat > "$out/complex/dormant.c" <<'EOF'
+#define DORMANT_IMAGINARY 1.0iF
+#define DORMANT_COMPLEX _Complex
+#if 0
+double _Complex skipped_complex;
+double skipped_imaginary = 1.0iF;
+#endif
+int complex_dormant(void) { return 1; }
+EOF
+if ! "$cc" -c -w "$out/complex/dormant.c" -o "$out/complex/dormant.o"; then
+    echo "complex: dormant macro bodies or skipped groups failed to compile"
+    complex_bad=$((complex_bad + 1))
+fi
+cat > "$out/complex/boundary.c" <<'EOF'
+#define STR_IMAG(x) #x
+#define WRAP_STR_IMAG(x) STR_IMAG(x)
+#define IGNORE_IMAG(x) 0
+#define IMAG_VALUE 1.0iF
+const char *complex_str_a = STR_IMAG(1.0i);
+const char *complex_str_b = STR_IMAG(1.0iF);
+const char *complex_str_c = STR_IMAG(1e+5i);
+const char *complex_str_d = STR_IMAG(0x1.0p0i);
+const char *complex_str_e = WRAP_STR_IMAG(IMAG_VALUE);
+const char *complex_str_float = STR_IMAG(1.0f);
+const char *complex_str_float_space = STR_IMAG(1.0 f);
+int complex_unused_arg = IGNORE_IMAG(1.0iF);
+#define i
+double complex_float_space = 1.0 i;
+#undef i
+EOF
+if ! "$cc" -c -w "$out/complex/boundary.c" -o "$out/complex/boundary.o"; then
+    echo "complex: stringized or unused imaginary macro arguments failed to compile"
+    complex_bad=$((complex_bad + 1))
+fi
+complex_refuse()
+{
+    name=$1
+    want=$2
+    body=$3
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/complex/refuse.c"
+    rm -f "$out/complex/refuse.o"
+    status=0
+    "$cc" -c -w "$out/complex/refuse.c" -o "$out/complex/refuse.o" > "$out/complex/refuse.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/complex/refuse.o" ] || ! grep -qF -- "$want" "$out/complex/refuse.txt"; then
+        echo "complex $name: not refused with '$want' (exit $status)"
+        cat "$out/complex/refuse.txt"
+        complex_bad=$((complex_bad + 1))
+    fi
+}
+complex_refuse complex_decl '_Complex' 'double _Complex x;'
+complex_refuse complex_last '_Complex' 'typedef double _Complex cx;'
+complex_refuse complex_macro '_Complex' '#define C _Complex@@double C x;'
+complex_refuse complex_param '_Complex' 'double _Complex f(double _Complex x) { return x; }'
+complex_refuse complex_field '_Complex' 'struct S { double _Complex x; };'
+complex_refuse complex_sizeof '_Complex' 'int x = (int)sizeof(double _Complex);'
+complex_refuse complex_cast '_Complex' 'double f(double x) { return (double _Complex)x; }'
+complex_refuse imag_plain 'imaginary' 'double x = 1.0i;'
+complex_refuse imag_f 'imaginary' 'double x = 1.0iF;'
+complex_refuse imag_float_first 'imaginary' 'float x = 1.0fi;'
+complex_refuse imag_j 'imaginary' 'double x = 1.0j;'
+complex_refuse imag_int 'imaginary' 'double x = 1i;'
+complex_refuse imag_hex 'imaginary' 'double x = 0x1p0iF;'
+complex_refuse imag_hex_float 'imaginary' 'double x = 0x1.0p0i;'
+complex_refuse imag_exp_signed 'imaginary' 'double x = 1e+5i;'
+complex_refuse imag_hex_exp_signed 'imaginary' 'double x = 0x1p+5i;'
+complex_refuse imag_dotted_exp_signed 'imaginary' 'double x = 1.0e+5iF;'
+complex_refuse imag_macro 'imaginary' '#define X 1.0iF@@double x = X;'
+complex_refuse imag_named_i_macro 'imaginary' '#define i@@double x = 1.0i;'
+complex_refuse imag_if 'imaginary' '#if 1.0iF@@int x;@@#endif'
+complex_refuse imag_if_exp_signed 'imaginary' '#if 1e+5i@@int x;@@#endif'
+bad=$((bad + complex_bad))
 # The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
 # available, and GNU modes still accept `asm` barriers and renames.
 mkdir -p "$out/asm_ident"

@@ -36,7 +36,7 @@ callback (call-site unwinding, not asynchronous).
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,336u + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,268u + 68 refused src/complex inventory + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 6/6 op-families & 220/220 c-testsuite zero-fallback verification/interpretation, verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`) |
@@ -85,7 +85,8 @@ header (clang's `FileCharacteristic`); a `__has_include` hit counts by its direc
 callback does; and a path is listed when any of its entries is a user one, as clang lists a file one user inclusion
 reaches (a system header re-included from a user file is noted, `wf_dep_note_reinclude_cold`).
 The preamble pool captures and restores `dep_extra` with the rest of the unit's state.
-Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
+Every unit of Lua (33), musl's 1,268 supported units (its 68 `src/complex` units are refused under
+`__STDC_NO_COMPLEX__`), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
 for byte (`tests/wavefront/driver/check.sh` compares). The rule goes to a temporary file renamed over the depfile;
@@ -447,7 +448,7 @@ compiled them all.
   - `san` enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `c_wavefront_sys.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
-    sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
+    sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,268u, c-testsuite 220u, value fixtures and
     `tests/wavefront/preamble/check.sh`.
   - `tsan` builds at `-O0` with `-fsanitize=thread -fno-omit-frame-pointer`, requires at least 2 CPUs in affinity so
     the pipeline actually spawns its frontend thread, and runs `--test` plus `--wf-pipe` on SQLite (default and 4,096 /
@@ -1014,6 +1015,22 @@ assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does t
 `wf_fail_file_scope_asm_cold`; neither writes an object. Existing template lowering is unchanged, and
 `tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `cpuid` with in-out operands and `addl`, plus both
 file-scope spellings, while the GNU/strict keyword fixtures and the musl gate keep the supported forms.
+
+## Unsupported complex types (#5562)
+
+C17 6.10.8.3 makes complex types conditional. The engine defines `__STDC_NO_COMPLEX__` to `1` in its seeded and baked
+predefines and refuses active uses instead of compiling them as real numbers: a declaration or type name containing
+`_Complex` fails with `_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)`, and an imaginary constant
+(`1.0i`, `1.0iF`, `1.0fi`, `1i`, `0x1p0iF`, ...) fails with `imaginary constants are not supported` when it survives
+preprocessing into code (including a macro expansion that produces it) or is evaluated in a `#if` expression. Both
+exit 1 and write no object. The preprocessing-token boundary is preserved: a `1.0i` spelling in a stringized macro
+argument (`#x`), an unused macro argument, a dormant macro body, a skipped group, or a `<complex.h>` fallback branch
+guarded by `__STDC_NO_COMPLEX__` still compiles because it never becomes an active imaginary constant token. `wf_gates`
+inventories musl's 1,268 selected units and 68 excluded `src/complex` units and checks that every excluded unit is
+refused with its `_Complex` diagnostic (the 1,268-unit timing series is separate from the historical 1,336-unit
+series, whose records keep their label). `tests/wavefront/values/check.sh` checks the feature macro, dormant and
+stringized/unused-argument boundary cases, `_Complex` declarations, type names, casts and imaginary constants;
+`wf_opt_test` checks the same through the optimizing seam.
 
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 

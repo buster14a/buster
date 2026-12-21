@@ -2262,6 +2262,27 @@ static inline int64_t wf_const_float_to_i64(long double value)
     return result;
 }
 
+// Whether a pp-number token's data is the interned identifier whose spelling ends in an imaginary-constant suffix (#5562).
+BUSTER_WF_COLD
+static bool wf_pp_number_data_is_imaginary(const WfEngine* eng, uint32_t id)
+{
+    bool result = false;
+    if (id != 0u && id < BUSTER_WF_MAX_IDENTS && id <= eng->ident_count)
+    {
+        result = wf_pp_number_is_imaginary(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]);
+    }
+    return result;
+}
+
+// Refuses a pp-number that survived preprocessing (an imaginary constant or an invalid suffix, #5562).
+BUSTER_WF_COLD
+static void wf_fail_pp_number_cold(WfEngine* eng, uint32_t id)
+{
+    const bool imaginary = wf_pp_number_data_is_imaginary(eng, id);
+    wf_fail_cold(eng, imaginary ? "imaginary constants are not supported (__STDC_NO_COMPLEX__ is defined)"
+                                : "invalid suffix on numeric constant");
+}
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
 // out_cls, when non-NULL, receives the result's type class (int, unsigned int, long, unsigned long) as
 // wf_const_class() encodes it.
@@ -2334,6 +2355,14 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                     vtop = 0;
                 }
                 vty = 2u;
+                got_atom = true;
+                break;
+            }
+            if (k == WF_TOK_PP_NUMBER)
+            {
+                wf_fail_pp_number_cold(eng, datas[p++]);
+                vtop = 0;
+                vty = 0u;
                 got_atom = true;
                 break;
             }
@@ -4019,6 +4048,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                     const __m512i v_enum = _mm512_set1_epi8((char)WF_TOK_KW_ENUM);
                     const __m512i v_ppack = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
                     const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
+                    const __m512i v_complex = _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX);
                     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
                     uint32_t si = p + 1u;
                     while (si < body_end)
@@ -4028,7 +4058,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                         const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + si);
                         const uint64_t bad = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_enum) |
                                                         _mm512_mask_cmpeq_epi8_mask(rm, vk, v_ppack) |
-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str));
+                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str) |
+                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_complex));
                         if (bad != 0u)
                         {
                             defer_ok = false;
@@ -4160,8 +4191,14 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         }
         else if (k == WF_TOK_KW_RESTRICT ||
                  k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER ||
-                 k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
+                 k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
         {
+            seen = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_COMPLEX)
+        {
+            wf_fail_cold(eng, "_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)");
             seen = true;
             p += 1u;
         }
@@ -4763,8 +4800,12 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                 case WF_TOK_KW_RESTRICT:
                 case WF_TOK_KW_AUTO:
                 case WF_TOK_KW_REGISTER:
-                case WF_TOK_KW_COMPLEX:
                 case WF_TOK_KW_NORETURN:
+                    seen = true;
+                    p += 1u;
+                    continue;
+                case WF_TOK_KW_COMPLEX:
+                    wf_fail_cold(eng, "_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)");
                     seen = true;
                     p += 1u;
                     continue;
@@ -6002,7 +6043,12 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
     bool done = false;
     const uint8_t k = eng->tile->kind[tok_i];
     const uint32_t d = eng->tile->data[tok_i];
-    if (k == WF_TOK_INT || k == WF_TOK_CHAR)
+    if (k == WF_TOK_PP_NUMBER)
+    {
+        wf_fail_pp_number_cold(eng, d);
+        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+    }
+    else if (k == WF_TOK_INT || k == WF_TOK_CHAR)
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)d);
     }
@@ -10179,7 +10225,13 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
     const uint8_t k = tile->kind[p];
     uint32_t np = p + 1u;
     WfVal res;
-    if (k == WF_TOK_CHAR)
+    if (k == WF_TOK_PP_NUMBER)
+    {
+        wf_fail_pp_number_cold(eng, tile->data[p]);
+        np = p + 1u;
+        res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+    }
+    else if (k == WF_TOK_CHAR)
     {
         res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)tile->data[p]);
     }
@@ -16942,6 +16994,11 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
     else if (kinds[p] == WF_TOK_INT || kinds[p] == WF_TOK_CHAR)
     {
         val = wf_float_val_int((int64_t)(int32_t)datas[p++], 0u);
+    }
+    else if (kinds[p] == WF_TOK_PP_NUMBER)
+    {
+        wf_fail_pp_number_cold(eng, datas[p++]);
+        val = wf_float_val_int(0, 0u);
     }
     else if (kinds[p] == WF_TOK_INT64)
     {
