@@ -9355,7 +9355,7 @@ static uint32_t wf_emit_call_stack_args_cold(WfEngine* eng, const int32_t* slots
 // - a register-held local of the parameter's size and signedness: a move, since every write to such a local narrows it
 //   (assignment, compound assignment, ++ and --, casts, initialisers and both prologues; the hot assignment paths refuse
 //   such targets); any other register value, a computed one included: one movzx or movsx from its register.
-BUSTER_WF_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_call_arg_load_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32_t arg_idx, WfVal av, uint8_t areg)
 {
     const uint64_t kind = av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM);
@@ -9653,7 +9653,7 @@ static uint32_t wf_eval_call_1nl_pm(WfEngine* eng, uint32_t p, uint32_t end, uin
     return wf_eval_call_1nl_body(eng, p, end, sig_p64, na, false);
 }
 
-BUSTER_WF_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_eval_call_1nl_narrow_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na)
 {
     return wf_eval_call_1nl_body(eng, p, end, sig_p64, na, true);
@@ -9863,7 +9863,8 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
     };
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ
+// In .text.wf_cold_end with its two helpers, past the hot sections, so the warm code keeps its place (#5747).
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfExprOut wf_eval_direct_call_narrow_cold(
     WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase)
 {
