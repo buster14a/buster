@@ -159,10 +159,22 @@ against the store as of the run's clock.
   worker does not wait for the spine to finish; it reads versions the spine published before it emitted the run.
 - **Most identifiers never reach the store.** 70.9% to 91.0% of the identifiers in active text are on names that are
   never a macro in the unit; a bit a name answers them.
-- **Templates.** A macro version's expansion is flattened once and shared, valid for the clocks between the latest
-  start and the earliest end of every version its expansion consults. `raddbg`'s 331,729 uses are served by 2,187
-  templates; 0 to 0.39% of uses find a consulted name changed and build another. A use consults 1.65 to 4.71 names
-  (the most is 784).
+- **Templates.** A macro version's expansion is flattened once and shared. It is valid for a use at clock `c` when
+  every lookup it made, during rescanning too, has the same answer at `c`:
+  - a lookup that found a version holds from that version's start to its end;
+  - **a lookup that found no macro holds for the gap it fell in**, from the end of the name's previous version (or
+    the unit's start) to the start of its next. If `A` expands to `B` while `B` is undefined, a later `#define B`
+    ends the template although `A` did not change. A `#undef B` after that opens a third stretch in which the first
+    template's answers hold again; finding it again or building it again is the cache's choice, not a rule;
+  - the template's interval is the intersection, and a name's absence is a row of the store like a version, so both
+    kinds cost the same comparison.
+
+  A template holds only the lookups of the replacement lists. Identifiers that arrive in arguments, names that `##`
+  makes, and a function-like name at the end of the expansion that takes its `(` from the text after the use are
+  looked up at the use, under its clock. The census counts it this way: every identifier of the replacement lists a
+  use can reach is a consulted name, a macro or not, and any `#define` or `#undef` of one rebuilds. `raddbg`'s
+  331,729 uses are served by 2,187 templates; 0 to 0.39% of uses find a consulted name changed and build another. A
+  use consults 1.65 to 4.71 names (the most is 784).
 - **Hide sets, `#`, `##`, variadic arguments and rescanning** happen inside one use and are untouched: the expander
   is the engine's, with a clock added to its lookups.
 - **`__LINE__`, `__FILE__` and `__INCLUDE_LEVEL__`** need the run's instance and offset, which it has.
@@ -194,12 +206,47 @@ that does) only let the scheduler know in advance.
   counts of the runs before it. None in the six workloads.
 - **`_Pragma` from an expansion** whose pragma changes preprocessor state (`push_macro`, `pop_macro`, `once`,
   `GCC poison`): the worker reports the position; the spine returns to that clock, takes the
-  pragma as an event and continues, and runs it had emitted after that clock are expanded again. Other pragmas from
-  `_Pragma` (`pack` and the rest of #5303) are items in the run's output and need no order. None in the six
-  workloads: no `_Pragma` appears in active text or is reachable from a macro used there.
+  pragma as an event and continues, and runs it had emitted after that clock are expanded again
+  ([below](#generations-and-the-ordered-commit)). Other pragmas from `_Pragma` (`pack` and the rest of #5303) are
+  items in the run's output and need no order. None in the six workloads: no `_Pragma` appears in active text or is
+  reachable from a macro used there.
 
 The speculation is therefore one statement, "this run produces no state event", checked by the worker that would know,
 and it held for every run measured.
+
+### Generations and the ordered commit
+
+A worker may finish a later run before an earlier run discovers a barrier. Three rules keep what it produced from
+reaching anything.
+
+- **Nothing a worker makes is an effect until it is committed, and commits are in item order.** A run's tokens, its
+  `__COUNTER__` count, its diagnostics, the names it interned and the templates it built are staged with the item. The
+  stitch commits item `i` only after items `0` to `i − 1`; committing is what hands tokens to file scope, adds the
+  count to the prefix sum and appends the diagnostics. A barrier found in item `i` is acted on at `i`'s commit, when
+  no later item has committed, so a rollback never has to undo an effect.
+- **Every item carries a generation, and the store is never changed in place.** The spine holds a generation number
+  and stamps it on each item it emits, on each store row it writes (a version's start, and separately its end) and on
+  each task it hands out. A rollback to clock `c` raises the generation and appends one record, (new generation, `c`),
+  to a short list; it removes nothing. A reader's view is the pair (generation `G`, clock): a start or an end written
+  under generation `g` at a clock after `c` does not exist for `G` when a record (`g'`, `c`) with `g < g' <= G` is in
+  the list. Rows are written once and published by the item that follows them, so a reader needs no lock and sees
+  one consistent table for its pair, whatever happens meanwhile: a rollback changes which pairs are current, not what
+  any pair reads. With no rollback the list is empty and every row exists for every reader. The spine's own
+  state at `c` (the include stack, the `once` set, the line map) is rebuilt from the item list and the store, which
+  are logs by clock.
+- **The committing thread validates the generation when it accepts a result, and it is the thread that rolls back.**
+  Each item slot holds the generation of its latest emission. A worker's result carries its task's generation and is
+  staged whenever it arrives; the worker's own check is only a way to stop early. When the stitch reaches item `i` it
+  accepts the staged result whose generation equals the slot's and no other, so a worker that checked just before a
+  rollback and staged just after it is refused there. A barrier is acted on by the same thread at the same point:
+  the stitch asks the spine to roll back and commits nothing more until the spine has re-emitted from `c`. Checking
+  a generation and publishing an effect are therefore one step of one thread, with no window between them. Templates
+  follow the same rule: a template records the pair it was built under and is used only by readers for whom every
+  row it consulted exists.
+
+The same rules serve the other cases where a result is replaced: the runs an open run was joined with, and a run
+that reached `__COUNTER__` without its flag and goes to the ordered chain. Rollback stops the spine and repeats work;
+it is exact, not cheap, and it has not occurred in a measured workload.
 
 ### Layer 3: stitching
 
@@ -334,16 +381,26 @@ larger serial part than the spine.
    than a fifth of the digest's own cycles.
 3. **Batches.** The spine with replay under facts at or under the engine's directive handling on `musl1336` (17.56 M).
    Refuted if probing 76 facts a replay costs more than interpreting the subtree.
-4. **Text in any order** gives the serial engine's tokens on every corpus of `wf_gates` and under shuffled schedules,
-   with the barriers forced by fixtures: a `__COUNTER__` read by `#if` after uses in text, a `_Pragma("pop_macro")`
-   from an expansion, an invocation that spans a directive.
+4. **Text in any order** gives the serial engine's tokens on every corpus of `wf_gates` and under shuffled schedules.
+   This is expanded-text parity, which the prototype does not have. Fixtures force each rule:
+   - a `__COUNTER__` read by `#if` after uses in text, and an invocation that spans a directive;
+   - a template across absence: `A` expanding to `B` with `B` undefined, then defined, then undefined again, with a
+     use of `A` in each of the three stretches and the three results checked;
+   - a `_Pragma("pop_macro")` from an expansion in an early run, scheduled so that later runs finish first: their
+     tokens, counter counts and diagnostics must not appear, and the object must be the serial one.
 5. **Diagnostics**: the merged list byte for byte the serial engine's on its negative fixtures, a fatal error
    included.
+6. **Concurrent scheduling**: gates 2 and 4 on real threads at 1, 2, 4 and 8 workers, TSan clean. The schedules
+   include the two interleavings of a rollback: a worker that reads the store while the rollback is recorded, and a
+   worker that checks its generation before the rollback and stages its result after it. No multi-thread run exists
+   yet.
+
+Gates 1 to 6 are all open. The prototype passes none of them: it checks final macro tables and entered headers.
 
 ## What the prototype is, and its limits
 
 `ppspine.c` in the record: the mask pass, the directive table and links, a reference scanner to check them, the spine
 with an expander for directive operands, and counters for everything above. It is not a preprocessor: it never expands
-text, so the independence of runs is counted and not shown by producing tokens in two orders. Its spine's
-instruction counts bound the design from above and are not the engine's. Timing is warm and in memory. Diagnostics
-were not compared.
+text, so the independence of runs is counted and not shown by producing tokens in two orders. It runs on one thread,
+so no schedule, generation or commit rule was exercised. Its spine's instruction counts bound the design from above
+and are not the engine's. Timing is warm and in memory. Diagnostics were not compared.
