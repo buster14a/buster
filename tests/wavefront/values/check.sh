@@ -140,7 +140,9 @@
 # static-initializer semantics of #5561, using defined non-crashing checks only.
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
-# the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment.
+# the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`
+# integer read-modify-write slice: `++`, `--` and compound assignment on all declaration forms, members, array elements,
+# pointer dereferences and shared globals across four pthreads.
 # narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 # results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 # from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -171,6 +173,7 @@ units="
 anon_member
 array_param
 atomic_layout
+atomic_rmw
 bitfield_promote
 bool_conversion
 brace_depth
@@ -458,6 +461,22 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_a
        ! grep -q "$vd_diag" "$out/vd_$vd_case.txt"; then
         echo "vector_div: $vd_case was not refused with its diagnostic (exit $status)"
         cat "$out/vd_$vd_case.txt"
+        bad=$((bad + 1))
+    fi
+done
+# Atomic compound assignment is an integer-only RMW path: a floating-point or wider-than-64-bit operand is refused
+# with a diagnostic instead of silently running through the integer emitters.
+printf '_Atomic int atm_a; void atm_f(void) { atm_a += 1.5; }\n' > "$out/atm_float.c"
+printf '_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_int128.c"
+printf '_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }\n' > "$out/atm_ld.c"
+for atm_case in atm_float atm_int128 atm_ld; do
+    rm -f "$out/$atm_case.o"
+    status=0
+    "$cc" -c -w "$out/$atm_case.c" -o "$out/$atm_case.o" > "$out/$atm_case.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/$atm_case.o" ] ||
+       ! grep -q "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported" "$out/$atm_case.txt"; then
+        echo "atomic_rmw: $atm_case was not refused with its support-boundary diagnostic (exit $status)"
+        cat "$out/$atm_case.txt"
         bad=$((bad + 1))
     fi
 done
