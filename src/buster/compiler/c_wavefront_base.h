@@ -523,6 +523,14 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
            (t & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
+// A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
+// depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
+// pointers and void** all have a marker bit. Its encoding is therefore exactly this constant.
+static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t t)
+{
+    return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
+}
+
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
 #define BUSTER_WF_TY_BITFIELD (UINT32_C(1) << 20)
 #define BUSTER_WF_TY_COMPLEX_ARR BUSTER_WF_TY_VOID
@@ -634,7 +642,11 @@ BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
 {
     uint32_t result;
-    if (wf_ty_is_fnptr(base))
+    if ((base & BUSTER_WF_TY_ARRAY) != 0u)
+    {
+        result = (base & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+    }
+    else if (wf_ty_is_fnptr(base))
     {
         // Encode extra pointer indirection to a fnptr in bits [0:1] (3=direct fnptr, 2=fnptr*, 1=fnptr**, 0=fnptr***)
         // so `T* (*)(...)` (ptr_depth=2, lo=3) NEVER collides with `T (**)(...)` (ptr_depth=1, lo=2)!
@@ -647,6 +659,7 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t capped = depth > 7u ? 7u : depth;
         const bool base_i128 = wf_ty_is_i128(base);
         const bool bool_pointee = wf_ty_is_bool(base) || wf_ty_is_bool_pointee(base);
+        const bool void_pointee = base == wf_ty_void();
         const uint32_t plog = base_i128
                                   ? 0u
                                   : ((base & BUSTER_WF_TY_PTR_MASK) != 0u ? ((base >> BUSTER_WF_TY_PELEM_SHIFT) & 3u) : (base & 3u));
@@ -658,7 +671,7 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_SID_MASK) : 0u;
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
-        result = 3u | (bool_pointee ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
+        result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned;
     }
     return result;
@@ -1734,6 +1747,7 @@ struct WfSwitchFrame
     uint32_t cond_ty;
 };
 
+#define BUSTER_WF_FIELD_EX_SHIFT 16u
 typedef struct WfStructField WfStructField;
 struct WfStructField
 {
@@ -1741,7 +1755,7 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
-    uint32_t bf_meta; // bits [0:7]=bit_off, bits [8:15]=bit_width (0=not bitfield)
+    uint32_t bf_meta; // bits [0:7]=bit_off, [8:15]=bit_width, [16:20]=field type metadata
 };
 
 typedef struct WfArrayInfo WfArrayInfo;
@@ -3062,6 +3076,14 @@ static inline void wf_set_ty_extra_full(WfEngine* eng, uint32_t id, uint8_t val)
 // gave the identifier (#5303), so a later definition or reference in another visibility scope keeps it.
 #define BUSTER_WF_IDENT_VIS_SHIFT 5u
 #define BUSTER_WF_IDENT_TY_MASK 0x1fu
+// Expression type metadata, shared by ident_ty_extra, __typeof__ and _Generic controlling expressions.
+#define BUSTER_WF_TYEX_PTR_CONST 0x01u
+#define BUSTER_WF_TYEX_SIGNED_CHAR 0x02u
+#define BUSTER_WF_TYEX_LONG_LONG 0x04u
+#define BUSTER_WF_TYEX_TOP_CONST 0x08u
+#define BUSTER_WF_TYEX_TOP_VOLATILE 0x10u
+// Expression-local only (never stored in ident_ty_extra): a function designator still awaiting decay or address-of.
+#define BUSTER_WF_TYEX_FUNC_DESIGNATOR 0x20u
 static inline void wf_set_ty_extra(WfEngine* eng, uint32_t id, uint8_t val)
 {
     const uint8_t old = eng->ident_ty_extra[id];
