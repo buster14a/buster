@@ -4070,7 +4070,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     bool result;
     const uint8_t* const src = eng->src;
     uint8_t* const kinds = tile->kind;
-    const uint8_t* const lens = tile->tok_len;
+    uint8_t* const lens = tile->tok_len;
     uint32_t* const datas = tile->data;
     const uint32_t count = tile->count;
     const uint8_t k = kinds[i];
@@ -4093,13 +4093,36 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
     {
         const uint32_t off0 = datas[i];
         uint32_t last = i + 1u;
-        if (k == WF_TOK_INT && last + 1u < count &&
-            (kinds[last + 1u] == WF_TOK_INT || kinds[last + 1u] == WF_TOK_IDENT) &&
-            datas[last] + (uint32_t)lens[last] == datas[last + 1u])
+        uint32_t end_pos = datas[last] + (uint32_t)lens[last];
+        if (k == WF_TOK_INT && last + 1u < count)
         {
-            last += 1u;
+            const uint8_t ck = kinds[last + 1u];
+            bool joined = false;
+            uint32_t joined_end = end_pos;
+            if (ck == WF_TOK_INT || ck == WF_TOK_IDENT)
+            {
+                joined = datas[last] + (uint32_t)lens[last] == datas[last + 1u];
+                joined_end = datas[last + 1u] + (uint32_t)lens[last + 1u];
+            }
+            else if (ck == WF_TOK_PP_NUMBER)
+            {
+                const uint32_t id = datas[last + 1u];
+                if (id != 0u && id < BUSTER_WF_MAX_IDENTS && id <= eng->ident_count)
+                {
+                    const uint32_t sl = (uint32_t)eng->ident_str_len[id];
+                    const uint64_t lim = eng->src_len < (uint64_t)eng->src_arena_cap ? eng->src_len : (uint64_t)eng->src_arena_cap;
+                    joined = sl != 0u && (uint64_t)end_pos + sl <= lim &&
+                             memcmp(src + end_pos, wf_ident_ptr(eng, id), sl) == 0;
+                    joined_end = end_pos + sl;
+                }
+            }
+            if (joined)
+            {
+                last += 1u;
+                end_pos = joined_end;
+            }
         }
-        const uint32_t end_after_frac = datas[last] + (uint32_t)lens[last];
+        const uint32_t end_after_frac = end_pos;
         if (last + 2u < count &&
             (kinds[last + 1u] == WF_TOK_PLUS || kinds[last + 1u] == WF_TOK_MINUS) &&
             kinds[last + 2u] == WF_TOK_INT &&
@@ -4110,9 +4133,10 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             if (prev_c == 'e' || prev_c == 'E' || prev_c == 'p' || prev_c == 'P')
             {
                 last += 2u;
+                end_pos = datas[last] + (uint32_t)lens[last];
             }
         }
-        const uint32_t end_off = datas[last] + (uint32_t)lens[last];
+        const uint32_t end_off = end_pos;
         const uint32_t flen = end_off - off0;
         char buf[64];
         const uint32_t bl = flen < 60u ? flen : 60u;
@@ -4123,7 +4147,18 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         uint16_t hi = 0u;
         uint32_t parse_end = 0u;
         wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &parse_end);
-        if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
+        if (BUSTER_UNLIKELY(parse_end < flen && wf_imaginary_suffix((const char*)src + off0 + parse_end, flen - parse_end)))
+        {
+            kinds[i] = WF_TOK_PP_NUMBER;
+            datas[i] = wf_intern_one(eng, src + off0, flen, NULL);
+            lens[i] = (uint8_t)(flen < 255u ? flen : 255u);
+            for (uint32_t j = i + 1u; j <= last; j += 1u)
+            {
+                kinds[j] = WF_TOK_OTHER;
+            }
+            result = true;
+        }
+        else if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
         {
             const uint32_t fid = eng->f64_count++;
             eng->f64_pool[fid] = bits;

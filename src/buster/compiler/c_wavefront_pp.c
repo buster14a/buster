@@ -8,6 +8,7 @@
 #include <buster/compiler/c_wavefront_base.h>
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
+BUSTER_WF_COLD static void wf_pp_materialize_all_lazy_cold(WfEngine* eng);
 
 // ---------------------------------------------------------------------------
 // 1. Contiguous Virtual Source Arena & AVX-512 Incremental Line Counter
@@ -15287,6 +15288,15 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             {
                 v.v = wf_pp_spell_lit_value_cold(eng, fin[i].data);
             }
+            else if (k == WF_TOK_PP_NUMBER)
+            {
+                const uint32_t d = fin[i].data;
+                if (d != 0u && d < BUSTER_WF_MAX_IDENTS &&
+                    wf_pp_number_is_imaginary(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]))
+                {
+                    wf_fail_cold(eng, "imaginary constants are not supported");
+                }
+            }
             // Any remaining identifier (undefined macro) evaluates to 0 per C17 6.10.1!
             if (vsp < cap)
             {
@@ -15775,6 +15785,15 @@ static bool wf_ifx_from_pp(WfEngine* eng, uint8_t k, uint8_t fl, uint32_t d, WfI
             o->u.val = (int64_t)eng->i64_pool[d];
             o->uns = (eng->i64_type[d] & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
         }
+    }
+    else if (k == WF_TOK_PP_NUMBER)
+    {
+        if (d != 0u && d < BUSTER_WF_MAX_IDENTS &&
+            wf_pp_number_is_imaginary(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]))
+        {
+            wf_fail_cold(eng, "imaginary constants are not supported");
+        }
+        ok = false;
     }
     else if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
     {
@@ -16274,6 +16293,18 @@ static bool wf_ifx_tokenize(WfIfx* x, const uint8_t* s, uint32_t n, WfIfxTok* ou
             }
             else
             {
+                uint32_t pe = e;
+                while (pe < n && (wf_ident_char_lut[s[pe]] != 0u || s[pe] == '.' ||
+                                  ((s[pe] == '+' || s[pe] == '-') && pe > i &&
+                                   (s[pe - 1u] == 'e' || s[pe - 1u] == 'E' || s[pe - 1u] == 'p' || s[pe - 1u] == 'P'))))
+                {
+                    pe += 1u;
+                }
+                if (wf_pp_number_is_imaginary(s + i, pe - i))
+                {
+                    wf_fail_cold(x->eng, "imaginary constants are not supported");
+                    ok = false;
+                }
                 ok = ok && !(e < n && (s[e] == '.' || ((s[e] == '+' || s[e] == '-') && (s[e - 1u] == 'e' || s[e - 1u] == 'E' || s[e - 1u] == 'p' || s[e - 1u] == 'P'))));
                 uint32_t d = e;
                 while (d > i + 1u && (s[d - 1u] == 'l' || s[d - 1u] == 'L'))
@@ -17182,7 +17213,8 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
             const uint8_t* direct_src = NULL;
             uint32_t direct_len = 0u;
             bool handled_direct = false;
-            if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
+            if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || k == WF_TOK_PP_NUMBER ||
+                (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
             {
                 const uint32_t id = datas[ti];
                 handled_direct = true;
@@ -17191,12 +17223,6 @@ static __attribute__((noinline)) uint32_t wf_pp_stringify_soa_cold(
                     direct_src = wf_ident_ptr(eng, id);
                     direct_len = (uint32_t)eng->ident_str_len[id];
                 }
-            }
-            else if (!src_is_body && k == WF_TOK_PP_NUMBER && datas[ti] < eng->src_arena_used)
-            {
-                handled_direct = true;
-                direct_src = eng->src + datas[ti];
-                direct_len = wf_pp_num_len_from_src(eng->src, datas[ti], eng->src_arena_used);
             }
             if (handled_direct)
             {
@@ -21129,21 +21155,12 @@ static uint32_t wf_pp_phase2_case_e_cold(
             last_soff = soff;
         }
         const uint8_t fl = (si > 0u) ? wf_pp_space_flag_at(eng, kinds, datas, ti) : 0u;
-        uint32_t td = datas[ti];
-        if (kinds[ti] == WF_TOK_PP_NUMBER && td < eng->src_arena_used)
-        {
-            const uint32_t pl = wf_pp_num_len_from_src(eng->src, td, eng->src_arena_used);
-            if (pl > 0u && td + pl <= eng->src_arena_used)
-            {
-                td = wf_pp_intern_raw(eng, eng->src + td, pl);
-            }
-        }
         seg_in[si] = (WfPpTok){
             .kind = kinds[ti],
             .len = 0u,
             .flags = fl,
             .hs_len = 0u,
-            .data = td,
+            .data = datas[ti],
             .src_off = soff,
             .hs_off = 0u,
         };
@@ -25320,7 +25337,10 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, predefs[i]);
     }
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"asm", 3u);
+    wf_pp_materialize_all_lazy_cold(eng);
     (void)wf_pp_intern_raw(eng, (const uint8_t*)"_Atomic", 7u);
+    // C17 6.10.8.3: complex types are conditional; this engine refuses _Complex and imaginary constants (#5562).
+    wf_pp_define_cstr_line_cold(eng, "__STDC_NO_COMPLEX__ 1");
 }
 
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED

@@ -2533,7 +2533,13 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     while (p < limit)
     {
         const uint8_t k = kinds[p];
-        if (k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
+        if (k == WF_TOK_KW_COMPLEX)
+        {
+            wf_fail_cold(eng, "_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)");
+            p += 1u;
+            continue;
+        }
+        if (k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
         {
             p += 1u;
             continue;

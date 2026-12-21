@@ -1565,9 +1565,9 @@ jobs:
                           musl_files+=("$file")
                       fi
                   done < <(find "$dir" -maxdepth 1 -type f -name '*.c' | LC_ALL=C sort)
-              done < <(find "$corpus/libc/musl/src" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
+              done < <(find "$corpus/libc/musl/src" -mindepth 1 -maxdepth 1 -type d ! -name complex | LC_ALL=C sort)
           done
-          [ "${#musl_files[@]}" -eq 1336 ] || { echo "wavefront bench: expected 1336 musl units, got ${#musl_files[@]}" >&2; exit 1; }
+          [ "${#musl_files[@]}" -eq 1268 ] || { echo "wavefront bench: expected 1268 musl units, got ${#musl_files[@]}" >&2; exit 1; }
           ct_files=()
           while IFS= read -r file; do ct_files+=("$file"); done < <(find "$ctest" -maxdepth 1 -type f -name '*.c' | LC_ALL=C sort)
           [ "${#ct_files[@]}" -eq 220 ] || { echo "wavefront bench: expected 220 c-testsuite units, got ${#ct_files[@]}" >&2; exit 1; }
@@ -1608,7 +1608,7 @@ jobs:
           }
           run_bench sqlite3 9507037 "$tmp/sqlite" -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION "-I$corpus/sqlite" "$corpus/sqlite/sqlite3.c" -o "$tmp/sqlite/sqlite3.o"
           run_bench lua33 0 "$tmp/lua" -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c "${lua_files[@]}"
-          run_bench musl1336 0 "$tmp/musl" -w -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 "-I$corpus/libc/musl/arch/x86_64" "-I$corpus/libc/musl/arch/generic" "-I$corpus/musl-generated/obj/src/internal" "-I$corpus/libc/musl/src/include" "-I$corpus/libc/musl/src/internal" "-I$corpus/musl-generated/obj/include" "-I$corpus/libc/musl/include" -c "${musl_files[@]}"
+          run_bench musl1268 0 "$tmp/musl" -w -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 "-I$corpus/libc/musl/arch/x86_64" "-I$corpus/libc/musl/arch/generic" "-I$corpus/musl-generated/obj/src/internal" "-I$corpus/libc/musl/src/include" "-I$corpus/libc/musl/src/internal" "-I$corpus/musl-generated/obj/include" "-I$corpus/libc/musl/include" -c "${musl_files[@]}"
           run_bench ctest220 0 "$tmp/ctest" -w -c "${ct_files[@]}"
           run_bench raddbg 0 "$rad_build" "${rad_flags[@]}" ../src/raddbg/raddbg_main.c -o "$tmp/rad/raddbg.o"
           run_bench radbin 0 "$rad_build" "${rad_flags[@]}" ../src/radbin/radbin_main.c -o "$tmp/rad/radbin.o"
