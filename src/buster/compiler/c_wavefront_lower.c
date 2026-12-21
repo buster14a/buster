@@ -2119,8 +2119,8 @@ BUSTER_WF_PRESERVE_END_COLD static WfBind wf_func_name_bind_cold(WfEngine* eng, 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_pos, uint32_t limit, uint32_t top_elems);
 BUSTER_WF_PRESERVE_COLD static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit, uint32_t* out_count);
-BUSTER_WF_PRESERVE_COLD static void wf_unity_data_decl_ahead_cold(
-    WfEngine* eng, uint32_t doff, uint32_t min_sz, uint32_t elem_ty, uint32_t lbrace, uint32_t limit, bool file_scope);
+BUSTER_WF_PRESERVE_COLD static void wf_unity_data_unsized_ahead_cold(
+    WfEngine* eng, uint32_t doff, uint32_t elem_ty, uint32_t lbrace, uint32_t limit, bool file_scope);
 BUSTER_WF_PRESERVE_COLD static void wf_unity_data_fast_ahead_cold(
     WfEngine* eng, uint32_t doff, uint32_t arr_n, uint32_t sl, uint32_t base_ty, uint32_t lbrace, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_unity_data_string_ahead_cold(
@@ -26151,9 +26151,19 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             const uint32_t doff = wf_obj_offset(eng, eng->data_used, var_ty, obj_req, &eng->data_align);
                             if (doff + bsz <= eng->data_cap)
                             {
-                                if (BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u) && (bsz > 0u || unsized_static_brace))
+                                if (BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u))
                                 {
-                                    wf_unity_data_decl_ahead_cold(eng, doff, bsz, elem_ty, p, stmt_semi, false);
+                                    if (bsz > 0u)
+                                    {
+                                        if ((uint64_t)doff + bsz >= 65536u)
+                                        {
+                                            wf_pop_unity_data_cold(eng);
+                                        }
+                                    }
+                                    else if (unsized_static_brace)
+                                    {
+                                        wf_unity_data_unsized_ahead_cold(eng, doff, elem_ty, p, stmt_semi, false);
+                                    }
                                 }
                                 if (bsz > 0u)
                                 {
@@ -29986,9 +29996,19 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 const uint32_t doff = wf_obj_offset(eng, eng->data_used, gty, obj_req, &eng->data_align);
                 if (doff + min_sz <= eng->data_cap)
                 {
-                    if (BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u) && (min_sz > 0u || unsized_brace))
+                    if (BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u))
                     {
-                        wf_unity_data_decl_ahead_cold(eng, doff, min_sz, elem_ty, p, count, true);
+                        if (min_sz > 0u)
+                        {
+                            if ((uint64_t)doff + min_sz >= 65536u)
+                            {
+                                wf_pop_unity_data_cold(eng);
+                            }
+                        }
+                        else if (unsized_brace)
+                        {
+                            wf_unity_data_unsized_ahead_cold(eng, doff, elem_ty, p, count, true);
+                        }
                     }
                     if (min_sz > 0u)
                     {
@@ -35100,23 +35120,38 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 }
 
 // Whether an unsized initializer's token range can stand for enough elements to reach 64 KiB of `elem_size` bytes.
-// A plain token is at most one element (the span plus one covers an empty brace list or a comma-less element); a
-// raw-byte literal stands for as many elements as its decoded length; a bracket designator (index or GNU range) can
-// extend the array past its tokens, so callers count those.
+// Top-level commas plus one bound the elements of a brace-enclosed initializer (a comma inside nested braces or
+// parentheses is excluded by the tile's depths; brace elision only uses more top-level values than elements); a
+// top-level raw-byte literal adds its decoded length and a bracket designator (index or GNU range) can extend the
+// array past its tokens. 0 = cannot reach, 1 = count the elements, 2 = a scalar array's raw-byte run alone reaches it.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_initializer_may_reach_cold(
-    const WfTile* tile, const WfRawBytes* raw_bytes, uint32_t lo, uint32_t hi, uint32_t elem_size)
+static uint32_t wf_initializer_reach_cold(
+    const WfTile* tile, const WfRawBytes* raw_bytes, uint32_t lo, uint32_t hi, uint32_t elem_size,
+    uint32_t doff, bool scalar)
 {
-    const uint64_t need = (65536u + (uint64_t)elem_size - 1u) / (uint64_t)elem_size;
-    uint64_t max_elems = (uint64_t)(hi - lo) + 1u;
-    if (max_elems >= need)
+    const uint64_t need = 65536u > doff ? ((65536u - doff) + (uint64_t)elem_size - 1u) / (uint64_t)elem_size : 0u;
+    if (need == 0u)
     {
-        return true;
+        return 2u;
+    }
+    if (need <= 1u)
+    {
+        return 1u;
     }
     const uint8_t* const kinds = tile->kind;
+    const uint8_t* const bdepths = tile->brace_depth;
+    const uint8_t* const pdepths = tile->paren_depth;
     const uint32_t* const datas = tile->data;
+    const uint8_t top_b = bdepths[lo - 1u];
+    const uint8_t top_p = pdepths[lo - 1u];
+    const __m512i v_b = _mm512_set1_epi8((char)top_b);
+    const __m512i v_p = _mm512_set1_epi8((char)top_p);
+    const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
     const __m512i v_raw = _mm512_set1_epi8((char)WF_TOK_RAW_BYTES);
     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACKET);
+    uint64_t commas = 0u;
+    uint64_t raw_extra = 0u;
+    uint64_t raw_values = 0u;
     for (uint32_t q = lo; q < hi; q += 64u)
     {
         const uint32_t n = hi - q < 64u ? hi - q : 64u;
@@ -35124,25 +35159,30 @@ static bool wf_initializer_may_reach_cold(
         const __m512i k = _mm512_maskz_loadu_epi8(m, kinds + q);
         if (_mm512_mask_cmpeq_epi8_mask(m, k, v_lb) != 0u)
         {
-            return true;
+            return 1u;
         }
-        uint64_t raw_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(m, k, v_raw);
+        const __m512i b = _mm512_maskz_loadu_epi8(m, bdepths + q);
+        const __m512i p = _mm512_maskz_loadu_epi8(m, pdepths + q);
+        const __mmask64 top = _mm512_mask_cmpeq_epi8_mask(m, b, v_b) & _mm512_mask_cmpeq_epi8_mask(m, p, v_p);
+        commas += (uint64_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(top, k, v_comma));
+        uint64_t raw_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(top, k, v_raw);
         while (raw_m != 0u)
         {
             const uint32_t at = q + (uint32_t)__builtin_ctzll(raw_m);
             const uint32_t len = raw_bytes[datas[at]].length;
+            raw_values += len;
             if (len > 1u)
             {
-                max_elems += len - 1u;
+                raw_extra += len - 1u;
             }
-            if (max_elems >= need)
+            if (scalar && raw_values >= need)
             {
-                return true;
+                return 2u;
             }
             raw_m &= raw_m - 1u;
         }
     }
-    return false;
+    return commas + 1u + raw_extra >= need ? 1u : 0u;
 }
 
 // The unity tier's .data huge page must be installed before the first write that reaches 64 KiB (#5721). For an
@@ -35172,32 +35212,22 @@ static void wf_unity_data_unsized_ahead_cold(
         rb = q;
     }
     const uint32_t elem_size = wf_type_byte_size(eng, elem_ty);
-    if (rb < limit && elem_size > 0u && wf_initializer_may_reach_cold(tile, eng->raw_bytes, lbrace + 1u, rb, elem_size))
+    if (rb < limit && elem_size > 0u)
     {
-        const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
-        if ((uint64_t)doff + total >= 65536u)
+        const uint32_t reach = wf_initializer_reach_cold(
+            tile, eng->raw_bytes, lbrace + 1u, rb, elem_size, doff, !wf_ty_is_elided_aggregate(elem_ty));
+        if (reach == 2u)
         {
             wf_pop_unity_data_cold(eng);
         }
-    }
-}
-
-// An in-tile declaration about to write `min_sz` bytes at `doff`: a sized object knows its span, an unsized array
-// (min_sz 0) counts its initializer. Called only while the unity collapse is pending.
-BUSTER_WF_PRESERVE_COLD
-static void wf_unity_data_decl_ahead_cold(
-    WfEngine* eng, uint32_t doff, uint32_t min_sz, uint32_t elem_ty, uint32_t lbrace, uint32_t limit, bool file_scope)
-{
-    if (min_sz > 0u)
-    {
-        if ((uint64_t)doff + min_sz >= 65536u)
+        else if (reach == 1u)
         {
-            wf_pop_unity_data_cold(eng);
+            const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
+            if ((uint64_t)doff + total >= 65536u)
+            {
+                wf_pop_unity_data_cold(eng);
+            }
         }
-    }
-    else
-    {
-        wf_unity_data_unsized_ahead_cold(eng, doff, elem_ty, lbrace, limit, file_scope);
     }
 }
 
