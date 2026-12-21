@@ -23793,9 +23793,11 @@ static void wf_finish_func_sym_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_
     }
     eng->fn_fixups[eng->fn_fixup_count++] = (WfFnSymFixup){ .sym_idx = sym_idx, .start_lbl = fn_start_lbl, .end_lbl = fn_end_lbl };
     const WfBind prev_fb = eng->binds[fn_id];
-    const uint64_t sig_hi = wf_bind_sym_kind(prev_fb) == WF_SYM_FUNC ? (prev_fb & UINT64_C(0xffffffff00000000)) : 0u;
+    const bool prev_is_fn = (wf_bind_sym_kind(prev_fb) == WF_SYM_FUNC);
+    const uint64_t sig_hi = prev_is_fn ? (prev_fb & UINT64_C(0xffffffff00000000)) : 0u;
+    const uint64_t ext_bit = (prev_is_fn && wf_bind_fn_needs_extdef(prev_fb)) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u;
     const uint64_t static_bit = (is_static && !eng->emitting_deferred) ? BUSTER_WF_FUNC_STATIC_BIT : 0u;
-    wf_set_bind(eng, fn_id, wf_bind_sym(WF_SYM_FUNC, ret_type) | sig_hi | static_bit);
+    wf_set_bind(eng, fn_id, wf_bind_sym(WF_SYM_FUNC, ret_type) | sig_hi | ext_bit | static_bit);
     eng->stats.total_funcs += 1u;
 }
 
@@ -27696,11 +27698,21 @@ static inline void wf_inl_prefetch_body(const WfEngine* eng, const WfDeferredInl
     }
 }
 
+// C17 6.7.4p7: a file-scope external-linkage declaration that is not `inline` without `extern` makes the
+// translation unit's definition an external definition. GNU inline keeps its own mode.
+static inline __attribute__((always_inline)) bool wf_fn_decl_needs_extdef(uint32_t decl_flags, bool gnu_inline)
+{
+    const bool is_static = (decl_flags & 1u) != 0u;
+    const bool is_extern = (decl_flags & 2u) != 0u;
+    const bool is_inline = (decl_flags & 4u) != 0u;
+    return !is_static && !gnu_inline && (is_extern || !is_inline);
+}
+
 BUSTER_WF_PRESERVE_COLD
 static bool wf_defer_static_inline_cold(
     WfEngine* eng, uint32_t name_id, uint32_t ret_ty, uint32_t fn_flags,
     const uint32_t* pids, const uint32_t* ptys,
-    uint32_t nparams, bool is_variadic, uint32_t body_start, uint32_t body_end)
+    uint32_t nparams, bool is_variadic, uint32_t body_start, uint32_t body_end, uint8_t extra_inl_flags)
 {
     bool result;
     bool done = false;
@@ -27785,7 +27797,7 @@ static bool wf_defer_static_inline_cold(
                 const uint32_t toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff);
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
                 const uint8_t inl_flags = (is_variadic ? BUSTER_WF_INL_VARIADIC : 0u) |
-                                          (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u);
+                                          (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u) | extra_inl_flags;
                 defs[eng->inl_def_count++] = (WfDeferredInline){
                     .name_id = name_id,
                     .ret_ty = ret_ty,
@@ -27815,7 +27827,7 @@ BUSTER_WF_COLD
 static uint32_t wf_try_defer_inline_lazy_cold(
     WfEngine* eng, uint32_t name_id, uint32_t base_ty,
     uint32_t ps, uint32_t plen, uint32_t meta_start, uint32_t body_start, bool has_trailing_meta,
-    uint64_t linkage_bits)
+    uint64_t linkage_bits, bool c99_only)
 {
     uint32_t next_p = 0u;
     const WfTile* const tile = eng->tile;
@@ -27841,6 +27853,10 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 mp += 1u;
             }
         }
+    }
+    if (c99_only && eng->decl_is_gnu_inline)
+    {
+        c99_only = false;
     }
     const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, body_start + 1u, count);
     if (BUSTER_LIKELY(!eng->decl_is_weak && eng->decl_alias_target_id == 0u &&
@@ -27875,9 +27891,10 @@ static uint32_t wf_try_defer_inline_lazy_cold(
         {
             if (no_params)
             {
-                if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, (ret_special ? 2u : 0u) | 1u,
+                if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
+                                           (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
                                            NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
-                                           true, false, 0u, 0u))
+                                           true, false, 0u, 0u, c99_only))
                 {
                     if (BUSTER_UNLIKELY(prev_pidx != 0u))
                     {
@@ -27911,9 +27928,9 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     eng->lazy_tok_used = off + plen;
                     memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
-                    if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, 1u,
+                    if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, c99_only ? 0u : 1u,
                                                NULL, NULL, 0u, false, false, 5u, eng->decl_keep_fn, body_start, body_end,
-                                               true, true, off, plen))
+                                               true, true, off, plen, c99_only))
                     {
                         if (!already_final)
                         {
@@ -27935,7 +27952,9 @@ static uint32_t wf_try_defer_inline_lazy_cold(
 #endif
         if (no_params)
         {
-            if (wf_defer_static_inline_cold(eng, name_id, base_ty, (ret_special ? 2u : 0u) | 1u, NULL, NULL, 0u, false, body_start, body_end))
+            if (wf_defer_static_inline_cold(eng, name_id, base_ty, (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
+                                            NULL, NULL, 0u, false, body_start, body_end,
+                                            c99_only ? BUSTER_WF_INL_C99_ONLY : 0u))
             {
                 if (BUSTER_UNLIKELY(prev_pidx != 0u))
                 {
@@ -27985,11 +28004,12 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     const uint32_t toff = wf_inl_store_body(eng, tile, body_start, tok_count, &doff);
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
                     const uint8_t inl_flags = BUSTER_WF_INL_PARAMS_LAZY |
-                                              (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u);
+                                              (eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u) |
+                                              (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u);
                     defs[eng->inl_def_count++] = (WfDeferredInline){
                         .name_id = name_id,
                         .ret_ty = base_ty,
-                        .fn_flags = 1u,
+                        .fn_flags = c99_only ? 0u : 1u,
                         .nparams = plen,
                         .param_off = off,
                         .tok_off = toff,
@@ -29160,7 +29180,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
                 eng->decl_keep_fn = false;
                 if ((job.fn_flags & 1u) != 0u && job.keep == 0u && eng->ident_sym_idx[job.name_id] == 0u &&
                     wf_defer_static_inline_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off, qptys + job.p_off,
-                                                job.nparams, job.is_variadic != 0u, job.body_start, job.body_end))
+                                                job.nparams, job.is_variadic != 0u, job.body_start, job.body_end, 0u))
                 {
                     continue;
                 }
@@ -29369,8 +29389,10 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
             flags |= 4u;
         }
     }
+    const bool gnu_inline = ((flags & 8u) != 0u) || eng->decl_is_gnu_inline;
     const uint64_t fn_linkage_bits =
-        ((flags & 1u) != 0u) ? (BUSTER_WF_FUNC_STATIC_BIT | (((flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u)) : 0u;
+        (((flags & 1u) != 0u) ? (BUSTER_WF_FUNC_STATIC_BIT | (((flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u)) : 0u) |
+        (wf_fn_decl_needs_extdef(flags, gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u);
     const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
     WfFnParamRes pr = {
         .dst_pids = eng->param_ids_ext,
@@ -30427,10 +30449,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             decl_flags |= 4u;
                         }
                     }
+                    const bool fn_gnu_inline = ((decl_flags & 8u) != 0u) || eng->decl_is_gnu_inline;
                     const uint64_t fn_linkage_bits =
-                        ((decl_flags & 1u) != 0u)
-                            ? (BUSTER_WF_FUNC_STATIC_BIT | (((decl_flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u))
-                            : 0u;
+                        (((decl_flags & 1u) != 0u)
+                             ? (BUSTER_WF_FUNC_STATIC_BIT | (((decl_flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u))
+                             : 0u) |
+                        (wf_fn_decl_needs_extdef(decl_flags, fn_gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u);
                     uint32_t rp = count;
                     uint8_t pk_after = 0u;
                     // M2.5b: Keep file-scope prototypes and static inline defs as compact token slices!
@@ -30461,9 +30485,14 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             }
                             pk_after = peek < count ? kinds[peek] : 0u;
                             const bool is_proto_semi = (pk_after == WF_TOK_SEMI);
+                            const bool c99_inline_only =
+                                (decl_flags & 4u) != 0u && (decl_flags & 3u) == 0u && !fn_gnu_inline &&
+                                !(fn_prev_is_fn && wf_bind_fn_needs_extdef(fn_prev_b));
                             const bool is_lazy_inline =
                                 (pk_after == WF_TOK_LBRACE && !eng->emitting_deferred && !has_trailing_asm &&
-                                 (decl_flags & 4u) != 0u && ((decl_flags & 1u) != 0u || (decl_flags & 8u) != 0u || eng->decl_is_gnu_inline) &&
+                                 (decl_flags & 4u) != 0u &&
+                                 ((decl_flags & 1u) != 0u || (decl_flags & 8u) != 0u || eng->decl_is_gnu_inline ||
+                                  c99_inline_only) &&
                                  !eng->decl_is_weak && eng->decl_alias_target_id == 0u);
                             if (is_proto_semi || is_lazy_inline)
                             {
@@ -30502,7 +30531,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 {
                                     if (!is_proto_semi)
                                     {
-                                        const uint32_t np = wf_try_defer_inline_lazy_cold(eng, name_id, base_ty, ps, plen, rp + 1u, peek, has_trailing_meta, fn_linkage_bits);
+                                        const uint32_t np = wf_try_defer_inline_lazy_cold(eng, name_id, base_ty, ps, plen, rp + 1u, peek, has_trailing_meta, fn_linkage_bits, c99_inline_only);
                                         if (np != 0u)
                                         {
                                             p = np;
@@ -30828,16 +30857,22 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, count);
                         p = body_end < count ? body_end + 1u : count;
                         const uint32_t fn_flags = (nparams << 2) | (has_special_param ? 2u : 0u) | (decl_flags & 1u);
+                        const bool decl_gnu_inline = fn_gnu_inline || eng->decl_is_gnu_inline;
+                        const bool c99_inline_only_decl =
+                            !eng->emitting_deferred && !kr_definition && (decl_flags & 4u) != 0u &&
+                            (decl_flags & 3u) == 0u && !decl_gnu_inline &&
+                            !(prev_fb_is_fn && wf_bind_fn_needs_extdef(prev_fb));
                         const bool defer_inline = !eng->emitting_deferred && !kr_definition && (decl_flags & 4u) != 0u &&
-                                                  ((decl_flags & 1u) != 0u || (decl_flags & 8u) != 0u || eng->decl_is_gnu_inline);
+                                                  ((decl_flags & 1u) != 0u || (decl_flags & 8u) != 0u ||
+                                                   decl_gnu_inline || c99_inline_only_decl);
 #if BUSTER_WF_OPT
                         if (wf_opt_should_capture(eng))
                         {
                             (void)wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
-                                                         defer_inline ? (fn_flags | 1u) : fn_flags,
+                                                         defer_inline ? (fn_flags | (c99_inline_only_decl ? 0u : 1u)) : fn_flags,
                                                          dst_pids, dst_ptys, nparams, is_variadic, eng->decl_is_weak,
                                                          decl_flags, eng->decl_keep_fn, body_start, body_end,
-                                                         defer_inline, false, 0u, 0u);
+                                                         defer_inline, false, 0u, 0u, c99_inline_only_decl);
                             if (defer_inline && BUSTER_UNLIKELY(eng->decl_keep_fn))
                             {
                                 wf_keep_fn_note(eng, name_id);
@@ -30845,9 +30880,20 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             continue;
                         }
 #endif
-                        if (BUSTER_UNLIKELY(defer_inline && wf_defer_static_inline_cold(eng, name_id, base_ty, fn_flags | 1u, dst_pids, dst_ptys, nparams, is_variadic, body_start, body_end)))
+                        if (BUSTER_UNLIKELY(defer_inline))
                         {
-                            continue;
+                            if (wf_defer_static_inline_cold(eng, name_id, base_ty,
+                                                            fn_flags | (c99_inline_only_decl ? 0u : 1u),
+                                                            dst_pids, dst_ptys, nparams, is_variadic, body_start, body_end,
+                                                            c99_inline_only_decl ? BUSTER_WF_INL_C99_ONLY : 0u))
+                            {
+                                continue;
+                            }
+                            if (c99_inline_only_decl)
+                            {
+                                wf_fail_cold(eng, "deferred inline function capacity exceeded");
+                                continue;
+                            }
                         }
                         if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || eng->qfn_pused + nparams > BUSTER_WF_MAX_QFN_PARAMS))
                         {
@@ -30979,7 +31025,11 @@ static inline bool wf_inl_has_def(const WfEngine* eng, uint32_t name_id)
     bool found = false;
     for (uint32_t di = 0u; !found && di < eng->inl_def_count; di += 1u)
     {
-        found = defs[di].name_id == name_id;
+        if (defs[di].name_id == name_id)
+        {
+            found = (defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u ||
+                    wf_bind_fn_needs_extdef(eng->binds[name_id]);
+        }
     }
     return found;
 }
@@ -31066,7 +31116,21 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 {
                     continue;
                 }
-                const uint32_t sid = eng->ident_sym_idx[d->name_id];
+                const bool c99_only = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
+                if (c99_only && !wf_bind_fn_needs_extdef(eng->binds[d->name_id]))
+                {
+                    continue;
+                }
+                uint32_t sid = eng->ident_sym_idx[d->name_id];
+                if (sid == 0u)
+                {
+                    if (!c99_only)
+                    {
+                        continue;
+                    }
+                    wf_name_deferred_fn_cold(eng, d->name_id);
+                    sid = eng->ident_sym_idx[d->name_id];
+                }
                 if (sid == 0u || eng->syms[sid].shndx != 0u)
                 {
                     continue;
@@ -31175,7 +31239,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                             wf_set_bind(eng, d->name_id, wf_bind_func(d->ret_ty, 0u, false, pr.p64_mask) | pb_linkage);
                         }
                     }
-                    fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) | 1u;
+                    fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) | (c99_only ? 0u : 1u);
                     eng->cur_param_ids = eng->param_ids_ext;
                     eng->cur_param_types = eng->param_types_ext;
                     eng->fn_is_variadic = pr.is_variadic;

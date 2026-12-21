@@ -517,6 +517,24 @@ compiled them all.
     `double` intermediate; `__int128` uses libgcc's x87 helpers. Every integer width/signedness, 2^53+1, 2^63,
     2^64-1 and 128-bit values round trip, fractional truncation, `_Bool` and truth in `!`, `&&`, `||`, `?:` and
     statements, bit-fields, assignments, arguments, returns and conditional arms; checked at every tile target too.
+  - `i128_array.c` ([#5575](https://github.com/buster14a/buster/issues/5575)): one-dimensional signed and unsigned
+    `__int128` array subscripts have 16-byte width and match `__int128`/`unsigned __int128` in `_Generic` for
+    file-scope and local arrays; values with nonzero high 64 bits round-trip through array stores and loads with both
+    64-bit halves preserved, without floating-point conversion. This pins `wf_make_array_type_cold`'s element
+    encoding independently of the variadic calls below; verified against clang at every tile target from 16 to 80
+    and under ASan+UBSan in `san`.
+  - `variadic_long_double_callee.c`, `variadic_long_double_caller.c` ([#5575](https://github.com/buster14a/buster/issues/5575)):
+    the two sides of variadic calls with `long double` fixed parameters and trailing `long double` arguments.
+    The caller passes integers, `float`, `double`, `__int128` and `long double` to fixed `long double` parameters
+    and long doubles through `...` (literals, arithmetic, casts, members and `__int128` conversions), including
+    a ten-parameter fixed signature, mixed int/double/long-double varargs, `va_copy`, and calls through function
+    pointers. The callee reads the converted named parameters and the trailing long doubles through `va_arg`.
+    `wf_make_array_type_cold` now encodes a one-dimensional `__int128` array's element type like a pointer to
+    `__int128` (`FLOAT` with pointee size class 0), so subscripting yields `__int128` rather than a 64-bit scalar
+    and its conversion to `long double` uses the 128-bit helper. Each file is built by wavefront, clang `-O0`/`-O2`
+    and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
+    clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
+    under ASan+UBSan in `san`.
   - `holes.c`: such literals in a unit with no macro use and no `1.5`-style literal, where the joined
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
@@ -835,6 +853,16 @@ compiled them all.
     `static inline` deferral, `gnu_inline` external-linkage preservation, file-scope `static`+`extern` object
     initializers, and multi-TU link, warm-engine, header-replay, and preamble-pool isolation (`static_linkage_hdr.h`).
     Verified against clang values and `nm` bindings, at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+  - `inline_linkage_a.c`, `inline_linkage_b.c`, `inline_linkage_c.c`, `inline_linkage_d.c` and `inline_linkage_main.c`
+    with `inline_linkage.h` ([#5605](https://github.com/buster14a/buster/issues/5605)): ordinary C99 §6.7.4p7
+    multi-TU linkage. A pure `inline` definition emits no external definition and its calls, address-taken uses and
+    symbols stay undefined global references resolved by another unit; `extern inline`, a plain file-scope
+    declaration and an inline definition after either provide the external definition. A `WfBind` bit records that a
+    file-scope external declaration was not `inline` without `extern`; pure C99 inline definitions are kept in
+    `WfDeferredInline` with `BUSTER_WF_INL_C99_ONLY` and skipped unless that bit is set, while GNU inline keeps its
+    mode. `check.sh` compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
+    `--wf-opt -O2` cold and batch objects and symbols, cross-linked callers and providers, every tile target from 16
+    to 80, and that linking without an external definition fails like clang. Verified under ASan+UBSan in `san`.
   - `call_conversion.c` ([#5586](https://github.com/buster14a/buster/issues/5586)): ordinary calls through function
     pointers convert every argument to the pointed-to function's parameter types, in variables, struct members,
     array elements, callback parameters, typedefs, dereferences and `&` of a function, including variadic,

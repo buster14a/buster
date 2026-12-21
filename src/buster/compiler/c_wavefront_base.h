@@ -1261,13 +1261,15 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 
 // Upper flags on WF_SYM_FUNC bindings (bits 55..57; bits 58..63 hold the plain signature's count or the narrow
 // parameters):
+//   bit 4:  a file-scope external declaration was not `inline` without `extern` (C17 6.7.4p7)
 //   bit 55: variadic all-GP fast call (set by wf_bind_func_sig_cold)
 //   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
 //   bit 57: prior file-scope `static` declaration also had `inline` (C17 6.7.4p6)
+#define BUSTER_WF_FUNC_EXTDEF_BIT (UINT64_C(1) << 4)
 #define BUSTER_WF_FUNC_GP_VAR_BIT (UINT64_C(1) << 55)
 #define BUSTER_WF_FUNC_STATIC_BIT (UINT64_C(1) << 56)
 #define BUSTER_WF_FUNC_INLINE_BIT (UINT64_C(1) << 57)
-#define BUSTER_WF_FUNC_LINKAGE_MASK (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT)
+#define BUSTER_WF_FUNC_LINKAGE_MASK (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)
 
 static inline uint32_t wf_bind_fn_p64_mask(WfBind b)
 {
@@ -1282,6 +1284,11 @@ static inline bool wf_bind_fn_is_static(WfBind b)
 static inline bool wf_bind_fn_is_static_inline(WfBind b)
 {
     return (b & BUSTER_WF_FUNC_INLINE_BIT) != 0u;
+}
+
+static inline bool wf_bind_fn_needs_extdef(WfBind b)
+{
+    return (b & BUSTER_WF_FUNC_EXTDEF_BIT) != 0u;
 }
 
 static inline bool wf_bind_is_fast(WfBind b)
@@ -2698,7 +2705,8 @@ static bool wf_opt_capture_fn_cold(
     WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
-    bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len);
+    bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
+    bool c99_inline_only);
 #endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -4421,6 +4429,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_VARIADIC 0x01u
 #define BUSTER_WF_INL_PARAMS_LAZY 0x02u
 #define BUSTER_WF_INL_DATA_PACKED 0x04u
+#define BUSTER_WF_INL_C99_ONLY 0x08u
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

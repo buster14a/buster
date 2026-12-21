@@ -124,6 +124,16 @@
 # long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
 # float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields, assignments,
 # arguments, returns and conditional arms, at every tile target too.
+# i128_array.c checks one-dimensional signed and unsigned __int128 array elements (#5575): subscript expressions have
+# 16-byte width and __int128/unsigned __int128 type in _Generic for file-scope and local arrays, and values with
+# nonzero high 64 bits round-trip through array stores and loads with both 64-bit halves preserved, without going
+# through floating point; checked at every tile target too.
+# variadic_long_double_callee.c and variadic_long_double_caller.c are the two sides of variadic calls with
+# long double fixed parameters and trailing long-double arguments (#5575): each listed source type converts to the
+# named parameter types, each trailing long double crosses in a 16-byte stack slot, and the callee reads both fixed
+# and va_arg long doubles (mixed with int, double and __int128 arguments and va_copy). Each file is built by
+# wavefront, clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's main, must print the
+# same values; both files are checked at every tile target too.
 # bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 # pointer target or bit-field to 0 or 1 (#5563, #5593).
 # expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -167,6 +177,11 @@
 # C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
 # names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
 # groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
+# inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
+# has no external definition and calls the external one, while `extern inline` and plain file-scope declarations make
+# the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
+# batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
+# definition fails like clang.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -214,6 +229,7 @@ gnu_field_designator
 gnu_asm
 hide_chain
 holes
+i128_array
 if_depth
 init_addr
 init_arith
@@ -301,6 +317,7 @@ for_scope
 func_name
 gnu_asm
 hide_chain
+i128_array
 init_addr
 init_arith
 init_string
@@ -646,6 +663,179 @@ fi
 if ! "$out/sl_iso/run-wf" > "$out/sl_iso/wf.txt" || ! cmp -s "$out/sl_iso/clang.txt" "$out/sl_iso/wf.txt"; then
     echo "static_linkage iso: linked multi-TU output differs from clang"
     bad=$((bad + 1))
+fi
+# C99 6.7.4p7 inline definitions in ordinary multi-TU fixtures (#5605).
+inl="$out/inline_linkage"
+mkdir -p "$inl/cold" "$inl/clang" "$inl/opt" "$inl/optbatch" "$inl/batch" "$inl/rev" "$inl/nopool" "$inl/tiles"
+inl_cc="$cc"
+case "$inl_cc" in
+    /*) ;;
+    */*) inl_cc="$(cd "$(dirname "$inl_cc")" && pwd)/$(basename "$inl_cc")" ;;
+    *) inl_cc="$(command -v "$inl_cc")" ;;
+esac
+inl_tus="inline_linkage_a inline_linkage_b inline_linkage_c inline_linkage_d"
+inl_src=""
+inl_src_rev=""
+for tu in $inl_tus; do
+    inl_src="$inl_src $here/$tu.c"
+    inl_src_rev="$here/$tu.c $inl_src_rev"
+done
+inl_ok=1
+for tu in $inl_tus; do
+    if ! "$inl_cc" -std=c99 -c -w "-I$here" "$here/$tu.c" -o "$inl/cold/$tu.o"; then
+        echo "inline_linkage: wavefront compile failed for $tu.c"
+        bad=$((bad + 1))
+        inl_ok=0
+    fi
+    if ! "$inl_cc" --wf-opt -O2 -std=c99 -c -w "-I$here" "$here/$tu.c" -o "$inl/opt/$tu.o"; then
+        echo "inline_linkage: --wf-opt compile failed for $tu.c"
+        bad=$((bad + 1))
+        inl_ok=0
+    fi
+    if ! "$clang" -std=c99 -O0 -w -c "-I$here" "$here/$tu.c" -o "$inl/clang/$tu.o"; then
+        echo "inline_linkage: clang compile failed for $tu.c"
+        bad=$((bad + 1))
+        inl_ok=0
+    fi
+done
+if ! "$clang" -std=c99 -w -c "$here/inline_linkage_main.c" -o "$inl/main.o"; then
+    echo "inline_linkage: clang compile failed for inline_linkage_main.c"
+    bad=$((bad + 1))
+    inl_ok=0
+fi
+if [ "$inl_ok" -eq 1 ]; then
+    if ! "$clang" "$inl/main.o" "$inl/cold/inline_linkage_a.o" "$inl/cold/inline_linkage_b.o" \
+                "$inl/cold/inline_linkage_c.o" "$inl/cold/inline_linkage_d.o" -o "$inl/run-wf" ||
+       ! "$clang" "$inl/main.o" "$inl/opt/inline_linkage_a.o" "$inl/opt/inline_linkage_b.o" \
+                 "$inl/opt/inline_linkage_c.o" "$inl/opt/inline_linkage_d.o" -o "$inl/run-opt" ||
+       ! "$clang" "$inl/main.o" "$inl/clang/inline_linkage_a.o" "$inl/clang/inline_linkage_b.o" \
+                 "$inl/clang/inline_linkage_c.o" "$inl/clang/inline_linkage_d.o" -o "$inl/run-clang"; then
+        echo "inline_linkage: multi-TU link failed"
+        bad=$((bad + 1))
+    elif ! "$inl/run-wf" > "$inl/wf.txt" || ! "$inl/run-opt" > "$inl/opt.txt" ||
+         ! "$inl/run-clang" > "$inl/clang.txt" ||
+         ! cmp -s "$inl/clang.txt" "$inl/wf.txt" || ! cmp -s "$inl/clang.txt" "$inl/opt.txt"; then
+        echo "inline_linkage: linked multi-TU output differs from clang or --wf-opt"
+        bad=$((bad + 1))
+    fi
+    if ! "$clang" "$inl/main.o" "$inl/clang/inline_linkage_a.o" "$inl/clang/inline_linkage_b.o" \
+                "$inl/cold/inline_linkage_c.o" "$inl/clang/inline_linkage_d.o" -o "$inl/run-cross-wf-caller" ||
+       ! "$clang" "$inl/main.o" "$inl/cold/inline_linkage_a.o" "$inl/cold/inline_linkage_b.o" \
+                 "$inl/clang/inline_linkage_c.o" "$inl/cold/inline_linkage_d.o" -o "$inl/run-cross-clang-caller" ||
+       ! "$inl/run-cross-wf-caller" > "$inl/cross-wf-caller.txt" ||
+       ! "$inl/run-cross-clang-caller" > "$inl/cross-clang-caller.txt" ||
+       ! cmp -s "$inl/wf.txt" "$inl/cross-wf-caller.txt" ||
+       ! cmp -s "$inl/wf.txt" "$inl/cross-clang-caller.txt"; then
+        echo "inline_linkage: cross-linked multi-TU output differs"
+        bad=$((bad + 1))
+    fi
+    if command -v nm > /dev/null 2>&1; then
+        inl_expect_sym()
+        {
+            obj="$1"
+            sym="$2"
+            want="$3"
+            got=$(nm -P "$obj" 2> /dev/null | awk -v s="$sym" '$1 == s { print $2; exit }')
+            if [ -z "$got" ]; then got="-"; fi
+            if [ "$got" != "$want" ]; then
+                echo "inline_linkage: $(basename "$obj") $sym is $got, expected $want"
+                bad=$((bad + 1))
+            fi
+        }
+        for kind in cold clang opt; do
+            obj="$inl/$kind/inline_linkage_a.o"
+            for spec in il_provider:T il_twice:T il_plus_seven:T il_zero:T il_plain_extern:T il_static_local:t il_unused_ext:- il_extern_here:-; do
+                inl_expect_sym "$obj" "${spec%:*}" "${spec#*:}"
+            done
+            obj="$inl/$kind/inline_linkage_b.o"
+            for spec in il_extern_here_caller:T il_extern_here:T il_twice:U il_plus_seven:U il_zero:U il_plain_extern:U il_static_local:t il_unused_ext:-; do
+                inl_expect_sym "$obj" "${spec%:*}" "${spec#*:}"
+            done
+            obj="$inl/$kind/inline_linkage_c.o"
+            for spec in il_caller:T il_twice:U il_plus_seven:U il_zero:U il_extern_here:U il_plain_extern:U il_static_local:t il_unused_ext:-; do
+                inl_expect_sym "$obj" "${spec%:*}" "${spec#*:}"
+            done
+            obj="$inl/$kind/inline_linkage_d.o"
+            for spec in il_direct:T il_predecl:T il_direct_caller:T; do
+                inl_expect_sym "$obj" "${spec%:*}" "${spec#*:}"
+            done
+        done
+    fi
+    if ! (cd "$inl/batch" && "$inl_cc" -std=c99 -c -w "-I$here" $inl_src); then
+        echo "inline_linkage: batch compile failed"
+        bad=$((bad + 1))
+    fi
+    if ! (cd "$inl/optbatch" && "$inl_cc" --wf-opt -O2 -std=c99 -c -w "-I$here" $inl_src); then
+        echo "inline_linkage: --wf-opt batch compile failed"
+        bad=$((bad + 1))
+    fi
+    for tu in $inl_tus; do
+        if ! cmp -s "$inl/optbatch/$tu.o" "$inl/opt/$tu.o"; then
+            echo "inline_linkage: --wf-opt batch $tu.o differs from its cold compile"
+            bad=$((bad + 1))
+        fi
+    done
+    if ! (cd "$inl/rev" && "$inl_cc" -std=c99 -c -w "-I$here" $inl_src_rev); then
+        echo "inline_linkage: reverse batch compile failed"
+        bad=$((bad + 1))
+    fi
+    if ! (cd "$inl/nopool" && "$inl_cc" -std=c99 -c -w --no-preamble-pool "-I$here" $inl_src); then
+        echo "inline_linkage: no-pool batch compile failed"
+        bad=$((bad + 1))
+    fi
+    for tu in $inl_tus; do
+        for variant in batch rev nopool; do
+            if ! cmp -s "$inl/$variant/$tu.o" "$inl/cold/$tu.o"; then
+                echo "inline_linkage: $variant $tu.o differs from its cold compile"
+                bad=$((bad + 1))
+            fi
+        done
+    done
+    t=16
+    while [ "$t" -le 80 ]; do
+        for tu in $inl_tus; do
+            if ! "$inl_cc" --tile-target "$t" -std=c99 -c -w "-I$here" "$here/$tu.c" -o "$inl/tiles/$tu-$t.o" 2> /dev/null ||
+               ! cmp -s "$inl/tiles/$tu-$t.o" "$inl/cold/$tu.o"; then
+                echo "inline_linkage: $tu.c tile target $t differs from default"
+                bad=$((bad + 1))
+            fi
+        done
+        t=$((t + 1))
+    done
+    cat > "$inl/only.c" <<'EOF'
+#include "inline_linkage.h"
+
+int main(void)
+{
+    return il_twice(21);
+}
+EOF
+    if "$inl_cc" -std=c99 -c -w "-I$here" "$inl/only.c" -o "$inl/only-wf.o" &&
+       "$inl_cc" --wf-opt -O2 -std=c99 -c -w "-I$here" "$inl/only.c" -o "$inl/only-opt.o" &&
+       "$clang" -std=c99 -O0 -w -c "-I$here" "$inl/only.c" -o "$inl/only-clang.o"; then
+        if "$clang" "$inl/only-wf.o" -o "$inl/only-wf" 2> /dev/null; then
+            echo "inline_linkage: pure inline definition linked without an external definition"
+            bad=$((bad + 1))
+        fi
+        if "$clang" "$inl/only-opt.o" -o "$inl/only-opt" 2> /dev/null; then
+            echo "inline_linkage: --wf-opt pure inline definition linked without an external definition"
+            bad=$((bad + 1))
+        fi
+        if "$clang" "$inl/only-clang.o" -o "$inl/only-clang" 2> /dev/null; then
+            echo "inline_linkage: clang oracle linked a pure inline definition"
+            bad=$((bad + 1))
+        fi
+        if command -v nm > /dev/null 2>&1; then
+            inl_expect_sym "$inl/only-wf.o" il_twice U
+            inl_expect_sym "$inl/only-opt.o" il_twice U
+            inl_expect_sym "$inl/only-clang.o" il_twice U
+        fi
+    else
+        echo "inline_linkage: pure inline compile failed"
+        bad=$((bad + 1))
+    fi
+else
+    echo "inline_linkage: some fixture objects were not built"
 fi
 if command -v readelf > /dev/null 2>&1; then
     readelf -Wr "$out/fold_reloc-wf.o" > "$out/fold_reloc.rela"
@@ -1683,6 +1873,55 @@ else
     echo "long_double header: batch compile failed"
     bad=$((bad + 1))
 fi
+# variadic_long_double (#5575): the caller and callee sides of calls to variadic functions with long-double fixed
+# parameters and trailing long-double arguments. Each side is built by wavefront, clang at -O0 and -O2 and, where
+# installed, gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with
+# clang -O0 prints. Both files are checked at every tile target too.
+vld="$out/variadic_long_double"
+mkdir -p "$vld"
+vld_bad=0
+vld_pairs=0
+vld_builds="wf clang-O0 clang-O2"
+if command -v gcc > /dev/null 2>&1; then vld_builds="$vld_builds gcc-O0 gcc-O2"; fi
+vld_ready=1
+"$clang" -std=c17 -w -c "$here/variadic_long_double_main.c" -o "$vld/main.o" || vld_ready=0
+for vld_side in callee caller; do
+    for vld_b in $vld_builds; do
+        case "$vld_b" in
+            wf) "$cc" -std=c17 -c -w "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$vld_b.o" || vld_ready=0 ;;
+            clang-*) "$clang" -std=c17 -w "-${vld_b#clang-}" -c "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$vld_b.o" || vld_ready=0 ;;
+            gcc-*) gcc -std=c17 -w "-${vld_b#gcc-}" -c "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$vld_b.o" || vld_ready=0 ;;
+        esac
+    done
+done
+if [ "$vld_ready" -eq 1 ] && "$clang" "$vld/main.o" "$vld/callee-clang-O0.o" "$vld/caller-clang-O0.o" -o "$vld/run-ref" && "$vld/run-ref" > "$vld/ref.txt"; then
+    for vld_callee in $vld_builds; do
+        for vld_caller in $vld_builds; do
+            vld_pairs=$((vld_pairs + 1))
+            vld_run="$vld/run-$vld_callee-$vld_caller"
+            if ! "$clang" "$vld/main.o" "$vld/callee-$vld_callee.o" "$vld/caller-$vld_caller.o" -o "$vld_run" 2> "$vld_run.log"; then
+                echo "variadic_long_double: callee $vld_callee with caller $vld_caller does not link"
+                head -5 "$vld_run.log"
+                vld_bad=$((vld_bad + 1))
+            elif ! "$vld_run" > "$vld_run.txt" 2> /dev/null || ! cmp -s "$vld/ref.txt" "$vld_run.txt"; then
+                echo "variadic_long_double: callee $vld_callee with caller $vld_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                diff "$vld/ref.txt" "$vld_run.txt" | head -10 || true
+                vld_bad=$((vld_bad + 1))
+            fi
+        done
+    done
+    t=16
+    while [ "$t" -le 80 ]; do
+        for vld_side in callee caller; do
+            "$cc" --tile-target "$t" -std=c17 -c -w "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$t.o" 2> /dev/null || true
+            if ! cmp -s "$vld/$vld_side-$t.o" "$vld/$vld_side-wf.o"; then echo "variadic_long_double_$vld_side.c: tile target $t gives another object"; vld_bad=$((vld_bad + 1)); fi
+        done
+        t=$((t + 1))
+    done
+else
+    echo "variadic_long_double: a build or the reference run failed"
+    vld_bad=$((vld_bad + 1))
+fi
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
 # prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
@@ -1798,5 +2037,5 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
