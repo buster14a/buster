@@ -3989,9 +3989,15 @@ static void wf_parse_struct_body_cold(
                 // SysV x86-64 ABI bitfield packing!
                 p += 1u;
                 const int64_t bw_s = wf_eval_const_expr_cold(eng, p, limit, &p);
-                const uint32_t bw = bw_s > 0 ? (uint32_t)bw_s : 0u;
                 const uint32_t usz = wf_type_byte_size_fast(eng, dty);
                 const uint32_t ubits = (usz > 0u ? usz : 4u) * 8u;
+                if (BUSTER_UNLIKELY(bw_s > (int64_t)ubits))
+                {
+                    // C17 6.7.2.1p4: the width may not exceed the type's. The compile fails; the width is clamped so
+                    // the rest of the unit, lowered before the failure stops it, never sees an impossible field.
+                    wf_fail_cold(eng, "width of bit-field exceeds the width of its type");
+                }
+                const uint32_t bw = bw_s > 0 ? (bw_s > (int64_t)ubits ? ubits : (uint32_t)bw_s) : 0u;
                 uint32_t falign = fr->is_packed ? 1u : wf_type_align(eng, dty);
                 if (fr->pack != 0u && fr->pack < falign)
                 {
