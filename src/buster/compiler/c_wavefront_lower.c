@@ -1262,6 +1262,7 @@ static void wf_member_update_cold(
 
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
+BUSTER_WF_COLD static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit);
 
 static inline __attribute__((always_inline)) void wf_ensure_struct_parsed(WfEngine* eng, uint32_t sid)
 {
@@ -21641,19 +21642,20 @@ static uint32_t wf_lower_local_decl_loop_cold(
             if (vid != 0u)
             {
                 // Local function prototype `int f(char *);` -> preserve an existing WF_SYM_FUNC binding (linkage/sig)
-                // and shadow any non-function binding for the block; skip parameter list.
+                // and shadow any non-function binding for the block with one that keeps the parameter types.
                 if (!is_fp && p < stmt_semi && kinds[p] == WF_TOK_LPAREN)
                 {
                     const WfBind prev_fb = eng->binds[vid];
                     if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC)
                     {
+                        const WfBind fb = wf_bind_block_proto_cold(eng, vid, dty, p, stmt_semi);
                         if (prev_fb != 0u)
                         {
-                            wf_bind_push(eng, vid, wf_bind_sym(WF_SYM_FUNC, dty));
+                            wf_bind_push(eng, vid, fb);
                         }
                         else
                         {
-                            wf_set_bind(eng, vid, wf_bind_sym(WF_SYM_FUNC, dty));
+                            wf_set_bind(eng, vid, fb);
                         }
                     }
                     uint32_t pd = 1u;
@@ -27637,6 +27639,32 @@ static uint32_t wf_parse_fnptr_type_cold(
     return result;
 }
 
+// Binds name_id as a function of ret_type with the parameters wf_parse_fn_params_cold read into pr.
+BUSTER_WF_COLD
+static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const WfFnParamRes* pr)
+{
+    const WfBind cur_b = eng->binds[name_id];
+    const bool cur_is_fn = (wf_bind_sym_kind(cur_b) == WF_SYM_FUNC);
+    const uint64_t kept_linkage = cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
+    if (BUSTER_UNLIKELY(pr->has_special || pr->record_sig || pr->is_variadic))
+    {
+        wf_bind_func_sig_cold(eng, name_id, ret_type, eng->param_types_ext, pr->nparams, pr->is_variadic, kept_linkage);
+    }
+    else if (pr->nparams != 0u || (cur_is_fn && wf_bind_fn_sig(cur_b) != 0u))
+    {
+        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, ret_type, eng->param_types_ext, pr->nparams,
+                                                          pr->p64_mask, kept_linkage)))
+        {
+            wf_bind_func_plain_slow_cold(eng, name_id, ret_type, eng->param_types_ext, pr->nparams, pr->p64_mask,
+                                         kept_linkage);
+        }
+    }
+    else
+    {
+        wf_set_bind(eng, name_id, wf_bind_func(ret_type, 0u, false, pr->p64_mask) | kept_linkage);
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 {
@@ -27694,27 +27722,40 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
             wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
         }
 
-        const WfBind cur_b = eng->binds[name_id];
-        const bool cur_is_fn = (wf_bind_sym_kind(cur_b) == WF_SYM_FUNC);
-        const uint64_t kept_linkage = cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
-        if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
+        wf_bind_fn_proto_params_cold(eng, name_id, lp.ret_type, &pr);
+    }
+}
+
+// A function first declared at block scope (`int g(signed char);` in a body) keeps its parameter list too, parsed where
+// it stands so that the block's typedefs and tags resolve, and its calls convert their arguments (#5557). Returns the
+// binding without leaving it in place when name_id names something else; an empty list stays unprototyped.
+BUSTER_WF_COLD
+static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit)
+{
+    WfBind result = wf_bind_sym(WF_SYM_FUNC, ret_type);
+    const WfTile* const tile = eng->tile;
+    const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
+    if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN && rp > lp + 1u)
+    {
+        WfFnParamRes pr = {
+            .dst_pids = eng->param_ids_ext,
+            .dst_ptys = eng->param_types_ext,
+        };
+        const uint8_t prev_last_ex = eng->last_ty_extra;
+        (void)wf_parse_fn_params_cold(eng, lp + 1u, rp + 1u, ret_type, &pr);
+        eng->last_ty_extra = prev_last_ex;
+        if (!eng->failed)
         {
-            wf_bind_func_sig_cold(eng, name_id, lp.ret_type, eng->param_types_ext, pr.nparams, pr.is_variadic, kept_linkage);
-        }
-        else if (pr.nparams != 0u || (cur_is_fn && wf_bind_fn_sig(cur_b) != 0u))
-        {
-            if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, lp.ret_type, eng->param_types_ext,
-                                                              pr.nparams, pr.p64_mask, kept_linkage)))
+            const WfBind prev = eng->binds[name_id];
+            wf_bind_fn_proto_params_cold(eng, name_id, ret_type, &pr);
+            result = eng->binds[name_id];
+            if (prev != 0u)
             {
-                wf_bind_func_plain_slow_cold(eng, name_id, lp.ret_type, eng->param_types_ext, pr.nparams, pr.p64_mask,
-                                             kept_linkage);
+                wf_set_bind(eng, name_id, prev);
             }
         }
-        else
-        {
-            wf_set_bind(eng, name_id, wf_bind_func(lp.ret_type, 0u, false, pr.p64_mask) | kept_linkage);
-        }
     }
+    return result;
 }
 
 BUSTER_WF_COLD_OZ

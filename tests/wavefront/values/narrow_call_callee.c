@@ -441,6 +441,32 @@ short nc_blk_ret_s16(int x)
     return x - 4;
 }
 
+// Declared only at block scope in narrow_call_caller.c.
+int nc_blk_arg_s8(signed char v);
+int nc_blk_arg_u16(unsigned short v);
+int nc_blk_arg_s16(short v);
+long nc_blk_mix(unsigned char a, short b, _Bool c, long d, double e);
+
+int nc_blk_arg_s8(signed char v)
+{
+    return v;
+}
+
+int nc_blk_arg_u16(unsigned short v)
+{
+    return v;
+}
+
+int nc_blk_arg_s16(short v)
+{
+    return v;
+}
+
+long nc_blk_mix(unsigned char a, short b, _Bool c, long d, double e)
+{
+    return a + 3L * b + 5L * c + 7L * d + (long)(11.0 * e);
+}
+
 static unsigned char nc_ret_u8_alt(unsigned x)
 {
     return x * 3u + 0x1f0u;

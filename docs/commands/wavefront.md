@@ -869,8 +869,9 @@ compiled them all.
     pairings of a callee build with a caller build, linked with clang's `narrow_call_main.c`, must print what clang
     `-O0` with clang `-O0` prints (9 pairings without gcc); the callee file calls back into the caller file, so each
     is on both sides. Both are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`.
-    Not converted: the arguments of a function known only by a block-scope prototype, whose parameter list is
-    skipped (its result is extended).
+    A function first declared at block scope keeps its parameter types (`wf_bind_block_proto_cold` parses the list
+    where it stands, so the block's typedefs resolve, and binds it as a file-scope prototype is bound), so its calls
+    convert as well; before, the list was skipped and the arguments were promoted as for an unprototyped call.
   - `kr_call.c` ([#5614](https://github.com/buster14a/buster/issues/5614)): ordinary calls before old-style (K&R)
     definitions in the same unit apply the default argument promotions and pass double/int/long arguments as their
     declared types. A K&R definition parses its parameter list before flushing queued functions; its parameter ids

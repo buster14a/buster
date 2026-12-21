@@ -535,6 +535,9 @@ inline unsigned char nc_ext_inl_u8(long v)
 int nc_run_decls(const NcIn* in, long* out)
 {
     extern short nc_blk_ret_s16(int x);
+    typedef unsigned short NcBlkU16;
+    int nc_blk_arg_s8(signed char), nc_blk_arg_u16(NcBlkU16 v);
+    long nc_blk_mix(unsigned char a, short b, _Bool c, long d, double e);
     int n = 0;
     int big = in->i[0];
     int neg = in->i[1];
@@ -560,6 +563,22 @@ int nc_run_decls(const NcIn* in, long* out)
     NC_OUT(nc_dl_arg_b(in->i[4]));
     NC_OUT(nc_q_ret_u16(a));
     NC_OUT(nc_blk_ret_s16(in->i[7]));
+    // Functions declared only at block scope convert their arguments by those declarations too.
+    NC_OUT(nc_blk_arg_s8(neg));
+    NC_OUT(nc_blk_arg_s8(big + 1));
+    NC_OUT(nc_blk_arg_u16(lbig));
+    NC_OUT(nc_blk_arg_u16(0x12345));
+    NC_OUT(nc_blk_mix(big, lneg, big, big, big));
+    NC_OUT(nc_blk_mix(in->i[0], in->l[1], in->i[4], neg, a));
+    {
+        int nc_blk_arg_s16 = 7;
+        {
+            int nc_blk_arg_s16(short v);
+            NC_OUT(nc_blk_arg_s16(lbig));
+            NC_OUT(nc_blk_arg_s16(big * 0x1003));
+        }
+        NC_OUT(nc_blk_arg_s16 + 1);
+    }
     NC_OUT(nc_std_u8(neg, lbig, big));
     NC_OUT(nc_std_u8(0x1280, 0x12345678, 0x100));
     NC_OUT(nc_std_s16(big, lneg));
