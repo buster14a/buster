@@ -1078,6 +1078,17 @@ compiled them all.
   ```
   Covers the restored 28-kernel array/numeric loop suite (`tests/wavefront/opt_bench/array_loops.c`, `tests/wavefront/opt_bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`tests/wavefront/opt_bench/track2_plain.c`, `tests/wavefront/opt_bench/track2_legality.c`, `tests/wavefront/opt_bench/track2_c17_static.c`, `tests/wavefront/opt_bench/track2_hand.c`, `tests/wavefront/opt_bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5 scripts), and `speedtest1` (`--verify`).
 
+## Switch dispatch: jump tables (#5744)
+
+`wf_emit_switch_dispatch_cold` (`c_wavefront_lower.c`) emits a `switch` with at least 4 cases whose values span at most
+10 times the values its cases cover (a `case a ... b` range covers its span), and at most 4,096 values, as a bounds check
+and a jump through a table of 32-bit entries in `.text` right after the `jmp *%rax`. Every other switch keeps the
+linear `cmp`/`je` chain. Each entry is a raw 4-byte mop flagged as a branch, so the tile's label resolution writes it
+as the case label minus the entry's own end: no relocation, no `.rodata`. The dispatch is `sub $lo` (`movabs` through
+`r11` when a 64-bit `lo` needs it), `cmp $(n-1)`, `ja default`, `lea table+4(%rip),%r11`, `lea (%r11,%rax,4),%r11`,
+`movslq -4(%r11),%rax`, `add %r11,%rax`, `jmp *%rax`. A value two cases hold goes to the first, as in the chain. The
+value fixture `switch_table.c` covers each edge of the rule and every selector width.
+
 ## Inline assembly templates (#5574)
 
 `wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (empty barriers,

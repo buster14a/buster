@@ -119,6 +119,8 @@
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
+# switch_table.c checks jump-table dispatch (#5744) at each edge of its rule (4 cases, a span of 10 times the values
+# covered, 4096 entries), with holes, ranges, fall through, nesting and every selector width; also at every tile target.
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
 # long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
@@ -264,6 +266,7 @@ str_prefix
 str_subscript
 stray
 stream_depth
+switch_table
 t1l_pp
 tag_scope
 tiles
@@ -339,6 +342,7 @@ splice_token
 splice_token_crlf
 static_linkage
 stream_depth
+switch_table
 t1l_pp
 tag_scope
 tiles
