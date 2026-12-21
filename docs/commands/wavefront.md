@@ -320,7 +320,10 @@ about 2,100 cycles.
   which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
   and exit 1 (without QEMU the gate prints a note that it didn't, unless `--require-qemu` makes the missing emulator
   a failure). The hosted `w1` item passes `--require-qemu`; the 9700X jobs run the Zen 5 version natively and don't
-  need QEMU. `buster-wf --test` checks the selection over
+  need QEMU. The build gate removes `.note.gnu.property` from the `buster-ld` it links (and CMake does so for the
+  published executable): clang's ELF ISA-needed property for the engine's AVX-512 code would otherwise make a glibc
+  dynamic loader stop `buster-ld` before its baseline `main` can refuse by name on an older CPU. `buster-wf --test`
+  checks the selection over
   CPUID values frozen from the 9700X and a cloud container with each needed bit cleared in turn, and this CPU's
   against the compiler runtime's CPU model; the `driver` fixtures check the option.
   - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`

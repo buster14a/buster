@@ -111,6 +111,7 @@ endif()
 message(STATUS "buster: variant ${buster_variant}, stage 1 linker: ${buster_linker}, static: ${buster_static}, start order: ${buster_start_order}")
 
 find_program(BUSTER_NM NAMES nm llvm-nm NO_CACHE REQUIRED)
+find_program(BUSTER_OBJCOPY NAMES objcopy llvm-objcopy NO_CACHE REQUIRED)
 
 # The toolchain's identity, as build.sh records it, for build.sh to see when a tree a preset configured has another
 # clang now: CMake itself notices a compiler at another path, but not another file or version at the same one (after
@@ -417,6 +418,11 @@ set_target_properties(buster-ld PROPERTIES
 )
 target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
+# buster-ld's main checks the CPU before any of its engine code runs (#5672), so the ELF ISA-needed property that
+# clang records for the engine's AVX-512 code must not make the dynamic loader stop it at main on an older CPU.
+add_custom_command(TARGET buster-ld POST_BUILD
+    COMMAND "${BUSTER_OBJCOPY}" "--remove-section=.note.gnu.property" "$<TARGET_FILE:buster-ld>"
+    VERBATIM)
 buster_compile_commands(compiler buster-ld)
 
 add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/compiler/buster_ld_client.c)

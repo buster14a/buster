@@ -907,6 +907,22 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
     return result;
 }
 
+// An executable's ELF ISA-needed property (#5672): clang records the AVX-512 set the engine's code uses, and a
+// glibc dynamic loader refuses a process whose property exceeds the CPU before main can refuse by name. Strip the
+// property from buster-ld once linked, as CMake does for the published executable, so its baseline main runs on any
+// x86-64 CPU and its own gate checks remain possible.
+static bool wf_host_start_strip_isa_note(const WfGateCfg* cfg, const char* exe, const char* log)
+{
+    char* argv_strip[] = { "objcopy", "--remove-section=.note.gnu.property", (char*)exe, NULL };
+    const bool result = wf_run_proc(argv_strip, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (!result)
+    {
+        fprintf(stderr, "[build] FAIL: cannot remove the ELF ISA-needed property note from %s:\n", exe);
+        wf_print_file_tail(log, 4096u);
+    }
+    return result;
+}
+
 // The executable itself on CPUs that lack its instructions: QEMU's Haswell (x86-64-v3 with AES-NI) and Nehalem
 // (x86-64-v2) have no AVX-512, and its emulation raises SIGILL at any AVX-512 instruction, so each run must end in
 // the refusal that names its case and exit status 1. Where qemu-x86_64 isn't installed the run is skipped, and says
@@ -1029,7 +1045,9 @@ static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
             char report[PATH_MAX + 32];
             snprintf(log, sizeof(log), "%s/buster_ld_start.log", cfg->tmp_dir);
             snprintf(report, sizeof(report), "%s/buster_ld.start", cfg->tmp_dir);
-            result = wf_host_start_linked(cfg, "buster-ld", cfg->ld_bin, report, log) && wf_host_start_emulated(cfg, "buster-ld", cfg->ld_bin, report, log);
+            result = wf_host_start_strip_isa_note(cfg, cfg->ld_bin, log) &&
+                     wf_host_start_linked(cfg, "buster-ld", cfg->ld_bin, report, log) &&
+                     wf_host_start_emulated(cfg, "buster-ld", cfg->ld_bin, report, log);
         }
     }
     return result;

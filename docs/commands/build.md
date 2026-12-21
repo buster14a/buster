@@ -18,7 +18,7 @@ lists the sources or the flags; CI and the inventory read them from
 Prerequisites: Linux/x86-64, Clang, CMake 3.25 or later (the presets' schema 6
 and `find_program(NO_CACHE)`), Ninja 1.10 or later (Ninja Multi-Config; 1.12
 and later start the longest compiles first from their log), Bash, `flock` and
-the binutils `nm` and `readelf`. CI stages the official Clang 23.1.4, CMake
+the binutils `nm`, `objcopy` and `readelf`. CI stages the official Clang 23.1.4, CMake
 4.4.3 and Ninja 1.13.2 (`tools/ci/setup-build-tools.c`, by SHA-256).
 
 ## Commands

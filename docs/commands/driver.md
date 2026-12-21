@@ -76,7 +76,9 @@ linker it runs ([#5672](https://github.com/buster14a/buster/issues/5672),
 has the selection). A build holds the Zen 5 version alone for now: a CPU or OS
 without `host_isa.h`'s AVX-512 gets one line on standard error and exit status
 1, not SIGILL. `--host-tier=zen5` or `--host-tier=v3` as the first argument
-forces a version and is dropped before the options are read.
+forces a version and is dropped before the options are read. The executable's
+`.note.gnu.property` is removed after the link so a glibc dynamic loader doesn't
+stop it on an older CPU before this check runs.
 
 The byte grammar uses ASCII whitespace as separators, single or double quotes
 to keep whitespace inside a word, and backslash to quote the next byte inside
