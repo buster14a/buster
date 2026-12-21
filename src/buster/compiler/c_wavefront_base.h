@@ -1270,6 +1270,21 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 #define BUSTER_WF_FUNC_INLINE_BIT (UINT64_C(1) << 57)
 #define BUSTER_WF_FUNC_LINKAGE_MASK (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)
 
+// A typedef binding of a function type (`typedef int F(int);`, #5740) keeps its type as the return type and marks
+// bit 48; bits [32:47] hold the eng->lazy_protos entry that keeps the parameter tokens (name_id is the typedef's),
+// or 0 when they could not be kept. A plain declarator through it (`F f;`) declares a function with those parameters.
+#define BUSTER_WF_TYPEDEF_FN_BIT (UINT64_C(1) << 48)
+
+static inline bool wf_bind_typedef_is_fn(WfBind b)
+{
+    return (b & BUSTER_WF_TYPEDEF_FN_BIT) != 0u;
+}
+
+static inline uint32_t wf_bind_typedef_fn_proto(WfBind b)
+{
+    return (uint32_t)((b >> 32) & 0xffffu);
+}
+
 static inline uint32_t wf_bind_fn_p64_mask(WfBind b)
 {
     return (uint32_t)((b >> 49) & 0x3fu);

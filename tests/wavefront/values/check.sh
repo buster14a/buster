@@ -69,6 +69,9 @@
 # argument promotions, definitions keep their declared parameter types after queued functions flush, and promoted
 # float parameters are converted at entry both from SSE registers and from stack slots past the eighth FP argument
 # (#5614); checked at every tile target too.
+# fn_typedef_decl.c checks functions declared through function typedefs (#5740): `F f;`, `extern F f;`, `static F g, h;`,
+# declarator lists, attributes, asm labels and block-scope declarations (also hiding a local object) declare functions
+# with no storage whose calls convert arguments by the typedef's parameters; checked at every tile target too.
 # fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 # function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 # function, at every tile target too.
@@ -218,6 +221,7 @@ expr_depth
 expr_type
 float_init
 fn_designator
+fn_typedef_decl
 fold64
 fold_reloc
 for_scope
@@ -307,6 +311,7 @@ expr_depth
 expr_type
 float_init
 fn_designator
+fn_typedef_decl
 fold64
 fold_reloc
 for_scope

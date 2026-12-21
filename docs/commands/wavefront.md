@@ -908,6 +908,16 @@ compiled them all.
     flush reuses. Every declared `float` parameter converts its incoming promoted `double` at entry, from an SSE
     register or from the stack past the eighth FP argument. Verified against clang and at every tile target from 16
     to 80.
+  - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
+    function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
+    declares a function with no storage, at file and block scope. `wf_lower_typedef_cold` keeps the typedef's
+    parameter tokens as a `lazy_protos` entry and marks the binding (`BUSTER_WF_TYPEDEF_FN_BIT`, entry index in bits
+    32-47). `wf_lower_tile`'s fast path leaves `F name` to `wf_lower_tile_slow_decl_cold`, where
+    `wf_lower_fn_typedef_decls_cold` gives each declarator its own lazy entry over those tokens, as a spelled-out
+    prototype gets; at block scope `wf_bind_block_fn_typedef_cold` parses them on the lazy tile. `F *p` keeps its
+    paths and objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, declarator
+    lists mixing in an `F*` object, attributes, `asm` labels, a block declaration hiding a local object, and a typedef'd
+    struct with an `F*` member (still a struct). Verified against clang and at every tile target from 16 to 80.
   - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
     relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
     directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
