@@ -377,6 +377,7 @@ static const uint8_t wf_role_lut[256] __attribute__((aligned(64))) = {
     [WF_TOK_LNOT]        = BUSTER_WF_ROLE_UNARY,
     [WF_TOK_DEC]         = BUSTER_WF_ROLE_POSTFIX | BUSTER_WF_ROLE_UNARY,
     [WF_TOK_INC]         = BUSTER_WF_ROLE_POSTFIX | BUSTER_WF_ROLE_UNARY,
+    [WF_TOK_KW_FLOAT128] = BUSTER_WF_ROLE_DECL_KW | BUSTER_WF_ROLE_TYPE_START,
     [WF_TOK_KW_VOID]     = BUSTER_WF_ROLE_DECL_KW | BUSTER_WF_ROLE_TYPE_START,
     [WF_TOK_KW_CHAR]     = BUSTER_WF_ROLE_DECL_KW | BUSTER_WF_ROLE_TYPE_START,
     [WF_TOK_KW_SHORT]    = BUSTER_WF_ROLE_DECL_KW | BUSTER_WF_ROLE_TYPE_START,
@@ -759,6 +760,7 @@ static void wf_structure_tile(WfEngine* eng)
     const __m512i v_amp = _mm512_set1_epi8(WF_TOK_AMP);
     const __m512i v_comma = _mm512_set1_epi8(WF_TOK_COMMA);
     const __m512i v_id = _mm512_set1_epi8(WF_TOK_IDENT);
+    const __m512i v_bin128 = _mm512_set1_epi8((char)WF_TOK_KW_FLOAT128);
     const __m512i v_one = _mm512_set1_epi8(1);
     const __m512i v_three = _mm512_set1_epi8(3);
     const __m512i v_ends_bp = _mm512_setr_epi32(0x3f2f1f0f, 0, 0x7f6f5f4f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -781,6 +783,7 @@ static void wf_structure_tile(WfEngine* eng)
     __m512i lb_max = _mm512_setzero_si512();
     uint64_t rp_underflow = 0u;
     uint64_t rb_underflow = 0u;
+    uint64_t bin128_any = 0u;
     const __m512i v_all_ones = _mm512_set1_epi8(-1);
 
     const uint32_t full_end = count & ~63u;
@@ -796,6 +799,7 @@ static void wf_structure_tile(WfEngine* eng)
         const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
         const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, v_amp);
         const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
+        bin128_any |= (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_bin128);
         const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_id);
         const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), v_three) |
                                (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbr);
@@ -858,6 +862,15 @@ static void wf_structure_tile(WfEngine* eng)
     if (i < count)
     {
         amp_any |= wf_structure_tail_cold(eng, i, count, cb, cp, prev_val);
+    }
+    for (uint32_t j = i; j < count && bin128_any == 0u; j += 1u)
+    {
+        bin128_any |= (uint64_t)(kinds[j] == WF_TOK_KW_FLOAT128);
+    }
+    if (BUSTER_UNLIKELY(bin128_any != 0u))
+    {
+        wf_fail_binary128(eng);
+        tile->count = 0u;
     }
     const uint32_t w_end = (count + 63u) >> 6;
     tile->semi_mask[w_end] = ~UINT64_C(0);
@@ -4226,6 +4239,12 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
             seen = true;
             p += 1u;
         }
+        else if (k == WF_TOK_KW_FLOAT128)
+        {
+            wf_fail_binary128(eng);
+            seen = true;
+            p += 1u;
+        }
         else if (k == WF_TOK_KW_ENUM)
         {
             seen = true;
@@ -4809,6 +4828,11 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     continue;
                 case WF_TOK_KW_DOUBLE:
                     is_double = true;
+                    seen = true;
+                    p += 1u;
+                    continue;
+                case WF_TOK_KW_FLOAT128:
+                    wf_fail_binary128(eng);
                     seen = true;
                     p += 1u;
                     continue;
@@ -28014,7 +28038,8 @@ static bool wf_decl_type_specifier_cold(const WfEngine* eng, uint8_t kind, uint3
     if ((uint32_t)(kind - WF_TOK_KW_VOID) <= (uint32_t)(WF_TOK_KW_SIGNED - WF_TOK_KW_VOID) ||
         kind == WF_TOK_KW_STRUCT || kind == WF_TOK_KW_UNION || kind == WF_TOK_KW_ENUM ||
         kind == WF_TOK_KW_BOOL || kind == WF_TOK_KW_FLOAT || kind == WF_TOK_KW_DOUBLE ||
-        kind == WF_TOK_KW_INT128 || kind == WF_TOK_KW_COMPLEX || kind == WF_TOK_KW_TYPEOF)
+        kind == WF_TOK_KW_INT128 || kind == WF_TOK_KW_COMPLEX || kind == WF_TOK_KW_TYPEOF ||
+        kind == WF_TOK_KW_FLOAT128)
     {
         result = true;
     }
