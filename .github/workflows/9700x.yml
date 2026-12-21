@@ -516,6 +516,9 @@ jobs:
       # nothing here needs a Zen 5 runner. It runs after a failed analysis too, so that both report. buster-wf-cc is
       # compiled and linked apart, as wf_gates builds it, so that its object's undefined symbols are checked in between
       # against the glibc functions it may call before glibc has initialised (tools/wavefront/wf_cc_glibc.allow, #5465).
+      # The data-movement tracer (#5687) rides along, since nothing else builds it: its harness is compiled and runs its
+      # self-test (plain C on a made-up trace: no Pin, no AVX-512), and its stage-marked driver, wf_cc.c with the engine's
+      # trace hooks, is checked with -fsyntax-only so that an engine rename it depends on fails here.
       - name: Compile the wavefront drivers
         if: ${{ !cancelled() }}
         shell: bash
@@ -546,8 +549,16 @@ jobs:
           cc=$!
           clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$out/wf_gates" > "$out/wf_gates.log" 2>&1 &
           gates=$!
+          wf_memtrace()
+          {
+              clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o "$out/wf_memtrace" || return 1
+              "$out/wf_memtrace" --self-test || return 1
+              clang "${flags[@]}" -Wno-unused-function -fsyntax-only tools/wavefront/wf_memtrace_cc.c
+          }
+          wf_memtrace > "$out/wf_memtrace.log" 2>&1 &
+          memtrace=$!
           status=0
-          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates"; do
+          for job in "buster-wf:$wf" "buster-wf-cc:$cc" "wf_gates:$gates" "wf_memtrace:$memtrace"; do
               name=${job%%:*}
               if wait "${job#*:}"; then
                   echo "$name: built"
