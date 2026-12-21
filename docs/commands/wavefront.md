@@ -426,6 +426,10 @@ compiled them all.
 
 ## M0 instrumentation and verification commands
 
+The [real-project qualification matrix](../wavefront-project-qualification.md) gives the proposed order and
+independent acceptance criteria for [#5630](https://github.com/buster14a/buster/issues/5630). The commands below
+cover only part of that matrix. In particular, the default Lua gate makes four of the twelve link combinations.
+
 - **All correctness & sanitizer gates (one command):**
   ```sh
   ./build/wf_gates
