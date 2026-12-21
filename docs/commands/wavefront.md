@@ -753,6 +753,14 @@ compiled them all.
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
     string literal inside the index.
+  - `long_string.c` ([#5606](https://github.com/buster14a/buster/issues/5606)): character arrays initialized
+    from more than 4,096 characters of string literal (one literal, adjacent pieces, escapes, a `\u` sequence
+    cut by the array's end, `L`), unsized, larger and shorter, at file scope, as locals and as struct members.
+    An unsized array takes its length from `wf_adj_str_len_cold`, which counts the whole literal; a piece
+    longer than the room left keeps the bytes that fit; a local array decodes the smaller of its literal and
+    itself, and more than 4 KiB of that in the free tail of `.rodata`, cleared again afterwards
+    (`wf_emit_local_str_init_cold`). Two 9 MiB automatic arrays, larger than the whole `.rodata` buffer, hold
+    a short and a 5,000-character literal, on a 32 MiB thread stack.
   - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
     `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
     literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
