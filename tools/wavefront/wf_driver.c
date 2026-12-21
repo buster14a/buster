@@ -616,6 +616,40 @@ static bool wf_test_medium_compact_growth(void)
     return ok;
 }
 
+// A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
+// pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
+static bool wf_test_medium_pipe_promotion_guard(void)
+{
+    bool ok = false;
+    if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        const uint32_t cap_before = eng.str_pool_cap;
+        const uintptr_t pool_ptr = (uintptr_t)eng.str_pool;
+        const uintptr_t vbase = (uintptr_t)(eng.src_arena + BUSTER_WF_VFS_ARENA_BASE);
+        // wf_grow_str_pool_cold declines while pipe_active is set, modelling a failed promotion allocation.
+        eng.pipe_active = true;
+        const bool pipe_taken = wf_compile_memory_pipe_cold(&eng, 0u, 0u, 0u, false);
+        const bool promoted = wf_promote_all_for_pipe_cold(&eng);
+        eng.pipe_active = false;
+        const bool kept = eng.str_pool_cap == cap_before && (uintptr_t)eng.str_pool == pool_ptr &&
+                          pool_ptr >= vbase && pool_ptr < vbase + BUSTER_WF_HUGE_PAGE;
+        if (!pipe_taken && !promoted && kept && cap_before == 32768u)
+        {
+            printf("wf_test_medium_pipe_promotion_guard: refused, compact str_pool (%u B) kept, serial fallback\n",
+                   eng.str_pool_cap);
+            ok = true;
+        }
+        else
+        {
+            fprintf(stderr,
+                    "FAIL: medium pipe promotion guard pipe_taken=%d promoted=%d kept=%d cap=%u->%u\n",
+                    (int)pipe_taken, (int)promoted, (int)kept, cap_before, eng.str_pool_cap);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 // #5521 M0.3 / #5535 / #5536 review regression test: exact lowered-CFG acyclicity & Hecht-Ullman
 // reducibility must agree between braced and unbraced forms, catch nested irreducible cycles and
 // Duff's device, classify reducible loops and acyclic functions accurately, isolate computed-goto
@@ -1338,6 +1372,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_medium_compact_growth())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_medium_pipe_promotion_guard())
                                             {
                                                 result = 1;
                                                 done = true;

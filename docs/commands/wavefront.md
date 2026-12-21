@@ -287,6 +287,8 @@ On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against
 one; the seven full corpora read 0.994 to 1.002. `wf_driver --test`'s
 `wf_test_medium_compact_growth` forces every compact cap past its initial value and grows all
 twelve tables under the ASan+UBSan gate (#5349; [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5349-medium-tables-2026-12-21)).
+A medium unit enters `--wf-pipe` only after all table promotions (including the 8 MiB string pool) succeed;
+a failed promotion keeps the compact pool and falls back to the serial path.
 
 Against `b4465d4dd` on a Ryzen 7 9700X, fresh processes creating new tmpfs objects gained
 3.9% throughput on Lua, 4.3% on c-testsuite and 1.1% on musl in one invocation per project.

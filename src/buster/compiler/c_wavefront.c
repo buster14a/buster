@@ -623,66 +623,80 @@ static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks
 }
 
 BUSTER_WF_COLD
-static void wf_promote_all_for_pipe_cold(WfEngine* eng)
+static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
 {
-    while (eng->ident_cap < BUSTER_WF_MAX_IDENTS && wf_grow_ident_tables_cold(eng))
+    bool ok = true;
+    if (ok && eng->str_pool_cap < (7u << 20))
+    {
+        // The pipe path writes asm labels down from the top of the 8 MiB pool; a medium unit's compact 32 KiB pool
+        // must not enter pipe mode unless this promotion succeeds.
+        ok = wf_grow_str_pool_cold(eng, 7u << 20) && eng->str_pool_cap >= (7u << 20);
+    }
+    while (ok && eng->ident_cap < BUSTER_WF_MAX_IDENTS && wf_grow_ident_tables_cold(eng))
     {
     }
-    if (eng->str_pool_cap < (7u << 20))
-    {
-        (void)wf_grow_str_pool_cold(eng, 7u << 20);
-    }
-    while (eng->macro_cap < BUSTER_WF_MAX_MACROS && wf_grow_macro_tables_cold(eng, BUSTER_WF_MAX_MACROS))
+    ok = ok && eng->ident_cap >= BUSTER_WF_MAX_IDENTS;
+    while (ok && eng->macro_cap < BUSTER_WF_MAX_MACROS && wf_grow_macro_tables_cold(eng, BUSTER_WF_MAX_MACROS))
     {
     }
-    while (eng->reloc_cap < BUSTER_WF_MAX_RELOCS && wf_grow_relocs_cold(eng))
+    ok = ok && eng->macro_cap >= BUSTER_WF_MAX_MACROS;
+    while (ok && eng->reloc_cap < BUSTER_WF_MAX_RELOCS && wf_grow_relocs_cold(eng))
     {
     }
-    while (eng->data_reloc_cap < BUSTER_WF_MAX_DATA_RELOCS && wf_grow_data_relocs_cold(eng))
+    ok = ok && eng->reloc_cap >= BUSTER_WF_MAX_RELOCS;
+    while (ok && eng->data_reloc_cap < BUSTER_WF_MAX_DATA_RELOCS && wf_grow_data_relocs_cold(eng))
     {
     }
-    while (eng->patch_cap < BUSTER_WF_MAX_PATCHES && wf_grow_patches_cold(eng))
+    ok = ok && eng->data_reloc_cap >= BUSTER_WF_MAX_DATA_RELOCS;
+    while (ok && eng->patch_cap < BUSTER_WF_MAX_PATCHES && wf_grow_patches_cold(eng))
     {
     }
-    while (eng->sym_cap < BUSTER_WF_MAX_SYMS && wf_grow_syms_cold(eng))
+    ok = ok && eng->patch_cap >= BUSTER_WF_MAX_PATCHES;
+    while (ok && eng->sym_cap < BUSTER_WF_MAX_SYMS && wf_grow_syms_cold(eng))
     {
     }
-    while (eng->fn_sig_cap < BUSTER_WF_MAX_FN_SIGS && wf_grow_fn_sigs_cold(eng))
+    ok = ok && eng->sym_cap >= BUSTER_WF_MAX_SYMS;
+    while (ok && eng->fn_sig_cap < BUSTER_WF_MAX_FN_SIGS && wf_grow_fn_sigs_cold(eng))
     {
     }
-    if (eng->lazy_proto_cap < BUSTER_WF_MAX_FN_SIGS)
+    ok = ok && eng->fn_sig_cap >= BUSTER_WF_MAX_FN_SIGS;
+    if (ok && eng->lazy_proto_cap < BUSTER_WF_MAX_FN_SIGS)
     {
-        (void)wf_grow_lazy_protos_cold(eng);
+        ok = wf_grow_lazy_protos_cold(eng) && eng->lazy_proto_cap >= BUSTER_WF_MAX_FN_SIGS;
     }
-    while (eng->struct_cap < BUSTER_WF_MAX_STRUCTS && wf_grow_structs_cold(eng))
-    {
-    }
-    while (eng->struct_field_cap < 65536u && wf_grow_struct_fields_cold(eng))
+    while (ok && eng->struct_cap < BUSTER_WF_MAX_STRUCTS && wf_grow_structs_cold(eng))
     {
     }
-    if (eng->pp_tok_cap < 1048576u)
-    {
-        (void)wf_grow_pp_toks_cold(eng, 1048576u);
-    }
-    if (eng->lazy_tok_cap < 524288u)
-    {
-        (void)wf_grow_lazy_toks_cold(eng, 524288u);
-    }
-    while (eng->pp_tmpl_cap < 16384u && wf_grow_pp_tmpls_cold(eng))
+    ok = ok && eng->struct_cap >= BUSTER_WF_MAX_STRUCTS;
+    while (ok && eng->struct_field_cap < 65536u && wf_grow_struct_fields_cold(eng))
     {
     }
-    if (eng->pp_bc_cap < 131072u)
+    ok = ok && eng->struct_field_cap >= 65536u;
+    if (ok && eng->pp_tok_cap < 1048576u)
     {
-        (void)wf_grow_pp_bc_cold(eng, 131072u);
+        ok = wf_grow_pp_toks_cold(eng, 1048576u) && eng->pp_tok_cap >= 1048576u;
     }
-    if (eng->pp_plan_dep_cap < 131072u)
+    if (ok && eng->lazy_tok_cap < 524288u)
     {
-        (void)wf_grow_pp_plan_deps_cold(eng, 131072u);
+        ok = wf_grow_lazy_toks_cold(eng, 524288u) && eng->lazy_tok_cap >= 524288u;
     }
-    if (eng->inl_def_cap < 65536u || eng->inl_tok_cap < 4194304u)
+    while (ok && eng->pp_tmpl_cap < 16384u && wf_grow_pp_tmpls_cold(eng))
     {
-        (void)wf_grow_inl_cold(eng, 65536u, 4194304u);
     }
+    ok = ok && eng->pp_tmpl_cap >= 16384u;
+    if (ok && eng->pp_bc_cap < 131072u)
+    {
+        ok = wf_grow_pp_bc_cold(eng, 131072u) && eng->pp_bc_cap >= 131072u;
+    }
+    if (ok && eng->pp_plan_dep_cap < 131072u)
+    {
+        ok = wf_grow_pp_plan_deps_cold(eng, 131072u) && eng->pp_plan_dep_cap >= 131072u;
+    }
+    if (ok && (eng->inl_def_cap < 65536u || eng->inl_tok_cap < 4194304u))
+    {
+        ok = wf_grow_inl_cold(eng, 65536u, 4194304u) && eng->inl_def_cap >= 65536u && eng->inl_tok_cap >= 4194304u;
+    }
+    return ok;
 }
 
 static inline bool wf_ensure_struct_cap(WfEngine* eng)
@@ -4038,8 +4052,9 @@ static bool wf_compile_memory_pipe_cold(
     WfEngine* eng, uint32_t rem_lower, uint32_t lower_end, uint32_t defer_n, bool timed)
 {
     bool result;
+    const bool promoted = wf_promote_all_for_pipe_cold(eng);
     const size_t pipe_bytes = (sizeof(WfPipe) + 4095u) & ~(size_t)4095u;
-    WfPipe* const pipe = (WfPipe*)mmap(NULL, pipe_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    WfPipe* const pipe = promoted ? (WfPipe*)mmap(NULL, pipe_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
     if (pipe == MAP_FAILED)
     {
         result = false;
@@ -4062,7 +4077,6 @@ static bool wf_compile_memory_pipe_cold(
         pipe->fe_alt_data = pipe->fe_tile.data_buf0;
         pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
 
-        wf_promote_all_for_pipe_cold(eng);
         pipe->fe_eng = *eng;
         pipe->fe_eng.tile = &pipe->fe_tile;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
