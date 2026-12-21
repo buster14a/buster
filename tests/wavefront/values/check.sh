@@ -147,6 +147,9 @@
 # long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 # concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 # shorter, at file scope, as locals and as struct members (#5606).
+# init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
+# &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
+# subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, array type and
@@ -234,6 +237,7 @@ hide_chain
 holes
 i128_array
 if_depth
+init_addr
 init_arith
 init_string
 kr_call
@@ -322,6 +326,7 @@ func_name
 gnu_asm
 hide_chain
 i128_array
+init_addr
 init_arith
 init_string
 kr_call
