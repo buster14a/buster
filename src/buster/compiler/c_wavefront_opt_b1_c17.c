@@ -1112,6 +1112,24 @@ static bool wf_b1d_tokens_have_func_name(const WfEngine* eng, const uint8_t* kin
 }
 
 BUSTER_WF_COLD
+static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds, uint32_t s, uint32_t e)
+{
+    uint32_t result = 1u;
+    for (uint32_t p = s; p < e; p += 1u)
+    {
+        if (kinds[p] == WF_TOK_STR)
+        {
+            const uint32_t width = wf_str_adj_width(eng, p, e);
+            if (width > result)
+            {
+                result = width;
+            }
+        }
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
 static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                                uint32_t name_id, uint32_t* io_wty, bool has_init,
                                                uint32_t init_s, uint32_t init_e)
@@ -1225,32 +1243,62 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             {
                 // Let Wavefront's static initializer evaluator lay out the aggregate and resolve __func__ addresses.
                 WfEngine* const eng = fc->eng;
+                const uint32_t ro_align = wf_b1d_init_str_align(eng, kinds, init_s, init_e);
                 const uint32_t saved_ro_used = eng->rodata_used;
+                const uint32_t slice_ro_off = (saved_ro_used + ro_align - 1u) & ~(ro_align - 1u);
+                bool ro_ok = slice_ro_off >= saved_ro_used;
+                if (ro_ok && slice_ro_off > saved_ro_used)
+                {
+                    if (slice_ro_off <= eng->rodata_cap)
+                    {
+                        memset(eng->rodata + saved_ro_used, 0, (size_t)(slice_ro_off - saved_ro_used));
+                        eng->rodata_used = slice_ro_off;
+                    }
+                    else
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "rodata capacity exceeded in static initializer");
+                        ro_ok = false;
+                    }
+                }
                 uint8_t* const saved_ds = eng->data_sec;
                 const uint32_t saved_dc = eng->data_cap;
                 const uint32_t saved_du = eng->data_used;
+                WfObjReloc* const saved_drs = eng->data_relocs;
+                const uint32_t saved_drc_cap = eng->data_reloc_cap;
                 const uint32_t saved_drc = eng->data_reloc_count;
                 const uint32_t saved_drm = eng->data_reloc_max_off;
+                WfObjReloc temp_relocs[64];
                 eng->data_sec = buf;
                 eng->data_cap = sz;
                 eng->data_used = 0u;
+                eng->data_relocs = temp_relocs;
+                eng->data_reloc_cap = (uint32_t)(sizeof(temp_relocs) / sizeof(temp_relocs[0]));
                 eng->data_reloc_count = 0u;
                 eng->data_reloc_max_off = 0u;
                 uint32_t init_p = init_s;
-                const uint32_t wr = wf_init_global_mem_cold(eng, 0u, wty, &init_p, init_e);
+                const uint32_t wr = ro_ok ? wf_init_global_mem_cold(eng, 0u, wty, &init_p, init_e) : 0u;
+                const WfObjReloc* const init_relocs = eng->data_relocs;
+                const uint32_t init_reloc_count = eng->data_reloc_count;
+                eng->data_sec = saved_ds;
+                eng->data_cap = saved_dc;
+                eng->data_used = saved_du;
+                eng->data_relocs = saved_drs;
+                eng->data_reloc_cap = saved_drc_cap;
+                eng->data_reloc_count = saved_drc;
+                eng->data_reloc_max_off = saved_drm;
                 uint32_t new_ro_sym = BUSTER_WF_IR_SYM_NONE;
-                const uint32_t new_ro_len = eng->rodata_used > saved_ro_used ? eng->rodata_used - saved_ro_used : 0u;
+                const uint32_t new_ro_len = eng->rodata_used > slice_ro_off ? eng->rodata_used - slice_ro_off : 0u;
                 if (wr > sz)
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "static initializer larger than object");
                 }
-                if (eng->data_reloc_count > 64u)
+                if (init_reloc_count > 64u)
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "static initializer relocation capacity exceeded");
                 }
-                for (uint32_t ri = 0u; ri < eng->data_reloc_count && ri < 64u && wf_b1_ok(fc); ri += 1u)
+                for (uint32_t ri = 0u; ri < init_reloc_count && ri < 64u && wf_b1_ok(fc); ri += 1u)
                 {
-                    const WfObjReloc r = eng->data_relocs[ri];
+                    const WfObjReloc r = init_relocs[ri];
                     uint32_t tsym = BUSTER_WF_IR_SYM_NONE;
                     int64_t tadd = (int64_t)r.addend;
                     if ((r.sym_idx & UINT32_C(0x80000000)) != 0u)
@@ -1258,26 +1306,26 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                         const uint32_t sec = r.sym_idx & UINT32_C(0x7fffffff);
                         if (sec == BUSTER_WF_SH_RODATA && r.addend >= 0)
                         {
-                            if ((uint32_t)r.addend < saved_ro_used)
+                            if ((uint32_t)r.addend < slice_ro_off)
                             {
                                 tsym = fc->mc->sym_rodata;
                             }
-                            else if ((uint32_t)r.addend >= saved_ro_used && new_ro_len != 0u)
+                            else if ((uint32_t)r.addend >= slice_ro_off && new_ro_len != 0u)
                             {
                                 if (new_ro_sym == BUSTER_WF_IR_SYM_NONE)
                                 {
                                     char rname[48];
                                     const int rn = snprintf(rname, sizeof(rname), "__wf_fn_ro_%u", fc->mc->anon_str_seq++);
                                     new_ro_sym = wf_opt_mod_add_global_unique(fc->mc->mod, rname, (uint32_t)(rn > 0 ? rn : 0),
-                                                                              WF_IR_SYM_GLOBAL_RODATA, 1u,
-                                                                              eng->rodata + saved_ro_used, new_ro_len);
+                                                                              WF_IR_SYM_GLOBAL_RODATA, ro_align,
+                                                                              eng->rodata + slice_ro_off, new_ro_len);
                                     if (new_ro_sym != BUSTER_WF_IR_SYM_NONE)
                                     {
                                         fc->mc->mod->syms[new_ro_sym].flags |= BUSTER_WF_IR_SYM_STATIC;
                                     }
                                 }
                                 tsym = new_ro_sym;
-                                tadd = (int64_t)((uint32_t)r.addend - saved_ro_used);
+                                tadd = (int64_t)((uint32_t)r.addend - slice_ro_off);
                             }
                         }
                     }
@@ -1297,11 +1345,6 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                         nrel += 1u;
                     }
                 }
-                eng->data_sec = saved_ds;
-                eng->data_cap = saved_dc;
-                eng->data_used = saved_du;
-                eng->data_reloc_count = saved_drc;
-                eng->data_reloc_max_off = saved_drm;
             }
             else if (kinds[init_s] != WF_TOK_LBRACE)
             {

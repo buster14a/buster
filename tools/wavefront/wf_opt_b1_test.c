@@ -273,7 +273,33 @@ static bool b1_compile_and_build_mem(const char* name, const char* src, WfOptMod
         if (wf_load_source_buf_into_slab(&b1_eng, name, (const uint8_t*)src, (uint64_t)slen) &&
             wf_compile_memory(&b1_eng, false))
         {
-            ok = b1_build_unit(&b1_eng, mod, ssa, out_stats);
+            const uint32_t saved_reloc_count = b1_eng.data_reloc_count;
+            const uint32_t saved_reloc_max_off = b1_eng.data_reloc_max_off;
+            WfObjReloc* const saved_relocs = saved_reloc_count != 0u
+                                                 ? (WfObjReloc*)malloc((size_t)saved_reloc_count * sizeof(WfObjReloc))
+                                                 : NULL;
+            if (saved_reloc_count == 0u || saved_relocs != NULL)
+            {
+                if (saved_reloc_count != 0u)
+                {
+                    memcpy(saved_relocs, b1_eng.data_relocs, (size_t)saved_reloc_count * sizeof(WfObjReloc));
+                }
+                ok = b1_build_unit(&b1_eng, mod, ssa, out_stats);
+                if (ok && (b1_eng.data_reloc_count != saved_reloc_count ||
+                           b1_eng.data_reloc_max_off != saved_reloc_max_off ||
+                           (saved_reloc_count != 0u &&
+                            memcmp(saved_relocs, b1_eng.data_relocs,
+                                   (size_t)saved_reloc_count * sizeof(WfObjReloc)) != 0)))
+                {
+                    fprintf(stderr, "FAIL [%s]: B1 changed existing .data relocations\n", name);
+                    ok = false;
+                }
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [%s]: cannot snapshot existing .data relocations\n", name);
+            }
+            free(saved_relocs);
         }
     }
     return ok;
@@ -354,6 +380,37 @@ struct B1OpFamCase
     int32_t expect_exit;
     const char* expect_out;
 };
+
+static bool b1_wide_func_name_rodata_ok(const WfOptModule* mod)
+{
+    static const uint8_t wide[] = {'w', 0, 0, 0, 'i', 0, 0, 0, 'd', 0, 0, 0, 'e', 0, 0, 0, 0, 0, 0, 0};
+    uint32_t wide_sym = BUSTER_WF_IR_SYM_NONE;
+    bool ok = false;
+    for (uint32_t si = 0u; si < mod->sym_count && wide_sym == BUSTER_WF_IR_SYM_NONE; si += 1u)
+    {
+        const WfOptSymbol* const s = &mod->syms[si];
+        if (s->kind == WF_IR_SYM_GLOBAL_RODATA && s->data_size == (uint32_t)sizeof(wide) &&
+            s->data_off != UINT32_MAX && s->data_off + s->data_size <= mod->data_used &&
+            memcmp(mod->data_pool + s->data_off, wide, sizeof(wide)) == 0)
+        {
+            wide_sym = si;
+            ok = s->align >= 4u;
+        }
+    }
+    for (uint32_t si = 0u; si < mod->sym_count && ok; si += 1u)
+    {
+        const WfOptSymbol* const s = &mod->syms[si];
+        for (uint32_t ri = 0u; ri < s->reloc_count; ri += 1u)
+        {
+            const WfOptGlobalReloc* const r = &mod->relocs[s->reloc_off + ri];
+            if (r->target_sym == wide_sym && (r->addend % 4) != 0)
+            {
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
 
 static bool b1_run_op_families(bool dump_ir)
 {
@@ -547,8 +604,12 @@ static bool b1_run_op_families(bool dump_ir)
             "#include <stddef.h>\n"
             "#include <stdio.h>\n"
             "#include <string.h>\n"
+            "#include <wchar.h>\n"
             "#define M(e, T) _Generic((e), T: 1, default: 0)\n"
             "struct Rec { const char *p; size_t n; };\n"
+            "struct WideRec { const char *name; const wchar_t *wide; };\n"
+            "static int reloc_target = 17;\n"
+            "static int *const existing_reloc = &reloc_target;\n"
             "const char *name(void) { return __func__; }\n"
             "int check(void) {\n"
             "    static const char *const p = __func__;\n"
@@ -556,8 +617,11 @@ static bool b1_run_op_families(bool dump_ir)
             "    static const struct Rec r = { __func__, sizeof __func__ };\n"
             "    static const char *c = 1 ? __func__ : \"no\";\n"
             "    static const char *d = &__func__[3];\n"
+            "    static const struct WideRec wr = { __func__, L\"wide\" };\n"
             "    int ok = p == __func__ && t[0] == __func__ && strcmp(t[1], \"ck\") == 0 &&\n"
             "             r.p == __func__ && r.n == 6 && c == __func__ && d == __func__ + 3;\n"
+            "    ok &= existing_reloc == &reloc_target && *existing_reloc == 17;\n"
+            "    ok &= wr.name == __func__ && wr.wide[0] == L'w' && wr.wide[3] == L'e';\n"
             "    ok &= sizeof __func__ == 6 && sizeof *(&__func__) == 6 && _Alignof(__func__) == 1;\n"
             "    ok &= M(__func__, const char *) && !M(__func__, char *) && M(&__func__, const char (*)[6]) &&\n"
             "          !M(&__func__, char (*)[6]);\n"
@@ -597,6 +661,16 @@ static bool b1_run_op_families(bool dump_ir)
                         tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
                 ok = false;
                 continue;
+            }
+            if (strcmp(tc->name, "func_name_semantics") == 0)
+            {
+                if (b1_eng.data_reloc_count == 0u || !b1_wide_func_name_rodata_ok(&mod))
+                {
+                    fprintf(stderr, "FAIL [op_families/%s]: func-name rodata alignment or relocation preservation failed\n",
+                            tc->name);
+                    ok = false;
+                    continue;
+                }
             }
             if (dump_ir)
             {
