@@ -19201,7 +19201,8 @@ static bool wf_init_global_scalar_run_cold(
     return lit_pending;
 }
 
-// A new level on top of eng->ginit, cleared, or NULL (the compile failed) when the levels are full.
+// A new level on top of eng->ginit, its fields but the frames cleared (every state that reads a frame writes it first),
+// or NULL (the compile failed) when the levels are full.
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng)
 {
@@ -19216,7 +19217,15 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng)
     if (eng->ginit != NULL && eng->ginit_top < BUSTER_WF_GINIT_MAX_LEVELS)
     {
         result = &eng->ginit[eng->ginit_top];
-        memset(result, 0, sizeof(*result));
+        result->rs = (WfGInitScalar){ 0 };
+        result->lit = (WfGlobalLit){ 0 };
+        result->data_off = 0u;
+        result->ty = 0u;
+        result->sp = 0u;
+        result->written = 0u;
+        result->state = WF_GINIT_START;
+        result->trailing_rparen = 0u;
+        result->root_unbounded = false;
         eng->ginit_top += 1u;
     }
     else
