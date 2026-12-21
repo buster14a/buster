@@ -1412,7 +1412,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and `--check-placements` (6 cases).
+    `--pair`'s split by state (2 cases), `--copies` (4 cases) and `--check-placements` (6 cases).
   - `--check-placements BIN1 BIN2...` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects) and fails unless `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and
@@ -1437,6 +1437,57 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
+  ```
+- **The same bytes in another file time differently (#5789).** On the 9700X, fresh copies of one `buster-wf-cc`
+  read `sqlite3.c` up to 1.1% apart in `--pair`'s after-itself medians. Each copy's figure holds from round to round, so
+  one file per arm can put a ratio off by as much. `--pair`'s A/A control runs the first arm's file again and does not
+  see this. The cause is where the file's page-cache pages sit in physical memory: the measurements are in
+  [buster-performance `docs/measurements/wf-bench-copies-5789-2026-12-21`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wf-bench-copies-5789-2026-12-21).
+  - No copy and no much-run original holds a large folio or THP (`/proc/kpageflags`). `buster-wf-cc`'s text mapping
+    is 1.5 MiB, under the aligned 2 MiB that khugepaged needs to fold file text (`CONFIG_READ_ONLY_THP_FOR_FS`).
+  - Dropping a copy's pages (`POSIX_FADV_DONTNEED`) and reading it back moves its counts. Folding each copy's first
+    2 MiB into one huge folio (`MADV_COLLAPSE`) gives every copy the same frames modulo 2 MiB, and their counts then
+    agree (below).
+  - perf's `L1-icache-load-misses` is raw event 0x81 on Zen 5: the kernel uses its family-17h table, and Zen 5 does
+    not document 0x81. Its count is a fixed property of the frames: within 0.1% from round to round on one file,
+    293 K to 483 K across files, and 281 K to 284 K across collapsed copies. Cycles follow it: the 377 K and 483 K files
+    read 0.6% and 0.9% slow in two rounds each. The documented L1I miss event
+    (`ic_tag_hit_miss.instruction_cache_miss`) moves about 3% between files, and not with the cycles. Don't read
+    0x81 as L1I misses on this machine.
+  - Physically contiguous, 16 KiB-aligned frames coalesce in the iTLB. A copy in a huge folio takes 1 K L1 iTLB
+    misses on `sqlite3.c` where a copy in 4 KiB pages takes 35 K, and a much-run file with 19 such groups 20 K. The
+    collapsed copies averaged 0.25% fewer cycles than fresh ones over two rounds of six, within the rounds' 0.3% noise.
+- **Fresh copies (`--copies N`, `--copy-dir DIR`).** Before the first run, `--pair --copies N` (1 to 8, at most 32
+  copies in all; any other count exits 2) copies each arm's executable to N new files in `--copy-dir` (default
+  `$TMPDIR`, or `/tmp`). A name without a slash is looked up in `PATH`. The copies are made by `read` and `write`,
+  never a reflink, and every path has the same length, so argv[0] leaves every process's stack at the same offset
+  (#445). The copies are removed at the end.
+  - Every copy is a unit of its own, in the order `main` copy 0, `head` copy 0, `main` copy 1, `head` copy 1 and so on.
+    Each runs `--repeat` times in a row, so a run "after itself" follows its own file.
+  - The summary gives one line a copy, as `--pair` gives one an arm. Then a `copies |` line for each arm gives the
+    mean of its copies' medians in each state, its ratio to the first arm's mean, each copy's after-itself median
+    over the first arm's mean, and its copies' spread (largest after-itself median over the smallest). **A gate reads
+    the arm's after-itself ratio of means and the first arm's spread**, which `control |` repeats. A difference inside
+    the first arm's spread is not shown to be the code's; take more copies.
+  - A copy gets its arm's whole argument list, however long (musl's corpus passes 1,336 sources); `--self-test` sends
+    1,500 through a copy of `sh`.
+  - Raw lines append `copy=C prev_copy=C` after `rss_kb`, so `tools/ci/bench-run.c`, `wf_opt_bench --wf-bench-aa`
+    and the records' scripts read them unchanged. A copy has no sibling files: `--wf-opt`, which execs
+    `buster-wf-opt` beside the executable, fails from one.
+  - `--copies 1` gives every arm one fresh file at no extra cost. An arm that repeats the first arm's command is then
+    the files' A/A control. The 9700X workflow's wavefront step runs `--copies 1`, its `/dev/shm` directory the
+    `--copy-dir`, in both its pair and its compare modes, so the compare's `main-again` measures another file of main's
+    bytes. That exposes the file-placement noise; it does not average it out. Head and main are still one file each,
+    so their ratio can be off by as much as `main-again` reads, and the workflow's numbers alone cannot clear a
+    borderline 1% gate. Decide one with `--copies 4` to 8 and the base's spread.
+  - #5749's head b724cfc against main 6141fb5 on `sqlite3.c`, 31 rounds. One file an arm read head 1.0071 and 1.0050
+    of main at p0, and 1.0027 and 1.0030 at p1040, with `main-again` on main's file at 1.0000 to 1.0025. Four fresh
+    copies an arm read 1.0054 and 1.0017 at p0 (main's copies spread 0.15% and 0.13%; one head copy read 1.013 of
+    main's mean) and 1.0025 and 0.9998 at p1040 (main's copies spread 0.42% and 1.08%). So a sub-1% difference needs
+    4 to 8 copies an arm, and the spread says how far to trust the mean.
+
+  ```sh
+  build/wf_bench --reps 31 --bytes 9507037 --copies 4 --copy-dir /dev/shm --raw pair.raw --pair -- main build/a/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-wf-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
   ```
 - **Code placement** (`tools/wavefront/wf_pad.c`, `BUSTER_WF_HOT_PAD_BYTES` in
   `src/buster/compiler/c_wavefront_base.h`, #5237).
