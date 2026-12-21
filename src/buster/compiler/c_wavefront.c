@@ -959,26 +959,54 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         WfSlab* const aux_s = aux_in_hot ? hs : s;
         WfSlab* const med_s = is_medium ? hs : ds;
         WfSlab* const med_ws = use_work_huge ? ws : (is_medium ? hs : s);
+        // The compact medium tables share the already-zeroed 2 MiB vfs_slab THP; every other tier keeps its
+        // dense_slab/slab placement.
+        WfSlab* const tab_s = is_medium ? hs : ds;
         const bool is_shell_tier = use_dense_huge && is_large_single && !is_large_4m && !is_unity;
         const bool is_batch_tier = use_dense_huge && !is_large_single && !is_unity;
-        eng->ident_cap = use_dense_huge ? (is_unity ? 36864u : (is_large_4m ? 20480u : (is_shell_tier ? 10240u : 16384u))) : BUSTER_WF_MAX_IDENTS;
-        eng->macro_cap = use_dense_huge ? (is_unity ? 10240u : (is_large_4m ? 6144u : (is_batch_tier ? 5632u : 4608u))) : BUSTER_WF_MAX_MACROS;
-        eng->reloc_cap = use_dense_huge ? (is_unity ? 24576u : (is_large_4m ? 16384u : (is_batch_tier ? 3072u : 8192u))) : BUSTER_WF_MAX_RELOCS;
-        eng->data_reloc_cap = use_dense_huge ? (is_unity ? 10240u : (is_large_4m ? 2048u : (is_batch_tier ? 512u : 1024u))) : BUSTER_WF_MAX_DATA_RELOCS;
-        eng->patch_cap = use_dense_huge ? (is_unity ? 12288u : (is_large_4m ? 12288u : 4096u)) : BUSTER_WF_MAX_PATCHES;
-        eng->sym_cap = use_dense_huge ? (is_unity ? 4096u : (is_large_4m ? 4096u : (is_batch_tier ? 1024u : 2048u))) : BUSTER_WF_MAX_SYMS;
-        eng->fn_sig_cap = use_dense_huge ? (is_unity ? 3584u : (is_large_4m ? 1024u : 512u)) : BUSTER_WF_MAX_FN_SIGS;
-        eng->lazy_proto_cap = use_dense_huge ? (is_unity ? 12288u : (is_large_4m ? 4096u : 2048u)) : BUSTER_WF_MAX_FN_SIGS;
-        eng->struct_cap = use_dense_huge ? (is_unity ? 3072u : 512u) : BUSTER_WF_MAX_STRUCTS;
-        eng->struct_field_cap = use_dense_huge ? (is_unity ? 9216u : (is_large_4m ? 4096u : 1024u)) : 65536u;
-        eng->pp_tok_cap = use_dense_huge ? (is_unity ? 90112u : (is_large_4m ? 16384u : (is_batch_tier ? 16384u : 8192u))) : 1048576u;
-        eng->lazy_tok_cap = use_dense_huge ? (is_unity ? 118784u : (is_large_4m ? 40960u : (is_batch_tier ? 8192u : 16384u))) : 524288u;
-        eng->inl_def_cap = use_dense_huge ? (is_unity ? 8192u : 256u) : 65536u;
-        eng->inl_tok_cap = use_dense_huge ? (is_unity ? 4194304u : 4096u) : 4194304u;
-        eng->pp_tmpl_cap = use_dense_huge ? (is_unity ? 1024u : (is_large_4m ? 512u : 256u)) : 16384u;
-        eng->pp_bc_cap = use_dense_huge ? (is_unity ? 8192u : (is_large_4m ? 4096u : 2048u)) : 131072u;
-        eng->pp_plan_dep_cap = use_dense_huge ? (is_unity ? 8192u : (is_large_4m ? 4096u : 2048u)) : 131072u;
-        eng->str_pool_cap = use_dense_huge ? (is_unity ? (512u << 10) : (is_large_4m ? (128u << 10) : (is_shell_tier ? (96u << 10) : (196u << 10)))) : (7u << 20);
+        if (is_medium)
+        {
+            // These fit the ~383 KiB free tail of the already-mapped shared THP without adding 4 KiB pages.
+            eng->ident_cap = 2048u;
+            eng->macro_cap = 1024u;
+            eng->reloc_cap = 1024u;
+            eng->data_reloc_cap = BUSTER_WF_MAX_DATA_RELOCS;
+            eng->patch_cap = 1024u;
+            eng->sym_cap = 512u;
+            eng->fn_sig_cap = 256u;
+            eng->lazy_proto_cap = 512u;
+            eng->struct_cap = 256u;
+            eng->struct_field_cap = 512u;
+            eng->pp_tok_cap = 4096u;
+            eng->lazy_tok_cap = 4096u;
+            eng->inl_def_cap = 65536u;
+            eng->inl_tok_cap = 4194304u;
+            eng->pp_tmpl_cap = 16384u;
+            eng->pp_bc_cap = 131072u;
+            eng->pp_plan_dep_cap = 131072u;
+            eng->str_pool_cap = 32u << 10;
+        }
+        else
+        {
+            eng->ident_cap = use_dense_huge ? (is_unity ? 36864u : (is_large_4m ? 20480u : (is_shell_tier ? 10240u : 16384u))) : BUSTER_WF_MAX_IDENTS;
+            eng->macro_cap = use_dense_huge ? (is_unity ? 10240u : (is_large_4m ? 6144u : (is_batch_tier ? 5632u : 4608u))) : BUSTER_WF_MAX_MACROS;
+            eng->reloc_cap = use_dense_huge ? (is_unity ? 24576u : (is_large_4m ? 16384u : (is_batch_tier ? 3072u : 8192u))) : BUSTER_WF_MAX_RELOCS;
+            eng->data_reloc_cap = use_dense_huge ? (is_unity ? 10240u : (is_large_4m ? 2048u : (is_batch_tier ? 512u : 1024u))) : BUSTER_WF_MAX_DATA_RELOCS;
+            eng->patch_cap = use_dense_huge ? (is_unity ? 12288u : (is_large_4m ? 12288u : 4096u)) : BUSTER_WF_MAX_PATCHES;
+            eng->sym_cap = use_dense_huge ? (is_unity ? 4096u : (is_large_4m ? 4096u : (is_batch_tier ? 1024u : 2048u))) : BUSTER_WF_MAX_SYMS;
+            eng->fn_sig_cap = use_dense_huge ? (is_unity ? 3584u : (is_large_4m ? 1024u : 512u)) : BUSTER_WF_MAX_FN_SIGS;
+            eng->lazy_proto_cap = use_dense_huge ? (is_unity ? 12288u : (is_large_4m ? 4096u : 2048u)) : BUSTER_WF_MAX_FN_SIGS;
+            eng->struct_cap = use_dense_huge ? (is_unity ? 3072u : 512u) : BUSTER_WF_MAX_STRUCTS;
+            eng->struct_field_cap = use_dense_huge ? (is_unity ? 9216u : (is_large_4m ? 4096u : 1024u)) : 65536u;
+            eng->pp_tok_cap = use_dense_huge ? (is_unity ? 90112u : (is_large_4m ? 16384u : (is_batch_tier ? 16384u : 8192u))) : 1048576u;
+            eng->lazy_tok_cap = use_dense_huge ? (is_unity ? 118784u : (is_large_4m ? 40960u : (is_batch_tier ? 8192u : 16384u))) : 524288u;
+            eng->inl_def_cap = use_dense_huge ? (is_unity ? 8192u : 256u) : 65536u;
+            eng->inl_tok_cap = use_dense_huge ? (is_unity ? 4194304u : 4096u) : 4194304u;
+            eng->pp_tmpl_cap = use_dense_huge ? (is_unity ? 1024u : (is_large_4m ? 512u : 256u)) : 16384u;
+            eng->pp_bc_cap = use_dense_huge ? (is_unity ? 8192u : (is_large_4m ? 4096u : 2048u)) : 131072u;
+            eng->pp_plan_dep_cap = use_dense_huge ? (is_unity ? 8192u : (is_large_4m ? 4096u : 2048u)) : 131072u;
+            eng->str_pool_cap = use_dense_huge ? (is_unity ? (512u << 10) : (is_large_4m ? (128u << 10) : (is_shell_tier ? (96u << 10) : (196u << 10)))) : (7u << 20);
+        }
         eng->t1s_sets = (WfT1Set8*)wf_slab_alloc(hs, t1s_bytes, 64u);
         eng->t1s_shift = t1s_shift;
         eng->t1s_mask = t1s_nsets - 1u;
@@ -1032,21 +1060,21 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->work_slab.persistent_end = eng->work_slab.used;
         }
         WfSlab* const dirty_s = (is_batch || is_medium) ? med_s : s;
-        eng->fn_sigs = (WfFnSig*)wf_slab_alloc(ds, (uint64_t)eng->fn_sig_cap * sizeof(WfFnSig), 64u);
+        eng->fn_sigs = (WfFnSig*)wf_slab_alloc(tab_s, (uint64_t)eng->fn_sig_cap * sizeof(WfFnSig), 64u);
         eng->qfn = (WfFnJob*)wf_slab_alloc(ds, (uint64_t)BUSTER_WF_MAX_QFN * sizeof(WfFnJob), 64u);
         eng->qfn_pids = (uint32_t*)wf_slab_alloc(ds, (uint64_t)BUSTER_WF_MAX_QFN_PARAMS * sizeof(uint32_t), 64u);
         eng->qfn_ptys = (uint32_t*)wf_slab_alloc(ds, (uint64_t)BUSTER_WF_MAX_QFN_PARAMS * sizeof(uint32_t), 64u);
 
-        eng->structs = (WfStructInfo*)wf_slab_alloc(ds, (uint64_t)eng->struct_cap * sizeof(WfStructInfo), 64u);
+        eng->structs = (WfStructInfo*)wf_slab_alloc(tab_s, (uint64_t)eng->struct_cap * sizeof(WfStructInfo), 64u);
         eng->arr_info = (WfArrayInfo*)wf_slab_alloc(med_s, (uint64_t)BUSTER_WF_MAX_ARRAYS * sizeof(WfArrayInfo), 64u);
         eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * 2u * sizeof(uint64_t), 64u);
         eng->f64_src = eng->f64_pool + BUSTER_WF_MAX_F64_POOL;
         eng->f64_kind = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
         eng->pp_plan_dep_bits = (uint64_t*)wf_slab_alloc(med_s, (uint64_t)(BUSTER_WF_MAX_IDENTS / 64u) * sizeof(uint64_t), 64u);
-        eng->patches = (WfBranchPatch*)wf_slab_alloc(ds, (uint64_t)(eng->patch_cap + 16u) * sizeof(WfBranchPatch), 64u);
-        eng->syms = (WfObjSym*)wf_slab_alloc(ds, (uint64_t)eng->sym_cap * sizeof(WfObjSym), 64u);
-        eng->sym_remap = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->sym_cap * sizeof(uint32_t), 64u);
-        eng->struct_fields = (WfStructField*)wf_slab_alloc(ds, (uint64_t)eng->struct_field_cap * sizeof(WfStructField), 64u);
+        eng->patches = (WfBranchPatch*)wf_slab_alloc(tab_s, (uint64_t)(eng->patch_cap + 16u) * sizeof(WfBranchPatch), 64u);
+        eng->syms = (WfObjSym*)wf_slab_alloc(tab_s, (uint64_t)eng->sym_cap * sizeof(WfObjSym), 64u);
+        eng->sym_remap = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->sym_cap * sizeof(uint32_t), 64u);
+        eng->struct_fields = (WfStructField*)wf_slab_alloc(tab_s, (uint64_t)eng->struct_field_cap * sizeof(WfStructField), 64u);
         eng->pp_tmpl_buf = (WfFlatSoA*)wf_slab_alloc(med_s, 2u * (uint64_t)sizeof(WfFlatSoA), 64u);
         // Each pool's second half holds its entries' spellings (eng->i64_src, eng->f64_src, #5448).
         eng->i64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * 2u * sizeof(uint64_t), 64u);
@@ -1054,12 +1082,12 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->i64_type = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint32_t), 64u);
         eng->i64_is_ll = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_I64_POOL * sizeof(uint8_t), 64u);
         eng->asm_str_top = (8u << 20) - 64u;
-        eng->str_pool = (uint8_t*)wf_slab_alloc(ds, use_dense_huge ? (uint64_t)eng->str_pool_cap : (UINT64_C(8) << 20), 64u);
+        eng->str_pool = (uint8_t*)wf_slab_alloc(tab_s, (use_dense_huge || is_medium) ? (uint64_t)eng->str_pool_cap : (UINT64_C(8) << 20), 64u);
 
-        eng->pp_tok_kind = (uint8_t*)wf_slab_alloc(ds, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint8_t), 64u);
-        eng->pp_tok_len = (uint8_t*)wf_slab_alloc(ds, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint8_t), 64u);
-        eng->pp_tok_flags = (uint8_t*)wf_slab_alloc(ds, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint8_t), 64u);
-        eng->pp_tok_data = (uint32_t*)wf_slab_alloc(ds, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint32_t), 64u);
+        eng->pp_tok_kind = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint8_t), 64u);
+        eng->pp_tok_len = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint8_t), 64u);
+        eng->pp_tok_flags = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint8_t), 64u);
+        eng->pp_tok_data = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->pp_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->pp_param_cap = 131072u;
         eng->pp_param_ids = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_param_cap * sizeof(uint32_t), 64u);
         eng->pp_hs_cap = 131072u;
@@ -1097,10 +1125,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->raw_bytes = (WfRawBytes*)wf_slab_alloc(is_unity ? s : ds, (uint64_t)eng->raw_bytes_cap * sizeof(WfRawBytes), 64u);
         eng->raw_byte_buf_cap = 8u << 20;
         eng->raw_byte_buf = (uint8_t*)wf_slab_alloc(s, eng->raw_byte_buf_cap, BUSTER_WF_HUGE_PAGE);
-        eng->lazy_structs = (WfLazyStruct*)wf_slab_alloc(ds, (uint64_t)eng->struct_cap * sizeof(WfLazyStruct), 64u);
-        eng->lazy_protos = (WfLazyProto*)wf_slab_alloc(ds, (uint64_t)eng->lazy_proto_cap * sizeof(WfLazyProto), 64u);
-        eng->lazy_tok_k = (uint8_t*)wf_slab_alloc(ds, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint8_t), 64u);
-        eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(ds, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
+        eng->lazy_structs = (WfLazyStruct*)wf_slab_alloc(tab_s, (uint64_t)eng->struct_cap * sizeof(WfLazyStruct), 64u);
+        eng->lazy_protos = (WfLazyProto*)wf_slab_alloc(tab_s, (uint64_t)eng->lazy_proto_cap * sizeof(WfLazyProto), 64u);
+        eng->lazy_tok_k = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint8_t), 64u);
+        eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
         eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(ds, (uint64_t)(BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) * sizeof(WfBind), 64u);
         eng->arr_ht = (uint16_t*)wf_slab_alloc(med_s, 4096u * sizeof(uint16_t), 64u);
@@ -1110,7 +1138,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->bind_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4096u * sizeof(uint32_t), 64u);
         eng->ty_extra_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 4096u * sizeof(uint32_t), 64u);
         eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_s, 1024u * sizeof(uint32_t), 64u);
-        hs->persistent_end = hs->used;
         if (eng->lazy_tile != NULL)
         {
             eng->lazy_tile->kind = eng->lazy_tile->kind_buf0;
@@ -1126,8 +1153,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->rodata = (uint8_t*)wf_slab_alloc(s, eng->rodata_cap, 64u);
         const bool direct_elf = (init_flags & BUSTER_WF_INIT_DIRECT_ELF) != 0u;
         const bool elf_huge = !is_small && !is_medium;
-        eng->vfs_floor = (uint32_t)vfs_slab.used;
-        eng->vfs_used = eng->vfs_floor;
         if (is_batch)
         {
             eng->vfs_hole_start = (uint32_t)vfs_slab.size;
@@ -1157,25 +1182,29 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 
         // Block 2 (tail of dense_slab): ident, macro, and text-reloc tables placed last so heavy unity units can
         // promote in place inside dense_slab's reserved THPs without abandoning pages or copying live data (#5279).
-        eng->ident_ty_extra = (uint8_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint8_t), 64u);
-        eng->ident_str_len = (uint16_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
-        eng->ident_str_off = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
-        eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
-        eng->tag_struct_id = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
-        eng->macro_of_ident = (uint16_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
-        eng->ident_mac_ver = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
-        eng->binds = (WfBind*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(WfBind), 64u);
-        eng->mac_fast_id = (WfMacFast*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(WfMacFast), 64u);
-        eng->ident_asm_off = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
-        eng->fn_proto_idx = (uint16_t*)wf_slab_alloc(ds, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
-        eng->macro_def_hash = (uint64_t*)wf_slab_alloc(ds, (uint64_t)eng->macro_cap * sizeof(uint64_t), 64u);
-        eng->macros = (WfMacro*)wf_slab_alloc(ds, (uint64_t)eng->macro_cap * sizeof(WfMacro), 64u);
-        eng->mac_fast = (WfMacFast*)wf_slab_alloc(ds, (uint64_t)eng->macro_cap * sizeof(WfMacFast), 64u);
-        eng->macro_flat_dep = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
-        eng->macro_ident_id = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
-        eng->macro_pdep = (uint32_t*)wf_slab_alloc(ds, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
-        eng->relocs = (WfObjReloc*)wf_slab_alloc(ds, (uint64_t)(eng->reloc_cap + 16u) * sizeof(WfObjReloc), 64u);
+        eng->ident_ty_extra = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint8_t), 64u);
+        eng->ident_str_len = (uint16_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
+        eng->ident_str_off = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
+        eng->ident_sym_idx = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
+        eng->tag_struct_id = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
+        eng->macro_of_ident = (uint16_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
+        eng->ident_mac_ver = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
+        eng->binds = (WfBind*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(WfBind), 64u);
+        eng->mac_fast_id = (WfMacFast*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(WfMacFast), 64u);
+        eng->ident_asm_off = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint32_t), 64u);
+        eng->fn_proto_idx = (uint16_t*)wf_slab_alloc(tab_s, (uint64_t)eng->ident_cap * sizeof(uint16_t), 64u);
+        eng->macro_def_hash = (uint64_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint64_t), 64u);
+        eng->macros = (WfMacro*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(WfMacro), 64u);
+        eng->mac_fast = (WfMacFast*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(WfMacFast), 64u);
+        eng->macro_flat_dep = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
+        eng->macro_ident_id = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
+        eng->macro_pdep = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
+        eng->relocs = (WfObjReloc*)wf_slab_alloc(tab_s, (uint64_t)(eng->reloc_cap + 16u) * sizeof(WfObjReloc), 64u);
         eng->inl_kind = eng->inl_data != NULL ? ((uint8_t*)eng->inl_data + (size_t)eng->inl_tok_cap * 4u) : NULL;
+        // All shared/medium tables are placed: header VFS bytes start after them at vfs_floor.
+        hs->persistent_end = hs->used;
+        eng->vfs_floor = (uint32_t)vfs_slab.used;
+        eng->vfs_used = eng->vfs_floor;
         // Appended after the hot tables so their addresses and cache placement are unchanged.
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
@@ -1270,26 +1299,16 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             }
             if (is_medium)
             {
-                // What every unit with an include touches first, mapped in one call: the active prefixes of the
-                // identifier and macro tables (#5059), and the first page of each tile array and of the tables the
-                // baked macros, the first declaration and the object are written to (#4961). Each of these pages was
-                // a fault of its own, about 2,100 cycles on the 9700X: a unit with <stdio.h> alone took 108 and
-                // takes 59. The same list for a unit without an include (65 faults to 31) saved nothing.
+                // What every unit with an include still touches in 4 KiB slab pages, mapped in one call: the first
+                // page of each tile array and of the tables the first declaration, preprocessor work and the object
+                // are written to (#4961). The compact identifier, macro, str_pool, pp_tok, symbol, relocation, patch,
+                // struct, field, fn_sig, lazy_proto and lazy_tok tables live in the already-mapped shared huge page
+                // and are not in this list (#5349). Each mapped page was a fault of its own, about 2,100 cycles on
+                // the 9700X: a unit with <stdio.h> alone took 108 and took 59. The same list for a unit without an
+                // include (65 faults to 31) saved nothing.
                 WfTile* const t = eng->tile;
 #define BUSTER_WF_FIRST(pointer, bytes) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), (bytes) }
                 const struct iovec first[] = {
-                    BUSTER_WF_FIRST(eng->binds, 16384u),
-                    BUSTER_WF_FIRST(eng->ident_str_off, 8192u),
-                    BUSTER_WF_FIRST(eng->ident_str_len, 4096u),
-                    BUSTER_WF_FIRST(eng->ident_sym_idx, 8192u),
-                    BUSTER_WF_FIRST(eng->tag_struct_id, 8192u),
-                    BUSTER_WF_FIRST(eng->macro_of_ident, 4096u),
-                    BUSTER_WF_FIRST(eng->ident_mac_ver, 8192u),
-                    BUSTER_WF_FIRST(eng->ident_asm_off, 8192u),
-                    BUSTER_WF_FIRST(eng->ident_ty_extra, 4096u),
-                    BUSTER_WF_FIRST(eng->macros, 32768u),
-                    BUSTER_WF_FIRST(eng->mac_fast, 8192u),
-                    BUSTER_WF_FIRST(eng->str_pool, 16384u),
                     BUSTER_WF_FIRST(t, 4096u),
                     BUSTER_WF_FIRST(t->intern_id8_idxs, 4096u),
                     BUSTER_WF_FIRST(t->intern_id24_idxs, 4096u),
@@ -1309,34 +1328,17 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     BUSTER_WF_FIRST(t->alt_kind, 4096u),
                     BUSTER_WF_FIRST(t->alt_data, 4096u),
                     BUSTER_WF_FIRST(eng->qfn, 4096u),
-                    BUSTER_WF_FIRST(eng->structs, 4096u),
                     BUSTER_WF_FIRST(eng->f64_pool, 4096u),
                     BUSTER_WF_FIRST(eng->f64_kind, 4096u),
-                    BUSTER_WF_FIRST(eng->macro_def_hash, 4096u),
-                    BUSTER_WF_FIRST(eng->patches, 4096u),
-                    BUSTER_WF_FIRST(eng->syms, 4096u),
-                    BUSTER_WF_FIRST(eng->sym_remap, 4096u),
-                    BUSTER_WF_FIRST(eng->mac_fast_id, 8192u),
                     BUSTER_WF_FIRST(eng->i64_pool, 4096u),
                     BUSTER_WF_FIRST(eng->i64_type, 4096u),
                     BUSTER_WF_FIRST(eng->i64_is_ll, 4096u),
-                    BUSTER_WF_FIRST(eng->pp_tok_kind, 4096u),
-                    BUSTER_WF_FIRST(eng->pp_tok_len, 4096u),
-                    BUSTER_WF_FIRST(eng->pp_tok_flags, 4096u),
-                    BUSTER_WF_FIRST(eng->pp_tok_data, 4096u),
                     BUSTER_WF_FIRST(eng->pp_param_ids, 4096u),
                     BUSTER_WF_FIRST(eng->pp_hs_pool, 4096u),
-                    BUSTER_WF_FIRST(eng->macro_ident_id, 4096u),
                     BUSTER_WF_FIRST(eng->pp_plan_deps, 4096u),
-                    BUSTER_WF_FIRST(eng->macro_pdep, 4096u),
                     BUSTER_WF_FIRST(eng->pp_tmpls, 4096u),
                     BUSTER_WF_FIRST(eng->pp_bc, 4096u),
-                    BUSTER_WF_FIRST(eng->lazy_protos, 4096u),
-                    BUSTER_WF_FIRST(eng->fn_proto_idx, 4096u),
-                    BUSTER_WF_FIRST(eng->lazy_tok_k, 4096u),
-                    BUSTER_WF_FIRST(eng->lazy_tok_d, 4096u),
                     BUSTER_WF_FIRST(eng->lazy_tile, 4096u),
-                    BUSTER_WF_FIRST(eng->relocs, 4096u),
                     BUSTER_WF_FIRST(eng->vfs_entries, 4096u),
                     BUSTER_WF_FIRST(eng->predef_snap, 4096u),
                     BUSTER_WF_FIRST(eng->elf_out, 4096u),

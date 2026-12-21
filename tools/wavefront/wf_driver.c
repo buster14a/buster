@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <buster/compiler/c_wavefront.c>
 #include "wf_cli.c"
+#include <stdarg.h>
 #include <buster/compiler/host_tier.h>
 #include <limits.h>
 #include <linux/perf_event.h>
@@ -451,6 +452,164 @@ static bool wf_test_unity_t1m_grow(void)
         {
             fprintf(stderr, "FAIL: unexpected unity T1M initial state (t1_shift=%u t1_heap=%u limit=%u)\n",
                     init_shift, (unsigned)eng.t1_heap, init_limit);
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
+// Appends one formatted piece to an in-memory test source, rejecting overflow.
+static bool wf_test_medium_emit(char* dst, uint64_t cap, uint64_t* pos, const char* fmt, ...)
+{
+    bool ok = false;
+    if (*pos < cap)
+    {
+        va_list ap;
+        va_start(ap, fmt);
+        const int n = vsnprintf(dst + *pos, (size_t)(cap - *pos), fmt, ap);
+        va_end(ap);
+        if (n > 0 && (uint64_t)n < cap - *pos)
+        {
+            *pos += (uint64_t)n;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// MEDIUM_UNIT compact tables start in the shared vfs_slab THP; this forces every compact table past its initial cap
+// so each wf_grow_*_cold path runs (under wf_gates' ASan+UBSan sweep too) and still compiles to an object (#5349).
+static bool wf_test_medium_compact_growth(void)
+{
+    bool ok = false;
+    if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
+    {
+        const bool init_ok = eng.ident_cap == 2048u && eng.macro_cap == 1024u && eng.reloc_cap == 1024u &&
+                             eng.patch_cap == 1024u && eng.sym_cap == 512u && eng.fn_sig_cap == 256u &&
+                             eng.lazy_proto_cap == 512u && eng.struct_cap == 256u && eng.struct_field_cap == 512u &&
+                             eng.pp_tok_cap == 4096u && eng.lazy_tok_cap == 4096u && eng.str_pool_cap == 32768u &&
+                             eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+        uint64_t pos = 0u;
+        bool gen_ok = init_ok;
+        // 300 structs with 3 fields each: struct_cap 256 and struct_field_cap 512.
+        for (uint32_t i = 0u; gen_ok && i < 300u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos,
+                                         "struct S%u { int a%u; int b%u; int c%u; }; struct S%u sv%u;\n",
+                                         i, i, i, i, i, i);
+        }
+        // 1100 function-like macros, expanded later: macro_cap 1024 and pp_tok_cap 4096 (plus identifiers).
+        for (uint32_t i = 0u; gen_ok && i < 1100u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "#define FM%u(P%u) (P%u + %u + 1 + 2 + 3)\n",
+                                         i, i, i, i);
+        }
+        // 36 long asm labels append >32 KiB to str_pool: str_pool_cap 32768.
+        char label[1024];
+        for (uint32_t i = 0u; gen_ok && i < 36u; i += 1u)
+        {
+            const int n = snprintf(label, sizeof(label), "asm_%u_", i);
+            if (n <= 0 || (uint32_t)n + 901u > sizeof(label))
+            {
+                gen_ok = false;
+                break;
+            }
+            memset(label + n, 'a', 900u);
+            label[n + 900] = '\0';
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "int ar%u(int) __asm__(\"%s\");\n", i, label);
+        }
+        // 600 ten-parameter prototypes: lazy_proto_cap 512 and lazy_tok_cap 4096.
+        const char* const params = "int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, int p8, int p9";
+        for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "int proto%u(%s);\n", i, params);
+        }
+        // 600 double functions with 2 branches each: fn_sig_cap 256 and >1024 branch patches in one tile.
+        for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos,
+                                         "double pf%u(double x) { if (x > %u.0) { x += 1.0; } if (x < 0.0) { x -= 1.0; } return x; }\n",
+                                         i, i);
+        }
+        // 1300 globals and uses: sym_cap 512 and reloc_cap 1024.
+        for (uint32_t i = 0u; gen_ok && i < 1300u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "int gv%u = %u;\n", i, i);
+        }
+        if (gen_ok)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "int use_globals(void) { return ");
+        }
+        for (uint32_t i = 0u; gen_ok && i < 1300u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "%s gv%u", i == 0u ? "" : "+", i);
+        }
+        if (gen_ok)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "; }\nint use_funcs(void) { return ");
+        }
+        for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "%s(int)pf%u(1.0)", i == 0u ? "" : "+", i);
+        }
+        if (gen_ok)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "; }\nint use_macros(void) { return ");
+        }
+        for (uint32_t i = 0u; gen_ok && i < 1100u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "%sFM%u(1)", i == 0u ? "" : "+", i);
+        }
+        if (gen_ok)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "; }\nint branches(int x) {\n");
+        }
+        for (uint32_t i = 0u; gen_ok && i < 1100u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "if (x == %u) { x += 1; }\n", i);
+        }
+        if (gen_ok)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "return x; }\n");
+        }
+        if (gen_ok)
+        {
+            memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = pos;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+            wf_init_src_frame_0(&eng, "<medium_grow>", pos);
+            const bool compiled = wf_compile_memory(&eng, false);
+            const bool grew = eng.ident_cap > 2048u && eng.macro_cap > 1024u && eng.reloc_cap > 1024u &&
+                              eng.patch_cap > 1024u && eng.sym_cap > 512u && eng.fn_sig_cap > 256u &&
+                              eng.lazy_proto_cap > 512u && eng.struct_cap > 256u && eng.struct_field_cap > 512u &&
+                              eng.pp_tok_cap > 4096u && eng.lazy_tok_cap > 4096u && eng.str_pool_cap > 32768u;
+            if (compiled && grew && eng.elf_out_size > 0u)
+            {
+                printf("wf_test_medium_compact_growth: ident=%u macro=%u reloc=%u patch=%u sym=%u fn_sig=%u lazy_proto=%u struct=%u field=%u pp_tok=%u lazy_tok=%u str_pool=%u\n",
+                       eng.ident_cap, eng.macro_cap, eng.reloc_cap, eng.patch_cap, eng.sym_cap, eng.fn_sig_cap,
+                       eng.lazy_proto_cap, eng.struct_cap, eng.struct_field_cap, eng.pp_tok_cap, eng.lazy_tok_cap,
+                       eng.str_pool_cap);
+                ok = true;
+            }
+            else
+            {
+                fprintf(stderr,
+                        "FAIL: medium compact growth compile=%d grew=%d elf=%u reason=%s caps ident=%u macro=%u reloc=%u patch=%u sym=%u fn_sig=%u lazy_proto=%u struct=%u field=%u pp_tok=%u lazy_tok=%u str_pool=%u\n",
+                        (int)compiled, (int)grew, eng.elf_out_size,
+                        eng.fail_reason != NULL ? eng.fail_reason : "none",
+                        eng.ident_cap, eng.macro_cap, eng.reloc_cap, eng.patch_cap, eng.sym_cap, eng.fn_sig_cap,
+                        eng.lazy_proto_cap, eng.struct_cap, eng.struct_field_cap, eng.pp_tok_cap, eng.lazy_tok_cap,
+                        eng.str_pool_cap);
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL: medium compact growth init=%d source generation failed at %llu bytes\n",
+                    (int)init_ok, (unsigned long long)pos);
         }
         wf_engine_destroy(&eng);
     }
@@ -1171,6 +1330,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_unity_t1m_grow())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_medium_compact_growth())
                                             {
                                                 result = 1;
                                                 done = true;
