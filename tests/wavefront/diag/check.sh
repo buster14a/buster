@@ -20,3 +20,5 @@ if [ -n "$report" ]; then
 else
     "$out/check_pairs" "$here/c17-diag-01" "$out/c17-diag-01" "$clang" "$cc"
 fi
+# Required diagnostics (#5564): one-line units buster-wf-cc must refuse with its message, and valid neighbours.
+sh "$here/required.sh" "$cc" "$clang"

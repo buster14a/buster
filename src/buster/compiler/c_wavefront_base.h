@@ -1844,8 +1844,9 @@ typedef struct WfGotoLabel WfGotoLabel;
 struct WfGotoLabel
 {
     uint32_t ident_id;
-    uint32_t label_id;
+    uint32_t label_id; // with BUSTER_WF_GOTO_LABEL_PLACED once a labeled statement places it
 };
+#define BUSTER_WF_GOTO_LABEL_PLACED UINT32_C(0x80000000)
 
 typedef struct WfLabelDataFixup WfLabelDataFixup;
 struct WfLabelDataFixup
