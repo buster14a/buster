@@ -6753,36 +6753,23 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
     return ok;
 }
 
-// The complex type of an imaginary constant, from its suffix alone.
+// The complex type of an imaginary constant, validated through the same parser as its value so an integer or
+// binary128 spelling fails in unevaluated contexts (sizeof, _Alignof, _Generic, __typeof__) too.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_cx_imag_const_type_cold(WfEngine* eng, uint32_t id)
 {
-    const uint8_t* const sp = wf_ident_ptr(eng, id);
-    const uint32_t len = (uint32_t)eng->ident_str_len[id];
-    const bool is_hex = len > 1u && sp[0] == '0' && (sp[1] == 'x' || sp[1] == 'X');
-    bool f_suffix_ok = !is_hex;
-    for (uint32_t i = 0u; i < len; i += 1u)
-    {
-        f_suffix_ok = f_suffix_ok || sp[i] == 'p' || sp[i] == 'P'; // a hex float's f after its binary exponent
-    }
+    uint32_t result;
     uint32_t kind = 1u;
-    for (uint32_t i = len; i > 0u; i -= 1u)
+    long double value = 0.0L;
+    if (wf_cx_parse_imag_cold(eng, id, &kind, &value))
     {
-        const uint8_t c = sp[i - 1u];
-        if (c == 'l' || c == 'L')
-        {
-            kind = 2u;
-        }
-        else if (f_suffix_ok && (c == 'f' || c == 'F'))
-        {
-            kind = 0u;
-        }
-        else if (c != 'i' && c != 'I' && c != 'j' && c != 'J')
-        {
-            break;
-        }
+        result = wf_make_complex_type_cold(eng, wf_cx_kind_ty(kind));
     }
-    return wf_make_complex_type_cold(eng, wf_cx_kind_ty(kind));
+    else
+    {
+        result = wf_ty_scalar(2u, false);
+    }
+    return result;
 }
 
 // An imaginary constant (C17 Annex G's _Imaginary_I written as a GNU constant) as a complex value with a +0 real part.
