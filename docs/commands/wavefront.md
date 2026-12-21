@@ -1102,8 +1102,11 @@ variables bound to `r10`, `r8` and `r9` in that order. `cpuid` takes `"=a"` or `
 `<cpuid.h>` template, which swaps `rbx` through it), `"=c"` or `"+c"` and `"=d"`, with the leaf as an `"a"` or `"0"`
 input unless eax is in-out and an optional subleaf as `"c"` or `"2"`. A statement of more than 16 operands is
 refused. Until this matching, musl's `a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contained `lock ; or` and was
-compiled as an atomic OR, so `pthread_mutex_unlock` and `pthread_spin_unlock` stored nothing; 15 of musl's units
-changed, every other object is byte-identical. `tests/wavefront/values/gnu_asm.c` checks musl's atomics and both
+compiled as an atomic OR, so every store that clears or overwrites bits kept the old ones: `pthread_spin_unlock`
+left the lock held, as did the lock releases in `pthread_barrier_wait`, `pthread_cond_timedwait` and
+`pthread_create`'s thread list (ordinary mutex unlock uses `a_swap` and was unaffected); 15 of musl's units changed,
+every other object is byte-identical. The musl gate's run set now also runs musl's normal-mutex and spin-lock fast
+paths (lock, trylock while held, unlock, reacquire) against clang's objects, which main's lowering fails. `tests/wavefront/values/gnu_asm.c` checks musl's atomics and both
 `cpuid` forms against clang, and `tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `addl`, both file-scope
 spellings and near misses of musl's forms (`xaddl`, other `cmpxchg` operands, a `char` `cmpxchg`, `incl` on a
 `long`, a 16-bit `bsf`, a `syscall` `"r"` input that is no register variable, a three-output `cpuid`, `pause` with

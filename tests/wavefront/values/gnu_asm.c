@@ -93,7 +93,7 @@ long double ga_remainderl(long double x, long double y)
 
 // musl's x86_64 atomics (arch/x86_64/atomic_arch.h), matched whole with their operand constraints (#5574).
 // ga_store is a_store: its template contains "lock ; or", which the substring matcher compiled as an atomic OR, so
-// a store of 0 left the old value (pthread_mutex_unlock, pthread_spin_unlock).
+// a store of 0 left the old value (pthread_spin_unlock, pthread_barrier_wait's lock release).
 int ga_store(int old, int x)
 {
     volatile int v = old;
