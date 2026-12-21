@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 
 #include "host_isa.h"
+#include <buster/compiler/host_tier.h>
 #include <buster/compiler/string8.h>
 
 #define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)
@@ -100,7 +101,7 @@ static bool buster_ld_parse_uint32(const char* text, uint32_t* out)
     return ok;
 }
 
-int main(int argc, char** argv)
+static int buster_ld_main(int argc, char** argv)
 {
     int result = 1;
     arena_limits_fix();
@@ -256,6 +257,29 @@ int main(int argc, char** argv)
             }
             lane_exit_helper_start();
         }
+    }
+    return result;
+}
+
+// Baseline x86-64 until the CPU is known to run this build's version of the linker (#5672, host_tier.h): a CPU or OS
+// without its AVX-512 gets a line on standard error and exit status 1, not SIGILL. glibc's own start-up, which ran
+// before this, selects its code by CPU itself.
+BUSTER_HOST_BASELINE int main(int argc, char** argv)
+{
+    int result = 1;
+    bool forced = false;
+    const HostTier tier = host_tier_start("buster-ld", argc, argv, &forced);
+    if (tier == HOST_TIER_ZEN5)
+    {
+        if (forced)
+        {
+            argv[1] = argv[0];
+        }
+        result = buster_ld_main(forced ? argc - 1 : argc, forced ? argv + 1 : argv);
+    }
+    else if (tier == HOST_TIER_V3)
+    {
+        host_tier_unbuilt("buster-ld");
     }
     return result;
 }

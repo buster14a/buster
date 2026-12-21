@@ -70,6 +70,14 @@ after `--`; write `./@name` to name a file whose basename starts with `@`.
 Nested paths use the process's working directory. `build/compiler link-foreign`
 expands none.
 
+Before anything else, `buster-ld`'s `main` asks the CPU which version of the
+linker it runs ([#5672](https://github.com/buster14a/buster/issues/5672),
+`host_tier.h`; [the wavefront guide](wavefront.md#start-up-a-compile-ends-before-glibc-starts-4961)
+has the selection). A build holds the Zen 5 version alone for now: a CPU or OS
+without `host_isa.h`'s AVX-512 gets one line on standard error and exit status
+1, not SIGILL. `--host-tier=zen5` or `--host-tier=v3` as the first argument
+forces a version and is dropped before the options are read.
+
 The byte grammar uses ASCII whitespace as separators, single or double quotes
 to keep whitespace inside a word, and backslash to quote the next byte inside
 or outside either quote. Quoted and unquoted portions join; empty quoted words

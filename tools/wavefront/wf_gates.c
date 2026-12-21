@@ -834,6 +834,105 @@ static bool wf_rad_layout(WfGateCfg* cfg, bool force_system)
 }
 
 // ---------------------------------------------------------------------------
+// The shipped executables ask the CPU which version of the engine it runs before any of the engine's code does
+// (#5672, host_tier.h), so the code that asks must be baseline x86-64 whatever the unit's -march: it may name no
+// vector or mask register and no general-register instruction that x86-64-v2 or later added.
+#define BUSTER_WF_HOST_START_FORBIDDEN \
+    "'%[xyz]mm[0-9]|%k[0-7]|^(v[a-z0-9]+|popcnt|lzcnt|tzcnt|andn|bextr|blsi|blsr|blsmsk|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx|movbe|crc32|adcx|adox) '"
+
+// A static driver's object: its .text.buster_host_start and its main, which also may not call the unit's own
+// AVX-512 memory and string functions. Writes what it finds to `report`.
+static bool wf_host_start_baseline(const WfGateCfg* cfg, const char* name, const char* obj, const char* report, const char* log)
+{
+    char* argv_start[] = {
+        "/bin/sh", "-c",
+        "{ objdump -dr -j .text.buster_host_start \"$1\" && objdump -dr --disassemble=main \"$1\"; } > \"$2.dis\" || exit 1\n"
+        "awk -F'\\t' 'NF >= 3 { print $3 }' \"$2.dis\" > \"$2.insn\"\n"
+        "test -s \"$2.insn\" || { echo 'no code in .text.buster_host_start' > \"$2\"; exit 1; }\n"
+        "grep -nE " BUSTER_WF_HOST_START_FORBIDDEN " \"$2.insn\" > \"$2\"\n"
+        "grep -E 'R_X86_64_[A-Z0-9]+[[:space:]]+(memcpy|memmove|memset|memcmp|bcmp|strlen|memchr|strchr|strrchr|strcmp|strncmp|strstr)([-+]|$)' \"$2.dis\" >> \"$2\"\n"
+        "test ! -s \"$2\"",
+        "sh", (char*)obj, (char*)report, NULL,
+    };
+    const bool result = wf_run_proc(argv_start, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (!result)
+    {
+        fprintf(stderr, "[build] FAIL: %s's start code (.text.buster_host_start and main) isn't baseline x86-64 on general registers:\n", name);
+        wf_print_file_tail(report, 4096u);
+    }
+    return result;
+}
+
+// A linked executable, whose sections no longer tell the start code apart: main and every host_tier.h function left
+// as a symbol, which between them must hold the CPUID that the check starts with.
+static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
+{
+    char* argv_start[] = {
+        "/bin/sh", "-c",
+        ": > \"$2.dis\"\n"
+        "for s in $(nm --defined-only \"$1\" | awk '$2 ~ /^[tT]$/ && ($3 == \"main\" || $3 ~ /^host_(tier|cpu)_/) { print $3 }' | sort -u); do\n"
+        "    objdump -d --disassemble=\"$s\" \"$1\" >> \"$2.dis\" || exit 1\n"
+        "done\n"
+        "awk -F'\\t' 'NF >= 3 { print $3 }' \"$2.dis\" > \"$2.insn\"\n"
+        "grep -q '^cpuid' \"$2.insn\" || { echo 'no CPUID in main or the host_tier.h functions' > \"$2\"; exit 1; }\n"
+        "grep -nE " BUSTER_WF_HOST_START_FORBIDDEN " \"$2.insn\" > \"$2\"\n"
+        "test ! -s \"$2\"",
+        "sh", (char*)exe, (char*)report, NULL,
+    };
+    const bool result = wf_run_proc(argv_start, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (!result)
+    {
+        fprintf(stderr, "[build] FAIL: %s's start code (main and host_tier.h's functions) isn't baseline x86-64 on general registers:\n", name);
+        wf_print_file_tail(report, 4096u);
+    }
+    return result;
+}
+
+// The executable itself on CPUs that lack its instructions: QEMU's Haswell (x86-64-v3 with AES-NI) and Nehalem
+// (x86-64-v2) have no AVX-512, and its emulation raises SIGILL at any AVX-512 instruction, so each run must end in
+// the refusal that names its case and exit status 1. Where qemu-x86_64 isn't installed the run is skipped, and says
+// so once.
+static bool wf_host_start_skip_noted;
+
+static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
+{
+    char* argv_run[] = {
+        "/bin/sh", "-c",
+        "command -v qemu-x86_64 > /dev/null || exit 77\n"
+        ": > \"$2\"\n"
+        "for row in 'Haswell:no x86-64-v3 version yet' 'Nehalem:needs an x86-64-v3 CPU'; do\n"
+        "    cpu=${row%%:*}\n"
+        "    status=0\n"
+        "    qemu-x86_64 -cpu \"$cpu\" \"$1\" --version > /dev/null 2> \"$2.$cpu\" || status=$?\n"
+        "    if [ \"$status\" -ne 1 ] || ! grep -qF -- \"${row#*:}\" \"$2.$cpu\"; then\n"
+        "        echo \"-cpu $cpu: exit status $status, not 1 with its refusal: $(grep -v '^qemu-x86_64: warning' \"$2.$cpu\" | head -n 2)\" >> \"$2\"\n"
+        "    fi\n"
+        "done\n"
+        "test ! -s \"$2\"",
+        "sh", (char*)exe, (char*)report, NULL,
+    };
+    const int status = wf_run_proc(argv_run, cfg->repo, NULL, log, log, NULL, 0u, 120u);
+    const bool result = status == 0 || status == 77;
+    if (status == 0)
+    {
+        printf("  [build] %s on CPUs without AVX-512 (qemu-x86_64 -cpu Haswell, -cpu Nehalem): each refused by name, exit status 1 PASS\n", name);
+    }
+    else if (status == 77)
+    {
+        if (!wf_host_start_skip_noted)
+        {
+            printf("  [build] note: qemu-x86_64 isn't installed, so no executable's start was run on a CPU without AVX-512\n");
+            wf_host_start_skip_noted = true;
+        }
+    }
+    else
+    {
+        fprintf(stderr, "[build] FAIL: %s on a CPU without AVX-512 under qemu-x86_64:\n", name);
+        wf_print_file_tail(report, 4096u);
+    }
+    return result;
+}
+
 // Gate 1: Build Release buster-wf, static buster-wf-cc (no -lm), ASan+UBSan
 // ---------------------------------------------------------------------------
 // The build gate's compiles: buster-wf, buster-wf-cc's object, the ASan+UBSan driver, buster-ld, the MSan and
@@ -899,6 +998,16 @@ static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
             wf_print_file_tail(log, 4096u);
             result = false;
         }
+        else if (i == 3u)
+        {
+            // buster-ld checks the CPU in its main (#5672): the executable's start code is baseline, and it refuses
+            // a CPU without AVX-512 by name.
+            char log[PATH_MAX + 32];
+            char report[PATH_MAX + 32];
+            snprintf(log, sizeof(log), "%s/buster_ld_start.log", cfg->tmp_dir);
+            snprintf(report, sizeof(report), "%s/buster_ld.start", cfg->tmp_dir);
+            result = wf_host_start_linked(cfg, "buster-ld", cfg->ld_bin, report, log) && wf_host_start_emulated(cfg, "buster-ld", cfg->ld_bin, report, log);
+        }
     }
     return result;
 }
@@ -919,8 +1028,10 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     char ld_c[PATH_MAX + 64];
     char cc_obj[PATH_MAX];
     char cc_undef[PATH_MAX];
+    char cc_start[PATH_MAX];
     char opt_cc_obj[PATH_MAX];
     char opt_cc_undef[PATH_MAX];
+    char opt_cc_start[PATH_MAX];
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
     snprintf(wf_inc, sizeof(wf_inc), "-I%s/tools/wavefront", cfg->repo);
     snprintf(drv_c, sizeof(drv_c), "%s/tools/wavefront/wf_driver.c", cfg->repo);
@@ -934,6 +1045,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(ld_c, sizeof(ld_c), "%s/src/buster/compiler/buster_ld.c", cfg->repo);
     snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
     snprintf(cc_undef, sizeof(cc_undef), "%s/wf_cc.undef", cfg->tmp_dir);
+    snprintf(cc_start, sizeof(cc_start), "%s/wf_cc.start", cfg->tmp_dir);
+    snprintf(opt_cc_start, sizeof(opt_cc_start), "%s/wf_opt_cc.start", cfg->tmp_dir);
     snprintf(opt_cc_obj, sizeof(opt_cc_obj), "%s/wf_opt_cc.o", cfg->tmp_dir);
     snprintf(opt_cc_undef, sizeof(opt_cc_undef), "%s/wf_opt_cc.undef", cfg->tmp_dir);
 
@@ -1309,10 +1422,18 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             wf_print_file_tail(cc_undef, 4096u);
             result = false;
         }
+        else if (!wf_host_start_baseline(cfg, "buster-wf-cc", cc_obj, cc_start, log[1]))
+        {
+            result = false;
+        }
         else if (wf_run_proc(argv_link, cfg->repo, NULL, log[1], log[1], NULL, 0u, 180u) != 0)
         {
             fprintf(stderr, "[build] FAIL: static buster-wf-cc (no -lm) link failed:\n");
             wf_print_file_tail(log[1], 4096u);
+            result = false;
+        }
+        else if (!wf_host_start_emulated(cfg, "buster-wf-cc", cfg->wf_cc_bin, cc_start, log[1]))
+        {
             result = false;
         }
     }
@@ -1335,10 +1456,18 @@ static bool wf_gate_build(const WfGateCfg* cfg)
             wf_print_file_tail(opt_cc_undef, 4096u);
             result = false;
         }
+        else if (!wf_host_start_baseline(cfg, "buster-wf-opt", opt_cc_obj, opt_cc_start, log[6]))
+        {
+            result = false;
+        }
         else if (wf_run_proc(argv_opt_link, cfg->repo, NULL, log[6], log[6], NULL, 0u, 180u) != 0)
         {
             fprintf(stderr, "[build] FAIL: static buster-wf-opt (no -lm) link failed:\n");
             wf_print_file_tail(log[6], 4096u);
+            result = false;
+        }
+        else if (!wf_host_start_emulated(cfg, "buster-wf-opt", cfg->wf_opt_cc_bin, opt_cc_start, log[6]))
+        {
             result = false;
         }
     }
@@ -3875,7 +4004,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                             // #5451), def_burst.c's #define burst prefetching and interning (#5271), uint_fold.c's
                             // typed constant expressions (#5495), line_sat.c's #line saturation (#5527),
                             // array_param.c's C17 array parameter qualifiers (#5531), and lazy_member.c / memb_sat.c /
-                            // unity_grow.c (#5487 lazy member indexing, >32K saturation, packed inl_data growth).
+                            // unity_grow.c (#5487 lazy member indexing, >32K saturation, packed inl_data growth),
+                            // unwind.c (#5615 ordinary C/C++ unwind interoperability).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
@@ -3918,6 +4048,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "unity",
                                 "va_opt",
                                 "unity_grow",
+                                "unwind",
                                 "wide",
                                 "zero_fill",
                             };

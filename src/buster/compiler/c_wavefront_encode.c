@@ -1784,6 +1784,259 @@ static void wf_apply_pragma_weak_cold(WfEngine* eng)
     }
 }
 
+// .eh_frame for ordinary C frames (#5615): one x86-64 CIE and one FDE per ordinary wavefront function. Every
+// function shares the encoder's prologue (`push rbp; mov rbp,rsp;` followed by up to five 2-byte callee-saved
+// pushes). The FDE moves CFA from rsp+8 to rbp+16 across `push rbp; mov rbp,rsp`, then records the pushed registers
+// after the push run, where the body CFI stays constant (the epilogue has no calls, so it needs no further rule).
+// FDE initial locations are PC-relative 32-bit relocations against the .text section symbol, and the FDE
+// augmentation length is zero (the CIE's "zR" declares nothing per FDE). Push counts select one 64-byte template:
+// a 64-byte over-store writes the record and header fields patch the CIE pointer and address range; the 64-byte
+// slack after .eh_frame absorbs the final over-store. The CIE and templates sit in .rodata.wf_eh and the helpers
+// in .text.wf_eh so the compiler's own rodata definitions and hot/warm/cold text keep their layout.
+#define BUSTER_WF_EH_CIE_SIZE 24u
+#define BUSTER_WF_EH_FDE_SLACK 64u
+
+static const char wf_eh_shstrtab_tail[] __attribute__((section(".rodata.wf_eh"))) = ".eh_frame\0.rela.eh_frame\0";
+static const char wf_eh_bad_prologue[] __attribute__((section(".rodata.wf_eh"))) =
+    "function prologue does not match .eh_frame CFI";
+static const char wf_eh_bad_count[] __attribute__((section(".rodata.wf_eh"))) = ".eh_frame record count changed";
+
+static const uint8_t wf_eh_cie[BUSTER_WF_EH_CIE_SIZE] __attribute__((section(".rodata.wf_eh"), aligned(8))) = {
+    0x14u, 0x00u, 0x00u, 0x00u, // length 20
+    0x00u, 0x00u, 0x00u, 0x00u, // CIE id 0
+    0x01u,                      // version 1
+    0x7au, 0x52u, 0x00u,        // augmentation "zR"
+    0x01u,                      // code alignment 1
+    0x78u,                      // data alignment -8 (SLEB128)
+    0x10u,                      // return address register 16 (rip)
+    0x01u,                      // augmentation data length 1
+    0x1bu,                      // FDE encoding: DW_EH_PE_pcrel | DW_EH_PE_sdata4
+    0x0cu, 0x07u, 0x08u,        // DW_CFA_def_cfa rsp, 8
+    0x90u, 0x01u,               // DW_CFA_offset rip, 1 (CFA-8)
+    0x00u, 0x00u,               // DW_CFA_nop padding
+};
+
+// push rbp, mov rbp,rsp, and the first five callee-saved pushes' expected prologue bytes.
+static const uint8_t wf_eh_prologue_pattern[16] __attribute__((section(".rodata.wf_eh"), aligned(16))) = {
+    0x40u, 0x55u, 0x48u, 0x89u, 0xe5u, 0x40u, 0x53u, 0x41u,
+    0x55u, 0x41u, 0x56u, 0x41u, 0x57u, 0x41u, 0x54u, 0x00u,
+};
+
+// FDE record sizes and 64-byte templates by callee-saved push count.
+// Each template starts with the 4-byte length and byte 16 is the zero augmentation-data length; the CFI bytes start at
+// byte 17: advance 2, def_cfa_offset 16, offset rbp CFA-16, advance 3, def_cfa_register rbp, then (when pushes
+// exist) advance 2*push_count and each pushed register's CFA offset (rbx -24, r13 -32, r14 -40, r15 -48,
+// r12 -56). Bytes past the record are zero.
+static const uint8_t wf_eh_fde_size[6] __attribute__((section(".rodata.wf_eh"), aligned(16))) = {
+    28u, 28u, 32u, 32u, 36u, 36u,
+};
+
+static const uint8_t wf_eh_fde_template[6][64] __attribute__((section(".rodata.wf_eh"), aligned(64))) = {
+    { // 0 pushes, 28-byte record, 8 CFI bytes
+        0x18u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x42u, 0x0eu, 0x10u, 0x86u, 0x02u, 0x43u, 0x0du, 0x06u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    },
+    { // 1 push, 28-byte record, 11 CFI bytes
+        0x18u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x42u, 0x0eu, 0x10u, 0x86u, 0x02u, 0x43u, 0x0du, 0x06u, 0x42u, 0x83u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    },
+    { // 2 pushes, 32-byte record, 13 CFI bytes
+        0x1cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x42u, 0x0eu, 0x10u, 0x86u, 0x02u, 0x43u, 0x0du, 0x06u, 0x44u, 0x83u, 0x03u, 0x8du, 0x04u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    },
+    { // 3 pushes, 32-byte record, 15 CFI bytes
+        0x1cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x42u, 0x0eu, 0x10u, 0x86u, 0x02u, 0x43u, 0x0du, 0x06u, 0x46u, 0x83u, 0x03u, 0x8du, 0x04u, 0x8eu, 0x05u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    },
+    { // 4 pushes, 36-byte record, 17 CFI bytes
+        0x20u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x42u, 0x0eu, 0x10u, 0x86u, 0x02u, 0x43u, 0x0du, 0x06u, 0x48u, 0x83u, 0x03u, 0x8du, 0x04u, 0x8eu, 0x05u,
+        0x8fu, 0x06u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    },
+    { // 5 pushes, 36-byte record, 19 CFI bytes
+        0x20u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x42u, 0x0eu, 0x10u, 0x86u, 0x02u, 0x43u, 0x0du, 0x06u, 0x4au, 0x83u, 0x03u, 0x8du, 0x04u, 0x8eu, 0x05u,
+        0x8fu, 0x06u, 0x8cu, 0x07u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    },
+};
+// Returns the number of callee-saved pushes from the function's prologue bytes, and ANDs whether the prologue and
+// epilogue bytes match the encoder's ordinary frame contract into `valid_io`. The caller guarantees 16 readable bytes
+// at `fn` (the text buffer keeps 64 bytes of headroom past text_used); the validation stays branchless so one unit only
+// fails once after the scan.
+static inline __attribute__((always_inline)) uint32_t wf_eh_prologue_assigned(const uint8_t* fn, uint32_t size, uint32_t* valid_io,
+                                                                              __m128i pattern)
+{
+    const __m128i bytes = _mm_loadu_si128((const __m128i*)fn);
+    const uint32_t match = (uint32_t)_mm_cmpeq_epi8_mask(bytes, pattern);
+    const uint32_t first_mismatch = ((~match) & 0x7fe0u) | 0x8000u;
+    const uint32_t assigned = (_tzcnt_u32(first_mismatch) - 5u) >> 1;
+#if BUSTER_WF_CHECK_LABELS
+    const uint8_t* const sub = fn + 5u + 2u * assigned;
+    uint32_t subword = 0u;
+    memcpy(&subword, sub, sizeof(subword));
+    const uint32_t ending = size >= 2u ? size - 2u : 0u;
+    uint16_t endword = 0u;
+    memcpy(&endword, fn + ending, sizeof(endword));
+    const uint32_t ok_prefix = (uint32_t)((match & 0x1fu) == 0x1fu);
+    const uint32_t ok_len = (uint32_t)(5u + 2u * assigned + 4u <= size);
+    const uint32_t ok_sub = (uint32_t)((subword & 0x00ffffffu) == 0x00ec8148u) |
+                            (uint32_t)((subword & 0x00ffffffu) == 0x00ec8348u);
+    const uint32_t ok_end = (uint32_t)(size >= 2u) & (uint32_t)(endword == 0xc3c9u);
+    *valid_io &= ok_prefix & ok_len & ok_sub & ok_end;
+#else
+    BUSTER_UNUSED(size);
+    BUSTER_UNUSED(valid_io);
+#endif
+    return assigned;
+}
+
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static void wf_eh_mark_aliases(WfEngine* eng)
+{
+    memset(eng->sym_remap, 0, (size_t)eng->sym_count * sizeof(eng->sym_remap[0]));
+    for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
+    {
+        const uint32_t asym = eng->ident_sym_idx[eng->sym_aliases[ai].alias_id];
+        if (asym != 0u && asym < eng->sym_count)
+        {
+            eng->sym_remap[asym] = 1u;
+        }
+    }
+}
+
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* count_out)
+{
+    bool ok = true;
+    uint32_t total = BUSTER_WF_EH_CIE_SIZE;
+    uint32_t all_valid = 1u;
+    const uint32_t sym_count = eng->sym_count;
+    const bool alias_marked = eng->sym_alias_count != 0u;
+    const uint8_t* const syms = (const uint8_t*)eng->syms;
+    const uint32_t sym_bytes = sym_count * (uint32_t)sizeof(WfObjSym);
+    uint32_t* const remap = eng->sym_remap;
+    uint32_t* out = remap;
+    const uint8_t* const text = eng->text;
+    const __m128i pattern = *(const volatile __m128i*)wf_eh_prologue_pattern;
+    // Compact the function list into the front of sym_remap: offset | (assigned << 20). Offsets are 16-byte
+    // aligned and below 2^20 (BUSTER_WF_MAX_SYMS is 65536). Each write lands at count <= i - 1, behind the current
+    // alias marker read, so alias markers for unvisited symbols stay intact.
+    if (BUSTER_LIKELY(!alias_marked))
+    {
+        for (uint32_t so = (uint32_t)sizeof(WfObjSym); so < sym_bytes; so += (uint32_t)sizeof(WfObjSym))
+        {
+            uint64_t meta = 0u;
+            memcpy(&meta, syms + so + 8u, sizeof(meta));
+            const uint64_t frame_bits = meta & UINT64_C(0x0f00ffffffffffff);
+            const uint64_t nonempty = frame_bits - UINT64_C(0x0200000100000001);
+            if (nonempty < UINT64_C(0xffffffff))
+            {
+                const uint32_t size = (uint32_t)meta;
+                uint32_t value = 0u;
+                memcpy(&value, syms + so + 4u, sizeof(value));
+                const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern);
+                total += wf_eh_fde_size[assigned];
+                *out = so | (assigned << 20u);
+                out += 1;
+            }
+        }
+    }
+    else
+    {
+        for (uint32_t so = (uint32_t)sizeof(WfObjSym); so < sym_bytes; so += (uint32_t)sizeof(WfObjSym))
+        {
+            uint64_t meta = 0u;
+            memcpy(&meta, syms + so + 8u, sizeof(meta));
+            const uint64_t frame_bits = meta & UINT64_C(0x0f00ffffffffffff);
+            const uint64_t nonempty = frame_bits - UINT64_C(0x0200000100000001);
+            if (nonempty < UINT64_C(0xffffffff) && remap[so >> 4u] == 0u)
+            {
+                const uint32_t size = (uint32_t)meta;
+                uint32_t value = 0u;
+                memcpy(&value, syms + so + 4u, sizeof(value));
+                const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern);
+                total += wf_eh_fde_size[assigned];
+                *out = so | (assigned << 20u);
+                out += 1;
+            }
+        }
+    }
+    if (BUSTER_UNLIKELY(all_valid == 0u))
+    {
+        wf_fail_cold(eng, wf_eh_bad_prologue);
+        ok = false;
+    }
+    const uint32_t count = (uint32_t)(out - remap);
+    *total_out = count != 0u ? total : 0u;
+    *count_out = count;
+    return ok;
+}
+
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, uint32_t total, uint32_t count)
+{
+    bool ok = true;
+    memcpy(dst, wf_eh_cie, BUSTER_WF_EH_CIE_SIZE);
+    uint32_t off = BUSTER_WF_EH_CIE_SIZE;
+    uint8_t* p = dst + BUSTER_WF_EH_CIE_SIZE;
+    Elf64_Rela* rela = relas;
+    const uint32_t* const remap = eng->sym_remap;
+    const uint8_t* const syms = (const uint8_t*)eng->syms;
+    for (uint32_t fi = 0u; fi < count; fi += 1u)
+    {
+        const uint32_t entry = remap[fi];
+        const uint32_t so = entry & 0xfffffu;
+        const uint32_t assigned = entry >> 20u;
+        uint32_t size = 0u;
+        uint32_t value = 0u;
+        memcpy(&size, syms + so + 8u, sizeof(size));
+        memcpy(&value, syms + so + 4u, sizeof(value));
+        _mm512_storeu_si512((void*)p, _mm512_load_si512((const void*)wf_eh_fde_template[assigned]));
+        const uint32_t cie = off + 4u;
+        memcpy(p + 4u, &cie, sizeof(cie));
+        memcpy(p + 12u, &size, sizeof(size));
+        *rela = (Elf64_Rela){
+            .r_offset = off + 8u,
+            .r_info = ELF64_R_INFO(1u, R_X86_64_PC32),
+            .r_addend = (int64_t)value,
+        };
+        rela += 1;
+        const uint32_t rec = wf_eh_fde_size[assigned];
+        off += rec;
+        p += rec;
+    }
+    if (off != total || (uint32_t)(rela - relas) != count)
+    {
+        wf_fail_cold(eng, wf_eh_bad_count);
+        ok = false;
+    }
+    return ok;
+}
+
+// Layout state for the optional unwind sections. Kept on the stack through the symbol-table scatter so the
+// existing writer's register allocation is unchanged by these extra sections.
+typedef struct WfEhLayout WfEhLayout;
+struct WfEhLayout
+{
+    uint32_t frame_off;
+    uint32_t frame_size;
+    uint32_t fdes;
+    uint32_t rela_off;
+    uint32_t rela_size;
+    uint32_t sh_frame;
+    uint32_t sh_rela;
+};
+
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
@@ -1857,6 +2110,25 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             wf_append_tls_relocs_cold(eng);
         }
+        if (BUSTER_UNLIKELY(eng->sym_alias_count != 0u))
+        {
+            wf_eh_mark_aliases(eng);
+        }
+        volatile WfEhLayout eh_layout;
+        eh_layout.frame_off = 0u;
+        eh_layout.frame_size = 0u;
+        eh_layout.fdes = 0u;
+        eh_layout.rela_off = 0u;
+        eh_layout.rela_size = 0u;
+        eh_layout.sh_frame = 0u;
+        eh_layout.sh_rela = 0u;
+        {
+            uint32_t measured_size = 0u;
+            uint32_t measured_fdes = 0u;
+            ok = wf_eh_frame_measure(eng, &measured_size, &measured_fdes);
+            eh_layout.frame_size = measured_size;
+            eh_layout.fdes = measured_fdes;
+        }
 
         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
         // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
@@ -1871,6 +2143,11 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t sh_drel = has_drel ? sh_count++ : 0u;
         const uint32_t sh_tdata = has_tdata ? sh_count++ : 0u;
         const uint32_t sh_tbss = has_tbss ? sh_count++ : 0u;
+        if (eh_layout.fdes != 0u)
+        {
+            eh_layout.sh_frame = sh_count++;
+            eh_layout.sh_rela = sh_count++;
+        }
 
         const uint32_t text_off = 64u;
         const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
@@ -1880,14 +2157,20 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
         const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
         const uint32_t data_rela_size = eng->data_reloc_count * (uint32_t)sizeof(Elf64_Rela);
-        const uint32_t symtab_off = (data_rela_off + data_rela_size + 7u) & ~7u;
+        eh_layout.frame_off = (data_rela_off + data_rela_size + 7u) & ~7u;
+        const uint32_t eh_frame_slack = eh_layout.fdes != 0u ? BUSTER_WF_EH_FDE_SLACK : 0u;
+        eh_layout.rela_off = (eh_layout.frame_off + eh_layout.frame_size + eh_frame_slack + 7u) & ~7u;
+        eh_layout.rela_size = eh_layout.fdes * (uint32_t)sizeof(Elf64_Rela);
+        const uint32_t symtab_off = (eh_layout.rela_off + eh_layout.rela_size + 7u) & ~7u;
         const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);
         const uint32_t strtab_off = symtab_off + symtab_size;
-        const uint32_t shstrtab_size = (has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u);
+        const uint32_t shstrtab_size = (eh_layout.fdes != 0u)
+            ? ((uint32_t)sizeof(shstrtab) - 1u + (uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u)
+            : ((has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u));
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
-        ok = strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
+        ok = ok && strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
         const bool mapped = eng->elf_map != NULL;
         if (ok && mapped && (strtab_off + 1u > eng->elf_map_file_size || strtab_off + 1u > eng->elf_map_pop_end))
         {
@@ -1946,6 +2229,16 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             if (rela_off > tdata_off + eng->tdata_used)
             {
                 memset(out + tdata_off + eng->tdata_used, 0, rela_off - (tdata_off + eng->tdata_used));
+            }
+            if (eh_layout.fdes != 0u)
+            {
+                ok = wf_eh_frame_write(eng, out + eh_layout.frame_off, (Elf64_Rela*)(out + eh_layout.rela_off),
+                                       eh_layout.frame_size, eh_layout.fdes);
+                if (eh_layout.rela_off > eh_layout.frame_off + eh_layout.frame_size)
+                {
+                    memset(out + eh_layout.frame_off + eh_layout.frame_size, 0,
+                           eh_layout.rela_off - (eh_layout.frame_off + eh_layout.frame_size));
+                }
             }
 
             // Single-pass .symtab scatter + compact .strtab emission + remap population (all STB_LOCAL precede STB_GLOBAL!).
@@ -2093,7 +2386,17 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         }
                     }
 
-                    memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
+                    if (eh_layout.fdes != 0u)
+                    {
+                        const uint32_t shstrtab_base = (uint32_t)sizeof(shstrtab) - 1u;
+                        memcpy(out + shstrtab_off, shstrtab, shstrtab_base);
+                        memcpy(out + shstrtab_off + shstrtab_base, wf_eh_shstrtab_tail,
+                               (size_t)((uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u));
+                    }
+                    else
+                    {
+                        memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
+                    }
                     memcpy(out + comment_off, comment, comment_size);
                     if (shdr_off > comment_off + comment_size)
                     {
@@ -2124,6 +2427,11 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     if (has_tbss)
                     {
                         sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = 16 };
+                    }
+                    if (eh_layout.fdes != 0u)
+                    {
+                        sh[eh_layout.sh_frame] = (Elf64_Shdr){ .sh_name = 112, .sh_type = SHT_X86_64_UNWIND, .sh_flags = SHF_ALLOC, .sh_offset = eh_layout.frame_off, .sh_size = eh_layout.frame_size, .sh_addralign = 8 };
+                        sh[eh_layout.sh_rela] = (Elf64_Shdr){ .sh_name = 122, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = eh_layout.rela_off, .sh_size = eh_layout.rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = eh_layout.sh_frame, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
                     }
 
                     eng->elf_out_size = total_size;

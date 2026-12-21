@@ -13,6 +13,17 @@ evaluation and lowering, and proves which three dependences stay ordered. It is 
 linker as checked while compiling (by a certificate) or qualified offline (enumerated tables, differential, generated
 and metamorphic tests, self-hosting), with the price of each inline check. It is a design; nothing in it is built.
 
+Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
+clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
+`.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
+pushes; `sub rsp`) and epilogue (`leave; ret`), so each FDE moves CFA from `rsp+8` to `rbp+16` across `push rbp; mov
+rbp,rsp` and records the pushed registers after the push run. The FDE describes **call-site unwinding**: its body CFI
+row stays in effect through `leave; ret`, so it is not an asynchronous unwind description for arbitrary instruction
+addresses (for example, a sampling profiler in the epilogue). A C++ exception can then unwind through
+wavefront-compiled C frames, and `backtrace()` walks them. The value fixture `unwind.c` with `unwind_main.cpp` covers
+the issue's middle/deep pair, all five callee-saved pushes, static/alias/variadic/sret frames and `backtrace()` from a
+callback (call-site unwinding, not asynchronous).
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |
@@ -265,6 +276,34 @@ about 2,100 cycles.
 
 - **Own entry.** The kernel enters `wf_cc_start` (`tools/wavefront/wf_cc_start.c`), which moves the stack pointer
   256 KiB down and runs the driver. An ordinary compile ends in `exit_group` having run none of glibc.
+- **The CPU is asked first** ([#5672](https://github.com/buster14a/buster/issues/5672)). The first C that runs,
+  `wf_cc_start_c` (and `main` in a link without `-Wl,-e,wf_cc_start`), is baseline x86-64 on general registers
+  (`BUSTER_HOST_BASELINE`, `src/buster/compiler/host_tier.h`). It reads CPUID leaves 1, 7 and 0x80000001 and XCR0
+  and selects the engine's version: the Zen 5 version where the CPU and the OS have `host_isa.h`'s features (Zen 4
+  and Intel's AVX-512 CPUs from Ice Lake on too), the x86-64-v3 version otherwise. A build holds the Zen 5 version
+  alone until #5672's later steps, so an x86-64-v3 CPU, or an OS or hypervisor that hides AVX-512's state, gets
+  `buster-wf-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
+  that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
+  **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
+  is dropped before the driver reads its options; anywhere else it is an unsupported option. `buster-ld`'s `main`
+  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and `main`, and
+  the linked `buster-ld`'s `main` and `host_tier.h` functions, and fails on a vector or mask register, a
+  general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. Where
+  `qemu-x86_64` is installed it then runs the three linked executables under `-cpu Haswell` and `-cpu Nehalem`,
+  which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
+  and exit 1 (without QEMU the gate prints a note that it didn't). `buster-wf --test` checks the selection over
+  CPUID values frozen from the 9700X and a cloud container with each needed bit cleared in turn, and this CPU's
+  against the compiler runtime's CPU model; the `driver` fixtures check the option.
+  - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`
+    stays in `.text` at its size, and the engine starts on the entry's own aligned stack, not under the check's
+    frame, so every other function of the unit keeps its address. On the 9700X the check is about 100 user
+    instructions a process: `int x;` reads 0.998 to 1.007 of main's user cycles at three placements (a second copy
+    of main's binary 1.000 to 1.003), with the same page faults (65) and kernel cycles; `#include <stdio.h>` 0.997
+    to 1.006 (the copy 0.990 to 1.004); `sqlite3.c` 0.998 to 1.000 in `wf_bench --pair` (the copy 0.998 to 1.003).
+    Two earlier forms, with `main` in the start section (which moved `memcpy` and what follows it 32 bytes) or the
+    engine called under the check's frame, read up to 1.6% more user cycles on `#include <stdio.h>` at one
+    placement and less at another
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/host-tier-start-check-5672-2026-12-21)).
 - **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
@@ -578,6 +617,12 @@ compiled them all.
     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
+  - `unwind.c` ([#5615](https://github.com/buster14a/buster/issues/5615)) with the C++ harness `unwind_main.cpp`:
+    ordinary C frames carry `.eh_frame` CIEs/FDEs, so `throw` from a callback unwinds through the issue's
+    middle/deep pair, a function saving all five callee-saved registers, a static function, a weak alias, a
+    variadic frame and a hidden memory-return aggregate; `backtrace()` from a callback walks at least 8 frames
+    through `deep`; this is call-site unwinding from a callback, not asynchronous unwinding. `readelf
+    --debug-dump=frames` must parse every wavefront FDE without warnings.
   - `zero_fill.c` (#5315): local stack-slot zero-fill, including a 64 MiB zero-initialized local array (run on a
     72 MiB pthread stack after dirtying the stack), 512-byte `rep stosq` threshold boundaries (`503..520` B),
     partial and designated initializers, string-array and struct-array initializers, and deep expressions

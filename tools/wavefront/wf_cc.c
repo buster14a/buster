@@ -3,6 +3,7 @@
 // Lean production single-threaded C17 compiler driver for Wavefront Engine (zero test/bench harness, zero libm).
 #define BUSTER_WF_ENABLE_TRACE 0
 #include <buster/compiler/c_wavefront.c>
+#define BUSTER_WF_CC_TOOL "buster-wf-cc"
 #include "wf_cc_start.c"
 #include "wf_cli.c"
 
