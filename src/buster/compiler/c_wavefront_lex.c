@@ -753,7 +753,7 @@ static bool wf_diagnose_numeric_cold(WfEngine* eng, const uint8_t* bytes, uint32
     return bad;
 }
 
-BUSTER_WF_PRESERVE_NONE static void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
+static void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
                                    uint16_t* out_hi, uint32_t* out_end_off)
 {
     const char last = len > 0u ? text[len - 1u] : '\0';
@@ -1269,7 +1269,7 @@ typedef struct WfSkipLine
 // the next check lexes that construct again. A line after a `\` or CR comes here; one whose newline isn't escaped
 // (a CR LF line end) leaves at once. Only a '#' after a splice lexes, so each group pays for its text about once.
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static bool wf_skip_hash_after_splice_cold(const uint8_t* src, uint64_t hash_pos, WfSkipLine* line)
+static bool wf_skip_hash_after_splice_cold(const uint8_t* src, uint64_t hash_pos, WfSkipLine* line)
 {
     uint64_t start = hash_pos;
     while (start > 0u && (src[start - 1u] == ' ' || src[start - 1u] == '\t'))
@@ -1383,10 +1383,10 @@ static inline __attribute__((always_inline)) bool wf_skip_hash_line_start(const 
     return BUSTER_UNLIKELY(hash_class == 2u) ? wf_skip_hash_after_splice_cold(src, hash_pos, line) : hash_class != 0u;
 }
 
-BUSTER_WF_PRESERVE_NONE static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_COLD static bool wf_dep_operand_may_probe_cold(WfEngine* eng, const uint8_t* s, uint32_t a, uint32_t b);
 static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len);
-BUSTER_WF_PRESERVE_NONE static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
+static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
 #define BUSTER_WF_DEF_KIND_EMPTY 0u
 #define BUSTER_WF_DEF_KIND_INT 1u
 #define BUSTER_WF_DEF_KIND_LAZY 2u
@@ -1395,15 +1395,15 @@ BUSTER_WF_PRESERVE_NONE static bool wf_try_get_macro_int_exact(WfEngine* eng, co
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count);
-BUSTER_WF_PRESERVE_NONE BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
-BUSTER_WF_PRESERVE_NONE static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
-BUSTER_WF_PRESERVE_NONE BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
-BUSTER_WF_PRESERVE_NONE BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
+BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
+static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
+BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
-BUSTER_WF_PRESERVE_NONE BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
+BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
-BUSTER_WF_PRESERVE_NONE BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
+BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 
 // Phase 2 splices that cut a token (#5312, #5308). C17 5.1.1.2 deletes every backslash-newline before
 // the source is cut into tokens, so a splice can fall inside an identifier, a number, a punctuator, a character
@@ -1479,7 +1479,7 @@ static inline uint64_t wf_spl_skip(const uint8_t* src, uint64_t p, uint64_t len)
 // prefix before its quote, a name before '(' (a function-like #define), a pp-number's '.', exponent sign or digit after
 // it, a comment opener or a multi-character punctuator. It may say yes for two tokens (`x.y`, `a+1`); the rewrite then
 // moves nothing. Digraphs are #5303's.
-BUSTER_WF_PRESERVE_NONE static inline bool wf_splice_joins(uint8_t a, uint8_t b)
+static inline bool wf_splice_joins(uint8_t a, uint8_t b)
 {
     const uint8_t ca = wf_spl_cls[a];
     const uint8_t cb = wf_spl_cls[b];
@@ -1774,7 +1774,7 @@ static uint64_t wf_warp_directive_line(const uint8_t* src, uint64_t pos, uint64_
 // Single-pass >64B directive-line end scanner + ws/comment tail prover (#5490 M2):
 // avoids scanning long trailing /* ... */ comments twice (once in wf_warp_directive_line and once in wf_pp_tail_is_ws_or_comment).
 BUSTER_WF_WARM_FE
-BUSTER_WF_PRESERVE_NONE static uint64_t wf_warp_directive_line_tail(const uint8_t* src, uint64_t pos, uint64_t len, bool* out_tail_ok)
+static uint64_t wf_warp_directive_line_tail(const uint8_t* src, uint64_t pos, uint64_t len, bool* out_tail_ok)
 {
     const __m512i vsp = _mm512_set1_epi8(' ');
     const __m512i vtb = _mm512_set1_epi8('\t');
@@ -1903,7 +1903,7 @@ static inline __attribute__((always_inline)) uint64_t wf_pp_skip_ws(const uint8_
     return p;
 }
 
-BUSTER_WF_PRESERVE_NONE static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true);
+static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true);
 
 BUSTER_WF_WARM_FE
 static uint64_t wf_skip_dir_line_end_fast(const uint8_t* src, uint64_t p, uint64_t len)
@@ -2539,7 +2539,7 @@ static inline __attribute__((always_inline)) void wf_cond_check_eof(WfEngine* en
 // zero bytes. In a block with no overlapping pairs, the last /* or */
 // determines the outgoing state regardless of how many comments we passed.
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint64_t* out_end)
+static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint64_t* out_end)
 {
     if (BUSTER_UNLIKELY(eng->inc_depth > 0u &&
                          eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
@@ -2570,7 +2570,7 @@ BUSTER_WF_PRESERVE_NONE static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64
 BUSTER_WF_WARM_FE
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
-BUSTER_WF_PRESERVE_NONE static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode)
+static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode)
 {
     const bool allow_elif_else = mode == 1u;
     const uint8_t* const restrict src = eng->src;
@@ -3484,7 +3484,7 @@ static inline uint32_t wf_if_skip_ws(const uint8_t* s, uint32_t i, uint32_t n)
 // Single-pass 64B AVX-512 scanner keeps all 10 character compares in k-registers (1 kmovq per 64B).
 // Under dep_track the caller also refuses an operand that can reach __has_include (wf_dep_operand_may_probe_cold):
 // gcc and clang list a header __has_include finds even in a short-circuited operand, also through a macro, #5301.
-BUSTER_WF_PRESERVE_NONE static uint32_t wf_if_skip_operand(const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
+static uint32_t wf_if_skip_operand(const uint8_t* s, uint32_t i, uint32_t n, bool stop_at_or)
 {
     uint32_t d = 0u;
     uint32_t r = n;
@@ -3616,7 +3616,7 @@ BUSTER_WF_PRESERVE_NONE static uint32_t wf_if_skip_operand(const uint8_t* s, uin
 }
 
 BUSTER_WF_WARM_FE
-BUSTER_WF_PRESERVE_NONE static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, int64_t* out_val)
+static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, int64_t* out_val)
 {
     bool result;
     bool done = false;
@@ -3696,7 +3696,7 @@ BUSTER_WF_PRESERVE_NONE static bool wf_if_parse_atom_val(WfEngine* eng, const ui
 }
 
 BUSTER_WF_WARM_FE
-BUSTER_WF_PRESERVE_NONE static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, int64_t* out_val)
+static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uint32_t n, int64_t* out_val)
 {
     bool result;
     bool done = false;
@@ -3749,7 +3749,7 @@ BUSTER_WF_PRESERVE_NONE static bool wf_if_parse_val(WfEngine* eng, const uint8_t
 // nested (...) groups (depth <= 8), mixed &&/|| precedence with short-circuit, !, defined(X), (X+-N) cmp INT.
 // A unit that writes a depfile leaves a short-circuited line to wf_pp_eval_if_cold (wf_if_skip_operand's refuse).
 BUSTER_WF_WARM_FE
-BUSTER_WF_PRESERVE_NONE static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
     struct
     {
@@ -4925,7 +4925,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     return pos;
 }
 
-BUSTER_WF_PRESERVE_NONE static inline uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t len)
+static inline uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t len)
 {
     const __m512i vq = _mm512_set1_epi8('"');
     const __m512i vbs = _mm512_set1_epi8('\\');
@@ -5258,7 +5258,7 @@ static const uint8_t wf_char_esc_lut[256] = {
 // value. One character (a lone byte above 0x7f as a signed char, #5451), a simple escape and a \x escape of one or
 // two digits or an octal one, below 0x80, are read here; the rest go to wf_char_const_cold (#5419): a prefixed
 // constant, which may change their reading, takes this path only when its value is the same.
-BUSTER_WF_PRESERVE_NONE static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
+static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
 {
     uint64_t p = pos + 1u;
     uint32_t val = 0u;
@@ -5709,7 +5709,7 @@ static bool wf_lex_raw_context(const WfEngine* eng, const uint8_t* k, uint32_t n
 // must cover a whole decimal byte and its comma. A malformed or wider token
 // leaves its first byte uncovered, so the ordinary lexer resumes there.
 BUSTER_WF_WARM_FE
-BUSTER_WF_PRESERVE_NONE static uint32_t wf_lex_decimal_bytes(const uint8_t** cursor, const uint8_t* end, uint8_t* out, uint32_t limit)
+static uint32_t wf_lex_decimal_bytes(const uint8_t** cursor, const uint8_t* end, uint8_t* out, uint32_t limit)
 {
     static const uint8_t tens[64] __attribute__((aligned(64))) = { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90 };
     static const uint8_t hundreds[64] __attribute__((aligned(64))) = { 0, 100, 200 };
@@ -6287,7 +6287,7 @@ static bool wf_lex_try_raw_bytes_cold(WfEngine* eng, uint32_t checked, uint32_t 
 // before `.`; `.` before a word or `.`; a number, or a word right after `.` (`1.e`), ending in e/E/p/P before a sign;
 // that sign before a digit.
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas,
+static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas,
                                uint32_t start_count, uint32_t t, uint64_t next)
 {
     const uint8_t k = kinds[t];
@@ -6323,7 +6323,7 @@ BUSTER_WF_PRESERVE_NONE static bool wf_lex_piece_joins(const uint8_t* src, const
 
 // Stage 1 V12V57C: Fixed-stride 64B AVX-512 lexer + 128B escalated dual-load comment warp.
 BUSTER_WF_HOT_FE
-BUSTER_WF_PRESERVE_NONE static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
+static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
 {
     const uint8_t* const src = eng->src;
     uint64_t len = (uint64_t)eng->cur_src_end;
@@ -6869,7 +6869,7 @@ static uint32_t wf_lex_tile_end_cold(WfEngine* eng, uint32_t count, uint64_t rou
 }
 
 BUSTER_WF_HOT_FE
-BUSTER_WF_PRESERVE_NONE static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens)
+static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens)
 {
     WfTile* const tile = eng->tile;
     eng->lex_start_count = start_count;

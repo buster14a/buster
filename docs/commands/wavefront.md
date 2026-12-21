@@ -214,12 +214,11 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 CI's `Clang Static Analyzer` job compiles the first three (`buster-wf`,
 `buster-wf-cc` and `wf_gates`) on every pull request and merge-queue candidate,
 without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-analyzer));
-it runs none of them. The engine builds with `-mllvm -enable-ipra`: its 197 min-cut functions carry
-`BUSTER_WF_PRESERVE_NONE` (clang's `preserve_none`, compiled out under sanitizers where ASan's frame pointer cannot
-cross a callee that clobbers `rbp`), and `wf_cc_start_glibc` calls the naked start trampoline through a volatile
-pointer so IPRA does not assume the trampoline clobbers nothing (#5746). It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
+it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
-and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
+and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465). The engine builds with
+`-mllvm -enable-ipra`, and `wf_cc_start_glibc` calls the naked start trampoline through a volatile pointer so IPRA
+does not assume the trampoline clobbers nothing (#5746).
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`

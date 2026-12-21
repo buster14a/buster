@@ -808,7 +808,7 @@ static void wf_restore_baked_small_cold(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static void wf_restore_baked_base_cold(WfEngine* eng)
+static void wf_restore_baked_base_cold(WfEngine* eng)
 {
     memcpy(eng->str_pool, wf_baked_str_pool, BUSTER_WF_BAKED_STR_USED);
     memcpy(eng->ident_str_off, wf_baked_ident_str_off, (size_t)(BUSTER_WF_BAKED_IDENT_COUNT + 1u) * sizeof(uint32_t));
@@ -853,7 +853,7 @@ static void wf_map_ranges_cold(const struct iovec* ranges, uint32_t count)
     }
 }
 
-BUSTER_WF_PRESERVE_NONE static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
+static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
 {
     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
     {
@@ -2479,7 +2479,7 @@ static inline bool wf_path_is_special_input(const char* path)
 }
 
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
+static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
 {
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
     eng->cur_src_start = start;
@@ -2545,7 +2545,7 @@ static bool wf_read_fd_until_eof_cold(int fd, uint8_t* dst, uint64_t pre_got, ui
 }
 
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static bool wf_read_source_fd_into_slab_ex(
+static bool wf_read_source_fd_into_slab_ex(
     WfEngine* eng, const char* path, int fd, uint64_t sz, const uint8_t* pre_buf, uint64_t pre_got)
 {
     bool result;
@@ -2914,7 +2914,7 @@ static bool wf_read_source_into_slab(WfEngine* eng, const char* path)
 // #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
 // after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes.
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh)
+static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh)
 {
     int dir_fd = AT_FDCWD;
     const char* rel_name = out_path;
@@ -3001,7 +3001,7 @@ BUSTER_WF_PRESERVE_NONE static int wf_open_elf_out_cold(WfEngine* eng, const cha
 }
 
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
+static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 {
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
     bool ok = false;
@@ -3248,7 +3248,7 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
 #endif
 
 BUSTER_WF_COLD
-BUSTER_WF_PRESERVE_NONE static void wf_prepare_unit_cold(WfEngine* eng)
+static void wf_prepare_unit_cold(WfEngine* eng)
 {
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
     if (eng->is_unity && eng->warm_reset_count == 0u)
@@ -4345,7 +4345,7 @@ static void wf_pop_unity_data_cold(WfEngine* eng)
 #endif
 
 // Run Stages 1-5. With elf_direct_data the result is consumed by wf_write_elf_file.
-BUSTER_WF_PRESERVE_NONE static bool wf_compile_memory(WfEngine* eng, bool timed)
+static bool wf_compile_memory(WfEngine* eng, bool timed)
 {
     wf_prepare_unit_cold(eng);
 #if BUSTER_WF_OPT
