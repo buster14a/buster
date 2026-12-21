@@ -90,7 +90,7 @@ static bool wf_b1d_is_type_start_tok(const WfB1FnCtx* fc, const uint8_t* kinds, 
     if (p < limit)
     {
         const uint8_t k = kinds[p];
-        if (wf_b1d_is_type_kw(k))
+        if (wf_b1d_is_type_kw(k) || wf_tok_is_atomic_kw(k, datas[p]))
         {
             yes = true;
         }
@@ -202,12 +202,6 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.seen = true;
             p += 1u;
         }
-        else if (k == WF_TOK_KW_VOLATILE)
-        {
-            ds.quals |= BUSTER_WF_OPT_Q_VOLATILE;
-            ds.seen = true;
-            p += 1u;
-        }
         else if (k == WF_TOK_KW_RESTRICT)
         {
             ds.quals |= BUSTER_WF_OPT_Q_RESTRICT;
@@ -238,7 +232,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.seen = true;
             p += 1u;
         }
-        else if (k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER || k == WF_TOK_KW_EXTENSION ||
+        else if ((k == WF_TOK_KW_AUTO && !wf_tok_is_atomic_kw(k, datas[p])) || k == WF_TOK_KW_REGISTER || k == WF_TOK_KW_EXTENSION ||
                  k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
         {
             ds.seen = true;
@@ -248,6 +242,21 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         {
             ds.seen = true;
             p = wf_b1d_skip_attrs(kinds, p, limit);
+        }
+        else if (wf_tok_is_atomic_kw(k, datas[p]) ||
+                 (k == WF_TOK_IDENT && opt != NULL && datas[p] == opt->id_atomic && opt->id_atomic != 0u))
+        {
+            ds.quals |= BUSTER_WF_OPT_Q_ATOMIC;
+            ds.seen = true;
+            p += 1u;
+            if (p < limit && kinds[p] == WF_TOK_LPAREN)
+            {
+                wf_b1d_ensure_structured(eng, io_structured);
+                const uint32_t rp = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+                ds.wf_ty = wf_opt_parse_atomic_wf_ty_cold(eng, p + 1u, rp > 0u ? rp - 1u : rp);
+                has_explicit_ty = true;
+                p = rp;
+            }
         }
         else if (k == WF_TOK_KW_COMPLEX)
         {
@@ -371,19 +380,11 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             has_explicit_ty = true;
             ds.seen = true;
         }
-        else if (k == WF_TOK_IDENT && opt != NULL && datas[p] == opt->id_atomic && opt->id_atomic != 0u)
+        else if (k == WF_TOK_KW_VOLATILE)
         {
-            ds.quals |= BUSTER_WF_OPT_Q_ATOMIC;
+            ds.quals |= BUSTER_WF_OPT_Q_VOLATILE;
             ds.seen = true;
             p += 1u;
-            if (p < limit && kinds[p] == WF_TOK_LPAREN)
-            {
-                wf_b1d_ensure_structured(eng, io_structured);
-                const uint32_t rp = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-                ds.wf_ty = wf_opt_parse_atomic_wf_ty_cold(eng, p + 1u, rp > 0u ? rp - 1u : rp);
-                has_explicit_ty = true;
-                p = rp;
-            }
         }
         else if (k == WF_TOK_IDENT && !has_explicit_ty && !saw_void && !saw_bool && !saw_char && !saw_short &&
                  !saw_int && !saw_float && !saw_double && !saw_i128 && long_cnt == 0u && !saw_signed && !saw_unsigned &&
@@ -446,6 +447,10 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         {
             ds.wf_ty = wf_ty_scalar(2u, saw_unsigned);
         }
+    }
+    if (ds.seen && (ds.quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u && ds.wf_ty != 0u)
+    {
+        ds.wf_ty = wf_atomic_adjust_type_cold(eng, ds.wf_ty);
     }
     if (ds.seen && opt != NULL && (opt->cfg.strict_aliasing || ds.quals != 0u))
     {
@@ -510,19 +515,20 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                     pq |= BUSTER_WF_OPT_Q_CONST;
                     p += 1u;
                 }
-                else if (kinds[p] == WF_TOK_KW_VOLATILE)
-                {
-                    pq |= BUSTER_WF_OPT_Q_VOLATILE;
-                    p += 1u;
-                }
                 else if (kinds[p] == WF_TOK_KW_RESTRICT)
                 {
                     pq |= BUSTER_WF_OPT_Q_RESTRICT;
                     p += 1u;
                 }
-                else if (fc->opt != NULL && kinds[p] == WF_TOK_IDENT && datas[p] == fc->opt->id_atomic && fc->opt->id_atomic != 0u)
+                else if (wf_tok_is_atomic_kw(kinds[p], datas[p]) ||
+                         (fc->opt != NULL && kinds[p] == WF_TOK_IDENT && datas[p] == fc->opt->id_atomic && fc->opt->id_atomic != 0u))
                 {
                     pq |= BUSTER_WF_OPT_Q_ATOMIC;
+                    p += 1u;
+                }
+                else if (kinds[p] == WF_TOK_KW_VOLATILE)
+                {
+                    pq |= BUSTER_WF_OPT_Q_VOLATILE;
                     p += 1u;
                 }
                 else
@@ -689,19 +695,20 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
                 pq |= BUSTER_WF_OPT_Q_CONST;
                 p += 1u;
             }
-            else if (kinds[p] == WF_TOK_KW_VOLATILE)
-            {
-                pq |= BUSTER_WF_OPT_Q_VOLATILE;
-                p += 1u;
-            }
             else if (kinds[p] == WF_TOK_KW_RESTRICT)
             {
                 pq |= BUSTER_WF_OPT_Q_RESTRICT;
                 p += 1u;
             }
-            else if (fc->opt != NULL && kinds[p] == WF_TOK_IDENT && datas[p] == fc->opt->id_atomic && fc->opt->id_atomic != 0u)
+            else if (wf_tok_is_atomic_kw(kinds[p], datas[p]) ||
+                     (fc->opt != NULL && kinds[p] == WF_TOK_IDENT && datas[p] == fc->opt->id_atomic && fc->opt->id_atomic != 0u))
             {
                 pq |= BUSTER_WF_OPT_Q_ATOMIC;
+                p += 1u;
+            }
+            else if (kinds[p] == WF_TOK_KW_VOLATILE)
+            {
+                pq |= BUSTER_WF_OPT_Q_VOLATILE;
                 p += 1u;
             }
             else
