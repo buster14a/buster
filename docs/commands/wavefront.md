@@ -517,6 +517,24 @@ compiled them all.
     `double` intermediate; `__int128` uses libgcc's x87 helpers. Every integer width/signedness, 2^53+1, 2^63,
     2^64-1 and 128-bit values round trip, fractional truncation, `_Bool` and truth in `!`, `&&`, `||`, `?:` and
     statements, bit-fields, assignments, arguments, returns and conditional arms; checked at every tile target too.
+  - `i128_array.c` ([#5575](https://github.com/buster14a/buster/issues/5575)): one-dimensional signed and unsigned
+    `__int128` array subscripts have 16-byte width and match `__int128`/`unsigned __int128` in `_Generic` for
+    file-scope and local arrays; values with nonzero high 64 bits round-trip through array stores and loads with both
+    64-bit halves preserved, without floating-point conversion. This pins `wf_make_array_type_cold`'s element
+    encoding independently of the variadic calls below; verified against clang at every tile target from 16 to 80
+    and under ASan+UBSan in `san`.
+  - `variadic_long_double_callee.c`, `variadic_long_double_caller.c` ([#5575](https://github.com/buster14a/buster/issues/5575)):
+    the two sides of variadic calls with `long double` fixed parameters and trailing `long double` arguments.
+    The caller passes integers, `float`, `double`, `__int128` and `long double` to fixed `long double` parameters
+    and long doubles through `...` (literals, arithmetic, casts, members and `__int128` conversions), including
+    a ten-parameter fixed signature, mixed int/double/long-double varargs, `va_copy`, and calls through function
+    pointers. The callee reads the converted named parameters and the trailing long doubles through `va_arg`.
+    `wf_make_array_type_cold` now encodes a one-dimensional `__int128` array's element type like a pointer to
+    `__int128` (`FLOAT` with pointee size class 0), so subscripting yields `__int128` rather than a 64-bit scalar
+    and its conversion to `long double` uses the 128-bit helper. Each file is built by wavefront, clang `-O0`/`-O2`
+    and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
+    clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
+    under ASan+UBSan in `san`.
   - `holes.c`: such literals in a unit with no macro use and no `1.5`-style literal, where the joined
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,

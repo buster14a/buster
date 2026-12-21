@@ -124,6 +124,16 @@
 # long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
 # float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields, assignments,
 # arguments, returns and conditional arms, at every tile target too.
+# i128_array.c checks one-dimensional signed and unsigned __int128 array elements (#5575): subscript expressions have
+# 16-byte width and __int128/unsigned __int128 type in _Generic for file-scope and local arrays, and values with
+# nonzero high 64 bits round-trip through array stores and loads with both 64-bit halves preserved, without going
+# through floating point; checked at every tile target too.
+# variadic_long_double_callee.c and variadic_long_double_caller.c are the two sides of variadic calls with
+# long double fixed parameters and trailing long-double arguments (#5575): each listed source type converts to the
+# named parameter types, each trailing long double crosses in a 16-byte stack slot, and the callee reads both fixed
+# and va_arg long doubles (mixed with int, double and __int128 arguments and va_copy). Each file is built by
+# wavefront, clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's main, must print the
+# same values; both files are checked at every tile target too.
 # bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 # pointer target or bit-field to 0 or 1 (#5563, #5593).
 # expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -216,6 +226,7 @@ gnu_field_designator
 gnu_asm
 hide_chain
 holes
+i128_array
 if_depth
 init_arith
 init_string
@@ -302,6 +313,7 @@ for_scope
 func_name
 gnu_asm
 hide_chain
+i128_array
 init_arith
 init_string
 kr_call
@@ -1856,6 +1868,55 @@ else
     echo "long_double header: batch compile failed"
     bad=$((bad + 1))
 fi
+# variadic_long_double (#5575): the caller and callee sides of calls to variadic functions with long-double fixed
+# parameters and trailing long-double arguments. Each side is built by wavefront, clang at -O0 and -O2 and, where
+# installed, gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with
+# clang -O0 prints. Both files are checked at every tile target too.
+vld="$out/variadic_long_double"
+mkdir -p "$vld"
+vld_bad=0
+vld_pairs=0
+vld_builds="wf clang-O0 clang-O2"
+if command -v gcc > /dev/null 2>&1; then vld_builds="$vld_builds gcc-O0 gcc-O2"; fi
+vld_ready=1
+"$clang" -std=c17 -w -c "$here/variadic_long_double_main.c" -o "$vld/main.o" || vld_ready=0
+for vld_side in callee caller; do
+    for vld_b in $vld_builds; do
+        case "$vld_b" in
+            wf) "$cc" -std=c17 -c -w "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$vld_b.o" || vld_ready=0 ;;
+            clang-*) "$clang" -std=c17 -w "-${vld_b#clang-}" -c "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$vld_b.o" || vld_ready=0 ;;
+            gcc-*) gcc -std=c17 -w "-${vld_b#gcc-}" -c "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$vld_b.o" || vld_ready=0 ;;
+        esac
+    done
+done
+if [ "$vld_ready" -eq 1 ] && "$clang" "$vld/main.o" "$vld/callee-clang-O0.o" "$vld/caller-clang-O0.o" -o "$vld/run-ref" && "$vld/run-ref" > "$vld/ref.txt"; then
+    for vld_callee in $vld_builds; do
+        for vld_caller in $vld_builds; do
+            vld_pairs=$((vld_pairs + 1))
+            vld_run="$vld/run-$vld_callee-$vld_caller"
+            if ! "$clang" "$vld/main.o" "$vld/callee-$vld_callee.o" "$vld/caller-$vld_caller.o" -o "$vld_run" 2> "$vld_run.log"; then
+                echo "variadic_long_double: callee $vld_callee with caller $vld_caller does not link"
+                head -5 "$vld_run.log"
+                vld_bad=$((vld_bad + 1))
+            elif ! "$vld_run" > "$vld_run.txt" 2> /dev/null || ! cmp -s "$vld/ref.txt" "$vld_run.txt"; then
+                echo "variadic_long_double: callee $vld_callee with caller $vld_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                diff "$vld/ref.txt" "$vld_run.txt" | head -10 || true
+                vld_bad=$((vld_bad + 1))
+            fi
+        done
+    done
+    t=16
+    while [ "$t" -le 80 ]; do
+        for vld_side in callee caller; do
+            "$cc" --tile-target "$t" -std=c17 -c -w "$here/variadic_long_double_$vld_side.c" -o "$vld/$vld_side-$t.o" 2> /dev/null || true
+            if ! cmp -s "$vld/$vld_side-$t.o" "$vld/$vld_side-wf.o"; then echo "variadic_long_double_$vld_side.c: tile target $t gives another object"; vld_bad=$((vld_bad + 1)); fi
+        done
+        t=$((t + 1))
+    done
+else
+    echo "variadic_long_double: a build or the reference run failed"
+    vld_bad=$((vld_bad + 1))
+fi
 # narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
 # by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
 # prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
@@ -1971,5 +2032,5 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
