@@ -2444,6 +2444,29 @@ static uint64_t wf_scan_ident_end(const uint8_t* src, uint64_t p, uint64_t limit
     return result;
 }
 
+// An active line whose directive name is none C17 6.10 defines, nor one of the GNU directives clang accepts and this
+// engine ignores (`#warning`, `#ident`, `#sccs`, `#assert`, `#unassert`): an invalid preprocessing directive, which
+// clang refuses (#5564). A `#` with no name is the null directive.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_unknown_directive_cold(WfEngine* eng, const uint8_t* name, uint32_t len)
+{
+    const bool known = (len == 7u && memcmp(name, "warning", 7u) == 0) || (len == 5u && memcmp(name, "ident", 5u) == 0) ||
+                       (len == 4u && memcmp(name, "sccs", 4u) == 0) || (len == 6u && memcmp(name, "assert", 6u) == 0) ||
+                       (len == 8u && memcmp(name, "unassert", 8u) == 0);
+    if (!known && !eng->failed)
+    {
+        const uint32_t cap = (uint32_t)sizeof(eng->fail_text) - 1u;
+        const char* const head = "invalid preprocessing directive '#";
+        const uint32_t hl = (uint32_t)strlen(head);
+        const uint32_t nl = len < cap - hl - 1u ? len : cap - hl - 1u;
+        memcpy(eng->fail_text, head, hl);
+        memcpy(eng->fail_text + hl, name, nl);
+        eng->fail_text[hl + nl] = '\'';
+        eng->fail_text[hl + nl + 1u] = '\0';
+        wf_fail_cold(eng, eng->fail_text);
+    }
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint64_t q, uint64_t next, uint32_t fkind)
 {
@@ -2468,6 +2491,8 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
     uint32_t kind = DIR_NONE;
     bool is_elif = false;
     bool unclosed = false;
+    uint32_t unknown_len = 0u;
+    uint64_t unknown_at = 0u;
     if (fkind != 0u)
     {
         if (next == 0u)
@@ -2574,6 +2599,8 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         break;
                 }
             }
+            unknown_len = kind == DIR_NONE ? dlen : 0u;
+            unknown_at = ds;
         }
     }
 
@@ -2731,6 +2758,10 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 wf_pp_handle_line_cold(eng, q, next);
                 break;
             default:
+                if (BUSTER_UNLIKELY(unknown_len != 0u))
+                {
+                    wf_pp_unknown_directive_cold(eng, src + unknown_at, unknown_len);
+                }
                 break;
         }
     }
