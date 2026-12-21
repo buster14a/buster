@@ -5574,11 +5574,23 @@ static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVa
     const bool is_flt = wf_ty_is_float(ety);
     const bool is_uns = (ety & BUSTER_WF_TY_UNSIGNED) != 0u;
     const bool is_cmp = kind >= WF_TOK_EQ && kind <= WF_TOK_GE;
-    const uint32_t res_vty = is_cmp ? wf_vec_cmp_result_type_cold(eng, vty) : vty;
+    const bool is_wide = wf_vec_elem_is_wide(eng, ety);
+    const uint32_t res_vty = (is_cmp && !is_wide) ? wf_vec_cmp_result_type_cold(eng, vty) : vty;
     const int32_t lslot = wf_vec_val_to_slot_cold(eng, lhs, vty);
 
+    // Unsupported wider lanes are refused before any shift or comparison lowering.
+    if (is_wide && (kind == WF_TOK_SHL || kind == WF_TOK_SHR))
+    {
+        wf_fail_cold(eng, "vector shift of this element type is not supported");
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, vty, lslot);
+    }
+    else if (is_wide && is_cmp)
+    {
+        wf_fail_cold(eng, "vector comparison of this element type is not supported");
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, vty, lslot);
+    }
     // Shifts with byte lanes, signed 64-bit arithmetic right shifts and per-lane vector counts use a scalar loop.
-    if (kind == WF_TOK_SHL || kind == WF_TOK_SHR)
+    else if (kind == WF_TOK_SHL || kind == WF_TOK_SHR)
     {
         const bool r_is_vec = wf_ty_is_vector(eng, rty);
         if (r_is_vec || esz_log2 == 0u || (kind == WF_TOK_SHR && !is_uns && esz_log2 == 3u))

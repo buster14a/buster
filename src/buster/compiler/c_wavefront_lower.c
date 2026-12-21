@@ -6297,15 +6297,30 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
     return result;
 }
 
+// Vector arithmetic lanes wider than 64 bits (__int128, long double and __float128) are not supported.
+static inline bool wf_vec_elem_is_wide(WfEngine* eng, uint32_t ety)
+{
+    return wf_type_byte_size_fast(eng, ety) > 8u;
+}
+
 // GNU C comparisons of two vectors yield a vector of signed integer elements of the operand's element width.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_vec_cmp_result_type_cold(WfEngine* eng, uint32_t vty)
 {
     const uint32_t ety = wf_vec_elem_ty(eng, vty);
-    const uint32_t esz_log2 = wf_ty_size_log2(ety);
-    const uint32_t sz = wf_type_byte_size_fast(eng, vty);
-    const uint32_t al = wf_type_align(eng, vty);
-    return wf_make_vector_type_cold(eng, wf_ty_scalar(esz_log2, false), sz, al);
+    uint32_t result = vty;
+    if (BUSTER_UNLIKELY(wf_vec_elem_is_wide(eng, ety)))
+    {
+        wf_fail_cold(eng, "vector comparison of this element type is not supported");
+    }
+    else
+    {
+        const uint32_t esz_log2 = wf_ty_size_log2(ety);
+        const uint32_t sz = wf_type_byte_size_fast(eng, vty);
+        const uint32_t al = wf_type_align(eng, vty);
+        result = wf_make_vector_type_cold(eng, wf_ty_scalar(esz_log2, false), sz, al);
+    }
+    return result;
 }
 
 // A direct call whose argument count its function's prototype refuses (C17 6.5.2.2p2, #5564): a compact signature
