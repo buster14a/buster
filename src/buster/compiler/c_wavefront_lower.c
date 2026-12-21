@@ -11324,7 +11324,28 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
         *out_next = p;
     }
 
-    if (kw == WF_TOK_KW_BUILTIN_INFF || kw == WF_TOK_KW_BUILTIN_NANF)
+    if (kw == WF_TOK_KW_BUILTIN_SIGNBIT || kw == WF_TOK_KW_BUILTIN_SIGNBITF || kw == WF_TOK_KW_BUILTIN_SIGNBITL)
+    {
+        result = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
+        if (BUSTER_UNLIKELY(arg_s == end_p))
+        {
+            wf_fail_cold(eng, "floating point classification requires an argument");
+        }
+        else
+        {
+            const WfVal arg = wf_lower_expr_slice_ex(eng, arg_s, end_p, dst_reg, outer_live);
+            const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(arg));
+            if (BUSTER_UNLIKELY(!(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty))))
+            {
+                wf_fail_cold(eng, "floating point classification requires argument of floating point type");
+            }
+            else
+            {
+                result = wf_emit_signbit_cold(eng, kw, arg, dst_reg);
+            }
+        }
+    }
+    else if (kw == WF_TOK_KW_BUILTIN_INFF || kw == WF_TOK_KW_BUILTIN_NANF)
     {
         const int32_t bits = (kw == WF_TOK_KW_BUILTIN_INFF) ? (int32_t)UINT32_C(0x7f800000) : (int32_t)UINT32_C(0x7fc00000);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, bits));
@@ -19132,6 +19153,40 @@ static inline __attribute__((always_inline)) WfFloatVal wf_float_val_as_kind(WfF
     return result;
 }
 
+// The sign bit of a constant floating value after conversion to the builtin's parameter kind (#5565).
+static inline bool wf_float_val_signbit(WfFloatVal v, uint32_t kind)
+{
+    const WfFloatVal k = wf_float_val_as_kind(v, kind);
+    bool result;
+    if (kind == WF_FVAL_F32)
+    {
+        const float f = (float)k.fv;
+        uint32_t bits = 0u;
+        memcpy(&bits, &f, 4u);
+        result = (bits >> 31) != 0u;
+    }
+    else if (kind == WF_FVAL_F64)
+    {
+        const double d = (double)k.fv;
+        uint64_t bits = 0u;
+        memcpy(&bits, &d, 8u);
+        result = (bits >> 63) != 0u;
+    }
+    else if (kind == WF_FVAL_Q)
+    {
+        uint8_t bytes[16];
+        memcpy(bytes, &k.qv, 16u);
+        result = (bytes[15] & 0x80u) != 0u;
+    }
+    else
+    {
+        uint8_t bytes[16];
+        memcpy(bytes, &k.fv, 16u);
+        result = (bytes[9] & 0x80u) != 0u;
+    }
+    return result;
+}
+
 // One rounded real operation of a constant complex expression's kind.
 static inline long double wf_float_kind_op(uint8_t op, long double x, long double y, uint32_t kind)
 {
@@ -19963,6 +20018,46 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
             val = wf_float_val_int(0, 0u);
         }
     }
+    else if (kinds[p] == WF_TOK_KW_BUILTIN_SIGNBIT || kinds[p] == WF_TOK_KW_BUILTIN_SIGNBITF ||
+             kinds[p] == WF_TOK_KW_BUILTIN_SIGNBITL)
+    {
+        const uint8_t kw = kinds[p++];
+        if (p < limit && kinds[p] == WF_TOK_LPAREN)
+        {
+            const uint32_t open = p;
+            uint32_t depth = 1u;
+            p += 1u;
+            while (p < limit && depth > 0u)
+            {
+                depth += kinds[p] == WF_TOK_LPAREN ? 1u : 0u;
+                depth -= kinds[p] == WF_TOK_RPAREN ? 1u : 0u;
+                p += 1u;
+            }
+            if (depth == 0u && open + 1u < p - 1u)
+            {
+                const WfFloatVal av = wf_float_init_group_cold(eng, open + 1u, p - 1u);
+                if (BUSTER_UNLIKELY(av.cls <= 3u || av.cx))
+                {
+                    wf_fail_cold(eng, "floating point classification requires argument of floating point type");
+                }
+                else
+                {
+                    const uint32_t kind = kw == WF_TOK_KW_BUILTIN_SIGNBITF
+                                              ? WF_FVAL_F32
+                                              : (kw == WF_TOK_KW_BUILTIN_SIGNBIT ? WF_FVAL_F64 : WF_FVAL_LD);
+                    val = wf_float_val_int(wf_float_val_signbit(av, kind) ? 1 : 0, 0u);
+                }
+            }
+            else
+            {
+                wf_fail_cold(eng, "floating point classification requires one constant argument");
+            }
+        }
+        else
+        {
+            wf_fail_cold(eng, "floating point classification requires an argument");
+        }
+    }
     else if (kinds[p] == WF_TOK_KW_BUILTIN_OFFSETOF)
     {
         const int64_t ov = wf_eval_offsetof_cold(eng, p, limit, &p);
@@ -20091,6 +20186,8 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                    k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT || k == WF_TOK_IDENT ||
                    k == WF_TOK_STR || k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET ||
                    k == WF_TOK_KW_BUILTIN_OFFSETOF || k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF ||
+                   k == WF_TOK_KW_BUILTIN_SIGNBIT || k == WF_TOK_KW_BUILTIN_SIGNBITF ||
+                   k == WF_TOK_KW_BUILTIN_SIGNBITL ||
                    k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF || k == WF_TOK_KW_EXTENSION ||
                    k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG ||
                    k == WF_TOK_PP_NUMBER))

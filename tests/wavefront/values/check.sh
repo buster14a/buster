@@ -143,8 +143,9 @@
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
 # static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
 # element selected after the literal, and the plain and literal siblings after it; checked at every tile target too.
-# builtins.c checks the supported ordinary builtins still compile and run, while unknown __builtin_* calls are refused
-# with a diagnostic naming the builtin and no object (#5565).
+# builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
+# __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
+# and no object (#5565).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 # switch_table.c checks jump-table dispatch (#5744) at each edge of its rule (48 cases, a span of 10 times the values
 # covered, 4096 entries), with holes, ranges, fall through, nesting and every selector width; also at every tile target.
@@ -555,7 +556,7 @@ __builtin_choose_expr|int f(int x) { return __builtin_choose_expr(1, x, 0); }
 __builtin_add_overflow|int f(int x) { int r; return __builtin_add_overflow(x, 1, &r); }
 __builtin_clzl|int f(unsigned long x) { return __builtin_clzl(x); }
 __builtin_memcpy|void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }
-__builtin_signbit|int f(double x) { return __builtin_signbit(x); }
+__builtin_isfinite|int f(double x) { return __builtin_isfinite(x); }
 __builtin_abs|int f(int x) { return __builtin_abs(x); }
 __builtin_printf|int f(void) { return __builtin_printf("x"); }
 __builtin_expect_with_probability|int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }

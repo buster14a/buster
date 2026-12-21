@@ -2,6 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Supported ordinary builtins (#5565): every call the wavefront engine implements keeps compiling and producing
 // clang's values. unknown_builtin refusals in check.sh cover the unimplemented names.
+#include <math.h>
+
 struct bi_pair
 {
     int a;
@@ -161,4 +163,78 @@ int bi_typeof(int x)
 {
     __typeof__(x) y = x + 2;
     return y;
+}
+
+// Ordinary <math.h> signbit expands to __builtin_signbit through its sizeof-selected branches, and the direct
+// float/double/long-double builtins convert their argument like clang (#5565). All inputs are valid real floating
+// values, including signed zero, subnormals, infinities and NaNs; results are clang's exact 0 or 1.
+int bi_signbit_const_neg = signbit(-1.5);
+int bi_signbit_const_pos = signbit(1.5);
+int bi_signbit_const_nz = signbit(-0.0);
+int bi_signbit_const_ld = signbit(-2.5L);
+int bi_signbit_const_builtin = __builtin_signbit(-1.0) + (__builtin_signbitf(-1.0f) << 1) + (__builtin_signbitl(-1.0L) << 2);
+
+int bi_signbit_double(double x)
+{
+    return signbit(x);
+}
+
+int bi_signbit_float(float x)
+{
+    return signbit(x);
+}
+
+int bi_signbit_long_double(long double x)
+{
+    return signbit(x);
+}
+
+int bi_signbit_direct(double d, float f, long double ld)
+{
+    return __builtin_signbit(d) + (__builtin_signbit(f) << 1) + (__builtin_signbit(ld) << 2) +
+           (__builtin_signbitf(d) << 3) + (__builtin_signbitf(f) << 4) + (__builtin_signbitf(ld) << 5) +
+           (__builtin_signbitl(d) << 6) + (__builtin_signbitl(f) << 7) + (__builtin_signbitl(ld) << 8);
+}
+
+int bi_signbit_effect_count;
+
+double bi_signbit_next_double(double x)
+{
+    bi_signbit_effect_count += 1;
+    return x;
+}
+
+float bi_signbit_next_float(float x)
+{
+    bi_signbit_effect_count += 1;
+    return x;
+}
+
+long double bi_signbit_next_long_double(long double x)
+{
+    bi_signbit_effect_count += 1;
+    return x;
+}
+
+// Each helper call must increment the counter exactly once: after_macro..after_long_double are 1, 2, 3, 4 and
+// the encoded result is 789 (the four signs are 1, 0, 1, 0). An operand evaluated twice or skipped changes it.
+int bi_signbit_effects(void)
+{
+    bi_signbit_effect_count = 0;
+    const int macro_double = signbit(bi_signbit_next_double(-1.0));
+    const int after_macro = bi_signbit_effect_count;
+    const int builtin_double = __builtin_signbit(bi_signbit_next_double(1.0));
+    const int after_double = bi_signbit_effect_count;
+    const int builtin_float = __builtin_signbitf(bi_signbit_next_float(-2.0f));
+    const int after_float = bi_signbit_effect_count;
+    const int builtin_long_double = __builtin_signbitl(bi_signbit_next_long_double(3.0L));
+    const int after_long_double = bi_signbit_effect_count;
+    return macro_double + (builtin_double << 1) + (builtin_float << 2) + (builtin_long_double << 3) +
+           (after_macro << 4) + (after_double << 5) + (after_float << 6) + (after_long_double << 7);
+}
+
+int bi_signbit_consts(void)
+{
+    return bi_signbit_const_neg + (bi_signbit_const_pos << 1) + (bi_signbit_const_nz << 2) +
+           (bi_signbit_const_ld << 3) + (bi_signbit_const_builtin << 4);
 }
