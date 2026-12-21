@@ -715,21 +715,6 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 BUSTER_WF_COLD static void wf_pop_unity_data_cold(WfEngine* eng);
 #endif
 
-// The unity tier's .data buffer becomes one 2 MiB page before the first write that reaches 64 KiB, not after the
-// tile that may hold a whole multi-MiB initializer: callers pass the end offset of the write they are about to make,
-// so the collapse copies only the pages already present instead of hundreds of 4 KiB faults (#5721).
-static inline __attribute__((always_inline)) void wf_unity_data_write_ahead(WfEngine* eng, uint32_t end)
-{
-#if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
-    if (BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u && end >= 65536u && eng->data_sec != eng->tdata))
-    {
-        wf_pop_unity_data_cold(eng);
-    }
-#else
-    (void)eng;
-    (void)end;
-#endif
-}
 #include <buster/compiler/c_wavefront_lex.c>
 #include <buster/compiler/c_wavefront_intern.c>
 #include <buster/compiler/c_wavefront_pp.c>
