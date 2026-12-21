@@ -456,6 +456,12 @@ compiled them all.
     type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
     x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)
     in global, static, local, struct and conditional initializers; checked at every tile target too.
+  - `long_double_conv.c` ([#5575](https://github.com/buster14a/buster/issues/5575)): ordinary scalar long-double
+    conversions go directly through x87 (`fild` with the unsigned 64-bit correction, `fistp` with the truncated
+    rounding mode and 2^63 correction, and width-matched `fld`/`fstp` for float and double), never through a
+    `double` intermediate; `__int128` uses libgcc's x87 helpers. Every integer width/signedness, 2^53+1, 2^63,
+    2^64-1 and 128-bit values round trip, fractional truncation, `_Bool` and truth in `!`, `&&`, `||`, `?:` and
+    statements, bit-fields, assignments, arguments, returns and conditional arms; checked at every tile target too.
   - `holes.c`: such literals in a unit with no macro use and no `1.5`-style literal, where the joined
     pieces' holes are the only reason to compact the tile.
   - `cond.c`: conditional arms of different types take their usual arithmetic conversions (both arms,
