@@ -2078,7 +2078,9 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
   `_Alignof` of one (`wf_sizeof_incomplete_check_cold`).
 
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
-was not parsed, and the assignment stored an uninitialized register. `wf_parse_abstract_declarator_cold` now takes
+was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
+`wf_gates`' SQLite gate now builds its `cli14` shell with loadable extensions on, loads a clang-built extension that
+registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` now takes
 nested declarators level by level, without recursion (the call-graph check refuses cycles): the outermost level's
 stars and suffix (`wf_abstract_suffix_cold`) apply to the base type first, and each inner level must end at the
 enclosing `)`.
