@@ -36,6 +36,7 @@ callback (call-site unwinding, not asynchronous).
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
+| `wf_memtrace` | `tools/wavefront/wf_memtrace.c` | Data-movement tracer (#5687): builds the stage-marked driver (`tools/wavefront/wf_memtrace_cc.c`) and the Intel Pin tool (`tools/wavefront/wf_memtrace.cpp`), traces one compile and reports bytes loaded and stored per source byte by stage and by named buffer ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)) |
 
 ## Command-line options and depfiles (#5301, #5324)
 
@@ -1073,6 +1074,74 @@ file-scope spellings, while the GNU/strict keyword fixtures and the musl gate ke
   a single mean and require the sign to hold at every offset; a difference smaller than an arm's
   own placement spread (up to 2% on `sqlite3.c`) is decided on `--perf-stages` cycles and
   instructions, with an untouched stage as the control.
+
+## Data movement by stage and buffer (`wf_memtrace`, #5687)
+
+`wf_memtrace` answers how many bytes one `buster-wf-cc` compile loads and stores for each byte of source, which stage
+moves them and which buffer they move through. It counts instructions and bytes, not time, so it needs neither the
+9700X nor its lock; a cloud container gives the same numbers.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o build/wf_memtrace
+build/wf_memtrace --pin /path/to/pinkit --lean build/buster-wf-cc --out /dev/shm/trace/sqlite3 -- \
+    -c -w -I"$corpus/sqlite" "$corpus/sqlite/sqlite3.c" -o /dev/shm/trace/sqlite3.o > sqlite3.report.tsv
+build/wf_memtrace --report /dev/shm/trace/sqlite3 --top 60 --all-rows
+```
+
+Everything after `--` is the compile's own command line. The first command traces it and prints the report; `--report`
+prints the report of an existing trace again (other `--top`, `--all-rows`, `--src-bytes N`). `--work DIR` (default
+`build/wf_memtrace_work`) takes the builds, `--clang`, `--gdb` and `--host-flags` (default `-march=znver5`) select the
+toolchain. An unknown option fails.
+
+**What it needs.** An Intel Pin kit outside the repository (`--pin` or `PIN_ROOT`: the directory that holds `pin` and
+`source/tools/Config`), `g++` and `make` for the kit's makefiles, and `gdb` and `nm` for the engine's layout. The
+record below used Pin 3.32 from Intel SDE 9.58.0 (`sde-external-9.58.0-2025-06-16-lin.tar.xz`, its `pinkit/`). The kit
+is Intel's, under its own license, and is never committed here; `tools/wavefront/wf_memtrace.cpp` is C++ because Pin's
+instrumentation API is.
+
+**How it works.**
+
+- *Stage marks.* `tools/wavefront/wf_memtrace_cc.c` is `tools/wavefront/wf_cc.c` compiled with the engine's trace hooks
+  (`BUSTER_WF_ENABLE_TRACE 1`, which `wf_cc.c` otherwise defines as 0) and a `WfPerfStages` without counters, so every
+  stage switch calls `wf_perf_switch_cold` with the new stage and the Pin tool reads it there. Its objects are the lean
+  driver's: `--lean PATH` runs a lean `buster-wf-cc` on the same arguments and fails unless `-o`'s object is
+  byte-identical. The marked driver retires about 0.1% more instructions than the lean one and makes one 24-byte
+  `read()` of `/dev/zero` a switch, which the report leaves out. The tool reads the new stage from the first argument
+  register (clang drops the constant engine argument) and checks every mark against the stage the engine then stored;
+  a trace with a misread mark, or with none, fails. `tools/wavefront/wf_memtrace_cc.c` stops compiling when
+  `WfStageId` changes; update `wfm_stage_names` with it.
+- *The trace.* The Pin tool records every user-mode load and store by 64-byte line and stage (operations, bytes, and
+  a mask of the bytes touched), the first touch of each page, every system call, calls, returns, pushes and pops, and
+  per-routine totals by address class. Masked and scattered vector operands count their live elements only.
+- *Names.* A line belongs to the most specific of: a field of the static `WfEngine` or of a `WfTile` (`gdb`'s
+  `ptype /o` of the marked driver), a static symbol of a page or more, the buffer behind an engine pointer (the tool
+  reads every data pointer of the engine and the tiles at exit; a buffer runs to the next pointer or its mapping's
+  end), a mapping.
+- *Caches.* `l1_fills`, `l2_fills` and `l3_fills` come from a modelled Zen 5 hierarchy (L1D 48 KiB 12 ways, L2 1 MiB
+  16 ways, L3 32 MiB 16 ways; LRU, no prefetcher, each level seeing the misses of the one above). They place the
+  misses; they are not hardware counts. On `sqlite3.c` the model's 1.01 M L1D fills stood against 1.12 M counted on the
+  9700X (0.42 M demand, 0.67 M prefetch).
+
+**The report** (tab-separated, on standard output): by stage; by buffer (`--top N` rows by bytes moved); stage by
+buffer (entries of at least 0.5% of all bytes moved, or every entry with `--all-rows`); what the kernel moved (pages
+given zeroed, `read()` and `write()` copies); first-touch pages by buffer; instructions and stack instructions (calls,
+returns, pushes, pops) by stage. `load_B/src` and `store_B/src` divide by the source bytes the system calls show
+(`read()` returns and source files mapped privately); `uniq_*` are distinct bytes, `rd_reuse` and `wr_reuse` bytes moved
+per distinct byte, and `wr_line_amp` is 64 bytes a dirtied line over the distinct bytes written. `START` is everything
+before the first mark. The raw files stay beside the report as `PREFIX.*`: `.lines` (binary, `WfMemtraceLine` in
+`tools/wavefront/wf_memtrace.h`), `.pages`, `.stages` (size histograms and line splits), `.rtns` and `.rtnkinds` (by
+routine), `.kinds`, `.sys`, `.maps`, `.smaps`, `.slots`, and the layout it was read with (`.engine_layout`,
+`.tile_layout`, `.nm`).
+
+**Limits.** One process, user mode only; the kernel's work appears as page counts and copy sizes. The ELF stage depends
+on the output file: an existing object of 64 KiB or more is reused in place (see
+[single-threaded throughput](#single-threaded-throughput)), so trace with the object present or absent as the compile
+you describe has it. A trace of `sqlite3.c` takes about 30 s and 2 GB.
+
+**Check.** On the pinned corpus's `sqlite3.c` with musl's headers, at `611c17495`, the tool reads 96.08 M instructions,
+18.28 M loads (186.3 MB, 19.38 bytes a source byte) and 10.11 M stores (95.9 MB, 9.98), the object's SHA-256 starting
+`a0e85be1`. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5687-data-movement-2026-12-21)
+has ten units' traces, the 9700X's counters beside them, each stage's lower bounds and the designs they point to.
 
 ## Batch preamble pool (#4961 M2.6c)
 
