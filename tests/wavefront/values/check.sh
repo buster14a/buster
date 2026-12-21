@@ -167,8 +167,9 @@
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
 # the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`
-# integer read-modify-write slice: `++`, `--` and compound assignment on all declaration forms, members, array elements,
-# pointer dereferences and shared globals across four pthreads.
+# read-modify-write slice: `++`, `--` and compound assignment on integer, float and double objects in all declaration
+# forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
+# integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail.
 # narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 # results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 # from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -518,17 +519,42 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_a
         bad=$((bad + 1))
     fi
 done
-# Atomic compound assignment is an integer-only RMW path: a floating-point or wider-than-64-bit operand is refused
-# with a diagnostic instead of silently running through the integer emitters.
-printf '_Atomic int atm_a; void atm_f(void) { atm_a += 1.5; }\n' > "$out/atm_float.c"
+# atomic_rmw.c's ar_mixed_exact holds the two forms clang 23 lowers against C17 6.5.16.2p3 (#5570), so the clang
+# differential cannot check them: an explicit harness asserts the expression results and stored values.
+cat > "$out/atomic_mixed_exact.c" <<'EOF'
+#include <stdio.h>
+void ar_mixed_exact(long out[4]);
+int main(void)
+{
+    long v[4] = { 0, 0, 0, 0 };
+    ar_mixed_exact(v);
+    printf("%ld %ld %ld %ld\n", v[0], v[1], v[2], v[3]);
+    return 0;
+}
+EOF
+if [ -f "$out/atomic_rmw-wf.o" ] &&
+   "$clang" -w -c "$out/atomic_mixed_exact.c" -o "$out/atomic_mixed_exact.o" &&
+   "$clang" -pthread "$out/atomic_mixed_exact.o" "$out/atomic_rmw-wf.o" -o "$out/atomic_mixed_exact" &&
+   "$out/atomic_mixed_exact" > "$out/atomic_mixed_exact.txt" &&
+   [ "$(cat "$out/atomic_mixed_exact.txt")" = "139 139 10 10" ]; then :; else
+    echo "atomic_rmw: _Atomic int 240 -= 100.75 and _Atomic long -6 *= -1.75 must give 139 139 10 10"
+    cat "$out/atomic_mixed_exact.txt" 2> /dev/null || true
+    bad=$((bad + 1))
+fi
+# Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
+# wider-than-64-bit operand, and an operator C does not allow on a floating operand, is refused with a diagnostic
+# instead of silently running through the other emitters.
 printf '_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_int128.c"
 printf '_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }\n' > "$out/atm_ld.c"
-for atm_case in atm_float atm_int128 atm_ld; do
+printf '_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }\n' > "$out/atm_fp_ld.c"
+printf '_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_fp_int128.c"
+printf '_Atomic double atm_a; void atm_f(void) { atm_a %%= 2; }\n' > "$out/atm_fp_mod.c"
+for atm_case in atm_int128 atm_ld atm_fp_ld atm_fp_int128 atm_fp_mod; do
     rm -f "$out/$atm_case.o"
     status=0
     "$cc" -c -w "$out/$atm_case.c" -o "$out/$atm_case.o" > "$out/$atm_case.txt" 2>&1 || status=$?
     if [ "$status" -eq 0 ] || [ -e "$out/$atm_case.o" ] ||
-       ! grep -q "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported" "$out/$atm_case.txt"; then
+       ! grep -q "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported" "$out/$atm_case.txt"; then
         echo "atomic_rmw: $atm_case was not refused with its support-boundary diagnostic (exit $status)"
         cat "$out/$atm_case.txt"
         bad=$((bad + 1))
