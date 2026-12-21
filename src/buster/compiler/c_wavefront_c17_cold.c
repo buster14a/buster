@@ -27,6 +27,7 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, u
 BUSTER_WF_WARM_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_convert_cold(WfEngine* eng, WfVal v, uint32_t cty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_to_real_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_truth_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
 
 // ---------------------------------------------------------------------------
 // 1. Raw x86-64 Cold Emitters (movabs, rep movsb, SSE2 FP, bsr/bsf/bswap)
@@ -1465,18 +1466,36 @@ static void wf_emit_i128_copy_cold(WfEngine* eng, uint8_t dbase, int32_t ddisp, 
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
 }
 
+// A complex value converted to a real type converts its real part (C17 6.3.1.7, #5562): the conversions take that
+// part's lvalue in place of the value, so they never call back into the complex code.
+static inline WfVal wf_cx_real_src(const WfEngine* eng, WfVal v, uint32_t dst_ty)
+{
+    WfVal result = v;
+    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    if (BUSTER_UNLIKELY((vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
+                        (dst_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, vty)))
+    {
+        const uint32_t ety = wf_complex_elem_ty(eng, vty);
+        const uint32_t flags = BUSTER_WF_VAL_LVAL | (wf_val_is_stack(v) ? BUSTER_WF_VAL_STACK : 0u);
+        result = wf_val_pack(wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), flags, ety, wf_val_disp(v));
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_COLD
-static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+static WfVal wf_emit_i128_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
+    const WfVal src = wf_cx_real_src(eng, src_in, dst_ty);
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
     const bool src_is_128 = wf_ty_is_i128(src_ty);
     const bool dst_is_128 = wf_ty_is_i128(dst_ty);
 
-    if (BUSTER_UNLIKELY((src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
-                        (dst_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, src_ty)))
+    if (BUSTER_UNLIKELY((src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && wf_ty_is_bool(dst_ty) &&
+                        wf_ty_is_complex(eng, src_ty)))
     {
-        result = wf_cx_to_real_cold(eng, src, dst_ty, dst_reg); // a complex value's real part (#5562)
+        (void)wf_cx_truth_cold(eng, src, dst_reg); // a complex value is true when either part is nonzero (#5562)
+        result = wf_val_pack(dst_reg, 0u, dst_ty, 0);
     }
     else if (wf_ty_is_ldouble(src_ty) || wf_ty_is_ldouble(dst_ty))
     {
@@ -2254,16 +2273,12 @@ static WfVal wf_emit_i128_from_ldouble_cold(WfEngine* eng, WfVal src, uint32_t d
 }
 
 BUSTER_WF_PRESERVE_COLD
-static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
+    const WfVal src = wf_cx_real_src(eng, src_in, dst_ty);
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
-    if (BUSTER_UNLIKELY((src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
-                        (dst_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, src_ty)))
-    {
-        result = wf_cx_to_real_cold(eng, src, dst_ty, dst_reg); // a complex value's real part (#5562)
-    }
-    else if (wf_ty_is_ldouble(dst_ty))
+    if (wf_ty_is_ldouble(dst_ty))
     {
         if (wf_ty_is_ldouble(src_ty))
         {
@@ -2501,16 +2516,12 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
-static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
+    const WfVal src = wf_ty_is_bool(dst_ty) ? src_in : wf_cx_real_src(eng, src_in, dst_ty);
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
-    if (BUSTER_UNLIKELY((src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
-                        (dst_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, src_ty)))
-    {
-        result = wf_cx_to_real_cold(eng, src, dst_ty, dst_reg); // a complex value's real part (#5562)
-    }
-    else if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+    if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         result = wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
     }
@@ -4982,12 +4993,34 @@ static void wf_cx_part_zero_cold(WfEngine* eng, uint32_t kind, uint8_t base, int
     }
 }
 
+// Converts a real value to a real type as wf_emit_cast_cold does, without its complex and aggregate cases, so the
+// complex code below never calls back into wf_emit_cast_cold (the no-recursion rule).
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_cx_real_cast_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t dst_reg)
+{
+    WfVal result;
+    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+    if (wf_ty_is_ldouble(dst_ty) || wf_ty_is_ldouble(vty))
+    {
+        result = wf_emit_ldouble_cast_cold(eng, v, dst_ty, dst_reg);
+    }
+    else if (wf_ty_is_i128(dst_ty) || wf_ty_is_i128(vty))
+    {
+        result = wf_emit_i128_cast_cold(eng, v, dst_ty, dst_reg);
+    }
+    else
+    {
+        result = wf_emit_scalar_cast_cold(eng, v, dst_ty, dst_reg);
+    }
+    return result;
+}
+
 // Converts a real value to the element kind and stores it into a part.
 BUSTER_WF_PRESERVE_COLD
 static void wf_cx_store_real_cold(WfEngine* eng, WfVal v, uint32_t kind, uint8_t base, int32_t disp)
 {
     const uint32_t ety = wf_cx_kind_ty(kind);
-    const WfVal cv = wf_emit_cast_cold(eng, v, ety, WF_REG_R11);
+    const WfVal cv = wf_cx_real_cast_cold(eng, v, ety, WF_REG_R11);
     if (kind == 2u)
     {
         const uint8_t sbase = wf_val_is_stack(cv) ? WF_REG_RBP : wf_val_reg(cv);
@@ -5125,7 +5158,7 @@ static WfVal wf_cx_to_real_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t
     }
     else
     {
-        result = wf_emit_cast_cold(eng, wf_cx_part_val(eng, v, false), dst_ty, dst_reg);
+        result = wf_cx_real_cast_cold(eng, wf_cx_part_val(eng, v, false), dst_ty, dst_reg);
     }
     return result;
 }
