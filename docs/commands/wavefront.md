@@ -271,11 +271,14 @@ about 2,100 cycles.
   that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
   **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
   is dropped before the driver reads its options; anywhere else it is an unsupported option. `buster-ld`'s `main`
-  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and `main` and
-  fails on a vector or mask register, a general-register instruction newer than baseline, or a call of the unit's
-  AVX-512 `memcpy` family; `buster-wf --test` checks the selection over CPUID values frozen from the 9700X and a
-  cloud container with each needed bit cleared in turn, and this CPU's against the compiler runtime's CPU model; the
-  `driver` fixtures check the option.
+  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and `main`, and
+  the linked `buster-ld`'s `main` and `host_tier.h` functions, and fails on a vector or mask register, a
+  general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. Where
+  `qemu-x86_64` is installed it then runs the three linked executables under `-cpu Haswell` and `-cpu Nehalem`,
+  which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
+  and exit 1 (without QEMU the gate prints a note that it didn't). `buster-wf --test` checks the selection over
+  CPUID values frozen from the 9700X and a cloud container with each needed bit cleared in turn, and this CPU's
+  against the compiler runtime's CPU model; the `driver` fixtures check the option.
   - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`
     stays in `.text` at its size, and the engine starts on the entry's own aligned stack, not under the check's
     frame, so every other function of the unit keeps its address. On the 9700X the check is about 100 user
