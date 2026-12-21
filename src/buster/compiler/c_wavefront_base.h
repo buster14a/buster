@@ -1357,6 +1357,13 @@ static inline uint32_t wf_bind_sym_kind(WfBind b)
     return (uint32_t)(b & 0x8fu);
 }
 
+// A typedef binding of a function type (`typedef int F(int);`, #5598): a plain declarator through it (`F f;`)
+// declares a function with the type's signature (#5740).
+static inline bool wf_bind_is_fn_typedef(WfBind b)
+{
+    return wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && wf_ty_is_fn_type(wf_val_type(b));
+}
+
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
 // constants stay packed as fast immediates instead. The index names an entry of eng->enum_const_pool.
 static inline WfBind wf_bind_enum_const(uint32_t index, uint32_t type)
@@ -2165,6 +2172,10 @@ struct WfEngine
     // A unity unit (three `#include "x.c"` lines in its first 64 KiB) emits a plain static function only once
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
+    // A function typedef has been bound in this engine's life (#5740, wf_bind_typedef_cold): only then do
+    // declarations look for one among their specifiers. Never cleared, so it holds across batch units and preamble
+    // restores.
+    bool seen_fn_typedef;
     bool unity_checked;
     bool inl_store_huge;
     uint32_t unit_text_start;

@@ -994,6 +994,20 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     flush reuses. Every declared `float` parameter converts its incoming promoted `double` at entry, from an SSE
     register or from the stack past the eighth FP argument. Verified against clang and at every tile target from 16
     to 80.
+  - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
+    function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
+    declares a function with no storage, at file and block scope, with the signature the typedef's function type
+    names (#5598's descriptor: return type and parameter types resolved where the typedef was declared, read by
+    `wf_fn_typedef_sig_cold`), so a block that shadows a typedef the parameter list names does not change it.
+    `wf_lower_tile`'s fast path and the body's statement dispatcher leave `F name` to the slow and cold declaration
+    paths, whatever the binding's upper half (#5571's alignment) holds: `wf_lower_fn_typedef_decls_cold` and
+    `wf_lower_local_fn_typedef_decls_cold` bind each plain declarator through `wf_bind_func_sig_cold`, as a
+    spelled-out prototype is bound. Those paths look for a function typedef among their specifiers only once one has
+    been bound (`eng->seen_fn_typedef`, set in `wf_bind_typedef_cold`, never cleared), and `F *p` keeps its paths and
+    objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
+    object after the functions, attributes, `asm` labels, an aligned function typedef, `(*f)(x)`, a block declaration
+    hiding a local object, shadowed parameter typedefs, and a typedef'd struct with an `F*` member (still a struct).
+    Verified against clang and gcc and at every tile target from 16 to 80.
   - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
     relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
     directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
