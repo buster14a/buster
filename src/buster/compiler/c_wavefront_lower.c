@@ -1916,6 +1916,28 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_init_elems_cold(WfEngine* eng, 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_scalar_lit_elems_cold(WfEngine* eng, uint32_t lbrace_pos, uint32_t limit, uint32_t top_elems);
 BUSTER_WF_PRESERVE_COLD static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit, uint32_t* out_count);
 
+// An undeclared `__builtin_*` name is a builtin the engine does not implement, never a user function; diagnose it
+// by name wherever an expression lowers or infers it, instead of emitting an undefined call or a silent 0 (#5565).
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
+{
+    if (BUSTER_UNLIKELY(!eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
+    {
+        const uint32_t flen = eng->ident_str_len[id];
+        if (BUSTER_UNLIKELY(flen >= 10u))
+        {
+            const char* const fname = (const char*)wf_ident_ptr(eng, id);
+            if (memcmp(fname, "__builtin_", 10u) == 0)
+            {
+                const uint32_t keep = flen < 96u ? flen : 96u;
+                const int n = snprintf(eng->fail_text, sizeof(eng->fail_text),
+                                       "unknown builtin '%.*s' is not supported", (int)keep, fname);
+                wf_fail_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
+            }
+        }
+    }
+}
+
 // An unsized array of this element type is counted by wf_count_init_elems_cold: brace elision gives an array or
 // struct element as many values as it has scalar members (#5376, #5421).
 static inline bool wf_ty_is_elided_aggregate(uint32_t elem_ty)
@@ -2374,7 +2396,9 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
             }
             if (k == WF_TOK_IDENT)
             {
-                const WfBind b = eng->binds[datas[p++]];
+                const uint32_t id = datas[p++];
+                wf_check_unknown_builtin_cold(eng, id);
+                const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
                     const uint32_t idx = wf_bind_enum_index(b);
@@ -6161,6 +6185,7 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
         }
         else if (k == WF_TOK_IDENT)
         {
+            wf_check_unknown_builtin_cold(eng, d);
             WfBind b = eng->binds[d];
             if (BUSTER_UNLIKELY(b == 0u))
             {
@@ -8507,18 +8532,9 @@ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t fid)
         }
     }
 #endif
-    // An undeclared `__builtin_*` name is a builtin the engine does not implement, never a user function; diagnose it
-    // by name instead of emitting an undefined call. Declared functions keep their external symbol, as in clang (#5565).
     if (BUSTER_UNLIKELY(!eng->failed && fid != 0u && fid <= eng->ident_count && eng->binds[fid] == 0u))
     {
-        const uint32_t flen = eng->ident_str_len[fid];
-        const char* const fname = (const char*)wf_ident_ptr(eng, fid);
-        if (flen >= 10u && memcmp(fname, "__builtin_", 10u) == 0)
-        {
-            const uint32_t keep = flen < 96u ? flen : 96u;
-            const int n = snprintf(eng->fail_text, sizeof(eng->fail_text), "unknown builtin '%.*s' is not supported", (int)keep, fname);
-            wf_fail_cold(eng, n > 0 ? eng->fail_text : "unknown builtin is not supported");
-        }
+        wf_check_unknown_builtin_cold(eng, fid);
     }
     const uint32_t sym_idx = wf_add_sym_id(eng, fid, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
     wf_set_ident_sym_idx(eng, fid, sym_idx);
@@ -14004,6 +14020,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             if (fk0 == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[fs];
+                wf_check_unknown_builtin_cold(eng, id);
                 WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(b == 0u))
                 {
@@ -14049,6 +14066,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             if (is + 1u == ie && kinds[is] == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[is];
+                wf_check_unknown_builtin_cold(eng, id);
                 WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(b == 0u))
                 {
@@ -14671,6 +14689,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             else if (kinds[cur_s] == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[cur_s];
+                wf_check_unknown_builtin_cold(eng, id);
                 WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(b == 0u))
                 {
@@ -17475,7 +17494,9 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
     }
     else if (kinds[p] == WF_TOK_IDENT)
     {
-        const WfBind b = eng->binds[datas[p++]];
+        const uint32_t id = datas[p++];
+        wf_check_unknown_builtin_cold(eng, id);
+        const WfBind b = eng->binds[id];
         int64_t iv = 0;
         const bool ok = wf_bind_const_i64(eng, b, &iv);
         val = wf_float_val_int(ok ? iv : 0, ok ? wf_const_class(wf_val_type(b)) : 0u);

@@ -457,6 +457,9 @@ while IFS='|' read -r name body; do
     fi
 done <<'UNITS'
 __builtin_constant_p|int f(int x) { return __builtin_constant_p(x); }
+__builtin_constant_p|int gi = __builtin_constant_p(1);
+__builtin_constant_p|int f(void) { return sizeof(__builtin_constant_p(1)); }
+__builtin_constant_p|double gd = __builtin_constant_p(1);
 __builtin_alloca|int f(int x) { char *p = __builtin_alloca(x); return p != 0; }
 __builtin_types_compatible_p|int f(void) { return __builtin_types_compatible_p(int, long); }
 __builtin_choose_expr|int f(int x) { return __builtin_choose_expr(1, x, 0); }
@@ -469,6 +472,8 @@ __builtin_printf|int f(void) { return __builtin_printf("x"); }
 __builtin_expect_with_probability|int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }
 __builtin_ia32_pause|void f(void) { __builtin_ia32_pause(); }
 __builtin_not_a_real_builtin|int f(int x) { return __builtin_not_a_real_builtin(x); }
+__builtin_not_a_real_builtin|void f(void) { (void)__builtin_not_a_real_builtin; }
+__builtin_not_a_real_builtin|int f(void) { int (*p)(void) = __builtin_not_a_real_builtin; return p != 0; }
 UNITS
 # 8-byte float and double vector divides load MOVQ and must not evaluate the absent upper lanes as 0/0: check
 # MXCSR exception flags with FE_INVALID unmasked around each actual divide.
