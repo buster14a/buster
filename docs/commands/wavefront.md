@@ -291,6 +291,8 @@ one; the seven full corpora read 0.994 to 1.002. `wf_driver --test`'s
 twelve tables under the ASan+UBSan gate (#5349; [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5349-medium-tables-2026-12-21)).
 A medium unit enters `--wf-pipe` only after all table promotions (including the 8 MiB string pool) succeed;
 a failed promotion keeps the compact pool and falls back to the serial path.
+`wf_driver --test`'s `wf_test_unity_data_collapse` checks that a unity unit below 64 KiB of `.data` keeps its
+4 KiB pages and a sized or unsized initializer that reaches 64 KiB collapses the first 2 MiB before the write (#5721).
 
 Against `b4465d4dd` on a Ryzen 7 9700X, fresh processes creating new tmpfs objects gained
 3.9% throughput on Lua, 4.3% on c-testsuite and 1.1% on musl in one invocation per project.

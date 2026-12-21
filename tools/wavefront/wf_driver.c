@@ -458,6 +458,64 @@ static bool wf_test_unity_t1m_grow(void)
     return ok;
 }
 
+// The unity tier's .data huge page must collapse before a write reaches 64 KiB, while units below the threshold keep
+// their 4 KiB pages (#5721).
+static bool wf_test_unity_data_collapse(void)
+{
+    static const struct
+    {
+        const char* name;
+        const char* source;
+        bool collapse;
+    } cases[] = {
+        { "small", "int small_data = 1;\n", false },
+        { "sized", "unsigned char sized_data[70000] = {1};\n", true },
+        { "unsized", "unsigned char unsized_data[] = {[69999] = 1};\n", true },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); i += 1u)
+    {
+        ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_UNITY);
+        if (ok)
+        {
+            const uint32_t len = (uint32_t)strlen(cases[i].source);
+            char* const dst = (char*)eng.src_arena;
+            if ((uint64_t)len + BUSTER_WF_SRC_PAD > (uint64_t)BUSTER_WF_SRC_ARENA_BYTES - 4096u)
+            {
+                ok = false;
+            }
+            else
+            {
+                memcpy(dst, cases[i].source, len);
+                memset(dst + len, 0, BUSTER_WF_SRC_PAD);
+                eng.src = eng.src_arena;
+                eng.src_len = len;
+                eng.src_mapped_len = 0u;
+                eng.src_arena_used = (uint32_t)(((len + 4095u) & ~UINT64_C(4095)) + 4096u);
+                wf_init_src_frame_0(&eng, cases[i].name, len);
+                const bool compiled = wf_compile_memory(&eng, false);
+                const bool collapsed = (eng.unity_pop_stage & 2u) == 0u;
+                const bool data_ok = !cases[i].collapse || eng.data_used >= 70000u;
+                if (compiled && collapsed == cases[i].collapse && data_ok && eng.elf_out_size > 0u)
+                {
+                    printf("wf_test_unity_data_collapse: %s collapsed=%d data_used=%u\n", cases[i].name,
+                           (int)collapsed, eng.data_used);
+                }
+                else
+                {
+                    fprintf(stderr,
+                            "FAIL: unity data collapse %s compiled=%d collapsed=%d want=%d data_used=%u elf=%u reason=%s\n",
+                            cases[i].name, (int)compiled, (int)collapsed, (int)cases[i].collapse, eng.data_used,
+                            eng.elf_out_size, eng.fail_reason != NULL ? eng.fail_reason : "none");
+                    ok = false;
+                }
+            }
+            wf_engine_destroy(&eng);
+        }
+    }
+    return ok;
+}
+
 // Appends one formatted piece to an in-memory test source, rejecting overflow.
 static bool wf_test_medium_emit(char* dst, uint64_t cap, uint64_t* pos, const char* fmt, ...)
 {
@@ -1364,6 +1422,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_unity_t1m_grow())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_unity_data_collapse())
                                             {
                                                 result = 1;
                                                 done = true;
