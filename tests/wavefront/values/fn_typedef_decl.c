@@ -116,5 +116,5 @@ int ftd_addr(void)
 {
     ftd_int_fn* p = ftd_ext_a;
     ftd_int_fn* q = &ftd_ext_a;
-    return (p == q) + (p == ftd_ext_a) * 2 + (ftd_own == &ftd_own) * 4 + p(40) * 8;
+    return (p == q) + (p == ftd_ext_a) * 2 + (ftd_own == &ftd_own) * 4 + p(40) * 8 + (*ftd_ext_b)(7) * 1000 + (*p)(1) * 100000;
 }
