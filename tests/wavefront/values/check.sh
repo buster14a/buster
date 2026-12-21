@@ -2218,6 +2218,23 @@ if [ "$nc_ready" -eq 1 ] && "$clang" "$nc/main.o" "$nc/callee-clang-O0.o" "$nc/c
         done
         t=$((t + 1))
     done
+    # Access widths (#5747): narrow_width.c's char and short arguments read volatile and _Atomic objects whole, so its
+    # nw_ functions have no byte or word load from memory.
+    if command -v objdump > /dev/null 2>&1; then
+        if "$cc" -std=c17 -c -w "$here/narrow_width.c" -o "$nc/width.o"; then
+            objdump -d --no-show-raw-insn "$nc/width.o" > "$nc/width.dis"
+            nw_fns=$(grep -c '<nw_[a-z0-9_]*>:' "$nc/width.dis")
+            nw_narrow=$(awk '/^[0-9a-f]+ <nw_/ { p = 1; next } /^[0-9a-f]+ </ { p = 0 } p && /mov[sz][bw][lqw]?[[:space:]]+[^,]*\(/' "$nc/width.dis")
+            if [ "$nw_fns" -ne 7 ] || [ -n "$nw_narrow" ]; then
+                echo "narrow_call: narrow_width.c ($nw_fns of 7 functions found) reads a volatile or _Atomic object narrower than it is:"
+                printf '%s\n' "$nw_narrow"
+                nc_bad=$((nc_bad + 1))
+            fi
+        else
+            echo "narrow_call: narrow_width.c does not compile"
+            nc_bad=$((nc_bad + 1))
+        fi
+    fi
 else
     echo "narrow_call: a build or the reference run failed"
     nc_bad=$((nc_bad + 1))

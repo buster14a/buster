@@ -949,17 +949,24 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
       the result's type before any use.
     - **The callee** relies on neither: it reads its parameter's low byte or word on entry and converts at `return`
       (#5556), so its objects also work with a caller that leaves the upper bits alone.
-    Every call path converts: a `char` or `short` parameter among the first six is a bit of the function binding's
-    bits 58..63 (`wf_bind_fn_narrow_mask`; a plain signature has only `int` and pointer parameters), so the hot
-    direct-call path keeps such calls. `wf_eval_direct_call_hot` narrows the leaf arguments after loading them
-    (`wf_call_leaf_narrow_cold`), `wf_eval_call_1nl_pm` and `wf_eval_call_multi_cold` the others
-    (`wf_call_arg_narrow_cold`: a load of the parameter's own type and a constant in its range need nothing), and a
-    narrow result is extended from `al` or `ax` into the destination in place of the `mov`
-    (`wf_emit_call_ret_narrow_cold`, in `wf_eval_call_reg_warm` and `wf_emit_call_full_cold` too, which convert by
-    the signature). `_Bool` parameters and results, and a narrow parameter passed on the stack, still mark the
-    function for the full paths. Sending every narrow-signature call through those paths instead cost about 1% of
-    each gated corpus's compile time on the 9700X. The definition's prologue, which narrows such parameters already,
-    is unchanged. Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25
+    Every call path converts, and only the calls that need it pay ([#5747](https://github.com/buster14a/buster/issues/5747)).
+    A function with a `_Bool`, `char` or `short` result, or a `char` or `short` parameter among the first six, carries
+    `BUSTER_WF_FUNC_NARROW_BIT` (bit 55, free when bit 32 is clear: with bit 32 it is the variadic `GP_VAR` mark) and
+    the parameters in bits 58..63 (`wf_bind_fn_narrow_mask`). `wf_eval_direct_call_hot` tests that bit with bit 32 and
+    otherwise has no conversion code: the call body (`wf_direct_call_body`) and `wf_eval_call_1nl_body` are one
+    implementation each, instantiated with a constant `narrow` flag, false in the hot path and true in
+    `wf_eval_direct_call_narrow_cold` and `wf_eval_call_1nl_narrow_cold`. There `wf_call_arg_load_narrow_cold` loads
+    each such argument converted in one mop where it can: a constant as its converted value, an lvalue of the
+    parameter's size by a load with the parameter's extension, a register-held local of the parameter's size and
+    signedness by a move (every write to such a local narrows it, and the hot assignment paths refuse those targets),
+    any other register value by one `movzx`/`movsx`. Any other lvalue is read at its own width and then converted:
+    the lvalue does not say whether it is volatile, and `narrow_width.c` checks that no such argument reads a volatile
+    or `_Atomic` object narrower than it is. A narrow result is extended from `al` or `ax` into the destination in place
+    of the `mov` (`wf_emit_call_ret_narrow_cold`, in `wf_eval_call_reg_warm` and `wf_emit_call_full_cold` too, which
+    convert by the signature). `_Bool` parameters and a narrow parameter passed on the stack still mark the function
+    for the full paths. Converting on the hot path for every call cost `sqlite3.c` 0.87 instructions per body token;
+    sending every narrow-signature call through the full paths cost about 1% of each gated corpus's compile time. The
+    definition's prologue, which narrows such parameters already, is unchanged. Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25
     pairings of a callee build with a caller build, linked with clang's `narrow_call_main.c`, must print what clang
     `-O0` with clang `-O0` prints (9 pairings without gcc); the callee file calls back into the caller file, so each
     is on both sides. Both are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`.
