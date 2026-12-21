@@ -14,7 +14,8 @@
 #  8. VFS/I/O invariants (symlinked include directories, fresh vs overwrite, boundary sizes, #include_next);
 #  9. batch manifests (#5307): length-delimited binary and GNU Make text forms, explicit destinations, per-unit
 #     depfiles and preamble hits, alias/duplicate rejection, bounds, failure status/report framing and a GNU Make
-#     $(file >>manifest) clean/header-edit/no-op replay.
+#     $(file >>manifest) clean/header-edit/no-op replay;
+# 10. --host-tier (#5672): zen5 changes nothing, v3 and unknown names exit 1 with one line and no object.
 set -eu
 wf="$1"; cc="$2"; clang="${3:-clang}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -760,6 +761,40 @@ fi
 printf '#buster-wf-manifest-v1\njob lit\nsrc ../t.c\nobj lit.o\ndep \ntarget \n' > iso_opt/--wf-opt
 (cd iso_opt && ./buster-wf-cc --manifest --wf-opt) || fail "ordinary buster-wf-cc --manifest --wf-opt failed"
 [ -s iso_opt/lit.o ] || fail "ordinary buster-wf-cc --manifest --wf-opt did not write lit.o"
+
+# 10. The host's version of the engine (#5672, host_tier.h), which buster-wf-cc picks before anything else runs. A
+# first argument --host-tier=zen5 changes nothing; --host-tier=v3, which this build has no version for, and a name that
+# is neither exit 1 (no signal) with one line that says why and write no object; anywhere but first the option is an
+# unsupported one; and a diagnostic after it still starts glibc, in the frame the option was dropped from.
+mkdir -p tier
+"$cc" -c t.c -o tier/plain.o || fail "buster-wf-cc failed before the --host-tier checks"
+"$cc" --host-tier=zen5 -c t.c -o tier/zen5.o || fail "buster-wf-cc --host-tier=zen5 failed"
+cmp -s tier/plain.o tier/zen5.o || fail "buster-wf-cc --host-tier=zen5 changed the object"
+for name in v3 bogus ''; do
+    rm -f tier/no.o
+    if "$cc" "--host-tier=$name" -c t.c -o tier/no.o 2> tier/err.txt; then
+        fail "buster-wf-cc accepted --host-tier=$name"
+    else
+        status=$?
+        case "$name" in v3) want='no x86-64-v3 version' ;; *) want='--host-tier takes zen5 or v3' ;; esac
+        [ "$status" -eq 1 ] || fail "buster-wf-cc --host-tier=$name exited $status, not 1"
+        [ "$(wc -l < tier/err.txt)" -eq 1 ] && grep -q '^buster-wf-cc: error: ' tier/err.txt && grep -qF -- "$want" tier/err.txt ||
+            fail "buster-wf-cc --host-tier=$name didn't say why: $(cat tier/err.txt)"
+        [ ! -e tier/no.o ] || fail "buster-wf-cc --host-tier=$name wrote an object"
+    fi
+done
+if "$cc" -c t.c --host-tier=zen5 -o tier/late.o 2> tier/err.txt; then
+    fail "buster-wf-cc accepted --host-tier=zen5 after another argument"
+elif ! grep -qF -- "--host-tier=zen5" tier/err.txt; then
+    fail "buster-wf-cc didn't name a late --host-tier=zen5: $(cat tier/err.txt)"
+fi
+printf '#error stop here\n' > tier/bad.c
+plain_status=0
+"$cc" -c tier/bad.c -o tier/bad.o 2> tier/plain.err || plain_status=$?
+tier_status=0
+"$cc" --host-tier=zen5 -c tier/bad.c -o tier/bad.o 2> tier/tier.err || tier_status=$?
+[ "$plain_status" -ne 0 ] && [ "$plain_status" -lt 128 ] && [ "$tier_status" -eq "$plain_status" ] && [ -s tier/plain.err ] && cmp -s tier/plain.err tier/tier.err ||
+    fail "buster-wf-cc --host-tier=zen5 changed a diagnostic: status $tier_status against $plain_status: $(head -1 tier/tier.err)"
 
 wait "$s13" || true
 cat s13.log
