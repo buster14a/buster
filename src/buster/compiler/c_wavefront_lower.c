@@ -18279,16 +18279,25 @@ static bool wf_addr_maybe_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit)
         }
         else if (k == WF_TOK_IDENT)
         {
-            const WfBind b = eng->binds[datas[p]];
-            result = !wf_val_is_imm(b) && !wf_bind_is_enum_const(b) && wf_bind_sym_kind(b) != WF_SYM_TYPEDEF;
+            if (p + 1u < limit)
+            {
+                const uint8_t nk = kinds[p + 1u];
+                result = nk != WF_TOK_COMMA && nk != WF_TOK_RBRACE && nk != WF_TOK_SEMI &&
+                         nk != WF_TOK_RPAREN && nk != WF_TOK_RBRACKET;
+            }
         }
         else if (k == WF_TOK_INT || k == WF_TOK_CHAR || k == WF_TOK_INT64)
         {
-            result = p + 1u < limit && (kinds[p + 1u] == WF_TOK_LBRACKET || kinds[p + 1u] == WF_TOK_PLUS ||
-                                        kinds[p + 1u] == WF_TOK_MINUS || kinds[p + 1u] == WF_TOK_STAR ||
-                                        kinds[p + 1u] == WF_TOK_SLASH || kinds[p + 1u] == WF_TOK_PERCENT ||
-                                        kinds[p + 1u] == WF_TOK_AMP || kinds[p + 1u] == WF_TOK_BITOR ||
-                                        kinds[p + 1u] == WF_TOK_BITXOR);
+            if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LBRACKET)
+            {
+                result = true;
+            }
+            else if (p + 2u < limit && (kinds[p + 1u] == WF_TOK_PLUS || kinds[p + 1u] == WF_TOK_MINUS) &&
+                     kinds[p + 2u] == WF_TOK_IDENT)
+            {
+                const WfBind b = eng->binds[datas[p + 2u]];
+                result = !wf_val_is_imm(b) && !wf_bind_is_enum_const(b) && wf_bind_sym_kind(b) != WF_SYM_TYPEDEF;
+            }
         }
     }
     return result;
