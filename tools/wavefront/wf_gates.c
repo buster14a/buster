@@ -2212,7 +2212,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "driver", "self-driver.log", 300u, "driver options (rejected, ignored, include order, depfiles, manifest batch, ninja) PASS against clang" },
         { "__opt_test__", "self-opt-test.log", 120u, "Opt-1 (#5522) unit & negative tests (capture, qualifiers, TBAA, fn-sigs, CLI/predefs, fallback contract) PASS" },
         { "__opt_ir_test__", "self-opt-ir-test.log", 120u, "M1a Opt-2.1/Opt-3 (#5523/#5524) IR, 2-tier SSA, verifier, complexity & interpreter tests PASS" },
-        { "__opt_b1_test__", "self-opt-b1-test.log", 120u, "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) PASS" },
+        { "__opt_b1_test__", "self-opt-b1-test.log", 120u, "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) + T1.1 (#4967) recognizer shapes PASS" },
         { "__opt_enc_wide_test__", "self-opt-enc-wide-test.log", 120u, "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates) PASS" },
         { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines) PASS; buster-wf-cc advisory" },
     };
@@ -2244,6 +2244,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             av[k++] = (char*)cfg->wf_opt_b1_test_bin;
             av[k++] = "--op-families";
+            av[k++] = "--t1-self-test";
         }
         else if (strcmp(steps[i].script, "__opt_enc_wide_test__") == 0)
         {
@@ -2301,7 +2302,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             }
             else if (strcmp(steps[i].script, "__opt_b1_test__") == 0)
             {
-                fprintf(stderr, "[self] FAIL: wf_opt_b1_test --op-families exited %d:\n", rc);
+                fprintf(stderr, "[self] FAIL: wf_opt_b1_test --op-families --t1-self-test exited %d:\n", rc);
             }
             else if (strcmp(steps[i].script, "__opt_enc_wide_test__") == 0)
             {
@@ -4215,6 +4216,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "narrow_call_callee",
                                 "narrow_call_caller",
                                 "narrow_cast",
+                                "narrow_width",
                                 "nested_regs",
                                 "paren_depth",
                                 "pointee_addr",

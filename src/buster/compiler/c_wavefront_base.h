@@ -1272,11 +1272,19 @@ static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
 }
 
+// Bit 55 of a function binding reads by bit 32 (needs_full). With bit 32 set it is BUSTER_WF_FUNC_GP_VAR_BIT, which only
+// a variadic function, always needing the full paths, carries. With bit 32 clear it marks a direct call that converts
+// (#5557, #5669, #5747): a _Bool, char or short result, or a char or short parameter among the first six
+// (wf_bind_fn_narrow_mask). wf_eval_direct_call_hot leaves such a call to wf_eval_direct_call_narrow_cold, so the
+// other calls pay one bit for it.
+#define BUSTER_WF_FUNC_NARROW_BIT (UINT64_C(1) << 55)
+
 static inline WfBind wf_bind_func(uint32_t ret_type, uint32_t sig_idx, bool needs_full, uint32_t p64_mask)
 {
     return ((uint64_t)WF_SYM_FUNC) | ((uint64_t)(ret_type & BUSTER_WF_TY_MASK) << 8) |
            ((uint64_t)(needs_full ? 1u : 0u) << 32) | ((uint64_t)(sig_idx & 0xffffu) << 33) |
-           ((uint64_t)(p64_mask & 0x3fu) << 49);
+           ((uint64_t)(p64_mask & 0x3fu) << 49) |
+           ((!needs_full && wf_ty_is_narrow_int(ret_type)) ? BUSTER_WF_FUNC_NARROW_BIT : 0u);
 }
 
 static inline uint32_t wf_bind_fn_sig(WfBind b)
@@ -1323,7 +1331,8 @@ static inline __attribute__((always_inline)) bool wf_ty_is_narrow_reg_param(uint
 }
 
 // Bits [58:63] of a function binding without a plain signature mark the parameters among the first six that
-// wf_ty_is_narrow_reg_param names; a plain signature has none (its parameters are int or pointers).
+// wf_ty_is_narrow_reg_param names; a plain signature has none (its parameters are int or pointers). Only a binding
+// with BUSTER_WF_FUNC_NARROW_BIT is read for them.
 #define BUSTER_WF_FUNC_NARROW_SHIFT 58u
 
 static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
@@ -1334,7 +1343,7 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 // Upper flags on WF_SYM_FUNC bindings (bits 55..57; bits 58..63 hold the plain signature's count or the narrow
 // parameters):
 //   bit 4:  a file-scope external declaration was not `inline` without `extern` (C17 6.7.4p7)
-//   bit 55: variadic all-GP fast call (set by wf_bind_func_sig_cold)
+//   bit 55: with bit 32, variadic all-GP fast call (set by wf_bind_func_sig_cold); without, BUSTER_WF_FUNC_NARROW_BIT
 //   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
 //   bit 57: prior file-scope `static` declaration also had `inline` (C17 6.7.4p6)
 #define BUSTER_WF_FUNC_EXTDEF_BIT (UINT64_C(1) << 4)
@@ -2764,6 +2773,14 @@ struct WfEngine
     __float128* f128_lit_pool;
     uint32_t f128_lit_count;
     uint32_t f128_lit_cap;
+    // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
+    // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
+    // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
+    // tail so no hot field moves.
+    uint32_t init_self_id;
+    uint32_t init_self_ty;
+    uint32_t init_self_off;
+    bool init_self_local;
     // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
     // `aligned` value among a declaration's specifiers and declarators, and spec_td_align, apart from it, the
     // alignment of an `aligned` typedef its specifiers name; each consumer clears both before it parses a
