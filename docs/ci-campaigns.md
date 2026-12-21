@@ -135,6 +135,9 @@ the C compile path (#5156).
 that marker preserves the unfinished preparation under `preparations/` and
 allows a clean preparation attempt. A missing marker after any accepted
 block is treated as damage and cannot discard that evidence to start over.
+A preparation with a hosted bundle runtime also requires its installed
+`provenance/ownership` record to pass before reuse; an older or incomplete
+runtime without it is rejected explicitly.
 
 ### Publication boundary
 
