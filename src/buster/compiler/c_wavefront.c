@@ -27,6 +27,11 @@
 // c_wavefront_base.h, so that a tool including only the header sees no unused static declaration.
 BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
 
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: wf_driver's --short-write N makes the direct writev span path write only N bytes first.
+static uint32_t wf_test_short_write;
+#endif
+
 BUSTER_WF_COLD
 static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
 {
@@ -3016,6 +3021,36 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
     return fd;
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: write exactly LIMIT bytes across the direct spans so short-write recovery runs deterministically.
+static long wf_test_short_writev_cold(int fd, const struct iovec* vec, uint32_t nvec, uint32_t limit)
+{
+    uint32_t left = limit;
+    long total = 0;
+    for (uint32_t vi = 0u; vi < nvec && left != 0u; vi += 1u)
+    {
+        const uint32_t len = vec[vi].iov_len < (size_t)left ? (uint32_t)vec[vi].iov_len : left;
+        long w = 0;
+        do
+        {
+            w = wf_sys_write_raw(fd, vec[vi].iov_base, (size_t)len);
+        }
+        while (w == -EINTR);
+        if (w <= 0)
+        {
+            break;
+        }
+        total += w;
+        left -= (uint32_t)w;
+        if ((uint32_t)w < len)
+        {
+            break;
+        }
+    }
+    return total;
+}
+#endif
+
 BUSTER_WF_COLD
 static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 {
@@ -3087,29 +3122,81 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
             }
             uint32_t sent = 0u;
             ok = true;
-            if (eng->elf_data_off != 0u)
+            const bool mapped = eng->elf_map != NULL;
+            const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);
+            const bool direct_tdata = wf_elf_section_direct(eng, mapped, eng->tdata_used);
+            if (eng->elf_data_off != 0u || direct_rodata || direct_tdata)
             {
-                const uint32_t off = eng->elf_data_off;
-                const uint32_t end = off + eng->data_used;
-                const struct iovec vec[3] = {
-                    { eng->elf_out, off },
-                    { eng->data_sec, eng->data_used },
-                    { eng->elf_out + end, eng->elf_out_size - end },
+                // Up to three section slabs replace spans of elf_out; each can add a prefix and the slab, plus the
+                // final suffix: 2 * 3 + 1 spans. Large sections stay in their slabs until the writev (#5238).
+                const uint32_t sec_off[3] = {
+                    wf_elf_rodata_offset(eng),
+                    eng->elf_data_off != 0u ? eng->elf_data_off : wf_elf_data_offset(eng),
+                    wf_elf_tdata_offset(eng),
                 };
-                long w = 0;
-                do
+                const uint32_t sec_len[3] = {
+                    direct_rodata ? eng->rodata_used : 0u,
+                    eng->elf_data_off != 0u ? eng->data_used : 0u,
+                    direct_tdata ? eng->tdata_used : 0u,
+                };
+                uint8_t* const sec_src[3] = { eng->rodata, eng->data_sec, eng->tdata };
+                struct iovec vec[7];
+                uint32_t nvec = 0u;
+                uint32_t cursor = 0u;
+                for (uint32_t si = 0u; si < 3u; si += 1u)
                 {
-                    w = wf_sys_writev_raw(fd, vec, 3);
+                    const uint32_t len = sec_len[si];
+                    if (len != 0u)
+                    {
+                        const uint32_t off = sec_off[si];
+                        if (off > cursor)
+                        {
+                            vec[nvec].iov_base = eng->elf_out + cursor;
+                            vec[nvec].iov_len = off - cursor;
+                            nvec += 1u;
+                        }
+                        vec[nvec].iov_base = sec_src[si];
+                        vec[nvec].iov_len = len;
+                        nvec += 1u;
+                        cursor = off + len;
+                    }
                 }
-                while (w == -EINTR);
+                if (cursor < eng->elf_out_size)
+                {
+                    vec[nvec].iov_base = eng->elf_out + cursor;
+                    vec[nvec].iov_len = eng->elf_out_size - cursor;
+                    nvec += 1u;
+                }
+                long w = 0;
+#if BUSTER_WF_ENABLE_TRACE
+                if (wf_test_short_write != 0u)
+                {
+                    w = wf_test_short_writev_cold(fd, vec, nvec, wf_test_short_write);
+                }
+                else
+#endif
+                {
+                    do
+                    {
+                        w = wf_sys_writev_raw(fd, vec, (int)nvec);
+                    }
+                    while (w == -EINTR);
+                }
                 ok = w > 0;
                 if (ok)
                 {
                     sent = (uint32_t)w;
-                    // A short write can end in any of the three spans.
-                    if (sent < end)
+                    // A short write can end in any span: materialize every direct slab in elf_out and write the rest
+                    // from the contiguous image.
+                    if (sent < cursor)
                     {
-                        memcpy(eng->elf_out + off, eng->data_sec, eng->data_used);
+                        for (uint32_t si = 0u; si < 3u; si += 1u)
+                        {
+                            if (sec_len[si] != 0u)
+                            {
+                                memcpy(eng->elf_out + sec_off[si], sec_src[si], sec_len[si]);
+                            }
+                        }
                     }
                 }
             }
