@@ -2562,12 +2562,26 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
         const WfOptInstAux* const aux = &fn->aux[iid];
         WfInterpVal* const vals = st.val_stack + fr->val_base;
         WfInterpVal* const dst = &vals[iid];
-        const uint8_t op = inst->op;
+        const enum WfOptIrOp op = (enum WfOptIrOp)inst->op;
         const uint8_t ty = inst->ty;
         bool advance_pc = true;
 
+        if ((uint8_t)op >= (uint8_t)WF_IR_OP_COUNT)
+        {
+            wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "unhandled opcode in interpreter");
+        }
+        // Exhaustive over WfOptIrOp: no default, so -Wswitch fails the build if a generated opcode lacks a case.
         switch (op)
         {
+            case WF_IR_OP_INVALID:
+            case WF_IR_OP_SSA_READ:
+            case WF_IR_OP_COUNT:
+                wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "invalid or unfinalized opcode in interpreter");
+                break;
+            case WF_IR_OP_PHI2:
+            case WF_IR_OP_PHI:
+                wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "phi must be transferred on the CFG edge");
+                break;
             case WF_IR_OP_NOP:
                 break;
             case WF_IR_OP_PARAM:
@@ -3943,9 +3957,6 @@ static bool wf_opt_interp_run(const WfOptModule* mod, const char* entry_name, co
             }
             case WF_IR_OP_UNREACHABLE:
                 wf_interp_fail(&st, WF_INTERP_ERR_UNREACHABLE, "executed unreachable instruction");
-                break;
-            default:
-                wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "unhandled opcode in interpreter");
                 break;
         }
 

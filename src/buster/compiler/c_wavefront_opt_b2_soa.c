@@ -66,82 +66,31 @@ static BUSTER_B2_NOINLINE void* wf_b2_soa_zalloc(WfOptIrArena* arena, size_t siz
 
 // Unified 128-entry opcode property LUT for 64-wide AVX-512 vpermi2b classification:
 //   bits 0..4: ROOT, VROOT, MBAR, PHI, ALLOCA
-//   bits 5..7: U0, U1, U2 (standard fixed SSA operands; 0 for special ops PHI*/CALL*/RET/ALLOCA)
+//   bits 5..7: U0, U1, U2 (operands whose op0/op1/op2 fields hold SSA value IDs)
+// Generated from the one-row-per-opcode list in c_wavefront_opt_ir.h (#5679).
+#define BUSTER_B2_IR_USES(nops, traits)                                                                    \
+    ((((uint32_t)(traits) & WF_IR_TR_B2_SPECIAL_USES) != 0u)                                               \
+         ? 0x08u                                                                                           \
+         : ((((uint32_t)(traits) & WF_IR_TR_B2_USE0_EXTRA) != 0u)                                          \
+                ? 0x01u                                                                                    \
+                : (uint8_t)((((nops) >= 1u) ? 0x01u : 0u) | (((nops) >= 2u) ? 0x02u : 0u) |                \
+                            (((nops) >= 3u) ? 0x04u : 0u))))
+#define BUSTER_B2_IR_PROPS(nops, traits)                                                                   \
+    ((uint8_t)((((uint32_t)(traits) & WF_IR_TR_B2_ROOT) != 0u ? BUSTER_SOA_P_ROOT : 0u) |                 \
+               (((uint32_t)(traits) & WF_IR_TR_B2_VROOT) != 0u ? BUSTER_SOA_P_VROOT : 0u) |               \
+               (((uint32_t)(traits) & WF_IR_TR_BARRIER) != 0u ? BUSTER_SOA_P_MBAR : 0u) |                 \
+               (((uint32_t)(traits) & WF_IR_TR_PHI) != 0u ? BUSTER_SOA_P_PHI : 0u) |                      \
+               (((uint32_t)(traits) & WF_IR_TR_B2_ALLOCA) != 0u ? BUSTER_SOA_P_ALLOCA : 0u) |             \
+               (uint8_t)((BUSTER_B2_IR_USES((nops), (traits)) & 0x07u) << 5)))
+#define BUSTER_B2_IR_REMAT(traits)                                                                         \
+    ((((uint32_t)(traits) & WF_IR_TR_REMAT_ALWAYS) != 0u)                                                  \
+         ? 1u                                                                                              \
+         : ((((uint32_t)(traits) & WF_IR_TR_REMAT_ALLOCA) != 0u) ? 2u : 0u))
+
 static const uint8_t wf_b2_soa_op_props[128] __attribute__((aligned(64))) = {
-    [WF_IR_OP_ALLOCA] = BUSTER_SOA_P_ALLOCA | BUSTER_SOA_P_U0,
-    [WF_IR_OP_PHI2] = BUSTER_SOA_P_PHI,
-    [WF_IR_OP_PHI] = BUSTER_SOA_P_PHI,
-    [WF_IR_OP_ADD] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_SUB] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_MUL] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_SDIV] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_UDIV] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_SREM] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_UREM] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_AND] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_OR] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_XOR] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_SHL] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_LSHR] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_ASHR] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_NEG] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_NOT] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_I128_MAKE] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_I128_LO] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_I128_HI] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_FADD] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_FSUB] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_FMUL] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_FDIV] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_FNEG] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_FMA] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1 | BUSTER_SOA_P_U2,
-    [WF_IR_OP_ICMP] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_FCMP] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_SELECT] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1 | BUSTER_SOA_P_U2,
-    [WF_IR_OP_TRUNC] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_ZEXT] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_SEXT] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_FPTRUNC] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_FPEXT] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_SITOFP] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_UITOFP] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_FPTOSI] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_FPTOUI] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_PTRTOINT] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_INTTOPTR] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_BITCAST] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_PTRADD] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_LOAD] = BUSTER_SOA_P_VROOT | BUSTER_SOA_P_U0,
-    [WF_IR_OP_STORE] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_MEMCPY] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1 | BUSTER_SOA_P_U2,
-    [WF_IR_OP_MEMMOVE] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1 | BUSTER_SOA_P_U2,
-    [WF_IR_OP_MEMSET] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1 | BUSTER_SOA_P_U2,
-    [WF_IR_OP_AGG_LOAD] = BUSTER_SOA_P_VROOT | BUSTER_SOA_P_U0,
-    [WF_IR_OP_AGG_STORE] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_ATOMIC_LOAD] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0,
-    [WF_IR_OP_ATOMIC_STORE] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_ATOMIC_RMW] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_ATOMIC_CAS] =
-        BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1 | BUSTER_SOA_P_U2,
-    [WF_IR_OP_FENCE] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR,
-    [WF_IR_OP_LOAD_ALIGNED_PAGE] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1 | BUSTER_SOA_P_U2,
-    [WF_IR_OP_VBROADCAST] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_VEXTRACT_LANE] = BUSTER_SOA_P_U0,
-    [WF_IR_OP_VINSERT_LANE] = BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_CALL] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR,
-    [WF_IR_OP_CALL_IND] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR,
-    [WF_IR_OP_CALL_HELPER] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR,
-    [WF_IR_OP_INLINE_ASM] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR,
-    [WF_IR_OP_VA_START] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0,
-    [WF_IR_OP_VA_ARG] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0,
-    [WF_IR_OP_VA_COPY] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0 | BUSTER_SOA_P_U1,
-    [WF_IR_OP_VA_END] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_MBAR | BUSTER_SOA_P_U0,
-    [WF_IR_OP_BR] = BUSTER_SOA_P_ROOT,
-    [WF_IR_OP_COND_BR] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0,
-    [WF_IR_OP_BR_TABLE] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0,
-    [WF_IR_OP_INDIRECT_BR] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0,
-    [WF_IR_OP_RET] = BUSTER_SOA_P_ROOT | BUSTER_SOA_P_U0,
-    [WF_IR_OP_UNREACHABLE] = BUSTER_SOA_P_ROOT,
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = BUSTER_B2_IR_PROPS((nops), (traits)),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
 };
 
 _Static_assert(WF_IR_OP_CALL_IND == WF_IR_OP_CALL + 1 && WF_IR_OP_CALL_HELPER == WF_IR_OP_CALL + 2,
@@ -150,37 +99,21 @@ _Static_assert(WF_IR_OP_CALL_IND == WF_IR_OP_CALL + 1 && WF_IR_OP_CALL_HELPER ==
 // Operand-presence bitmask per IR opcode for branchless cmov operand extraction:
 //   bits 0..2: op0/op1/op2 may hold SSA value IDs; bit 3 (0x08): special (PHI/PHI2/CALL*).
 static const uint8_t wf_b2_soa_op_uses[128] __attribute__((aligned(64))) = {
-    [WF_IR_OP_ALLOCA] = 0x01u,       [WF_IR_OP_PHI2] = 0x08u,        [WF_IR_OP_PHI] = 0x08u,
-    [WF_IR_OP_ADD] = 0x03u,          [WF_IR_OP_SUB] = 0x03u,         [WF_IR_OP_MUL] = 0x03u,
-    [WF_IR_OP_SDIV] = 0x03u,         [WF_IR_OP_UDIV] = 0x03u,        [WF_IR_OP_SREM] = 0x03u,
-    [WF_IR_OP_UREM] = 0x03u,         [WF_IR_OP_AND] = 0x03u,         [WF_IR_OP_OR] = 0x03u,
-    [WF_IR_OP_XOR] = 0x03u,          [WF_IR_OP_SHL] = 0x03u,         [WF_IR_OP_LSHR] = 0x03u,
-    [WF_IR_OP_ASHR] = 0x03u,         [WF_IR_OP_NEG] = 0x01u,         [WF_IR_OP_NOT] = 0x01u,
-    [WF_IR_OP_I128_MAKE] = 0x03u,    [WF_IR_OP_I128_LO] = 0x01u,     [WF_IR_OP_I128_HI] = 0x01u,
-    [WF_IR_OP_FADD] = 0x03u,         [WF_IR_OP_FSUB] = 0x03u,        [WF_IR_OP_FMUL] = 0x03u,
-    [WF_IR_OP_FDIV] = 0x03u,         [WF_IR_OP_FNEG] = 0x01u,        [WF_IR_OP_FMA] = 0x07u,
-    [WF_IR_OP_ICMP] = 0x03u,         [WF_IR_OP_FCMP] = 0x03u,        [WF_IR_OP_SELECT] = 0x07u,
-    [WF_IR_OP_TRUNC] = 0x01u,        [WF_IR_OP_ZEXT] = 0x01u,        [WF_IR_OP_SEXT] = 0x01u,
-    [WF_IR_OP_FPTRUNC] = 0x01u,      [WF_IR_OP_FPEXT] = 0x01u,       [WF_IR_OP_SITOFP] = 0x01u,
-    [WF_IR_OP_UITOFP] = 0x01u,       [WF_IR_OP_FPTOSI] = 0x01u,      [WF_IR_OP_FPTOUI] = 0x01u,
-    [WF_IR_OP_PTRTOINT] = 0x01u,     [WF_IR_OP_INTTOPTR] = 0x01u,    [WF_IR_OP_BITCAST] = 0x01u,
-    [WF_IR_OP_PTRADD] = 0x03u,       [WF_IR_OP_LOAD] = 0x01u,        [WF_IR_OP_STORE] = 0x03u,
-    [WF_IR_OP_MEMCPY] = 0x07u,       [WF_IR_OP_MEMMOVE] = 0x07u,     [WF_IR_OP_MEMSET] = 0x07u,
-    [WF_IR_OP_AGG_LOAD] = 0x01u,     [WF_IR_OP_AGG_STORE] = 0x03u,   [WF_IR_OP_ATOMIC_LOAD] = 0x01u,
-    [WF_IR_OP_ATOMIC_STORE] = 0x03u, [WF_IR_OP_ATOMIC_RMW] = 0x03u,  [WF_IR_OP_ATOMIC_CAS] = 0x07u,
-    [WF_IR_OP_LOAD_ALIGNED_PAGE] = 0x07u, [WF_IR_OP_VBROADCAST] = 0x01u,
-    [WF_IR_OP_VEXTRACT_LANE] = 0x01u, [WF_IR_OP_VINSERT_LANE] = 0x03u,
-    [WF_IR_OP_CALL] = 0x08u,         [WF_IR_OP_CALL_IND] = 0x08u,    [WF_IR_OP_CALL_HELPER] = 0x08u,
-    [WF_IR_OP_VA_START] = 0x01u,     [WF_IR_OP_VA_ARG] = 0x01u,      [WF_IR_OP_VA_COPY] = 0x03u,
-    [WF_IR_OP_VA_END] = 0x01u,       [WF_IR_OP_COND_BR] = 0x01u,     [WF_IR_OP_BR_TABLE] = 0x01u,
-    [WF_IR_OP_INDIRECT_BR] = 0x01u,  [WF_IR_OP_RET] = 0x01u,
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = BUSTER_B2_IR_USES((nops), (traits)),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
 };
 
 // 1-byte remat tag LUT (1 = always remat, 2 = static alloca iff op0 == VAL_NONE).
 static const uint8_t wf_b2_soa_op_remat_lut[128] __attribute__((aligned(64))) = {
-    [WF_IR_OP_ICONST] = 1u,    [WF_IR_OP_FCONST] = 1u, [WF_IR_OP_SYMADDR] = 1u,
-    [WF_IR_OP_BLOCKADDR] = 1u, [WF_IR_OP_UNDEF] = 1u,  [WF_IR_OP_ALLOCA] = 2u,
+#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = BUSTER_B2_IR_REMAT((traits)),
+    BUSTER_WF_IR_OP_LIST
+#undef BUSTER_WF_IR_OP
 };
+
+#undef BUSTER_B2_IR_REMAT
+#undef BUSTER_B2_IR_PROPS
+#undef BUSTER_B2_IR_USES
 
 static uint32_t wf_b2_soa_iota64[64] __attribute__((aligned(64))) = {
     0u,  1u,  2u,  3u,  4u,  5u,  6u,  7u,  8u,  9u,  10u, 11u, 12u, 13u, 14u, 15u,
