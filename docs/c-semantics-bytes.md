@@ -11,8 +11,9 @@ Status, on December 21, 2026:
 - **Nothing here is implemented.** The engine types expressions with its 24-bit type word (`BUSTER_WF_TY_*`,
   `BUSTER_WF_TYEX_*`) and scalar code such as `wf_expr_usual_arith`.
 - **Checked:** integer promotion, the usual arithmetic conversions, the rule for integer conversions that need no
-  code, and the three gadgets of [the ordered residue](#the-ordered-residue). The programs and their output are in
-  [buster-performance](https://github.com/buster14a/buster-performance/tree/d6d40828376923d56c7d855b63267002f6ba6cfd/docs/measurements/c-semantics-bytes-4961-2026-12-21).
+  code, and the three gadgets of [the ordered residue](#the-ordered-residue). The programs and their output, and 18
+  design oracles for scopes and pointer pairs, are in
+  [buster-performance](https://github.com/buster14a/buster-performance/tree/1ef3079329bc0042701de09ee448ad697011955f/docs/measurements/c-semantics-bytes-4961-2026-12-21).
 - **Not run:** the constraint lookup, the result rules, the constant-evaluation rounds and the lowering lookups. They
   are designs.
 - **No throughput is claimed.** [What this does not show](#what-this-does-not-show) has the measurements that argue
@@ -47,7 +48,8 @@ One row per expression node, in postfix order, as columns:
 | --- | --- | --- |
 | `kind` | 1 byte | the operator |
 | `cls` | 1 byte | the class in bits 5–0, lvalue in bit 6, integer constant expression in bit 7 |
-| `ty` | 4 bytes | the type id |
+| `ty` | 4 bytes | the type id, of the unqualified type |
+| `qual` | 1 byte | the type's own qualifiers: `const`, `volatile`, `restrict` |
 | `val` | 8 bytes | a constant's value, held as its type holds it: sign- or zero-extended to 64 bits |
 | `lhs`, `rhs` | 4 bytes each | the operands' rows |
 
@@ -77,12 +79,15 @@ common class is the one [below](#usual-arithmetic-conversions).
 ### Type table
 
 Pointers, arrays, functions, structures and unions are unbounded in number, so they are interned: a type id indexes
-columns `cls`, `qual` (a byte: `const`, `volatile`, `restrict`), `base` (the pointed-to, element or return type),
-`size` and `align`. Two properties are chosen:
+columns `cls`, `base` (the pointed-to, element or return type), `base_qual` (that type's qualifiers, a byte), `size`,
+`align` and `complete`. Three properties are chosen:
 
-- **Identity is equality.** Equal types have equal ids, so "the same type" is one `vpcmpeqd`. Compatibility is
-  equality except for arrays of unknown size and functions without a prototype; those pairs are found by their class
-  and compressed to a cold queue.
+- **An id names an unqualified type.** A type's own qualifiers travel beside its id: in a node's `qual` column, or
+  in the `base_qual` of a type derived from it. `int *` and `const int *` are two ids whose rows have the same `base`
+  and different `base_qual`; `int **` and `const int **` have different `base` ids.
+- **Identity is equality.** Equal unqualified types have equal ids, so "the same type but for its qualifiers" is one
+  `vpcmpeqd`. Compatibility is that equality except for arrays of unknown size and functions without a prototype;
+  those pairs are found by their class and compressed to a cold queue.
 - **The first 64 ids are the classes.** An arithmetic type's id is its class byte, so an arithmetic result's `ty` is
   `vpmovzxbd` of its `cls` and takes no table access.
 
@@ -154,11 +159,24 @@ bit     = vpermb(category_b, ONE_HOT)
 ok      = vptestmb(allowed, bit)
 ```
 
-Three masks refine `ok`. A null pointer constant (an integer constant expression of value 0, or one cast to
-`void *`) is a flag of the expression, not a class: it is accepted against any pointer where the group allows it.
-Two pointers to object types need compatible pointed-to types, `vpcmpeqd` on their gathered `base` ids, and, for
-assignment, the left pointed-to type must have every qualifier of the right one: `vptestnmb(qual_b, ~qual_a)`. Lanes
-that fail the equality but have array or function bases go to the cold queue.
+Four masks refine `ok`, and they are kept apart because the operators need different ones:
+
+- **Null pointer constants.** An integer constant expression of value 0, or one cast to `void *`, is a flag of the
+  expression, not a class: it is accepted against any pointer where the group allows it.
+- **Compatible pointed-to types.** Relational and equality operators, subtraction, assignment and the conditional
+  operator take pointers to qualified or unqualified versions of compatible types (6.5.8p2, 6.5.9p2, 6.5.6p3,
+  6.5.16.1p1, 6.5.15p3). The test therefore ignores the pointed-to types' own qualifiers: `vpcmpeqd` on the gathered
+  `base` ids, which name unqualified types. `int *` compares with `const int *`; `int **` does not compare with
+  `const int **`, whose `base` ids differ. Lanes that fail the equality but have array or function bases go to the
+  cold queue.
+- **Qualifiers, where the direction matters.** Assignment and what converts as if by it: the left pointed-to type
+  must have every qualifier of the right one, `vptestnmb(base_qual_b, ~base_qual_a)`. Comparison and subtraction have
+  no qualifier test, and the conditional operator's result takes the `or` of the two (6.5.15p6).
+- **Completeness.** Subtraction and pointer plus or minus an integer need a complete object type (6.5.6p2, p3), a
+  test of the base's `complete` column. Relational comparison does not: two pointers to one incomplete structure
+  type compare.
+
+Nine pointer pairs in the record's `oracles.py` fix these cases; clang and gcc agree on all of them.
 
 ### Result types
 
@@ -178,9 +196,18 @@ it, and for a source key `s` and a destination key `d`, each (log2 of the size i
 > an unsigned type. Otherwise the value is re-extended as the destination extends it: one `movsx` or `movzx` chosen
 > by `d` alone.
 
-Over the 64 pairs of 8-, 16-, 32- and 64-bit signed and unsigned types and 100,000 values a pair, the held bits
-change exactly when the rule says code is needed. A simpler rule, "any widening is free", is wrong: `signed char` to
-`unsigned short` widens and changes the held bits.
+The rule is about a pair of types, not a value: it says whether the re-extension can be left out for every value of
+the source type. `int` to `unsigned short` needs it although the value 1 already has the destination's form. The
+check compares two things with the compiler's own `(D)(S)v`, over the 64 ordered pairs of 8-, 16-, 32- and 64-bit
+signed and unsigned types and 100,000 values a pair:
+
+- **Pair-level eligibility.** The rule says no code exactly when no tested value's held bits change: 0 mismatches,
+  with 31 of the 64 pairs needing no code.
+- **Result bits.** After the pair's action (nothing, or the re-extension) the held bits are those of the converted
+  value, for every tested value: 0 mismatches.
+
+A simpler rule, "any widening is free", fails the first comparison: `signed char` to `unsigned short` widens and
+changes the held bits of every negative value.
 
 The other conversions are a byte from `vpermb(source_group << 3 | destination_group, CONVERT)` over eight groups:
 integers of at most 64 bits other than `unsigned long`, `unsigned long` (its conversions to and from floating types
@@ -288,21 +315,49 @@ depends on a chain as deep as the circuit.
 
 The ordered part is narrower than typedef visibility:
 
-> **Lemma.** Let a statement in a block begin with an identifier `A`, let its reading as a declaration declare `B`,
-> and let its reading as an expression read `B`'s token as a primary expression. In a valid program `B` is not a
-> typedef name from the statement to the end of the block, unless a later declaration says otherwise, whichever
-> reading holds.
+> **Lemma.** Let a block item, or the first clause of a `for`, begin with an identifier `A`, let its reading as a
+> declaration declare `B`, and let its reading as an expression read `B`'s token as a primary expression. In a valid
+> program `B` is not a typedef name from there to the end of the innermost scope that holds it, unless a later
+> declaration says otherwise, whichever reading holds.
 >
-> **Proof.** The declaration declares `B` as an object or function in the block, to its end. The expression needs
-> the visible `B` to be an object, a function or an enumeration constant (6.5.1p2), and that declaration is in this
-> block or one that encloses it. ∎
+> **Proof.** The declaration declares `B` as an object or function in that scope, to its end. The expression needs
+> the visible `B` to be an object, a function or an enumeration constant (6.5.1p2), and that declaration's scope is
+> this one or one that encloses it. ∎
 
 `A * B;` and `A (B);` are of that form, and `A B;` has no reading as an expression. Each is an event "`B` is not a
-type from here" that does not depend on what `A` is, and typedef visibility over such events and the `typedef`
-declarations is the last event for a name in the enclosing scopes: a sort by name and position and a scan within each
-name. Scopes themselves are a prefix sum of brace depth. A wrong reading is found afterwards as a mask (a declaration
-whose `A` is not a type, an expression whose `B` is one). At file scope there are no expression statements, so a
-leading identifier is a type.
+type from here to the end of this scope" that does not depend on what `A` is. A wrong reading is found afterwards as
+a mask (a declaration whose `A` is not a type, an expression whose `B` is one). At file scope there are no expression
+statements, so a leading identifier is a type.
+
+Typedef visibility over such events and the `typedef` declarations is, for a use, the latest event for its name
+whose scope is still open at the use. That needs the scopes themselves, and **brace depth is not a scope map**:
+
+```c
+typedef int T;
+
+void f(void)
+{
+    for (int T = 0; T < 1; ++T)
+        ;
+    T x;
+}
+```
+
+`T` is an object inside the loop and a type again after it, with no brace between. A selection or iteration
+statement is a block, and so is each of its substatements, braced or not (6.8.4p3, 6.8.5p5); a prototype's
+parameters have a scope of their own, and a function definition's share its body's (6.2.1p4). So:
+
+- **Scope events.** An entry and an exit for each compound statement, each selection and iteration statement and
+  each of their substatements, each prototype and each function definition. The events nest, and an entry carries
+  the identity of the scope it opens. Where an unbraced statement ends comes from the statement parse, which this
+  document does not derive.
+- **Resolution by scope identity.** A declaring event holds from its position to the exit of the scope it was made
+  in. For each name, the events and the uses are sorted by position; an event opens an interval that its scope's
+  exit closes; the intervals of one name nest because scopes do; and a use takes the innermost interval that holds
+  it, a nearest smaller value over interval depth within the name. An event of a scope that has closed is thereby
+  skipped, which a "last event before the use" scan would not do.
+
+The loop above and eight more scopes that no brace delimits are oracles in the record's `oracles.py`.
 
 - **Ordered unit:** a statement that begins with an identifier and whose expression reading has the declared name
   inside a type name, as the gadget's cast does. The schedule is the scan with those statements as "no event", then
@@ -335,8 +390,8 @@ depth of real programs, which is a census ([below](#what-this-does-not-show)).
 
 | Operation | Form |
 | --- | --- |
-| Scopes | prefix sum of brace depth; the enclosing scope is a nearest smaller value |
-| Looking up a name | the last declaration for (name, scope): a sort and a segmented scan |
+| Scopes | nested entry and exit events of blocks, selection and iteration statements, prototypes and function definitions; the enclosing scope is a nearest smaller value over event depth |
+| Looking up a name | per name, declarations and uses sorted by position; the innermost open declaration is a nearest smaller value |
 | Interning types and strings | sort and deduplicate; ids by first occurrence |
 | Structure layout | a scan whose summary is a table from the offset modulo the largest alignment to the bytes added |
 | Labels, `goto` and `case` | sort and match |
@@ -372,5 +427,6 @@ depth, not an order in the sense above:
   run: the mispredicts at the conversion branches of the body loop with the entropy of the operand classes given the
   operator (a lookup removes only what the branch predictor does not already get), and the number of statements of
   the second ordered form in `sqlite3.c` and the RAD Debugger units, expected to be near zero.
-- **The parts not covered:** initializers with brace elision and designators, variable-length arrays, `_Atomic`,
-  the composite type's slow path and GNU extensions.
+- **The parts not covered:** where an unbraced statement ends (the statement parse that the scope events need),
+  initializers with brace elision and designators, variable-length arrays, `_Atomic`, the composite type's slow path
+  and GNU extensions.
