@@ -189,6 +189,8 @@ without `-g`, and fails if any does not build ([CI guide](ci.md#clang-static-ana
 it runs none of them. It compiles `buster-wf-cc` as `wf_gates` does, object then link, and fails if `nm -u` of the
 object names a glibc function outside `tools/wavefront/wf_cc_glibc.allow` ([below](#start-up-a-compile-ends-before-glibc-starts-4961)),
 and its analysis covers `wf_cc.c` and `wf_driver.c` with the flags above (#5465).
+The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
+`-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
 and `wf_bench` for `znver5` alongside the Release compiler and `buster-ld` on
 the 9700X; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
@@ -1086,12 +1088,15 @@ clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o build/wf_memtra
 build/wf_memtrace --pin /path/to/pinkit --lean build/buster-wf-cc --out /dev/shm/trace/sqlite3 -- \
     -c -w -I"$corpus/sqlite" "$corpus/sqlite/sqlite3.c" -o /dev/shm/trace/sqlite3.o > sqlite3.report.tsv
 build/wf_memtrace --report /dev/shm/trace/sqlite3 --top 60 --all-rows
+build/wf_memtrace --self-test
 ```
 
 Everything after `--` is the compile's own command line. The first command traces it and prints the report; `--report`
 prints the report of an existing trace again (other `--top`, `--all-rows`, `--src-bytes N`). `--work DIR` (default
 `build/wf_memtrace_work`) takes the builds, `--clang`, `--gdb` and `--host-flags` (default `-march=znver5`) select the
-toolchain. An unknown option fails.
+toolchain. An unknown option fails. `--self-test` runs the report on a made-up trace and checks its figures and its
+refusals; it needs no Pin, and CI's `Clang Static Analyzer` job runs it and compiles the stage-marked driver
+(`-fsyntax-only`), so an engine rename the tracer depends on fails there.
 
 **What it needs.** An Intel Pin kit outside the repository (`--pin` or `PIN_ROOT`: the directory that holds `pin` and
 `source/tools/Config`), `g++` and `make` for the kit's makefiles, and `gdb` and `nm` for the engine's layout. The
@@ -1132,6 +1137,11 @@ before the first mark. The raw files stay beside the report as `PREFIX.*`: `.lin
 `tools/wavefront/wf_memtrace.h`), `.pages`, `.stages` (size histograms and line splits), `.rtns` and `.rtnkinds` (by
 routine), `.kinds`, `.sys`, `.maps`, `.smaps`, `.slots`, and the layout it was read with (`.engine_layout`,
 `.tile_layout`, `.nm`).
+
+**A partial trace is refused.** The Pin tool checks every open, write and close, and writes `PREFIX.manifest` (each
+file with its size in bytes, then `end COUNT`) last and only when all succeeded; the harness adds the layout files it
+wrote. Every report, `--report` included, first checks each listed file's size and that the manifest lists all it
+reads, so a trace cut short by a full disk or copied in part fails instead of understating the traffic.
 
 **Limits.** One process, user mode only; the kernel's work appears as page counts and copy sizes. The ELF stage depends
 on the output file: an existing object of 64 KiB or more is reused in place (see

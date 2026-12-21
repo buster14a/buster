@@ -9,10 +9,16 @@
 //   clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_memtrace.c -o build/wf_memtrace
 //   build/wf_memtrace --pin PIN_KIT [options] -- BUSTER-WF-CC-ARGUMENTS...
 //   build/wf_memtrace --report PREFIX [--top N] [--all-rows] [--src-bytes N]
+//   build/wf_memtrace --self-test
 //
-// Layout map: wfm_run (child processes), wfm_build and wfm_trace (the driver, the Pin tool, the slots and the run),
+// Layout map: wfm_run (child processes), wfm_read_manifest and wfm_write_manifest (a trace's files and their sizes),
 // wfm_name_buffers (mappings, static symbols, engine and tile fields, the buffers behind the engine's pointers),
-// wfm_load_lines and wfm_load_pages (the trace), wfm_print_* (the report's sections), wfm_report, main.
+// wfm_load_lines and wfm_load_pages (the trace), wfm_print_* (the report's sections), wfm_report, wfm_build_* and
+// wfm_trace (the driver, the Pin tool, the slots and the run), wfm_self_test (the reader on a made-up trace, no Pin),
+// main.
+//
+// A report is only as whole as its trace: PREFIX.manifest lists every file the report reads with its size, the Pin
+// tool writes it last and only when all its writes succeeded, and the report refuses a trace whose files differ.
 //
 // A buffer's name is the most specific of: a field of the static WfEngine or of a tile (gdb's `ptype /o`), a static
 // symbol (nm), the range behind an engine pointer (read at exit by the Pin tool), a mapping (/proc/self/maps).
@@ -36,6 +42,8 @@
 #define BUSTER_WFM_MAX_MAPPINGS 512u
 #define BUSTER_WFM_MAX_ARGUMENTS 4096u
 #define BUSTER_WFM_PATH 4096u
+#define BUSTER_WFM_MAX_FILES 32u
+#define BUSTER_WFM_SUFFIX 32u
 
 typedef struct WfmRange WfmRange;
 struct WfmRange
@@ -84,6 +92,14 @@ struct WfmMapping
     uint64_t start;
     uint64_t end;
     uint32_t kind;
+};
+
+// PREFIX.manifest: the suffixes of a trace's files, each checked against its recorded size when read.
+typedef struct WfmManifest WfmManifest;
+struct WfmManifest
+{
+    char suffixes[BUSTER_WFM_MAX_FILES][BUSTER_WFM_SUFFIX];
+    uint32_t count;
 };
 
 typedef struct WfmOptions WfmOptions;
@@ -179,8 +195,8 @@ static bool wfm_is_directory(const char* path)
 }
 
 // Runs argv to its end and gives its exit status (127 when it could not start, 128 + signal when it was killed);
-// stdout_path, if any, takes its standard output.
-static int wfm_run(char* const* argv, const char* stdout_path)
+// stdout_path and stderr_path, if any, take its standard output and error.
+static int wfm_run(char* const* argv, const char* stdout_path, const char* stderr_path)
 {
     int result = 127;
     fflush(stdout);
@@ -192,6 +208,14 @@ static int wfm_run(char* const* argv, const char* stdout_path)
         {
             const int fd = open(stdout_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0)
+            {
+                _exit(127);
+            }
+        }
+        if (stderr_path != NULL)
+        {
+            const int fd = open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0 || dup2(fd, STDERR_FILENO) < 0)
             {
                 _exit(127);
             }
@@ -212,10 +236,109 @@ static int wfm_run(char* const* argv, const char* stdout_path)
 
 static void wfm_run_or_fail(char* const* argv, const char* stdout_path, const char* what)
 {
-    const int status = wfm_run(argv, stdout_path);
+    const int status = wfm_run(argv, stdout_path, NULL);
     if (status != 0)
     {
         wfm_fail("%s failed with status %d (%s)", what, status, argv[0]);
+    }
+}
+
+// --- the manifest ---
+
+// The size of PREFIX's file with this suffix, or -1 when there is none.
+static int64_t wfm_file_size(const char* prefix, const char* suffix)
+{
+    char path[BUSTER_WFM_PATH];
+    struct stat status;
+    wfm_format(path, sizeof(path), "%s%s", prefix, suffix);
+    return stat(path, &status) == 0 && S_ISREG(status.st_mode) ? (int64_t)status.st_size : -1;
+}
+
+static bool wfm_manifest_has(const WfmManifest* manifest, const char* suffix)
+{
+    bool result = false;
+    for (uint32_t i = 0u; i < manifest->count; i += 1u)
+    {
+        result = result || strcmp(manifest->suffixes[i], suffix) == 0;
+    }
+    return result;
+}
+
+static void wfm_manifest_add(WfmManifest* manifest, const char* suffix)
+{
+    if (!wfm_manifest_has(manifest, suffix))
+    {
+        if (manifest->count == BUSTER_WFM_MAX_FILES)
+        {
+            wfm_fail("a manifest of more than %u files", BUSTER_WFM_MAX_FILES);
+        }
+        wfm_format(manifest->suffixes[manifest->count], BUSTER_WFM_SUFFIX, "%s", suffix);
+        manifest->count += 1u;
+    }
+}
+
+// Reads PREFIX.manifest ("SUFFIX BYTES" a file, then "end COUNT") and fails unless every file it lists is there at
+// its recorded size: a trace cut short, copied in part or changed since gives a report that understates the traffic.
+static void wfm_read_manifest(const char* prefix, WfmManifest* manifest)
+{
+    char line[256];
+    bool ended = false;
+    manifest->count = 0u;
+    FILE* const file = wfm_open(prefix, ".manifest", "r", false);
+    if (file == NULL)
+    {
+        wfm_fail("%s.manifest is missing: the trace did not finish, or only part of it was copied", prefix);
+    }
+    while (fgets(line, sizeof(line), file) != NULL)
+    {
+        char suffix[BUSTER_WFM_SUFFIX];
+        unsigned long long size = 0u;
+        if (ended || sscanf(line, "%31s %llu", suffix, &size) != 2)
+        {
+            wfm_fail("%s.manifest is malformed at: %s", prefix, line);
+        }
+        if (strcmp(suffix, "end") == 0)
+        {
+            ended = size == manifest->count;
+            if (!ended)
+            {
+                wfm_fail("%s.manifest lists %u files where its end line says %llu", prefix, manifest->count, size);
+            }
+        }
+        else
+        {
+            const int64_t actual = wfm_file_size(prefix, suffix);
+            if (actual != (int64_t)size)
+            {
+                wfm_fail("%s%s holds %lld bytes where its manifest says %llu: the trace is truncated or was changed", prefix, suffix, (long long)actual, size);
+            }
+            wfm_manifest_add(manifest, suffix);
+        }
+    }
+    fclose(file);
+    if (!ended)
+    {
+        wfm_fail("%s.manifest has no end line: the trace did not finish", prefix);
+    }
+}
+
+static void wfm_write_manifest(const char* prefix, const WfmManifest* manifest)
+{
+    FILE* const file = wfm_open(prefix, ".manifest", "w", true);
+    for (uint32_t i = 0u; i < manifest->count; i += 1u)
+    {
+        const int64_t size = wfm_file_size(prefix, manifest->suffixes[i]);
+        if (size < 0)
+        {
+            wfm_fail("%s%s is missing", prefix, manifest->suffixes[i]);
+        }
+        fprintf(file, "%s %lld\n", manifest->suffixes[i], (long long)size);
+    }
+    fprintf(file, "end %u\n", manifest->count);
+    const bool failed = ferror(file) != 0;
+    if (fclose(file) != 0 || failed)
+    {
+        wfm_fail("cannot write %s.manifest", prefix);
     }
 }
 
@@ -683,7 +806,12 @@ static void wfm_load_lines(const char* prefix)
 {
     FILE* const file = wfm_open(prefix, ".lines", "rb", true);
     fseek(file, 0, SEEK_END);
-    const size_t count = (size_t)ftell(file) / sizeof(WfMemtraceLine);
+    const long size = ftell(file);
+    if (size < 0 || (size_t)size % sizeof(WfMemtraceLine) != 0u)
+    {
+        wfm_fail("%s.lines is not a whole number of %zu-byte records", prefix, sizeof(WfMemtraceLine));
+    }
+    const size_t count = (size_t)size / sizeof(WfMemtraceLine);
     fseek(file, 0, SEEK_SET);
     WfMemtraceLine* const lines = malloc((count + 1u) * sizeof(WfMemtraceLine));
     if (lines == NULL || fread(lines, sizeof(WfMemtraceLine), count, file) != count)
@@ -1064,8 +1192,53 @@ static void wfm_print_control(const char* prefix)
     }
 }
 
+// The trace must hold stage marks, each read as the stage the engine then stored (wf_memtrace.cpp's on_stage_done).
+static void wfm_check_marks(const char* prefix)
+{
+    unsigned long long transitions = 0u;
+    unsigned long long mismatches = 0u;
+    char line[256] = "";
+    FILE* const file = wfm_open(prefix, ".stages", "r", true);
+    const bool read = fgets(line, sizeof(line), file) != NULL && sscanf(line, "# transitions %llu mismatches %llu", &transitions, &mismatches) == 2;
+    fclose(file);
+    if (!read || transitions == 0u)
+    {
+        wfm_fail("%s.stages has no stage marks: the driver ran without its trace hooks", prefix);
+    }
+    if (mismatches != 0u)
+    {
+        wfm_fail("%llu of %llu stage marks were misread: wf_perf_switch_cold no longer takes the stage in its first argument register (update wf_memtrace.cpp's on_stage)", mismatches, transitions);
+    }
+    fprintf(stderr, "wf_memtrace: %s: %llu stage marks, each read as the engine stored it\n", prefix, transitions);
+}
+
+// The files a report reads: each must be in the trace's manifest, at its recorded size.
+static const char* const wfm_report_files[] = {
+    ".lines",
+    ".pages",
+    ".stages",
+    ".kinds",
+    ".sys",
+    ".maps",
+    ".smaps",
+    ".slots",
+    ".engine_layout",
+    ".tile_layout",
+    ".nm",
+};
+
 static void wfm_report(const char* prefix, const WfmOptions* options)
 {
+    static WfmManifest manifest;
+    wfm_read_manifest(prefix, &manifest);
+    for (size_t i = 0u; i < sizeof(wfm_report_files) / sizeof(wfm_report_files[0]); i += 1u)
+    {
+        if (!wfm_manifest_has(&manifest, wfm_report_files[i]))
+        {
+            wfm_fail("%s.manifest does not list %s", prefix, wfm_report_files[i]);
+        }
+    }
+    wfm_check_marks(prefix);
     const double src_bytes = options->src_bytes > 0.0 ? options->src_bytes : wfm_source_bytes(prefix);
     wfm_name_buffers(prefix);
     wfm_load_lines(prefix);
@@ -1275,26 +1448,6 @@ static void wfm_write_slots(const WfmOptions* options, uint64_t* src_slot, uint6
     }
 }
 
-// The trace must hold stage marks, each read as the stage the engine then stored (wf_memtrace.cpp's on_stage_done).
-static void wfm_check_marks(const char* prefix)
-{
-    unsigned long long transitions = 0u;
-    unsigned long long mismatches = 0u;
-    char line[256] = "";
-    FILE* const file = wfm_open(prefix, ".stages", "r", true);
-    const bool read = fgets(line, sizeof(line), file) != NULL && sscanf(line, "# transitions %llu mismatches %llu", &transitions, &mismatches) == 2;
-    fclose(file);
-    if (!read || transitions == 0u)
-    {
-        wfm_fail("%s.stages has no stage marks: the driver ran without its trace hooks", prefix);
-    }
-    if (mismatches != 0u)
-    {
-        wfm_fail("%llu of %llu stage marks were misread: wf_perf_switch_cold no longer takes the stage in its first argument register (update wf_memtrace.cpp's on_stage)", mismatches, transitions);
-    }
-    fprintf(stderr, "wf_memtrace: %llu stage marks, each read as the engine stored it\n", transitions);
-}
-
 // The compile's -o operand, or NULL.
 static const char* wfm_output_path(const WfmOptions* options)
 {
@@ -1371,6 +1524,8 @@ static void wfm_check_lean(const WfmOptions* options)
 static void wfm_trace(const WfmOptions* options)
 {
     static char* argv[BUSTER_WFM_MAX_ARGUMENTS];
+    static WfmManifest manifest;
+    char manifest_path[BUSTER_WFM_PATH];
     char driver[BUSTER_WFM_PATH];
     char pin[BUSTER_WFM_PATH];
     char tool[BUSTER_WFM_PATH];
@@ -1428,18 +1583,258 @@ static void wfm_trace(const WfmOptions* options)
     {
         count = wfm_push(argv, count, options->compile[i]);
     }
+    // A manifest left by an earlier trace of this prefix must not vouch for this one's files.
+    wfm_format(manifest_path, sizeof(manifest_path), "%s.manifest", options->prefix);
+    (void)unlink(manifest_path);
     wfm_run_or_fail(argv, NULL, "the traced compile");
-    wfm_check_marks(options->prefix);
+    // The Pin tool's manifest covers its own files; the layout the harness wrote beside them joins it.
+    wfm_read_manifest(options->prefix, &manifest);
+    wfm_manifest_add(&manifest, ".engine_layout");
+    wfm_manifest_add(&manifest, ".tile_layout");
+    wfm_manifest_add(&manifest, ".nm");
+    wfm_manifest_add(&manifest, ".slotspec");
+    wfm_write_manifest(options->prefix, &manifest);
     if (options->lean != NULL)
     {
         wfm_check_lean(options);
     }
 }
 
+// --- the self-test: the reader on a made-up trace, without Pin ---
+
+static void wfm_write_text(const char* prefix, const char* suffix, const char* text)
+{
+    FILE* const file = wfm_open(prefix, suffix, "w", true);
+    fputs(text, file);
+    if (fclose(file) != 0)
+    {
+        wfm_fail("cannot write %s%s", prefix, suffix);
+    }
+}
+
+// The fixture's files, .lines last.
+static const char* const wfm_self_test_files[] = {
+    ".nm",
+    ".engine_layout",
+    ".tile_layout",
+    ".slots",
+    ".maps",
+    ".smaps",
+    ".sys",
+    ".pages",
+    ".stages",
+    ".kinds",
+    ".lines",
+};
+#define BUSTER_WFM_SELF_TEST_FILES (sizeof(wfm_self_test_files) / sizeof(wfm_self_test_files[0]))
+
+// The manifest of the fixture's first count files as they now are.
+static void wfm_self_test_manifest(const char* prefix, size_t count)
+{
+    static WfmManifest manifest;
+    manifest.count = 0u;
+    for (size_t i = 0u; i < count; i += 1u)
+    {
+        wfm_manifest_add(&manifest, wfm_self_test_files[i]);
+    }
+    wfm_write_manifest(prefix, &manifest);
+}
+
+// A made-up trace of five records: an engine at 0x600000 whose tile is at 0x10000000 and whose source arena is at
+// 0x20000000, a stack, 1,000 bytes of source read, one stage mark and a 512-byte write.
+static void wfm_self_test_fixture(const char* prefix)
+{
+    const WfMemtraceLine lines[] = {
+        { .key = (UINT64_C(0x20000000) >> 6) << 4 | 1u, .load_bytes = 128u, .read_mask = ~UINT64_C(0), .loads = 2u, .l1_fills = 1u },
+        { .key = (UINT64_C(0x20000000) >> 6) << 4 | 3u, .load_bytes = 64u, .read_mask = ~UINT64_C(0), .loads = 1u },
+        { .key = (UINT64_C(0x600040) >> 6) << 4 | 7u, .store_bytes = 64u, .write_mask = ~UINT64_C(0), .stores = 1u },
+        { .key = (UINT64_C(0x10000040) >> 6) << 4 | 3u, .store_bytes = 32u, .write_mask = UINT64_C(0xffffffff), .stores = 4u },
+        { .key = (UINT64_C(0x7ffd1000) >> 6) << 4 | 6u, .load_bytes = 8u, .store_bytes = 8u, .read_mask = 0xffu, .write_mask = 0xffu, .loads = 1u, .stores = 1u },
+    };
+    wfm_write_text(prefix, ".nm", "0000000000600000 0000000000002000 b eng\n0000000000500000 0000000000001000 r wf_table\n");
+    wfm_write_text(prefix, ".engine_layout", "/* offset      |    size */  type = struct WfEngine {\n"
+                                             "/*      0      |       8 */    WfTile *tile;\n"
+                                             "/*      8      |       8 */    uint8_t *src_arena;\n"
+                                             "/*     16      |       8 */    uint64_t src_arena_cap;\n"
+                                             "/*     64      |    4096 */    uint64_t mops[512];\n"
+                                             "\n"
+                                             "                               /* total size (bytes): 8192 */\n"
+                                             "                             }\n");
+    wfm_write_text(prefix, ".tile_layout", "/* offset      |    size */  type = struct WfTile {\n"
+                                           "/*      0      |       4 */    uint32_t count;\n"
+                                           "/*     64      |     128 */    uint32_t data_buf0[32];\n"
+                                           "\n"
+                                           "                               /* total size (bytes): 4096 */\n"
+                                           "                             }\n");
+    wfm_write_text(prefix, ".slots", "tile 600000 10000000\nsrc_arena 600008 20000000\n");
+    wfm_write_text(prefix, ".maps", "00400000-00700000 r-xp 00000000 08:01 1 /x/buster-wf-cc-marks\n"
+                                    "10000000-10100000 rw-p 00000000 00:00 0 \n"
+                                    "20000000-20100000 rw-p 00000000 00:00 0 \n"
+                                    "7ffd0000-7ffe0000 rw-p 00000000 00:00 0 [stack]\n");
+    wfm_write_text(prefix, ".smaps", "10000000-10100000 rw-p 00000000 00:00 0 \n"
+                                     "Rss:                  64 kB\n"
+                                     "AnonHugePages:         0 kB\n"
+                                     "Private_Dirty:        64 kB\n"
+                                     "VmFlags: rd wr\n");
+    wfm_write_text(prefix, ".sys", "9 9 0 100000 3 22 ffffffffffffffff 0 10000000\n"
+                                   "0 0 3 20000000 1000 0 0 0 3e8\n"
+                                   "1 0 4 7ffd0000 18 0 0 0 18\n"
+                                   "8 1 5 0 200 0 0 0 200\n");
+    wfm_write_text(prefix, ".pages", "20000000 1 0\n10000000 3 1\n");
+    wfm_write_text(prefix, ".stages", "# transitions 2 mismatches 0\n# stage ins\n1 5000 2 128 0 0\n3 300 1 64 4 32\n6 700 1 8 1 8\n7 100 0 0 1 64\n");
+    wfm_write_text(prefix, ".kinds", "# stage direct_calls indirect_calls rets pushes pops\n6 10 0 10 30 28\n");
+    FILE* const file = wfm_open(prefix, ".lines", "wb", true);
+    fwrite(lines, sizeof(lines[0]), sizeof(lines) / sizeof(lines[0]), file);
+    if (fclose(file) != 0)
+    {
+        wfm_fail("cannot write %s.lines", prefix);
+    }
+    wfm_self_test_manifest(prefix, BUSTER_WFM_SELF_TEST_FILES);
+}
+
+// Runs this program's --report on the fixture; the report goes to PREFIX.report.
+static int wfm_self_test_report(const char* self, const char* prefix)
+{
+    char report[BUSTER_WFM_PATH];
+    char errors[BUSTER_WFM_PATH];
+    char* const argv[] = {
+        (char*)self,
+        "--report",
+        (char*)prefix,
+        NULL,
+    };
+    wfm_format(report, sizeof(report), "%s.report", prefix);
+    wfm_format(errors, sizeof(errors), "%s.errors", prefix);
+    return wfm_run(argv, report, errors);
+}
+
+static void wfm_self_test_expect(const char* report, const char* row)
+{
+    if (strstr(report, row) == NULL)
+    {
+        wfm_fail("self-test: the report lacks the row: %s", row);
+    }
+}
+
+// The report must refuse the fixture as it now is, and for this reason.
+static void wfm_self_test_reject(const char* self, const char* prefix, const char* what, const char* reason)
+{
+    static char errors[4096];
+    if (wfm_self_test_report(self, prefix) == 0)
+    {
+        wfm_fail("self-test: the report accepted %s", what);
+    }
+    FILE* const file = wfm_open(prefix, ".errors", "rb", true);
+    const size_t length = fread(errors, 1, sizeof(errors) - 1u, file);
+    fclose(file);
+    errors[length] = '\0';
+    if (strstr(errors, reason) == NULL)
+    {
+        wfm_fail("self-test: the report refused %s, but not because \"%s\": %s", what, reason, errors);
+    }
+}
+
+static void wfm_self_test(void)
+{
+    static const char* const rows[] = {
+        "## by stage (per source byte = / 1000)\n",
+        "\nLEX\t2\t128\t0\t0\t0.128\t0.000\t64\t0\t1\t0\t1\t1\t",
+        "\nPP\t1\t64\t4\t32\t0.064\t0.032\t64\t32\t1\t1\t2\t1\t",
+        "\nFUNC_BODY\t1\t8\t1\t8\t0.008\t0.008\t8\t8\t1\t1\t1\t0\t",
+        "\nENCODE\t0\t0\t1\t64\t0.000\t0.064\t0\t64\t0\t1\t1\t0\t",
+        "\nTOTAL\t4\t200\t6\t104\t0.200\t0.104\t72\t104\t2\t3\t4\t2\t",
+        "\n->src_arena\t192\t0\t0.192\t0.000\t64\t0\t1\t0\t1\t3.00\t",
+        "\neng.mops\t0\t64\t0.000\t0.064\t0\t64\t0\t1\t0\t",
+        "\ntile.data_buf0\t0\t32\t0.000\t0.032\t0\t32\t0\t1\t0\t0.00\t1.00\t2.00\t",
+        "\n[stack]\t8\t8\t0.008\t0.008\t8\t8\t1\t1\t0\t",
+        "\nPP\ttile.data_buf0\t0\t32\t",
+        "\n4 KiB anonymous pages given zeroed\t65536\t65.536\n",
+        "\nread() copies (1 calls)\t1000\t1.000\n",
+        "\nwrite() copies\t512\t0.512\n",
+        "\nstage-marker reads excluded\t24\t0\n",
+        "\nFUNC_BODY\t700\t10\t0\t10\t30\t28\n",
+        "\nTOTAL\t6100\t10\t0\t10\t30\t28\n",
+    };
+    static const char* const others[] = {
+        ".manifest",
+        ".report",
+        ".errors",
+    };
+    static char report[65536];
+    char self[BUSTER_WFM_PATH];
+    char directory[BUSTER_WFM_PATH];
+    char prefix[BUSTER_WFM_PATH];
+    char path[BUSTER_WFM_PATH];
+    const char* const temporary = getenv("TMPDIR");
+    const ssize_t self_length = readlink("/proc/self/exe", self, sizeof(self) - 1u);
+    wfm_format(directory, sizeof(directory), "%s/wf_memtrace.XXXXXX", temporary != NULL ? temporary : "/tmp");
+    if (self_length <= 0 || mkdtemp(directory) == NULL)
+    {
+        wfm_fail("self-test: cannot find this program or make %s", directory);
+    }
+    self[self_length] = '\0';
+    wfm_format(prefix, sizeof(prefix), "%s/t", directory);
+
+    // 1. A whole trace reports, with every figure of the fixture.
+    wfm_self_test_fixture(prefix);
+    if (wfm_self_test_report(self, prefix) != 0)
+    {
+        wfm_fail("self-test: the report of a whole trace failed; see %s.errors", prefix);
+    }
+    FILE* const file = wfm_open(prefix, ".report", "rb", true);
+    const size_t length = fread(report, 1, sizeof(report) - 1u, file);
+    fclose(file);
+    report[length] = '\0';
+    for (size_t i = 0u; i < sizeof(rows) / sizeof(rows[0]); i += 1u)
+    {
+        wfm_self_test_expect(report, rows[i]);
+    }
+
+    // 2. A trace cut short, in its records or in its text, is refused; so is one without a manifest.
+    wfm_format(path, sizeof(path), "%s.lines", prefix);
+    if (truncate(path, (off_t)(4u * sizeof(WfMemtraceLine))) != 0)
+    {
+        wfm_fail("self-test: cannot truncate %s", path);
+    }
+    wfm_self_test_reject(self, prefix, "a .lines file one record short", ".lines holds 256 bytes where its manifest says 320");
+    wfm_self_test_fixture(prefix);
+    wfm_format(path, sizeof(path), "%s.sys", prefix);
+    if (truncate(path, 40) != 0)
+    {
+        wfm_fail("self-test: cannot truncate %s", path);
+    }
+    wfm_self_test_reject(self, prefix, "a truncated .sys file", ".sys holds 40 bytes where its manifest says");
+    wfm_self_test_fixture(prefix);
+    wfm_format(path, sizeof(path), "%s.manifest", prefix);
+    if (unlink(path) != 0)
+    {
+        wfm_fail("self-test: cannot remove %s", path);
+    }
+    wfm_self_test_reject(self, prefix, "a trace without a manifest", ".manifest is missing");
+
+    // 3. A manifest that leaves a file out is refused, and so is a trace whose stage marks were misread.
+    wfm_self_test_fixture(prefix);
+    wfm_self_test_manifest(prefix, BUSTER_WFM_SELF_TEST_FILES - 1u);
+    wfm_self_test_reject(self, prefix, "a manifest that does not list .lines", ".manifest does not list .lines");
+    wfm_self_test_fixture(prefix);
+    wfm_write_text(prefix, ".stages", "# transitions 2 mismatches 1\n1 5000\n");
+    wfm_self_test_manifest(prefix, BUSTER_WFM_SELF_TEST_FILES);
+    wfm_self_test_reject(self, prefix, "a trace with a misread stage mark", "1 of 2 stage marks were misread");
+
+    for (size_t i = 0u; i < BUSTER_WFM_SELF_TEST_FILES + sizeof(others) / sizeof(others[0]); i += 1u)
+    {
+        wfm_format(path, sizeof(path), "%s%s", prefix, i < BUSTER_WFM_SELF_TEST_FILES ? wfm_self_test_files[i] : others[i - BUSTER_WFM_SELF_TEST_FILES]);
+        (void)unlink(path);
+    }
+    (void)rmdir(directory);
+    printf("wf_memtrace: self-test passed (%zu report rows, 5 refusals)\n", sizeof(rows) / sizeof(rows[0]));
+}
+
 static void wfm_usage(void)
 {
     fprintf(stderr, "usage: wf_memtrace --pin PIN_KIT [options] -- BUSTER-WF-CC-ARGUMENTS...\n"
                     "       wf_memtrace --report PREFIX [--top N] [--all-rows] [--src-bytes N]\n"
+                    "       wf_memtrace --self-test\n"
                     "  --pin DIR          Intel Pin kit (holds pin and source/tools/Config); default $PIN_ROOT\n"
                     "  --out PREFIX       the trace's files, PREFIX.* (default build/wf_memtrace_work/trace)\n"
                     "  --work DIR         where the stage-marked driver and the Pin tool are built (default build/wf_memtrace_work)\n"
@@ -1450,13 +1845,15 @@ static void wfm_usage(void)
                     "  --top N            rows of the buffer table (default 40)\n"
                     "  --all-rows         every stage x buffer entry\n"
                     "  --src-bytes N      the divisor, in place of the source bytes the system calls show\n"
-                    "  --report PREFIX    print the report of an existing trace again\n");
+                    "  --report PREFIX    print the report of an existing trace again; a trace cut short is refused\n"
+                    "  --self-test        check the report on a made-up trace, without Pin\n");
 }
 
 int main(int argc, char** argv)
 {
     int result = 0;
     bool bad = false;
+    bool self_test = false;
     WfmOptions options = {
         .pin = getenv("PIN_ROOT"),
         .prefix = "build/wf_memtrace_work/trace",
@@ -1480,6 +1877,10 @@ int main(int argc, char** argv)
         else if (strcmp(argument, "--all-rows") == 0)
         {
             options.all_rows = true;
+        }
+        else if (strcmp(argument, "--self-test") == 0)
+        {
+            self_test = true;
         }
         else if (strcmp(argument, "--top") == 0 && value != NULL)
         {
@@ -1514,11 +1915,15 @@ int main(int argc, char** argv)
         }
         i += 1;
     }
-    if (!bad && options.report != NULL && options.compile == NULL)
+    if (!bad && self_test && argc == 2)
+    {
+        wfm_self_test();
+    }
+    else if (!bad && !self_test && options.report != NULL && options.compile == NULL)
     {
         wfm_report(options.report, &options);
     }
-    else if (!bad && options.report == NULL && options.compile_count > 0 && options.pin != NULL)
+    else if (!bad && !self_test && options.report == NULL && options.compile_count > 0 && options.pin != NULL)
     {
         wfm_trace(&options);
         wfm_report(options.prefix, &options);

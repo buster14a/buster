@@ -18,6 +18,8 @@
 //   PREFIX.sys       text: system calls (stage nr args ret)
 //   PREFIX.maps / PREFIX.smaps  copies of /proc/self/maps and smaps at exit
 //   PREFIX.slots     text: name address value, the 8 bytes at each address the -slots file names, read at exit
+//   PREFIX.manifest  text: each file above with its size in bytes, then "end COUNT"; written last, and only when
+//                    every open, write and close above succeeded, so the harness can refuse a partial trace
 #include "pin.H"
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +27,7 @@
 #include "wf_memtrace.h"
 
 #define BUSTER_WF_MEMTRACE_MAX_ROUTINES 16384u
+#define BUSTER_WF_MEMTRACE_MAX_OUTPUTS 16u
 
 typedef WfMemtraceLine Rec;
 
@@ -580,10 +583,53 @@ static VOID on_sys_exit(THREADID tid, CONTEXT* ctx, SYSCALL_STANDARD std, VOID* 
             (unsigned long)g_sys_arg[2], (unsigned long)g_sys_arg[3], (unsigned long)g_sys_arg[4], (unsigned long)g_sys_arg[5], (unsigned long)ret);
 }
 
-static void copy_file(const char* from, const std::string& to)
+// The outputs written so far, for the manifest, and the opens, writes and closes that failed.
+static const char* g_out_suffix[BUSTER_WF_MEMTRACE_MAX_OUTPUTS];
+static UINT64 g_out_size[BUSTER_WF_MEMTRACE_MAX_OUTPUTS];
+static UINT32 g_out_count;
+static UINT32 g_out_errors;
+
+static FILE* out_open(const std::string& prefix, const char* suffix, const char* mode)
+{
+    FILE* const f = fopen((prefix + suffix).c_str(), mode);
+    if (f == NULL)
+    {
+        fprintf(stderr, "wf_memtrace: cannot write %s%s\n", prefix.c_str(), suffix);
+        g_out_errors += 1u;
+    }
+    return f;
+}
+
+// Closes an output and notes its size. A short write shows as the stream's error or as the close's (the flush).
+static void out_close(FILE* f, const char* suffix)
+{
+    if (f != NULL)
+    {
+        const long size = ftell(f);
+        const bool failed = ferror(f) != 0 || size < 0;
+        if (fclose(f) != 0 || failed || g_out_count == BUSTER_WF_MEMTRACE_MAX_OUTPUTS)
+        {
+            fprintf(stderr, "wf_memtrace: writing the trace's %s failed\n", suffix);
+            g_out_errors += 1u;
+        }
+        else
+        {
+            g_out_suffix[g_out_count] = suffix;
+            g_out_size[g_out_count] = (UINT64)size;
+            g_out_count += 1u;
+        }
+    }
+}
+
+static void copy_file(const char* from, const std::string& prefix, const char* suffix)
 {
     FILE* const in = fopen(from, "r");
-    FILE* const out = fopen(to.c_str(), "w");
+    FILE* const out = out_open(prefix, suffix, "w");
+    if (in == NULL)
+    {
+        fprintf(stderr, "wf_memtrace: cannot read %s\n", from);
+        g_out_errors += 1u;
+    }
     if (in != NULL && out != NULL)
     {
         char buf[65536];
@@ -597,10 +643,7 @@ static void copy_file(const char* from, const std::string& to)
     {
         fclose(in);
     }
-    if (out != NULL)
-    {
-        fclose(out);
-    }
+    out_close(out, suffix);
 }
 
 static VOID on_thread(THREADID tid, CONTEXT* ctx, INT32 flags, VOID* v)
@@ -615,51 +658,8 @@ static VOID on_thread(THREADID tid, CONTEXT* ctx, INT32 flags, VOID* v)
     }
 }
 
-static VOID on_fini(INT32 code, VOID* v)
+static void write_lines(FILE* f)
 {
-    (void)code;
-    (void)v;
-    const std::string prefix = knob_out.Value();
-    fclose(g_sys);
-    copy_file("/proc/self/maps", prefix + ".maps");
-    copy_file("/proc/self/smaps", prefix + ".smaps");
-    if (!knob_slots.Value().empty())
-    {
-        FILE* const in = fopen(knob_slots.Value().c_str(), "r");
-        FILE* const out = fopen((prefix + ".slots").c_str(), "w");
-        if (in != NULL && out != NULL)
-        {
-            // "S name addr": the 8 bytes at addr. "D name addr off": the 8 bytes at (*addr + off).
-            char kind[8];
-            char name[256];
-            unsigned long addr;
-            while (fscanf(in, "%7s %255s %lx", kind, name, &addr) == 3)
-            {
-                UINT64 value = 0u;
-                bool ok = true;
-                if (kind[0] == 'D')
-                {
-                    unsigned long off = 0u;
-                    UINT64 base = 0u;
-                    ok = fscanf(in, "%lx", &off) == 1 && PIN_SafeCopy(&base, (const VOID*)addr, 8u) == 8u && base != 0u;
-                    addr = (unsigned long)(base + off);
-                }
-                if (ok && PIN_SafeCopy(&value, (const VOID*)addr, 8u) == 8u)
-                {
-                    fprintf(out, "%s %lx %lx\n", name, addr, (unsigned long)value);
-                }
-            }
-        }
-        if (in != NULL)
-        {
-            fclose(in);
-        }
-        if (out != NULL)
-        {
-            fclose(out);
-        }
-    }
-    FILE* f = fopen((prefix + ".lines").c_str(), "wb");
     for (UINT64 i = 0u; i < g_cap; i += 1u)
     {
         if (g_tab[i].key != 0u)
@@ -667,8 +667,10 @@ static VOID on_fini(INT32 code, VOID* v)
             fwrite(&g_tab[i], sizeof(Rec), 1, f);
         }
     }
-    fclose(f);
-    f = fopen((prefix + ".pages").c_str(), "w");
+}
+
+static void write_pages(FILE* f)
+{
     for (UINT64 i = 0u; i < g_page_cap; i += 1u)
     {
         if (g_pages[i].page != 0u)
@@ -676,8 +678,10 @@ static VOID on_fini(INT32 code, VOID* v)
             fprintf(f, "%lx %u %u\n", (unsigned long)((g_pages[i].page - 1u) << 12), g_pages[i].stage, g_pages[i].is_write);
         }
     }
-    fclose(f);
-    f = fopen((prefix + ".stages").c_str(), "w");
+}
+
+static void write_stages(FILE* f)
+{
     fprintf(f, "# transitions %lu mismatches %lu\n", (unsigned long)g_transitions, (unsigned long)g_mismatches);
     fprintf(f, "# stage ins nload bload nstore bstore split_load split_store masked_ops masked_full masked_live | load hist 1 2 4 8 16 32 64 other | store hist\n");
     for (UINT32 s = 0u; s < BUSTER_WF_MEMTRACE_STAGES; s += 1u)
@@ -695,16 +699,20 @@ static VOID on_fini(INT32 code, VOID* v)
         }
         fprintf(f, "\n");
     }
-    fclose(f);
-    f = fopen((prefix + ".kinds").c_str(), "w");
+}
+
+static void write_kinds(FILE* f)
+{
     fprintf(f, "# stage direct_calls indirect_calls rets pushes pops\n");
     for (UINT32 s = 0u; s < BUSTER_WF_MEMTRACE_STAGES; s += 1u)
     {
         fprintf(f, "%u %lu %lu %lu %lu %lu\n", s, (unsigned long)g_kind[s][0], (unsigned long)g_kind[s][1], (unsigned long)g_kind[s][2],
                 (unsigned long)g_kind[s][3], (unsigned long)g_kind[s][4]);
     }
-    fclose(f);
-    f = fopen((prefix + ".rtnkinds").c_str(), "w");
+}
+
+static void write_routine_kinds(FILE* f)
+{
     fprintf(f, "# routine direct_calls indirect_calls rets pushes pops\n");
     for (UINT32 r = 0u; r < g_rtn_count; r += 1u)
     {
@@ -715,8 +723,10 @@ static VOID on_fini(INT32 code, VOID* v)
                     (unsigned long)k[4]);
         }
     }
-    fclose(f);
-    f = fopen((prefix + ".rtns").c_str(), "w");
+}
+
+static void write_routines(FILE* f)
+{
     for (UINT32 r = 0u; r < g_rtn_count; r += 1u)
     {
         for (UINT32 s = 0u; s < BUSTER_WF_MEMTRACE_STAGES; s += 1u)
@@ -732,7 +742,90 @@ static VOID on_fini(INT32 code, VOID* v)
             }
         }
     }
-    fclose(f);
+}
+
+// The engine's pointers, read now that the compile is over.
+static void write_slots(FILE* out)
+{
+    FILE* const in = fopen(knob_slots.Value().c_str(), "r");
+    if (in == NULL)
+    {
+        fprintf(stderr, "wf_memtrace: cannot read the slots file\n");
+        g_out_errors += 1u;
+    }
+    else
+    {
+        // "S name addr": the 8 bytes at addr. "D name addr off": the 8 bytes at (*addr + off).
+        char kind[8];
+        char name[256];
+        unsigned long addr;
+        while (fscanf(in, "%7s %255s %lx", kind, name, &addr) == 3)
+        {
+            UINT64 value = 0u;
+            bool ok = true;
+            if (kind[0] == 'D')
+            {
+                unsigned long off = 0u;
+                UINT64 base = 0u;
+                ok = fscanf(in, "%lx", &off) == 1 && PIN_SafeCopy(&base, (const VOID*)addr, 8u) == 8u && base != 0u;
+                addr = (unsigned long)(base + off);
+            }
+            if (ok && PIN_SafeCopy(&value, (const VOID*)addr, 8u) == 8u)
+            {
+                fprintf(out, "%s %lx %lx\n", name, addr, (unsigned long)value);
+            }
+        }
+        fclose(in);
+    }
+}
+
+static void write_manifest(FILE* f)
+{
+    for (UINT32 i = 0u; i < g_out_count; i += 1u)
+    {
+        fprintf(f, "%s %lu\n", g_out_suffix[i], (unsigned long)g_out_size[i]);
+    }
+    fprintf(f, "end %u\n", g_out_count);
+}
+
+static void out_write(const std::string& prefix, const char* suffix, const char* mode, void (*writer)(FILE*))
+{
+    FILE* const f = out_open(prefix, suffix, mode);
+    if (f != NULL)
+    {
+        writer(f);
+    }
+    out_close(f, suffix);
+}
+
+static VOID on_fini(INT32 code, VOID* v)
+{
+    (void)code;
+    (void)v;
+    const std::string prefix = knob_out.Value();
+    out_close(g_sys, ".sys");
+    copy_file("/proc/self/maps", prefix, ".maps");
+    copy_file("/proc/self/smaps", prefix, ".smaps");
+    if (!knob_slots.Value().empty())
+    {
+        out_write(prefix, ".slots", "w", write_slots);
+    }
+    out_write(prefix, ".lines", "wb", write_lines);
+    out_write(prefix, ".pages", "w", write_pages);
+    out_write(prefix, ".stages", "w", write_stages);
+    out_write(prefix, ".kinds", "w", write_kinds);
+    out_write(prefix, ".rtnkinds", "w", write_routine_kinds);
+    out_write(prefix, ".rtns", "w", write_routines);
+    // The manifest goes last and only over a whole trace: the harness refuses a trace without one.
+    if (g_out_errors == 0u)
+    {
+        out_write(prefix, ".manifest", "w", write_manifest);
+    }
+    if (g_out_errors != 0u)
+    {
+        remove((prefix + ".manifest").c_str());
+        fprintf(stderr, "wf_memtrace: the trace is incomplete (%u outputs failed); no manifest is left\n", g_out_errors);
+    }
 }
 
 int main(int argc, char** argv)
