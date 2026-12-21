@@ -1832,7 +1832,8 @@ static WfBind wf_bind_typedef_cold(WfEngine* eng, uint32_t ty, uint32_t req)
 // half names its parameter tokens instead (wf_bind_typedef_fn_proto, #5740).
 static inline __attribute__((always_inline)) uint32_t wf_bind_td_align(WfBind b)
 {
-    return wf_ty_is_fn_type(wf_val_type(b)) ? 0u : (uint32_t)(b >> 32);
+    const uint32_t hi = (uint32_t)(b >> 32);
+    return (BUSTER_UNLIKELY(hi != 0u) && !wf_ty_is_fn_type(wf_val_type(b))) ? hi : 0u;
 }
 
 static inline uint32_t wf_type_pointee_size(WfEngine* eng, uint32_t t)
@@ -31898,7 +31899,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     // aligned typedef, whose alignment that path reads (#5571), and `F f` through a function typedef,
                     // which declares a function there (#5740).
                     if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF && tdid != BUSTER_WF_AUTO_TYPE_KW_ID &&
-                                      wf_bind_td_align(tb) == 0u && !(wf_ty_is_fn_type(wf_val_type(tb)) && kinds[q + 1u] == WF_TOK_IDENT)))
+                                      ((tb >> 32) == 0u || (wf_ty_is_fn_type(wf_val_type(tb)) && kinds[q + 1u] != WF_TOK_IDENT))))
                     {
                         f_spec = wf_val_type(tb);
                         f_tdex = (uint8_t)(eng->ident_ty_extra[tdid] & BUSTER_WF_IDENT_TY_MASK);
