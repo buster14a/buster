@@ -4111,6 +4111,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                             static const char* const vunits[] = {
                                 "array_param",
                                 "brace_depth",
+                                "builtins",
                                 "call_abi",
                                 "callee_save",
                                 "char_const",

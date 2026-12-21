@@ -114,6 +114,8 @@
 # array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
 # creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
+# array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
+# out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -126,6 +128,8 @@
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 # prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+# builtins.c checks the supported ordinary builtins still compile and run, while unknown __builtin_* calls are refused
+# with a diagnostic naming the builtin and no object (#5565).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
@@ -165,8 +169,9 @@
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
 # the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`
-# integer read-modify-write slice: `++`, `--` and compound assignment on all declaration forms, members, array elements,
-# pointer dereferences and shared globals across four pthreads.
+# read-modify-write slice: `++`, `--` and compound assignment on integer, float and double objects in all declaration
+# forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
+# integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail.
 # narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 # results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 # from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -197,9 +202,15 @@
 # batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
 # definition fails like clang.
 # ctor_dtor.c, ctor_dtor_peer.c and ctor_dtor_main.c are ordinary ELF constructor/destructor fixtures (#5572): static,
-# global, inline and declaration-propagated constructors/destructors with priorities 0, 101, 120, 150 and 200 and
-# default entries; linked with clang main and peer objects, both ordinary and `--wf-opt -O2`, and checked for the
-# .init_array/.fini_array sections and R_X86_64_64 relocations they emit.
+# global, inline and declaration-propagated constructors/destructors with priorities 0, 101, 120, 150, 200, 65534 and
+# 65535 and default entries; linked with clang main and peer objects, both ordinary and `--wf-opt -O2`, and checked for
+# the .init_array/.fini_array sections, R_X86_64_64 relocations, the 65534/65535 boundary and non-integer refusals.
+# auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
+# initializer's type after lvalue, array and function conversions, statement-expression initializers and the
+# temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
+# included, at every tile target too. A declaration without a name and an
+# initializer, a braced, void or bit-field initializer, or a pointer declarator is refused with a diagnostic and no
+# object.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -208,10 +219,13 @@ trap 'rm -rf "$out"' EXIT
 units="
 anon_member
 array_param
+array_typedef_ptr
 atomic_layout
 atomic_rmw
+auto_type
 bitfield_promote
 bool_conversion
+builtins
 brace_depth
 enum_scope
 enum_type
@@ -310,6 +324,7 @@ zero_fill
 tiled="
 array_param
 atomic_layout
+auto_type
 bitfield_promote
 brace_depth
 call_abi
@@ -446,6 +461,57 @@ if ! "$cc" -c -w "$out/predefines_absent.c" -o "$out/predefines_absent.o"; then
     echo "predefines: an unsupported compiler-capability macro is defined"
     bad=$((bad + 1))
 fi
+# Unknown ordinary __builtin_* names (#5565): every undeclared one is refused with its own diagnostic and no object
+# instead of compiling to an undefined call. Supported builtins stay accepted (builtins.c, prefetch.c), and an unused
+# macro body, skipped group, stringized name or explicitly declared user function named __builtin_* still compiles.
+cat > "$out/unknown_builtin_ok.c" <<'EOF'
+#define DORMANT_BUILTIN __builtin_constant_p(1)
+#if 0
+int skipped_builtin = __builtin_constant_p(1);
+#endif
+#define STRINGIZE(x) #x
+static const char* builtin_spelled = STRINGIZE(__builtin_constant_p(1));
+static const char* builtin_literal = "__builtin_constant_p";
+int __builtin_declared_extra(int x) { return x + 1; }
+int call_declared_extra(int x) { return __builtin_declared_extra(x); }
+int unknown_builtin_ok(void) { return (builtin_spelled != 0) + (builtin_literal != 0) + call_declared_extra(2); }
+EOF
+if ! "$cc" -c -w "$out/unknown_builtin_ok.c" -o "$out/unknown_builtin_ok.o"; then
+    echo "unknown_builtin: dormant or declared __builtin_* names must still compile"
+    bad=$((bad + 1))
+fi
+while IFS='|' read -r name body; do
+    printf '%s\n' "$body" > "$out/unknown_builtin.c"
+    rm -f "$out/unknown_builtin.o"
+    status=0
+    "$cc" -c -w "$out/unknown_builtin.c" -o "$out/unknown_builtin.o" > "$out/unknown_builtin.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/unknown_builtin.o" ] ||
+       ! grep -q "unknown builtin" "$out/unknown_builtin.txt" ||
+       ! grep -qF "'$name'" "$out/unknown_builtin.txt"; then
+        echo "unknown_builtin: $name was not refused with its diagnostic and no object (exit $status)"
+        cat "$out/unknown_builtin.txt"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+__builtin_constant_p|int f(int x) { return __builtin_constant_p(x); }
+__builtin_constant_p|int gi = __builtin_constant_p(1);
+__builtin_constant_p|int f(void) { return sizeof(__builtin_constant_p(1)); }
+__builtin_constant_p|double gd = __builtin_constant_p(1);
+__builtin_alloca|int f(int x) { char *p = __builtin_alloca(x); return p != 0; }
+__builtin_types_compatible_p|int f(void) { return __builtin_types_compatible_p(int, long); }
+__builtin_choose_expr|int f(int x) { return __builtin_choose_expr(1, x, 0); }
+__builtin_add_overflow|int f(int x) { int r; return __builtin_add_overflow(x, 1, &r); }
+__builtin_clzl|int f(unsigned long x) { return __builtin_clzl(x); }
+__builtin_memcpy|void f(char *d, const char *s) { __builtin_memcpy(d, s, 4); }
+__builtin_signbit|int f(double x) { return __builtin_signbit(x); }
+__builtin_abs|int f(int x) { return __builtin_abs(x); }
+__builtin_printf|int f(void) { return __builtin_printf("x"); }
+__builtin_expect_with_probability|int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }
+__builtin_ia32_pause|void f(void) { __builtin_ia32_pause(); }
+__builtin_not_a_real_builtin|int f(int x) { return __builtin_not_a_real_builtin(x); }
+__builtin_not_a_real_builtin|void f(void) { (void)__builtin_not_a_real_builtin; }
+__builtin_not_a_real_builtin|int f(void) { int (*p)(void) = __builtin_not_a_real_builtin; return p != 0; }
+UNITS
 # 8-byte float and double vector divides load MOVQ and must not evaluate the absent upper lanes as 0/0: check
 # MXCSR exception flags with FE_INVALID unmasked around each actual divide.
 cat > "$out/vector_div_fenv.c" <<'EOF'
@@ -521,17 +587,42 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_a
         bad=$((bad + 1))
     fi
 done
-# Atomic compound assignment is an integer-only RMW path: a floating-point or wider-than-64-bit operand is refused
-# with a diagnostic instead of silently running through the integer emitters.
-printf '_Atomic int atm_a; void atm_f(void) { atm_a += 1.5; }\n' > "$out/atm_float.c"
+# atomic_rmw.c's ar_mixed_exact holds the two forms clang 23 lowers against C17 6.5.16.2p3 (#5570), so the clang
+# differential cannot check them: an explicit harness asserts the expression results and stored values.
+cat > "$out/atomic_mixed_exact.c" <<'EOF'
+#include <stdio.h>
+void ar_mixed_exact(long out[4]);
+int main(void)
+{
+    long v[4] = { 0, 0, 0, 0 };
+    ar_mixed_exact(v);
+    printf("%ld %ld %ld %ld\n", v[0], v[1], v[2], v[3]);
+    return 0;
+}
+EOF
+if [ -f "$out/atomic_rmw-wf.o" ] &&
+   "$clang" -w -c "$out/atomic_mixed_exact.c" -o "$out/atomic_mixed_exact.o" &&
+   "$clang" -pthread "$out/atomic_mixed_exact.o" "$out/atomic_rmw-wf.o" -o "$out/atomic_mixed_exact" &&
+   "$out/atomic_mixed_exact" > "$out/atomic_mixed_exact.txt" &&
+   [ "$(cat "$out/atomic_mixed_exact.txt")" = "139 139 10 10" ]; then :; else
+    echo "atomic_rmw: _Atomic int 240 -= 100.75 and _Atomic long -6 *= -1.75 must give 139 139 10 10"
+    cat "$out/atomic_mixed_exact.txt" 2> /dev/null || true
+    bad=$((bad + 1))
+fi
+# Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
+# wider-than-64-bit operand, and an operator C does not allow on a floating operand, is refused with a diagnostic
+# instead of silently running through the other emitters.
 printf '_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_int128.c"
 printf '_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }\n' > "$out/atm_ld.c"
-for atm_case in atm_float atm_int128 atm_ld; do
+printf '_Atomic double atm_a; void atm_f(void) { atm_a += (long double)2; }\n' > "$out/atm_fp_ld.c"
+printf '_Atomic float atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_fp_int128.c"
+printf '_Atomic double atm_a; void atm_f(void) { atm_a %%= 2; }\n' > "$out/atm_fp_mod.c"
+for atm_case in atm_int128 atm_ld atm_fp_ld atm_fp_int128 atm_fp_mod; do
     rm -f "$out/$atm_case.o"
     status=0
     "$cc" -c -w "$out/$atm_case.c" -o "$out/$atm_case.o" > "$out/$atm_case.txt" 2>&1 || status=$?
     if [ "$status" -eq 0 ] || [ -e "$out/$atm_case.o" ] ||
-       ! grep -q "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported" "$out/$atm_case.txt"; then
+       ! grep -q "atomic compound assignment with a long double, wider-than-64-bit or invalid operand is not supported" "$out/$atm_case.txt"; then
         echo "atomic_rmw: $atm_case was not refused with its support-boundary diagnostic (exit $status)"
         cat "$out/$atm_case.txt"
         bad=$((bad + 1))
@@ -1113,6 +1204,33 @@ _Pragma(1) int x;
 int x = 1 _Pragma("pack(1)") + 2;
 int x; _Pragma
 UNITS
+# GNU __auto_type (#5576): forms it cannot deduce from must fail with a diagnostic and leave no object.
+auto_refused=0
+auto_nrefuse=0
+while IFS= read -r body; do
+    auto_nrefuse=$((auto_nrefuse + 1))
+    printf '%b\n' "$body" > "$out/auto_refuse.c"
+    rm -f "$out/auto_refuse.o"
+    if "$cc" -c -w "$out/auto_refuse.c" -o "$out/auto_refuse.o" > "$out/auto_refuse.txt" 2>&1; then
+        echo "__auto_type refusal $auto_nrefuse compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -q '__auto_type' "$out/auto_refuse.txt" || [ -e "$out/auto_refuse.o" ]; then
+        echo "__auto_type refusal $auto_nrefuse failed without its diagnostic or left an object: $body"
+        cat "$out/auto_refuse.txt"
+        bad=$((bad + 1))
+    else
+        auto_refused=$((auto_refused + 1))
+    fi
+done <<'UNITS'
+int f(void) { __auto_type x; return 0; }
+__auto_type g;
+int f(void) { __auto_type x = { 1 }; return 0; }
+void f(void) { __auto_type x = (void)0; }
+struct S { int a; unsigned bf : 3; } s;\nint f(void) { __auto_type x = s.bf; return x; }
+struct S { int a; unsigned bf : 3; };\nint f(struct S* p) { __auto_type x = (p->bf); return x; }
+int f(int* q) { __auto_type *x = q; return *x; }
+UNITS
+if [ "$auto_refused" -ne "$auto_nrefuse" ]; then bad=$((bad + 1)); fi
 # Unsupported IEEE binary128 spellings (#5600): every active use must fail with a diagnostic and leave no object.
 bin128_refused=0
 bin128_nrefuse=0
