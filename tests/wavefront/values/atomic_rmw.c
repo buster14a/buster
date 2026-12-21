@@ -198,6 +198,47 @@ unsigned ar_single(void)
     AR_MIX(ar_qual);
     AR_MIX(ar_alias);
     AR_MIX(ar_ualias);
+
+    _Atomic _Bool wb = 0;
+    int w1 = (wb |= 1ULL << 40);
+    int w2 = (int)wb;
+    wb = 0;
+    int w3 = (wb += 1ULL << 40);
+    int w4 = (int)wb;
+    wb = 1;
+    int w5 = (wb &= 1ULL << 40);
+    int w6 = (int)wb;
+    wb = 0;
+    int w7 = (wb ^= 1ULL << 40);
+    int w8 = (int)wb;
+    wb = 1;
+    int w9 = (wb *= 1ULL << 40);
+    int w10 = (int)wb;
+    _Atomic unsigned int wu = 0xffffffffu;
+    unsigned w11 = (wu |= 1ULL << 40);
+    unsigned w12 = wu;
+    _Atomic unsigned short ws = 0xffffu;
+    unsigned w13 = (ws &= 0x100000000ULL);
+    unsigned w14 = ws;
+    _Atomic int wi = 5;
+    int w15 = (wi += 1ULL << 40);
+    int w16 = wi;
+    AR_MIX(w1);
+    AR_MIX(w2);
+    AR_MIX(w3);
+    AR_MIX(w4);
+    AR_MIX(w5);
+    AR_MIX(w6);
+    AR_MIX(w7);
+    AR_MIX(w8);
+    AR_MIX(w9);
+    AR_MIX(w10);
+    AR_MIX(w11);
+    AR_MIX(w12);
+    AR_MIX(w13);
+    AR_MIX(w14);
+    AR_MIX(w15);
+    AR_MIX(w16);
 #undef AR_MIX
     return h;
 }
