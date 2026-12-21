@@ -3,6 +3,7 @@
 // Lean standalone Wavefront Engine driver, Milestone 0/1 benchmark harness & Clang oracle test suite.
 #define _GNU_SOURCE
 #include <buster/compiler/c_wavefront.c>
+#include <buster/compiler/c_wavefront_opt_corpus.h>
 #include "wf_cli.c"
 #include <stdarg.h>
 #include <buster/compiler/host_tier.h>
@@ -18,6 +19,124 @@ static WfCli wf_driver_cli;
 static WfCensus g_census;
 static WfRecorder g_rec;
 static WfPerfStages g_perf_stages;
+
+// Frozen -O0 mop stream capture (#5525 Opt-10.1), appended by the census sink before the encoder consumes a batch.
+static uint64_t* g_mop_dump_data;
+static uint64_t g_mop_dump_count;
+static uint64_t g_mop_dump_cap;
+static bool g_mop_dump_failed;
+
+static void wf_driver_mop_sink(void* ctx, const uint64_t* mops, uint32_t count)
+{
+    BUSTER_UNUSED(ctx);
+    if (!g_mop_dump_failed && count != 0u)
+    {
+        if (g_mop_dump_count + count > g_mop_dump_cap)
+        {
+            uint64_t ncap = g_mop_dump_cap == 0u ? 65536u : g_mop_dump_cap;
+            while (ncap < g_mop_dump_count + count)
+            {
+                ncap *= 2u;
+            }
+            uint64_t* const grown = (uint64_t*)realloc(g_mop_dump_data, (size_t)ncap * sizeof(uint64_t));
+            if (grown == NULL)
+            {
+                g_mop_dump_failed = true;
+            }
+            else
+            {
+                g_mop_dump_data = grown;
+                g_mop_dump_cap = ncap;
+            }
+        }
+        if (!g_mop_dump_failed)
+        {
+            memcpy(g_mop_dump_data + g_mop_dump_count, mops, (size_t)count * sizeof(uint64_t));
+            g_mop_dump_count += count;
+        }
+    }
+}
+
+static bool wf_driver_write_mops(const char* path, WfEngine* e)
+{
+    bool ok = false;
+    const uint32_t sym_count = e->sym_count;
+    uint64_t str_bytes = 0u;
+    for (uint32_t i = 0u; i < sym_count; i += 1u)
+    {
+        const uint32_t noff = e->syms[i].name_off;
+        if (noff != 0u)
+        {
+            if ((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u)
+            {
+                const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
+                str_bytes += (uint64_t)e->ident_str_len[id];
+            }
+            else if (noff < e->str_pool_used || noff >= e->asm_str_top)
+            {
+                str_bytes += (uint64_t)strlen((const char*)(e->str_pool + noff));
+            }
+        }
+    }
+    WfCorpusO0Sym* const syms = (WfCorpusO0Sym*)calloc(sym_count == 0u ? 1u : sym_count, sizeof(WfCorpusO0Sym));
+    uint8_t* const str = (uint8_t*)malloc(str_bytes == 0u ? 1u : (size_t)str_bytes);
+    const uint32_t reloc_count = e->reloc_count;
+    WfCorpusO0Reloc* const relocs =
+        (WfCorpusO0Reloc*)calloc(reloc_count == 0u ? 1u : reloc_count, sizeof(WfCorpusO0Reloc));
+    if (syms != NULL && str != NULL && relocs != NULL && !g_mop_dump_failed && g_mop_dump_count <= UINT32_MAX)
+    {
+        uint32_t str_at = 0u;
+        for (uint32_t i = 0u; i < sym_count; i += 1u)
+        {
+            const WfObjSym s = e->syms[i];
+            WfCorpusO0Sym* const dst = &syms[i];
+            dst->shndx = s.shndx;
+            dst->bind = s.bind;
+            dst->type = s.type;
+            dst->value = s.value;
+            dst->size = s.size;
+            if (s.name_off != 0u)
+            {
+                const uint8_t* nm = NULL;
+                uint32_t sl = 0u;
+                if ((s.name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u)
+                {
+                    const uint32_t id = s.name_off & ~BUSTER_WF_IDENT_SRC_BIT;
+                    nm = wf_ident_ptr(e, id);
+                    sl = (uint32_t)e->ident_str_len[id];
+                }
+                else if (s.name_off < e->str_pool_used || s.name_off >= e->asm_str_top)
+                {
+                    nm = e->str_pool + s.name_off;
+                    sl = (uint32_t)strlen((const char*)nm);
+                }
+                if (nm != NULL && sl != 0u)
+                {
+                    dst->name_off = str_at;
+                    dst->name_len = sl;
+                    memcpy(str + str_at, nm, sl);
+                    str_at += sl;
+                }
+            }
+        }
+        for (uint32_t i = 0u; i < reloc_count; i += 1u)
+        {
+            const WfObjReloc r = e->relocs[i];
+            relocs[i] = (WfCorpusO0Reloc){ .offset = r.offset, .sym_idx = r.sym_idx, .type = r.type, .addend = r.addend };
+        }
+        ok = wf_corpus_o0_write(path, g_mop_dump_data, (uint32_t)g_mop_dump_count, syms, sym_count, str, str_at, relocs,
+                                reloc_count, e->text_used);
+    }
+    free(syms);
+    free(str);
+    free(relocs);
+    free(g_mop_dump_data);
+    g_mop_dump_data = NULL;
+    g_mop_dump_count = 0u;
+    g_mop_dump_cap = 0u;
+    g_mop_dump_failed = false;
+    return ok;
+}
 
 static void wf_print_stage_report(const char* label, uint64_t src_bytes, const WfTimings* st, uint64_t total_ns, uint32_t rep_count)
 {
@@ -4362,6 +4481,7 @@ int main(int argc, char** argv)
                                                         const char* census_skip_tsv_path = NULL;
                                                         const char* census_skip_expect_path = NULL;
                                                         const char* record_path = NULL;
+                                                        const char* dump_mops_path = NULL;
                                                         cli->tool = "buster-wf";
                                                         for (int i = 1; i < argc; i += 1)
                                                         {
@@ -4401,6 +4521,10 @@ int main(int argc, char** argv)
                                                             else if (strcmp(a, "--record") == 0 && i + 1 < argc)
                                                             {
                                                                 record_path = argv[++i];
+                                                            }
+                                                            else if (strcmp(a, "--dump-mops") == 0 && i + 1 < argc)
+                                                            {
+                                                                dump_mops_path = argv[++i];
                                                             }
                                                             else if (strcmp(a, "--no-write") == 0)
                                                             {
@@ -4447,7 +4571,14 @@ int main(int argc, char** argv)
                                                         const char* const out_path = cli->out_path;
                                                         if (!wf_cli_check(cli))
                                                         {
-                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--no-write] [--short-write N] -c input.c [-o output.o] [@manifest]\n");
+                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--dump-mops out.wfo0] [--no-write] [--short-write N] -c input.c [-o output.o] [@manifest]\n");
+                                                            result = 1;
+                                                        }
+                                                        else if (dump_mops_path != NULL &&
+                                                                 (no_write || in_count != 1u || cli->manifest_path != NULL || do_census ||
+                                                                  record_path != NULL || dump_mops_path[0] == '\0'))
+                                                        {
+                                                            fprintf(stderr, "buster-wf: error: --dump-mops needs one input, an object output, and no manifest/census/record/no-write\n");
                                                             result = 1;
                                                         }
                                                         else if (cli->manifest_path != NULL)
@@ -4497,7 +4628,7 @@ int main(int argc, char** argv)
                                                             eng.batch_mode = in_count > 1u;
                                                             eng.batch_large = in_count >= 256u;
                                                             // The census and the recorder observe header processing, which a restored unit skips.
-                                                            eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL;
+                                                            eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL || dump_mops_path != NULL;
                                                             if (do_census)
                                                             {
                                                                 memset(&g_census, 0, sizeof(g_census));
@@ -4516,6 +4647,14 @@ int main(int argc, char** argv)
                                                                         g_census.fn_tsv_fp = tsv_fp;
                                                                     }
                                                                 }
+                                                                eng.census = &g_census;
+                                                            }
+                                                            else if (dump_mops_path != NULL)
+                                                            {
+                                                                memset(&g_census, 0, sizeof(g_census));
+                                                                g_census.cfg_mop_sink = wf_driver_mop_sink;
+                                                                g_census.cfg_mop_sink_ctx = NULL;
+                                                                g_mop_dump_failed = false;
                                                                 eng.census = &g_census;
                                                             }
                                                             if (record_path != NULL)
@@ -4556,7 +4695,8 @@ int main(int argc, char** argv)
                                                                     snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
                                                                     dst_o = obuf;
                                                                 }
-                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL && dst_o != NULL
+                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL &&
+                                                                    dump_mops_path == NULL && dst_o != NULL
 #if BUSTER_WF_ENABLE_TRACE
                                                                     && wf_test_short_write == 0u
 #endif
@@ -4566,6 +4706,7 @@ int main(int argc, char** argv)
                                                                 }
                                                                 if (!wf_compile_unit_pooled(&eng, in_files[fi], false) ||
                                                                     (!no_write && !wf_write_elf_file(&eng, dst_o)) ||
+                                                                    (dump_mops_path != NULL && !wf_driver_write_mops(dump_mops_path, &eng)) ||
                                                                     (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)))
                                                                 {
                                                                     if (eng.elf_map != NULL)

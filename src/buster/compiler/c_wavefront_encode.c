@@ -690,6 +690,10 @@ static void wf_encode_flush(WfEngine* eng)
         {
             wf_census_drain_mops_cold(eng);
         }
+        if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_mop_sink != NULL))
+        {
+            eng->census->cfg_mop_sink(eng->census->cfg_mop_sink_ctx, eng->mops, total);
+        }
 #endif
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
         eng->stats.total_mops += total;

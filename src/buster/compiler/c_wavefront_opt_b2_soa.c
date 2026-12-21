@@ -2592,7 +2592,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             }
                             case WF_IR_OP_BR:
                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_JMP, 0u, 0u, BUSTER_WF_VMOP_F_SIDE_EFFECT, i,
-                                                         ni, ni, ni, ni, (int32_t)sf->op0[i], 0u);
+                                                         ni, ni, ni, ni, (int32_t)wf_ir_aux_lo(sf->imm_u64[i]),
+                                                         0u);
                                 break;
                             case WF_IR_OP_COND_BR:
                             {

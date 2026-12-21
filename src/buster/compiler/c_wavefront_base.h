@@ -5398,6 +5398,9 @@ struct WfCensus
     uint8_t cfg_in_func;
     uint8_t cfg_had_non_label;
     uint8_t cfg_oom;
+    // Optional full-stream capture (#5525 Opt-10.1): receives every mop batch before the encoder consumes it.
+    void (*cfg_mop_sink)(void* ctx, const uint64_t* mops, uint32_t count);
+    void* cfg_mop_sink_ctx;
 };
 
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
