@@ -1854,6 +1854,171 @@ struct WfTestUndefCase
     uint64_t expected_ret;
 };
 
+// Expected result of OP ("shl", "lshr", "ashr") on a WIDTH-bit operand X by count C (< WIDTH), within 64 bits.
+static uint64_t wf_test_shift_expect(const char* op, uint32_t width, uint64_t x, uint32_t c)
+{
+    const uint64_t mask = width == 64u ? UINT64_MAX : ((UINT64_C(1) << width) - 1u);
+    uint64_t r = 0u;
+    if (op[0] == 's')
+    {
+        r = (x << c) & mask;
+    }
+    else if (op[0] == 'l')
+    {
+        r = (x & mask) >> c;
+    }
+    else
+    {
+        const uint64_t sign = UINT64_C(1) << (width - 1u);
+        const int64_t sx = (int64_t)(((x & mask) ^ sign) - sign);
+        r = (uint64_t)(sx >> c) & mask;
+    }
+    return r;
+}
+
+// Positive boundary control for #5568's shift-count refusal: fully defined operands with their top and bottom bits
+// set, shifted by 0 and by width - 1, in scalar integers, mask registers (shl, lshr), i128 and vector lanes (the IR has no vector
+// integer shift: a lane is extracted, shifted and inserted back). Each must run and give the exact value.
+static bool test_interp_shift_count_boundaries(uint32_t* out_ran)
+{
+    bool ok = true;
+    uint32_t ran = 0u;
+    static const char* const ops[3] = { "shl", "lshr", "ashr" };
+    static const struct
+    {
+        const char* name;
+        uint32_t width;
+    } tys[8] = {
+        { "i8", 8u }, { "i16", 16u }, { "i32", 32u }, { "i64", 64u },
+        { "k8", 8u }, { "k16", 16u }, { "k32", 32u }, { "k64", 64u },
+    };
+    char ir[1024];
+    for (uint32_t t = 0u; t < 8u; t += 1u)
+    {
+        const uint32_t w = tys[t].width;
+        const uint64_t x = (UINT64_C(1) << (w - 1u)) | 1u;
+        // Mask registers shift logically only (kshiftl/kshiftr): the interpreter's ashr does not sign-extend them.
+        const uint32_t nops = tys[t].name[0] == 'k' ? 2u : 3u;
+        for (uint32_t o = 0u; o < nops; o += 1u)
+        {
+            for (uint32_t ci = 0u; ci < 2u; ci += 1u)
+            {
+                const uint32_t c = ci == 0u ? 0u : w - 1u;
+                (void)snprintf(ir, sizeof(ir),
+                               "fn @entry() -> %s [auto] {\nbb0:\n  %%0:%s = iconst 0x%llx\n  %%1:%s = iconst %u\n"
+                               "  %%2:%s = %s %%0, %%1\n  ret %%2\n}\n",
+                               tys[t].name, tys[t].name, (unsigned long long)x, tys[t].name, c, tys[t].name, ops[o]);
+                const uint64_t expect = wf_test_shift_expect(ops[o], w, x, c);
+                WfOptInterpResult r;
+                if (wf_test_parse_verify_and_run(ir, "entry", NULL, 0u, &r, true) && r.ok && r.ret_u64 == expect)
+                {
+                    ran += 1u;
+                }
+                else
+                {
+                    fprintf(stderr, "FAIL [shift_boundary/%s %s by %u]: expected ret=0x%llx, got ok=%d err=%u ret=0x%llx (%s)\n",
+                            tys[t].name, ops[o], c, (unsigned long long)expect, r.ok ? 1 : 0, (unsigned)r.err,
+                            (unsigned long long)r.ret_u64, r.msg);
+                    ok = false;
+                }
+                wf_opt_interp_result_destroy(&r);
+            }
+        }
+    }
+    // i128: bit 127 and bit 0 set, by 0 and 127; the result is checked through its low and high words.
+    for (uint32_t o = 0u; o < 3u; o += 1u)
+    {
+        for (uint32_t ci = 0u; ci < 2u; ci += 1u)
+        {
+            const uint32_t c = ci == 0u ? 0u : 127u;
+            const __uint128_t x = ((__uint128_t)1u << 127) | 1u;
+            __uint128_t e = 0u;
+            if (o == 0u)
+            {
+                e = x << c;
+            }
+            else if (o == 1u)
+            {
+                e = x >> c;
+            }
+            else
+            {
+                e = (__uint128_t)((__int128_t)x >> c);
+            }
+            const uint64_t expect = (uint64_t)e ^ ((uint64_t)(e >> 64) * 3u);
+            (void)snprintf(ir, sizeof(ir),
+                           "fn @entry() -> i64 [auto] {\nbb0:\n  %%0:i64 = iconst 1\n  %%1:i64 = iconst 0x8000000000000000\n"
+                           "  %%2:i128 = i128.make %%0, %%1\n  %%3:i64 = iconst %u\n  %%4:i128 = zext %%3\n"
+                           "  %%5:i128 = %s %%2, %%4\n  %%6:i64 = i128.lo %%5\n  %%7:i64 = i128.hi %%5\n"
+                           "  %%8:i64 = iconst 3\n  %%9:i64 = mul.wrap %%7, %%8\n  %%10:i64 = xor %%6, %%9\n  ret %%10\n}\n",
+                           c, ops[o]);
+            WfOptInterpResult r;
+            if (wf_test_parse_verify_and_run(ir, "entry", NULL, 0u, &r, true) && r.ok && r.ret_u64 == expect)
+            {
+                ran += 1u;
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [shift_boundary/i128 %s by %u]: expected ret=0x%llx, got ok=%d err=%u ret=0x%llx (%s)\n",
+                        ops[o], c, (unsigned long long)expect, r.ok ? 1 : 0, (unsigned)r.err,
+                        (unsigned long long)r.ret_u64, r.msg);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+    }
+    // Vector lanes: a lane of a broadcast v128 (i32 lanes) or v512 (i64 lanes), shifted and inserted into another
+    // lane, read back from there.
+    static const struct
+    {
+        const char* vty;
+        const char* ety;
+        uint32_t width;
+        uint32_t src_lane;
+        uint32_t dst_lane;
+    } vecs[2] = {
+        { "v128", "i32", 32u, 3u, 1u },
+        { "v512", "i64", 64u, 7u, 2u },
+    };
+    for (uint32_t v = 0u; v < 2u; v += 1u)
+    {
+        const uint32_t w = vecs[v].width;
+        const uint64_t x = (UINT64_C(1) << (w - 1u)) | 1u;
+        for (uint32_t o = 0u; o < 3u; o += 1u)
+        {
+            for (uint32_t ci = 0u; ci < 2u; ci += 1u)
+            {
+                const uint32_t c = ci == 0u ? 0u : w - 1u;
+                const uint32_t eb = w / 8u;
+                (void)snprintf(ir, sizeof(ir),
+                               "fn @entry() -> %s [auto] {\nbb0:\n  %%0:%s = iconst 0x%llx\n  %%1:%s = vbroadcast %%0\n"
+                               "  %%2:%s = vextract %%1 lane %u elem %u\n  %%3:%s = iconst %u\n  %%4:%s = %s %%2, %%3\n"
+                               "  %%5:%s = vinsert %%1, %%4 lane %u elem %u\n  %%6:%s = vextract %%5 lane %u elem %u\n"
+                               "  ret %%6\n}\n",
+                               vecs[v].ety, vecs[v].ety, (unsigned long long)x, vecs[v].vty, vecs[v].ety,
+                               vecs[v].src_lane, eb, vecs[v].ety, c, vecs[v].ety, ops[o], vecs[v].vty,
+                               vecs[v].dst_lane, eb, vecs[v].ety, vecs[v].dst_lane, eb);
+                const uint64_t expect = wf_test_shift_expect(ops[o], w, x, c);
+                WfOptInterpResult r;
+                if (wf_test_parse_verify_and_run(ir, "entry", NULL, 0u, &r, true) && r.ok && r.ret_u64 == expect)
+                {
+                    ran += 1u;
+                }
+                else
+                {
+                    fprintf(stderr, "FAIL [shift_boundary/%s lane %s by %u]: expected ret=0x%llx, got ok=%d err=%u ret=0x%llx (%s)\n",
+                            vecs[v].vty, ops[o], c, (unsigned long long)expect, r.ok ? 1 : 0, (unsigned)r.err,
+                            (unsigned long long)r.ret_u64, r.msg);
+                    ok = false;
+                }
+                wf_opt_interp_result_destroy(&r);
+            }
+        }
+    }
+    *out_ran = ran;
+    return ok;
+}
+
 static bool test_interp_definedness_5568(void)
 {
     bool ok = true;
@@ -2038,6 +2203,8 @@ static bool test_interp_definedness_5568(void)
     const size_t ncases = sizeof(cases) / sizeof(cases[0]);
     uint32_t refused = 0u;
     uint32_t ran = 0u;
+    uint32_t shift_ran = 0u;
+    ok = test_interp_shift_count_boundaries(&shift_ran) && ok;
     for (size_t i = 0u; i < ncases; i += 1u)
     {
         const WfTestUndefCase* const tc = &cases[i];
@@ -2072,8 +2239,8 @@ static bool test_interp_definedness_5568(void)
     if (ok)
     {
         printf("  [opt3_2_interp_definedness_5568] PASS (%u undefined uses and wide shifts refused, %u partly "
-               "defined controls run)\n",
-               refused, ran);
+               "defined controls run, %u shifts by 0 and width - 1 exact)\n",
+               refused, ran, shift_ran);
     }
     return ok;
 }
