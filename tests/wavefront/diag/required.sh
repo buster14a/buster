@@ -3,6 +3,8 @@
 # Required diagnostics (#5564, C17 5.1.1.3): each `bad` unit violates one syntax rule or constraint; clang must refuse
 # it, and buster-wf-cc must exit nonzero, print the given message and write no object. Each `ok` unit is a valid
 # neighbour of a bad one; both compilers must compile it. A unit is one line of printf format (\n is a newline).
+# case_wide_ok and dup_case_wide are unordered unsigned 64-bit switches spanning the sign bit: too wide for the bitset,
+# they reach wf_switch_dup_check_cold's pairwise AVX-512 comparison, the repeat landing in the masked last group.
 set -eu
 cc="$1"; clang="${2:-clang}"
 cc="$(cd "$(dirname "$cc")" && pwd)/$(basename "$cc")"
@@ -43,6 +45,8 @@ bad|dup_case|duplicate case value|int f(int x) { switch (x) { case 1: case 1: re
 bad|dup_case_conv|duplicate case value|int f(int x) { switch (x) { case -1: case 4294967295u: return 1; } return 0; }
 bad|dup_case_range|duplicate case value|int f(int x) { switch (x) { case 3 ... 5: return 2; case 4: return 3; } return 0; }
 ok|case_ok||int f(char x) { switch (x) { case 1: case 257: return 1; } return 0; }
+ok|case_wide_ok||int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; } return -1; }
+bad|dup_case_wide|duplicate case value|int f(unsigned long x) { switch (x) { case 0x8000000000000001UL: return 0; case 5: return 1; case 0xffffffffffffffffUL: return 2; case 0x7fffffffffffffffUL: return 3; case 1: return 4; case 0x8000000000000000UL: return 5; case 100000: return 6; case 3: return 7; case 0xfffffffffffffff0UL: return 8; case 2: return 9; case 0x8000000000000001UL: return 10; } return -1; }
 bad|unknown_dir|invalid preprocessing directive '"'"'#bogus'"'"'|#bogus
 ok|skipped_dir_ok||#if 0\n#bogus\n#endif\n#warning a warning\nint x;
 bad|unknown_type|unknown type name '"'"'foo_t'"'"'|foo_t x;
