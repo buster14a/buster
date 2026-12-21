@@ -2523,6 +2523,61 @@ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty,
 // 3. Attributes, __asm__ Symbol Rename, WfArrayInfo, WfFnSig, offsetof, _Generic
 // ---------------------------------------------------------------------------
 
+// Parses `constructor` or `destructor`'s optional priority argument: no parentheses or empty parentheses select the
+// default section (priority 65535); an integer constant expression 0..65534 selects its suffix, while values outside
+// that range select the default as clang does. Returns the last token consumed by the attribute.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ctor_priority_cold(WfEngine* eng, uint32_t q, uint32_t p, bool is_dtor, uint16_t* prio_out)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    uint32_t last = q;
+    uint16_t prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+    if (q + 1u < p && kinds[q + 1u] == WF_TOK_LPAREN)
+    {
+        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, q + 2u, p, tile->paren_depth[q + 1u]);
+        if (rp >= p || kinds[rp] != WF_TOK_RPAREN)
+        {
+            wf_fail_cold(eng, is_dtor ? "'destructor' attribute requires an integer constant" : "'constructor' attribute requires an integer constant");
+            last = p;
+        }
+        else
+        {
+            const uint32_t as = q + 2u;
+            if (as < rp)
+            {
+                bool const_ok = true;
+                for (uint32_t t = as; t < rp; t += 1u)
+                {
+                    if (kinds[t] == WF_TOK_FLOAT)
+                    {
+                        const_ok = false;
+                    }
+                    else if (kinds[t] == WF_TOK_IDENT)
+                    {
+                        const WfBind b = eng->binds[datas[t]];
+                        const_ok = const_ok && (wf_bind_is_enum_const(b) || wf_val_is_imm(b));
+                    }
+                }
+                uint32_t next = as;
+                const int64_t v = const_ok ? wf_eval_const_expr_cold(eng, as, rp, &next) : 0;
+                if (!const_ok || next != rp)
+                {
+                    wf_fail_cold(eng, is_dtor ? "'destructor' attribute requires an integer constant" : "'constructor' attribute requires an integer constant");
+                }
+                else if (v >= 0 && v < 65535)
+                {
+                    prio = (uint16_t)v;
+                }
+            }
+            last = rp;
+        }
+    }
+    *prio_out = prio;
+    return last;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
 {
@@ -2647,13 +2702,17 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                 }
                                 else if (astr[0] == 'd' && memcmp(astr, "destructor", 10u) == 0)
                                 {
+                                    eng->decl_is_dtor = true;
                                     eng->decl_keep_fn = true;
+                                    q = wf_ctor_priority_cold(eng, q, p, true, &eng->decl_dtor_prio);
                                 }
                                 break;
                             case 11u:
                                 if (astr[0] == 'c' && memcmp(astr, "constructor", 11u) == 0)
                                 {
+                                    eng->decl_is_ctor = true;
                                     eng->decl_keep_fn = true;
+                                    q = wf_ctor_priority_cold(eng, q, p, false, &eng->decl_ctor_prio);
                                 }
                                 if (astr[0] == 'v' && memcmp(astr, "vector_size", 11u) == 0 &&
                                     q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
@@ -2695,13 +2754,17 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                 }
                                 else if (astr[2] == 'd' && memcmp(astr, "__destructor__", 14u) == 0)
                                 {
+                                    eng->decl_is_dtor = true;
                                     eng->decl_keep_fn = true;
+                                    q = wf_ctor_priority_cold(eng, q, p, true, &eng->decl_dtor_prio);
                                 }
                                 break;
                             case 15u:
                                 if (astr[2] == 'c' && memcmp(astr, "__constructor__", 15u) == 0)
                                 {
+                                    eng->decl_is_ctor = true;
                                     eng->decl_keep_fn = true;
+                                    q = wf_ctor_priority_cold(eng, q, p, false, &eng->decl_ctor_prio);
                                 }
                                 if (astr[2] == 'v' && memcmp(astr, "__vector_size__", 15u) == 0 &&
                                     q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)

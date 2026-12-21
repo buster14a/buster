@@ -280,6 +280,8 @@ struct WfOptDeclAttr
     uint32_t target_off;
     uint16_t section_len;
     uint16_t target_len;
+    uint16_t ctor_prio;
+    uint16_t dtor_prio;
 };
 
 typedef struct WfOptFieldMeta WfOptFieldMeta;

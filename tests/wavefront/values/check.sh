@@ -179,6 +179,10 @@
 # the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
 # batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
 # definition fails like clang.
+# ctor_dtor.c, ctor_dtor_peer.c and ctor_dtor_main.c are ordinary ELF constructor/destructor fixtures (#5572): static,
+# global, inline and declaration-propagated constructors/destructors with priorities 0, 101, 120, 150 and 200 and
+# default entries; linked with clang main and peer objects, both ordinary and `--wf-opt -O2`, and checked for the
+# .init_array/.fini_array sections and R_X86_64_64 relocations they emit.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -207,6 +211,7 @@ cond
 decl_list
 counter_args
 counter_if
+ctor_dtor
 def_burst
 def_burst_crlf
 declarator_types
@@ -294,6 +299,7 @@ cl_elide
 compact_encode
 counter_args
 counter_if
+ctor_dtor
 decl_list
 def_burst
 def_burst_crlf
@@ -2032,5 +2038,85 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+# Ordinary ELF constructor/destructor attributes (#5572): a wavefront object's .init_array/.fini_array entries must
+# order and interleave with clang's objects by priority and run before main/after return. Checked cold, --wf-opt -O2,
+# batch identity and the emitted sections/relocations.
+ctor_bad=0
+ctor="$out/ctor_dtor"
+mkdir -p "$ctor" "$ctor/batch" "$ctor/optbatch"
+ctor_cc="$cc"
+case "$ctor_cc" in
+    /*) ;;
+    */*) ctor_cc="$(cd "$(dirname "$ctor_cc")" && pwd)/$(basename "$ctor_cc")" ;;
+    *) ctor_cc="$(command -v "$ctor_cc")" ;;
+esac
+if ! "$clang" -O0 -w -c "$here/ctor_dtor_main.c" -o "$ctor/main.o" ||
+   ! "$clang" -O0 -w -c "$here/ctor_dtor.c" -o "$ctor/ctor_dtor-clang.o" ||
+   ! "$clang" -O0 -w -c "$here/ctor_dtor_peer.c" -o "$ctor/ctor_dtor_peer-clang.o" ||
+   ! "$ctor_cc" -c -w "$here/ctor_dtor.c" -o "$ctor/ctor_dtor-wf.o" ||
+   ! "$ctor_cc" -c -w "$here/ctor_dtor_peer.c" -o "$ctor/ctor_dtor_peer-wf.o" ||
+   ! "$ctor_cc" --wf-opt -O2 -c -w "$here/ctor_dtor.c" -o "$ctor/ctor_dtor-opt.o" ||
+   ! "$ctor_cc" --wf-opt -O2 -c -w "$here/ctor_dtor_peer.c" -o "$ctor/ctor_dtor_peer-opt.o"; then
+    echo "ctor_dtor: a compile failed"
+    ctor_bad=$((ctor_bad + 1))
+else
+    if ! "$clang" -no-pie "$ctor/main.o" "$ctor/ctor_dtor-clang.o" "$ctor/ctor_dtor_peer-clang.o" -o "$ctor/run-clang" ||
+       ! "$clang" -no-pie "$ctor/main.o" "$ctor/ctor_dtor-wf.o" "$ctor/ctor_dtor_peer-clang.o" -o "$ctor/run-wf-peer-clang" ||
+       ! "$clang" -no-pie "$ctor/main.o" "$ctor/ctor_dtor-clang.o" "$ctor/ctor_dtor_peer-wf.o" -o "$ctor/run-clang-peer-wf" ||
+       ! "$clang" -no-pie "$ctor/main.o" "$ctor/ctor_dtor-wf.o" "$ctor/ctor_dtor_peer-wf.o" -o "$ctor/run-wf" ||
+       ! "$clang" -no-pie "$ctor/main.o" "$ctor/ctor_dtor-opt.o" "$ctor/ctor_dtor_peer-opt.o" -o "$ctor/run-opt"; then
+        echo "ctor_dtor: a linked executable failed to build"
+        ctor_bad=$((ctor_bad + 1))
+    elif ! "$ctor/run-clang" > "$ctor/run-clang.txt"; then
+        echo "ctor_dtor: the clang reference executable failed"
+        ctor_bad=$((ctor_bad + 1))
+    else
+        for run in run-wf-peer-clang run-clang-peer-wf run-wf run-opt; do
+            if ! "$ctor/$run" > "$ctor/$run.txt" || ! cmp -s "$ctor/run-clang.txt" "$ctor/$run.txt"; then
+                echo "ctor_dtor: $run output differs from clang's (clang <, $run >):"
+                diff "$ctor/run-clang.txt" "$ctor/$run.txt" | head -20 || true
+                ctor_bad=$((ctor_bad + 1))
+            fi
+        done
+    fi
+    if ! (cd "$ctor/batch" && "$ctor_cc" -c -w "$here/ctor_dtor.c" "$here/ctor_dtor_peer.c"); then
+        echo "ctor_dtor: batch compile failed"
+        ctor_bad=$((ctor_bad + 1))
+    fi
+    if ! (cd "$ctor/optbatch" && "$ctor_cc" --wf-opt -O2 -c -w "$here/ctor_dtor.c" "$here/ctor_dtor_peer.c"); then
+        echo "ctor_dtor: --wf-opt batch compile failed"
+        ctor_bad=$((ctor_bad + 1))
+    fi
+    for tu in ctor_dtor ctor_dtor_peer; do
+        if ! cmp -s "$ctor/batch/$tu.o" "$ctor/$tu-wf.o"; then
+            echo "ctor_dtor: batch $tu.o differs from its cold compile"
+            ctor_bad=$((ctor_bad + 1))
+        fi
+        if ! cmp -s "$ctor/optbatch/$tu.o" "$ctor/$tu-opt.o"; then
+            echo "ctor_dtor: --wf-opt batch $tu.o differs from its cold compile"
+            ctor_bad=$((ctor_bad + 1))
+        fi
+    done
+    if command -v readelf > /dev/null 2>&1; then
+        readelf -SW "$ctor/ctor_dtor-wf.o" > "$ctor/sections.txt"
+        for sec in .init_array .init_array.0 .init_array.101 .init_array.120 .init_array.150 .fini_array .fini_array.101 .fini_array.200; do
+            if ! grep -Eq " ${sec} +INIT_ARRAY | ${sec} +FINI_ARRAY " "$ctor/sections.txt"; then
+                echo "ctor_dtor: missing ELF section $sec"
+                ctor_bad=$((ctor_bad + 1))
+            fi
+        done
+        if grep -Eq ' \.init_array\.200 +INIT_ARRAY ' "$ctor/sections.txt"; then
+            echo "ctor_dtor: definition priority 120 did not override declaration priority 200"
+            ctor_bad=$((ctor_bad + 1))
+        fi
+        readelf -Wr "$ctor/ctor_dtor-wf.o" > "$ctor/relocs.txt"
+        for sec in .rela.init_array .rela.init_array.0 .rela.init_array.101 .rela.init_array.120 .rela.init_array.150 .rela.fini_array .rela.fini_array.101 .rela.fini_array.200; do
+            if ! awk -v s="'$sec'" '$0 ~ ("^Relocation section " s " ") { p = 1; next } /^Relocation section / { p = 0 } p && /R_X86_64_64/' "$ctor/relocs.txt" | grep -q R_X86_64_64; then
+                echo "ctor_dtor: $sec has no R_X86_64_64 entry"
+                ctor_bad=$((ctor_bad + 1))
+            fi
+        done
+    fi
+fi
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $ctor_bad constructor/destructor cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$ctor_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

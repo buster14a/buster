@@ -650,6 +650,14 @@ compiled them all.
     variadic frame and a hidden memory-return aggregate; `backtrace()` from a callback walks at least 8 frames
     through `deep`; this is call-site unwinding from a callback, not asynchronous unwinding. `readelf
     --debug-dump=frames` must parse every wavefront FDE without warnings.
+  - `ctor_dtor.c`, `ctor_dtor_peer.c`, `ctor_dtor_main.c` ([#5572](https://github.com/buster14a/buster/issues/5572)):
+    ordinary ELF `.init_array`/`.fini_array` constructor and destructor attributes on static, global, `static inline`
+    and declaration-propagated functions, with priority suffixes 0, 101, 120, 150 and 200 and the plain default
+    section (a later declaration before the definition, or the definition's own priority, replaces an earlier one; a
+    destructor on a definition combines with a constructor on its declaration). Each object is built by clang and wavefront, linked with clang's
+    main and a clang or wavefront peer object in all four mixed pairings, and must print clang's before-main,
+    main-ready and after-main order; `--wf-opt -O2` cold and batch objects must match too. `readelf` checks every
+    emitted `.init_array[.N]`/`.fini_array[.N]` section and its `.rela.` `R_X86_64_64` entries.
   - `zero_fill.c` (#5315): local stack-slot zero-fill, including a 64 MiB zero-initialized local array (run on a
     72 MiB pthread stack after dirtying the stack), 512-byte `rep stosq` threshold boundaries (`503..520` B),
     partial and designated initializers, string-array and struct-array initializers, and deep expressions
@@ -1087,6 +1095,20 @@ assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does t
 `wf_fail_file_scope_asm_cold`; neither writes an object. Existing template lowering is unchanged, and
 `tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `cpuid` with in-out operands and `addl`, plus both
 file-scope spellings, while the GNU/strict keyword fixtures and the musl gate keep the supported forms.
+
+## Constructor and destructor attributes (#5572)
+
+`__attribute__((constructor))` and `__attribute__((destructor))` (and their `__constructor__`/`__destructor__` spellings) on a
+function definition emit a pointer in `.init_array` or `.fini_array`, with an `R_X86_64_64` relocation against the function
+symbol. A priority argument `0..65534` selects `.init_array.N`/`.fini_array.N`; no argument, `65535`, or an out-of-range value
+selects the plain section, as clang does. An attribute on a declaration is accumulated for the definition; a later declaration
+before the definition, or the definition's own priority, replaces that kind's earlier priority, while constructor and destructor
+attributes combine on one function. Static, global, weak, `static inline` and deferred functions are kept and emitted, and entries follow
+definition order within each section. Non-integer priority arguments are refused with clang's diagnostic. Objects without
+constructor or destructor definitions are byte-identical to before. Both the ordinary driver and `--wf-opt -O2` emit the
+same sections and entries. `tests/wavefront/values/ctor_dtor.c`, `ctor_dtor_peer.c` and `ctor_dtor_main.c` link clang and
+wavefront objects in all four pairings and check the before-main/after-main order, `--wf-opt` cold/batch parity, and the
+emitted sections and relocations.
 
 ## Unsupported complex types (#5562)
 

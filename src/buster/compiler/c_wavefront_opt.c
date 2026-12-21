@@ -1335,7 +1335,8 @@ static uint32_t wf_opt_intern_str(WfOptCtx* opt, const char* s, uint32_t len)
 static uint32_t wf_opt_record_attr(WfOptCtx* opt, const WfOptDeclAttr* attr)
 {
     uint32_t idx = 0u;
-    if (opt != NULL && (attr->align != 0u || attr->section_len != 0u || attr->target_len != 0u) &&
+    if (opt != NULL && (attr->align != 0u || attr->section_len != 0u || attr->target_len != 0u ||
+                        (attr->flags & (BUSTER_WF_OPT_ATTR_CONSTRUCTOR | BUSTER_WF_OPT_ATTR_DESTRUCTOR)) != 0u) &&
         opt->attr_count < opt->attr_cap)
     {
         idx = opt->attr_count++;
@@ -2073,10 +2074,30 @@ static void wf_opt_parse_attrs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         else if (nlen == 10u && memcmp(nm, "destructor", 10u) == 0)
                         {
                             attr_io->flags |= BUSTER_WF_OPT_ATTR_DESTRUCTOR | BUSTER_WF_OPT_ATTR_USED;
+                            uint16_t prio = UINT16_C(0xffff);
+                            if (arg_s < arg_e)
+                            {
+                                const int64_t av = wf_opt_eval_const_leaf(eng, arg_s, arg_e);
+                                if (av >= 0 && av < 65535)
+                                {
+                                    prio = (uint16_t)av;
+                                }
+                            }
+                            attr_io->dtor_prio = prio;
                         }
                         else if (nlen == 11u && memcmp(nm, "constructor", 11u) == 0)
                         {
                             attr_io->flags |= BUSTER_WF_OPT_ATTR_CONSTRUCTOR | BUSTER_WF_OPT_ATTR_USED;
+                            uint16_t prio = UINT16_C(0xffff);
+                            if (arg_s < arg_e)
+                            {
+                                const int64_t av = wf_opt_eval_const_leaf(eng, arg_s, arg_e);
+                                if (av >= 0 && av < 65535)
+                                {
+                                    prio = (uint16_t)av;
+                                }
+                            }
+                            attr_io->ctor_prio = prio;
                         }
                         else if (nlen == 11u && memcmp(nm, "vector_size", 11u) == 0)
                         {

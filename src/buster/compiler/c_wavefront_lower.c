@@ -26536,6 +26536,101 @@ static inline void wf_keep_fn_note(WfEngine* eng, uint32_t name_id)
     eng->keep_fn_count += eng->keep_fn_count <= 32u ? 1u : 0u;
 }
 
+// Appends one constructor/destructor array entry for a definition, once per function and kind.
+BUSTER_WF_PRESERVE_COLD
+static void wf_ctor_entry_add_cold(WfEngine* eng, uint32_t name_id, uint16_t priority, uint8_t kind)
+{
+    bool exists = false;
+    for (uint32_t i = 0u; i < eng->ctor_entry_count && !exists; i += 1u)
+    {
+        exists = eng->ctor_entries[i].name_id == name_id && eng->ctor_entries[i].kind == kind;
+    }
+    if (!exists)
+    {
+        if (eng->ctor_entry_count < BUSTER_WF_MAX_CTOR_ENTRIES)
+        {
+            eng->ctor_entries[eng->ctor_entry_count++] = (WfCtorEntry){
+                .name_id = name_id,
+                .priority = priority,
+                .kind = kind,
+                .pad = 0u,
+            };
+        }
+        else
+        {
+            wf_fail_cold(eng, "constructor/destructor entry table capacity exceeded");
+        }
+    }
+}
+
+// Merges this declaration's constructor/destructor attributes into the identifier's accumulated record. A definition
+// records one entry per kind in definition order and keeps the function emitted even when nothing names it.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fn_ctor_note_cold(WfEngine* eng, uint32_t name_id, bool is_definition)
+{
+    if (name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS)
+    {
+        bool found = false;
+        uint32_t ai = 0u;
+        while (ai < eng->ctor_attr_count && !found)
+        {
+            found = eng->ctor_attrs[ai].name_id == name_id;
+            if (!found)
+            {
+                ai += 1u;
+            }
+        }
+        if (!found && (eng->decl_is_ctor || eng->decl_is_dtor))
+        {
+            if (eng->ctor_attr_count < BUSTER_WF_MAX_CTOR_ATTRS)
+            {
+                ai = eng->ctor_attr_count++;
+                eng->ctor_attrs[ai] = (WfFnCtorAttr){
+                    .name_id = name_id,
+                    .ctor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY,
+                    .dtor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY,
+                    .flags = 0u,
+                    .pad = { 0u, 0u, 0u },
+                };
+                found = true;
+            }
+            else
+            {
+                wf_fail_cold(eng, "constructor/destructor attribute table capacity exceeded");
+            }
+        }
+        if (found)
+        {
+            WfFnCtorAttr* const rec = &eng->ctor_attrs[ai];
+            if (eng->decl_is_ctor)
+            {
+                rec->flags |= BUSTER_WF_CTOR_INIT;
+                rec->ctor_prio = eng->decl_ctor_prio;
+            }
+            if (eng->decl_is_dtor)
+            {
+                rec->flags |= BUSTER_WF_CTOR_FINI;
+                rec->dtor_prio = eng->decl_dtor_prio;
+            }
+            if (rec->flags != 0u)
+            {
+                eng->decl_keep_fn = true;
+            }
+            if (is_definition)
+            {
+                if ((rec->flags & BUSTER_WF_CTOR_INIT) != 0u)
+                {
+                    wf_ctor_entry_add_cold(eng, name_id, rec->ctor_prio, BUSTER_WF_CTOR_INIT);
+                }
+                if ((rec->flags & BUSTER_WF_CTOR_FINI) != 0u)
+                {
+                    wf_ctor_entry_add_cold(eng, name_id, rec->dtor_prio, BUSTER_WF_CTOR_FINI);
+                }
+            }
+        }
+    }
+}
+
 // A unity unit keeps megabytes of deferred bodies: pack each body contiguously inside `eng->inl_data` as
 // `[kind bytes][0..3B align][VPCOMPRESSD payload-only data dwords]` (only kinds `< 16 || >= 142` carry data,
 // ~3.2-3.5x smaller `data` and 2-3 fewer 2 MiB THPs), then expand into L1/L2-hot `own_kind`/`own_data` when
@@ -26903,6 +26998,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
             }
         }
     }
+    wf_fn_ctor_note_cold(eng, name_id, true);
     if (c99_only && eng->decl_is_gnu_inline)
     {
         c99_only = false;
@@ -27290,6 +27386,10 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
             eng->decl_is_inline = false;
             eng->decl_is_gnu_inline = false;
             eng->decl_keep_fn = false;
+            eng->decl_is_ctor = false;
+            eng->decl_is_dtor = false;
+            eng->decl_ctor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+            eng->decl_dtor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
             eng->decl_is_tls = false;
             eng->decl_vec_size = 0u;
             eng->decl_attr_align = 0u;
@@ -28424,6 +28524,7 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     wf_note_ident_vis(eng, name, eng->pragma_visibility);
     wf_set_ty_extra(eng, name, item->decl_ex);
     p = wf_apply_trailing_meta_cold(eng, p, count, name);
+    wf_fn_ctor_note_cold(eng, name, false);
     if (eng->qfn_count != 0u)
     {
         wf_flush_queued_fns(eng);
@@ -29275,6 +29376,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 eng->decl_is_inline = false;
                 eng->decl_is_gnu_inline = false;
                 eng->decl_keep_fn = false;
+                eng->decl_is_ctor = false;
+                eng->decl_is_dtor = false;
+                eng->decl_ctor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+                eng->decl_dtor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
                 eng->decl_is_tls = false;
                 eng->decl_vec_size = 0u;
                 eng->decl_attr_align = 0u;
@@ -29597,6 +29702,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                             }
                                             (void)wf_apply_trailing_meta_cold(eng, rp + 1u, peek, name_id);
                                         }
+                                        wf_fn_ctor_note_cold(eng, name_id, false);
                                         const WfBind prev_b = eng->binds[name_id];
                                         const bool prev_is_fn = (wf_bind_sym_kind(prev_b) == WF_SYM_FUNC);
                                         const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
@@ -29832,6 +29938,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             kr_definition = true;
                         }
                     }
+                    wf_fn_ctor_note_cold(eng, name_id, kinds[p] == WF_TOK_LBRACE);
                     uint64_t kr_float_mask = 0u;
                     if (BUSTER_UNLIKELY(kr_definition))
                     {

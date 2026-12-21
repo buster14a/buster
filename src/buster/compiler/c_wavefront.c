@@ -2101,6 +2101,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->decl_is_inline = false;
     eng->decl_is_gnu_inline = false;
     eng->decl_keep_fn = false;
+    eng->decl_is_ctor = false;
+    eng->decl_is_dtor = false;
+    eng->decl_ctor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+    eng->decl_dtor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+    eng->ctor_attr_count = 0u;
+    eng->ctor_entry_count = 0u;
     eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
     eng->decl_vec_size = 0u;
@@ -5694,6 +5700,12 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_gnu_inline = sc->decl_is_gnu_inline;
     eng->decl_is_tls = sc->decl_is_tls;
     eng->decl_is_packed = sc->decl_is_packed;
+    eng->decl_is_ctor = false;
+    eng->decl_is_dtor = false;
+    eng->decl_ctor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+    eng->decl_dtor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+    eng->ctor_attr_count = 0u;
+    eng->ctor_entry_count = 0u;
     const uint32_t vc = eng->vfs_count < 1024u ? eng->vfs_count : 1024u;
     const size_t vfs_bw = (size_t)((vc + 63u) >> 6) * sizeof(uint64_t);
     if (vfs_bw != 0u)
@@ -5761,6 +5773,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     else if (eng->reloc_count != 0u || eng->data_reloc_count != 0u || eng->sym_alias_count != 0u)
     {
         why = "the preamble made relocations or symbol aliases";
+    }
+    else if (eng->ctor_attr_count != 0u || eng->ctor_entry_count != 0u)
+    {
+        why = "the preamble declared a constructor or destructor";
     }
     else if (eng->fn_fixup_count != 0u || eng->label_data_fixup_count != 0u || eng->label_count != 0u || eng->patch_count != 0u ||
              eng->undo_count != 0u || eng->stream_init.active)
@@ -7017,6 +7033,12 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_gnu_inline = hwm->decl_is_gnu_inline;
     eng->decl_is_tls = hwm->decl_is_tls;
     eng->decl_is_packed = hwm->decl_is_packed;
+    eng->decl_is_ctor = false;
+    eng->decl_is_dtor = false;
+    eng->decl_ctor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+    eng->decl_dtor_prio = BUSTER_WF_CTOR_DEFAULT_PRIORITY;
+    eng->ctor_attr_count = 0u;
+    eng->ctor_entry_count = 0u;
 
     eng->pp_if_depth = 0u;
     eng->mop_count = 0u;

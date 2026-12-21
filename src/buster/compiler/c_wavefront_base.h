@@ -1807,6 +1807,32 @@ struct WfSymAlias
     uint8_t vis;
 };
 
+// GNU/clang ELF constructor/destructor attributes (#5572): declarations accumulate per-identifier flags and priorities,
+// and each emitted definition appends one entry per kind in definition order. Priorities are 0..65534; 65535 is the
+// default (plain .init_array/.fini_array) section.
+#define BUSTER_WF_MAX_CTOR_ATTRS 256u
+#define BUSTER_WF_MAX_CTOR_ENTRIES 256u
+#define BUSTER_WF_CTOR_INIT 0x01u
+#define BUSTER_WF_CTOR_FINI 0x02u
+#define BUSTER_WF_CTOR_DEFAULT_PRIORITY 0xffffu
+typedef struct WfFnCtorAttr WfFnCtorAttr;
+struct WfFnCtorAttr
+{
+    uint32_t name_id;
+    uint16_t ctor_prio;
+    uint16_t dtor_prio;
+    uint8_t flags;
+    uint8_t pad[3];
+};
+typedef struct WfCtorEntry WfCtorEntry;
+struct WfCtorEntry
+{
+    uint32_t name_id;
+    uint16_t priority;
+    uint8_t kind; // BUSTER_WF_CTOR_INIT or BUSTER_WF_CTOR_FINI
+    uint8_t pad;
+};
+
 typedef struct WfSwitchCase WfSwitchCase;
 struct WfSwitchCase
 {
@@ -2625,6 +2651,15 @@ struct WfEngine
     uint32_t cur_fn_name_id;
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
+    // Constructor/destructor attributes (#5572), at the tail so no hot field moves.
+    uint32_t ctor_attr_count;
+    uint32_t ctor_entry_count;
+    bool decl_is_ctor;
+    bool decl_is_dtor;
+    uint16_t decl_ctor_prio;
+    uint16_t decl_dtor_prio;
+    WfFnCtorAttr ctor_attrs[BUSTER_WF_MAX_CTOR_ATTRS];
+    WfCtorEntry ctor_entries[BUSTER_WF_MAX_CTOR_ENTRIES];
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

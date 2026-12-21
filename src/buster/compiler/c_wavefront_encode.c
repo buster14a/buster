@@ -2023,6 +2023,203 @@ static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, ui
     return ok;
 }
 
+// ELF constructor/destructor arrays (#5572): each active definition contributes an 8-byte pointer slot to the
+// .init_array or .fini_array section for its kind and priority (0..65534 suffixes, 65535 plain). One R_X86_64_64
+// relocation against the function symbol accompanies each slot. The sections are emitted only when at least one
+// definition is active, leaving objects without constructor/destructor attributes byte-identical.
+typedef struct WfCtorElfLayout WfCtorElfLayout;
+struct WfCtorElfLayout
+{
+    uint32_t entries;
+    uint32_t groups;
+    uint32_t name_bytes;
+};
+
+static bool wf_ctor_entry_active(const WfEngine* eng, uint32_t index)
+{
+    const uint32_t name_id = eng->ctor_entries[index].name_id;
+    const uint32_t sym = name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS ? eng->ident_sym_idx[name_id] : 0u;
+    return sym != 0u && sym < eng->sym_count && eng->syms[sym].shndx == BUSTER_WF_SH_TEXT;
+}
+
+// Writes `.init_array[.N]` / `.fini_array[.N]` or their `.rela.` prefix into dst and returns its length without NUL.
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static uint32_t wf_ctor_format_name(char* dst, uint8_t kind, uint16_t priority, bool rela)
+{
+    uint32_t n = 0u;
+    if (rela)
+    {
+        memcpy(dst, ".rela", 5u);
+        n = 5u;
+    }
+    const char* const base = kind == BUSTER_WF_CTOR_FINI ? ".fini_array" : ".init_array";
+    memcpy(dst + n, base, 11u);
+    n += 11u;
+    if (priority != BUSTER_WF_CTOR_DEFAULT_PRIORITY)
+    {
+        char digits[5];
+        uint32_t nd = 0u;
+        uint32_t v = priority;
+        do
+        {
+            digits[nd++] = (char)('0' + (v % 10u));
+            v /= 10u;
+        }
+        while (v != 0u);
+        dst[n++] = '.';
+        while (nd > 0u)
+        {
+            nd -= 1u;
+            dst[n++] = digits[nd];
+        }
+    }
+    dst[n] = '\0';
+    return n;
+}
+
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static void wf_ctor_elf_measure(const WfEngine* eng, WfCtorElfLayout* out)
+{
+    uint32_t entries = 0u;
+    uint32_t groups = 0u;
+    uint32_t name_bytes = 0u;
+    char buf[32];
+    const uint32_t n = eng->ctor_entry_count;
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        if (!wf_ctor_entry_active(eng, i))
+        {
+            continue;
+        }
+        entries += 1u;
+        const WfCtorEntry e = eng->ctor_entries[i];
+        bool seen = false;
+        for (uint32_t j = 0u; j < i && !seen; j += 1u)
+        {
+            if (wf_ctor_entry_active(eng, j))
+            {
+                seen = eng->ctor_entries[j].kind == e.kind && eng->ctor_entries[j].priority == e.priority;
+            }
+        }
+        if (!seen)
+        {
+            groups += 1u;
+            name_bytes += wf_ctor_format_name(buf, e.kind, e.priority, false) + 1u;
+            name_bytes += wf_ctor_format_name(buf, e.kind, e.priority, true) + 1u;
+        }
+    }
+    out->entries = entries;
+    out->groups = groups;
+    out->name_bytes = name_bytes;
+}
+
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static bool wf_ctor_write_sections(WfEngine* eng, uint8_t* out, Elf64_Shdr* sh, const uint32_t* remap,
+                                   uint32_t sh_first, uint32_t content_off, uint32_t rela_off,
+                                   uint32_t shstrtab_off, uint32_t names_off)
+{
+    bool ok = true;
+    const uint32_t n = eng->ctor_entry_count;
+    uint32_t sh_next = sh_first;
+    uint32_t content_pos = content_off;
+    uint32_t rela_pos = rela_off;
+    uint32_t name_pos = names_off;
+    char name_buf[32];
+    for (uint32_t i = 0u; i < n && ok; i += 1u)
+    {
+        if (!wf_ctor_entry_active(eng, i))
+        {
+            continue;
+        }
+        const WfCtorEntry e = eng->ctor_entries[i];
+        bool seen = false;
+        for (uint32_t j = 0u; j < i && !seen; j += 1u)
+        {
+            if (wf_ctor_entry_active(eng, j))
+            {
+                seen = eng->ctor_entries[j].kind == e.kind && eng->ctor_entries[j].priority == e.priority;
+            }
+        }
+        if (seen)
+        {
+            continue;
+        }
+        uint32_t count = 0u;
+        for (uint32_t j = i; j < n; j += 1u)
+        {
+            if (wf_ctor_entry_active(eng, j) && eng->ctor_entries[j].kind == e.kind &&
+                eng->ctor_entries[j].priority == e.priority)
+            {
+                count += 1u;
+            }
+        }
+        uint32_t len = wf_ctor_format_name(name_buf, e.kind, e.priority, false);
+        const uint32_t name1 = name_pos;
+        memcpy(out + shstrtab_off + name_pos, name_buf, (size_t)len + 1u);
+        name_pos += len + 1u;
+        len = wf_ctor_format_name(name_buf, e.kind, e.priority, true);
+        const uint32_t name2 = name_pos;
+        memcpy(out + shstrtab_off + name_pos, name_buf, (size_t)len + 1u);
+        name_pos += len + 1u;
+        const uint32_t content_sh = sh_next++;
+        const uint32_t rela_sh = sh_next++;
+        const uint32_t content_size = count * 8u;
+        const uint32_t rela_size = count * (uint32_t)sizeof(Elf64_Rela);
+        memset(out + content_pos, 0, content_size);
+        Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_pos);
+        uint32_t slot = 0u;
+        for (uint32_t j = i; j < n && ok; j += 1u)
+        {
+            if (!wf_ctor_entry_active(eng, j) || eng->ctor_entries[j].kind != e.kind ||
+                eng->ctor_entries[j].priority != e.priority)
+            {
+                continue;
+            }
+            const uint32_t name_id = eng->ctor_entries[j].name_id;
+            const uint32_t sym = eng->ident_sym_idx[name_id];
+            if (sym == 0u || sym >= eng->sym_count)
+            {
+                ok = false;
+            }
+            else
+            {
+                relas[slot] = (Elf64_Rela){
+                    .r_offset = slot * 8u,
+                    .r_info = ELF64_R_INFO(remap[sym], R_X86_64_64),
+                    .r_addend = 0,
+                };
+                slot += 1u;
+            }
+        }
+        if (ok)
+        {
+            sh[content_sh] = (Elf64_Shdr){
+                .sh_name = name1,
+                .sh_type = e.kind == BUSTER_WF_CTOR_FINI ? SHT_FINI_ARRAY : SHT_INIT_ARRAY,
+                .sh_flags = SHF_WRITE | SHF_ALLOC,
+                .sh_offset = content_pos,
+                .sh_size = content_size,
+                .sh_addralign = 8,
+                .sh_entsize = 8,
+            };
+            sh[rela_sh] = (Elf64_Shdr){
+                .sh_name = name2,
+                .sh_type = SHT_RELA,
+                .sh_flags = SHF_INFO_LINK,
+                .sh_offset = rela_pos,
+                .sh_size = rela_size,
+                .sh_link = BUSTER_WF_SH_SYMTAB,
+                .sh_info = content_sh,
+                .sh_addralign = 8,
+                .sh_entsize = sizeof(Elf64_Rela),
+            };
+            content_pos += content_size;
+            rela_pos += rela_size;
+        }
+    }
+    return ok;
+}
+
 // Layout state for the optional unwind sections. Kept on the stack through the symbol-table scatter so the
 // existing writer's register allocation is unchanged by these extra sections.
 typedef struct WfEhLayout WfEhLayout;
@@ -2129,6 +2326,14 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             eh_layout.frame_size = measured_size;
             eh_layout.fdes = measured_fdes;
         }
+        WfCtorElfLayout ctor_layout;
+        ctor_layout.entries = 0u;
+        ctor_layout.groups = 0u;
+        ctor_layout.name_bytes = 0u;
+        if (BUSTER_UNLIKELY(eng->ctor_entry_count != 0u))
+        {
+            wf_ctor_elf_measure(eng, &ctor_layout);
+        }
 
         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
         // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
@@ -2148,6 +2353,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             eh_layout.sh_frame = sh_count++;
             eh_layout.sh_rela = sh_count++;
         }
+        const uint32_t sh_ctor = ctor_layout.groups != 0u ? sh_count : 0u;
+        sh_count += ctor_layout.groups * 2u;
 
         const uint32_t text_off = 64u;
         const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
@@ -2161,12 +2368,19 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t eh_frame_slack = eh_layout.fdes != 0u ? BUSTER_WF_EH_FDE_SLACK : 0u;
         eh_layout.rela_off = (eh_layout.frame_off + eh_layout.frame_size + eh_frame_slack + 7u) & ~7u;
         eh_layout.rela_size = eh_layout.fdes * (uint32_t)sizeof(Elf64_Rela);
-        const uint32_t symtab_off = (eh_layout.rela_off + eh_layout.rela_size + 7u) & ~7u;
+        const uint32_t ctor_content_off = (eh_layout.rela_off + eh_layout.rela_size + 7u) & ~7u;
+        const uint32_t ctor_content_size = ctor_layout.entries * 8u;
+        const uint32_t ctor_rela_off = (ctor_content_off + ctor_content_size + 7u) & ~7u;
+        const uint32_t ctor_rela_size = ctor_layout.entries * (uint32_t)sizeof(Elf64_Rela);
+        const uint32_t symtab_off = (ctor_rela_off + ctor_rela_size + 7u) & ~7u;
         const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);
         const uint32_t strtab_off = symtab_off + symtab_size;
-        const uint32_t shstrtab_size = (eh_layout.fdes != 0u)
-            ? ((uint32_t)sizeof(shstrtab) - 1u + (uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u)
+        const uint32_t shstrtab_base_size = (eh_layout.fdes != 0u)
+            ? ((uint32_t)sizeof(shstrtab) - 1u)
             : ((has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u));
+        const uint32_t eh_shstrtab_size = eh_layout.fdes != 0u ? ((uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u) : 0u;
+        const uint32_t ctor_names_off = shstrtab_base_size + eh_shstrtab_size;
+        const uint32_t shstrtab_size = ctor_names_off + ctor_layout.name_bytes;
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
@@ -2238,6 +2452,22 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 {
                     memset(out + eh_layout.frame_off + eh_layout.frame_size, 0,
                            eh_layout.rela_off - (eh_layout.frame_off + eh_layout.frame_size));
+                }
+            }
+            if (ctor_layout.entries != 0u)
+            {
+                const uint32_t eh_end = eh_layout.rela_off + eh_layout.rela_size;
+                if (ctor_content_off > eh_end)
+                {
+                    memset(out + eh_end, 0, ctor_content_off - eh_end);
+                }
+                if (ctor_rela_off > ctor_content_off + ctor_content_size)
+                {
+                    memset(out + ctor_content_off + ctor_content_size, 0, ctor_rela_off - (ctor_content_off + ctor_content_size));
+                }
+                if (symtab_off > ctor_rela_off + ctor_rela_size)
+                {
+                    memset(out + ctor_rela_off + ctor_rela_size, 0, symtab_off - (ctor_rela_off + ctor_rela_size));
                 }
             }
 
@@ -2386,16 +2616,11 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         }
                     }
 
+                    memcpy(out + shstrtab_off, shstrtab, shstrtab_base_size);
                     if (eh_layout.fdes != 0u)
                     {
-                        const uint32_t shstrtab_base = (uint32_t)sizeof(shstrtab) - 1u;
-                        memcpy(out + shstrtab_off, shstrtab, shstrtab_base);
-                        memcpy(out + shstrtab_off + shstrtab_base, wf_eh_shstrtab_tail,
-                               (size_t)((uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u));
-                    }
-                    else
-                    {
-                        memcpy(out + shstrtab_off, shstrtab, shstrtab_size);
+                        memcpy(out + shstrtab_off + shstrtab_base_size, wf_eh_shstrtab_tail,
+                               (size_t)eh_shstrtab_size);
                     }
                     memcpy(out + comment_off, comment, comment_size);
                     if (shdr_off > comment_off + comment_size)
@@ -2432,6 +2657,11 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     {
                         sh[eh_layout.sh_frame] = (Elf64_Shdr){ .sh_name = 112, .sh_type = SHT_X86_64_UNWIND, .sh_flags = SHF_ALLOC, .sh_offset = eh_layout.frame_off, .sh_size = eh_layout.frame_size, .sh_addralign = 8 };
                         sh[eh_layout.sh_rela] = (Elf64_Shdr){ .sh_name = 122, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = eh_layout.rela_off, .sh_size = eh_layout.rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = eh_layout.sh_frame, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                    }
+                    if (ctor_layout.groups != 0u)
+                    {
+                        ok = wf_ctor_write_sections(eng, out, sh, remap, sh_ctor, ctor_content_off, ctor_rela_off,
+                                                    shstrtab_off, ctor_names_off);
                     }
 
                     eng->elf_out_size = total_size;
