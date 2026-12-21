@@ -3,9 +3,18 @@
 // Ordinary C17 `_Atomic` integer read-modify-write (#5570): `++`, `--` and compound assignment lower to single
 // atomic operations for file-scope, static-local, local, member, array element and pointer-dereference lvalues in
 // every declaration form and typedef, with the result values of prefix, postfix and compound expressions.
+// ar_floating covers `_Atomic float` and `double` objects and floating operands on integer objects, which lower to a
+// `lock cmpxchg` loop computed in the usual arithmetic conversion type, and stores, which are seq_cst `xchg`s. Clang
+// 23 converts a floating operand of an atomic integer `+=` or `-=` to the integer type before a `lock xadd`, and
+// converts a negative atomic `long` as unsigned before a floating `*=`; gcc and C17 6.5.16.2p3 do neither, so those
+// operands here are whole numbers and that `long` is positive, where the two agree.
+// ar_threaded also runs the store-buffering litmus test: with seq_cst stores, two threads that each store their own
+// flag and then load the other's can never both read 0.
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 struct ArPair
 {
@@ -30,6 +39,22 @@ static ArULong ar_ualias = 17;
 static _Atomic int ar_shared;
 static _Atomic long ar_shared_total;
 static _Atomic unsigned int ar_shared_xor;
+static _Atomic double ar_shared_fsum;
+static _Atomic float ar_shared_fcount;
+static _Atomic int ar_shared_iscaled;
+
+struct ArFloats
+{
+    _Atomic float f;
+    _Atomic(double) d;
+};
+
+typedef _Atomic double ArDouble;
+
+static _Atomic double ar_gd = 0.5;
+static _Atomic float ar_gf = 1.5f;
+static double _Atomic ar_qd = -2.25;
+static ArDouble ar_td = 10.0;
 
 unsigned ar_single(void)
 {
@@ -243,6 +268,190 @@ unsigned ar_single(void)
     return h;
 }
 
+static unsigned ar_mix_double(unsigned h, double v)
+{
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    h = h * 16777619u ^ (unsigned)bits;
+    h = h * 16777619u ^ (unsigned)(bits >> 32);
+    return h;
+}
+
+unsigned ar_floating(void)
+{
+    unsigned h = 2166136261u;
+#define AR_MIXD(v) (h = ar_mix_double(h, (double)(v)))
+    double d1 = ar_gd++;
+    double d2 = ++ar_gd;
+    double d3 = ar_gd--;
+    double d4 = --ar_gd;
+    double d5 = (ar_gd += 1.25);
+    double d6 = (ar_gd -= 0.125);
+    double d7 = (ar_gd *= 3);
+    double d8 = (ar_gd /= 7);
+    double d9 = (ar_gd += 1ULL << 40);
+    double d10 = (ar_gd -= -3);
+    double d11 = (ar_gd *= 1.5f);
+    AR_MIXD(d1);
+    AR_MIXD(d2);
+    AR_MIXD(d3);
+    AR_MIXD(d4);
+    AR_MIXD(d5);
+    AR_MIXD(d6);
+    AR_MIXD(d7);
+    AR_MIXD(d8);
+    AR_MIXD(d9);
+    AR_MIXD(d10);
+    AR_MIXD(d11);
+    AR_MIXD(ar_gd);
+
+    float f1 = ar_gf++;
+    float f2 = --ar_gf;
+    float f3 = (ar_gf += 0.1f);
+    float f4 = (ar_gf *= 3);
+    double f5 = (ar_gf += 0.1);
+    float f6 = (ar_gf /= 1e-30);
+    float f7 = (ar_gf -= 1e300);
+    AR_MIXD(f1);
+    AR_MIXD(f2);
+    AR_MIXD(f3);
+    AR_MIXD(f4);
+    AR_MIXD(f5);
+    AR_MIXD(f6);
+    AR_MIXD(f7);
+    AR_MIXD(ar_gf);
+
+    struct ArFloats fl = { 2.0f, 4.5 };
+    _Atomic double *dp = &fl.d;
+    AR_MIXD(fl.f++);
+    AR_MIXD(fl.f *= 0.5);
+    AR_MIXD(++fl.d);
+    AR_MIXD(*dp /= 3);
+    AR_MIXD((*dp)--);
+    AR_MIXD(ar_qd *= -4);
+    AR_MIXD(ar_td -= 0.75);
+    AR_MIXD(fl.f);
+    AR_MIXD(fl.d);
+    static _Atomic double sd = 1.0;
+    ArDouble ld = 0.25;
+    AR_MIXD(sd += ld);
+    AR_MIXD(ld++);
+    AR_MIXD(ld += sd);
+
+    _Atomic int ai = 7;
+    _Atomic long al = 9;
+    _Atomic unsigned char auc = 250;
+    _Atomic short as = 3;
+    _Atomic _Bool ab = 0;
+    _Atomic unsigned long aul = 3;
+    AR_MIXD(ai += 0.5);
+    AR_MIXD(ai *= 1.5);
+    AR_MIXD(ai /= 0.25);
+    AR_MIXD(ai -= 100.0);
+    AR_MIXD(al += 2.0);
+    AR_MIXD(al *= 1.75);
+    AR_MIXD(auc += 10.0);
+    AR_MIXD(auc -= 251.0f);
+    AR_MIXD(as *= 2.9);
+    AR_MIXD(ab += 0.25);
+    AR_MIXD(ab -= 1.0);
+    AR_MIXD(ab *= 0.0);
+    AR_MIXD(aul *= 2.5);
+    AR_MIXD(ai);
+    AR_MIXD(al);
+    AR_MIXD(auc);
+    AR_MIXD(as);
+    AR_MIXD(ab);
+    AR_MIXD(aul);
+
+    double s1 = (ar_gd = 3);
+    float s2 = (ar_gf = 2.5);
+    int s3 = (ai = 2.9);
+    int s4 = (ab = 0.5);
+    int s5 = (auc = 300);
+    int s6 = (as = -70000);
+    long s7 = (al = 1L << 40);
+    AR_MIXD(s1);
+    AR_MIXD(s2);
+    AR_MIXD(s3);
+    AR_MIXD(s4);
+    AR_MIXD(s5);
+    AR_MIXD(s6);
+    AR_MIXD(s7);
+    AR_MIXD(ar_gd);
+    AR_MIXD(ar_gf);
+    AR_MIXD(ai);
+    AR_MIXD(ab);
+    AR_MIXD(auc);
+    AR_MIXD(as);
+    AR_MIXD(al);
+#undef AR_MIXD
+    return h;
+}
+
+// Store-buffering litmus: each round, both threads wait for the main thread to open it, store 1 to their own flag,
+// load the other's and report it; the main thread clears the flags once both have reported. Plain stores let both loads read 0 on x86; seq_cst stores never do.
+#define AR_SB_ROUNDS 20000
+static _Atomic int ar_sb_x;
+static _Atomic int ar_sb_y;
+static _Atomic int ar_sb_round;
+static _Atomic int ar_sb_done;
+static int ar_sb_seen[2][AR_SB_ROUNDS];
+
+static void ar_sb_wait(int target)
+{
+    while (ar_sb_round < target)
+    {
+        sched_yield();
+    }
+}
+
+static void *ar_sb_thread(void *arg)
+{
+    const int me = arg != NULL;
+    for (int r = 0; r < AR_SB_ROUNDS; r++)
+    {
+        ar_sb_wait(r + 1);
+        if (me != 0)
+        {
+            ar_sb_y = 1;
+            ar_sb_seen[1][r] = ar_sb_x;
+        }
+        else
+        {
+            ar_sb_x = 1;
+            ar_sb_seen[0][r] = ar_sb_y;
+        }
+        ar_sb_done++;
+    }
+    return arg;
+}
+
+static int ar_store_buffering(void)
+{
+    pthread_t th[2];
+    int ok = pthread_create(&th[0], NULL, ar_sb_thread, NULL) == 0;
+    ok = (pthread_create(&th[1], NULL, ar_sb_thread, &th[1]) == 0) && ok;
+    for (int r = 0; r < AR_SB_ROUNDS && ok; r++)
+    {
+        ar_sb_x = 0;
+        ar_sb_y = 0;
+        ar_sb_done = 0;
+        ar_sb_round = r + 1;
+        while (ar_sb_done != 2)
+        {
+            sched_yield();
+        }
+    }
+    pthread_join(th[0], NULL);
+    pthread_join(th[1], NULL);
+    for (int r = 0; r < AR_SB_ROUNDS && ok; r++)
+    {
+        ok = ar_sb_seen[0][r] != 0 || ar_sb_seen[1][r] != 0;
+    }
+    return ok;
+}
+
 static void *ar_worker(void *arg)
 {
     for (int i = 0; i < 100000; i++)
@@ -253,6 +462,9 @@ static void *ar_worker(void *arg)
     for (int i = 0; i < 20000; i++)
     {
         ar_shared_xor ^= 0x55u;
+        ar_shared_fsum += 0.5;
+        ar_shared_fcount++;
+        ar_shared_iscaled += 1.5;
     }
     return arg;
 }
@@ -275,5 +487,8 @@ int ar_threaded(void)
             ok = 0;
         }
     }
-    return ok && ar_shared == 400000 && ar_shared_total == 1200000 && ar_shared_xor == 0u;
+    ok = ok && ar_shared == 400000 && ar_shared_total == 1200000 && ar_shared_xor == 0u;
+    ok = ok && ar_shared_fsum == 40000.0 && ar_shared_fcount == 80000.0f;
+    ok = ok && ar_shared_iscaled == 80000;
+    return ok && ar_store_buffering();
 }

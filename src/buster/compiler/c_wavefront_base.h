@@ -479,8 +479,9 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
 #define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
-// `_Atomic` qualifier for scalar integer objects uses bit 17 of the type encoding, which lies inside the otherwise
-// unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee marker.
+// `_Atomic` qualifier for scalar integer, float and double objects uses bit 17 of the type encoding, which lies inside
+// the otherwise unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee
+// marker. An atomic pointer object has no such bit (struct pointers use the whole id field for the struct id).
 // Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
 // the marker to scalar types and plain scalar pointers.
 #define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
