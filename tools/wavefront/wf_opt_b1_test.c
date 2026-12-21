@@ -532,6 +532,82 @@ static bool b1_run_op_families(bool dump_ir)
     return ok;
 }
 
+// Suite 1b: binary128 refusal (#5600). The IR has no binary128 type, so B1 must refuse each function that computes with
+// __float128 (an operation, a comparison, a conversion, a literal) as an unsupported expression and leave the base
+// lowering to compile it; a plain function beside them still builds. A matching program result through the
+// fallback-enabled driver cannot tell B1 support from fallback, so this checks the refusals themselves.
+static bool b1_run_float128_refusal(void)
+{
+    static const char* const src =
+        "typedef __float128 Q;\n"
+        "int plain(int x) { return x * 3 + 1; }\n"
+        "Q q_add(Q a, Q b) { return a + b; }\n"
+        "int q_cmp(Q a, Q b) { return a < b; }\n"
+        "Q q_from_int(int x) { return (Q)x; }\n"
+        "double q_to_double(Q x) { return (double)x; }\n"
+        "Q q_literal(void) { Q x; x = 0.1q; return x; }\n";
+    static const char* const refused_names[5] = { "q_add", "q_cmp", "q_from_int", "q_to_double", "q_literal" };
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) ||
+        !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) ||
+        !wf_opt_ir_arena_init(&vscratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [float128_refusal]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        uint32_t fi = 0u;
+        if (!b1_compile_and_build_mem("float128_refusal", src, &mod, &ssa, &st))
+        {
+            fprintf(stderr, "FAIL [float128_refusal]: compile/build failed (%s)\n",
+                    b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
+            ok = false;
+        }
+        else if (st.total_fns != 6u || st.refused_fns != 5u || st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] != 5u)
+        {
+            fprintf(stderr, "FAIL [float128_refusal]: fns=%u refused=%u unsupported_expr=%u (want 6, 5, 5)\n",
+                    st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR]);
+            ok = false;
+        }
+        else if (!b1_find_func_by_name(&mod, "plain", &fi))
+        {
+            fprintf(stderr, "FAIL [float128_refusal]: the plain function is missing from the IR module\n");
+            ok = false;
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < 5u; i += 1u)
+            {
+                if (b1_find_func_by_name(&mod, refused_names[i], &fi))
+                {
+                    fprintf(stderr, "FAIL [float128_refusal]: %s has an IR body\n", refused_names[i]);
+                    ok = false;
+                }
+            }
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+            if (!vr.ok)
+            {
+                fprintf(stderr, "FAIL [float128_refusal]: verify err=%u (%s)\n", (unsigned)vr.err, vr.msg);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            printf("[float128_refusal] PASS (5 of 6 fns refused as unsupported_expr, plain built)\n");
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // Suite 2: c-testsuite 220/220 Single-Exec (Zero Fallback, Verify + Interp)
 // ---------------------------------------------------------------------------
@@ -1002,6 +1078,10 @@ int main(int argc, char** argv)
     if (run_op_fam)
     {
         if (!b1_run_op_families(dump_ir))
+        {
+            all_ok = false;
+        }
+        if (!b1_run_float128_refusal())
         {
             all_ok = false;
         }
