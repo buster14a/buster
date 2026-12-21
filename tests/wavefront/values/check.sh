@@ -144,6 +144,9 @@
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 # brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
+# &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
+# subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, array type and
@@ -231,6 +234,7 @@ hide_chain
 holes
 i128_array
 if_depth
+init_addr
 init_arith
 init_string
 kr_call
@@ -318,6 +322,7 @@ func_name
 gnu_asm
 hide_chain
 i128_array
+init_addr
 init_arith
 init_string
 kr_call
