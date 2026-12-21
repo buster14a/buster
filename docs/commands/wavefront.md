@@ -271,11 +271,21 @@ about 2,100 cycles.
   that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
   **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
   is dropped before the driver reads its options; anywhere else it is an unsupported option. `buster-ld`'s `main`
-  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and fails on a
-  vector or mask register, a general-register instruction newer than baseline, or a call of the unit's AVX-512
-  `memcpy` family; `buster-wf --test` checks the selection over CPUID values frozen from the 9700X and a cloud
-  container with each needed bit cleared in turn, and this CPU's against the compiler runtime's CPU model; the
+  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and `main` and
+  fails on a vector or mask register, a general-register instruction newer than baseline, or a call of the unit's
+  AVX-512 `memcpy` family; `buster-wf --test` checks the selection over CPUID values frozen from the 9700X and a
+  cloud container with each needed bit cleared in turn, and this CPU's against the compiler runtime's CPU model; the
   `driver` fixtures check the option.
+  - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`
+    stays in `.text` at its size, and the engine starts on the entry's own aligned stack, not under the check's
+    frame, so every other function of the unit keeps its address. On the 9700X the check is about 100 user
+    instructions a process: `int x;` reads 0.998 to 1.007 of main's user cycles at three placements (a second copy
+    of main's binary 1.000 to 1.003), with the same page faults (65) and kernel cycles; `#include <stdio.h>` 0.997
+    to 1.006 (the copy 0.990 to 1.004); `sqlite3.c` 0.998 to 1.000 in `wf_bench --pair` (the copy 0.998 to 1.003).
+    Two earlier forms, with `main` in the start section (which moved `memcpy` and what follows it 32 bytes) or the
+    engine called under the check's frame, read up to 1.6% more user cycles on `#include <stdio.h>` at one
+    placement and less at another
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/host-tier-start-check-5672-2026-12-21)).
 - **glibc starts late and in place.** The first call of a gated glibc function saves the compile's callee-saved
   registers and stack pointer and jumps to crt1's `_start` with the kernel's stack pointer, as the kernel would
   have. glibc initialises (4.7 KiB of stack with glibc 2.39), calls `main`, and `main` returns into the saved
