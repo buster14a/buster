@@ -83,6 +83,13 @@ extern _Bool ac_bf;
 extern int ac_i_ne;
 extern long ac_off2;
 extern long ac_null_off;
+extern int* ac_lazy_t1;
+extern int* ac_lazy_t2;
+extern int ac_lazy_t3;
+extern long ac_lazy_s1;
+extern long ac_lazy_s2;
+extern long ac_lazy_s3;
+extern int* ac_lazy_t4;
 int ac_call(int i, int x);
 long ac_static(int i);
 extern const struct AcSelf ac_self;
@@ -111,6 +118,8 @@ int main(void)
     printf("void %ld %ld\n", ac_bytes(ac_vp, &ac_gs), ac_bytes(ac_vp2, ac_arr));
     printf("misc %ld %ld %ld %ld\n", (long)(ac_ptern - ac_arr), ac_bytes(ac_pp, ac_arr), (long)(ac_deref - ac_arr), (long)(ac_up - (uintptr_t)ac_arr));
     printf("static %ld %ld %ld %ld %ld\n", ac_static(0), ac_static(1), ac_static(2), ac_static(3), ac_static(4));
+    printf("lazy %ld %ld %d %ld %ld %ld %ld\n", (long)(ac_lazy_t1 - ac_arr), (long)(ac_lazy_t2 - ac_arr), ac_lazy_t3, ac_lazy_s1, ac_lazy_s2,
+           ac_lazy_s3, (long)(ac_lazy_t4 - ac_arr));
     printf("self %ld %ld %ld\n", ac_bytes(ac_self.self, &ac_self), ac_self_local(0), ac_self_local(1));
     return 0;
 }

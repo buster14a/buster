@@ -102,6 +102,15 @@ _Bool ac_bf = ac_f1;
 int ac_i_ne = &ac_gs.c != 0;
 long ac_off2 = (char*)&ac_gsa[2] - (char*)ac_gsa;
 long ac_null_off = (char*)&((struct AcS*)0)->ins[1] - (char*)0;
+// The arm of `?:` and the operand of `&&` or `||` the condition does not select are not evaluated (C17 6.6p3): an
+// address operation no relocation can hold there does not fail the initializer, as under clang and gcc.
+int* ac_lazy_t1 = 0 ? (int*)((long)&ac_arr[1] * 2) : &ac_arr[2];
+int* ac_lazy_t2 = &ac_arr[1] ? &ac_arr[3] : (int*)((long)ac_arr * 2);
+int ac_lazy_t3 = ac_arr ? 5 : (int)(long)ac_arr;
+long ac_lazy_s1 = 0 && ((long)&ac_arr[1] * 2);
+long ac_lazy_s2 = 1 || ((long)&ac_arr[1] | 1);
+long ac_lazy_s3 = ac_arr && 7;
+int* ac_lazy_t4 = 1 ? (0 ? (int*)0 : ac_arr + 4) : (int*)((long)ac_arr ^ 1);
 
 int ac_call(int i, int x)
 {
