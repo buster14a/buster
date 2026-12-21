@@ -36,7 +36,7 @@ callback (call-site unwinding, not asynchronous).
 | `buster-wf-cc` | `tools/wavefront/wf_cc.c` | Lean static production `-c` driver (zero test/bench harness, zero `-lm`; dispatches `--wf-opt` to sibling `buster-wf-opt`) |
 | `buster-wf-opt` | `tools/wavefront/wf_opt_cc.c` | Lean static optimizing `-c` driver (`#define BUSTER_WF_OPT 1`, #5520/#5522 Opt-1: persistent `WfOptUnitStore`, C17 qualifier/type/fn-sig/attribute side tables, Clang 23.1.4 predefines, Fallback Compatibility Contract incl. unknown `__builtin_*` refusal (#5567), batch manifests rejected until supported; zero `-O0` cost) |
 | `buster-wf` | `tools/wavefront/wf_driver.c` | Driver with `--test`, `--bench-warm`, `--bench-batch`, `--perf-stages`, `--census`, `--census-json`, `--census-fns`, `--record`, `--dump-baked-predefs` |
-| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,268u + 68 refused src/complex inventory + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included; explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
+| `wf_gates` | `tools/wavefront/wf_gates.c` | Single-command C gate runner (builds Release/static/opt/ASan+UBSan, runs `--test`, `wf_opt_test`, `wf_opt_ir_test`, `wf_opt_b1_test`, `wf_opt_b2_test`, `wf_opt_enc_wide_test`, `--wf-opt` contract checks, tile invariance, c-testsuite 220/220 + B1 IR/interp 220/220, SQLite0/14 + B1/B2 verified `sqlite3.c`, Lua 33u x 3 link orders + B1/B2 `lvm.c`, musl 1,268u + 68 refused src/complex inventory + run set, RAD 5/5 + 8/8 official tests, ASan+UBSan+LSan sweep with the label check, value fixtures included, C17 diagnostic pairs (advisory, [below](#c17-diagnostic-pairs-5636)); explicit `--only msan` and `--only tsan` run MSan with origins and TSan on `--wf-pipe`) |
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 6/6 op-families & 220/220 c-testsuite zero-fallback verification/interpretation, verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`) |
@@ -1610,3 +1610,54 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's.
   `check.sh` writes the deep units (`gen/deepN_*.c`, `gen/good_deep.c`) at run time.
+
+## C17 diagnostic pairs (#5636)
+
+C17 5.1.1.3 requires a diagnostic for every syntax-rule or constraint violation. `tests/wavefront/diag/` checks
+that requirement in reviewed shards of pairs: each id has a `-bad` unit with one violation and a minimally changed
+`-ok` control. The first shard, `c17-diag-01`, covers six ids. All six break constraints:
+
+| Id | Clause | `-bad` | `-ok` |
+| --- | --- | --- | --- |
+| `assert-file` | 6.7.10p2, p3 | file-scope `_Static_assert(sizeof(char) == 2, ...)` | `== 1`, same message |
+| `assert-block` | 6.7.10p2, p3 | block-scope `_Static_assert(-7 / 2 == -4, ...)` | `== -3`, same message |
+| `call-count` | 6.5.2.2p2 | `add(1)` against `int add(int a, int b)` | `add(1, 2)` |
+| `break-context` | 6.8.6.3p1 | `break` in an `if` body | the `if` made a `while` |
+| `continue-context` | 6.8.6.2p1 | `continue` in an `if` body | the `if` made a `while` |
+| `case-value` | 6.8.4.2p3 | `case 0xffffffffu:` and `case -1:` in a `switch` on `unsigned int` (the same value after conversion) | `case -2:` |
+
+`manifest.tsv` freezes each unit's SHA-256, the clause and diagnostic class, the violation's line, a token and
+what each driver promises. A token is the assertion's message (6.7.10p3 requires its text in the diagnostic),
+`argument`, `break`, `continue` or `case`. Clang promises `refuse-object`, a nonzero exit and no object (it writes
+the depfile anyway). `buster-wf-cc` promises `refuse-all`, which also allows no depfile. Both promise `compile` for a
+control: exit 0 with a fresh object and depfile.
+
+- **Run:** `tests/wavefront/diag/check.sh BUSTER_WF_CC [CLANG] [REPORT]`, run by `wf_gates`' `self` gate (report
+  `self-diag.tsv` in its temporary directory, kept by `--keep-tmp`). It builds `check_pairs.c` and compiles each unit alone, compile-only,
+  with `CLANG -std=c17 -pedantic-errors` and with `BUSTER_WF_CC -std=c17`, both with `-MD -MF`. The object and the
+  depfile are pre-seeded with a stale marker, so leftovers and outputs that were not rewritten show. Nothing is
+  linked or run. REPORT is a TSV with one row per run: argv, exit, verdicts, outputs, location, severity, message
+  and the whole of standard error.
+- **Judgement:** The checker answers separate questions:
+  - **Diagnostic:** does a diagnostic (a line with `error:` or `warning:`) name the token outside the unit's file
+    name? The answer is `pass`, `missing`, `wrong` (diagnostics, none naming it: a wrong-stage failure) or `crash`.
+  - **Promise:** did the driver keep its promise?
+  - **Location and wording:** the reported line against the manifest's, and the severity and message. These are
+    recorded, not judged.
+
+  A pair passes when its `-bad` half passes diagnostic and promise and its control passes promise without
+  reporting the token. Rejecting both halves fails the pair. The summary reports the six diagnostics and the six
+  controls separately: `c17-diag-01 buster-wf-cc: diagnostics D/6, refusals R/6, controls C/6, pairs P/6, location
+  parity L/6`.
+- **Required:** the digests, Clang passing all six pairs at the manifest's lines and the checker's self-test. The
+  self-test judges a missing diagnostic, a rejected control, a control that reports the token, a wrong diagnostic, a
+  token that appears only in the file name, a stale object and a leftover depfile after a refusal, a warning without
+  a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
+  candidate, and it must miss all six diagnostics and fail all six controls.
+- **Advisory:** `buster-wf-cc`'s results print after the gate's PASS line and do not fail it while any pair fails.
+  At `e5323c4` it compiled all twelve units with exit 0 and no output: diagnostics 0/6, refusals 0/6, controls 6/6.
+  The engine fixes belong to [#5564](https://github.com/buster14a/buster/issues/5564). Once all six pairs pass, the
+  candidate's pairs become required.
+- **Scope:** the shards grow in reviewed clause groups toward 200 distinct required diagnostics with controls.
+  GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.
+  The subset cannot certify C17 conformance.
