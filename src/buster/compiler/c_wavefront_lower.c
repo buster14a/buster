@@ -1263,7 +1263,6 @@ static void wf_member_update_cold(
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
 BUSTER_WF_COLD static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit);
-BUSTER_WF_PRESERVE_COLD static WfBind wf_bind_fn_typedef_cold(WfEngine* eng, uint32_t tid, uint32_t fn_ty, uint32_t ps, uint32_t rp);
 BUSTER_WF_COLD static WfBind wf_bind_block_fn_typedef_cold(WfEngine* eng, uint32_t name_id, WfBind td);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_spec_fn_typedef_cold(const WfEngine* eng, uint32_t s, uint32_t e);
 
@@ -1821,6 +1820,8 @@ BUSTER_WF_PRESERVE_COLD
 static WfBind wf_bind_typedef_cold(WfEngine* eng, uint32_t ty, uint32_t req)
 {
     WfBind result = wf_bind_sym(WF_SYM_TYPEDEF, ty);
+    // A function typedef: from now on declarations look for one among their specifiers (#5740).
+    eng->seen_fn_typedef = eng->seen_fn_typedef || wf_ty_is_fn_type(ty);
     if (req != 0u && req > wf_type_align(eng, ty))
     {
         result |= (uint64_t)req << 32;
@@ -1828,12 +1829,10 @@ static WfBind wf_bind_typedef_cold(WfEngine* eng, uint32_t ty, uint32_t req)
     return result;
 }
 
-// The alignment an aligned typedef's binding carries, 0 for any other binding (#5571). A function typedef's upper
-// half names its parameter tokens instead (wf_bind_typedef_fn_proto, #5740).
+// The alignment an aligned typedef's binding carries, 0 for any other binding (#5571).
 static inline __attribute__((always_inline)) uint32_t wf_bind_td_align(WfBind b)
 {
-    const uint32_t hi = (uint32_t)(b >> 32);
-    return (BUSTER_UNLIKELY(hi != 0u) && !wf_ty_is_fn_type(wf_val_type(b))) ? hi : 0u;
+    return (uint32_t)(b >> 32);
 }
 
 static inline uint32_t wf_type_pointee_size(WfEngine* eng, uint32_t t)
@@ -24415,8 +24414,6 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
         p = dp;
         if (is_typedef)
         {
-            const uint32_t spec_fn_tid = eng->seen_fn_typedef ? wf_spec_fn_typedef_cold(eng, spec_start, p) : 0u;
-            const WfBind spec_fn_td = spec_fn_tid != 0u ? eng->binds[spec_fn_tid] : 0u;
             uint32_t stmt_semi = wf_next_bit(tile->semi_mask, p, body_end);
             while (stmt_semi < body_end && bdepths[stmt_semi] != decl_bd)
             {
@@ -24480,28 +24477,12 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                     {
                         ty = wf_make_array_type_cold(eng, ty, dims[di]);
                     }
-                    WfBind tb = 0u;
                     if (p < stmt_semi && kinds[p] == WF_TOK_LPAREN)
                     {
-                        // `typedef int Fn(int);` names the function type (#5598), as at file scope, and keeps its
-                        // parameter list for `Fn f;` (#5740).
-                        const uint32_t lp = p;
-                        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 1u, stmt_semi, tile->paren_depth[p]);
+                        // `typedef int Fn(int);` names the function type (#5598), as at file scope.
                         ty = wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, ty, p, stmt_semi, &p));
-                        if (nd == 0u && rp < stmt_semi && kinds[rp] == WF_TOK_RPAREN && wf_ty_is_fn_type(ty))
-                        {
-                            tb = wf_bind_fn_typedef_cold(eng, tid, ty, lp + 1u, rp);
-                        }
                     }
-                    else if (BUSTER_UNLIKELY(spec_fn_td != 0u && ty == base_ty && nd == 0u))
-                    {
-                        tb = spec_fn_td;
-                    }
-                    if (tb == 0u)
-                    {
-                        tb = wf_bind_typedef_cold(eng, ty, wf_decl_req_align(eng, ty, base_td));
-                    }
-                    wf_bind_push(eng, tid, tb);
+                    wf_bind_push(eng, tid, wf_bind_typedef_cold(eng, ty, wf_decl_req_align(eng, ty, base_td)));
                     wf_set_ty_extra(eng, tid, tex);
                 }
                 if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
@@ -28193,10 +28174,8 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
     return result;
 }
 
-// spec_fn_td is the binding of the function typedef the specifiers name, or 0: a plain declarator through it
-// (`typedef F G;`) is a function typedef too (#5740).
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfBind spec_fn_td)
+static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -28250,9 +28229,6 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         }
         const uint8_t tex = (uint8_t)((base_ex & 6u) | (ptr_c ? 1u : 0u) | (top_c ? 8u : 0u) | (top_v ? 16u : 0u));
         uint32_t tid = 0u;
-        uint32_t fn_ps = 0u;
-        uint32_t fn_rp = 0u;
-        bool plain_decl = false;
         if (p < count && kinds[p] == WF_TOK_LPAREN && p + 1u < count && kinds[p + 1u] == WF_TOK_STAR)
         {
             const uint8_t pd = pdepths[p];
@@ -28361,7 +28337,6 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         else if (p < count && kinds[p] == WF_TOK_IDENT)
         {
             tid = datas[p++];
-            plain_decl = (p >= count || (kinds[p] != WF_TOK_LBRACKET && kinds[p] != WF_TOK_LPAREN));
             uint32_t dims[8];
             uint32_t nd = 0u;
             while (p < count && kinds[p] == WF_TOK_LBRACKET)
@@ -28392,16 +28367,8 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             if (p < count && kinds[p] == WF_TOK_LPAREN)
             {
                 // A function type typedef `typedef int Fn(int);` names the function type (#5598), so `Fn*` is
-                // `int (*)(int)` and a parameter `Fn f` is adjusted to that pointer; its parameter list is kept for
-                // `Fn f;`, which declares a function (#5740).
-                const uint32_t lp = p;
-                const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, count, pdepths[p]);
+                // `int (*)(int)` and a parameter `Fn f` is adjusted to that pointer.
                 ty = wf_ty_fn_type_of_fnptr(wf_parse_fnptr_type_cold(eng, ty, p, count, &p));
-                if (nd == 0u && rp < count && kinds[rp] == WF_TOK_RPAREN && wf_ty_is_fn_type(ty))
-                {
-                    fn_ps = lp + 1u;
-                    fn_rp = rp;
-                }
             }
         }
         if (p < count && kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -28418,20 +28385,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             {
                 wf_flush_queued_fns(eng);
             }
-            WfBind tb = 0u;
-            if (BUSTER_UNLIKELY(fn_rp != 0u))
-            {
-                tb = wf_bind_fn_typedef_cold(eng, tid, ty, fn_ps, fn_rp);
-            }
-            else if (BUSTER_UNLIKELY(spec_fn_td != 0u && ty == base_ty && plain_decl))
-            {
-                tb = spec_fn_td;
-            }
-            else
-            {
-                tb = wf_bind_typedef_cold(eng, ty, wf_decl_req_align(eng, ty, base_td));
-            }
-            wf_set_bind(eng, tid, tb);
+            wf_set_bind(eng, tid, wf_bind_typedef_cold(eng, ty, wf_decl_req_align(eng, ty, base_td)));
             wf_set_ty_extra(eng, tid, tex);
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -30382,52 +30336,35 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
     return result;
 }
 
-// A typedef of a function type, `typedef unsigned char F(int);` (#5740): the binding of typedef tid with function
-// type fn_ty (wf_ty_is_fn_type, #5598) and the parameter tokens [ps, rp) of the current tile kept as a lazy
-// prototype entry with fn_ty's return type, which a plain declarator through it (`F f;`) declares a function with. A
-// list holding a brace or a string (wf_lower_tile's prototype fast path keeps neither), or full tables, keeps no
-// entry; such a declaration is refused.
+// The signature a function typedef's type fn_ty names (#5598): its return type, and the parameter types and
+// variadic mark resolved where the typedef was declared (#5740), so a later declaration through it does not read
+// the names in its list again in another scope. Returns false when fn_ty carries no function descriptor.
 BUSTER_WF_PRESERVE_COLD
-static WfBind wf_bind_fn_typedef_cold(WfEngine* eng, uint32_t tid, uint32_t fn_ty, uint32_t ps, uint32_t rp)
+static bool wf_fn_typedef_sig_cold(const WfEngine* eng, uint32_t fn_ty, uint32_t* out_ret, uint32_t* ptys, uint32_t* out_n, bool* out_var)
 {
     const uint32_t desc = (fn_ty & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    const bool has_desc = desc != 0u && desc <= eng->arr_count && eng->arr_info[desc].elem_count == BUSTER_WF_FN_TYPE_MARK;
-    const uint32_t ret_ty = has_desc ? eng->arr_info[desc].elem_type : 0u;
-    const WfTile* const tile = eng->tile;
-    const uint32_t plen = rp - ps;
-    const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
-    const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
-    bool plain = true;
-    for (uint32_t si = 0u; si < plen && plain; si += 64u)
+    const bool ok = wf_ty_is_fn_type(fn_ty) && desc != 0u && desc <= eng->arr_count &&
+                    eng->arr_info[desc].elem_count == BUSTER_WF_FN_TYPE_MARK;
+    uint32_t n = 0u;
+    bool var = false;
+    if (ok)
     {
-        const uint32_t rem = plen - si;
-        const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
-        const __m512i vk = _mm512_maskz_loadu_epi8(rm, tile->kind + ps + si);
-        plain = ((uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lb) | _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str)) == 0u);
-    }
-    uint32_t pidx = 0u;
-    if (plain && has_desc)
-    {
-        if (eng->lazy_proto_count + 1u >= eng->lazy_proto_cap)
+        *out_ret = eng->arr_info[desc].elem_type;
+        const uint32_t sig_idx = eng->arr_info[desc].elem_stride;
+        if (sig_idx != 0u && sig_idx <= eng->fn_sig_count)
         {
-            (void)wf_grow_lazy_protos_cold(eng);
-        }
-        if (eng->lazy_tok_used + plen > eng->lazy_tok_cap)
-        {
-            (void)wf_grow_lazy_toks_cold(eng, eng->lazy_tok_used + plen);
-        }
-        if (eng->lazy_proto_count + 1u < eng->lazy_proto_cap && eng->lazy_tok_used + plen <= eng->lazy_tok_cap)
-        {
-            const uint32_t off = eng->lazy_tok_used;
-            eng->lazy_tok_used = off + plen;
-            memcpy(eng->lazy_tok_k + off, tile->kind + ps, plen);
-            memcpy(eng->lazy_tok_d + off, tile->data + ps, (size_t)plen * sizeof(uint32_t));
-            pidx = ++eng->lazy_proto_count;
-            eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = off, .tok_len = plen, .ret_type = ret_ty, .name_id = tid };
+            const WfFnSig* const sig = &eng->fn_sigs[sig_idx];
+            n = sig->nparams < BUSTER_WF_MAX_PARAMS ? sig->nparams : BUSTER_WF_MAX_PARAMS;
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                ptys[i] = wf_fn_sig_param_type(eng, sig, i);
+            }
+            var = wf_fn_sig_is_variadic(sig);
         }
     }
-    eng->seen_fn_typedef = true;
-    return wf_bind_sym(WF_SYM_TYPEDEF, fn_ty) | ((uint64_t)pidx << 32);
+    *out_n = n;
+    *out_var = var;
+    return ok;
 }
 
 // The typedef name among the declaration specifiers [s, e) whose binding is a function typedef, or 0. Only names
@@ -30465,62 +30402,28 @@ static uint32_t wf_spec_fn_typedef_cold(const WfEngine* eng, uint32_t s, uint32_
 }
 
 // The binding a block-scope plain declarator through function typedef td gives name_id (`F f;` in a body, #5740):
-// the typedef's parameter tokens parsed now in the block's scope, as wf_bind_block_proto_cold parses a spelled-out
-// list. name_id keeps its binding.
+// a function with the typedef's signature, as wf_bind_block_proto_cold binds a spelled-out list. name_id keeps its
+// binding.
 BUSTER_WF_COLD
 static WfBind wf_bind_block_fn_typedef_cold(WfEngine* eng, uint32_t name_id, WfBind td)
 {
     WfBind result = 0u;
-    const uint32_t tpidx = wf_bind_typedef_fn_proto(td);
-    if (BUSTER_UNLIKELY(tpidx == 0u))
+    uint32_t ret_type = 0u;
+    uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+    uint32_t nparams = 0u;
+    bool is_variadic = false;
+    if (BUSTER_UNLIKELY(!wf_fn_typedef_sig_cold(eng, wf_val_type(td), &ret_type, ptys, &nparams, &is_variadic)))
     {
-        wf_fail_cold(eng, "function declared through a function typedef whose parameter list holds a brace or a string, or the prototype tables are full");
+        wf_fail_cold(eng, "function declared through a function typedef that names no function signature");
     }
     else
     {
-        const WfLazyProto tp = eng->lazy_protos[tpidx];
-        const uint32_t ret_type = tp.ret_type;
-        result = wf_bind_sym(WF_SYM_FUNC, ret_type);
-        WfFnParamRes pr = {
-            .dst_pids = eng->param_ids_ext,
-            .dst_ptys = eng->param_types_ext,
-        };
-        if (tp.tok_len == 0u)
+        const WfBind prev = eng->binds[name_id];
+        wf_bind_func_sig_cold(eng, name_id, ret_type, ptys, nparams, is_variadic, 0u);
+        result = eng->binds[name_id];
+        if (prev != 0u)
         {
-            pr.is_variadic = true;
-            pr.has_special = true;
-            pr.record_sig = true;
-        }
-        else
-        {
-            WfTile* const prev_tile = eng->tile;
-            const uint32_t prev_lused = eng->lazy_tile_used;
-            const uint8_t prev_last_ex = eng->last_ty_extra;
-            const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, tp.tok_off, tp.tok_len);
-            if (!eng->failed)
-            {
-                WfTile* const lt = eng->lazy_tile;
-                const uint32_t rp_pos = base + tp.tok_len;
-                lt->kind[rp_pos] = WF_TOK_RPAREN;
-                lt->paren_depth[rp_pos] = 0u;
-                lt->rparen_mask[rp_pos >> 6] |= UINT64_C(1) << (rp_pos & 63u);
-                lt->kind[rp_pos + 1u] = WF_TOK_SEMI;
-                eng->tile = lt;
-                (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, ret_type, &pr);
-            }
-            eng->last_ty_extra = prev_last_ex;
-            eng->tile = prev_tile;
-            eng->lazy_tile_used = prev_lused;
-        }
-        if (!eng->failed)
-        {
-            const WfBind prev = eng->binds[name_id];
-            wf_bind_fn_proto_params_cold(eng, name_id, ret_type, &pr);
-            result = eng->binds[name_id];
-            if (prev != 0u)
-            {
-                wf_set_bind(eng, name_id, prev);
-            }
+            wf_set_bind(eng, name_id, prev);
         }
     }
     return result;
@@ -30878,15 +30781,18 @@ static uint32_t wf_lower_global_decl_tail_cold(WfEngine* eng, uint32_t p, uint32
 }
 
 // Declares name_id a function through function typedef td at file scope (`F f;`, `extern F f;`, `static H g, h;`,
-// C17 6.9.1p2's footnote, #5740) as the spelled-out prototype does in wf_lower_tile: a lazy prototype entry naming the
-// typedef's parameter tokens, parsed at the first call, unless an earlier declaration already fixed the parameters.
+// C17 6.9.1p2's footnote, #5740) with the typedef's signature, as a spelled-out prototype declares it, unless an
+// earlier declaration already made name_id a function.
 BUSTER_WF_PRESERVE_COLD
 static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, WfBind td, uint32_t decl_flags, uint8_t decl_ex)
 {
-    const uint32_t tpidx = wf_bind_typedef_fn_proto(td);
-    if (BUSTER_UNLIKELY(tpidx == 0u))
+    uint32_t ret_ty = 0u;
+    uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+    uint32_t nparams = 0u;
+    bool is_variadic = false;
+    if (BUSTER_UNLIKELY(!wf_fn_typedef_sig_cold(eng, wf_val_type(td), &ret_ty, ptys, &nparams, &is_variadic)))
     {
-        wf_fail_cold(eng, "function declared through a function typedef whose parameter list holds a brace or a string, or the prototype tables are full");
+        wf_fail_cold(eng, "function declared through a function typedef that names no function signature");
     }
     else
     {
@@ -30894,8 +30800,6 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, WfBind
         {
             wf_flush_queued_fns(eng);
         }
-        const WfLazyProto tp = eng->lazy_protos[tpidx];
-        const uint32_t ret_ty = tp.ret_type;
         wf_note_ident_vis(eng, name_id, eng->pragma_visibility);
         wf_set_ty_extra(eng, name_id, decl_ex);
         const WfBind prev_b = eng->binds[name_id];
@@ -30913,45 +30817,16 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, WfBind
             (((decl_flags & 1u) != 0u) ? (BUSTER_WF_FUNC_STATIC_BIT | (((decl_flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u)) : 0u) |
             (wf_fn_decl_needs_extdef(decl_flags, gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u);
         const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
-        const uint16_t prev_pidx = eng->fn_proto_idx[name_id];
-        const bool already_final =
-            (prev_is_fn && prev_pidx == 0u &&
-             (eng->ident_sym_idx[name_id] != 0u || wf_bind_fn_sig(prev_b) != 0u || wf_bind_fn_p64_mask(prev_b) != 0u));
-        const bool ret_special = wf_ty_is_float(ret_ty) || wf_ty_is_bool(ret_ty) || wf_ty_is_i128(ret_ty) ||
-                                 wf_ty_is_ldouble(ret_ty) ||
-                                 ((ret_ty & BUSTER_WF_TY_STRUCT) != 0u && (ret_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-        if (already_final)
+        if (prev_is_fn)
         {
             if ((prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) != keep_hi)
             {
                 wf_set_bind(eng, name_id, prev_b | keep_hi);
             }
         }
-        else if (tp.tok_len == 1u && eng->lazy_tok_k[tp.tok_off] == WF_TOK_KW_VOID && !ret_special)
-        {
-            if (prev_pidx != 0u)
-            {
-                wf_set_fn_proto_idx(eng, name_id, 0u);
-            }
-            wf_set_bind(eng, name_id, wf_bind_sym(WF_SYM_FUNC, ret_ty) | keep_hi);
-        }
         else
         {
-            if (eng->lazy_proto_count + 1u >= eng->lazy_proto_cap)
-            {
-                (void)wf_grow_lazy_protos_cold(eng);
-            }
-            if (eng->lazy_proto_count + 1u < eng->lazy_proto_cap)
-            {
-                const uint32_t pidx = ++eng->lazy_proto_count;
-                eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = tp.tok_off, .tok_len = tp.tok_len, .ret_type = ret_ty, .name_id = name_id };
-                wf_set_fn_proto_idx(eng, name_id, (uint16_t)pidx);
-                wf_set_bind(eng, name_id, wf_bind_func(ret_ty, 0u, true, 0u) | keep_hi);
-            }
-            else
-            {
-                wf_fail_cold(eng, "lazy prototype table capacity exceeded");
-            }
+            wf_bind_func_sig_cold(eng, name_id, ret_ty, ptys, nparams, is_variadic, keep_hi);
         }
         if (BUSTER_UNLIKELY(eng->decl_alias_target_id != 0u))
         {
@@ -31311,14 +31186,14 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         io->spec_ex = pt_base_ex;
         p = tp;
         // The function typedef the specifiers name (#5740): `typedef F G;` and `F f;` keep the function type.
-        const uint32_t pt_fn_tid = (eng->seen_fn_typedef && kinds[p] != WF_TOK_SEMI) ? wf_spec_fn_typedef_cold(eng, io->p, p) : 0u;
+        const uint32_t pt_fn_tid = (eng->seen_fn_typedef && !pt_td && kinds[p] != WF_TOK_SEMI) ? wf_spec_fn_typedef_cold(eng, io->p, p) : 0u;
         if (kinds[p] == WF_TOK_SEMI)
         {
             p += 1u;
         }
         else if (BUSTER_UNLIKELY(pt_td))
         {
-            p = wf_lower_typedef_cold(eng, p, count, pt_spec, pt_fn_tid != 0u ? eng->binds[pt_fn_tid] : 0u);
+            p = wf_lower_typedef_cold(eng, p, count, pt_spec);
         }
         else if (BUSTER_UNLIKELY(pt_fn_tid != 0u && kinds[p] == WF_TOK_IDENT))
         {
@@ -31899,7 +31774,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     // aligned typedef, whose alignment that path reads (#5571), and `F f` through a function typedef,
                     // which declares a function there (#5740).
                     if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF && tdid != BUSTER_WF_AUTO_TYPE_KW_ID &&
-                                      ((tb >> 32) == 0u || (wf_ty_is_fn_type(wf_val_type(tb)) && kinds[q + 1u] != WF_TOK_IDENT))))
+                                      wf_bind_td_align(tb) == 0u && !(wf_ty_is_fn_type(wf_val_type(tb)) && kinds[q + 1u] == WF_TOK_IDENT)))
                     {
                         f_spec = wf_val_type(tb);
                         f_tdex = (uint8_t)(eng->ident_ty_extra[tdid] & BUSTER_WF_IDENT_TY_MASK);

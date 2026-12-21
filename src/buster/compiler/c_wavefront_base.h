@@ -1348,18 +1348,11 @@ static inline uint32_t wf_bind_sym_kind(WfBind b)
     return (uint32_t)(b & 0x8fu);
 }
 
-// A typedef binding of a function type (`typedef int F(int);`, #5598) keeps in its upper half the eng->lazy_protos
-// entry that holds the parameter tokens (name_id is the typedef's), or 0 when they could not be kept; a plain
-// declarator through it (`F f;`) declares a function with those parameters (#5740). No alignment can be asked of a
-// function type, so the half that keeps other typedefs' requested alignment (#5571, wf_bind_td_align) is free.
+// A typedef binding of a function type (`typedef int F(int);`, #5598): a plain declarator through it (`F f;`)
+// declares a function with the type's signature (#5740).
 static inline bool wf_bind_is_fn_typedef(WfBind b)
 {
     return wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && wf_ty_is_fn_type(wf_val_type(b));
-}
-
-static inline uint32_t wf_bind_typedef_fn_proto(WfBind b)
-{
-    return wf_bind_is_fn_typedef(b) ? (uint32_t)(b >> 32) : 0u;
 }
 
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
@@ -2170,8 +2163,9 @@ struct WfEngine
     // A unity unit (three `#include "x.c"` lines in its first 64 KiB) emits a plain static function only once
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
-    // A function typedef has been bound in this engine's life (#5740): only then do declarations look for one
-    // among their specifiers. Never cleared, so it holds across batch units and preamble restores.
+    // A function typedef has been bound in this engine's life (#5740, wf_bind_typedef_cold): only then do
+    // declarations look for one among their specifiers. Never cleared, so it holds across batch units and preamble
+    // restores.
     bool seen_fn_typedef;
     bool unity_checked;
     bool inl_store_huge;

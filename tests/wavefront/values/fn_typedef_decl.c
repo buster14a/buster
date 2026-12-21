@@ -3,7 +3,8 @@
 // Functions declared through function typedefs (#5740): a plain declarator through `typedef R F(params);` declares
 // a function with no storage (C17 6.9.1p2's footnote), at file scope with and without `extern` and `static`, in
 // declarator lists, with attributes and asm labels, through a typedef of a function typedef, and at block scope,
-// also hiding a local object. A typedef of a struct with an `F*` member stays a struct. Calls convert their
+// also hiding a local object, and with its parameters' types fixed where the typedef was declared even when a block
+// shadows a typedef they name. A typedef of a struct with an `F*` member stays a struct. Calls convert their
 // arguments by the typedef's parameters (narrow, floating, struct, variadic, unprototyped and void lists). The
 // harness defines the external functions.
 
@@ -20,6 +21,10 @@ typedef ftd_long ftd_td_fn(ftd_long*, ftd_long);
 typedef float ftd_flt_fn(float);
 typedef _Bool ftd_bool_fn(int);
 typedef ftd_dbl_fn ftd_dbl_alias;
+typedef short ftd_par;
+typedef int ftd_par_fn(ftd_par);
+// An alignment asked of a function typedef rides in its binding's upper half (#5571); `F f` still declares a function.
+typedef int ftd_al_fn(int) __attribute__((aligned(16)));
 typedef struct ftd_holder
 {
     int tag;
@@ -45,6 +50,7 @@ static ftd_int_fn ftd_s1, ftd_s2;
 ftd_int_fn ftd_own;
 ftd_int_fn ftd_mixed_fn, *ftd_mixed_ptr;
 ftd_dbl_alias ftd_ext_alias;
+ftd_al_fn ftd_ext_al;
 
 static int ftd_s1(int x) { return x + 100; }
 static int ftd_s2(int x) { return x + 200; }
@@ -96,6 +102,31 @@ int ftd_hide(void)
         r += ftd_ext_shadow(6) * 10 + ftd_ext_blk2(1) * 1000;
     }
     return r + ftd_ext_shadow * 100000;
+}
+
+// The parameter keeps the type `ftd_par` named where ftd_par_fn was declared (short), not the block's double: the
+// call converts 70000 to short.
+int ftd_shadow_param(void)
+{
+    typedef double ftd_par;
+    ftd_par_fn ftd_ext_par;
+    const ftd_par d = 0.5;
+    return ftd_ext_par(70000) + (int)(d * 4.0) + ftd_ext_al(3) * 100000;
+}
+
+// The same for a typedef and its parameter typedef declared in a body, shadowed in an inner block.
+int ftd_shadow_block_param(void)
+{
+    typedef unsigned char ftd_bp;
+    typedef int ftd_bp_fn(ftd_bp);
+    int r;
+    {
+        typedef float ftd_bp;
+        ftd_bp_fn ftd_ext_bp;
+        const ftd_bp half = 0.5f;
+        r = ftd_ext_bp(300) + (int)(half * 2.0f);
+    }
+    return r;
 }
 
 int ftd_member(void)

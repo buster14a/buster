@@ -43,6 +43,9 @@ int ftd_ext_blk2(int x) { return x + 8; }
 short ftd_ext_short(short x) { return (short)(x * 2); }
 double ftd_ext_alias(double d, int i) { return d * i; }
 int ftd_ext_balias(int x) { return x + 1; }
+int ftd_ext_par(short x) { return x; }
+int ftd_ext_al(int x) { return x * 3; }
+int ftd_ext_bp(unsigned char x) { return x; }
 
 int ftd_file(void);
 int ftd_sig(void);
@@ -51,12 +54,14 @@ int ftd_static(void);
 int ftd_block(void);
 int ftd_hide(void);
 int ftd_member(void);
+int ftd_shadow_param(void);
+int ftd_shadow_block_param(void);
 int ftd_addr(void);
 
 int main(void)
 {
     printf("file %d sig %d misc %d\n", ftd_file(), ftd_sig(), ftd_misc());
     printf("static %d block %d hide %d addr %d\n", ftd_static(), ftd_block(), ftd_hide(), ftd_addr());
-    printf("member %d\n", ftd_member());
+    printf("member %d shadow %d %d\n", ftd_member(), ftd_shadow_param(), ftd_shadow_block_param());
     return 0;
 }
