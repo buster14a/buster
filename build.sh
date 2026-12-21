@@ -543,7 +543,8 @@ build()
 # none), renamed into place, its buster-ld as build/buster-ld the same way, and its compile commands as
 # build/compile_commands.json, each only when it changed. A build that didn't build buster-ld (Develop, Debug or a
 # fuzzing tree, unless --target names it: with_linker is 0) removes the published one, even where an earlier build
-# left one in the tree, so that build/buster-ld is never another build's beside build/compiler.
+# left one in the tree, so that build/buster-ld is never another build's beside build/compiler; and a tree that has
+# no executable, where only --target buster-ld has built, removes the published build/compiler for the same reason.
 # Publications wait for each other.
 publish()
 {
@@ -561,7 +562,9 @@ publish()
         ln -f -- "$linker" "$next_linker" 2> /dev/null || cp -f -- "$linker" "$next_linker" ||
             { rm -f -- "$commands" "$next_linker"; return 1; }
     fi
-    if [ ! "$root/build/compiler" -ef "$binary" ]; then
+    if [ ! -f "$binary" ]; then
+        rm -f -- "$root/build/compiler"
+    elif [ ! "$root/build/compiler" -ef "$binary" ]; then
         ln -f -- "$binary" "$next" 2> /dev/null || cp -f -- "$binary" "$next" ||
             { rm -f -- "$commands" "$next" "$next_linker"; return 1; }
         mv -f -T -- "$next" "$root/build/compiler"
@@ -575,7 +578,9 @@ publish()
         mv -f -T -- "$commands" "$root/build/compile_commands.json"
     fi
     flock -u "$publication"
-    if [ "$with_linker" = 1 ]; then
+    if [ ! -f "$binary" ]; then
+        echo "build.sh: $config: ${linker#"$root/"}, published as build/buster-ld; the tree has no compiler to publish" >&2
+    elif [ "$with_linker" = 1 ]; then
         echo "build.sh: $config: ${binary#"$root/"} and buster-ld, published as build/compiler and build/buster-ld" >&2
     else
         echo "build.sh: $config: ${binary#"$root/"}, published as build/compiler" >&2
