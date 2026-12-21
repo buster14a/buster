@@ -1598,9 +1598,9 @@ clang's object or stop the compile with a diagnostic naming them:
   objects of one type, which `__start_NAME`/`__stop_NAME` walks need). The symbol moves with it (pseudo section
   index `BUSTER_WF_SH_EXTRA | n`) and so do the `.rela.data` entries inside it, to `.relaNAME`; the bytes left in
   `.data` are not referenced. Flags follow clang: `A` for a const object without relocations unless the name is
-  `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. A function's `section` must
-  name a `.text*` section and the function stays in `.text` (clang gives it its own section); any other section on a
-  function, and `section` on a thread-local object, fails.
+  `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. `section` on a function
+  (even a `.text.*` one: functions stay in `.text`, whose calls and `.eh_frame` entries are resolved in place) and on
+  a thread-local object fails.
 - **`ifunc("resolver")`** is an alias entry (`WfSymAlias.is_ifunc`) materialized as an `STT_GNU_IFUNC` symbol at the
   resolver's address; the object then says `ELFOSABI_GNU`, as LLVM's does. A resolver not defined in the unit fails.
 - **`cleanup(fn)`** on automatic locals: `fn(&var)` runs, innermost variable first, on every way out of the scope
@@ -1625,7 +1625,7 @@ clang's object or stop the compile with a diagnostic naming them:
 - **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
   `linkage.c`'s weak, visibility and ifunc symbols equal clang's per `readelf -s`, and the program linked `-no-pie`
   with `linkage_main.c` (which overrides the weak definitions and leaves weak references undefined) prints clang's
-  values; `sections.c` adds clang's sections (name, type, flags); 16 refused units fail naming the attribute and leave
+  values; `sections.c` adds clang's sections (name, type, flags); 17 refused units fail naming the attribute and leave
   no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class) and
   `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.

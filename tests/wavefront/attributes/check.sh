@@ -6,7 +6,7 @@
 #     equal clang's, and the program linked -no-pie with linkage_main.c (which overrides the weak definitions) prints
 #     clang's values;
 #  2. sections.c adds clang's sections (name, type and flags of each .init_array/.fini_array[.N], named section and
-#     its .rela; a function in a .text.* section stays in .text, so .text sections are not compared);
+#     its .rela);
 #  3. each refused unit fails with a diagnostic naming the attribute and leaves no object.
 set -eu
 cc="$1"; clang="${2:-clang}"
@@ -55,6 +55,7 @@ typedef double ar_v __attribute__((mode(V2SI)));
 int ar_mv __attribute__((mode(QI)));
 typedef float ar_fm __attribute__((mode(DI)));
 __attribute__((section("ar_text"))) int ar_fn(void) { return 1; }
+__attribute__((section(".text.ar_hot"))) int ar_hot(void) { return 1; }
 static int ar_ws __attribute__((weak));\nint *ar_p(void) { return &ar_ws; }
 int ar_if(void) __attribute__((ifunc("ar_missing")));
 void ar_f(int *p);\nint ar_g(void) { static int s __attribute__((cleanup(ar_f))) = 1; return s; }

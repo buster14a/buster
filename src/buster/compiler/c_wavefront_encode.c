@@ -2230,10 +2230,9 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
             const uint16_t sh = sym->shndx;
             if (sh == BUSTER_WF_SH_TEXT)
             {
-                if (!wf_name_has_prefix(sname, slen, ".text"))
-                {
-                    wf_fail_cold(eng, "the section attribute places functions only in .text sections");
-                }
+                // A function stays in .text, whose calls and .eh_frame entries are resolved in place, so a placement
+                // it cannot keep fails rather than being dropped.
+                wf_fail_cold(eng, "the section attribute on a function is not supported");
             }
             else if (sh == BUSTER_WF_SH_DATA || sh == BUSTER_WF_SH_RODATA || sh == BUSTER_WF_SH_BSS)
             {
