@@ -15,6 +15,16 @@ extern long double ga_rintl(long double);
 extern long long ga_llrintl(long double);
 extern long double ga_fmodl(long double, long double);
 extern long double ga_remainderl(long double, long double);
+extern int ga_store(int, int);
+extern int ga_cas(int, int, int);
+extern long ga_cas_long(long, long, long);
+extern int ga_swap(int, int);
+extern int ga_fetch_add(int, int);
+extern int ga_and_or(int, int, int);
+extern long ga_inc_dec(int, long);
+extern unsigned ga_cpuid_plus(void);
+extern unsigned ga_cpuid_header(void);
+extern unsigned ga_cpuid_header_dialects(void);
 
 int ga_real_impl(int v)
 {
@@ -37,5 +47,16 @@ int main(void)
            ga_llrintl(-2.6L),
            ga_fmodl(7.5L, 2.0L),
            ga_remainderl(7.5L, 2.0L));
+    printf("%d %d %d %ld %ld %d %d %d %ld\n",
+           ga_store(5, 0),
+           ga_cas(5, 5, 9),
+           ga_cas(5, 4, 9),
+           ga_cas_long(7, 7, 8),
+           ga_cas_long(7, 6, 8),
+           ga_swap(5, 9),
+           ga_fetch_add(5, 9),
+           ga_and_or(0x3c, 0x0f, 0x40),
+           ga_inc_dec(5, 7));
+    printf("%u %u %u\n", ga_cpuid_plus(), ga_cpuid_header(), ga_cpuid_header_dialects());
     return 0;
 }
