@@ -559,6 +559,16 @@ static inline __attribute__((always_inline)) bool wf_ty_is_i128(uint32_t t)
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_I128)) == BUSTER_WF_TY_I128;
 }
 
+// _Bool, char, short and their signed and unsigned forms: the integer types narrower than int. An argument of such a
+// parameter type is extended to 32 bits by the caller, and a result of such a type is extended from al or ax by the
+// caller, as clang and gcc do under the SysV x86-64 ABI (#5557, #5669). A function with one in its signature takes the
+// call paths that know each parameter's type.
+static inline __attribute__((always_inline)) bool wf_ty_is_narrow_int(uint32_t t)
+{
+    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128;
+    return (t & other) == 0u && (t & 3u) < 2u;
+}
+
 static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_BITFIELD;
@@ -1158,10 +1168,12 @@ static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
 }
 
+// A function whose result is narrower than int always takes the full call paths, which extend al or ax (#5669),
+// however it was declared.
 static inline WfBind wf_bind_func(uint32_t ret_type, uint32_t sig_idx, bool needs_full, uint32_t p64_mask)
 {
     return ((uint64_t)WF_SYM_FUNC) | ((uint64_t)(ret_type & BUSTER_WF_TY_MASK) << 8) |
-           ((uint64_t)(needs_full ? 1u : 0u) << 32) | ((uint64_t)(sig_idx & 0xffffu) << 33) |
+           ((uint64_t)((needs_full || wf_ty_is_narrow_int(ret_type)) ? 1u : 0u) << 32) | ((uint64_t)(sig_idx & 0xffffu) << 33) |
            ((uint64_t)(p64_mask & 0x3fu) << 49);
 }
 

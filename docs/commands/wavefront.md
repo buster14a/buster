@@ -782,6 +782,30 @@ compiled them all.
     the parameter list, `wf_emit_call_full_cold` reads the signature and return type from the descriptor, and
     `wf_ty_deref_ext` resolves the descriptor's return type. Verified against clang and at every tile target from
     16 to 80.
+  - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
+    [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a
+    call, under C17 6.5.2.2p7 and the SysV x86-64 ABI as clang and gcc implement it.
+    - **Arguments, the caller.** It converts the argument to the parameter's type and extends it to 32 bits, by sign
+      for a signed type and by zero otherwise; a `_Bool` is 0 or 1 in all 32 bits. clang's optimized callees read
+      `edi` whole (`mov %edi,%eax` for `int f(unsigned char c) { return c; }`); gcc's extend again. The same holds in a
+      stack slot, through a pointer with a prototype, and for the named parameters of a variadic function. An
+      argument without a parameter type (after `...`, or with no prototype) takes the default promotions.
+    - **Results, the caller.** A result is valid in `al` or `ax` alone, and a `_Bool` is 0 or 1 in `al`; the rest of
+      `eax` is whatever the callee left (`lea 0x11(%rdi),%eax` from clang and gcc at `-O2`). The caller extends it by
+      the result's type before any use.
+    - **The callee** relies on neither: it reads its parameter's low byte or word on entry and converts at `return`
+      (#5556), so its objects also work with a caller that leaves the upper bits alone.
+    `wf_ty_is_narrow_int` marks a function with such a type in its signature as needing the typed call paths
+    (`wf_bind_func`'s bit 32, set for a narrow result however the function was declared), so the hot direct-call
+    path, which knows only which parameters are 64 bits wide, never sees one. `wf_eval_call_reg_warm` and
+    `wf_emit_call_full_cold` convert the arguments, also a computed value that already has the parameter's type,
+    and extend the result with `wf_emit_call_ret_narrow_cold` (`movzx`/`movsx` from `al`/`ax` into the destination,
+    in place of the `mov`). Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25
+    pairings of a callee build with a caller build, linked with clang's `narrow_call_main.c`, must print what clang
+    `-O0` with clang `-O0` prints (9 pairings without gcc); the callee file calls back into the caller file, so each
+    is on both sides. Both are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`.
+    Not converted: the arguments of a function known only by a block-scope prototype, whose parameter list is
+    skipped (its result is extended).
   - `kr_call.c` ([#5614](https://github.com/buster14a/buster/issues/5614)): ordinary calls before old-style (K&R)
     definitions in the same unit apply the default argument promotions and pass double/int/long arguments as their
     declared types. A K&R definition parses its parameter list before flushing queued functions; its parameter ids
