@@ -1488,6 +1488,12 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->t1_heap = false;
         eng->t1_heap_bytes = 0u;
     }
+    if (eng->ginit != NULL)
+    {
+        (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
+        eng->ginit = NULL;
+        eng->ginit_top = 0u;
+    }
     eng->inl_defs = NULL;
     eng->inl_param_ids = NULL;
     eng->inl_param_types = NULL;

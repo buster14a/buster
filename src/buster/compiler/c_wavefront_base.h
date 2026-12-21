@@ -1917,6 +1917,64 @@ struct WfStreamInit
     WfInitFrame st[16];
 };
 
+// A compound literal a static initializer's scalar names, `(T){...}` or `&(T){...}`, reserved in .data at `aoff` and
+// waiting for its own initializer (wf_eval_global_scalar_cold), after which wf_eval_global_lit_finish_cold relocates
+// the pointer at `ptr_off` to it (#5443).
+typedef struct WfGlobalLit WfGlobalLit;
+struct WfGlobalLit
+{
+    uint32_t ptr_off;
+    uint32_t aoff;
+    uint32_t cty;
+    uint32_t open_parens;
+    bool amp;
+};
+
+// A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
+// evaluate is `ri` (wf_init_global_scalar_run_cold).
+typedef struct WfGInitScalar WfGInitScalar;
+struct WfGInitScalar
+{
+    uint32_t op;
+    uint32_t target_off;
+    uint32_t target_ty;
+    uint32_t range_cnt;
+    uint32_t range_stride;
+    uint32_t val_p;
+    uint32_t ri;
+    bool scalar_braced;
+};
+
+// One static initializer in progress on wf_init_global_run_cold's stack (#5443): the declaration's own, or a compound
+// literal one of its scalars named. A literal's initializer runs to its end before its scalar goes on, so the literals
+// take their .data and relocations in the order of a depth-first walk.
+typedef enum WfGInitState
+{
+    WF_GINIT_START, // at the initializer's `{` (or its string): nothing read yet
+    WF_GINIT_FRAMES, // in wf_init_global_step_cold's frames
+    WF_GINIT_SCALAR, // in a scalar element whose literal has just been initialized
+    WF_GINIT_ROOT_SCALAR, // a declaration's scalar initializer whose literal has just been initialized
+} WfGInitState;
+
+typedef struct WfGInitLevel WfGInitLevel;
+struct WfGInitLevel
+{
+    WfInitFrame st[16];
+    WfGInitScalar rs;
+    WfGlobalLit lit;
+    uint32_t data_off;
+    uint32_t ty;
+    uint32_t sp;
+    uint32_t written;
+    uint8_t state;
+    uint8_t trailing_rparen;
+    bool root_unbounded;
+};
+
+// Each literal opens a parenthesis, so the tile's nesting cap (#5373) bounds a declaration's levels to about 256; a
+// local static's initializer can start inside another's (a type name that flushes the queued functions), hence the room.
+#define BUSTER_WF_GINIT_MAX_LEVELS 1024u
+
 // Flat engine-resident expression stacks (eliminates 768 B per-call frames and shrinks L1D working set!).
 #define BUSTER_WF_EXPR_STACK_CAP 512u
 #define BUSTER_WF_CAST_STACK_CAP 128u
@@ -2304,6 +2362,9 @@ struct WfEngine
     uint8_t pragma_pack_stk[16];
     uint16_t stream_init_lead; // tokens wf_stream_init_continue_cold left open at the next tile's front (#5453)
     WfStreamInit stream_init;
+    // Static initializers in progress (wf_init_global_run_cold), mapped at the first one; levels [0, ginit_top) are live.
+    WfGInitLevel* ginit;
+    uint32_t ginit_top;
 
     // Sparse dirty-set trackers for O(touched) warm reset across multi-TU batches (the sets are at the end)
     uint32_t t1s_dirty_count;
