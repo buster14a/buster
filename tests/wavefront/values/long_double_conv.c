@@ -10,6 +10,8 @@
 typedef __int128 LdcS128;
 typedef unsigned __int128 LdcU128;
 
+static volatile long long ldc_nested_g[8] = { 11, 22, 33, 44, 55, 66, 77, 88 };
+
 struct LdcBits
 {
     unsigned long long u : 63;
@@ -47,6 +49,22 @@ double ldc_to_d(long double x) { return x; }
 float ldc_to_f(long double x) { return x; }
 LdcS128 ldc_to_s128(long double x) { return x; }
 LdcU128 ldc_to_u128(long double x) { return x; }
+
+static long double ldc_keep_ld(long double x) { return x; }
+// Nested right-associated expressions keep volatile array addresses live in the expression tree registers
+// (rdi/rsi among them) while the i128 conversion calls its helper.
+long long ldc_nested_s128(LdcS128 x)
+{
+    return ldc_nested_g[0] + (ldc_nested_g[1] + (ldc_nested_g[2] + (ldc_nested_g[3] + (ldc_nested_g[4] + (long long)ldc_keep_ld((long double)x)))));
+}
+long long ldc_nested_u128(LdcU128 x)
+{
+    return ldc_nested_g[0] + (ldc_nested_g[1] + (ldc_nested_g[2] + (ldc_nested_g[3] + (ldc_nested_g[4] + (long long)ldc_keep_ld((long double)x)))));
+}
+long long ldc_nested_s128_direct(LdcS128 x)
+{
+    return ldc_nested_g[0] + (ldc_nested_g[1] + (ldc_nested_g[2] + (ldc_nested_g[3] + (ldc_nested_g[4] + (long long)(long double)x))));
+}
 
 int ldc_to_b(long double x) { return (_Bool)x ? 1 : 0; }
 int ldc_to_b_assign(long double x) { _Bool b = x; return b ? 1 : 0; }

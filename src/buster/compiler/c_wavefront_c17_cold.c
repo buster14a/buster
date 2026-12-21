@@ -2080,17 +2080,21 @@ static WfVal wf_emit_ldouble_from_i128_cold(WfEngine* eng, WfVal src, uint32_t s
     eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
     eng->fn_next_slot -= 16;
     const int32_t dslot = eng->fn_next_slot;
+    wf_call_save_regs_cold(eng, save_mask);
+    // Saved registers and an odd-count alignment pad move a stack-based source address.
+    const uint32_t saved_regs = (uint32_t)__builtin_popcount(save_mask);
+    const int32_t saved_bytes = (int32_t)(saved_regs * 8u + ((saved_regs & 1u) != 0u ? 8u : 0u));
+    const int32_t load_disp = sdisp + (sbase == WF_REG_RSP ? saved_bytes : 0);
     if (sbase == WF_REG_RDI)
     {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, sbase, 0u, 0u, sdisp + 8));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDI, sbase, 0u, 0u, sdisp));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, sbase, 0u, 0u, load_disp + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDI, sbase, 0u, 0u, load_disp));
     }
     else
     {
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDI, sbase, 0u, 0u, sdisp));
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, sbase, 0u, 0u, sdisp + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDI, sbase, 0u, 0u, load_disp));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RSI, sbase, 0u, 0u, load_disp + 8));
     }
-    wf_call_save_regs_cold(eng, save_mask);
     const uint32_t sym_idx = wf_intern_cstr_undef_sym_cold(eng, fn);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
     BUSTER_WF_CENSUS_NOTE_CALL(eng, true);

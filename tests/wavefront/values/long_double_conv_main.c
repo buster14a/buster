@@ -34,6 +34,9 @@ double ldc_to_d(long double x);
 float ldc_to_f(long double x);
 LdcS128 ldc_to_s128(long double x);
 LdcU128 ldc_to_u128(long double x);
+long long ldc_nested_s128(LdcS128 x);
+long long ldc_nested_u128(LdcU128 x);
+long long ldc_nested_s128_direct(LdcS128 x);
 
 int ldc_to_b(long double x);
 int ldc_to_b_assign(long double x);
@@ -225,6 +228,10 @@ int main(void)
         printf("l2u128 %u %016llx%016llx\n", i,
                (unsigned long long)(v >> 64), (unsigned long long)v);
     }
+    printf("nested128 %lld %lld %lld %lld\n", ldc_nested_s128((LdcS128)9007199254740993LL),
+           ldc_nested_u128((LdcU128)12345678901234567ULL),
+           ldc_nested_s128_direct((LdcS128)-9007199254740993LL),
+           ldc_nested_s128((LdcS128)-1234567890123LL));
     printf("ctx %La %llu %La %llu %d %La\n", ldc_assign_u64(u64s[3]), ldc_ret_u64(0x1p64L - 1.0L),
            ldc_compound(u64s[4]), ldc_arg_u64(0x1p63L), ldc_cmp_u64(9007199254740993.0L, 9007199254740993ULL),
            ldc_cond_arm(1, u64s[5], 2.5L));
