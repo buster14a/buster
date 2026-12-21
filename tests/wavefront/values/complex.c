@@ -182,6 +182,52 @@ cd cx_builtin(double re, double im)
 
 cf cx_builtin_f(float re) { return __builtin_complex(re, (float)-re); }
 
+// Small aggregates holding complex members take register classes (#5562): float _Complex beside an int is SSE then
+// INTEGER, after it the straddling part makes INTEGER then SSE, and a lone double _Complex is SSE twice. The cx_cb_*
+// callbacks come from complex_main.c, built by clang, so both directions cross compilers.
+struct CxFI
+{
+    cf f;
+    int k;
+};
+struct CxIF
+{
+    int k;
+    cf f;
+};
+struct CxD
+{
+    cd d;
+};
+struct CxFI cx_cb_fi(struct CxFI a, struct CxIF b, struct CxD c);
+struct CxD cx_cb_d(struct CxD a, double x, struct CxFI b);
+struct CxFI cx_small_fi(struct CxFI a, struct CxIF b, struct CxD c)
+{
+    struct CxFI r;
+    r.f = a.f * b.f + (cf)c.d;
+    r.k = a.k + b.k;
+    return r;
+}
+struct CxIF cx_small_if(struct CxIF a, int bias)
+{
+    struct CxIF r = { a.k + bias, ~a.f };
+    return r;
+}
+struct CxD cx_small_d(struct CxD a, struct CxD b, float s)
+{
+    struct CxD r = { a.d * s - b.d };
+    return r;
+}
+cd cx_small_calls(cd z)
+{
+    struct CxFI fi = { (cf)z, 3 };
+    struct CxIF in = { -4, (cf)(z * 2.0) };
+    struct CxD d = { z + 1.0i };
+    const struct CxFI r1 = cx_cb_fi(fi, in, d);
+    const struct CxD r2 = cx_cb_d(d, 0.5, r1);
+    return r2.d + r1.f + r1.k;
+}
+
 int cx_sizes(void)
 {
     return (int)(sizeof(cf) + sizeof(cd) * 100 + sizeof(cl) * 10000 + _Alignof(cl) * 1000000 +

@@ -84,7 +84,37 @@ double cx_parts_sum(const cd*);
 cd cx_incdec(cd*, cl*);
 cd cx_builtin(double, double);
 cf cx_builtin_f(float);
+struct CxFI
+{
+    cf f;
+    int k;
+};
+struct CxIF
+{
+    int k;
+    cf f;
+};
+struct CxD
+{
+    cd d;
+};
+struct CxFI cx_small_fi(struct CxFI, struct CxIF, struct CxD);
+struct CxIF cx_small_if(struct CxIF, int);
+struct CxD cx_small_d(struct CxD, struct CxD, float);
+cd cx_small_calls(cd);
 int cx_sizes(void);
+
+struct CxFI cx_cb_fi(struct CxFI a, struct CxIF b, struct CxD c)
+{
+    struct CxFI r = { a.f - b.f * (cf)c.d, a.k * 10 + b.k };
+    return r;
+}
+
+struct CxD cx_cb_d(struct CxD a, double x, struct CxFI b)
+{
+    struct CxD r = { a.d * x + b.f + b.k };
+    return r;
+}
 
 static cf mkf(float re, float im)
 {
@@ -240,6 +270,17 @@ int main(void)
     pl("dec", dec);
     pd("builtin", cx_builtin(1.5, -2.5));
     pf("builtin_f", cx_builtin_f(0.75f));
+    const struct CxFI sfi = { f1, 7 };
+    const struct CxIF sif = { -3, f2 };
+    const struct CxD sd = { d2 };
+    const struct CxFI rfi = cx_small_fi(sfi, sif, sd);
+    pf("small_fi.f", rfi.f);
+    printf("small_fi.k %d\n", rfi.k);
+    const struct CxIF rif = cx_small_if(sif, 11);
+    printf("small_if.k %d\n", rif.k);
+    pf("small_if.f", rif.f);
+    pd("small_d", cx_small_d(sd, (struct CxD){ d1 }, 1.5f).d);
+    pd("small_calls", cx_small_calls(d1));
     printf("sizes %d\n", cx_sizes());
     return 0;
 }
