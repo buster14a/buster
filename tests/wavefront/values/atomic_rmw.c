@@ -389,6 +389,21 @@ unsigned ar_floating(void)
     return h;
 }
 
+// The two mixed-type forms where clang 23 deviates from C17 6.5.16.2p3, kept at their defining operands. check.sh
+// links this with its own harness and asserts the values, so the clang differential (atomic_rmw_main.c never calls
+// it) does not read them: 240 - 100.75 is 139.25 in double and truncates to 139 (clang: 140), and -6 converts to
+// -6.0 as a signed long, so -6 * -1.75 is 10.5 and truncates to 10 (clang: LONG_MIN). Each pair is the expression's
+// result, then the stored value read back.
+void ar_mixed_exact(long out[4])
+{
+    _Atomic int ai = 240;
+    out[0] = (ai -= 100.75);
+    out[1] = ai;
+    _Atomic long al = -6;
+    out[2] = (al *= -1.75);
+    out[3] = al;
+}
+
 // Store-buffering litmus: each round, both threads wait for the main thread to open it, store 1 to their own flag,
 // load the other's and report it; the main thread clears the flags once both have reported. Plain stores let both loads read 0 on x86; seq_cst stores never do.
 #define AR_SB_ROUNDS 20000

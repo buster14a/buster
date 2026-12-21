@@ -494,6 +494,28 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_a
         bad=$((bad + 1))
     fi
 done
+# atomic_rmw.c's ar_mixed_exact holds the two forms clang 23 lowers against C17 6.5.16.2p3 (#5570), so the clang
+# differential cannot check them: an explicit harness asserts the expression results and stored values.
+cat > "$out/atomic_mixed_exact.c" <<'EOF'
+#include <stdio.h>
+void ar_mixed_exact(long out[4]);
+int main(void)
+{
+    long v[4] = { 0, 0, 0, 0 };
+    ar_mixed_exact(v);
+    printf("%ld %ld %ld %ld\n", v[0], v[1], v[2], v[3]);
+    return 0;
+}
+EOF
+if [ -f "$out/atomic_rmw-wf.o" ] &&
+   "$clang" -w -c "$out/atomic_mixed_exact.c" -o "$out/atomic_mixed_exact.o" &&
+   "$clang" -pthread "$out/atomic_mixed_exact.o" "$out/atomic_rmw-wf.o" -o "$out/atomic_mixed_exact" &&
+   "$out/atomic_mixed_exact" > "$out/atomic_mixed_exact.txt" &&
+   [ "$(cat "$out/atomic_mixed_exact.txt")" = "139 139 10 10" ]; then :; else
+    echo "atomic_rmw: _Atomic int 240 -= 100.75 and _Atomic long -6 *= -1.75 must give 139 139 10 10"
+    cat "$out/atomic_mixed_exact.txt" 2> /dev/null || true
+    bad=$((bad + 1))
+fi
 # Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
 # wider-than-64-bit operand, and an operator C does not allow on a floating operand, is refused with a diagnostic
 # instead of silently running through the other emitters.
