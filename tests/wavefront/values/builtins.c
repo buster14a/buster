@@ -198,17 +198,39 @@ int bi_signbit_direct(double d, float f, long double ld)
 
 int bi_signbit_effect_count;
 
-int bi_signbit_arg(double x)
+double bi_signbit_next_double(double x)
 {
     bi_signbit_effect_count += 1;
-    return signbit(x);
+    return x;
 }
 
+float bi_signbit_next_float(float x)
+{
+    bi_signbit_effect_count += 1;
+    return x;
+}
+
+long double bi_signbit_next_long_double(long double x)
+{
+    bi_signbit_effect_count += 1;
+    return x;
+}
+
+// Each helper call must increment the counter exactly once: after_macro..after_long_double are 1, 2, 3, 4 and
+// the encoded result is 789 (the four signs are 1, 0, 1, 0). An operand evaluated twice or skipped changes it.
 int bi_signbit_effects(void)
 {
     bi_signbit_effect_count = 0;
-    const int r = bi_signbit_arg(-1.0) + (bi_signbit_arg(1.0) << 1);
-    return r + (bi_signbit_effect_count << 4);
+    const int macro_double = signbit(bi_signbit_next_double(-1.0));
+    const int after_macro = bi_signbit_effect_count;
+    const int builtin_double = __builtin_signbit(bi_signbit_next_double(1.0));
+    const int after_double = bi_signbit_effect_count;
+    const int builtin_float = __builtin_signbitf(bi_signbit_next_float(-2.0f));
+    const int after_float = bi_signbit_effect_count;
+    const int builtin_long_double = __builtin_signbitl(bi_signbit_next_long_double(3.0L));
+    const int after_long_double = bi_signbit_effect_count;
+    return macro_double + (builtin_double << 1) + (builtin_float << 2) + (builtin_long_double << 3) +
+           (after_macro << 4) + (after_double << 5) + (after_float << 6) + (after_long_double << 7);
 }
 
 int bi_signbit_consts(void)
