@@ -3,7 +3,9 @@
 // Ordinary scalar conversions between integers and long double (#5575), plus _Bool, float and double: every
 // 64-bit-or-narrower conversion goes directly through x87 fild/fistp (and exact width fld/fstp), never through
 // double; __int128 uses libgcc's x87 long double helpers as clang does. Covers all integer widths and signedness,
-// signed/unsigned 64-bit boundaries, __int128, truncation, assignment, argument, return and conditional conversions,
+// signed/unsigned 64-bit boundaries, __int128, truncation, assignment (including bit-field and __int128 compound
+// assignment), automatic bit-field initialization, integer constant expressions whose casts convert floating
+// constants (enums, array bounds, case labels and _Static_assert), argument, return and conditional conversions,
 // bit-fields, and long double truth in casts, !, &&, ||, ?: and statements.
 // long_double_conv_main.c prints every function's value; check.sh compares it with clang -O0.
 
@@ -112,3 +114,193 @@ unsigned long long ldc_bits_u(void) { return ldc_store_bits_val.u; }
 long long ldc_bits_s(void) { return ldc_store_bits_val.s; }
 unsigned int ldc_bits_u32(void) { return ldc_store_bits_val.u32; }
 int ldc_bits_s32(void) { return ldc_store_bits_val.s32; }
+
+// Integer constant expressions with floating constants as cast operands (#5575): _Bool tests the untruncated
+// value, unsigned 64-bit keeps values at or above 2^63, and enum, array-bound and case evaluation agree with clang.
+enum LdcCeBool
+{
+    LDC_CE_BOOL_HALF = (_Bool)0.5L,
+    LDC_CE_BOOL_NEG_HALF = (_Bool)-0.5L,
+    LDC_CE_BOOL_ZERO = (_Bool)0.0L,
+    LDC_CE_BOOL_TINY = (_Bool)1e-4000L,
+};
+
+enum LdcCeInt
+{
+    LDC_CE_S64 = (long long)9007199254740993.0L,
+    LDC_CE_U64_EXACT = (unsigned long long)9007199254740993.0L,
+    LDC_CE_U64_MAX = (unsigned long long)18446744073709551615.0L,
+};
+
+_Static_assert((_Bool)0.5L, "long double _Bool cast is nonzero");
+_Static_assert((_Bool)-0.5L, "negative long double _Bool cast is nonzero");
+_Static_assert(!(_Bool)0.0L, "zero long double _Bool cast is false");
+_Static_assert((long long)9007199254740993.0L == 9007199254740993LL, "long double signed cast keeps low bits");
+_Static_assert((unsigned long long)9007199254740993.0L == 9007199254740993ULL,
+               "long double unsigned cast keeps low bits");
+_Static_assert((unsigned long long)18446744073709551615.0L == 18446744073709551615ULL,
+               "long double unsigned cast keeps the full 64 bits");
+
+static int ldc_ce_array[(_Bool)0.5L + 1];
+
+int ldc_ce_bool_half(void) { return (int)LDC_CE_BOOL_HALF; }
+int ldc_ce_bool_neg_half(void) { return (int)LDC_CE_BOOL_NEG_HALF; }
+int ldc_ce_bool_zero(void) { return (int)LDC_CE_BOOL_ZERO; }
+int ldc_ce_bool_tiny(void) { return (int)LDC_CE_BOOL_TINY; }
+long long ldc_ce_s64(void) { return (long long)LDC_CE_S64; }
+unsigned long long ldc_ce_u64_exact(void) { return (unsigned long long)LDC_CE_U64_EXACT; }
+unsigned long long ldc_ce_u64_max(void) { return (unsigned long long)LDC_CE_U64_MAX; }
+int ldc_ce_array_size(void) { return (int)(sizeof ldc_ce_array / sizeof ldc_ce_array[0]); }
+int ldc_ce_case(int x)
+{
+    switch (x)
+    {
+        case (int)1.9L: return 1;
+        case (int)2.9L: return 2;
+        default: return 0;
+    }
+}
+int ldc_ce_case_u64(unsigned long long x)
+{
+    switch (x)
+    {
+        case (unsigned long long)9007199254740993.0L: return 2;
+        case (unsigned long long)18446744073709551615.0L: return 1;
+        default: return 0;
+    }
+}
+
+// Compound assignments of long double values to bit-fields do the operation in long double and convert back to
+// the field's declared type and width (C17 6.5.16.2); which selects `+=`, `-=`, `*=` or `/=`.
+void ldc_bf_compound(int which, unsigned long long out[6])
+{
+    struct LdcBits b = { 1000ULL, -1000LL, 1000U, -1000, 40, -4 };
+    if (which == 0)
+    {
+        b.u += 2.5L;
+        b.s += 2.5L;
+        b.u32 += 2.5L;
+        b.s32 += 2.5L;
+        b.u8 += 2.5L;
+        b.s8 += 2.5L;
+    }
+    else if (which == 1)
+    {
+        b.u -= 2.5L;
+        b.s -= 2.5L;
+        b.u32 -= 2.5L;
+        b.s32 -= 2.5L;
+        b.u8 -= 2.5L;
+        b.s8 -= 2.5L;
+    }
+    else if (which == 2)
+    {
+        b.u *= 2.5L;
+        b.s *= 2.5L;
+        b.u32 *= 2.5L;
+        b.s32 *= 2.5L;
+        b.u8 *= 2.5L;
+        b.s8 *= 2.5L;
+    }
+    else
+    {
+        b.u /= 2.0L;
+        b.s /= 2.0L;
+        b.u32 /= 2.0L;
+        b.s32 /= 2.0L;
+        b.u8 /= 2.0L;
+        b.s8 /= 2.0L;
+    }
+    out[0] = b.u;
+    out[1] = (unsigned long long)b.s;
+    out[2] = b.u32;
+    out[3] = (unsigned long long)(long long)b.s32;
+    out[4] = b.u8;
+    out[5] = (unsigned long long)(long long)b.s8;
+}
+
+// Automatic bit-field initialization from long double values: `which` selects positional, designated and
+// compound-literal initializers.
+void ldc_bf_init(int which, unsigned long long out[6])
+{
+    struct LdcBits b;
+    if (which == 0)
+    {
+        struct LdcBits v = { 9007199254740993.0L, -9007199254740993.0L, 100.9L, -100.9L, 40.9L, -4.9L };
+        b = v;
+    }
+    else if (which == 1)
+    {
+        struct LdcBits v = { .u = 9007199254740993.0L, .s = -9007199254740993.0L, .u32 = 100.9L,
+                             .s32 = -100.9L, .u8 = 40.9L, .s8 = -4.9L };
+        b = v;
+    }
+    else
+    {
+        struct LdcBits v = (struct LdcBits){ 9007199254740993.0L, -9007199254740993.0L, 100.9L, -100.9L, 40.9L, -4.9L };
+        b = v;
+    }
+    out[0] = b.u;
+    out[1] = (unsigned long long)b.s;
+    out[2] = b.u32;
+    out[3] = (unsigned long long)(long long)b.s32;
+    out[4] = b.u8;
+    out[5] = (unsigned long long)(long long)b.s8;
+}
+
+int ldc_bf_bool_compound(void)
+{
+    struct LdcBitsBool { _Bool flag : 1; } f = { 0 };
+    f.flag += 0.5L;
+    return f.flag ? 1 : 0;
+}
+
+// Compound assignments of long double values to __int128: the operation is in long double and the result converts
+// back to __int128 (C17 6.5.16.2, 6.3.1.8); which selects `+=`, `-=`, `*=` or `/=`.
+void ldc_i128_compound(int which, LdcS128* s_out, LdcU128* u_out)
+{
+    LdcS128 s = -9007199254740993LL;
+    LdcU128 u = 9007199254740993ULL;
+    if (which == 0)
+    {
+        s += 2.5L;
+        u += 2.5L;
+    }
+    else if (which == 1)
+    {
+        s -= 2.5L;
+        u -= 2.5L;
+    }
+    else if (which == 2)
+    {
+        s *= 2.5L;
+        u *= 2.5L;
+    }
+    else
+    {
+        s /= 2.0L;
+        u /= 2.0L;
+    }
+    *s_out = s;
+    *u_out = u;
+}
+
+// The same __int128 compound assignments with double and float right operands share the floating common-type
+// path (the long double values above cover its x87 branch).
+void ldc_i128_compound_fp(int which, LdcS128* s_out, LdcU128* u_out)
+{
+    LdcS128 s = -9007199254740993LL;
+    LdcU128 u = 9007199254740993ULL;
+    if (which == 0)
+    {
+        s += 2.5;
+        u *= 2.5f;
+    }
+    else
+    {
+        s -= 2.5f;
+        u /= 2.0;
+    }
+    *s_out = s;
+    *u_out = u;
+}

@@ -152,8 +152,10 @@
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
 # long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
-# float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields, assignments,
-# arguments, returns and conditional arms, at every tile target too.
+# float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields (including
+# automatic initialization and compound assignment), __int128 compound assignment, floating casts in integer
+# constant expressions (enums, array bounds, case labels and _Static_assert), assignments, arguments, returns and
+# conditional arms, at every tile target too.
 # i128_array.c checks one-dimensional signed and unsigned __int128 array elements (#5575): subscript expressions have
 # 16-byte width and __int128/unsigned __int128 type in _Generic for file-scope and local arrays, and values with
 # nonzero high 64 bits round-trip through array stores and loads with both 64-bit halves preserved, without going
