@@ -6276,6 +6276,17 @@ static void wf_call_count_check_cold(WfEngine* eng, WfBind fb, uint32_t nargs)
     }
 }
 
+// An expression statement or a local initializer whose expression ends before its `;` (`int x = 1 return x;`, C17
+// 6.8.3p1, 6.7p1, #5564): the tokens the expression does not take are not skipped.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_expected_semi_cold(WfEngine* eng)
+{
+    if (wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "expected ';' after an expression");
+    }
+}
+
 #include <buster/compiler/c_wavefront_c17_cold.c>
 
 // Anchor the wavefront code sections in their established link order, and keep the cold-end section
@@ -27474,6 +27485,10 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                         const WfExprOut er = wf_eval_expr(eng, q, (uint32_t)dst_r << 8);
                         iv = er.v;
                         q = er.next_p;
+                        if (BUSTER_UNLIKELY(kinds[q] != WF_TOK_SEMI && kinds[q] != WF_TOK_COMMA))
+                        {
+                            wf_fail_expected_semi_cold(eng);
+                        }
                     }
                     const uint32_t ity = wf_val_type(iv);
                     const bool need_widen = wf_ty_size_log2(ty) == 3u && wf_ty_size_log2(ity) < 3u;
@@ -27707,6 +27722,10 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     else if (result == before)
     {
         result += 1u;
+    }
+    else
+    {
+        wf_fail_expected_semi_cold(eng);
     }
     return result;
 }
