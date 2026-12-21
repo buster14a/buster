@@ -11,7 +11,8 @@
 //     each error the decoder reports: the header's (another method, a window past 32 KB, a check that fails, a preset
 //     dictionary), a block of type 3, a stored block whose lengths disagree, a dynamic block whose code length code is
 //     oversubscribed, one without an end-of-block code, a length repeat with nothing to repeat, a distance before the
-//     output's start, a stream with a byte after its data, and a checksum that differs;
+//     output's start (a block's first symbol, and one of the fast loop's steps), a stream with a byte after its data,
+//     and a checksum that differs;
 //   - gzip's DEFLATE data (its `-c -n` output without its 10-byte header and its trailer) of generated inputs, wrapped
 //     as zlib streams: random bytes, text of DWARF's strings, runs of a byte, and a mix of the three, of 0 bytes to 1
 //     MB, at levels 1, 6 and 9: each must decompress into its input, and into an output a byte short or long fail;
@@ -289,6 +290,29 @@ static void inflate_test_by_hand(InflateTestTally* tally)
     inflate_test_code(&bits, 0, 7);
     length = inflate_test_wrap(stream, header, bits.bytes, (bits.count + 7) / 8, (const uint8_t*)"aaa", 3);
     inflate_test_expect(tally, inflate_test_guarded(stream, length, 3, 0, &same) == INFLATE_ERROR_DATA, "a distance before the output's start", 0);
+    // The same among the fast loop's steps, which report it when they next leave the loop: 'a', a match of 3 at
+    // distance 3 (distance code 2), then 20 matches of 258 at distance 1 (length symbol 285, 8 bits) for the room and
+    // the input the loop asks for. With the first match at distance 1 it is 5,164 times 'a'.
+    for (uint32_t reachable = 0; reachable < 2; reachable += 1)
+    {
+        uint8_t run[1 + 3 + 20 * 258];
+        memset(run, 'a', sizeof(run));
+        bits = (InflateTestBits){ 0 };
+        inflate_test_value(&bits, 1, 1);
+        inflate_test_value(&bits, 1, 2);
+        inflate_test_code(&bits, 0x30 + 'a', 8);
+        inflate_test_code(&bits, 1, 7);
+        inflate_test_code(&bits, reachable ? 0 : 2, 5);
+        for (uint32_t i = 0; i < 20; i += 1)
+        {
+            inflate_test_code(&bits, 0xc5, 8);
+            inflate_test_code(&bits, 0, 5);
+        }
+        inflate_test_code(&bits, 0, 7);
+        length = inflate_test_wrap(stream, header, bits.bytes, (bits.count + 7) / 8, run, sizeof(run));
+        const InflateError error = inflate_test_guarded(stream, length, sizeof(run), run, &same);
+        inflate_test_expect(tally, reachable ? error == INFLATE_ERROR_NONE && same : error == INFLATE_ERROR_DATA, "a step's distance before the output's start, or its control decoded", reachable);
+    }
     // A block of type 3.
     bits = (InflateTestBits){ 0 };
     inflate_test_value(&bits, 1, 1);
