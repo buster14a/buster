@@ -3588,6 +3588,9 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const pdepths = tile->paren_depth;
     uint32_t p = *pos_io;
+#if BUSTER_WF_ENABLE_TRACE
+    const uint32_t skip_s = p;
+#endif
     while (p < limit)
     {
         const uint8_t k = kinds[p];
@@ -3679,6 +3682,9 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
         }
         break;
     }
+#if BUSTER_WF_ENABLE_TRACE
+    wf_census_skip(eng, WF_CSKIP_ATTR_TOK, p - skip_s);
+#endif
     *pos_io = p;
 }
 
