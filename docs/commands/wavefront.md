@@ -511,8 +511,9 @@ compiled them all.
     adjacent to the malformed rows (radix, leading zero, suffix, exponent, hexadecimal-significand and size limits)
     and malformed pp-numbers kept only in stringizing, skipped groups and unused macro bodies. `check.sh` refuses
     the malformed constants directly, in `#if`, macro bodies, `sizeof`, `_Static_assert` and `case` with clang's
-    ordinary numeric-literal diagnostic and no object; a malformed spelling is classified cold only when its shape
-    is found irregular, so well-formed constants keep the fast paths.
+    ordinary numeric-literal diagnostic and no object; long decimal floats past the 60-byte hot parse prefix keep
+    clang's values and types; a malformed spelling is classified cold only when its shape is found irregular, so
+    well-formed constants keep the fast paths.
   - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
     type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
     x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)

@@ -4239,27 +4239,27 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         }
         const uint32_t end_off = end_pos;
         const uint32_t flen = end_off - off0;
-        char buf[64];
-        const uint32_t bl = flen < 60u ? flen : 60u;
-        memcpy(buf, src + off0, bl);
-        buf[bl] = '\0';
+        const uint8_t* const spelling = src + off0;
         uint64_t bits = 0u;
         uint8_t kind = WF_FLOAT_LIT_DOUBLE;
         uint16_t hi = 0u;
         uint32_t parse_end = 0u;
-        wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &parse_end);
-        const uint8_t* const spelling = src + off0;
+        if (BUSTER_UNLIKELY(flen > 60u))
+        {
+            wf_parse_float_spelling_cold(spelling, flen, &bits, &kind, &hi, &parse_end);
+        }
+        else
+        {
+            char buf[64];
+            memcpy(buf, spelling, flen);
+            buf[flen] = '\0';
+            wf_parse_float_literal(buf, flen, &bits, &kind, &hi, &parse_end);
+        }
         bool valid = parse_end == flen;
         bool imaginary = false;
         if (flen >= 2u && spelling[0] == '0' && (spelling[1] | 32u) == 'x')
         {
             // Every dotted hexadecimal constant is a floating constant that needs its p exponent and significand.
-            WfNumDiag error;
-            valid = !wf_num_diagnose_cold(spelling, flen, &error);
-            imaginary = valid && wf_pp_number_is_imaginary(spelling, flen);
-        }
-        else if (!valid && flen > bl && parse_end == bl)
-        {
             WfNumDiag error;
             valid = !wf_num_diagnose_cold(spelling, flen, &error);
             imaginary = valid && wf_pp_number_is_imaginary(spelling, flen);

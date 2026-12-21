@@ -11,6 +11,7 @@
 #define NL_SUFFIX 12ULL
 #define NL_EXP 078e1
 #define NL_HEX_FLOAT 0x1.8p1
+#define NL_LONG_SUFFIX 2.500000000000000000000000000000000000000000000000000000000000000L
 #define NL_DORMANT 0x1g
 
 #if 0
@@ -61,6 +62,34 @@ double nl_legacy_decimal(void)
 double nl_hex_floats(void)
 {
     return 0x1p2 + 0x1.8p1 + 0x.8p1 + 0x1.p2 + 0x1p-3 + NL_HEX_FLOAT;
+}
+
+double nl_long_exponent(void)
+{
+    return 1.00000000000000000000000000000000000000000000000000000000000000e2;
+}
+
+double nl_long_no_dot(void)
+{
+    return 10000000000000000000000000000000000000000000000000000000000000000000000e-70;
+}
+
+long double nl_long_suffix(void)
+{
+    return 1.2500000000000000000000000000000000000000000000000000000000000000L;
+}
+
+long double nl_long_macro(void)
+{
+    return NL_LONG_SUFFIX;
+}
+
+int nl_long_types(void)
+{
+    return _Generic(1.00000000000000000000000000000000000000000000000000000000000000e2, double: 1, default: 0) +
+           _Generic(10000000000000000000000000000000000000000000000000000000000000000000000e-70, double: 2, default: 0) +
+           _Generic(1.2500000000000000000000000000000000000000000000000000000000000000L, long double: 4, default: 0) +
+           _Generic(NL_LONG_SUFFIX, long double: 8, default: 0);
 }
 
 double nl_macro_exp(void)

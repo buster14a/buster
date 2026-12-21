@@ -745,6 +745,31 @@ static void wf_parse_float_literal(const char* text, uint32_t len, uint64_t* out
     *out_end_off = endp != NULL ? (uint32_t)(endp - text) : 0u;
 }
 
+// Decimal and hexadecimal floating constants longer than the hot prefix parse in a cold copy of their whole
+// spelling. C17 places no 60-byte cap on a floating constant; a long exponent or suffix must keep its value and type.
+#define BUSTER_WF_FLOAT_SPELLING_MAX 4095u
+BUSTER_WF_COLD
+static void wf_parse_float_spelling_cold(const uint8_t* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
+                                         uint16_t* out_hi, uint32_t* out_end_off)
+{
+    char copy[BUSTER_WF_FLOAT_SPELLING_MAX + 1u];
+    const uint32_t n = len <= BUSTER_WF_FLOAT_SPELLING_MAX ? len : BUSTER_WF_FLOAT_SPELLING_MAX;
+    memcpy(copy, text, n);
+    copy[n] = '\0';
+    if (len <= BUSTER_WF_FLOAT_SPELLING_MAX)
+    {
+        wf_parse_float_literal(copy, len, out_bits, out_kind, out_hi, out_end_off);
+    }
+    else
+    {
+        // A spelling past the standard logical-line limit is never certified from a truncated copy.
+        *out_bits = 0u;
+        *out_kind = WF_FLOAT_LIT_DOUBLE;
+        *out_hi = 0u;
+        *out_end_off = 0u;
+    }
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
 {
@@ -860,25 +885,24 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
                 tile->saw_float = true;
                 tile->exp_hole = true;
             }
-            char buf[64];
-            const uint32_t bl = flen < 60u ? flen : 60u;
-            memcpy(buf, p, bl);
-            buf[bl] = '\0';
             uint64_t bits = 0u;
             uint8_t kind = WF_FLOAT_LIT_DOUBLE;
             uint16_t hi = 0u;
             uint32_t end_off = 0u;
-            wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &end_off);
+            if (BUSTER_UNLIKELY(flen > 60u))
+            {
+                wf_parse_float_spelling_cold(p, flen, &bits, &kind, &hi, &end_off);
+            }
+            else
+            {
+                char buf[64];
+                memcpy(buf, p, flen);
+                buf[flen] = '\0';
+                wf_parse_float_literal(buf, flen, &bits, &kind, &hi, &end_off);
+            }
             bool valid = end_off == flen;
             bool imaginary = false;
-            if (!valid && flen > bl && end_off == bl)
-            {
-                // A long constant is parsed from its first 60 bytes; its full spelling still has to be well formed.
-                WfNumDiag error;
-                valid = !wf_num_diagnose_cold(p, flen, &error);
-                imaginary = valid && wf_pp_number_is_imaginary(p, flen);
-            }
-            else if (!valid && end_off < flen)
+            if (!valid && end_off < flen)
             {
                 const uint32_t rem = flen - end_off;
                 const uint8_t sc = p[end_off];

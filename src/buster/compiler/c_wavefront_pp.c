@@ -5910,30 +5910,34 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
     }
     if (is_float)
     {
-        char tmp[96];
-        const uint32_t cl = nlen < 90u ? nlen : 90u;
-        memcpy(tmp, buf, cl);
-        tmp[cl] = '\0';
         uint64_t bits = 0u;
         uint8_t kind = WF_FLOAT_LIT_DOUBLE;
         uint16_t hi = 0u;
         uint32_t consumed = 0u;
+        if (BUSTER_UNLIKELY(nlen > 90u))
+        {
+            wf_parse_float_spelling_cold(buf, nlen, &bits, &kind, &hi, &consumed);
+        }
+        else
+        {
+            char tmp[96];
+            memcpy(tmp, buf, nlen);
+            tmp[nlen] = '\0';
+            wf_parse_float_literal(tmp, nlen, &bits, &kind, &hi, &consumed);
+        }
         bool flt_malformed = false;
         bool flt_imaginary = false;
-        if (is_hex || nlen > cl)
+        if (is_hex)
         {
-            // A dotted hexadecimal constant needs its p exponent and significand, and a long spelling is checked whole.
+            // A dotted hexadecimal constant needs its p exponent and significand.
             WfNumDiag error;
             flt_malformed = wf_num_diagnose_cold(buf, nlen, &error);
             flt_imaginary = !flt_malformed && wf_pp_number_is_imaginary(buf, nlen);
         }
-        if (!flt_malformed)
-        {
-            wf_parse_float_literal(tmp, cl, &bits, &kind, &hi, &consumed);
-        }
         const bool valid_flt_suffix = !flt_malformed && !flt_imaginary &&
-                                      (consumed == cl ||
-                                       (consumed + 1u == cl && (tmp[consumed] == 'f' || tmp[consumed] == 'F' || tmp[consumed] == 'l' || tmp[consumed] == 'L')));
+                                      (consumed == nlen ||
+                                       (consumed + 1u == nlen && (buf[consumed] == 'f' || buf[consumed] == 'F' ||
+                                                                  buf[consumed] == 'l' || buf[consumed] == 'L')));
         if (valid_flt_suffix)
         {
             if (BUSTER_UNLIKELY(eng->f64_count >= BUSTER_WF_MAX_F64_POOL))
