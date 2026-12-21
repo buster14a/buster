@@ -271,10 +271,26 @@ The call parser filters separators by both parenthesis and brace depth and compr
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
 
 The static driver shares the first 2 MiB of header storage with the hot tables for medium
-units. From 16 KiB of input it also requests a huge page for the token tile. In a batch
+units. A `MEDIUM_UNIT` compile starts its identifier, macro, string-pool,
+preprocessing-token, symbol, relocation, branch-patch, struct, struct-field,
+function-signature, lazy-prototype and lazy-token tables compact in that already-zeroed
+shared huge page (`ident_cap` 2,048, `macro_cap` 1,024, `str_pool_cap` 32 KiB,
+`pp_tok_cap` 4,096, `sym_cap` 512, `reloc_cap` 1,024, `patch_cap` 1,024, `struct_cap` 256,
+`struct_field_cap` 512, `fn_sig_cap` 256, `lazy_proto_cap` 512 and `lazy_tok_cap` 4,096);
+any overflow grows through the existing `wf_grow_*_cold` path in the 4 KiB slab, and those
+tables no longer appear in the first-page `process_madvise` list, which drops from 62 ranges
+to 33. From 16 KiB of input it also requests a huge page for the token tile. In a batch
 the first header page holds the identifier cache, predefined macro snapshot and start of
 the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
 header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+
+On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
+0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
+one; the seven full corpora read 0.994 to 1.002. `wf_driver --test`'s
+`wf_test_medium_compact_growth` forces every compact cap past its initial value and grows all
+twelve tables under the ASan+UBSan gate (#5349; [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5349-medium-tables-2026-12-21)).
+A medium unit enters `--wf-pipe` only after all table promotions (including the 8 MiB string pool) succeed;
+a failed promotion keeps the compact pool and falls back to the serial path.
 
 Against `b4465d4dd` on a Ryzen 7 9700X, fresh processes creating new tmpfs objects gained
 3.9% throughput on Lua, 4.3% on c-testsuite and 1.1% on musl in one invocation per project.
