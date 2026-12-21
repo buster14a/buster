@@ -3101,6 +3101,13 @@ static inline uint32_t wf_ty_decay_array(const WfEngine* eng, uint32_t t)
     return result;
 }
 
+// A parameter's declared type as C17 6.7.6.3p7-8 adjusts it: an array to a pointer to its element and a function type
+// (a function typedef, #5598) to a pointer to the function.
+static inline uint32_t wf_ty_adjust_param(const WfEngine* eng, uint32_t t)
+{
+    return wf_ty_is_fn_type(t) ? wf_ty_ptr(t, 0u) : wf_ty_decay_array(eng, t);
+}
+
 // Parses the abstract declarator suffix after a parsed base type: `(*)[N]`, `(*)(params)`, arrays, or pointers.
 // Updates *pos_io, *io_ty and *io_ex when a suffix is present; leaves them alone otherwise. Kept in the cold tail
 // section, out of the hot sections; only cold type-name and `_Generic` paths reach it.
