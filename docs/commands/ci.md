@@ -357,7 +357,7 @@ manual full runs exercise the complete native inventory. Benchmark preparation
 stages the pinned Wavefront corpora in the campaign directory and runs the full
 `wf_gates --inputs` suite natively before any block; the `wavefront` block reads
 the same staged inputs to track `wf_bench` on the pinned SQLite, Lua 33-unit,
-musl 1,268-unit, c-testsuite 220-unit and RAD corpora with CPU pinning and the
+musl 1,336-unit, c-testsuite 220-unit and RAD corpora with CPU pinning and the
 harness's SMT-sibling check. Native preparation and the Zen 5 bundle build
 `buster-ld`, `buster-wf`, `buster-wf-cc`, `wf_gates` and `wf_bench` alongside
 `build/compiler`. The `wavefront` benchmark in `changes_benchmarks` selects
