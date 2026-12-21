@@ -29,6 +29,24 @@ wavefront-compiled C frames, and `backtrace()` walks them. The value fixture `un
 the issue's middle/deep pair, all five callee-saved pushes, static/alias/variadic/sret frames and `backtrace()` from a
 callback (call-site unwinding, not asynchronous).
 
+**Requested alignment** (#5571): `_Alignas` and `aligned` (bare `aligned` asks for 16) raise a member's offset, not
+only its struct's alignment, also on a nested struct member and inside the specifiers; `#pragma pack` caps an
+explicit member alignment as clang does. An `aligned` typedef keeps its alignment in its binding's upper half
+(`wf_bind_typedef_cold`), so members, objects and `_Alignof` of the name honour it (a pointer declarator drops it).
+Globals, static and thread-local objects go to `max(16, type alignment, request)` and raise their section's
+`sh_addralign` (`wf_obj_offset`). A local's slot is moved to its alignment; a function with a local aligned above 16
+realigns its frame when it ends (`wf_realign_frame_cold`): the prologue's 7-byte `sub rsp, imm32` becomes `jmp` to a
+stub after `leave; ret` and a 2-byte nop. The stub builds a second frame record at an aligned address below the
+callee-saved pushes (saved rbp and a copy of the return address), copies the stack-argument qwords beside it, moves
+rbp there and jumps back, using only r10 and r11. The epilogue starts with `mov rbp, [rbp]`. Both jumps are patched
+into the text after a flush at the function's end, so a long function whose prologue was already flushed gets the
+same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_advance_loc 7` and
+`DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
+a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
+variadic function or with over 96 bytes of stack arguments. `tests/wavefront/values/request_align.c` compares
+layouts and placements with clang, and `unwind.c`'s
+`uw_aligned` throws and walks through a realigned frame.
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |
@@ -958,8 +976,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
     function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
     declares a function with no storage, at file and block scope. The typedef binds the function type (#5598); its
-    binding also marks it (`BUSTER_WF_TYPEDEF_FN_BIT`) and keeps its parameter tokens as a `lazy_protos` entry (index
-    in bits 32-47), with the descriptor's return type. `wf_lower_tile`'s fast path and the body's statement dispatcher
+    binding's upper half, which holds other typedefs' requested alignment (#5571), names a `lazy_protos` entry keeping
+    its parameter tokens with the descriptor's return type (`wf_bind_typedef_fn_proto`), and `wf_bind_td_align` reads
+    0 for a function type. `wf_lower_tile`'s fast path and the body's statement dispatcher
     leave `F name` to the slow and cold declaration paths: at file scope `wf_lower_fn_typedef_decls_cold` gives each
     declarator its own lazy entry over those tokens, as a spelled-out prototype gets, and at block scope
     `wf_lower_local_fn_typedef_decls_cold` parses them on the lazy tile (`wf_bind_block_fn_typedef_cold`). Those

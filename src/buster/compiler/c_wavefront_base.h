@@ -221,6 +221,9 @@ __asm__(
 #define BUSTER_WF_MOP_MID_FLUSH_AT (BUSTER_WF_MOP_RING_CAP - 256u)
 #define BUSTER_WF_PROLOG_TRIM_MAX_MOPS (BUSTER_WF_MOP_MID_FLUSH_AT - BUSTER_WF_MOP_FLUSH_AT)
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
+// The longest frame realignment stub wf_realign_frame_cold writes: 40 bytes and 14 per copied stack argument qword, up
+// to 12.
+#define BUSTER_WF_REALIGN_BYTES_MAX 208u
 
 #define BUSTER_WF_MAX_IDENTS 131072u
 #define BUSTER_WF_MAX_MACROS 32768u
@@ -1308,21 +1311,6 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 #define BUSTER_WF_FUNC_INLINE_BIT (UINT64_C(1) << 57)
 #define BUSTER_WF_FUNC_LINKAGE_MASK (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)
 
-// A typedef binding of a function type (`typedef int F(int);`, #5740) keeps its type as the return type and marks
-// bit 48; bits [32:47] hold the eng->lazy_protos entry that keeps the parameter tokens (name_id is the typedef's),
-// or 0 when they could not be kept. A plain declarator through it (`F f;`) declares a function with those parameters.
-#define BUSTER_WF_TYPEDEF_FN_BIT (UINT64_C(1) << 48)
-
-static inline bool wf_bind_typedef_is_fn(WfBind b)
-{
-    return (b & BUSTER_WF_TYPEDEF_FN_BIT) != 0u;
-}
-
-static inline uint32_t wf_bind_typedef_fn_proto(WfBind b)
-{
-    return (uint32_t)((b >> 32) & 0xffffu);
-}
-
 static inline uint32_t wf_bind_fn_p64_mask(WfBind b)
 {
     return (uint32_t)((b >> 49) & 0x3fu);
@@ -1358,6 +1346,20 @@ static inline bool wf_bind_is_local_stack(WfBind b)
 static inline uint32_t wf_bind_sym_kind(WfBind b)
 {
     return (uint32_t)(b & 0x8fu);
+}
+
+// A typedef binding of a function type (`typedef int F(int);`, #5598) keeps in its upper half the eng->lazy_protos
+// entry that holds the parameter tokens (name_id is the typedef's), or 0 when they could not be kept; a plain
+// declarator through it (`F f;`) declares a function with those parameters (#5740). No alignment can be asked of a
+// function type, so the half that keeps other typedefs' requested alignment (#5571, wf_bind_td_align) is free.
+static inline bool wf_bind_is_fn_typedef(WfBind b)
+{
+    return wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && wf_ty_is_fn_type(wf_val_type(b));
+}
+
+static inline uint32_t wf_bind_typedef_fn_proto(WfBind b)
+{
+    return wf_bind_is_fn_typedef(b) ? (uint32_t)(b >> 32) : 0u;
 }
 
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
@@ -1969,6 +1971,64 @@ struct WfStreamInit
     WfInitFrame st[16];
 };
 
+// A compound literal a static initializer's scalar names, `(T){...}` or `&(T){...}`, reserved in .data at `aoff` and
+// waiting for its own initializer (wf_eval_global_scalar_cold), after which wf_eval_global_lit_finish_cold relocates
+// the pointer at `ptr_off` to it (#5443).
+typedef struct WfGlobalLit WfGlobalLit;
+struct WfGlobalLit
+{
+    uint32_t ptr_off;
+    uint32_t aoff;
+    uint32_t cty;
+    uint32_t open_parens;
+    bool amp;
+};
+
+// A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
+// evaluate is `ri` (wf_init_global_scalar_run_cold).
+typedef struct WfGInitScalar WfGInitScalar;
+struct WfGInitScalar
+{
+    uint32_t op;
+    uint32_t target_off;
+    uint32_t target_ty;
+    uint32_t range_cnt;
+    uint32_t range_stride;
+    uint32_t val_p;
+    uint32_t ri;
+    bool scalar_braced;
+};
+
+// One static initializer in progress on wf_init_global_run_cold's stack (#5443): the declaration's own, or a compound
+// literal one of its scalars named. A literal's initializer runs to its end before its scalar goes on, so the literals
+// take their .data and relocations in the order of a depth-first walk.
+typedef enum WfGInitState
+{
+    WF_GINIT_START, // at the initializer's `{` (or its string): nothing read yet
+    WF_GINIT_FRAMES, // in wf_init_global_step_cold's frames
+    WF_GINIT_SCALAR, // in a scalar element whose literal has just been initialized
+    WF_GINIT_ROOT_SCALAR, // a declaration's scalar initializer whose literal has just been initialized
+} WfGInitState;
+
+typedef struct WfGInitLevel WfGInitLevel;
+struct WfGInitLevel
+{
+    WfInitFrame st[16];
+    WfGInitScalar rs;
+    WfGlobalLit lit;
+    uint32_t data_off;
+    uint32_t ty;
+    uint32_t sp;
+    uint32_t written;
+    uint8_t state;
+    uint8_t trailing_rparen;
+    bool root_unbounded;
+};
+
+// Each literal opens a parenthesis, so the tile's nesting cap (#5373) bounds a declaration's levels to about 256; a
+// local static's initializer can start inside another's (a type name that flushes the queued functions), hence the room.
+#define BUSTER_WF_GINIT_MAX_LEVELS 1024u
+
 // Flat engine-resident expression stacks (eliminates 768 B per-call frames and shrinks L1D working set!).
 #define BUSTER_WF_EXPR_STACK_CAP 512u
 #define BUSTER_WF_CAST_STACK_CAP 128u
@@ -2359,6 +2419,9 @@ struct WfEngine
     uint8_t pragma_pack_stk[16];
     uint16_t stream_init_lead; // tokens wf_stream_init_continue_cold left open at the next tile's front (#5453)
     WfStreamInit stream_init;
+    // Static initializers in progress (wf_init_global_run_cold), mapped at the first one; levels [0, ginit_top) are live.
+    WfGInitLevel* ginit;
+    uint32_t ginit_top;
 
     // Sparse dirty-set trackers for O(touched) warm reset across multi-TU batches (the sets are at the end)
     uint32_t t1s_dirty_count;
@@ -2681,6 +2744,22 @@ struct WfEngine
     uint32_t cur_fn_name_id;
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
+    // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
+    // `aligned` value among a declaration's specifiers and declarators, and spec_td_align, apart from it, the
+    // alignment of an `aligned` typedef its specifiers name; each consumer clears both before it parses a
+    // declaration's specifiers. fn_local_align is the largest alignment above 16 a local of the function being
+    // lowered needs (0 for none: the function then realigns its frame, which clears it). The section alignments are
+    // the largest an object placed in each section asked for (16 when smaller), and realign_fn_count counts the
+    // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
+    uint32_t decl_req_align;
+    uint32_t spec_td_align;
+    uint32_t fn_local_align;
+    uint32_t rodata_align;
+    uint32_t data_align;
+    uint32_t bss_align;
+    uint32_t tdata_align;
+    uint32_t tbss_align;
+    uint32_t realign_fn_count;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

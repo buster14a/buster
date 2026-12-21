@@ -2623,6 +2623,64 @@ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty,
 // 3. Attributes, __asm__ Symbol Rename, WfArrayInfo, WfFnSig, offsetof, _Generic
 // ---------------------------------------------------------------------------
 
+// The value of an alignment request (#5571): a power of two up to 4096 is kept, 0 and a negative value ask for
+// nothing, and anything else fails the unit rather than being dropped.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
+{
+    uint32_t result = 0u;
+    if (av > 4096)
+    {
+        wf_fail_cold(eng, "requested alignment above 4096 is not supported");
+    }
+    else if (av > 0)
+    {
+        if ((av & (av - 1)) != 0)
+        {
+            wf_fail_cold(eng, "requested alignment is not a power of 2");
+        }
+        else
+        {
+            result = (uint32_t)av;
+        }
+    }
+    return result;
+}
+
+// `aligned` or `aligned(N)` at the attribute name token q, inside an attribute list ending at limit: records the
+// request for the declaration and for the caller's member or struct (#5571). A bare `aligned` asks for 16, the
+// largest alignment any x86-64 type needs, as gcc and clang read it. Returns the last token it read.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_attr_aligned_cold(WfEngine* eng, uint32_t q, uint32_t limit, uint32_t* out_align)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t want = 16u;
+    uint32_t next = q;
+    if (q + 2u < limit && kinds[q + 1u] == WF_TOK_LPAREN)
+    {
+        uint32_t ap = q + 2u;
+        const int64_t av = wf_eval_const_expr_cold(eng, ap, limit, &ap);
+        want = wf_req_align_check_cold(eng, av);
+        next = ap;
+        if (want != 0u)
+        {
+            eng->decl_attr_align = want;
+        }
+    }
+    if (want != 0u)
+    {
+        if (want > eng->decl_req_align)
+        {
+            eng->decl_req_align = want;
+        }
+        if (out_align != NULL && want > *out_align)
+        {
+            *out_align = want;
+        }
+    }
+    return next;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
 {
@@ -2697,19 +2755,9 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                 }
                                 break;
                             case 7u:
-                                if (memcmp(astr, "aligned", 7u) == 0 && q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
+                                if (memcmp(astr, "aligned", 7u) == 0)
                                 {
-                                    uint32_t ap = q + 2u;
-                                    const int64_t av = wf_eval_const_expr_cold(eng, ap, p, &ap);
-                                    if (av > 0 && av <= 4096)
-                                    {
-                                        eng->decl_attr_align = (uint32_t)av;
-                                        if (out_align != NULL && (uint32_t)av > *out_align)
-                                        {
-                                            *out_align = (uint32_t)av;
-                                        }
-                                    }
-                                    q = ap;
+                                    q = wf_attr_aligned_cold(eng, q, p, out_align);
                                 }
                                 break;
                             case 8u:
@@ -2766,20 +2814,9 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                     }
                                     q = vp;
                                 }
-                                else if (astr[2] == 'a' && memcmp(astr, "__aligned__", 11u) == 0 &&
-                                         q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
+                                else if (astr[2] == 'a' && memcmp(astr, "__aligned__", 11u) == 0)
                                 {
-                                    uint32_t ap = q + 2u;
-                                    const int64_t av = wf_eval_const_expr_cold(eng, ap, p, &ap);
-                                    if (av > 0 && av <= 4096)
-                                    {
-                                        eng->decl_attr_align = (uint32_t)av;
-                                        if (out_align != NULL && (uint32_t)av > *out_align)
-                                        {
-                                            *out_align = (uint32_t)av;
-                                        }
-                                    }
-                                    q = ap;
+                                    q = wf_attr_aligned_cold(eng, q, p, out_align);
                                 }
                                 break;
                             case 13u:
@@ -2826,21 +2863,36 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                         }
                     }
                 }
-                if (out_align != NULL && k == WF_TOK_KW_ALIGNAS && inner_s < p)
+                if (k == WF_TOK_KW_ALIGNAS && inner_s < p)
                 {
+                    // `_Alignas(type)` asks for the type's alignment, an aligned typedef's included; `_Alignas(N)`
+                    // for N, where 0 asks for nothing (C17 6.7.5).
                     uint32_t ap = inner_s;
                     uint32_t aty = 0u;
+                    uint32_t want = 0u;
+                    const uint32_t saved_td = eng->spec_td_align;
+                    eng->spec_td_align = 0u;
                     if (wf_parse_type_flat(eng, &ap, p, &aty))
                     {
-                        *out_align = wf_type_align(eng, aty);
+                        want = wf_type_align(eng, aty);
+                        if ((aty & BUSTER_WF_TY_PTR_MASK) == 0u && eng->spec_td_align > want)
+                        {
+                            want = eng->spec_td_align;
+                        }
                     }
                     else
                     {
                         const int64_t av = wf_eval_const_expr_cold(eng, inner_s, p, &ap);
-                        if (av > 0)
-                        {
-                            *out_align = (uint32_t)av;
-                        }
+                        want = wf_req_align_check_cold(eng, av);
+                    }
+                    eng->spec_td_align = saved_td;
+                    if (want > eng->decl_req_align)
+                    {
+                        eng->decl_req_align = want;
+                    }
+                    if (out_align != NULL && want > *out_align)
+                    {
+                        *out_align = want;
                     }
                 }
                 if (p < limit && kinds[p] == WF_TOK_RPAREN)
