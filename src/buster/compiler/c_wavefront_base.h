@@ -4429,6 +4429,7 @@ struct WfPreSticky
     uint32_t hwm_asm_str_top;
     uint32_t hwm_hdr_ang;
     uint32_t sticky_src_hwm;
+    uint32_t sticky_f64_src_hwm;
     uint32_t sticky_bloom_adds;
     uint32_t undo_bind_cnt;
     uint32_t undo_proto_cnt;
@@ -4644,13 +4645,17 @@ static void wf_pre_undo_proto_cold(WfEngine* eng, uint32_t id, uint16_t val)
 BUSTER_WF_PRESERVE_COLD_OZ BUSTER_MAYBE_UNUSED
 static void wf_pre_note_mat_macro_cold(WfEngine* eng, uint32_t saved_src_used, bool saved_has_line)
 {
+    WfPrePool* const pool = eng->pre_pool;
+    if (eng->last_pre_ent != NULL && pool != NULL && eng->f64_count > pool->sticky.sticky_f64_src_hwm)
+    {
+        pool->sticky.sticky_f64_src_hwm = eng->f64_count;
+    }
     if ((!saved_has_line && eng->pp_has_line_macros) || eng->failed)
     {
         eng->pre_mac_dirty = true;
     }
     else if (eng->src_arena_used != saved_src_used)
     {
-        WfPrePool* const pool = eng->pre_pool;
         if (eng->last_pre_ent != NULL && pool != NULL &&
             saved_src_used >= BUSTER_WF_PRE_SRC_BASE &&
             eng->src_arena_used <= BUSTER_WF_PRE_SRC_BASE + (16u << 20))

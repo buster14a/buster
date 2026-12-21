@@ -156,6 +156,7 @@ i=1
 while [ "$i" -le 4 ]; do
     cat > "$out/ldstr/u$i.c" <<EOF
 #include "ldstr.h"
+const double ldstr_fresh_u$i = 2.5 + 0.125 * $i;
 const char* ldstr_u$i(void) { return LDSTR(LDSTR_LIT); }
 EOF
     i=$((i + 1))

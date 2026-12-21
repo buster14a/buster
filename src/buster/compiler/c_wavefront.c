@@ -5850,6 +5850,7 @@ static void wf_pre_snapshot_sticky_hwm_cold(WfEngine* eng, WfPrePool* pool, bool
     st->hwm_asm_str_top = eng->asm_str_top;
     st->hwm_hdr_ang = eng->hdr_ang_count;
     st->sticky_src_hwm = eng->last_pre_ent != NULL ? eng->last_pre_ent->src_hwm : 0u;
+    st->sticky_f64_src_hwm = eng->f64_count;
     st->sticky_bloom_adds = 0u;
     st->undo_bind_cnt = 0u;
     st->undo_proto_cnt = 0u;
@@ -7186,7 +7187,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
     const uint32_t pm_f64 = eng->predef_snap != NULL ? eng->predef_snap->f64_count : 0u;
-    wf_pre_refresh_f64_src_cold(eng, ent, pm_f64, eng->f64_count);
+    wf_pre_refresh_f64_src_cold(eng, ent, pm_f64, st->sticky_f64_src_hwm);
     eng->has_macros = hwm->has_macros;
     eng->has_defines = hwm->has_defines;
     eng->decl_is_weak = hwm->decl_is_weak;
