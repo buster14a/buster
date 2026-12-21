@@ -270,6 +270,125 @@ static bool test_ir_roundtrip_and_binary(void)
 }
 
 // ---------------------------------------------------------------------------
+// Test 1b: Opcode-row text remap and table-driven verifier controls (#5679)
+// ---------------------------------------------------------------------------
+static bool test_opcode_row_consumers(void)
+{
+    bool ok = false;
+    // Sparse %IDs make the parser remap non-identity: %0 maps to dense iid 1, %2 maps to dense iid 5.
+    // The br_table default block bb2 and default edge #0 collide with those IDs; they must stay branch fields.
+    const char* const src =
+        "fn @row_consumers(i32) -> i32 [auto] {\n"
+        "bb0:\n"
+        "  nop\n"
+        "  %0:i32 = param 0\n"
+        "  %5:i32 = iconst 0x0000000000000001\n"
+        "  %7:i1 = icmp eq %0, %5\n"
+        "  br_table %0, default bb2#0 [0 => bb1#0]\n"
+        "bb1:\n"
+        "  %2:i32 = iconst 0x0000000000000010\n"
+        "  br bb3#0\n"
+        "bb2:\n"
+        "  %11:i32 = iconst 0x0000000000000020\n"
+        "  br bb3#1\n"
+        "bb3:\n"
+        "  %13:i32 = phi2 %2, %11\n"
+        "  %15:i32 = select %7, %13, %5\n"
+        "  ret %15\n"
+        "}\n";
+    const char* const bad_src =
+        "fn @row_bad_operand(i32) -> i32 [auto] {\n"
+        "bb0:\n"
+        "  %0:i32 = param 0\n"
+        "  %1:i64 = sext %0\n"
+        "  %2:i32 = add %0, %1\n"
+        "  ret %2\n"
+        "}\n";
+    WfOptModule m0;
+    WfOptModule m1;
+    WfOptIrArena vs;
+    char* text1 = (char*)calloc(1u, 65536u);
+    char* text2 = (char*)calloc(1u, 65536u);
+    if (text1 != NULL && text2 != NULL &&
+        wf_opt_mod_init(&m0, UINT64_C(16) << 20) && wf_opt_mod_init(&m1, UINT64_C(16) << 20) &&
+        wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
+    {
+        char perr[256];
+        size_t l1 = 0u;
+        size_t l2 = 0u;
+        if (wf_opt_parse_ir(src, strlen(src), &m0, perr, sizeof(perr)))
+        {
+            const WfOptVerifyResult v0 = wf_opt_verify_module(&vs, &m0);
+            const WfOptFunc* const fn = &m0.funcs[0];
+            const WfOptInst* const term = &fn->insts[fn->blocks[0].inst_off + fn->blocks[0].inst_count - 1u];
+            const WfOptInst* const sel = &fn->insts[10];
+            const bool fields_ok = v0.ok && fn->block_count == 4u && term->op == WF_IR_OP_BR_TABLE &&
+                                   term->op0 == 1u && term->op1 == 2u && term->op2 == 0u &&
+                                   sel->op == WF_IR_OP_SELECT && sel->op0 == 3u && sel->op1 == 9u &&
+                                   sel->op2 == 2u;
+            if (!fields_ok)
+            {
+                fprintf(stderr, "FAIL [opcode_rows]: row consumers failed (v0=%d op=%u br=%u/%u/%u select=%u/%u/%u): %s\n",
+                        v0.ok ? 1 : 0, (unsigned)term->op, term->op0, term->op1, term->op2,
+                        (unsigned)sel->op0, (unsigned)sel->op1, (unsigned)sel->op2, v0.msg);
+            }
+            else if (!wf_opt_print_ir(&m0, text1, 65536u, &l1) ||
+                     !wf_opt_parse_ir(text1, l1, &m1, perr, sizeof(perr)) ||
+                     !wf_opt_print_ir(&m1, text2, 65536u, &l2))
+            {
+                fprintf(stderr, "FAIL [opcode_rows]: text roundtrip failed: %s\n", perr);
+            }
+            else if (l1 != l2 || memcmp(text1, text2, l1) != 0)
+            {
+                fprintf(stderr, "FAIL [opcode_rows]: canonical text not byte-identical after roundtrip\n");
+            }
+            else
+            {
+                const WfOptVerifyResult v1 = wf_opt_verify_module(&vs, &m1);
+                WfInterpVal arg0;
+                WfInterpVal arg1;
+                memset(&arg0, 0, sizeof(arg0));
+                memset(&arg1, 0, sizeof(arg1));
+                arg0.ty = WF_IR_TY_I32;
+                arg0.v.u64 = 0u;
+                arg1.ty = WF_IR_TY_I32;
+                arg1.v.u64 = 1u;
+                WfOptInterpResult r0;
+                WfOptInterpResult r1;
+                const bool run0 = wf_opt_interp_run(&m0, "row_consumers", &arg0, 1u, 100000u, &r0) &&
+                                  r0.ok && r0.ret_u64 == 1u;
+                const bool run1 = wf_opt_interp_run(&m0, "row_consumers", &arg1, 1u, 100000u, &r1) &&
+                                  r1.ok && r1.ret_u64 == 0x20u;
+                wf_opt_interp_result_destroy(&r0);
+                wf_opt_interp_result_destroy(&r1);
+                const bool bad_ok =
+                    wf_test_expect_verify_err("row_operand_type_mismatch", bad_src, WF_VERIFY_ERR_TYPE_MISMATCH);
+                if (!v1.ok || !run0 || !run1 || !bad_ok)
+                {
+                    fprintf(stderr, "FAIL [opcode_rows]: v1=%d run0=%d run1=%d bad_type_control=%d\n",
+                            v1.ok ? 1 : 0, run0 ? 1 : 0, run1 ? 1 : 0, bad_ok ? 1 : 0);
+                }
+                else
+                {
+                    printf("  [opt2_1_opcode_row_consumers] PASS (3-value select + br_table block/edge remap + bad operand type)\n");
+                    ok = true;
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [opcode_rows]: parse error: %s\n", perr);
+        }
+        wf_opt_ir_arena_destroy(&vs);
+        wf_opt_mod_destroy(&m1);
+        wf_opt_mod_destroy(&m0);
+    }
+    free(text1);
+    free(text2);
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
 // Test 2: 2-Tier SSA Builder (#4337 Irreducible Loop Fix) + Acyclic/Leaf Fast Path
 // ---------------------------------------------------------------------------
 static bool test_ssa_builder_2tier_and_4337_irreducible(void)
@@ -2462,6 +2581,7 @@ int main(void)
     printf("=== Wavefront M1a Opt-2.1 (#5523) & Opt-3 (#5524) Test Suite ===\n");
     bool ok = true;
     ok = test_ir_roundtrip_and_binary() && ok;
+    ok = test_opcode_row_consumers() && ok;
     ok = test_ssa_builder_2tier_and_4337_irreducible() && ok;
     ok = test_verifier_negative_suite() && ok;
     ok = test_interp_indirect_call_signature() && ok;
@@ -2477,7 +2597,7 @@ int main(void)
     ok = test_c_op_family_opt1_integration() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 13 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 14 TEST GROUPS PASS ===\n");
     }
     else
     {
