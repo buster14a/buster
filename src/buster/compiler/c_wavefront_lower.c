@@ -13498,22 +13498,24 @@ static uint32_t wf_adj_str_len_cold(WfEngine* eng, uint32_t p, uint32_t limit)
 }
 
 // Stores the string literal whose adjacent pieces start at token *pos_io into the local character array of total
-// bytes at rbp + dst_off, cut to the array (wf_emit_packed_str_bytes_cold), and moves *pos_io past the pieces. A
-// literal for an array of more than 4 KiB is decoded in the free tail of .rodata, which is cleared again because that
-// tail must stay zero (#5606).
+// bytes at rbp + dst_off, cut to the array (wf_emit_packed_str_bytes_cold), and moves *pos_io past the pieces. The
+// bytes it decodes are the smaller of the literal and the array; more than 4 KiB of them are decoded in the free tail
+// of .rodata, which is cleared again because that tail must stay zero (#5606).
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_local_str_init_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, int32_t dst_off, uint32_t total, bool slot_known_zero)
 {
     uint8_t tmp[4096];
-    if (total <= (uint32_t)sizeof(tmp))
+    const uint32_t len = total <= (uint32_t)sizeof(tmp) ? total : wf_adj_str_len_cold(eng, *pos_io, limit);
+    const uint32_t need = len < total ? len : total;
+    if (need <= (uint32_t)sizeof(tmp))
     {
-        const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, tmp, total);
+        const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, tmp, need);
         wf_emit_packed_str_bytes_cold(eng, dst_off, tmp, ulen, slot_known_zero);
     }
-    else if (total <= eng->rodata_cap - eng->rodata_used)
+    else if (need <= eng->rodata_cap - eng->rodata_used)
     {
         uint8_t* const buf = eng->rodata + eng->rodata_used;
-        const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, buf, total);
+        const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, buf, need);
         wf_emit_packed_str_bytes_cold(eng, dst_off, buf, ulen, slot_known_zero);
         memset(buf, 0, ulen);
     }

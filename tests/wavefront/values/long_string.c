@@ -3,7 +3,9 @@
 // Character arrays initialized from string literals of more than 4,096 characters (#5606): one long literal,
 // adjacent literals concatenated past 4,096, escapes, a universal character name cut by the array's end and wide
 // literals, for unsized, larger and shorter arrays at file scope, as static and automatic locals and as struct
-// members, bare and braced. long_string_main.c prints each array's size and a hash of its bytes.
+// members, bare and braced. ls_big holds short and long literals in automatic arrays larger than the engine's whole
+// .rodata buffer, whose scratch is sized by the literal, not the array. long_string_main.c prints each array's size
+// and a hash of its bytes, and runs ls_big on a 32 MiB thread stack.
 
 #include <stddef.h>
 #include <wchar.h>
@@ -182,4 +184,12 @@ LS_PIECES;
     ls_report("designated", &designated, sizeof designated);
     ls_report("static_one", static_one, sizeof static_one);
     ls_report("pointer", pointer, sizeof LS_LONG);
+}
+
+void ls_big(void)
+{
+    char big_short[9 << 20] = "short";
+    char big_long[9 << 20] = LS_LONG;
+    ls_report("big_short", big_short, sizeof big_short);
+    ls_report("big_long", big_long, sizeof big_long);
 }
