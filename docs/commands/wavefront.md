@@ -891,10 +891,12 @@ compiled them all.
     otherwise has no conversion code: the call body (`wf_direct_call_body`) and `wf_eval_call_1nl_body` are one
     implementation each, instantiated with a constant `narrow` flag, false in the hot path and true in
     `wf_eval_direct_call_narrow_cold` and `wf_eval_call_1nl_narrow_cold`. There `wf_call_arg_load_narrow_cold` loads
-    each such argument converted in one mop: a constant as its converted value, an lvalue at least as wide as the
-    parameter by a load of the parameter's width, a register-held local of the parameter's size and signedness by a
-    move (every write to such a local narrows it, and the hot assignment paths refuse those targets), any other
-    register value by one `movzx`/`movsx`. A narrow result is extended from `al` or `ax` into the destination in place
+    each such argument converted in one mop where it can: a constant as its converted value, an lvalue of the
+    parameter's size by a load with the parameter's extension, a register-held local of the parameter's size and
+    signedness by a move (every write to such a local narrows it, and the hot assignment paths refuse those targets),
+    any other register value by one `movzx`/`movsx`. Any other lvalue is read at its own width and then converted:
+    the lvalue does not say whether it is volatile, and `narrow_width.c` checks that no such argument reads a volatile
+    or `_Atomic` object narrower than it is. A narrow result is extended from `al` or `ax` into the destination in place
     of the `mov` (`wf_emit_call_ret_narrow_cold`, in `wf_eval_call_reg_warm` and `wf_emit_call_full_cold` too, which
     convert by the signature). `_Bool` parameters and a narrow parameter passed on the stack still mark the function
     for the full paths. Converting on the hot path for every call cost `sqlite3.c` 0.87 instructions per body token;

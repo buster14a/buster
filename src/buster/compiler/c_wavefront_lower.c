@@ -9349,9 +9349,9 @@ static uint32_t wf_emit_call_stack_args_cold(WfEngine* eng, const int32_t* slots
 
 // Loads the argument av into areg converted to its char or short parameter's type, in one mop where it can (#5747):
 // - a constant: its converted value;
-// - an lvalue at least as wide as the parameter: a load of the parameter's width, which sign- or zero-extends the low
-//   bytes (x86-64 is little-endian); a narrower one loads by its own type, and only a signed one passed to an unsigned
-//   parameter is narrowed after;
+// - an lvalue of the parameter's size: a load with the parameter's extension; any other lvalue loads at its own width
+//   (a volatile object must be read whole, and an _Atomic one is too) and is converted after unless its value already
+//   fits;
 // - a register-held local of the parameter's size and signedness: a move, since every write to such a local narrows it
 //   (assignment, compound assignment, ++ and --, casts, initialisers and both prologues; the hot assignment paths refuse
 //   such targets); any other register value, a computed one included: one movzx or movsx from its register.
@@ -9375,9 +9375,13 @@ static void wf_call_arg_load_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32
             const int32_t c = p_uns ? (int32_t)(up >> sh) : ((int32_t)up >> sh);
             wf_em_d(eng, WF_MOP_MOV_RI32 | (2u << 6), areg, 0u, c);
         }
-        else if (kind == BUSTER_WF_VAL_LVAL && raw_ty == aty && (aty & BUSTER_WF_TY_STRUCT) == 0u)
+        else if (kind == BUSTER_WF_VAL_LVAL && raw_ty == aty && (aty & BUSTER_WF_TY_STRUCT) == 0u && !wf_ty_is_atomic(aty))
         {
-            if ((aty & BUSTER_WF_TY_PTR_MASK) != 0u || (aty & 3u) >= psz)
+            // The object is read at its own width: a volatile one must be, and the lvalue does not say which it is.
+            // One of the parameter's size is read with the parameter's extension.
+            const uint32_t asz = (aty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (aty & 3u);
+            const bool a_uns = (aty & BUSTER_WF_TY_UNSIGNED) != 0u;
+            if ((aty & ~7u) == 0u && asz == psz)
             {
                 const WfVal nv = (av & ~((uint64_t)BUSTER_WF_TY_MASK << 8)) | ((uint64_t)(pty & 7u) << 8);
                 wf_emit_load_lval(eng, nv, areg);
@@ -9385,7 +9389,8 @@ static void wf_call_arg_load_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32
             else
             {
                 wf_emit_load_lval(eng, av, areg);
-                if ((aty & BUSTER_WF_TY_UNSIGNED) == 0u && p_uns)
+                const bool fits = asz < psz ? (a_uns || !p_uns) : (asz == psz && a_uns == p_uns);
+                if (!fits)
                 {
                     wf_em_rr(eng, ext | (2u << 6), areg, areg);
                 }
