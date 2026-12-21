@@ -303,6 +303,24 @@ static void wf_print_file_tail(const char* path, size_t max_bytes)
     }
 }
 
+// Prints each line of the file that starts with `prefix`, after "  [self] " (the diagnostic pairs' advisory scores).
+static void wf_print_file_lines(const char* path, const char* prefix)
+{
+    FILE* const fp = fopen(path, "r");
+    if (fp != NULL)
+    {
+        char line[1024];
+        while (fgets(line, sizeof(line), fp) != NULL)
+        {
+            if (strncmp(line, prefix, strlen(prefix)) == 0)
+            {
+                printf("  [self] %s", line);
+            }
+        }
+        fclose(fp);
+    }
+}
+
 static int wf_cmp_strptr(const void* a, const void* b)
 {
     const char* const sa = *(const char* const*)a;
@@ -2196,11 +2214,14 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "__opt_ir_test__", "self-opt-ir-test.log", 120u, "M1a Opt-2.1/Opt-3 (#5523/#5524) IR, 2-tier SSA, verifier, complexity & interpreter tests PASS" },
         { "__opt_b1_test__", "self-opt-b1-test.log", 120u, "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) PASS" },
         { "__opt_enc_wide_test__", "self-opt-enc-wide-test.log", 120u, "M1b #5525 wide-EVEX 16B-lane displacement encoder parity fixture (LLVM MC + objdump/readobj + silicon + guard pages + ISA gates) PASS" },
-        { "diag", "self-diag.log", 120u, "required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values) refused with their message, valid controls compiled" },
+        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
     };
     char script[11][PATH_MAX];
     char log[11][PATH_MAX];
     pid_t pid[11];
+    // The diagnostic pairs' report, a TSV of every run (#5636).
+    char diag_report[PATH_MAX];
+    snprintf(diag_report, sizeof(diag_report), "%s/self-diag.tsv", cfg->tmp_dir);
     for (uint32_t i = 0u; i < 11u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
@@ -2245,6 +2266,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             if (strcmp(steps[i].script, "preamble") != 0)
             {
                 av[k++] = (char*)cfg->clang_bin;
+            }
+            if (strcmp(steps[i].script, "diag") == 0)
+            {
+                av[k++] = diag_report;
             }
         }
         av[k] = NULL;
@@ -2292,6 +2317,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         else if (steps[i].pass != NULL)
         {
             printf("  [self] %s%s\n", steps[i].pass, strstr(steps[i].pass, "PASS") != NULL ? "" : " PASS");
+            if (strcmp(steps[i].script, "diag") == 0)
+            {
+                wf_print_file_lines(log[i], "c17-diag-01 buster-wf-cc");
+            }
         }
         if (i == 4u && include_ok)
         {
