@@ -215,6 +215,20 @@ int nc_run_args(const NcIn* in, long* out)
     NC_OUT(nc_mix6(uc, sc, us, sh, b, c));
     NC_OUT(nc_mix6(nc_ret_u8(ubig), nc_ret_s8(neg), nc_ret_u16(ubig), nc_ret_s16(neg), nc_ret_b(ubig), nc_ret_c(big)));
     NC_OUT(nc_mix6_rev(neg, big, lneg, lbig, neg, big));
+    // Without _Bool: variables, one or two computed arguments beside variables, constants in and out of range.
+    NC_OUT(nc_mix5(big, neg, lbig, lneg, neg));
+    NC_OUT(nc_mix5(in->i[0], in->i[1], in->l[0], in->l[1], in->i[3]));
+    NC_OUT(nc_mix5(big + 1, neg, lbig, lneg, big));
+    NC_OUT(nc_mix5(big + 1, neg + 1, lbig, lneg, big));
+    NC_OUT(nc_mix5(big, neg, lbig + 1, lneg - 1, in->i[3]));
+    NC_OUT(nc_mix5(in->i[0], in->i[1], lbig, lneg, neg));
+    NC_OUT(nc_mix5(0x1234, 0x1280, 0x12345678, 0x18000, 0x17f));
+    NC_OUT(nc_mix5(0x34, -0x80, 0xffff, -0x8000, 0x7f));
+    NC_OUT(nc_mix5(uc, sc, us, sh, c));
+    NC_OUT(nc_mix5(nc_ret_u8(ubig), nc_ret_s8(neg), nc_ret_u16(ubig), nc_ret_s16(neg), nc_ret_c(big)));
+    NC_OUT(nc_stack5(1, 2, 3, 4, 5, 6, big, neg, lbig, lneg, neg));
+    NC_OUT(nc_stack5(big, neg, 3, 4, 5, 6, big + 1, neg + 1, lbig + 1, lneg + 1, neg - 1));
+    NC_OUT(nc_stack5(1, 2, 3, 4, 5, 6, 0x1234, 0x1280, 0x12345678, 0x18000, 0x17f));
     NC_OUT(nc_mix6_rev(in->i[3], in->i[4], in->l[1], in->l[0], in->i[1], in->i[0]));
     NC_OUT(nc_fp_mix(in->d[0], big, 1.5f, lneg, big, in->d[1], neg));
     NC_OUT(nc_fp_mix(0.25, 0x1234, in->d[0], 0x18000, 256, 2.0, 0x1280));

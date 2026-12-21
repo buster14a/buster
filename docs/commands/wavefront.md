@@ -795,15 +795,17 @@ compiled them all.
       the result's type before any use.
     - **The callee** relies on neither: it reads its parameter's low byte or word on entry and converts at `return`
       (#5556), so its objects also work with a caller that leaves the upper bits alone.
-    `wf_ty_is_narrow_int` marks a function with such a type in its signature as needing the typed call paths
-    (`wf_bind_func`'s bit 32, set for a narrow result however the function was declared), so the hot direct-call
-    path, which knows only which parameters are 64 bits wide, never sees one. Only the callers change path: the
-    definition stays on the fast prologue (`has_special_param` still names `_Bool` alone), which narrows such
-    parameters already; marking it special too cost 0.5% to 1.4% of each gated corpus's compile time on the 9700X.
-    `wf_eval_call_reg_warm` and
-    `wf_emit_call_full_cold` convert the arguments, also a computed value that already has the parameter's type,
-    and extend the result with `wf_emit_call_ret_narrow_cold` (`movzx`/`movsx` from `al`/`ax` into the destination,
-    in place of the `mov`). Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25
+    Every call path converts: a `char` or `short` parameter among the first six is a bit of the function binding's
+    bits 58..63 (`wf_bind_fn_narrow_mask`; a plain signature has only `int` and pointer parameters), so the hot
+    direct-call path keeps such calls. `wf_eval_direct_call_hot` narrows the leaf arguments after loading them
+    (`wf_call_leaf_narrow_cold`), `wf_eval_call_1nl_pm` and `wf_eval_call_multi_cold` the others
+    (`wf_call_arg_narrow_cold`: a load of the parameter's own type and a constant in its range need nothing), and a
+    narrow result is extended from `al` or `ax` into the destination in place of the `mov`
+    (`wf_emit_call_ret_narrow_cold`, in `wf_eval_call_reg_warm` and `wf_emit_call_full_cold` too, which convert by
+    the signature). `_Bool` parameters and results, and a narrow parameter passed on the stack, still mark the
+    function for the full paths. Sending every narrow-signature call through those paths instead cost about 1% of
+    each gated corpus's compile time on the 9700X. The definition's prologue, which narrows such parameters already,
+    is unchanged. Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25
     pairings of a callee build with a caller build, linked with clang's `narrow_call_main.c`, must print what clang
     `-O0` with clang `-O0` prints (9 pairings without gcc); the callee file calls back into the caller file, so each
     is on both sides. Both are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`.

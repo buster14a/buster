@@ -5191,6 +5191,51 @@ static void wf_emit_call_ret_narrow_cold(WfEngine* eng, uint32_t rty, uint8_t ds
     wf_em_rr(eng, xm | (2u << 6), dst, WF_REG_RAX);
 }
 
+// The direct call's narrow result (wf_eval_direct_call_hot keeps its registers).
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_call_ret_narrow_pm_cold(WfEngine* eng, uint32_t rty, uint8_t dst)
+{
+    wf_emit_call_ret_narrow_cold(eng, rty, dst);
+    return wf_val_pack(dst, 0u, rty, 0);
+}
+
+// Converts the argument av, already in areg, to its char or short parameter's type by the signature: the caller owns
+// the extension to 32 bits (#5557). A load of the parameter's own type has extended it already, and so has a constant
+// in the type's range; anything else (another type, a computed value) is narrowed.
+BUSTER_WF_COLD_OZ
+static void wf_call_arg_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32_t arg_idx, WfVal av, uint8_t areg)
+{
+    if (sig_idx != 0u && sig_idx <= eng->fn_sig_count && arg_idx < eng->fn_sigs[sig_idx].nparams)
+    {
+        const uint32_t pty = wf_fn_sig_param_type(eng, &eng->fn_sigs[sig_idx], arg_idx);
+        const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
+        bool keep = pty == aty && (av & BUSTER_WF_VAL_LVAL) != 0u;
+        if ((av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == BUSTER_WF_VAL_IMM)
+        {
+            const int32_t v = wf_val_disp(av);
+            const bool uns = (pty & BUSTER_WF_TY_UNSIGNED) != 0u;
+            const int32_t c = (pty & 3u) == 0u ? (uns ? (int32_t)(uint8_t)v : (int32_t)(int8_t)v)
+                                               : (uns ? (int32_t)(uint16_t)v : (int32_t)(int16_t)v);
+            keep = (c == v);
+        }
+        if (!keep)
+        {
+            wf_emit_narrow_warm(eng, pty, areg);
+        }
+    }
+}
+
+// The leaf arguments of wf_eval_direct_call_hot whose parameters are char or short, after their loads.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_call_leaf_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32_t mask, const WfVal* lvals)
+{
+    for (uint32_t m = mask; m != 0u; m &= m - 1u)
+    {
+        const uint32_t a = (uint32_t)__builtin_ctz(m);
+        wf_call_arg_narrow_cold(eng, sig_idx, a, lvals[a], wf_arg_regs[a]);
+    }
+}
+
 BUSTER_WF_WARM_OZ
 static uint32_t wf_ptr_stride_warm(WfEngine* eng, uint32_t ty)
 {
@@ -8895,6 +8940,7 @@ static uint32_t wf_eval_call_multi_cold(
     uint32_t na = na_nl_lmask & 0xffu;
     const uint32_t nl_idx = (na_nl_lmask >> 8) & 0xffu;
     const uint32_t leaf_mask = (na_nl_lmask >> 16) & 0x3fu;
+    const uint32_t narrow_mask = (na_nl_lmask >> 24) & 0x3fu;
     const WfVal* const lvals = eng->call_leaf_vals + lbase;
 
     int32_t slots[BUSTER_WF_MAX_PARAMS];
@@ -8924,6 +8970,10 @@ static uint32_t wf_eval_call_multi_cold(
         else
         {
             wf_load_widen_warm(eng, ar.v, WF_REG_RAX, need_w6);
+        }
+        if (BUSTER_UNLIKELY(na < 6u && ((narrow_mask >> na) & 1u) != 0u))
+        {
+            wf_call_arg_narrow_cold(eng, sig_idx, na, ar.v, WF_REG_RAX);
         }
         if (na < BUSTER_WF_MAX_PARAMS)
         {
@@ -8975,6 +9025,10 @@ static uint32_t wf_eval_call_multi_cold(
             {
                 wf_load_widen_warm(eng, av, areg, ((p64_mask >> a) & 1u) != 0u);
             }
+            if (((narrow_mask >> a) & 1u) != 0u)
+            {
+                wf_call_arg_narrow_cold(eng, sig_idx, a, av, areg);
+            }
         }
     }
     uint32_t sym_idx = eng->ident_sym_idx[fid];
@@ -9002,9 +9056,9 @@ static const uint8_t wf_sreg[BUSTER_WF_SREG_COUNT] __attribute__((aligned(64))) 
 };
 
 // Warm bridge for the single non-leaf arg inside wf_eval_direct_call_hot:
-// lives in .text.wf_warm_be right next to .text.wf_hot_be!
+// lives in .text.wf_warm_be right next to .text.wf_hot_be! narrow_mask is wf_bind_fn_narrow_mask's.
 BUSTER_WF_WARM_OZ
-static uint32_t wf_eval_call_1nl_pm(WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na)
+static uint32_t wf_eval_call_1nl_pm(WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na, uint32_t narrow_mask)
 {
     uint32_t result;
     bool done = false;
@@ -9034,6 +9088,10 @@ static uint32_t wf_eval_call_1nl_pm(WfEngine* eng, uint32_t p, uint32_t end, uin
                     br = areg;
                 }
                 wf_load_widen_warm(eng, mf | (uint64_t)br, areg, ((p64_mask >> na) & 1u) != 0u);
+                if (BUSTER_UNLIKELY(((narrow_mask >> na) & 1u) != 0u))
+                {
+                    wf_call_arg_narrow_cold(eng, sig_p64 >> 8, na, mf | (uint64_t)br, areg);
+                }
                 result = p + 3u + (uint32_t)(kinds[p + 3u] == WF_TOK_COMMA);
                 done = true;
             }
@@ -9053,6 +9111,10 @@ static uint32_t wf_eval_call_1nl_pm(WfEngine* eng, uint32_t p, uint32_t end, uin
         else
         {
             wf_load_widen_warm(eng, ar.v, areg, ((p64_mask >> na) & 1u) != 0u);
+        }
+        if (BUSTER_UNLIKELY(((narrow_mask >> na) & 1u) != 0u))
+        {
+            wf_call_arg_narrow_cold(eng, sig_p64 >> 8, na, ar.v, areg);
         }
         if (p < end && kinds[p] == WF_TOK_COMMA)
         {
@@ -9141,6 +9203,7 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
     {
         const uint32_t p64_mask = wf_bind_fn_p64_mask(bv);
         const uint32_t sig_p64 = (wf_bind_fn_sig(bv) << 8) | p64_mask;
+        const uint32_t narrow_mask = wf_bind_fn_narrow_mask(bv);
         if (BUSTER_UNLIKELY(save_mask != 0u))
         {
             wf_call_save_regs_cold(eng, save_mask);
@@ -9198,13 +9261,14 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
                 if (nl_idx == 0xffu)
                 {
                     nl_idx = na;
-                    p = wf_eval_call_1nl_pm(eng, p, end, sig_p64, na);
+                    p = wf_eval_call_1nl_pm(eng, p, end, sig_p64, na, narrow_mask);
                     na += 1u;
                     continue;
                 }
             }
             multi = true;
-            p = wf_eval_call_multi_cold(eng, p, end, id, sig_p64, (leaf_mask << 16) | (nl_idx << 8) | na, lbase);
+            p = wf_eval_call_multi_cold(eng, p, end, id, sig_p64, (narrow_mask << 24) | (leaf_mask << 16) | (nl_idx << 8) | na,
+                                        lbase);
             break;
         }
         if (BUSTER_LIKELY(!multi))
@@ -9240,6 +9304,12 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
                     mc = eng->mop_count;
                 }
             }
+            if (BUSTER_UNLIKELY((narrow_mask & leaf_mask) != 0u))
+            {
+                eng->mop_count = mc;
+                wf_call_leaf_narrow_cold(eng, sig_p64 >> 8, narrow_mask & leaf_mask, lvals);
+                mc = eng->mop_count;
+            }
             uint32_t sym_idx = eng->ident_sym_idx[id];
             if (BUSTER_UNLIKELY(sym_idx == 0u))
             {
@@ -9256,6 +9326,10 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
         if (BUSTER_UNLIKELY((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
         {
             ret_v = wf_call_ret_struct_warm(eng, rty);
+        }
+        else if (BUSTER_UNLIKELY(wf_ty_is_narrow_int(rty)))
+        {
+            ret_v = wf_call_ret_narrow_pm_cold(eng, rty, call_dst);
         }
         else
         {
@@ -21541,14 +21615,13 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     const WfBind prev_fb = eng->binds[vid];
                     if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC)
                     {
-                        // wf_bind_func marks a _Bool, char or short result for the call paths that extend it (#5669).
                         if (prev_fb != 0u)
                         {
-                            wf_bind_push(eng, vid, wf_bind_func(dty, 0u, false, 0u));
+                            wf_bind_push(eng, vid, wf_bind_sym(WF_SYM_FUNC, dty));
                         }
                         else
                         {
-                            wf_set_bind(eng, vid, wf_bind_func(dty, 0u, false, 0u));
+                            wf_set_bind(eng, vid, wf_bind_sym(WF_SYM_FUNC, dty));
                         }
                     }
                     uint32_t pd = 1u;
@@ -25943,7 +26016,7 @@ static void wf_bind_func_sig_cold(
         }
         WfFnSig* const sig = &eng->fn_sigs[prev_sig];
         wf_fn_sig_set_params_cold(eng, sig, param_types, nparams, is_variadic);
-        needs_full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_narrow_int(ret_type) ||
+        needs_full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
                      wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
                      wf_ret_struct_needs_full(eng, ret_type);
         if (!needs_full)
@@ -25951,7 +26024,8 @@ static void wf_bind_func_sig_cold(
             for (uint32_t i = 0u; i < sig->nparams; i += 1u)
             {
                 const uint32_t pt = wf_fn_sig_param_type(eng, sig, i);
-                if (wf_ty_is_float(pt) || wf_ty_is_narrow_int(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
+                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || (i >= 6u && wf_ty_is_narrow_int(pt)) || wf_ty_is_i128(pt) ||
+                    wf_ty_is_ldouble(pt) ||
                     ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
                     needs_full = true;
@@ -25982,6 +26056,7 @@ static void wf_bind_func_sig_cold(
         }
     }
     uint32_t p64_mask = 0u;
+    uint32_t narrow_mask = 0u;
     const uint32_t lim = nparams < 6u ? nparams : 6u;
     for (uint32_t i = 0u; i < lim; i += 1u)
     {
@@ -25989,9 +26064,14 @@ static void wf_bind_func_sig_cold(
         {
             p64_mask |= UINT32_C(1) << i;
         }
+        if (wf_ty_is_narrow_reg_param(param_types[i]))
+        {
+            narrow_mask |= UINT32_C(1) << i;
+        }
     }
     wf_set_bind(eng, name_id,
                 wf_bind_func(ret_type, sig_idx, needs_full, p64_mask) |
+                ((uint64_t)narrow_mask << BUSTER_WF_FUNC_NARROW_SHIFT) |
                 (gp_var ? BUSTER_WF_FUNC_GP_VAR_BIT : 0u) | kept_linkage);
 }
 
@@ -26388,8 +26468,6 @@ static uint32_t wf_try_defer_inline_lazy_cold(
         const bool ret_special = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) ||
                                  wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                                  ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-        // A char or short result needs no special definition, but its callers take the signature's call paths (#5669).
-        const bool ret_sig = ret_special || wf_ty_is_narrow_int(base_ty);
         const bool no_params = (plen == 0u) || (plen == 1u && kinds[ps] == WF_TOK_KW_VOID);
 #if BUSTER_WF_OPT
         if (wf_opt_should_capture(eng))
@@ -26404,7 +26482,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     {
                         wf_set_fn_proto_idx(eng, name_id, 0u);
                     }
-                    if (ret_sig || prev_sig != 0u)
+                    if (ret_special || prev_sig != 0u)
                     {
                         wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, false, kept_linkage);
                     }
@@ -26462,7 +26540,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 {
                     wf_set_fn_proto_idx(eng, name_id, 0u);
                 }
-                if (ret_sig || prev_sig != 0u)
+                if (ret_special || prev_sig != 0u)
                 {
                     wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, false, kept_linkage);
                 }
@@ -27171,9 +27249,7 @@ static uint32_t wf_parse_fn_params_cold(
     bool is_variadic = false;
     bool has_special_param = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                              ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-    // A char or short result or parameter is not special for the definition, whose prologue narrows it, but it
-    // records the signature: the callers convert by it (#5557, #5669).
-    bool record_sig = has_special_param || wf_ty_is_narrow_int(base_ty);
+    bool record_sig = has_special_param;
     for (;;)
     {
         const uint32_t old_pp = p;
@@ -29023,7 +29099,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                         }
                                         else
                                         {
-                                            const bool ret_special = wf_ty_is_float(base_ty) || wf_ty_is_narrow_int(base_ty) ||
+                                            const bool ret_special = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) ||
                                                                      wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                                                                      ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
                                             if (plen == 1u && kinds[ps] == WF_TOK_KW_VOID && !ret_special)
@@ -29153,7 +29229,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     {
                         has_special_param = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                                             ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-                        record_sig = has_special_param || wf_ty_is_narrow_int(base_ty);
+                        record_sig = has_special_param;
                         p = rp + 1u;
                     }
                     else

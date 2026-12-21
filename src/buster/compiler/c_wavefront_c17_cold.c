@@ -3152,7 +3152,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
     }
     else
     {
-        bool full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_narrow_int(ret_type) ||
+        bool full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
                     wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
                     wf_ret_struct_needs_full(eng, ret_type);
         if (!full)
@@ -3160,7 +3160,10 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
             for (uint32_t i = 0u; i < nparams; i += 1u)
             {
                 const uint32_t pt = param_types[i];
-                if (wf_ty_is_float(pt) || wf_ty_is_narrow_int(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
+                // The direct call converts a char or short argument in a register (#5557); one on the stack takes
+                // the full path.
+                if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || (i >= 6u && wf_ty_is_narrow_int(pt)) || wf_ty_is_i128(pt) ||
+                    wf_ty_is_ldouble(pt) ||
                     ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
                     full = true;

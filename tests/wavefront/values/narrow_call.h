@@ -100,6 +100,8 @@ int nc_cmp_s16(short v, int w);
 int nc_sw_u8(unsigned char v);
 long nc_mix6(unsigned char a, signed char b, unsigned short c, short d, _Bool e, char f);
 long nc_mix6_rev(char f, _Bool e, short d, unsigned short c, signed char b, unsigned char a);
+long nc_mix5(unsigned char a, signed char b, unsigned short c, short d, char f);
+long nc_stack5(long r1, long r2, long r3, long r4, long r5, long r6, unsigned char a, signed char b, unsigned short c, short d, char f);
 double nc_fp_mix(double x, unsigned char a, float y, short b, _Bool c, double z, signed char d);
 long nc_stack(long r1, long r2, long r3, long r4, long r5, long r6, unsigned char a, signed char b, unsigned short c, short d, _Bool e, char f);
 long nc_stack_fp(double x1, double x2, double x3, double x4, double x5, double x6, double x7, double x8, double x9,

@@ -170,6 +170,16 @@ long nc_mix6_rev(char f, _Bool e, short d, unsigned short c, signed char b, unsi
     return a + 3L * b + 5L * c + 7L * d + 11L * e + 13L * f;
 }
 
+long nc_mix5(unsigned char a, signed char b, unsigned short c, short d, char f)
+{
+    return a + 3L * b + 5L * c + 7L * d + 13L * f;
+}
+
+long nc_stack5(long r1, long r2, long r3, long r4, long r5, long r6, unsigned char a, signed char b, unsigned short c, short d, char f)
+{
+    return r1 + r2 + r3 + r4 + r5 + r6 + a + 3L * b + 5L * c + 7L * d + 13L * f;
+}
+
 double nc_fp_mix(double x, unsigned char a, float y, short b, _Bool c, double z, signed char d)
 {
     return x + a + 2.0 * y + 3.0 * b + 5.0 * c + z + 7.0 * d;
