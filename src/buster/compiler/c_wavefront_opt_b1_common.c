@@ -1583,13 +1583,17 @@ static uint32_t wf_b1_convert_id_slow(WfB1FnCtx* fc, uint32_t val_id, uint32_t s
     else if (wf_ir_type_is_int(sty) && wf_ir_type_is_fp(dty))
     {
         const bool s_uns = (sty == WF_IR_TY_I1) || wf_b1_wfty_is_unsigned(src_wty);
-        out = wf_b1_emit_checked(fc, s_uns ? WF_IR_OP_UITOFP : WF_IR_OP_SITOFP, dty, fc->fp_flags,
+        // x86-64 lowers i128 -> fp to __floatti*f/__floatunti*f (#5787).
+        const uint16_t helper = sty == WF_IR_TY_I128 ? BUSTER_WF_IR_F_IMPLICIT_HELPER : 0u;
+        out = wf_b1_emit_checked(fc, s_uns ? WF_IR_OP_UITOFP : WF_IR_OP_SITOFP, dty, (uint16_t)(fc->fp_flags | helper),
                                  val_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
     }
     else if (wf_ir_type_is_fp(sty) && wf_ir_type_is_int(dty))
     {
         const bool d_uns = wf_b1_wfty_is_unsigned(dst_wty);
-        out = wf_b1_emit_checked(fc, d_uns ? WF_IR_OP_FPTOUI : WF_IR_OP_FPTOSI, dty, fc->fp_flags,
+        // x86-64 lowers fp -> i128 to __fix*fti/__fixuns*fti (#5787).
+        const uint16_t helper = dty == WF_IR_TY_I128 ? BUSTER_WF_IR_F_IMPLICIT_HELPER : 0u;
+        out = wf_b1_emit_checked(fc, d_uns ? WF_IR_OP_FPTOUI : WF_IR_OP_FPTOSI, dty, (uint16_t)(fc->fp_flags | helper),
                                  val_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
     }
     else if (sty == WF_IR_TY_PTR && wf_ir_type_is_int(dty))
@@ -2377,6 +2381,11 @@ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1
                 }
                 else
                 {
+                    if (BUSTER_UNLIKELY(ir_ty == WF_IR_TY_I128 && wf_ir_op_is_divrem(op)))
+                    {
+                        // x86-64 lowers i128 division/remainder to __divti3/__udivti3/__modti3/__umodti3 (#5787).
+                        fl = BUSTER_WF_IR_F_IMPLICIT_HELPER;
+                    }
                     const uint32_t out_v = fl == 0u ? wf_b1_emit_op2(fc, op, ir_ty, lv, rv)
                                                     : wf_b1_emit_checked(fc, op, ir_ty, fl, lv, rv, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
                     res = wf_b1_make_rval(out_v, cty, 0u);

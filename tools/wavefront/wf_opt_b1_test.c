@@ -516,6 +516,32 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "2 3 44100071 -745\n",
         },
+        {
+            // x86-64 lowers i128 division/remainder and i128 <-> fp conversions to runtime helpers, so single-block
+            // functions using them are not LEAF (lane_test_cost_lane in lane_test.c, #5787). Every nonleaf_* function
+            // must come out without BUSTER_WF_IR_FN_LEAF.
+            "i128_helpers_not_leaf",
+            "#include <stdio.h>\n"
+            "unsigned long long nonleaf_udiv(unsigned __int128 a, unsigned long long b) { return (unsigned long long)(a / b); }\n"
+            "unsigned long long nonleaf_urem(unsigned __int128 a, unsigned long long b) { return (unsigned long long)(a % b); }\n"
+            "long long nonleaf_sdiv(__int128 a, long long b) { return (long long)(a / b); }\n"
+            "long long nonleaf_srem(__int128 a, long long b) { return (long long)(a % b); }\n"
+            "double nonleaf_sitofp(__int128 a) { return (double)a; }\n"
+            "double nonleaf_uitofp(unsigned __int128 a) { return (double)a; }\n"
+            "long long nonleaf_fptosi(double d) { __int128 v = (__int128)d; return (long long)(v >> 8); }\n"
+            "unsigned long long nonleaf_fptoui(double d) { unsigned __int128 v = (unsigned __int128)d; return (unsigned long long)(v >> 8); }\n"
+            "int main(void) {\n"
+            "    unsigned __int128 big = ((unsigned __int128)3u << 64) | 7u;\n"
+            "    printf(\"%llu %llu %lld %lld\\n\", nonleaf_udiv(big, 1000u), nonleaf_urem(big, 1000u),\n"
+            "           nonleaf_sdiv(-(__int128)big, 1000), nonleaf_srem(-(__int128)big, 1000));\n"
+            "    printf(\"%.0f %.0f %lld %llu\\n\", nonleaf_sitofp(-((__int128)1 << 70)), nonleaf_uitofp(big),\n"
+            "           nonleaf_fptosi(-1e20), nonleaf_fptoui(1e20));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "55340232221128654 855 -55340232221128654 -855\n"
+            "-1180591620717411303424 55340232221128654848 -390625000000000000 390625000000000000\n",
+        },
     };
 
     bool ok = true;
@@ -568,6 +594,21 @@ static bool b1_run_op_families(bool dump_ir)
             {
                 fprintf(stderr, "FAIL [op_families/%s]: verify err=%u fn=%u bb=%u inst=%u (%s)\n",
                         tc->name, (unsigned)vr.err, vr.func_idx, vr.bb_idx, vr.inst_idx, vr.msg);
+                ok = false;
+                continue;
+            }
+            const char* fake_leaf = NULL;
+            for (uint32_t fi = 0u; fi < mod.func_count && fake_leaf == NULL; fi += 1u)
+            {
+                const char* const fnm = mod.str_pool + mod.syms[mod.funcs[fi].sym_id].name_off;
+                if (strncmp(fnm, "nonleaf_", 8u) == 0 && (mod.funcs[fi].flags & BUSTER_WF_IR_FN_LEAF) != 0u)
+                {
+                    fake_leaf = fnm;
+                }
+            }
+            if (fake_leaf != NULL)
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: %s claims LEAF despite an implicit helper call\n", tc->name, fake_leaf);
                 ok = false;
                 continue;
             }
