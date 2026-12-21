@@ -552,7 +552,7 @@ static void run_public_contract_tests(void)
         "env GITHUB_SHA=\"$base\" BUSTER_BUNDLE_HEAD=\"$head\" \"$bundle_tool\" install \"$work/product\" \"$archive_digest\" \"$identity_digest\" \"$work/requested\"");
     must_cmd("test ! -e \"$work/refused\"", "failed consumer installed tree");
     pass();
-    must_cmd("mkdir \"$work/runtime\" && printf 'verified compiler\\n' > \"$work/runtime/compiler\" && sha256sum \"$work/runtime/compiler\" > \"$work/runtime/runtime.sha256\" && sha256sum < \"$work/runtime/runtime.sha256\" | cut -c 1-64 > \"$work/runtime.digest\"", "runtime manifest");
+    must_cmd("mkdir -p \"$work/runtime/provenance\" && printf 'verified compiler\\n' > \"$work/runtime/compiler\" && printf 'passed\\n' > \"$work/runtime/provenance/ownership\" && sha256sum \"$work/runtime/compiler\" \"$work/runtime/provenance/ownership\" > \"$work/runtime/runtime.sha256\" && sha256sum < \"$work/runtime/runtime.sha256\" | cut -c 1-64 > \"$work/runtime.digest\"", "runtime manifest");
     char* runtime_digest = capture_command("cat \"$work/runtime.digest\"");
     export_env("runtime_digest", runtime_digest);
     free(runtime_digest);
@@ -561,6 +561,13 @@ static void run_public_contract_tests(void)
     reject_command("changed installed executable", "\"$bundle_tool\" verify-runtime \"$work/runtime\" \"$runtime_digest\"");
     must_cmd("sha256sum \"$work/runtime/compiler\" > \"$work/runtime/runtime.sha256\"", "replace runtime manifest");
     reject_command("replacement runtime manifest", "\"$bundle_tool\" verify-runtime \"$work/runtime\" \"$runtime_digest\"");
+    must_cmd("mkdir -p \"$work/old-runtime/provenance\" && printf 'verified compiler\\n' > \"$work/old-runtime/compiler\" && printf 'passed\\n' > \"$work/old-runtime/provenance/head-ownership\" && sha256sum \"$work/old-runtime/compiler\" \"$work/old-runtime/provenance/head-ownership\" > \"$work/old-runtime/runtime.sha256\" && sha256sum < \"$work/old-runtime/runtime.sha256\" | cut -c 1-64 > \"$work/old-runtime.digest\"", "old runtime manifest");
+    char* old_runtime_digest = capture_command("cat \"$work/old-runtime.digest\"");
+    export_env("old_runtime_digest", old_runtime_digest);
+    free(old_runtime_digest);
+    reject_command("runtime without ownership provenance", "\"$bundle_tool\" verify-runtime \"$work/old-runtime\" \"$old_runtime_digest\"");
+    must_cmd("grep -q 'no passed unity fixture ownership provenance' \"$work/log\"", "runtime ownership diagnostic");
+    pass();
     free(archive_digest);
     free(identity_digest);
 }
@@ -714,6 +721,50 @@ static void run_shallow_and_alternate_tests(void)
     format_text(staging_absent, sizeof(staging_absent), "test ! -e \"%s\" && test ! -e \"$work/full-volume/installed\"", staging);
     must_cmd(staging_absent, "failed alternate staging left install");
     free(staging);
+    must_cmd("mkdir \"$work/success-cc\" && git clone --quiet --depth=1 \"file://$work/upstream\" \"$work/fresh-head\"", "fresh activation fixtures");
+    char success_cc[4096];
+    format_text(success_cc, sizeof(success_cc), "%s/success-cc/cc", shallow_work);
+    write_text(success_cc,
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "for argument; do\n"
+        "    if [[ \"$argument\" == */zen5-capabilities.c || \"$argument\" == */build-budget.c ]]; then\n"
+        "        printf '#!/bin/sh\\nexit 0\\n' > \"${@: -1}\"\n"
+        "        chmod 755 \"${@: -1}\"\n"
+        "        exit 0\n"
+        "    fi\n"
+        "done\n"
+        "exec \"$REAL_CC\" \"$@\"\n");
+    must_cmd("chmod 755 \"$work/success-cc/cc\" && : > \"$GITHUB_OUTPUT\"", "success cc");
+    char fresh_arguments[16384];
+    format_text(fresh_arguments, sizeof(fresh_arguments),
+        "\"$work/shallow-product\" \"$shallow_archive\" \"$shallow_identity\" \"$work/fresh-installed\" \"$work/fresh-head\" \"$work/fresh-runtime\"");
+    char fresh_command[16384];
+    format_text(fresh_command, sizeof(fresh_command),
+        "env PATH=\"$work/success-cc:$PATH\" \"$bundle_tool\" install-runtime %s", fresh_arguments);
+    must_cmd(fresh_command, "fresh runtime activation");
+    must_cmd("test -f \"$work/fresh-runtime/provenance/ownership\" && test ! -e \"$work/fresh-runtime/provenance/head-ownership\" && test \"$(head -n 1 \"$work/fresh-runtime/provenance/ownership\")\" = passed", "fresh ownership provenance");
+    must_cmd("grep -q 'provenance/ownership$' \"$work/fresh-runtime/runtime.sha256\"", "fresh ownership manifest");
+    char verifying_command[16384];
+    format_text(verifying_command, sizeof(verifying_command),
+        "\"$bundle_tool\" verify-runtime \"$work/fresh-runtime\" \"$(sha256sum < \"$work/fresh-runtime/runtime.sha256\" | cut -c 1-64)\" > \"$work/log\" 2>&1");
+    must_cmd(verifying_command, "fresh runtime verification");
+    char correctness[4096];
+    format_text(correctness, sizeof(correctness), "%s/tools/ci/correctness.tests", root);
+    char extract[8192];
+    format_text(extract, sizeof(extract),
+        "awk '/^== / { selected = $0 == \"== Check unity fixture ownership without rebuilding\" } selected' \"%s\" | sed 1d > \"$work/ownership-heading.sh\"",
+        correctness);
+    must_cmd(extract, "extract ownership heading");
+    int heading_status = command_status("BUSTER_PRODUCT=\"$work/fresh-runtime\" BUSTER_COMPILER=/bin/false bash -e \"$work/ownership-heading.sh\" > \"$work/log\" 2>&1");
+    if (heading_status != 77)
+    {
+        char fresh_log[4096];
+        format_text(fresh_log, sizeof(fresh_log), "%s/log", shallow_work);
+        show_file(fresh_log);
+        fail_fixture("fresh ownership heading status %d", heading_status);
+    }
+    pass();
     free(archive);
     free(identity_sha);
     export_env("work", saved_work);

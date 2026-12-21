@@ -2419,7 +2419,15 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
             }
             const uint8_t mo = wf_ir_get_mo(lmfl);
             const uint8_t l_irty = wf_b1_ir_ty_from_wfty(fc->eng, stable_lhs.wf_ty);
-            if (mo != WF_IR_MO_NONE &&
+            const uint32_t rhs_wty = wf_ty_strip_bitfield(rhs.wf_ty);
+            const bool rhs_atomic_integer = (rhs_wty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT |
+                                                        BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u;
+            if (mo != WF_IR_MO_NONE && !rhs_atomic_integer)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR,
+                             "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported");
+            }
+            else if (mo != WF_IR_MO_NONE &&
                 (bin_op == WF_TOK_PLUS || bin_op == WF_TOK_MINUS || bin_op == WF_TOK_AMP ||
                  bin_op == WF_TOK_BITOR || bin_op == WF_TOK_BITXOR) &&
                 (l_irty == WF_IR_TY_I8 || l_irty == WF_IR_TY_I16 || l_irty == WF_IR_TY_I32 || l_irty == WF_IR_TY_I64) &&

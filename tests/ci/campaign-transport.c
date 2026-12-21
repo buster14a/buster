@@ -444,6 +444,137 @@ static void prepare_tree_test(void)
     free(campaign);
 }
 
+static void check_ownership_heading(const char* product)
+{
+    char command[8192];
+    format_text(command, sizeof(command),
+        "awk '/^== / { selected = $0 == \"== Check unity fixture ownership without rebuilding\" } selected' "
+        "\"$root/tools/ci/correctness.tests\" | sed 1d > \"$temporary/ownership-heading.sh\"");
+    must_sh("extract ownership heading", "%s", command);
+    format_text(command, sizeof(command),
+        "BUSTER_PRODUCT=\"%s\" BUSTER_COMPILER=/bin/false bash -e \"$temporary/ownership-heading.sh\" > /dev/null 2>&1",
+        product);
+    int status = sh("%s", command);
+    if (status != 77)
+    {
+        fail_fixture("ownership heading on %s returned %d", product, status);
+    }
+}
+
+static void restored_bundle_case(const char* request, bool with_ownership, bool expect_success)
+{
+    if (!write_text(getenv("GITHUB_OUTPUT"), "") || !write_text(getenv("GITHUB_ENV"), ""))
+    {
+        fail_fixture("cannot reset campaign environment");
+    }
+    export_env("BUSTER_CAMPAIGN_REQUEST", request);
+    char prepare_log[4096];
+    format_text(prepare_log, sizeof(prepare_log), "%s/%s-prepare.log", temporary, request);
+    int prepare_status = run_worker_in(repo, prepare_log, "prepare-tree");
+    if (prepare_status != 0)
+    {
+        show_file(prepare_log);
+        fail_fixture("bundle fixture prepare-tree failed");
+    }
+    char* directory = output_line(getenv("GITHUB_OUTPUT"), "directory=");
+    if (directory == NULL || directory[0] == 0)
+    {
+        fail_fixture("bundle fixture has no campaign directory");
+    }
+    export_env("bundle_dir", directory);
+    export_env("bundle_ownership", with_ownership ? "ownership" : "head-ownership");
+    must_sh("restored source hashes",
+        "(cd \"$bundle_dir/tree\" && sha256sum fixture.c src/fixture.c tools/ci/campaign-worker.c tools/ci/build-benchmarks.c) > \"$bundle_dir/source.sha256\"");
+    must_sh("restored source entries",
+        "printf '%%s\\t%%s\\t\\0' d src f src/fixture.c d tools d tools/ci f tools/ci/campaign-worker.c f tools/ci/build-benchmarks.c | LC_ALL=C sort -z > \"$bundle_dir/source.entries\"");
+    must_sh("restored runtime fixture",
+        "mkdir -p \"$bundle_dir/bundle-runtime/provenance\" \"$bundle_dir/bundle-runtime/evidence\" && "
+        "printf 'runtime fixture\\n' > \"$bundle_dir/bundle-runtime/compiler\" && "
+        "printf 'passed\\n' > \"$bundle_dir/bundle-runtime/provenance/$bundle_ownership\" && "
+        "printf 'evidence\\n' > \"$bundle_dir/bundle-runtime/evidence/record.tsv\" && "
+        "sha256sum \"$bundle_dir/bundle-runtime/compiler\" \"$bundle_dir/bundle-runtime/provenance/$bundle_ownership\" "
+        "\"$bundle_dir/bundle-runtime/evidence/record.tsv\" > \"$bundle_dir/bundle-runtime/runtime.sha256\" && "
+        "sha256sum < \"$bundle_dir/bundle-runtime/runtime.sha256\" | cut -d' ' -f1 > \"$bundle_dir/runtime.digest\"");
+    char* digest = cap("cat \"%s/runtime.digest\"", directory);
+    export_env("bundle_digest", digest);
+    free(digest);
+    must_sh("restored environment",
+        "jq -S -n --arg compiler \"$bundle_dir/tree/build/compiler\" --arg builds \"$bundle_dir/bundle-runtime\" --arg digest \"$bundle_digest\" "
+        "'{host:\"fixture\",native:\"passed\",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:\"full\",BUSTER_COMPILER:$compiler,BUSTER_BENCHMARK_BUILDS:$builds,BUSTER_BUNDLE_RUNTIME_DIGEST:$digest}}' > \"$bundle_dir/environment.json\"");
+    must_sh("restored input records",
+        ": > \"$bundle_dir/fixture-inputs.jsonl\" && "
+        "for path in \"$bundle_dir/environment.json\" \"$bundle_dir/source.sha256\" \"$bundle_dir/source.entries\" "
+        "\"$bundle_dir/specification.json\" \"$bundle_dir/bundle-runtime/runtime.sha256\"; do "
+        "digest=$(sha256sum < \"$path\" | cut -d' ' -f1); "
+        "jq -cn --arg path \"$path\" --arg digest \"$digest\" '{path:$path,sha256:$digest}' >> \"$bundle_dir/fixture-inputs.jsonl\"; "
+        "done");
+    must_sh("restored inputs json", "jq -s . \"$bundle_dir/fixture-inputs.jsonl\" > \"$bundle_dir/fixture-inputs.json\"");
+    must_sh("restored contract",
+        "jq -S --slurpfile inputs \"$bundle_dir/fixture-inputs.json\" "
+        "'{version:1,request:.request,source:.source,harness:.recipe,config:.config,campaign_seconds:60,"
+        "inputs:$inputs[0],blocks:[{id:\"machine\",seconds:30,cases:[\"c001\"]}]}' "
+        "\"$bundle_dir/specification.json\" > \"$bundle_dir/contract.json\"");
+    char* campaign = cap("sha256sum \"%s/contract.json\" | cut -d' ' -f1", directory);
+    export_env("bundle_campaign", campaign);
+    free(campaign);
+    must_sh("restored prepared",
+        "jq -S --arg campaign \"$bundle_campaign\" --arg tree \"$bundle_dir/tree\" "
+        "'.+{version:1,campaign:$campaign,tree:$tree,preparation_seconds:0}' "
+        "\"$bundle_dir/environment.json\" > \"$bundle_dir/prepared.json\"");
+    must_sh("restored checksums",
+        "(cd \"$bundle_dir\" && sha256sum contract.json prepared.json source.sha256 source.entries specification.json environment.json) > \"$bundle_dir/prepared.sha256\"");
+    must_sh("restored complete", "sha256sum < \"$bundle_dir/prepared.sha256\" | cut -d' ' -f1 > \"$bundle_dir/prepared.complete\"");
+    if (!write_text(getenv("GITHUB_OUTPUT"), "") || !write_text(getenv("GITHUB_ENV"), ""))
+    {
+        fail_fixture("cannot reset restored campaign outputs");
+    }
+    char log_path[4096];
+    format_text(log_path, sizeof(log_path), "%s/%s-restore.log", temporary, request);
+    int status = run_worker_in(repo, log_path, "prepare-tree");
+    if (expect_success)
+    {
+        if (status != 0)
+        {
+            show_file(log_path);
+            fail_fixture("restored bundle preparation was refused");
+        }
+        must_sh("restored prepare false", "grep -qx 'prepare=false' \"$GITHUB_OUTPUT\"");
+        must_sh("restored digest export", "grep -qx \"BUSTER_BUNDLE_RUNTIME_DIGEST=$bundle_digest\" \"$GITHUB_ENV\"");
+        must_sh("restored builds export", "grep -qx \"BUSTER_BENCHMARK_BUILDS=$bundle_dir/bundle-runtime\" \"$GITHUB_ENV\"");
+        must_sh("restored ownership provenance",
+            "test \"$(head -n 1 \"$bundle_dir/bundle-runtime/provenance/ownership\")\" = passed");
+        char product[4096];
+        format_text(product, sizeof(product), "%s/bundle-runtime", directory);
+        check_ownership_heading(product);
+        must_sh("restored save", "cd \"$repo\" && BUSTER_CAMPAIGN_DIRECTORY=\"$bundle_dir\" BUSTER_CAMPAIGN_HOST=fixture \"$worker\" save > \"$temporary/restored-save.log\"");
+        must_sh("saved ownership evidence",
+            "cmp \"$bundle_dir/bundle-runtime/provenance/ownership\" \"$RUNNER_TEMP/campaign-prepare/bundle/head-ownership\" && "
+            "test -f \"$RUNNER_TEMP/campaign-prepare/bundle/record.tsv\"");
+    }
+    else
+    {
+        if (status == 0)
+        {
+            fail_fixture("restored bundle without ownership provenance was accepted");
+        }
+        char* log = read_text(log_path);
+        if (log == NULL || strstr(log, "no passed unity fixture ownership provenance") == NULL)
+        {
+            show_file(log_path);
+            free(log);
+            fail_fixture("restored bundle refused without its ownership diagnostic");
+        }
+        free(log);
+    }
+    free(directory);
+}
+
+static void restored_bundle_test(void)
+{
+    restored_bundle_case("restored-bundle-valid", true, true);
+    restored_bundle_case("restored-bundle-missing-ownership", false, false);
+}
+
 static void calendar_identity_test(void)
 {
     export_env("BUSTER_CAMPAIGN_REQUEST", "");
@@ -725,7 +856,7 @@ static void collect_tests(void)
     {
         fail_fixture("wrong requested campaign passed");
     }
-    printf("Campaign transport: native mode, source closure, preparation restart/reuse, protected accepted evidence, calendar identity, moves, complete/partial/tampered artifact and childless publication fixtures passed.\n");
+    printf("Campaign transport: native mode, source closure, preparation restart/reuse, protected accepted evidence, restored bundle ownership, calendar identity, moves, complete/partial/tampered artifact and childless publication fixtures passed.\n");
 }
 
 int main(void)
@@ -768,6 +899,7 @@ int main(void)
         "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \"$root/tests/ci/campaign-publication.c\" -o \"$temporary/campaign-publication\"");
     must_sh("run publication fixture", "\"$temporary/campaign-publication\"");
     prepare_tree_test();
+    restored_bundle_test();
     calendar_identity_test();
     collect_tests();
     return 0;

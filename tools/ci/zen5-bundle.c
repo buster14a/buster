@@ -1093,6 +1093,8 @@ static void pack_bundle(const char* bundle, const char* identity, const char* ou
     }
 }
 
+static bool first_line_equals(const char* path, const char* expected);
+
 static void verify_runtime(const char* builds, const char* digest)
 {
     if (!valid_hex(digest, 64))
@@ -1105,6 +1107,12 @@ static void verify_runtime(const char* builds, const char* digest)
     if (!hash_file(manifest, actual) || strcmp(actual, digest) != 0)
     {
         die("runtime manifest differs from the successful installation");
+    }
+    char ownership[4096];
+    format_text(ownership, sizeof(ownership), "%s/provenance/ownership", builds);
+    if (!first_line_equals(ownership, "passed"))
+    {
+        die("installed runtime has no passed unity fixture ownership provenance");
     }
     char* arguments[] = { "sha256sum", "--check", "--status", manifest, NULL };
     int status = run_status(arguments, NULL);
@@ -1786,10 +1794,14 @@ static void activate_verified(const char* bundle, const char* head_root, const c
     copy_argument_file(identity, evidence);
     copy_argument_file(preparation_records, evidence);
     copy_argument_file(verification_records, evidence);
-    copy_argument_file(head_ownership, provenance);
+    char ownership_destination[4096];
+    format_text(ownership_destination, sizeof(ownership_destination), "%s/ownership", provenance);
+    copy_argument_file(head_ownership, ownership_destination);
     if (strcmp(base, "none") != 0)
     {
-        copy_argument_file(base_ownership, evidence);
+        char base_ownership_destination[4096];
+        format_text(base_ownership_destination, sizeof(base_ownership_destination), "%s/base-ownership", evidence);
+        copy_argument_file(base_ownership, base_ownership_destination);
     }
     char capabilities_source[4096];
     char capabilities_binary[4096];

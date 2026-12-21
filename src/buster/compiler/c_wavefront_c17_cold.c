@@ -2925,7 +2925,11 @@ BUSTER_WF_WARM_OZ
 static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t)
 {
     uint32_t result;
-    if (BUSTER_UNLIKELY((t & BUSTER_WF_TY_VOID) != 0u))
+    if (BUSTER_UNLIKELY((t & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(t) != 0u && wf_ty_arr_id(t) <= eng->arr_count))
+    {
+        result = eng->arr_info[wf_ty_arr_id(t)].elem_type;
+    }
+    else if (BUSTER_UNLIKELY((t & BUSTER_WF_TY_VOID) != 0u))
     {
         const uint32_t aid = wf_ty_arr_id(t);
         if (aid != 0u && (t & BUSTER_WF_TY_COMPLEX_ARR) != 0u && aid <= eng->arr_count)
@@ -3583,6 +3587,7 @@ static uint32_t wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e
                        (elem_const ? BUSTER_WF_TYEX_PTR_CONST : 0u));
     }
     ex = (uint8_t)(ex & ~(BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE | BUSTER_WF_TYEX_FUNC_DESIGNATOR));
+    ty = wf_ty_strip_atomic(ty);
     *out_ex = ex;
     *out_fnptr = wf_ty_is_fnptr(ty);
     return ty;

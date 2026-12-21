@@ -975,7 +975,21 @@ compiled them all.
     literals never consume the fixed i64 pool; the generated non-stringizing 138,240-literal case checks that. Batch
     macro/template replay refuses `WF_TOK_SPELL` tokens whose offsets name one unit's source, and header recording
     restores them before copying tokens. `wf_pp_spell_lit_value_cold` decodes the common one-character/simple-escape
-    constants and 2-digit octal / short `0x` hex spellings before its cold fallback.
+    constants and 2-digit octal / short `0x` hex spellings before its cold fallback. `wf_restore_spelled_ints_range`
+    ([#5704](https://github.com/buster14a/buster/issues/5704)) compresses each 16-token group's spelled offsets and
+    token positions into two 64-entry buffers, and `wf_spell_decode_batch` decodes them eight to a zmm register, a
+    literal a quadword lane: `0x` and one to eight digits under 2^31, or a plain constant without a backslash (99.6% of
+    `raddbg_main.c`'s 107,249 and 96.3% of `sqlite3.c`'s 7,087); other shapes take the cold function. On the 9700X,
+    against a call a token, `raddbg_main.c` reads 0.986 of the user cycles, `sqlite3.c` 0.995 and `radbin_main.c`
+    0.999 at four placements, with identical objects; prefetching the spellings and a four-wide decode inside the
+    scan's groups did not pay
+    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5704-spelled-literal-restore-2026-12-21)).
+  - `spell_batch.c` ([#5704](https://github.com/buster14a/buster/issues/5704)): 133 spelled literals in one tile, so
+    `wf_restore_spelled_ints_range`'s batch passes 64 entries and carries the rest into the next, with cold fallbacks
+    (escapes, octal, binary, multi-character, `L` and long hex spellings) on both sides of the flush, and a last batch
+    of five fast and cold lanes whose final literal is the last byte of `spell_batch_tail.h` (no newline follows it),
+    so the decode reads into the zero padding after the file. `check.sh` compares values with clang and checks every
+    tile target from 16 to 80, where the walks' last chunks hold every number of lanes from one to eight.
   - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
     pools (a suffixed or wide integer, a floating constant, a u, U or negative character constant, and a plain
     integer or character constant from a replacement list) keeps its exact spelling at every macro level, including a

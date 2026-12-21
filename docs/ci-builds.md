@@ -83,7 +83,9 @@ The producer checks unity fixture ownership against each revision's live
 Ninja graph with a generic tool and seals the passing records. The nightly
 campaign reads the head's record for that inventory item and runs the
 remaining full inventory or vector smoke against the measured binary.
-Missing or changed inputs fail the selected bundle path.
+Missing or changed inputs fail the selected bundle path. Restoring a saved
+campaign also verifies that the installed runtime carries its passed ownership
+record, rejecting an older or incomplete runtime explicitly.
 
 Native preparation evidence records the hosted build, archive verification,
 activation costs. Use the actual acquisition and release lines
