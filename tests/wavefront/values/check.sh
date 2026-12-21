@@ -149,6 +149,8 @@
 # compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
 # Unsupported IEEE binary128 spellings __float128 and _Float128 (#5600) are refused with a diagnostic and no
 # object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
+# unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
+# unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -638,8 +640,10 @@ if command -v readelf > /dev/null 2>&1; then
     done
     printf 'static int fr_z(int x) { return x + 7; }\nint fr_zero_entry(int x) { return fr_z(x) + fr_z(x + 1); }\n' > "$out/fold_zero.c"
     "$cc" -c -w "$out/fold_zero.c" -o "$out/fold_zero-wf.o"
-    if readelf -Wr "$out/fold_zero-wf.o" | grep -Eq 'R_X86_64_(PLT32|PC32)'; then
-        echo "fold_reloc: all-static unit still emitted PC32/PLT32 relocations"
+    readelf -Wr "$out/fold_zero-wf.o" > "$out/fold_zero.rela"
+    awk '/^Relocation section '\''\.rela\.text'\''/{p=1;next} /^Relocation section /{p=0} p' "$out/fold_zero.rela" > "$out/fold_zero.rela.text"
+    if grep -Eq 'R_X86_64_(PLT32|PC32)' "$out/fold_zero.rela.text"; then
+        echo "fold_reloc: all-static unit still emitted PC32/PLT32 relocations in .rela.text"
         bad=$((bad + 1))
     fi
 fi
@@ -1570,5 +1574,45 @@ while [ "$t" -le 80 ]; do
     if [ -e "$out/tile-$t.bad" ]; then targets=$((targets + $(wc -l < "$out/tile-$t.bad"))); fi
     t=$((t + 1))
 done
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+# Ordinary C/C++ unwind interoperability (#5615): the production driver must emit a CIE and one FDE per ordinary
+# function, so a C++ exception thrown from a callback unwinds through the C frames and backtrace() walks them.
+unwind_bad=0
+cxx="${clang}++"
+if [ ! -x "$cxx" ]; then
+    cxx=$(command -v clang++ 2> /dev/null || true)
+fi
+if [ -z "$cxx" ]; then
+    echo "unwind: clang++ is missing, so the C++ throw/backtrace fixture cannot be built"
+    unwind_bad=$((unwind_bad + 1))
+else
+    "$clang" -w -c "$here/unwind.c" -o "$out/unwind-clang.o"
+    "$cc" -c -w "$here/unwind.c" -o "$out/unwind-wf.o"
+    "$cxx" -O1 -w -c "$here/unwind_main.cpp" -o "$out/unwind-main.o"
+    "$cxx" -no-pie "$out/unwind-main.o" "$out/unwind-clang.o" -o "$out/unwind-clang"
+    "$cxx" -no-pie "$out/unwind-main.o" "$out/unwind-wf.o" -o "$out/unwind-wf"
+    if ! "$out/unwind-clang" > "$out/unwind-clang.txt" || ! "$out/unwind-wf" > "$out/unwind-wf.txt"; then
+        echo "unwind: a C or C++ executable failed"
+        cat "$out/unwind-clang.txt" "$out/unwind-wf.txt"
+        unwind_bad=$((unwind_bad + 1))
+    elif ! cmp -s "$out/unwind-clang.txt" "$out/unwind-wf.txt" || ! grep -qx 'unwind ok' "$out/unwind-wf.txt"; then
+        echo "unwind: the wavefront object did not unwind like clang's"
+        cat "$out/unwind-clang.txt" "$out/unwind-wf.txt"
+        unwind_bad=$((unwind_bad + 1))
+    fi
+    if command -v readelf > /dev/null 2>&1; then
+        if ! readelf -SW "$out/unwind-wf.o" | grep -q '\.eh_frame ' ||
+           ! readelf -SW "$out/unwind-wf.o" | grep -q '\.rela\.eh_frame'; then
+            echo "unwind: the wavefront object has no .eh_frame/.rela.eh_frame section"
+            unwind_bad=$((unwind_bad + 1))
+        elif ! readelf --debug-dump=frames "$out/unwind-wf.o" > "$out/unwind.frames" 2> "$out/unwind.frames.err" || [ -s "$out/unwind.frames.err" ]; then
+            echo "unwind: readelf rejected the wavefront frame records"
+            cat "$out/unwind.frames.err"
+            unwind_bad=$((unwind_bad + 1))
+        elif [ "$(grep -c ' FDE cie=' "$out/unwind.frames")" -lt 7 ]; then
+            echo "unwind: expected an FDE for every ordinary wavefront function"
+            unwind_bad=$((unwind_bad + 1))
+        fi
+    fi
+fi
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$targets" -eq 0 ]
