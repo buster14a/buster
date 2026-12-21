@@ -75,7 +75,8 @@ static void b2_print_stats(const char* label, const WfOptB2Stats* st, double ela
            (unsigned long)((st->fo_weighted_mops + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE),
            (unsigned long)((st->fo_weighted_spills + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE),
            (unsigned long)((st->fo_weighted_spill_mem + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE),
-           (unsigned long)((st->fo_weighted_edge_moves + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE), elapsed_ms, ns_row);
+           (unsigned long)((st->fo_weighted_edge_moves + BUSTER_WF_B2_REL_ONE / 2u) / BUSTER_WF_B2_REL_ONE), elapsed_ms,
+           ns_row);
 }
 
 static bool b2_func_name_eq(const WfOptModule* mod, const WfOptFunc* fn, const char* want)
@@ -291,6 +292,268 @@ static bool b2_add_phi_t0_eq_t1_func(WfOptModule* mod, const char* name, uint32_
                 ok = true;
             }
         }
+    }
+    return ok;
+}
+
+// Two-address tie fixture (#5680): three functions built in IR, run through all three kernels with certificates and
+// the verifier, then checked for whether a copy precedes each two-address op. tie_dies: a - b - c, each first operand
+// dying in its block, takes its lane (no copy). tie_phi_edge: the SUB right before the block's COND_BR has its first
+// operand feeding a phi on that edge, so it must keep its lane (copy). tie_live_in: the SUB's first operand is live
+// into the successor (copy); there the XOR's first operand, live into the block, runs to the block's end (copy), and
+// the second SUB's, defined in the block, dies before the RET (no copy). An operand's interval ending exactly at the
+// tied op through a live-out extension cannot be built from IR, since every block ends in a branch vmop.
+typedef struct B2TieExpect B2TieExpect;
+struct B2TieExpect
+{
+    uint32_t func;
+    uint32_t val;
+    bool tied;
+};
+
+static void b2_put(WfOptFunc* fn, uint32_t* cur, uint8_t op, uint8_t ty, uint32_t op0, uint32_t op1, uint32_t op2,
+                   uint64_t aux)
+{
+    WfOptInst* const in = &fn->insts[*cur];
+    in->op = op;
+    in->ty = ty;
+    in->op0 = op0;
+    in->op1 = op1;
+    in->op2 = op2;
+    fn->aux[*cur].imm_u64 = aux;
+    *cur += 1u;
+}
+
+static WfOptFunc* b2_new_func(WfOptModule* mod, const char* name, uint32_t nb, uint32_t ni)
+{
+    WfOptFunc* fn = NULL;
+    const uint32_t sym_id = wf_opt_mod_add_sym(mod, name, WF_IR_SYM_FUNC_DEF, WF_IR_TY_I64);
+    if (sym_id != BUSTER_WF_IR_SYM_NONE && mod->func_count < mod->func_cap && mod->param_used + 3u <= mod->param_cap)
+    {
+        const uint32_t fi = mod->func_count;
+        mod->func_count += 1u;
+        fn = &mod->funcs[fi];
+        memset(fn, 0, sizeof(*fn));
+        fn->sym_id = sym_id;
+        fn->ret_ty = WF_IR_TY_I64;
+        fn->flags = BUSTER_WF_IR_FN_ACYCLIC | BUSTER_WF_IR_FN_LEAF;
+        fn->param_off = mod->param_used;
+        fn->param_count = 3u;
+        for (uint32_t p = 0u; p < 3u; p += 1u)
+        {
+            mod->param_tys[mod->param_used + p] = WF_IR_TY_I64;
+            mod->param_agg_sizes[mod->param_used + p] = 0u;
+        }
+        mod->param_used += 3u;
+        WfOptSymbol* const sym = &mod->syms[sym_id];
+        sym->func_idx = fi;
+        sym->param_off = fn->param_off;
+        sym->param_count = 3u;
+        sym->flags = BUSTER_WF_IR_SYM_SIGNATURE_KNOWN;
+        fn->block_count = nb;
+        fn->block_cap = nb;
+        fn->blocks = (WfOptBlock*)wf_opt_ir_arena_zalloc(&mod->arena, (size_t)nb * sizeof(WfOptBlock), 64u);
+        fn->inst_count = ni;
+        fn->inst_cap = ni;
+        fn->insts = (WfOptInst*)wf_opt_ir_arena_zalloc(&mod->arena, (size_t)ni * sizeof(WfOptInst), 64u);
+        fn->aux = (WfOptInstAux*)wf_opt_ir_arena_zalloc(&mod->arena, (size_t)ni * sizeof(WfOptInstAux), 64u);
+        if (fn->blocks == NULL || fn->insts == NULL || fn->aux == NULL)
+        {
+            fn = NULL;
+        }
+    }
+    return fn;
+}
+
+static void b2_set_block(WfOptFunc* fn, uint32_t b, uint32_t off, uint32_t cnt, uint32_t phis, uint32_t dom)
+{
+    fn->blocks[b].inst_off = off;
+    fn->blocks[b].inst_count = cnt;
+    fn->blocks[b].phi_count = phis;
+    fn->blocks[b].dom_parent = dom;
+}
+
+static void b2_put_params(WfOptFunc* fn, uint32_t* cur)
+{
+    for (uint32_t p = 0u; p < 3u; p += 1u)
+    {
+        b2_put(fn, cur, WF_IR_OP_PARAM, WF_IR_TY_I64, p, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u);
+    }
+}
+
+static bool b2_build_tie_funcs(WfOptModule* mod)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    bool ok = true;
+    uint32_t cur = 0u;
+    // tie_dies: %3 = sub %0, %1; %4 = sub %3, %2; ret %4.
+    WfOptFunc* fn = b2_new_func(mod, "tie_dies", 1u, 6u);
+    if (fn != NULL)
+    {
+        b2_set_block(fn, 0u, 0u, 6u, 0u, BUSTER_WF_IR_BB_NONE);
+        b2_put_params(fn, &cur);
+        b2_put(fn, &cur, WF_IR_OP_SUB, WF_IR_TY_I64, 0u, 1u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_SUB, WF_IR_TY_I64, 3u, 2u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_RET, WF_IR_TY_VOID, 4u, none, none, 0u);
+        ok = cur == 6u && wf_opt_func_rebuild_cfg(&mod->arena, fn);
+    }
+    // tie_phi_edge: bb0: %3 = iconst 0; %4 = icmp ne %2, %3; %5 = sub %0, %1; cond_br %4, bb1, bb2.
+    // bb1: br bb2. bb2: %8 = phi [bb0: %0] [bb1: %5]; %9 = add %8, %5; ret %9.
+    fn = ok ? b2_new_func(mod, "tie_phi_edge", 3u, 11u) : NULL;
+    if (fn != NULL)
+    {
+        cur = 0u;
+        b2_set_block(fn, 0u, 0u, 7u, 0u, BUSTER_WF_IR_BB_NONE);
+        b2_set_block(fn, 1u, 7u, 1u, 0u, 0u);
+        b2_set_block(fn, 2u, 8u, 3u, 1u, 0u);
+        b2_put_params(fn, &cur);
+        b2_put(fn, &cur, WF_IR_OP_ICONST, WF_IR_TY_I64, none, none, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_ICMP, WF_IR_TY_I1, 2u, 3u, WF_IR_ICMP_NE, 0u);
+        b2_put(fn, &cur, WF_IR_OP_SUB, WF_IR_TY_I64, 0u, 1u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 4u, 1u, 2u, 0u);
+        b2_put(fn, &cur, WF_IR_OP_BR, WF_IR_TY_VOID, none, none, none, wf_ir_aux_pack(2u, 0u));
+        b2_put(fn, &cur, WF_IR_OP_PHI2, WF_IR_TY_I64, 0u, 5u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_ADD, WF_IR_TY_I64, 8u, 5u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_RET, WF_IR_TY_VOID, 9u, none, none, 0u);
+        ok = cur == 11u && wf_opt_func_rebuild_cfg(&mod->arena, fn);
+    }
+    // tie_live_in: bb0: %3 = sub %0, %1; br bb1. bb1: %5 = xor %0, %3; %6 = sub %5, %1; ret %6.
+    fn = ok ? b2_new_func(mod, "tie_live_in", 2u, 8u) : NULL;
+    if (fn != NULL)
+    {
+        cur = 0u;
+        b2_set_block(fn, 0u, 0u, 5u, 0u, BUSTER_WF_IR_BB_NONE);
+        b2_set_block(fn, 1u, 5u, 3u, 0u, 0u);
+        b2_put_params(fn, &cur);
+        b2_put(fn, &cur, WF_IR_OP_SUB, WF_IR_TY_I64, 0u, 1u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_BR, WF_IR_TY_VOID, none, none, none, wf_ir_aux_pack(1u, 0u));
+        b2_put(fn, &cur, WF_IR_OP_XOR, WF_IR_TY_I64, 0u, 3u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_SUB, WF_IR_TY_I64, 5u, 1u, none, 0u);
+        b2_put(fn, &cur, WF_IR_OP_RET, WF_IR_TY_VOID, 6u, none, none, 0u);
+        ok = cur == 8u && wf_opt_func_rebuild_cfg(&mod->arena, fn);
+    }
+    return ok && fn != NULL;
+}
+
+// Whether the two-address op defining VAL reuses its first operand's register: found, and no copy into its
+// destination right before it. Returns 0 (copy), 1 (tied) or 2 (no two-address op defines VAL).
+static uint32_t b2_tie_outcome(const WfOptB2FuncOut* out, uint32_t val)
+{
+    uint32_t outcome = 2u;
+    for (uint32_t i = 0u; i < out->pmop_count && outcome == 2u; i += 1u)
+    {
+        if (out->pcerts[i].kind == WF_CERT_TWO_ADDR && out->pcerts[i].dst_val == val)
+        {
+            const bool copied = i > 0u && out->pcerts[i - 1u].kind == WF_CERT_COPY_RR &&
+                                out->pmops[i - 1u].dst_reg == out->pmops[i].dst_reg;
+            outcome = (!copied && out->pmops[i].dst_reg == out->pmops[i].src0_reg) ? 1u : 0u;
+        }
+    }
+    return outcome;
+}
+
+static bool b2_run_tie_fixture(bool quiet)
+{
+    static const B2TieExpect expect[6] = {
+        { 0u, 3u, true },
+        { 0u, 4u, true },
+        { 1u, 5u, false },
+        { 2u, 3u, false },
+        { 2u, 5u, false },
+        { 2u, 6u, true },
+    };
+    bool ok = false;
+    WfOptModule built;
+    WfOptModule mod;
+    WfOptSoAModule smod;
+    WfOptB2Work work;
+    WfOptIrArena v_arena;
+    memset(&built, 0, sizeof(built));
+    memset(&mod, 0, sizeof(mod));
+    memset(&smod, 0, sizeof(smod));
+    memset(&work, 0, sizeof(work));
+    memset(&v_arena, 0, sizeof(v_arena));
+    uint8_t* const bin_buf = (uint8_t*)malloc(1024u * 1024u);
+    size_t bin_len = 0u;
+    const bool b_ok = bin_buf != NULL && wf_opt_mod_init(&built, 16u * 1024u * 1024u);
+    const bool m_ok = b_ok && wf_opt_mod_init(&mod, 16u * 1024u * 1024u);
+    const bool built_ok = m_ok && b2_build_tie_funcs(&built);
+    const bool dumped = built_ok && wf_opt_dump_bin(&built, bin_buf, 1024u * 1024u, &bin_len);
+    const bool loaded = dumped && wf_opt_load_bin(bin_buf, bin_len, &mod);
+    const bool smod_ok = loaded && wf_b2_soa_build_from_mod(&mod, &smod, 16u * 1024u * 1024u);
+    const bool w_ok = smod_ok && wf_b2_work_init(&work, 32u * 1024u * 1024u);
+    const bool va_ok = w_ok && wf_opt_ir_arena_init(&v_arena, 32u * 1024u * 1024u);
+    if (va_ok)
+    {
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        ok = mod.func_count == 3u;
+        for (uint32_t fi = 0u; fi < mod.func_count && ok && err.ok; fi += 1u)
+        {
+            const WfOptFunc* const fn = &mod.funcs[fi];
+            WfOptB2FuncOut out;
+            memset(&out, 0, sizeof(out));
+            ok = wf_b2_soa_run_func(&work, &smod.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+            if (ok)
+            {
+                wf_b2_verify_live_dce(&v_arena, fn, fi, &out, &err);
+            }
+            if (ok && err.ok)
+            {
+                wf_b2_verify_match(&v_arena, fn, fi, &out, &err);
+            }
+            if (ok && err.ok)
+            {
+                wf_b2_verify_ra(&v_arena, fn, fi, &out, &err);
+            }
+            for (uint32_t k = 0u; k < 6u && ok && err.ok; k += 1u)
+            {
+                const uint32_t got = expect[k].func == fi ? b2_tie_outcome(&out, expect[k].val) : 0u;
+                if (expect[k].func == fi && got != (expect[k].tied ? 1u : 0u))
+                {
+                    fprintf(stderr, "TIE FIXTURE FAIL fn#%u %%%u: expected %s, got %u (0 copy, 1 tied, 2 absent)\n", fi,
+                            expect[k].val, expect[k].tied ? "a tie" : "a copy", got);
+                    ok = false;
+                }
+            }
+        }
+        if (!err.ok)
+        {
+            fprintf(stderr, "TIE FIXTURE VERIFY FAIL [%s] fn#%u bb=%u item=%u: %s\n", err.stage, err.func_idx,
+                    err.bb_idx, err.item_idx, err.msg);
+            ok = false;
+        }
+    }
+    else
+    {
+        fprintf(stderr, "wf_opt_b2_test: tie fixture build failed\n");
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: two-address tie fixture (a dying first operand ties; phi-edge and live-in "
+               "operands keep their lane)\n");
+    }
+    if (va_ok)
+    {
+        wf_opt_ir_arena_destroy(&v_arena);
+    }
+    if (w_ok)
+    {
+        wf_b2_work_destroy(&work);
+    }
+    if (smod_ok)
+    {
+        wf_b2_soa_destroy(&smod);
+    }
+    free(bin_buf);
+    if (m_ok)
+    {
+        wf_opt_mod_destroy(&mod);
+    }
+    if (b_ok)
+    {
+        wf_opt_mod_destroy(&built);
     }
     return ok;
 }
@@ -651,7 +914,7 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = b2_run_self_test(dump_mop_path, quiet) ? 0 : 1;
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet)) ? 0 : 1;
     }
     else if (bin_buf != NULL)
     {
