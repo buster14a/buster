@@ -1648,6 +1648,10 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
         }
         wf_pp_materialize_all_lazy_cold(&eng);
         wf_pp_seed_pragma_op_cold(&eng);
+        if (wf_bind_sym_kind(eng.binds[BUSTER_WF_AUTO_TYPE_KW_ID]) != WF_SYM_TYPEDEF || eng.ident_count < BUSTER_WF_AUTO_TYPE_KW_ID)
+        {
+            wf_pp_seed_auto_type_cold(&eng);
+        }
         for (uint32_t m = 1u; m <= eng.macro_count; m += 1u)
         {
             if (eng.macros[m].mac_kind == WF_MAC_LAZY)

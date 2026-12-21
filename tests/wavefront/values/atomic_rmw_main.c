@@ -4,11 +4,13 @@
 #include <stdio.h>
 
 unsigned ar_single(void);
+unsigned ar_floating(void);
 int ar_threaded(void);
 
 int main(void)
 {
     printf("single %u\n", ar_single());
+    printf("floating %u\n", ar_floating());
     printf("threaded %d\n", ar_threaded());
     return 0;
 }
