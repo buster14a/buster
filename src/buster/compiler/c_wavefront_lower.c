@@ -13005,7 +13005,9 @@ static inline void wf_expr_promote_int(uint32_t* ty_io, uint8_t* ex_io)
     *ex_io = ex;
 }
 
-static inline void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
+// Out-of-line helpers for the cold expression typer; the cold tail section keeps them out of .text.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
 {
     uint32_t t = *ty_io;
     uint8_t ex = *ex_io;
@@ -13021,7 +13023,8 @@ static inline void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, uint8_t* 
     *ex_io = ex;
 }
 
-static inline void wf_expr_apply_deref(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_expr_apply_deref(WfEngine* eng, uint32_t* ty_io, uint8_t* ex_io)
 {
     const uint32_t t = *ty_io;
     const uint8_t ex = *ex_io;
@@ -13078,6 +13081,7 @@ static inline void wf_expr_apply_addr(uint32_t* ty_io, uint8_t* ex_io)
     *ex_io = out_ex;
 }
 
+BUSTER_WF_PRESERVE_TAIL_COLD
 static void wf_expr_usual_arith(WfEngine* eng, uint32_t a, uint8_t ae, uint32_t b, uint8_t be, uint32_t* out_ty, uint8_t* out_ex)
 {
     wf_expr_decay_value(eng, &a, &ae);
