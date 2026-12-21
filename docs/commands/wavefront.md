@@ -318,7 +318,9 @@ about 2,100 cycles.
   general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. Where
   `qemu-x86_64` is installed it then runs the three linked executables under `-cpu Haswell` and `-cpu Nehalem`,
   which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
-  and exit 1 (without QEMU the gate prints a note that it didn't). `buster-wf --test` checks the selection over
+  and exit 1 (without QEMU the gate prints a note that it didn't, unless `--require-qemu` makes the missing emulator
+  a failure). The hosted `w1` item passes `--require-qemu`; the 9700X jobs run the Zen 5 version natively and don't
+  need QEMU. `buster-wf --test` checks the selection over
   CPUID values frozen from the 9700X and a cloud container with each needed bit cleared in turn, and this CPU's
   against the compiler runtime's CPU model; the `driver` fixtures check the option.
   - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`
@@ -454,8 +456,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
   `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
-  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--tmp`, `--keep-tmp`. An
-  unknown option or gate name fails (#5466).
+  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
+  `--keep-tmp`. An unknown option or gate name fails (#5466).
 
   <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `m1`
   and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):

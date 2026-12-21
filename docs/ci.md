@@ -2161,7 +2161,8 @@ apply as on the linker sanitizer items. The `w1` item builds `wf_gates` with the
 
 ```sh
 bash tools/ci/fetch-wavefront.sh "$RUNNER_TEMP/wavefront-inputs"
-wf_gates --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" --tmp /dev/shm/wf_gates
+wf_gates --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" --tmp /dev/shm/wf_gates \
+  --require-qemu
 ```
 
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
@@ -2169,12 +2170,14 @@ wf_gates --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(comma
 Debugger compiles against the runner's Ubuntu headers (`--rad-system-headers`, taken because the checkout has no
 frozen `headers/`). The `self` gate's `buster-wf --test` is the item's vector kernel evidence ([hosted
 coverage](hosted-coverage.md)). The item installs no LLVM static libraries (`BUSTER_HOSTED_LLVM_LIBRARIES=0`): it builds
-with clang alone, never the compiler's CMake tree.
+with clang alone, never the compiler's CMake tree. `--require-qemu` fails the gate if `qemu-x86_64` is absent, so a
+runner image without `qemu-user` can't pass with the CPU-start check skipped.
 
 Its inputs are the preparation's wavefront bundle (`prepare-hosted-tools.yml`'s `prepare-wavefront` job, beside the
 main one, when its caller passes `wavefront: true`; `tools/ci/hosted-offline.c` with `BUSTER_HOSTED_SET=wavefront`):
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
-Xfixes, Xrandr, GL, EGL), and in its `ci` directory the corpora `fetch-wavefront.sh` reads through their pins (the
+Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, and in its `ci`
+directory the corpora `fetch-wavefront.sh` reads through their pins (the
 frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
 daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
@@ -2191,7 +2194,8 @@ candidate's run. `tools/ci/changes.c` pins the job, its preparation and its step
 On the 9700X, `benchmark-prepare` stages `fetch-wavefront.sh`'s input layout into the immutable campaign directory
 from the runner's verified cache (reusing `/var/lib/buster-9700x/corpora/preprocessor-391e729af658` as the corpus
 when present) and runs `./build/wf_gates --inputs <campaign>/wavefront-inputs` with the default `znver5` target before
-any benchmark can start. The `wavefront` measurement block reads the same staged corpora for `wf_bench` (using the
+any benchmark can start. Those native jobs run the Zen 5 version and don't need `qemu-user`; they don't pass
+`--require-qemu`. The `wavefront` measurement block reads the same staged corpora for `wf_bench` (using the
 host's system RAD headers when the staged checkout has no frozen `headers/`), with the built `buster-wf-cc` and
 `wf_bench` binaries that `build-benchmarks` and the hosted Zen 5 bundle produce alongside `build/compiler`,
 `buster-ld`, `buster-wf` and `wf_gates`; `changes.c`'s `wavefront` benchmark selects them for Wavefront-only changes
