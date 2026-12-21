@@ -17904,7 +17904,7 @@ static inline void wf_addr_decay_cold(WfEngine* eng, WfAddrVal* v)
     }
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_apply_cast_cold(WfAddrVal* v, uint32_t cty)
 {
     bool result = false;
@@ -17962,7 +17962,7 @@ static bool wf_addr_apply_cast_cold(WfAddrVal* v, uint32_t cty)
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_apply_unary_cold(WfEngine* eng, WfAddrVal* v, uint32_t op, uint32_t arg)
 {
     bool result = false;
@@ -18033,7 +18033,7 @@ static bool wf_addr_apply_unary_cold(WfEngine* eng, WfAddrVal* v, uint32_t op, u
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_int_arith_cold(WfAddrVal* lhs, const WfAddrVal* rhs, uint8_t op)
 {
     bool result = false;
@@ -18087,7 +18087,7 @@ static bool wf_addr_int_arith_cold(WfAddrVal* lhs, const WfAddrVal* rhs, uint8_t
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_apply_binary_cold(WfEngine* eng, WfAddrVal* lhs, WfAddrVal rhs, uint8_t op)
 {
     bool result = false;
@@ -18147,7 +18147,7 @@ static bool wf_addr_apply_binary_cold(WfEngine* eng, WfAddrVal* lhs, WfAddrVal r
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_apply_subscript_cold(WfEngine* eng, WfAddrVal* base, WfAddrVal index)
 {
     bool result = false;
@@ -18188,7 +18188,7 @@ static bool wf_addr_apply_subscript_cold(WfEngine* eng, WfAddrVal* base, WfAddrV
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_apply_member_cold(WfEngine* eng, WfAddrVal* v, bool arrow, uint32_t member_id)
 {
     bool result = false;
@@ -18224,7 +18224,7 @@ static bool wf_addr_apply_member_cold(WfEngine* eng, WfAddrVal* v, bool arrow, u
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_reduce_one_cold(WfEngine* eng, WfAddrOp op, WfAddrVal* vals, uint32_t* vsp)
 {
     bool result = false;
@@ -18247,7 +18247,7 @@ static bool wf_addr_reduce_one_cold(WfEngine* eng, WfAddrOp op, WfAddrVal* vals,
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_reduce_prefix_cold(WfEngine* eng, WfAddrOp* ops, uint32_t* osp, WfAddrVal* vals, uint32_t* vsp)
 {
     bool ok = true;
@@ -18260,7 +18260,7 @@ static bool wf_addr_reduce_prefix_cold(WfEngine* eng, WfAddrOp* ops, uint32_t* o
     return ok;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_addr_maybe_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -18303,7 +18303,7 @@ static bool wf_addr_maybe_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit)
     return result;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_eval_addr_const_cold(WfEngine* eng, uint32_t start, uint32_t limit, WfAddrVal* out_val, uint32_t* out_next)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -18720,7 +18720,7 @@ static uint32_t wf_eval_addr_const_cold(WfEngine* eng, uint32_t start, uint32_t 
     return status;
 }
 
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_store_addr_const_cold(WfEngine* eng, uint32_t data_off, uint32_t target_ty, WfAddrVal v)
 {
     bool result = false;
