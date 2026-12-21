@@ -1596,11 +1596,13 @@ jobs:
               local label=$1 bytes=$2 cwd=$3
               shift 3
               printf 'wavefront-corpus %s\n' "$label"
+              # Each arm runs from a fresh copy of its executable in "$tmp" (--copies 1, #5789): the same bytes in
+              # another file read up to 1.5% apart on the 9700X, so main-again, a copy of its own, measures that.
               if [ "$pair_mode" = compare ]; then
-                  ./build/wf_bench --cpu "$cpu" --reps "$reps" --repeat 2 --sibling-max 2 --bytes "$bytes" -C "$cwd" --pair -- \
+                  ./build/wf_bench --cpu "$cpu" --reps "$reps" --repeat 2 --sibling-max 2 --bytes "$bytes" -C "$cwd" --copies 1 --copy-dir "$tmp" --pair -- \
                       main "$base_cc" "$@" ::: head "$head_cc" "$@" ::: main-again "$base_cc" "$@"
               elif [ -n "$pair_mode" ]; then
-                  ./build/wf_bench --cpu "$cpu" --reps "$reps" --repeat 2 --sibling-max 2 --bytes "$bytes" -C "$cwd" --pair -- \
+                  ./build/wf_bench --cpu "$cpu" --reps "$reps" --repeat 2 --sibling-max 2 --bytes "$bytes" -C "$cwd" --copies 1 --copy-dir "$tmp" --pair -- \
                       main "$base_cc" "$@" ::: head "$head_cc" "$@"
               else
                   ./build/wf_bench --cpu "$cpu" --reps "$reps" --sibling-max 2 --bytes "$bytes" -C "$cwd" -- "$head_cc" "$@"
