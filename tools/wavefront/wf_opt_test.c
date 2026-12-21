@@ -851,6 +851,75 @@ static bool test_opt1_cli_predefs_and_fallback(void)
         "#endif\n"
         "};\n";
 
+    const char* const target_probe =
+        "enum {\n"
+        "  M_SSE =\n"
+        "#ifdef __SSE__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_SSE2 =\n"
+        "#ifdef __SSE2__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_MMX =\n"
+        "#ifdef __MMX__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_FXSR =\n"
+        "#ifdef __FXSR__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_SSEM =\n"
+        "#ifdef __SSE_MATH__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_SSE2M =\n"
+        "#ifdef __SSE2_MATH__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_K8 =\n"
+        "#ifdef __k8__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_K8S =\n"
+        "#ifdef __k8\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_FDEC = __FLT_DECIMAL_DIG__,\n"
+        "  M_DDEC = __DBL_DECIMAL_DIG__,\n"
+        "  M_SYNC4 =\n"
+        "#ifdef __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_ATLOCK = __GCC_ATOMIC_CHAR16_T_LOCK_FREE,\n"
+        "  M_TESTVAL = __GCC_ATOMIC_TEST_AND_SET_TRUEVAL,\n"
+        "  M_LEAST8W = __INT_LEAST8_WIDTH__,\n"
+        "  M_FLT16 =\n"
+        "#ifdef __FLT16_MANT_DIG__\n"
+        "    __FLT16_MANT_DIG__\n"
+        "#else\n"
+        "    0\n"
+        "#endif\n"
+        "};\n";
+
     typedef struct PredefCase PredefCase;
     struct PredefCase
     {
@@ -904,21 +973,27 @@ static bool test_opt1_cli_predefs_and_fallback(void)
         cfg.isa_off = tc->isa_off;
         cfg.fast_math = tc->fast_math;
         cfg.no_math_errno = tc->no_math_errno;
-        if (!wf_opt_test_compile_mem(predef_probe, &cfg, 0u))
+        char probe_src[4096];
+        snprintf(probe_src, sizeof(probe_src), "%s%s", predef_probe, target_probe);
+        if (!wf_opt_test_compile_mem(probe_src, &cfg, 0u))
         {
             fprintf(stderr, "FAIL [predefs %s]: compile failed: %s\n", tc->name, t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
             ok = false;
             continue;
         }
-        const char* const enames[14] = {
+        const char* const enames[29] = {
             "M_OPT", "M_OSZ", "M_NOINL", "M_FASTM", "M_NOERR", "M_FINITE",
             "M_SSE42", "M_AVX2", "M_AVX512F", "M_VBMI", "M_VBMI2", "M_VPCLMUL", "M_PCLMUL", "M_ZNVER5",
+            "M_SSE", "M_SSE2", "M_MMX", "M_FXSR", "M_SSEM", "M_SSE2M", "M_K8", "M_K8S", "M_FDEC", "M_DDEC",
+            "M_SYNC4", "M_ATLOCK", "M_TESTVAL", "M_LEAST8W", "M_FLT16",
         };
-        const int wants[14] = {
+        const int wants[29] = {
             tc->want_opt, tc->want_osz, tc->want_noinl, tc->want_fastm, tc->want_noerr, tc->want_finite,
             tc->want_sse42, tc->want_avx2, tc->want_512f, tc->want_vbmi, tc->want_vbmi2, tc->want_vpclmul, tc->want_pclmul, tc->want_znver5,
+            1, 1, 1, 1, 1, 1, tc->arch == WF_OPT_ARCH_X86_64, tc->arch == WF_OPT_ARCH_X86_64, 9, 17,
+            1, 2, 1, 8, 11,
         };
-        for (uint32_t k = 0u; k < 14u; k += 1u)
+        for (uint32_t k = 0u; k < 29u; k += 1u)
         {
             const uint32_t eid = wf_opt_test_find_ident(&t_eng, enames[k]);
             const int got = eid != 0u ? wf_val_disp(t_eng.binds[eid]) : -1;

@@ -1484,13 +1484,20 @@ Built with `-DBUSTER_WF_CHECK_LABELS=1`, the engine fails a compile whose code b
 
 Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-120f`) is lexed as three tokens that the intern stage merges into one literal; the two it leaves behind ended the expression, so `c ? 2 - 0x1p-120f : 0` lost its `:` arm.
 
-## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__` / `__SSE2__`)
+## Intentional RAD Debugger predefines (`__GNUC__ 4`, no `__clang__`)
 
-`c_wavefront_pp.c` (and baked `c_wavefront_predefs_baked.h`) intentionally predefines `__GNUC__=4` and omits `__clang__` and `__SSE2__`:
+`c_wavefront_pp.c` (and baked `c_wavefront_predefs_baked.h`) intentionally predefines `__GNUC__=4` and omits `__clang__`:
 
-- Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`.
-- Defining `__SSE2__` pulls `<emmintrin.h>` into six RAD files.
-- Because the wavefront engine does not implement x86 SIMD intrinsics, omitting `__clang__` and `__SSE2__` selects RAD's portable C fallbacks. As a result, RAD compiles 2% to 9% fewer functions in the wavefront engine than under the retired `--tape` path (#5156). This is recorded as intentional for fair cross-compiler comparisons rather than treated as a bug.
+- Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`, which selects clang-only paths the wavefront engine does not implement.
+- The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, sync/atomic, integer-width and common compiler macros) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
+- `__PIC__`/`__PIE__`/`__pic__`/`__pie__` and the binary128 `__SIZEOF_FLOAT128__` are omitted: the objects are not PIC, and binary128 is refused ([#5600](https://github.com/buster14a/buster/issues/5600)). Long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`) come from [#5559](https://github.com/buster14a/buster/issues/5559).
+- In the `--wf-opt` optimizing path, baseline SSE macros stay defined for every x86-64 target, while the `k8` tuning macros `__k8__`/`__k8` are undefined for `-march=x86-64-v2`, `v3`, `v4` and `znver5`, as clang's target predefines do.
+
+## Predefine value fixture
+
+`tests/wavefront/values/predefines.c` ([#5611](https://github.com/buster14a/buster/issues/5611)) checks the ordinary floating-point
+`DECIMAL_DIG` and `__FLT16_*` macros through `<float.h>` and direct values, the x86-64 baseline target macros, the
+sync/atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison with clang's.
 
 ## Explicit hard-limit failures
 

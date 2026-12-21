@@ -164,6 +164,8 @@
 # C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
 # names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
 # groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
+# predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines and x86-64 target,
+# atomic, integer-width and common compiler predefines against clang's values.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -232,6 +234,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 pragma_pack_body
+predefines
 prefetch
 return_expressions
 scalar_excess
