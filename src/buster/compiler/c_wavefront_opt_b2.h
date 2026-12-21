@@ -802,31 +802,7 @@ static const uint8_t wf_b2_sysv_gpr_args[6] = {
 // Fixed operand count (0..3) in op0/op1/op2 for standard IR opcodes (PHI, CALL*, ALLOCA handled explicitly)
 static inline uint32_t wf_b2_ir_std_op_count(uint8_t op)
 {
-    static const uint8_t tbl[WF_IR_OP_COUNT] = {
-        [WF_IR_OP_ADD] = 2u,        [WF_IR_OP_SUB] = 2u,       [WF_IR_OP_MUL] = 2u,
-        [WF_IR_OP_SDIV] = 2u,       [WF_IR_OP_UDIV] = 2u,      [WF_IR_OP_SREM] = 2u,
-        [WF_IR_OP_UREM] = 2u,       [WF_IR_OP_AND] = 2u,       [WF_IR_OP_OR] = 2u,
-        [WF_IR_OP_XOR] = 2u,        [WF_IR_OP_SHL] = 2u,       [WF_IR_OP_LSHR] = 2u,
-        [WF_IR_OP_ASHR] = 2u,       [WF_IR_OP_NEG] = 1u,       [WF_IR_OP_NOT] = 1u,
-        [WF_IR_OP_I128_MAKE] = 2u,  [WF_IR_OP_I128_LO] = 1u,   [WF_IR_OP_I128_HI] = 1u,
-        [WF_IR_OP_FADD] = 2u,       [WF_IR_OP_FSUB] = 2u,      [WF_IR_OP_FMUL] = 2u,
-        [WF_IR_OP_FDIV] = 2u,       [WF_IR_OP_FNEG] = 1u,      [WF_IR_OP_FMA] = 3u,
-        [WF_IR_OP_ICMP] = 2u,       [WF_IR_OP_FCMP] = 2u,      [WF_IR_OP_SELECT] = 3u,
-        [WF_IR_OP_TRUNC] = 1u,      [WF_IR_OP_ZEXT] = 1u,      [WF_IR_OP_SEXT] = 1u,
-        [WF_IR_OP_FPTRUNC] = 1u,    [WF_IR_OP_FPEXT] = 1u,     [WF_IR_OP_SITOFP] = 1u,
-        [WF_IR_OP_UITOFP] = 1u,     [WF_IR_OP_FPTOSI] = 1u,    [WF_IR_OP_FPTOUI] = 1u,
-        [WF_IR_OP_PTRTOINT] = 1u,   [WF_IR_OP_INTTOPTR] = 1u,  [WF_IR_OP_BITCAST] = 1u,
-        [WF_IR_OP_PTRADD] = 2u,     [WF_IR_OP_LOAD] = 1u,      [WF_IR_OP_STORE] = 2u,
-        [WF_IR_OP_MEMCPY] = 3u,     [WF_IR_OP_MEMMOVE] = 3u,   [WF_IR_OP_MEMSET] = 3u,
-        [WF_IR_OP_AGG_LOAD] = 1u,   [WF_IR_OP_AGG_STORE] = 2u, [WF_IR_OP_ATOMIC_LOAD] = 1u,
-        [WF_IR_OP_ATOMIC_STORE] = 2u, [WF_IR_OP_ATOMIC_RMW] = 2u, [WF_IR_OP_ATOMIC_CAS] = 3u,
-        [WF_IR_OP_LOAD_ALIGNED_PAGE] = 3u, [WF_IR_OP_VBROADCAST] = 1u,
-        [WF_IR_OP_VEXTRACT_LANE] = 1u, [WF_IR_OP_VINSERT_LANE] = 2u,
-        [WF_IR_OP_VA_START] = 1u,   [WF_IR_OP_VA_ARG] = 1u,    [WF_IR_OP_VA_COPY] = 2u,
-        [WF_IR_OP_VA_END] = 1u,     [WF_IR_OP_COND_BR] = 1u,   [WF_IR_OP_BR_TABLE] = 1u,
-        [WF_IR_OP_INDIRECT_BR] = 1u,
-    };
-    return op < WF_IR_OP_COUNT ? tbl[op] : 0u;
+    return op < WF_IR_OP_COUNT ? (uint32_t)wf_ir_op_operand_count_tbl[op] : 0u;
 }
 
 // ---------------------------------------------------------------------------

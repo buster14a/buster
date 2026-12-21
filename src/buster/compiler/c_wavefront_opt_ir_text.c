@@ -21,7 +21,7 @@ struct WfIrOutBuf
     bool overflow;
 };
 
-static void wf_ir_out_str(WfIrOutBuf* ob, const char* s, size_t len)
+static __attribute__((noinline)) void wf_ir_out_str(WfIrOutBuf* ob, const char* s, size_t len)
 {
     if (!ob->overflow)
     {
@@ -41,12 +41,12 @@ static void wf_ir_out_str(WfIrOutBuf* ob, const char* s, size_t len)
     }
 }
 
-static void wf_ir_out_cstr(WfIrOutBuf* ob, const char* s)
+static __attribute__((noinline)) void wf_ir_out_cstr(WfIrOutBuf* ob, const char* s)
 {
     wf_ir_out_str(ob, s, strlen(s));
 }
 
-static void wf_ir_out_u64(WfIrOutBuf* ob, uint64_t v)
+static __attribute__((noinline)) void wf_ir_out_u64(WfIrOutBuf* ob, uint64_t v)
 {
     char buf[32];
     uint32_t n = 0u;
@@ -70,7 +70,7 @@ static void wf_ir_out_u64(WfIrOutBuf* ob, uint64_t v)
     wf_ir_out_str(ob, rev, n);
 }
 
-static void wf_ir_out_i64(WfIrOutBuf* ob, int64_t v)
+static __attribute__((noinline)) void wf_ir_out_i64(WfIrOutBuf* ob, int64_t v)
 {
     if (v < 0)
     {
@@ -84,7 +84,7 @@ static void wf_ir_out_i64(WfIrOutBuf* ob, int64_t v)
     }
 }
 
-static void wf_ir_out_hex64(WfIrOutBuf* ob, uint64_t v)
+static __attribute__((noinline)) void wf_ir_out_hex64(WfIrOutBuf* ob, uint64_t v)
 {
     static const char hex[17] = "0123456789abcdef";
     char buf[20];
@@ -97,7 +97,7 @@ static void wf_ir_out_hex64(WfIrOutBuf* ob, uint64_t v)
     wf_ir_out_str(ob, buf, 18u);
 }
 
-static void wf_ir_out_hex_byte(WfIrOutBuf* ob, uint8_t b)
+static __attribute__((noinline)) void wf_ir_out_hex_byte(WfIrOutBuf* ob, uint8_t b)
 {
     static const char hex[17] = "0123456789abcdef";
     char pair[2];
@@ -106,13 +106,13 @@ static void wf_ir_out_hex_byte(WfIrOutBuf* ob, uint8_t b)
     wf_ir_out_str(ob, pair, 2u);
 }
 
-static void wf_ir_out_val(WfIrOutBuf* ob, uint32_t id)
+static __attribute__((noinline)) void wf_ir_out_val(WfIrOutBuf* ob, uint32_t id)
 {
     wf_ir_out_str(ob, "%", 1u);
     wf_ir_out_u64(ob, (uint64_t)id);
 }
 
-static void wf_ir_out_bb_edge(WfIrOutBuf* ob, uint32_t bb, uint32_t ord)
+static __attribute__((noinline)) void wf_ir_out_bb_edge(WfIrOutBuf* ob, uint32_t bb, uint32_t ord)
 {
     wf_ir_out_str(ob, "bb", 2u);
     wf_ir_out_u64(ob, (uint64_t)bb);
@@ -123,7 +123,7 @@ static void wf_ir_out_bb_edge(WfIrOutBuf* ob, uint32_t bb, uint32_t ord)
     }
 }
 
-static void wf_ir_out_sym(WfIrOutBuf* ob, const WfOptModule* mod, uint32_t sym_id)
+static __attribute__((noinline)) void wf_ir_out_sym(WfIrOutBuf* ob, const WfOptModule* mod, uint32_t sym_id)
 {
     wf_ir_out_str(ob, "@", 1u);
     if (sym_id < mod->sym_count)
@@ -137,7 +137,7 @@ static void wf_ir_out_sym(WfIrOutBuf* ob, const WfOptModule* mod, uint32_t sym_i
     }
 }
 
-static void wf_ir_out_flags(WfIrOutBuf* ob, uint16_t flags)
+static __attribute__((noinline)) void wf_ir_out_flags(WfIrOutBuf* ob, uint16_t flags)
 {
     if ((flags & BUSTER_WF_IR_F_NSW) != 0u)
     {
@@ -215,390 +215,343 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
     wf_ir_out_cstr(ob, inst->op < WF_IR_OP_COUNT ? wf_ir_op_names[inst->op] : "badop");
     wf_ir_out_flags(ob, inst->flags);
 
-    switch (inst->op)
+    if (inst->op < WF_IR_OP_COUNT && (wf_ir_op_traits[inst->op] & WF_IR_TR_PLAIN_TEXT) != 0u)
     {
-        case WF_IR_OP_NOP:
-        case WF_IR_OP_UNDEF:
-        case WF_IR_OP_FENCE:
-        case WF_IR_OP_UNREACHABLE:
-            break;
-        case WF_IR_OP_PARAM:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            if (inst->ty == WF_IR_TY_AGG)
+        const uint32_t nops = (uint32_t)wf_ir_op_operand_count_tbl[inst->op];
+        const uint32_t vals[3] = { inst->op0, inst->op1, inst->op2 };
+        for (uint32_t k = 0u; k < nops; k += 1u)
+        {
+            if (k == 0u)
             {
-                wf_ir_out_cstr(ob, " size ");
-                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
-            }
-            break;
-        case WF_IR_OP_ICONST:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_hex64(ob, aux->imm_u64);
-            break;
-        case WF_IR_OP_FCONST:
-            wf_ir_out_str(ob, " ", 1u);
-            if (inst->ty == WF_IR_TY_F80)
-            {
-                const uint32_t cidx = wf_ir_aux_lo(aux->imm_u64);
-                const uint64_t lo = cidx < fn->const_pool_count ? fn->const_pool[cidx].lo : 0u;
-                const uint64_t hi = cidx < fn->const_pool_count ? fn->const_pool[cidx].hi : 0u;
-                wf_ir_out_hex64(ob, lo);
                 wf_ir_out_str(ob, " ", 1u);
-                wf_ir_out_hex64(ob, hi);
             }
             else
             {
-                wf_ir_out_hex64(ob, aux->imm_u64);
+                wf_ir_out_cstr(ob, ", ");
             }
-            break;
-        case WF_IR_OP_SYMADDR:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_sym(ob, mod, wf_ir_aux_lo(aux->imm_u64));
-            break;
-        case WF_IR_OP_BLOCKADDR:
-            wf_ir_out_cstr(ob, " bb");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            break;
-        case WF_IR_OP_ALLOCA:
-            if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
-            {
-                wf_ir_out_cstr(ob, " dyn ");
-                wf_ir_out_val(ob, inst->op0);
-            }
-            wf_ir_out_cstr(ob, " size ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            wf_ir_out_cstr(ob, " align ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
-            if (wf_ir_meta_hi(aux->meta) != 0u)
-            {
-                wf_ir_out_cstr(ob, " page_end");
-            }
-            break;
-        case WF_IR_OP_PHI2:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            break;
-        case WF_IR_OP_PHI:
+            wf_ir_out_val(ob, vals[k]);
+        }
+    }
+    else
+    {
+        switch (inst->op)
         {
-            const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
-            const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                if (k != 0u)
+            case WF_IR_OP_PARAM:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                if (inst->ty == WF_IR_TY_AGG)
                 {
-                    wf_ir_out_cstr(ob, ", ");
+                    wf_ir_out_cstr(ob, " size ");
+                    wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
                 }
-                wf_ir_out_val(ob, off + k < fn->phi_arg_count ? fn->phi_args[off + k] : BUSTER_WF_IR_VAL_NONE);
-            }
-            break;
-        }
-        case WF_IR_OP_ICMP:
-        {
-            const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_cstr(ob, pred < WF_IR_ICMP_COUNT ? wf_ir_icmp_names[pred] : "badpred");
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            break;
-        }
-        case WF_IR_OP_FCMP:
-        {
-            const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_cstr(ob, pred < WF_IR_FCMP_COUNT ? wf_ir_fcmp_names[pred] : "badpred");
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            break;
-        }
-        case WF_IR_OP_NEG:
-        case WF_IR_OP_NOT:
-        case WF_IR_OP_I128_LO:
-        case WF_IR_OP_I128_HI:
-        case WF_IR_OP_FNEG:
-        case WF_IR_OP_TRUNC:
-        case WF_IR_OP_ZEXT:
-        case WF_IR_OP_SEXT:
-        case WF_IR_OP_FPTRUNC:
-        case WF_IR_OP_FPEXT:
-        case WF_IR_OP_SITOFP:
-        case WF_IR_OP_UITOFP:
-        case WF_IR_OP_FPTOSI:
-        case WF_IR_OP_FPTOUI:
-        case WF_IR_OP_PTRTOINT:
-        case WF_IR_OP_INTTOPTR:
-        case WF_IR_OP_BITCAST:
-        case WF_IR_OP_VBROADCAST:
-        case WF_IR_OP_VA_START:
-        case WF_IR_OP_VA_END:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            break;
-        case WF_IR_OP_VA_ARG:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            if (inst->ty == WF_IR_TY_AGG)
-            {
+                break;
+            case WF_IR_OP_ICONST:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_hex64(ob, aux->imm_u64);
+                break;
+            case WF_IR_OP_FCONST:
+                wf_ir_out_str(ob, " ", 1u);
+                if (inst->ty == WF_IR_TY_F80)
+                {
+                    const uint32_t cidx = wf_ir_aux_lo(aux->imm_u64);
+                    const uint64_t lo = cidx < fn->const_pool_count ? fn->const_pool[cidx].lo : 0u;
+                    const uint64_t hi = cidx < fn->const_pool_count ? fn->const_pool[cidx].hi : 0u;
+                    wf_ir_out_hex64(ob, lo);
+                    wf_ir_out_str(ob, " ", 1u);
+                    wf_ir_out_hex64(ob, hi);
+                }
+                else
+                {
+                    wf_ir_out_hex64(ob, aux->imm_u64);
+                }
+                break;
+            case WF_IR_OP_SYMADDR:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_sym(ob, mod, wf_ir_aux_lo(aux->imm_u64));
+                break;
+            case WF_IR_OP_BLOCKADDR:
+                wf_ir_out_cstr(ob, " bb");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                break;
+            case WF_IR_OP_ALLOCA:
+                if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
+                {
+                    wf_ir_out_cstr(ob, " dyn ");
+                    wf_ir_out_val(ob, inst->op0);
+                }
                 wf_ir_out_cstr(ob, " size ");
                 wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            }
-            break;
-        case WF_IR_OP_VA_COPY:
-        case WF_IR_OP_ADD:
-        case WF_IR_OP_SUB:
-        case WF_IR_OP_MUL:
-        case WF_IR_OP_SDIV:
-        case WF_IR_OP_UDIV:
-        case WF_IR_OP_SREM:
-        case WF_IR_OP_UREM:
-        case WF_IR_OP_AND:
-        case WF_IR_OP_OR:
-        case WF_IR_OP_XOR:
-        case WF_IR_OP_SHL:
-        case WF_IR_OP_LSHR:
-        case WF_IR_OP_ASHR:
-        case WF_IR_OP_I128_MAKE:
-        case WF_IR_OP_FADD:
-        case WF_IR_OP_FSUB:
-        case WF_IR_OP_FMUL:
-        case WF_IR_OP_FDIV:
-        case WF_IR_OP_PTRADD:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            break;
-        case WF_IR_OP_FMA:
-        case WF_IR_OP_SELECT:
-        case WF_IR_OP_MEMCPY:
-        case WF_IR_OP_MEMMOVE:
-        case WF_IR_OP_MEMSET:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op2);
-            break;
-        case WF_IR_OP_LOAD:
-        case WF_IR_OP_ATOMIC_LOAD:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, " align ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
-            wf_ir_out_cstr(ob, " alias ");
-            wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            break;
-        case WF_IR_OP_STORE:
-        case WF_IR_OP_ATOMIC_STORE:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            wf_ir_out_cstr(ob, " align ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
-            wf_ir_out_cstr(ob, " alias ");
-            wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            break;
-        case WF_IR_OP_AGG_LOAD:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, " size ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            wf_ir_out_cstr(ob, " align ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
-            wf_ir_out_cstr(ob, " alias ");
-            wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            break;
-        case WF_IR_OP_AGG_STORE:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            wf_ir_out_cstr(ob, " size ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            wf_ir_out_cstr(ob, " align ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
-            wf_ir_out_cstr(ob, " alias ");
-            wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            break;
-        case WF_IR_OP_ATOMIC_RMW:
-        {
-            const uint32_t rmw = wf_ir_aux_lo(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_cstr(ob, rmw < WF_IR_RMW_COUNT ? wf_ir_rmw_names[rmw] : "badrmw");
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            wf_ir_out_cstr(ob, " align ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
-            wf_ir_out_cstr(ob, " alias ");
-            wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            break;
-        }
-        case WF_IR_OP_ATOMIC_CAS:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op2);
-            wf_ir_out_cstr(ob, " align ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
-            wf_ir_out_cstr(ob, " alias ");
-            wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            break;
-        case WF_IR_OP_LOAD_ALIGNED_PAGE:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op2);
-            wf_ir_out_cstr(ob, " block ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            wf_ir_out_cstr(ob, " elem ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
-            wf_ir_out_cstr(ob, " alias ");
-            wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            break;
-        case WF_IR_OP_VEXTRACT_LANE:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, " lane ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            wf_ir_out_cstr(ob, " elem ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
-            break;
-        case WF_IR_OP_VINSERT_LANE:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_val(ob, inst->op1);
-            wf_ir_out_cstr(ob, " lane ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
-            wf_ir_out_cstr(ob, " elem ");
-            wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
-            break;
-        case WF_IR_OP_CALL:
-        case WF_IR_OP_CALL_HELPER:
-        {
-            const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
-            const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_sym(ob, mod, aux->alias_id);
-            wf_ir_out_str(ob, "(", 1u);
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                if (k != 0u)
+                wf_ir_out_cstr(ob, " align ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
+                if (wf_ir_meta_hi(aux->meta) != 0u)
                 {
-                    wf_ir_out_cstr(ob, ", ");
+                    wf_ir_out_cstr(ob, " page_end");
                 }
-                wf_ir_out_val(ob, off + k < fn->call_arg_count ? fn->call_args[off + k] : BUSTER_WF_IR_VAL_NONE);
-            }
-            wf_ir_out_str(ob, ")", 1u);
-            break;
-        }
-        case WF_IR_OP_CALL_IND:
-        {
-            const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
-            const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_str(ob, "(", 1u);
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                if (k != 0u)
-                {
-                    wf_ir_out_cstr(ob, ", ");
-                }
-                wf_ir_out_val(ob, off + k < fn->call_arg_count ? fn->call_args[off + k] : BUSTER_WF_IR_VAL_NONE);
-            }
-            wf_ir_out_str(ob, ")", 1u);
-            if (aux->alias_id != 0u)
-            {
-                wf_ir_out_cstr(ob, " sig ");
-                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
-            }
-            break;
-        }
-        case WF_IR_OP_INLINE_ASM:
-            break;
-        case WF_IR_OP_BR:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_bb_edge(ob, wf_ir_aux_lo(aux->imm_u64), wf_ir_aux_hi(aux->imm_u64));
-            break;
-        case WF_IR_OP_COND_BR:
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_bb_edge(ob, inst->op1, wf_ir_aux_lo(aux->imm_u64));
-            wf_ir_out_cstr(ob, ", ");
-            wf_ir_out_bb_edge(ob, inst->op2, wf_ir_aux_hi(aux->imm_u64));
-            break;
-        case WF_IR_OP_BR_TABLE:
-        {
-            const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
-            const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, ", default ");
-            wf_ir_out_bb_edge(ob, inst->op1, inst->op2);
-            wf_ir_out_cstr(ob, " [");
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                if (k != 0u)
-                {
-                    wf_ir_out_cstr(ob, ", ");
-                }
-                if (off + k < fn->switch_case_count)
-                {
-                    const WfOptSwitchCase* const sc = &fn->switch_cases[off + k];
-                    wf_ir_out_i64(ob, sc->value);
-                    wf_ir_out_cstr(ob, " => ");
-                    wf_ir_out_bb_edge(ob, sc->target_bb, sc->edge_ord);
-                }
-            }
-            wf_ir_out_str(ob, "]", 1u);
-            break;
-        }
-        case WF_IR_OP_INDIRECT_BR:
-        {
-            const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
-            const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
-            wf_ir_out_str(ob, " ", 1u);
-            wf_ir_out_val(ob, inst->op0);
-            wf_ir_out_cstr(ob, " [");
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                if (k != 0u)
-                {
-                    wf_ir_out_cstr(ob, ", ");
-                }
-                if (off + k < fn->ind_target_count)
-                {
-                    wf_ir_out_bb_edge(ob, fn->ind_targets[off + k].target_bb, fn->ind_targets[off + k].edge_ord);
-                }
-            }
-            wf_ir_out_str(ob, "]", 1u);
-            break;
-        }
-        case WF_IR_OP_RET:
-            if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
-            {
+                break;
+            case WF_IR_OP_PHI2:
                 wf_ir_out_str(ob, " ", 1u);
                 wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                break;
+            case WF_IR_OP_PHI:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                for (uint32_t k = 0u; k < cnt; k += 1u)
+                {
+                    if (k != 0u)
+                    {
+                        wf_ir_out_cstr(ob, ", ");
+                    }
+                    wf_ir_out_val(ob, off + k < fn->phi_arg_count ? fn->phi_args[off + k] : BUSTER_WF_IR_VAL_NONE);
+                }
+                break;
             }
-            break;
-        default:
-            break;
+            case WF_IR_OP_ICMP:
+            {
+                const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_cstr(ob, pred < WF_IR_ICMP_COUNT ? wf_ir_icmp_names[pred] : "badpred");
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                break;
+            }
+            case WF_IR_OP_FCMP:
+            {
+                const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_cstr(ob, pred < WF_IR_FCMP_COUNT ? wf_ir_fcmp_names[pred] : "badpred");
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                break;
+            }
+            case WF_IR_OP_VA_ARG:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                if (inst->ty == WF_IR_TY_AGG)
+                {
+                    wf_ir_out_cstr(ob, " size ");
+                    wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                }
+                break;
+            case WF_IR_OP_LOAD:
+            case WF_IR_OP_ATOMIC_LOAD:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, " align ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
+                wf_ir_out_cstr(ob, " alias ");
+                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                break;
+            case WF_IR_OP_STORE:
+            case WF_IR_OP_ATOMIC_STORE:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                wf_ir_out_cstr(ob, " align ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
+                wf_ir_out_cstr(ob, " alias ");
+                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                break;
+            case WF_IR_OP_AGG_LOAD:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, " size ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_cstr(ob, " align ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
+                wf_ir_out_cstr(ob, " alias ");
+                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                break;
+            case WF_IR_OP_AGG_STORE:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                wf_ir_out_cstr(ob, " size ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_cstr(ob, " align ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
+                wf_ir_out_cstr(ob, " alias ");
+                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                break;
+            case WF_IR_OP_ATOMIC_RMW:
+            {
+                const uint32_t rmw = wf_ir_aux_lo(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_cstr(ob, rmw < WF_IR_RMW_COUNT ? wf_ir_rmw_names[rmw] : "badrmw");
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                wf_ir_out_cstr(ob, " align ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
+                wf_ir_out_cstr(ob, " alias ");
+                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                break;
+            }
+            case WF_IR_OP_ATOMIC_CAS:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op2);
+                wf_ir_out_cstr(ob, " align ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_meta_lo(aux->meta));
+                wf_ir_out_cstr(ob, " alias ");
+                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                break;
+            case WF_IR_OP_LOAD_ALIGNED_PAGE:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op2);
+                wf_ir_out_cstr(ob, " block ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_cstr(ob, " elem ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
+                wf_ir_out_cstr(ob, " alias ");
+                wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                break;
+            case WF_IR_OP_VEXTRACT_LANE:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, " lane ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_cstr(ob, " elem ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
+                break;
+            case WF_IR_OP_VINSERT_LANE:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_val(ob, inst->op1);
+                wf_ir_out_cstr(ob, " lane ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_cstr(ob, " elem ");
+                wf_ir_out_u64(ob, (uint64_t)wf_ir_aux_hi(aux->imm_u64));
+                break;
+            case WF_IR_OP_CALL:
+            case WF_IR_OP_CALL_HELPER:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_sym(ob, mod, aux->alias_id);
+                wf_ir_out_str(ob, "(", 1u);
+                for (uint32_t k = 0u; k < cnt; k += 1u)
+                {
+                    if (k != 0u)
+                    {
+                        wf_ir_out_cstr(ob, ", ");
+                    }
+                    wf_ir_out_val(ob, off + k < fn->call_arg_count ? fn->call_args[off + k] : BUSTER_WF_IR_VAL_NONE);
+                }
+                wf_ir_out_str(ob, ")", 1u);
+                break;
+            }
+            case WF_IR_OP_CALL_IND:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_str(ob, "(", 1u);
+                for (uint32_t k = 0u; k < cnt; k += 1u)
+                {
+                    if (k != 0u)
+                    {
+                        wf_ir_out_cstr(ob, ", ");
+                    }
+                    wf_ir_out_val(ob, off + k < fn->call_arg_count ? fn->call_args[off + k] : BUSTER_WF_IR_VAL_NONE);
+                }
+                wf_ir_out_str(ob, ")", 1u);
+                if (aux->alias_id != 0u)
+                {
+                    wf_ir_out_cstr(ob, " sig ");
+                    wf_ir_out_u64(ob, (uint64_t)aux->alias_id);
+                }
+                break;
+            }
+            case WF_IR_OP_BR:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_bb_edge(ob, wf_ir_aux_lo(aux->imm_u64), wf_ir_aux_hi(aux->imm_u64));
+                break;
+            case WF_IR_OP_COND_BR:
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_bb_edge(ob, inst->op1, wf_ir_aux_lo(aux->imm_u64));
+                wf_ir_out_cstr(ob, ", ");
+                wf_ir_out_bb_edge(ob, inst->op2, wf_ir_aux_hi(aux->imm_u64));
+                break;
+            case WF_IR_OP_BR_TABLE:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, ", default ");
+                wf_ir_out_bb_edge(ob, inst->op1, inst->op2);
+                wf_ir_out_cstr(ob, " [");
+                for (uint32_t k = 0u; k < cnt; k += 1u)
+                {
+                    if (k != 0u)
+                    {
+                        wf_ir_out_cstr(ob, ", ");
+                    }
+                    if (off + k < fn->switch_case_count)
+                    {
+                        const WfOptSwitchCase* const sc = &fn->switch_cases[off + k];
+                        wf_ir_out_i64(ob, sc->value);
+                        wf_ir_out_cstr(ob, " => ");
+                        wf_ir_out_bb_edge(ob, sc->target_bb, sc->edge_ord);
+                    }
+                }
+                wf_ir_out_str(ob, "]", 1u);
+                break;
+            }
+            case WF_IR_OP_INDIRECT_BR:
+            {
+                const uint32_t off = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t cnt = wf_ir_aux_hi(aux->imm_u64);
+                wf_ir_out_str(ob, " ", 1u);
+                wf_ir_out_val(ob, inst->op0);
+                wf_ir_out_cstr(ob, " [");
+                for (uint32_t k = 0u; k < cnt; k += 1u)
+                {
+                    if (k != 0u)
+                    {
+                        wf_ir_out_cstr(ob, ", ");
+                    }
+                    if (off + k < fn->ind_target_count)
+                    {
+                        wf_ir_out_bb_edge(ob, fn->ind_targets[off + k].target_bb, fn->ind_targets[off + k].edge_ord);
+                    }
+                }
+                wf_ir_out_str(ob, "]", 1u);
+                break;
+            }
+            case WF_IR_OP_RET:
+                if (inst->op0 != BUSTER_WF_IR_VAL_NONE)
+                {
+                    wf_ir_out_str(ob, " ", 1u);
+                    wf_ir_out_val(ob, inst->op0);
+                }
+                break;
+            default:
+                break;
+        }
     }
     wf_ir_out_str(ob, "\n", 1u);
 }
@@ -1566,14 +1519,42 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                 break;
             }
 
-            switch (inst->op)
+            if (inst->op < WF_IR_OP_COUNT && (wf_ir_op_traits[inst->op] & WF_IR_TR_PLAIN_TEXT) != 0u)
             {
-                case WF_IR_OP_NOP:
-                case WF_IR_OP_UNDEF:
-                case WF_IR_OP_FENCE:
-                case WF_IR_OP_INLINE_ASM:
-                case WF_IR_OP_UNREACHABLE:
-                    break;
+                const uint32_t nops = (uint32_t)wf_ir_op_operand_count_tbl[inst->op];
+                if (nops >= 1u)
+                {
+                    inst->op0 = wf_ir_parse_val_id(lx);
+                }
+                if (nops >= 2u && body_ok)
+                {
+                    if (!wf_ir_consume_ch(lx, ','))
+                    {
+                        wf_ir_lex_err(lx, nops == 2u ? "expected ',' in binary op" : "expected first ',' in ternary op");
+                        body_ok = false;
+                    }
+                    else
+                    {
+                        inst->op1 = wf_ir_parse_val_id(lx);
+                    }
+                }
+                if (nops >= 3u && body_ok)
+                {
+                    if (!wf_ir_consume_ch(lx, ','))
+                    {
+                        wf_ir_lex_err(lx, "expected second ',' in ternary op");
+                        body_ok = false;
+                    }
+                    else
+                    {
+                        inst->op2 = wf_ir_parse_val_id(lx);
+                    }
+                }
+            }
+            else
+            {
+                switch (inst->op)
+                {
                 case WF_IR_OP_PARAM:
                 {
                     uint64_t idx = 0u;
@@ -1792,28 +1773,6 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     inst->op1 = wf_ir_parse_val_id(lx);
                     break;
                 }
-                case WF_IR_OP_NEG:
-                case WF_IR_OP_NOT:
-                case WF_IR_OP_I128_LO:
-                case WF_IR_OP_I128_HI:
-                case WF_IR_OP_FNEG:
-                case WF_IR_OP_TRUNC:
-                case WF_IR_OP_ZEXT:
-                case WF_IR_OP_SEXT:
-                case WF_IR_OP_FPTRUNC:
-                case WF_IR_OP_FPEXT:
-                case WF_IR_OP_SITOFP:
-                case WF_IR_OP_UITOFP:
-                case WF_IR_OP_FPTOSI:
-                case WF_IR_OP_FPTOUI:
-                case WF_IR_OP_PTRTOINT:
-                case WF_IR_OP_INTTOPTR:
-                case WF_IR_OP_BITCAST:
-                case WF_IR_OP_VBROADCAST:
-                case WF_IR_OP_VA_START:
-                case WF_IR_OP_VA_END:
-                    inst->op0 = wf_ir_parse_val_id(lx);
-                    break;
                 case WF_IR_OP_VA_ARG:
                     inst->op0 = wf_ir_parse_val_id(lx);
                     if (wf_ir_consume_kw(lx, "size"))
@@ -1824,56 +1783,6 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                             aux->imm_u64 = wf_ir_aux_pack((uint32_t)sz, 0u);
                         }
                     }
-                    break;
-                case WF_IR_OP_VA_COPY:
-                case WF_IR_OP_ADD:
-                case WF_IR_OP_SUB:
-                case WF_IR_OP_MUL:
-                case WF_IR_OP_SDIV:
-                case WF_IR_OP_UDIV:
-                case WF_IR_OP_SREM:
-                case WF_IR_OP_UREM:
-                case WF_IR_OP_AND:
-                case WF_IR_OP_OR:
-                case WF_IR_OP_XOR:
-                case WF_IR_OP_SHL:
-                case WF_IR_OP_LSHR:
-                case WF_IR_OP_ASHR:
-                case WF_IR_OP_I128_MAKE:
-                case WF_IR_OP_FADD:
-                case WF_IR_OP_FSUB:
-                case WF_IR_OP_FMUL:
-                case WF_IR_OP_FDIV:
-                case WF_IR_OP_PTRADD:
-                    inst->op0 = wf_ir_parse_val_id(lx);
-                    if (!wf_ir_consume_ch(lx, ','))
-                    {
-                        wf_ir_lex_err(lx, "expected ',' in binary op");
-                        body_ok = false;
-                        break;
-                    }
-                    inst->op1 = wf_ir_parse_val_id(lx);
-                    break;
-                case WF_IR_OP_FMA:
-                case WF_IR_OP_SELECT:
-                case WF_IR_OP_MEMCPY:
-                case WF_IR_OP_MEMMOVE:
-                case WF_IR_OP_MEMSET:
-                    inst->op0 = wf_ir_parse_val_id(lx);
-                    if (!wf_ir_consume_ch(lx, ','))
-                    {
-                        wf_ir_lex_err(lx, "expected first ',' in ternary op");
-                        body_ok = false;
-                        break;
-                    }
-                    inst->op1 = wf_ir_parse_val_id(lx);
-                    if (!wf_ir_consume_ch(lx, ','))
-                    {
-                        wf_ir_lex_err(lx, "expected second ',' in ternary op");
-                        body_ok = false;
-                        break;
-                    }
-                    inst->op2 = wf_ir_parse_val_id(lx);
                     break;
                 case WF_IR_OP_LOAD:
                 case WF_IR_OP_ATOMIC_LOAD:
@@ -2305,6 +2214,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     wf_ir_lex_err(lx, "unsupported opcode in parser");
                     body_ok = false;
                     break;
+                }
             }
             tmp.inst_count += 1u;
             tmp.blocks[cur_bb].inst_count += 1u;
@@ -2317,20 +2227,24 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
             {
                 WfOptInst* const inst = &tmp.insts[i];
                 const uint8_t op = inst->op;
-                if (op == WF_IR_OP_COND_BR || op == WF_IR_OP_BR_TABLE || op == WF_IR_OP_INDIRECT_BR ||
-                    op == WF_IR_OP_CALL_IND || op == WF_IR_OP_ALLOCA)
+                if (op == WF_IR_OP_PHI2)
                 {
-                    inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op0);
-                }
-                else if (op != WF_IR_OP_BR && op != WF_IR_OP_PARAM && op != WF_IR_OP_ICONST &&
-                         op != WF_IR_OP_FCONST && op != WF_IR_OP_SYMADDR && op != WF_IR_OP_BLOCKADDR &&
-                         op != WF_IR_OP_UNDEF && op != WF_IR_OP_FENCE &&
-                         op != WF_IR_OP_UNREACHABLE && op != WF_IR_OP_NOP && op != WF_IR_OP_CALL &&
-                         op != WF_IR_OP_CALL_HELPER && op != WF_IR_OP_INLINE_ASM && op != WF_IR_OP_PHI)
-                {
+                    // PHI2's two inline incoming values are outside its fixed operand count.
                     inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op0);
                     inst->op1 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op1);
-                    inst->op2 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op2);
+                }
+                else if (op < WF_IR_OP_COUNT)
+                {
+                    const uint8_t rm = wf_ir_op_remap_tbl[op];
+                    if ((rm & 0x01u) != 0u)
+                    {
+                        inst->op0 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op0);
+                    }
+                    if ((rm & 0x02u) != 0u)
+                    {
+                        inst->op1 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op1);
+                        inst->op2 = wf_ir_remap_parsed_val(val_map, max_inst, inst->op2);
+                    }
                 }
             }
             for (uint32_t i = 0u; i < tmp.phi_arg_count; i += 1u)
