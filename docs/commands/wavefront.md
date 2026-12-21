@@ -245,10 +245,10 @@ condition; a protection-preserving `separate-code` layout with an RX `.text` tai
 and `lua` (+0.44%) and kept smaller gains. Collapse is not free: `MADV_COLLAPSE` costs ~1.29 M cycles per file
 (+1.28 M in paired install-helper runs), asking again per process when already collapsed costs ~4.6 K cycles a
 compile (+1.6% on collapsed `int x;`), and a first self-request compile on a fresh page-cache-warm file costs +1.16 M
-cycles (break-even 14–18 fresh compiles on `int x;` and `hello`, 0.8–9 on the large corpora). The `#5723` link also
+cycles (break-even 14–18 fresh compiles on `int x;` and `hello`, 0.8–10.9 on the large corpora). The `#5723` link also
 drops `-z separate-code` into one RX segment (ELF headers and `.rodata` executable). The production build and its
 segment protections are left unchanged; keep the stock layout
-([record](https://github.com/buster14a/buster-performance/tree/ae1bfa9d72091b5be4b03c97280e100abc0954ab/docs/measurements/wavefront-5723-text-hugepage-break-even-2026-12-21)).
+([record](https://github.com/buster14a/buster-performance/tree/3c24e9126901ae245cdc1e55b62113069a684632/docs/measurements/wavefront-5723-text-hugepage-break-even-2026-12-21)).
 
 ## Single-threaded throughput
 
