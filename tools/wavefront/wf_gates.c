@@ -3875,7 +3875,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                             // #5451), def_burst.c's #define burst prefetching and interning (#5271), uint_fold.c's
                             // typed constant expressions (#5495), line_sat.c's #line saturation (#5527),
                             // array_param.c's C17 array parameter qualifiers (#5531), and lazy_member.c / memb_sat.c /
-                            // unity_grow.c (#5487 lazy member indexing, >32K saturation, packed inl_data growth).
+                            // unity_grow.c (#5487 lazy member indexing, >32K saturation, packed inl_data growth),
+                            // unwind.c (#5615 ordinary C/C++ unwind interoperability).
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
@@ -3918,6 +3919,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "unity",
                                 "va_opt",
                                 "unity_grow",
+                                "unwind",
                                 "wide",
                                 "zero_fill",
                             };

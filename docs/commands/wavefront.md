@@ -9,6 +9,17 @@ Standalone single-threaded Zen 5 AVX-512 C17 compiler engine (`src/buster/compil
 [C semantics as class bytes](../c-semantics-bytes.md) derives a byte representation of types, conversions, constant
 evaluation and lowering, and proves which three dependences stay ordered. It is a design; the engine does not use it.
 
+Every ordinary `-c` object with at least one emitted FDE carries an `.eh_frame` section (`SHT_X86_64_UNWIND`) with
+clang's x86-64 CIE and one FDE per ordinary function, plus `.rela.eh_frame` `R_X86_64_PC32` relocations against the
+`.text` section symbol (#5615). Wavefront frames share one prologue (`push rbp; mov rbp,rsp;` up to five callee-saved
+pushes; `sub rsp`) and epilogue (`leave; ret`), so each FDE moves CFA from `rsp+8` to `rbp+16` across `push rbp; mov
+rbp,rsp` and records the pushed registers after the push run. The FDE describes **call-site unwinding**: its body CFI
+row stays in effect through `leave; ret`, so it is not an asynchronous unwind description for arbitrary instruction
+addresses (for example, a sampling profiler in the epilogue). A C++ exception can then unwind through
+wavefront-compiled C frames, and `backtrace()` walks them. The value fixture `unwind.c` with `unwind_main.cpp` covers
+the issue's middle/deep pair, all five callee-saved pushes, static/alias/variadic/sret frames and `backtrace()` from a
+callback (call-site unwinding, not asynchronous).
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |
@@ -574,6 +585,12 @@ compiled them all.
     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
+  - `unwind.c` ([#5615](https://github.com/buster14a/buster/issues/5615)) with the C++ harness `unwind_main.cpp`:
+    ordinary C frames carry `.eh_frame` CIEs/FDEs, so `throw` from a callback unwinds through the issue's
+    middle/deep pair, a function saving all five callee-saved registers, a static function, a weak alias, a
+    variadic frame and a hidden memory-return aggregate; `backtrace()` from a callback walks at least 8 frames
+    through `deep`; this is call-site unwinding from a callback, not asynchronous unwinding. `readelf
+    --debug-dump=frames` must parse every wavefront FDE without warnings.
   - `zero_fill.c` (#5315): local stack-slot zero-fill, including a 64 MiB zero-initialized local array (run on a
     72 MiB pthread stack after dirtying the stack), 512-byte `rep stosq` threshold boundaries (`503..520` B),
     partial and designated initializers, string-array and struct-array initializers, and deep expressions
