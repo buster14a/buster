@@ -2071,11 +2071,6 @@ struct WfEngine
     uint32_t decl_alias_target_id;
     uint32_t decl_vec_size;
     uint32_t decl_attr_align;
-    // The alignment a declaration requests (#5571): the largest `_Alignas` or `aligned` value among its specifiers
-    // and declarators, and, apart from it, the alignment of an `aligned` typedef its specifiers name. Each consumer
-    // clears both before it parses a declaration's specifiers.
-    uint32_t decl_req_align;
-    uint32_t spec_td_align;
     bool decl_is_weak;
     bool decl_is_inline;
     bool decl_is_gnu_inline;
@@ -2114,9 +2109,6 @@ struct WfEngine
     int32_t fn_sret_slot;
     uint32_t fn_sret_size;
     uint32_t va_list_type;
-    // The largest alignment above 16 a local of the function being lowered needs, 0 for none: the function then
-    // realigns its frame (#5571).
-    uint32_t fn_local_align;
 
     // Persistent L2 tables & source cursors
     WfSlab hot_slab;
@@ -2194,14 +2186,6 @@ struct WfEngine
     uint32_t tdata_used;
     uint32_t tdata_cap;
     uint32_t tbss_used;
-    // Section alignments: 16, or the largest alignment an object placed in the section asks for (#5571).
-    uint32_t rodata_align;
-    uint32_t data_align;
-    uint32_t bss_align;
-    uint32_t tdata_align;
-    uint32_t tbss_align;
-    // Functions of the unit that realigned their frame (#5571); 0 lets .eh_frame skip looking for them.
-    uint32_t realign_fn_count;
     bool decl_is_tls;
     bool decl_is_packed;
     bool elf_direct_data;  // File consumer permits writev from data_sec.
@@ -2664,6 +2648,22 @@ struct WfEngine
     uint32_t cur_fn_name_id;
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
+    // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
+    // `aligned` value among a declaration's specifiers and declarators, and spec_td_align, apart from it, the
+    // alignment of an `aligned` typedef its specifiers name; each consumer clears both before it parses a
+    // declaration's specifiers. fn_local_align is the largest alignment above 16 a local of the function being
+    // lowered needs (0 for none: the function then realigns its frame, which clears it). The section alignments are
+    // the largest an object placed in each section asked for (16 when smaller), and realign_fn_count counts the
+    // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
+    uint32_t decl_req_align;
+    uint32_t spec_td_align;
+    uint32_t fn_local_align;
+    uint32_t rodata_align;
+    uint32_t data_align;
+    uint32_t bss_align;
+    uint32_t tdata_align;
+    uint32_t tbss_align;
+    uint32_t realign_fn_count;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

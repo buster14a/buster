@@ -2148,6 +2148,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tdata_align = 0u;
     eng->tbss_align = 0u;
     eng->realign_fn_count = 0u;
+    eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
     eng->sym_count = 1u;
@@ -6979,6 +6980,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->tdata_align = 0u;
     eng->tbss_align = 0u;
     eng->realign_fn_count = 0u;
+    eng->fn_local_align = 0u;
     eng->stream_init.active = false;
     eng->reloc_count = 0u;
     eng->raw_reloc_count = 0u;

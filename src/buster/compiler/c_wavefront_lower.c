@@ -1752,21 +1752,29 @@ static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t)
 // The alignment a declaration of type t asks for beyond its type's own (#5571): the largest `_Alignas` or `aligned`
 // value of its specifiers and declarator, and td, the alignment of an aligned typedef its specifiers name, unless the
 // declarator made a pointer of it (an array keeps its element's alignment).
-static inline uint32_t wf_decl_req_align(WfEngine* eng, uint32_t t, uint32_t td)
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_decl_td_align_cold(WfEngine* eng, uint32_t t, uint32_t td, uint32_t req)
+{
+    uint32_t result = req;
+    uint32_t et = t;
+    uint32_t guard = 0u;
+    while ((et & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(et) != 0u && wf_ty_arr_id(et) <= eng->arr_count && guard++ < 8u)
+    {
+        et = eng->arr_info[wf_ty_arr_id(et)].elem_type;
+    }
+    if ((et & BUSTER_WF_TY_PTR_MASK) == 0u)
+    {
+        result = td;
+    }
+    return result;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_decl_req_align(WfEngine* eng, uint32_t t, uint32_t td)
 {
     uint32_t result = eng->decl_req_align;
     if (BUSTER_UNLIKELY(td > result))
     {
-        uint32_t et = t;
-        uint32_t guard = 0u;
-        while ((et & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(et) != 0u && wf_ty_arr_id(et) <= eng->arr_count && guard++ < 8u)
-        {
-            et = eng->arr_info[wf_ty_arr_id(et)].elem_type;
-        }
-        if ((et & BUSTER_WF_TY_PTR_MASK) == 0u)
-        {
-            result = td;
-        }
+        result = wf_decl_td_align_cold(eng, t, td, result);
     }
     return result;
 }
@@ -1774,7 +1782,8 @@ static inline uint32_t wf_decl_req_align(WfEngine* eng, uint32_t t, uint32_t td)
 // Where an object of type ty that asks for req goes in a section whose next free byte is used (#5571): at a 16-byte
 // boundary, as every object went before, or at the object's own or requested alignment when that is larger, which
 // then also aligns the section.
-static inline uint32_t wf_obj_offset(WfEngine* eng, uint32_t used, uint32_t ty, uint32_t req, uint32_t* sec_align)
+static inline __attribute__((always_inline)) uint32_t wf_obj_offset(WfEngine* eng, uint32_t used, uint32_t ty, uint32_t req,
+                                                                    uint32_t* sec_align)
 {
     uint32_t al = req > 16u ? req : 16u;
     if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)
@@ -1791,7 +1800,7 @@ static inline uint32_t wf_obj_offset(WfEngine* eng, uint32_t used, uint32_t ty, 
 
 // Moves the frame's next slot, just taken for a local that needs alignment al, down to a multiple of al when al is
 // above the 16 the frame keeps anyway, and has the function realign its frame to al (#5571).
-static inline void wf_local_align_slot(WfEngine* eng, uint32_t al)
+static inline __attribute__((always_inline)) void wf_local_align_slot(WfEngine* eng, uint32_t al)
 {
     if (BUSTER_UNLIKELY(al > 16u))
     {
@@ -3374,7 +3383,9 @@ static void wf_parse_struct_body_cold(
         uint32_t lead_align = 0u;
         if (BUSTER_UNLIKELY(wf_is_attr_tok(kinds[p])))
         {
-            wf_skip_attr_cold(eng, &p, limit, &lead_align);
+            uint32_t attr_lead = 0u;
+            wf_skip_attr_cold(eng, &p, limit, &attr_lead);
+            lead_align = attr_lead;
             if (lead_align > fr->max_align)
             {
                 fr->max_align = lead_align;
@@ -3933,11 +3944,14 @@ static void wf_parse_struct_body_cold(
                 {
                     falign = attr_fa;
                 }
-                eng->decl_req_align = member_req;
-                const uint32_t req_fa = wf_decl_req_align(eng, stored_ty, member_td);
-                if (req_fa > falign)
+                if (BUSTER_UNLIKELY((member_req | member_td) != 0u))
                 {
-                    falign = req_fa;
+                    eng->decl_req_align = member_req;
+                    const uint32_t req_fa = wf_decl_req_align(eng, stored_ty, member_td);
+                    if (req_fa > falign)
+                    {
+                        falign = req_fa;
+                    }
                 }
                 // `#pragma pack` caps a member's alignment, an explicitly requested one included, as clang does.
                 if (fr->pack != 0u && fr->pack < falign)
@@ -4055,10 +4069,11 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     eng->decl_is_packed = false;
     const uint32_t decl_tok = p;
     // The tag's attributes align the type, not the object the enclosing declaration declares (#5571).
-    const uint32_t saved_req = eng->decl_req_align;
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
     {
+        const uint32_t saved_req = eng->decl_req_align;
         wf_skip_attr_cold(eng, &p, limit, &attr_align);
+        eng->decl_req_align = saved_req;
     }
     uint32_t sid = 0u;
     bool tag_existed = false;
@@ -4071,9 +4086,10 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     }
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
     {
+        const uint32_t saved_req = eng->decl_req_align;
         wf_skip_attr_cold(eng, &p, limit, &attr_align);
+        eng->decl_req_align = saved_req;
     }
-    eng->decl_req_align = saved_req;
     const bool top_packed = eng->decl_is_packed;
     const bool has_body = p < limit && kinds[p] == WF_TOK_LBRACE;
     uint32_t body_tag_scope = 0u;
@@ -6979,21 +6995,22 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             const uint32_t rp = q > 0u ? q - 1u : q;
             uint32_t ty = 0u;
             uint32_t cn = 0u;
-            const uint32_t saved_td = eng->spec_td_align;
-            eng->spec_td_align = 0u;
+            // An aligned typedef's own alignment answers `_Alignof` (#5571). A declaration's consumer has read the
+            // typedef alignment of its own specifiers before any operand of its declarator is parsed.
+            if (is_align)
+            {
+                eng->spec_td_align = 0u;
+            }
             if (p + 1u < rp && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
             {
                 cn = wf_parse_type_name_cold(eng, p + 1u, q, &ty);
             }
-            // An aligned typedef's own alignment answers `_Alignof` (#5571).
-            const uint32_t name_td = eng->spec_td_align;
-            eng->spec_td_align = saved_td;
             if (cn == q && !(q < end && kinds[q] == WF_TOK_LBRACE))
             {
                 sz = is_align ? wf_type_align(eng, ty) : wf_type_byte_size_fast(eng, ty);
-                if (BUSTER_UNLIKELY(is_align && name_td > sz && (ty & BUSTER_WF_TY_PTR_MASK) == 0u))
+                if (BUSTER_UNLIKELY(is_align && eng->spec_td_align > sz && (ty & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
-                    sz = name_td;
+                    sz = eng->spec_td_align;
                 }
                 p = q;
             }
@@ -23454,7 +23471,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
                     }
                     slot_off = wf_frame_sub(eng, slot_sz);
-                    if (BUSTER_UNLIKELY(obj_req > 16u || is_st || is_arr))
+                    // Only a struct, a vector or an array of them can need more than 16 bytes of alignment by type.
+                    const uint32_t et = is_arr ? eng->arr_info[wf_ty_arr_id(var_ty)].elem_type : var_ty;
+                    if (BUSTER_UNLIKELY(obj_req > 16u || (et & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u))
                     {
                         const uint32_t tal = (is_st || is_arr) ? wf_type_align(eng, var_ty) : 0u;
                         wf_local_align_slot(eng, obj_req > tal ? obj_req : tal);
@@ -24848,7 +24867,8 @@ static WfBind wf_stmt_local_struct_alloc_cold(WfEngine* eng, uint32_t ty, uint32
         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
     }
     (void)wf_frame_sub(eng, total_sz < 8u ? 8u : total_sz);
-    wf_local_align_slot(eng, wf_type_align(eng, ty));
+    // wf_type_byte_size above has completed the struct, so its alignment is known.
+    wf_local_align_slot(eng, eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].align);
     const int32_t slot_off = eng->fn_next_slot;
     *out_bsz = st_bsz;
     *out_slot = slot_off;
@@ -25851,10 +25871,25 @@ static void wf_lower_function_body_trace_cold(WfEngine* eng, const WfTile* tile,
 // are flushed: the object is the same whatever the tile target. The FDE (wf_eh_frame_measure) takes the body's CFA
 // from [rbp] + 16. A variadic function, whose va_list reaches past the named arguments, is refused.
 BUSTER_WF_PRESERVE_COLD
-static void wf_realign_frame_cold(WfEngine* eng, uint32_t fn_start_lbl, uint32_t fn_end_lbl, uint32_t pushes, uint32_t frame)
+static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t prolog_sub, uint32_t fn_start_lbl, uint32_t fn_end_lbl,
+                                  uint32_t pushes, uint32_t below_rbp, uint32_t initial_frame)
 {
     const uint32_t align = eng->fn_local_align;
+    // The `sub rsp` becomes a 7-byte jump, so an unflushed prologue's keeps its imm32 form, as a flushed prologue's
+    // always does (UINT32_MAX: already in the text).
+    if (prolog_sub != UINT32_MAX && (int32_t)(eng->mops[prolog_sub] >> 32) < 256)
+    {
+        eng->mops[prolog_sub] = (eng->mops[prolog_sub] & UINT64_C(0xffffffff)) | ((uint64_t)UINT32_C(256) << 32);
+    }
+    // Only wf_bind_params_slow_cold binds stack arguments; the ordinary path sets the count to 0.
     const uint32_t stack_qwords = eng->fn_n_stack_params;
+    const uint32_t frame = below_rbp > initial_frame ? below_rbp : initial_frame;
+    // Cleared here rather than as each function starts, so that ordinary functions pay nothing for it.
+    eng->fn_local_align = 0u;
+    // The epilogue returns to the frame record the prologue pushed before it restores anything: mov rbp, [rbp].
+    memmove(eng->mops + epilogue_idx + 2u, eng->mops + epilogue_idx + 1u, (size_t)(2u + pushes) * sizeof(eng->mops[0]));
+    wf_store_mop32(eng, epilogue_idx + 1u, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), UINT32_C(0x006d8b48));
+    eng->mop_count += 1u;
     if (eng->fn_is_variadic)
     {
         wf_fail_cold(eng, "a local aligned above 16 bytes in a variadic function is not supported");
@@ -26230,8 +26265,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
 
     eng->fn_at_bloom = 0u;
     eng->fn_nat = 0u;
-    eng->fn_local_align = 0u;
-    eng->fn_n_stack_params = 0u;
     if (BUSTER_LIKELY(tile->has_amp && body_start + 2u < body_end))
     {
         const uint32_t s = body_start + 1u;
@@ -26283,6 +26316,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
 
     if (BUSTER_LIKELY(nparams <= 6u && !has_special_params))
     {
+        eng->fn_n_stack_params = 0u;
         const uint32_t* const param_ids = eng->cur_param_ids;
         const uint32_t* const param_types = eng->cur_param_types;
         WfBind* const restrict binds = eng->binds;
@@ -26396,12 +26430,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         eng->mops[sub_rsp_idx] = wf_prolog_mops[0][3] | ((uint64_t)(uint32_t)patched_sub << 32);
         _mm512_mask_storeu_epi64((void*)(eng->mops + (sub_rsp_idx - ep_used_callee)), drop_mask, _mm512_setzero_si512());
         ep_callee = assigned;
-        if (BUSTER_UNLIKELY(eng->fn_local_align != 0u && patched_sub < 256))
-        {
-            // A realigned function's `sub rsp` becomes a 7-byte jump: keep it in its imm32 form, as a flushed
-            // prologue's always is (wf_realign_frame_cold).
-            eng->mops[sub_rsp_idx] = wf_prolog_mops[0][3] | ((uint64_t)UINT32_C(256) << 32);
-        }
     }
     else
     {
@@ -26434,14 +26462,9 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->mop_count = emc + 3u + ep_callee;
     if (BUSTER_UNLIKELY(eng->fn_local_align != 0u))
     {
-        // A realigned frame returns to the frame record the prologue pushed before it restores anything (#5571):
-        // mov rbp, [rbp].
-        memmove(eng->mops + emc + 2u, eng->mops + emc + 1u, (size_t)(2u + ep_callee) * sizeof(eng->mops[0]));
-        wf_store_mop32(eng, emc + 1u, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), UINT32_C(0x006d8b48));
-        eng->mop_count += 1u;
-        const int32_t init_end = initial_stack + (int32_t)(ep_used_callee * 8u);
-        const int32_t frame = total_below_rbp > init_end ? total_below_rbp : init_end;
-        wf_realign_frame_cold(eng, fn_start_lbl, fn_end_lbl, ep_callee, (uint32_t)frame);
+        const uint32_t prolog_sub = (eng->flush_gen == fn_gen && sub_rsp_idx < emc) ? sub_rsp_idx : UINT32_MAX;
+        wf_realign_frame_cold(eng, emc, prolog_sub, fn_start_lbl, fn_end_lbl, ep_callee, (uint32_t)total_below_rbp,
+                              (uint32_t)initial_stack + ep_used_callee * 8u);
     }
 
 #if BUSTER_WF_ENABLE_TRACE

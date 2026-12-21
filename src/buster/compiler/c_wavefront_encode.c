@@ -1948,6 +1948,28 @@ static void wf_eh_mark_aliases(WfEngine* eng)
     }
 }
 
+// Marks each realigned function of the compacted list (bit 23) and returns the bytes their longer records add, in a
+// pass of its own so that a unit without them pays nothing in the scan above (#5571).
+__attribute__((noinline, cold, section(".text.wf_eh")))
+static uint32_t wf_eh_mark_realigned(WfEngine* eng, uint32_t* list, uint32_t count)
+{
+    uint32_t extra = 0u;
+    const uint8_t* const syms = (const uint8_t*)eng->syms;
+    for (uint32_t fi = 0u; fi < count; fi += 1u)
+    {
+        const uint32_t entry = list[fi];
+        const uint32_t assigned = entry >> 20u;
+        uint32_t value = 0u;
+        memcpy(&value, syms + (entry & 0xfffffu) + 4u, sizeof(value));
+        if (wf_eh_realigned(eng->text + value, assigned) != 0u)
+        {
+            list[fi] = entry | (1u << 23u);
+            extra += (uint32_t)wf_eh_fde_realign_size[assigned] - (uint32_t)wf_eh_fde_size[assigned];
+        }
+    }
+    return extra;
+}
+
 __attribute__((noinline, cold, section(".text.wf_eh")))
 static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* count_out)
 {
@@ -1962,7 +1984,6 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
     uint32_t* out = remap;
     const uint8_t* const text = eng->text;
     const __m128i pattern = *(const volatile __m128i*)wf_eh_prologue_pattern;
-    const bool realign_any = eng->realign_fn_count != 0u;
     // Compact the function list into the front of sym_remap: offset | (assigned << 20). Offsets are 16-byte
     // aligned and below 2^20 (BUSTER_WF_MAX_SYMS is 65536). Each write lands at count <= i - 1, behind the current
     // alias marker read, so alias markers for unvisited symbols stay intact.
@@ -1980,9 +2001,8 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
                 uint32_t value = 0u;
                 memcpy(&value, syms + so + 4u, sizeof(value));
                 const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern);
-                const uint32_t realign = realign_any ? wf_eh_realigned(text + value, assigned) : 0u;
-                total += realign != 0u ? wf_eh_fde_realign_size[assigned] : wf_eh_fde_size[assigned];
-                *out = so | (assigned << 20u) | (realign << 23u);
+                total += wf_eh_fde_size[assigned];
+                *out = so | (assigned << 20u);
                 out += 1;
             }
         }
@@ -2001,9 +2021,8 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
                 uint32_t value = 0u;
                 memcpy(&value, syms + so + 4u, sizeof(value));
                 const uint32_t assigned = wf_eh_prologue_assigned(text + value, size, &all_valid, pattern);
-                const uint32_t realign = realign_any ? wf_eh_realigned(text + value, assigned) : 0u;
-                total += realign != 0u ? wf_eh_fde_realign_size[assigned] : wf_eh_fde_size[assigned];
-                *out = so | (assigned << 20u) | (realign << 23u);
+                total += wf_eh_fde_size[assigned];
+                *out = so | (assigned << 20u);
                 out += 1;
             }
         }
@@ -2014,6 +2033,10 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
         ok = false;
     }
     const uint32_t count = (uint32_t)(out - remap);
+    if (BUSTER_UNLIKELY(eng->realign_fn_count != 0u))
+    {
+        total += wf_eh_mark_realigned(eng, remap, count);
+    }
     *total_out = count != 0u ? total : 0u;
     *count_out = count;
     return ok;
