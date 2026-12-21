@@ -32,8 +32,8 @@
 
 #define BUSTER_WF_T1_MAX_LOOPS 2048u
 #define BUSTER_WF_T1_MAX_CHAIN 32u
-#define BUSTER_WF_T1_MAX_DEPTH 48u
 #define BUSTER_WF_T1_MAX_LEAVES 64u
+#define BUSTER_WF_T1_DERIV_STACK 256u
 
 enum WfT1Shape
 {
@@ -67,6 +67,7 @@ enum WfT1DerivKind
     WF_T1_D_CONST = 1,
     WF_T1_D_SYMBOLIC = 2,
     WF_T1_D_UNKNOWN = 3,
+    WF_T1_D_PENDING = 4,
 };
 
 typedef struct WfT1Deriv WfT1Deriv;
@@ -540,117 +541,219 @@ static uint32_t wf_t1_phi_init(const WfT1Ctx* cx, uint32_t loop, uint32_t phi)
     return init;
 }
 
-static WfT1Deriv wf_t1_deriv(WfT1Ctx* cx, uint32_t v, uint32_t depth)
+// The derivative of a value already known without evaluating it: UNKNOWN for no value, ZERO outside the outer loop,
+// the memo once evaluated in this generation (UNKNOWN while it is still pending, which is a cycle).
+static bool wf_t1_deriv_known(const WfT1Ctx* cx, uint32_t v, WfT1Deriv* out)
 {
-    const WfOptFunc* const fn = cx->fn;
-    WfT1Deriv r = wf_t1_d(WF_T1_D_UNKNOWN, 0);
-    if (v >= fn->inst_count || depth > BUSTER_WF_T1_MAX_DEPTH)
+    bool known = true;
+    if (v >= cx->fn->inst_count)
     {
-        r = wf_t1_d(WF_T1_D_UNKNOWN, 0);
+        *out = wf_t1_d(WF_T1_D_UNKNOWN, 0);
     }
     else if (!wf_t1_val_in_loop(cx, cx->outer, v))
     {
-        r = wf_t1_d(WF_T1_D_ZERO, 0);
+        *out = wf_t1_d(WF_T1_D_ZERO, 0);
     }
     else if (cx->deriv_gen[v] == cx->gen)
     {
-        r = cx->deriv[v];
+        *out = cx->deriv[v].kind == WF_T1_D_PENDING ? wf_t1_d(WF_T1_D_UNKNOWN, 0) : cx->deriv[v];
     }
     else
     {
-        const WfOptInst* const in = &fn->insts[v];
-        const uint32_t bb = cx->inst_bb[v];
-        int64_t k = 0;
-        switch (in->op)
+        known = false;
+    }
+    return known;
+}
+
+static WfT1Deriv wf_t1_deriv_of(const WfT1Ctx* cx, uint32_t v)
+{
+    WfT1Deriv d = wf_t1_d(WF_T1_D_UNKNOWN, 0);
+    (void)wf_t1_deriv_known(cx, v, &d);
+    return d;
+}
+
+// The values the derivative of v is computed from (at most two).
+static uint32_t wf_t1_deriv_deps(const WfT1Ctx* cx, uint32_t v, uint32_t* deps)
+{
+    const WfOptFunc* const fn = cx->fn;
+    const WfOptInst* const in = &fn->insts[v];
+    uint32_t n = 0u;
+    switch (in->op)
+    {
+        case WF_IR_OP_PHI2:
         {
-            case WF_IR_OP_ICONST:
-                r = wf_t1_d(WF_T1_D_ZERO, 0);
-                break;
-            case WF_IR_OP_PHI2:
+            const uint32_t lh = cx->loop_of_header[cx->inst_bb[v]];
+            if (lh != UINT32_MAX && lh != cx->outer && cx->loops[lh].parent == cx->outer)
             {
-                const uint32_t lh = cx->loop_of_header[bb];
-                if (lh == cx->outer)
+                const uint32_t step = wf_t1_iv_step(cx, lh, v);
+                const uint32_t init = wf_t1_phi_init(cx, lh, v);
+                if (step != BUSTER_WF_IR_VAL_NONE && init != BUSTER_WF_IR_VAL_NONE)
                 {
-                    const uint32_t step = wf_t1_iv_step(cx, cx->outer, v);
-                    if (step != BUSTER_WF_IR_VAL_NONE && wf_t1_iconst(fn, step, &k))
-                    {
-                        const uint32_t init = wf_t1_phi_init(cx, cx->outer, v);
-                        const uint32_t latch_val = fn->insts[v].op0 == init ? fn->insts[v].op1 : fn->insts[v].op0;
-                        const bool down = latch_val < fn->inst_count && fn->insts[latch_val].op == WF_IR_OP_SUB;
-                        r = wf_t1_d(WF_T1_D_CONST, down ? -k : k);
-                    }
+                    deps[n++] = step;
+                    deps[n++] = init;
                 }
-                else if (lh != UINT32_MAX && cx->loops[lh].parent == cx->outer)
-                {
-                    // An induction phi of a loop directly inside the outer one: at a fixed count of its own
-                    // iterations it moves with the outer index as its start does, when its step is invariant there.
-                    const uint32_t step = wf_t1_iv_step(cx, lh, v);
-                    const uint32_t init = wf_t1_phi_init(cx, lh, v);
-                    if (step != BUSTER_WF_IR_VAL_NONE && init != BUSTER_WF_IR_VAL_NONE &&
-                        wf_t1_deriv(cx, step, depth + 1u).kind == WF_T1_D_ZERO)
-                    {
-                        r = wf_t1_deriv(cx, init, depth + 1u);
-                    }
-                }
-                break;
             }
-            case WF_IR_OP_ADD:
-            case WF_IR_OP_SUB:
-            case WF_IR_OP_PTRADD:
-                r = wf_t1_d_add(wf_t1_deriv(cx, in->op0, depth + 1u), wf_t1_deriv(cx, in->op1, depth + 1u),
-                                in->op == WF_IR_OP_SUB);
-                break;
-            case WF_IR_OP_MUL:
-            {
-                const WfT1Deriv a = wf_t1_deriv(cx, in->op0, depth + 1u);
-                const WfT1Deriv b = wf_t1_deriv(cx, in->op1, depth + 1u);
-                if (a.kind == WF_T1_D_ZERO && b.kind == WF_T1_D_ZERO)
-                {
-                    r = wf_t1_d(WF_T1_D_ZERO, 0);
-                }
-                else if (a.kind == WF_T1_D_UNKNOWN || b.kind == WF_T1_D_UNKNOWN)
-                {
-                    r = wf_t1_d(WF_T1_D_UNKNOWN, 0);
-                }
-                else if (b.kind == WF_T1_D_ZERO && wf_t1_iconst(fn, in->op1, &k))
-                {
-                    r = a.kind == WF_T1_D_CONST ? wf_t1_d(WF_T1_D_CONST, a.c * k) : a;
-                }
-                else if (a.kind == WF_T1_D_ZERO && wf_t1_iconst(fn, in->op0, &k))
-                {
-                    r = b.kind == WF_T1_D_CONST ? wf_t1_d(WF_T1_D_CONST, b.c * k) : b;
-                }
-                else if (a.kind == WF_T1_D_ZERO || b.kind == WF_T1_D_ZERO)
-                {
-                    r = wf_t1_d(WF_T1_D_SYMBOLIC, 0);
-                }
-                break;
-            }
-            case WF_IR_OP_SHL:
-            {
-                const WfT1Deriv a = wf_t1_deriv(cx, in->op0, depth + 1u);
-                if (wf_t1_iconst(fn, in->op1, &k) && k >= 0 && k < 32)
-                {
-                    r = a.kind == WF_T1_D_CONST ? wf_t1_d(WF_T1_D_CONST, a.c * ((int64_t)1 << k)) : a;
-                }
-                else if (a.kind == WF_T1_D_ZERO && wf_t1_deriv(cx, in->op1, depth + 1u).kind == WF_T1_D_ZERO)
-                {
-                    r = wf_t1_d(WF_T1_D_ZERO, 0);
-                }
-                break;
-            }
-            case WF_IR_OP_SEXT:
-            case WF_IR_OP_ZEXT:
-            case WF_IR_OP_TRUNC:
-            case WF_IR_OP_BITCAST:
-                r = wf_t1_deriv(cx, in->op0, depth + 1u);
-                break;
-            default:
-                r = wf_t1_d(WF_T1_D_UNKNOWN, 0);
-                break;
+            break;
         }
-        cx->deriv[v] = r;
+        case WF_IR_OP_ADD:
+        case WF_IR_OP_SUB:
+        case WF_IR_OP_PTRADD:
+        case WF_IR_OP_MUL:
+        case WF_IR_OP_SHL:
+            deps[n++] = in->op0;
+            deps[n++] = in->op1;
+            break;
+        case WF_IR_OP_SEXT:
+        case WF_IR_OP_ZEXT:
+        case WF_IR_OP_TRUNC:
+        case WF_IR_OP_BITCAST:
+            deps[n++] = in->op0;
+            break;
+        default:
+            break;
+    }
+    return n;
+}
+
+// The derivative of v from its dependencies' (already evaluated, or UNKNOWN).
+static WfT1Deriv wf_t1_deriv_node(const WfT1Ctx* cx, uint32_t v)
+{
+    const WfOptFunc* const fn = cx->fn;
+    const WfOptInst* const in = &fn->insts[v];
+    WfT1Deriv r = wf_t1_d(WF_T1_D_UNKNOWN, 0);
+    int64_t k = 0;
+    switch (in->op)
+    {
+        case WF_IR_OP_ICONST:
+            r = wf_t1_d(WF_T1_D_ZERO, 0);
+            break;
+        case WF_IR_OP_PHI2:
+        {
+            const uint32_t lh = cx->loop_of_header[cx->inst_bb[v]];
+            if (lh == cx->outer)
+            {
+                const uint32_t step = wf_t1_iv_step(cx, cx->outer, v);
+                if (step != BUSTER_WF_IR_VAL_NONE && wf_t1_iconst(fn, step, &k))
+                {
+                    const uint32_t init = wf_t1_phi_init(cx, cx->outer, v);
+                    const uint32_t latch_val = in->op0 == init ? in->op1 : in->op0;
+                    const bool down = latch_val < fn->inst_count && fn->insts[latch_val].op == WF_IR_OP_SUB;
+                    r = wf_t1_d(WF_T1_D_CONST, down ? -k : k);
+                }
+            }
+            else
+            {
+                // An induction phi of a loop directly inside the outer one: at a fixed count of its own iterations it
+                // moves with the outer index as its start does, when its step is invariant there.
+                uint32_t deps[2];
+                if (wf_t1_deriv_deps(cx, v, deps) == 2u && wf_t1_deriv_of(cx, deps[0]).kind == WF_T1_D_ZERO)
+                {
+                    r = wf_t1_deriv_of(cx, deps[1]);
+                }
+            }
+            break;
+        }
+        case WF_IR_OP_ADD:
+        case WF_IR_OP_SUB:
+        case WF_IR_OP_PTRADD:
+            r = wf_t1_d_add(wf_t1_deriv_of(cx, in->op0), wf_t1_deriv_of(cx, in->op1), in->op == WF_IR_OP_SUB);
+            break;
+        case WF_IR_OP_MUL:
+        {
+            const WfT1Deriv a = wf_t1_deriv_of(cx, in->op0);
+            const WfT1Deriv b = wf_t1_deriv_of(cx, in->op1);
+            if (a.kind == WF_T1_D_ZERO && b.kind == WF_T1_D_ZERO)
+            {
+                r = wf_t1_d(WF_T1_D_ZERO, 0);
+            }
+            else if (a.kind == WF_T1_D_UNKNOWN || b.kind == WF_T1_D_UNKNOWN)
+            {
+                r = wf_t1_d(WF_T1_D_UNKNOWN, 0);
+            }
+            else if (b.kind == WF_T1_D_ZERO && wf_t1_iconst(fn, in->op1, &k))
+            {
+                r = a.kind == WF_T1_D_CONST ? wf_t1_d(WF_T1_D_CONST, a.c * k) : a;
+            }
+            else if (a.kind == WF_T1_D_ZERO && wf_t1_iconst(fn, in->op0, &k))
+            {
+                r = b.kind == WF_T1_D_CONST ? wf_t1_d(WF_T1_D_CONST, b.c * k) : b;
+            }
+            else if (a.kind == WF_T1_D_ZERO || b.kind == WF_T1_D_ZERO)
+            {
+                r = wf_t1_d(WF_T1_D_SYMBOLIC, 0);
+            }
+            break;
+        }
+        case WF_IR_OP_SHL:
+        {
+            const WfT1Deriv a = wf_t1_deriv_of(cx, in->op0);
+            if (wf_t1_iconst(fn, in->op1, &k) && k >= 0 && k < 32)
+            {
+                r = a.kind == WF_T1_D_CONST ? wf_t1_d(WF_T1_D_CONST, a.c * ((int64_t)1 << k)) : a;
+            }
+            else if (a.kind == WF_T1_D_ZERO && wf_t1_deriv_of(cx, in->op1).kind == WF_T1_D_ZERO)
+            {
+                r = wf_t1_d(WF_T1_D_ZERO, 0);
+            }
+            break;
+        }
+        case WF_IR_OP_SEXT:
+        case WF_IR_OP_ZEXT:
+        case WF_IR_OP_TRUNC:
+        case WF_IR_OP_BITCAST:
+            r = wf_t1_deriv_of(cx, in->op0);
+            break;
+        default:
+            break;
+    }
+    return r;
+}
+
+// Evaluates the derivative of v depth-first on an explicit stack (the engine has no recursion): a node is computed
+// once every dependency is evaluated; a dependency still pending is a cycle and reads as UNKNOWN, and a dependency
+// past the stack's capacity makes its dependent UNKNOWN.
+static WfT1Deriv wf_t1_deriv(WfT1Ctx* cx, uint32_t v)
+{
+    WfT1Deriv r = wf_t1_d(WF_T1_D_UNKNOWN, 0);
+    if (!wf_t1_deriv_known(cx, v, &r))
+    {
+        uint32_t stack[BUSTER_WF_T1_DERIV_STACK];
+        uint32_t sp = 0u;
+        stack[sp++] = v;
+        cx->deriv[v].kind = WF_T1_D_PENDING;
         cx->deriv_gen[v] = cx->gen;
+        while (sp != 0u)
+        {
+            const uint32_t x = stack[sp - 1u];
+            uint32_t deps[2];
+            const uint32_t nd = wf_t1_deriv_deps(cx, x, deps);
+            bool pushed = false;
+            bool overflow = false;
+            for (uint32_t i = 0u; i < nd; i += 1u)
+            {
+                WfT1Deriv known;
+                if (!wf_t1_deriv_known(cx, deps[i], &known))
+                {
+                    if (sp < BUSTER_WF_T1_DERIV_STACK)
+                    {
+                        stack[sp++] = deps[i];
+                        cx->deriv[deps[i]].kind = WF_T1_D_PENDING;
+                        cx->deriv_gen[deps[i]] = cx->gen;
+                        pushed = true;
+                    }
+                    else
+                    {
+                        overflow = true;
+                    }
+                }
+            }
+            if (!pushed)
+            {
+                cx->deriv[x] = overflow ? wf_t1_d(WF_T1_D_UNKNOWN, 0) : wf_t1_deriv_node(cx, x);
+                sp -= 1u;
+            }
+        }
+        r = cx->deriv[v];
     }
     return r;
 }
@@ -811,62 +914,104 @@ static void wf_t1_clear_uses(WfT1Ctx* cx, uint32_t loop)
     }
 }
 
-// Structural equality of two address expressions made of pure integer/pointer operations.
-static bool wf_t1_same_expr(const WfOptFunc* fn, uint32_t a, uint32_t b, uint32_t depth)
+// Structural equality of two address expressions made of pure integer/pointer operations, compared pair by pair on
+// an explicit stack (no recursion); a pair past the stack's capacity reads as different.
+static bool wf_t1_same_expr(const WfOptFunc* fn, uint32_t a, uint32_t b)
 {
-    bool same = a == b;
-    if (!same && a < fn->inst_count && b < fn->inst_count && depth < BUSTER_WF_T1_MAX_DEPTH)
+    uint32_t sa[BUSTER_WF_T1_MAX_LEAVES];
+    uint32_t sb[BUSTER_WF_T1_MAX_LEAVES];
+    uint32_t sp = 0u;
+    bool same = true;
+    sa[sp] = a;
+    sb[sp] = b;
+    sp += 1u;
+    while (sp != 0u && same)
     {
-        const WfOptInst* const x = &fn->insts[a];
-        const WfOptInst* const y = &fn->insts[b];
-        if (x->op == y->op && x->ty == y->ty)
+        sp -= 1u;
+        const uint32_t x = sa[sp];
+        const uint32_t y = sb[sp];
+        if (x != y)
         {
-            switch (x->op)
+            same = false;
+            if (x < fn->inst_count && y < fn->inst_count && fn->insts[x].op == fn->insts[y].op &&
+                fn->insts[x].ty == fn->insts[y].ty)
             {
-                case WF_IR_OP_ICONST:
-                case WF_IR_OP_SYMADDR:
-                    same = fn->aux[a].imm_u64 == fn->aux[b].imm_u64 && fn->aux[a].alias_id == fn->aux[b].alias_id;
-                    break;
-                case WF_IR_OP_ADD:
-                case WF_IR_OP_SUB:
-                case WF_IR_OP_MUL:
-                case WF_IR_OP_SHL:
-                case WF_IR_OP_PTRADD:
-                    same = wf_t1_same_expr(fn, x->op0, y->op0, depth + 1u) && wf_t1_same_expr(fn, x->op1, y->op1, depth + 1u);
-                    break;
-                case WF_IR_OP_SEXT:
-                case WF_IR_OP_ZEXT:
-                case WF_IR_OP_TRUNC:
-                    same = wf_t1_same_expr(fn, x->op0, y->op0, depth + 1u);
-                    break;
-                default:
-                    break;
+                const WfOptInst* const ix = &fn->insts[x];
+                const WfOptInst* const iy = &fn->insts[y];
+                switch (ix->op)
+                {
+                    case WF_IR_OP_ICONST:
+                    case WF_IR_OP_SYMADDR:
+                        same = fn->aux[x].imm_u64 == fn->aux[y].imm_u64 && fn->aux[x].alias_id == fn->aux[y].alias_id;
+                        break;
+                    case WF_IR_OP_ADD:
+                    case WF_IR_OP_SUB:
+                    case WF_IR_OP_MUL:
+                    case WF_IR_OP_SHL:
+                    case WF_IR_OP_PTRADD:
+                        if (sp + 2u <= BUSTER_WF_T1_MAX_LEAVES)
+                        {
+                            sa[sp] = ix->op0;
+                            sb[sp] = iy->op0;
+                            sa[sp + 1u] = ix->op1;
+                            sb[sp + 1u] = iy->op1;
+                            sp += 2u;
+                            same = true;
+                        }
+                        break;
+                    case WF_IR_OP_SEXT:
+                    case WF_IR_OP_ZEXT:
+                    case WF_IR_OP_TRUNC:
+                        if (sp < BUSTER_WF_T1_MAX_LEAVES)
+                        {
+                            sa[sp] = ix->op0;
+                            sb[sp] = iy->op0;
+                            sp += 1u;
+                            same = true;
+                        }
+                        break;
+                    default:
+                        break;
+                }
             }
         }
     }
     return same;
 }
 
-// Invariance in the inner loop of a pure address expression (its leaves are defined outside the loop).
-static bool wf_t1_invariant(const WfT1Ctx* cx, uint32_t v, uint32_t depth)
+// Invariance in the inner loop of a pure address expression (its leaves are defined outside the loop), walked on an
+// explicit stack (no recursion); an expression past the stack's capacity reads as variant.
+static bool wf_t1_invariant(const WfT1Ctx* cx, uint32_t v)
 {
     const WfOptFunc* const fn = cx->fn;
-    bool inv = false;
-    if (v < fn->inst_count && depth < BUSTER_WF_T1_MAX_DEPTH)
+    uint32_t stack[BUSTER_WF_T1_MAX_LEAVES];
+    uint32_t sp = 0u;
+    bool inv = true;
+    stack[sp++] = v;
+    while (sp != 0u && inv)
     {
-        const WfOptInst* const in = &fn->insts[v];
-        if (!wf_t1_val_in_loop(cx, cx->inner, v) || in->op == WF_IR_OP_ICONST || in->op == WF_IR_OP_SYMADDR)
+        const uint32_t x = stack[--sp];
+        inv = false;
+        if (x < fn->inst_count)
         {
-            inv = true;
-        }
-        else if (in->op == WF_IR_OP_ADD || in->op == WF_IR_OP_SUB || in->op == WF_IR_OP_MUL ||
-                 in->op == WF_IR_OP_SHL || in->op == WF_IR_OP_PTRADD)
-        {
-            inv = wf_t1_invariant(cx, in->op0, depth + 1u) && wf_t1_invariant(cx, in->op1, depth + 1u);
-        }
-        else if (in->op == WF_IR_OP_SEXT || in->op == WF_IR_OP_ZEXT || in->op == WF_IR_OP_TRUNC)
-        {
-            inv = wf_t1_invariant(cx, in->op0, depth + 1u);
+            const WfOptInst* const in = &fn->insts[x];
+            if (!wf_t1_val_in_loop(cx, cx->inner, x) || in->op == WF_IR_OP_ICONST || in->op == WF_IR_OP_SYMADDR)
+            {
+                inv = true;
+            }
+            else if ((in->op == WF_IR_OP_ADD || in->op == WF_IR_OP_SUB || in->op == WF_IR_OP_MUL ||
+                      in->op == WF_IR_OP_SHL || in->op == WF_IR_OP_PTRADD) && sp + 2u <= BUSTER_WF_T1_MAX_LEAVES)
+            {
+                stack[sp++] = in->op0;
+                stack[sp++] = in->op1;
+                inv = true;
+            }
+            else if ((in->op == WF_IR_OP_SEXT || in->op == WF_IR_OP_ZEXT || in->op == WF_IR_OP_TRUNC) &&
+                     sp < BUSTER_WF_T1_MAX_LEAVES)
+            {
+                stack[sp++] = in->op0;
+                inv = true;
+            }
         }
     }
     return inv;
@@ -921,9 +1066,9 @@ static bool wf_t1_trip_count_uniform(WfT1Ctx* cx)
                 {
                     const uint32_t init = wf_t1_phi_init(cx, cx->inner, iv);
                     const uint32_t step = wf_t1_iv_step(cx, cx->inner, iv);
-                    const WfT1Deriv di = wf_t1_deriv(cx, init, 0u);
-                    const WfT1Deriv db = wf_t1_deriv(cx, bound, 0u);
-                    const WfT1Deriv ds = wf_t1_deriv(cx, step, 0u);
+                    const WfT1Deriv di = wf_t1_deriv(cx, init);
+                    const WfT1Deriv db = wf_t1_deriv(cx, bound);
+                    const WfT1Deriv ds = wf_t1_deriv(cx, step);
                     uniform = init != BUSTER_WF_IR_VAL_NONE && ds.kind == WF_T1_D_ZERO &&
                               (di.kind == WF_T1_D_ZERO || di.kind == WF_T1_D_CONST) && di.kind == db.kind && di.c == db.c;
                 }
@@ -968,14 +1113,14 @@ static bool wf_t1_operands_unit(WfT1Ctx* cx, const uint32_t* chain, uint32_t len
     while (wn != 0u && unit)
     {
         const uint32_t v = work[--wn];
-        const WfT1Deriv d = wf_t1_deriv(cx, v, 0u);
+        const WfT1Deriv d = wf_t1_deriv(cx, v);
         if (d.kind == WF_T1_D_ZERO)
         {
             // Invariant across the outer loop: a broadcast operand.
         }
         else if (v < fn->inst_count && fn->insts[v].op == WF_IR_OP_LOAD)
         {
-            const WfT1Deriv da = wf_t1_deriv(cx, fn->insts[v].op0, 0u);
+            const WfT1Deriv da = wf_t1_deriv(cx, fn->insts[v].op0);
             // The same element for every lane (a broadcast) or the next element for the next lane.
             unit = da.kind == WF_T1_D_ZERO || (da.kind == WF_T1_D_CONST && da.c == (int64_t)wf_ir_type_bytes(fn->insts[v].ty));
         }
@@ -1071,7 +1216,7 @@ static uint32_t wf_t1_classify(WfT1Ctx* cx, const uint32_t* chain, uint32_t len,
         else
         {
             const uint8_t ty = cx->fn->insts[chain[0]].ty;
-            const WfT1Deriv dr = wf_t1_deriv(cx, result_addr, 0u);
+            const WfT1Deriv dr = wf_t1_deriv(cx, result_addr);
             const bool result_unit = result_addr != BUSTER_WF_IR_VAL_NONE && dr.kind == WF_T1_D_CONST &&
                                      dr.c == (int64_t)wf_ir_type_bytes(ty);
             if (!result_unit || !wf_t1_operands_unit(cx, chain, len, start))
@@ -1162,7 +1307,7 @@ static void wf_t1_scan_innermost(WfT1Ctx* cx, WfT1Census* cen, uint32_t loop)
             {
                 const WfOptInst* const st = &fn->insts[blk->inst_off + i];
                 if (st->op == WF_IR_OP_STORE && st->op1 < fn->inst_count && wf_t1_is_fp(fn->insts[st->op1].ty) &&
-                    (st->flags & BUSTER_WF_IR_F_VOLATILE) == 0u && wf_t1_invariant(cx, st->op0, 0u))
+                    (st->flags & BUSTER_WF_IR_F_VOLATILE) == 0u && wf_t1_invariant(cx, st->op0))
                 {
                     // Find the load the chain starts from: the deepest accumulator operand.
                     uint32_t cur = st->op1;
@@ -1171,12 +1316,12 @@ static void wf_t1_scan_innermost(WfT1Ctx* cx, WfT1Census* cen, uint32_t loop)
                                              start == BUSTER_WF_IR_VAL_NONE; step += 1u)
                     {
                         const WfOptInst* const ci = &fn->insts[cur];
-                        if (ci->op == WF_IR_OP_LOAD && wf_t1_same_expr(fn, ci->op0, st->op0, 0u))
+                        if (ci->op == WF_IR_OP_LOAD && wf_t1_same_expr(fn, ci->op0, st->op0))
                         {
                             start = cur;
                         }
                         else if (ci->op == WF_IR_OP_FADD && ci->op1 < fn->inst_count &&
-                                 fn->insts[ci->op1].op == WF_IR_OP_LOAD && wf_t1_same_expr(fn, fn->insts[ci->op1].op0, st->op0, 0u))
+                                 fn->insts[ci->op1].op == WF_IR_OP_LOAD && wf_t1_same_expr(fn, fn->insts[ci->op1].op0, st->op0))
                         {
                             cur = ci->op1;
                         }
