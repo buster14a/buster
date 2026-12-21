@@ -2614,12 +2614,37 @@ static uint32_t wf_sink_lower_init_elem(WfB1SinkCtx* sink, uint32_t ptr, uint32_
 }
 
 BUSTER_WF_OPT_B1_OS
+// A local declaration with `__attribute__((cleanup(fn)))` (#5572): the IR builder has no scope-exit calls, so the
+// function is refused and lowered by the -O0 path, which has them.
+static bool wf_sink_decl_has_cleanup(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p,
+                                     uint32_t body_end)
+{
+    bool found = false;
+    bool in_attr = false;
+    while (p < body_end && kinds[p] != WF_TOK_SEMI && !found)
+    {
+        in_attr = in_attr || kinds[p] == WF_TOK_KW_ATTRIBUTE;
+        if (in_attr && kinds[p] == WF_TOK_IDENT)
+        {
+            const uint32_t len = eng->ident_str_len[datas[p]];
+            const uint8_t* const s = wf_ident_ptr(eng, datas[p]);
+            found = (len == 7u && memcmp(s, "cleanup", 7u) == 0) || (len == 11u && memcmp(s, "__cleanup__", 11u) == 0);
+        }
+        p += 1u;
+    }
+    return found;
+}
+
 static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, bool for_init)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t* const datas = eng->tok_data;
+    if (BUSTER_UNLIKELY(wf_sink_decl_has_cleanup(eng, kinds, datas, p, body_end)))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "cleanup attribute");
+    }
     const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end, &sink->structured);
 
     if (ds.seen && wf_b1_ok(fc))

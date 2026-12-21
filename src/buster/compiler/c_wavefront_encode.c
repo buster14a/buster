@@ -2089,6 +2089,7 @@ struct WfExtraLayout
     uint32_t names_size;
     uint32_t region_size;
     uint32_t sh_count;
+    uint32_t max_align;
     WfExtraSec secs[BUSTER_WF_MAX_EXTRA_SECS];
     WfExtraObj objs[BUSTER_WF_MAX_SEC_OBJS];
 };
@@ -2228,11 +2229,13 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
     uint32_t region = 0u;
     uint32_t names = 0u;
     uint32_t shn = 0u;
+    uint32_t max_align = 8u;
     for (uint32_t i = 0u; i < xl->sec_count; i += 1u)
     {
         WfExtraSec* const s = &xl->secs[i];
         s->sh = shn++;
         s->sh_rel = s->nrel != 0u ? shn++ : 0u;
+        max_align = s->align > max_align ? s->align : max_align;
         const uint32_t base_len = s->kind >= BUSTER_WF_EXTRA_INIT ? 11u + (s->prio != BUSTER_WF_INIT_PRIO_NONE ? 6u : 0u)
                                                                  : eng->ident_str_len[s->name_id];
         region = (region + s->align - 1u) & ~(s->align - 1u);
@@ -2246,6 +2249,7 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
     xl->region_size = region;
     xl->names_size = names;
     xl->sh_count = shn;
+    xl->max_align = max_align;
     return xl->sec_count != 0u;
 }
 
@@ -2567,7 +2571,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t eh_frame_slack = eh_layout.fdes != 0u ? BUSTER_WF_EH_FDE_SLACK : 0u;
         eh_layout.rela_off = (eh_layout.frame_off + eh_layout.frame_size + eh_frame_slack + 7u) & ~7u;
         eh_layout.rela_size = eh_layout.fdes * (uint32_t)sizeof(Elf64_Rela);
-        const uint32_t extra_off = (eh_layout.rela_off + eh_layout.rela_size + 15u) & ~15u;
+        const uint32_t extra_align = xl != NULL ? xl->max_align : 8u;
+        const uint32_t extra_off = (eh_layout.rela_off + eh_layout.rela_size + extra_align - 1u) & ~(extra_align - 1u);
         const uint32_t extra_size = xl != NULL ? xl->region_size : 0u;
         const uint32_t symtab_off = (extra_off + extra_size + 7u) & ~7u;
         const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);

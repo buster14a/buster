@@ -1827,7 +1827,6 @@ struct WfSymAlias
 #define BUSTER_WF_MAX_INIT_FNS 64u
 #define BUSTER_WF_MAX_SEC_OBJS 256u
 #define BUSTER_WF_MAX_CLEANUPS 32u
-#define BUSTER_WF_MAX_CLEANUP_GOTOS 64u
 
 typedef struct WfInitFn WfInitFn;
 struct WfInitFn
@@ -1847,21 +1846,15 @@ struct WfSecObj
     uint32_t by_sym;
 };
 
-// A variable with `cleanup(fn)`: its frame slot, the function and the brace depth of the block that declared it.
+// A variable with `cleanup(fn)`: its frame slot, the function, the brace depth of the block that declared it and the
+// declaration's token.
 typedef struct WfCleanup WfCleanup;
 struct WfCleanup
 {
     int32_t slot_off;
     uint32_t fn_id;
     uint32_t bdepth;
-    uint32_t serial;
-};
-
-typedef struct WfCleanupGoto WfCleanupGoto;
-struct WfCleanupGoto
-{
-    uint32_t label_id;
-    uint32_t serial;
+    uint32_t pos;
 };
 
 typedef struct WfSwitchCase WfSwitchCase;
@@ -2700,13 +2693,14 @@ struct WfEngine
     uint32_t sec_obj_count;
     WfInitFn init_fns[BUSTER_WF_MAX_INIT_FNS];
     WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
-    // Per function: variables with the cleanup attribute whose scope is open, innermost last (#5572).
+    // Per function: variables with the cleanup attribute whose scope is open, innermost last (#5572), the function
+    // body's token range (for the labels of gotos), and the frame slot that keeps a return value across the calls.
     uint32_t cleanup_count;
-    uint32_t cleanup_serial;
+    uint32_t cleanup_body_s;
+    uint32_t cleanup_body_e;
+    int32_t cleanup_save_slot;
+    bool cleanup_fn_active;
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
-    // Forward gotos taken while a cleanup scope was open, checked when their label is defined.
-    uint32_t cleanup_goto_count;
-    WfCleanupGoto cleanup_gotos[BUSTER_WF_MAX_CLEANUP_GOTOS];
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

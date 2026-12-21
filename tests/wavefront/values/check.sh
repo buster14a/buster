@@ -179,6 +179,10 @@
 # the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
 # batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
 # definition fails like clang.
+# attr_cleanup.c (#5572) runs cleanup(fn) on every way out of a scope (closing brace, return of each value class,
+# break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
+# section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
+# target too.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -187,6 +191,8 @@ trap 'rm -rf "$out"' EXIT
 units="
 anon_member
 array_param
+attr_cleanup
+attr_init
 atomic_layout
 atomic_rmw
 bitfield_promote
@@ -281,6 +287,8 @@ zero_fill
 "
 tiled="
 array_param
+attr_cleanup
+attr_init
 atomic_layout
 bitfield_promote
 brace_depth

@@ -2641,7 +2641,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, const uint8_t* name, uint32_t
             const int64_t pv = wf_eval_const_expr_cold(eng, args, args_end, &pp);
             if (pv < 0 || pv > 65535)
             {
-                wf_fail_cold(eng, "constructor and destructor priorities are 0 to 65535");
+                wf_fail_cold(eng, "constructor and destructor attribute priorities are 0 to 65535");
             }
             else
             {
@@ -2742,11 +2742,11 @@ static void wf_apply_attr_item_cold(WfEngine* eng, const uint8_t* name, uint32_t
         }
         eng->decl_attr_mode = msz;
     }
-    else if (wf_attr_is(name, len, "ms_abi") || wf_attr_is(name, len, "regparm") || wf_attr_is(name, len, "stdcall") ||
-             wf_attr_is(name, len, "fastcall") || wf_attr_is(name, len, "thiscall") || wf_attr_is(name, len, "vectorcall") ||
-             wf_attr_is(name, len, "naked") || wf_attr_is(name, len, "transparent_union") ||
-             wf_attr_is(name, len, "scalar_storage_order") || wf_attr_is(name, len, "overloadable") ||
-             wf_attr_is(name, len, "weakref") || wf_attr_is(name, len, "interrupt") || wf_attr_is(name, len, "ms_struct") ||
+    // regparm, stdcall, fastcall and thiscall do nothing on x86-64, as clang has them; transparent_union (glibc's
+    // __SOCKADDR_ARG) is ignored, a union of pointers being passed as one pointer either way.
+    else if (wf_attr_is(name, len, "ms_abi") || wf_attr_is(name, len, "vectorcall") || wf_attr_is(name, len, "naked") ||
+             wf_attr_is(name, len, "overloadable") || wf_attr_is(name, len, "weakref") ||
+             wf_attr_is(name, len, "interrupt") || wf_attr_is(name, len, "ms_struct") ||
              wf_attr_is(name, len, "target_clones") || wf_attr_is(name, len, "no_caller_saved_registers") ||
              wf_attr_is(name, len, "preserve_most") || wf_attr_is(name, len, "preserve_all") ||
              wf_attr_is(name, len, "preserve_none") || wf_attr_is(name, len, "ext_vector_type") ||

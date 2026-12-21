@@ -1476,6 +1476,62 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
     `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
   - 12 refused units each fail with a diagnostic and leave no object.
 
+## Attributes that change the object (#5572)
+
+`__attribute__((...))` lists are walked item by item (`wf_skip_attr_cold`, `wf_apply_attr_item_cold`); a name may be
+spelled `__name__`. Attributes that only advise (`cold`, `pure`, `nonnull`, `format`, `unused`, `deprecated`,
+`warn_unused_result`, ...) stay ignored. Those that change linkage, layout, the calling convention or control flow give
+clang's object or stop the compile with a diagnostic naming them:
+
+- **`weak` and `visibility` on any declaration.** A file-scope declarator's attributes reach a hook once its name and
+  trailing attributes are known (`wf_note_decl_link`, one predicted test of `decl_link_attrs` for every other
+  declaration). `weak` sets bit 7 of `ident_ty_extra` (`BUSTER_WF_IDENT_WEAK_BIT`); `wf_build_elf` then binds every
+  global symbol of the name `STB_WEAK`, defined or undefined, as clang does when any declaration is weak
+  (`wf_apply_attr_weak_cold`, run only when a unit had one); a weak static fails, as in clang. `visibility("hidden"
+  | "internal" | "protected" | "default")` goes through #5303's per-identifier visibility bits, the attribute taking
+  precedence over `#pragma GCC visibility` (`wf_decl_vis`), so `visibility("default")` exports a declaration inside
+  `push(hidden)`.
+- **`constructor` and `destructor`, with or without a priority**, register the function (`init_fns`); `wf_build_elf`
+  writes one 8-byte `R_X86_64_64` entry per function to `.init_array`, `.fini_array` or `.init_array.N` /
+  `.fini_array.N` (clang's names) with its `.rela` section. A priority outside 0 to 65535 fails.
+- **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` copies each object
+  out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
+  else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between
+  objects of one type, which `__start_NAME`/`__stop_NAME` walks need). The symbol moves with it (pseudo section
+  index `BUSTER_WF_SH_EXTRA | n`) and so do the `.rela.data` entries inside it, to `.relaNAME`; the bytes left in
+  `.data` are not referenced. Flags follow clang: `A` for a const object without relocations unless the name is
+  `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. A function's `section` must
+  name a `.text*` section and the function stays in `.text` (clang gives it its own section); any other section on a
+  function, and `section` on a thread-local object, fails.
+- **`ifunc("resolver")`** is an alias entry (`WfSymAlias.is_ifunc`) materialized as an `STT_GNU_IFUNC` symbol at the
+  resolver's address; the object then says `ELFOSABI_GNU`, as LLVM's does. A resolver not defined in the unit fails.
+- **`cleanup(fn)`** on automatic locals: `fn(&var)` runs, innermost variable first, on every way out of the scope
+  (`wf_cleanup_*_cold`): the block's closing brace, `return` (after the value is computed; rax, rdx, xmm0 and xmm1, or
+  st(0), are kept in a 48-byte frame slot across the calls), `break` and `continue` (the variables in braced blocks
+  inside the loop or switch), `goto` (those whose scope the label is outside of, found by scanning the function body
+  for the label: a brace depth below the variable's between the goto and the label, or a label before its
+  declaration), and falling off the function's end. The variable always gets a frame slot. A function without the
+  attribute pays one predicted test of `cleanup_count` at each closing brace and return. `cleanup` on a static or
+  extern, in a `for` initializer or a statement expression, more than 32 in scope at once, a computed `goto` in a
+  cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder refuses a function
+  with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
+- **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
+  that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
+  declaration other than a typedef fail.
+- **Refused:** `ms_abi`, `vectorcall`, `naked`, `overloadable`, `weakref`, `interrupt`, `ms_struct`, `target_clones`,
+  `no_caller_saved_registers`, `preserve_most`, `preserve_all`, `preserve_none`, `ext_vector_type` and
+  `address_space` fail with `'NAME' attribute is not supported`. `regparm`, `stdcall`, `fastcall` and `thiscall` do
+  nothing on x86-64 and stay ignored, as does `scalar_storage_order`, which clang ignores; `transparent_union`
+  (glibc's `__SOCKADDR_ARG` under `_GNU_SOURCE`) stays ignored too, a union of pointers being passed as one pointer
+  either way.
+- **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate:
+  `linkage.c`'s weak, visibility and ifunc symbols equal clang's per `readelf -s`, and the program linked `-no-pie`
+  with `linkage_main.c` (which overrides the weak definitions and leaves weak references undefined) prints clang's
+  values; `sections.c` adds clang's sections (name, type, flags); 16 refused units fail naming the attribute and leave
+  no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class) and
+  `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
+  `mode` typedefs, an ifunc) print clang's values at every tile target.
+
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 
 `tools/wavefront/wf_fuzz.c` is the Wavefront C17 in-process libFuzzer target. It includes the engine as one
