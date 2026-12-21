@@ -1104,6 +1104,19 @@ series, whose records keep their label). `tests/wavefront/values/check.sh` check
 stringized/unused-argument boundary cases, `_Complex` declarations, type names, casts and imaginary constants;
 `wf_opt_test` checks the same through the optimizing seam.
 
+## GNU `__auto_type` (#5576)
+
+`__auto_type` is a built-in typedef name at the fixed identifier id `BUSTER_WF_AUTO_TYPE_KW_ID` (329, after the baked
+predef names; `wf_pp_seed_auto_type_cold`, and `--dump-baked-predefs` adds it to tables that lack it), so every
+statement and declaration dispatcher already takes it as a declaration's type without a new test on the hot paths. Its
+typedef type is a void-array marker the fast type parsers refuse; the general specifier parsers replace it with
+`wf_parse_auto_type_cold`'s deduction: the initializer's type after `_Generic`'s lvalue, array and function
+conversions. A statement-expression initializer is typed with its block's declarations bound for the moment
+(`wf_auto_type_infer_cold`), so the temporaries of a type-generic `({ __auto_type a_ = (a); ... })` macro resolve. A
+declaration without a name and an initializer, a braced, `void` or bit-field initializer, and a pointer declarator
+fail with a diagnostic. `tests/wavefront/values/auto_type.c` checks the deduced sizes, `_Generic` types and values
+against clang, at every tile target too, and `check.sh` the refusals.
+
 ## Timing and code placement (`wf_bench`, `wf_pad.c`)
 
 - **`wf_bench`** (`tools/wavefront/wf_bench.c`) pins itself once to `--cpu N` (default 2). It times

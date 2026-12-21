@@ -1902,6 +1902,7 @@ static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint
 }
 BUSTER_WF_PRESERVE_COLD static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* out_ex);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint8_t* out_ex);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count);
 BUSTER_WF_PRESERVE_COLD static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes, uint8_t* out_ex);
@@ -4329,8 +4330,15 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
             const WfBind b = eng->binds[datas[p]];
             if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF)
             {
-                ty = wf_val_type(b);
-                td_ex = (uint8_t)(eng->ident_ty_extra[datas[p]] & BUSTER_WF_IDENT_TY_MASK);
+                if (BUSTER_UNLIKELY(datas[p] == BUSTER_WF_AUTO_TYPE_KW_ID))
+                {
+                    ty = wf_parse_auto_type_cold(eng, p, limit, &td_ex);
+                }
+                else
+                {
+                    ty = wf_val_type(b);
+                    td_ex = (uint8_t)(eng->ident_ty_extra[datas[p]] & BUSTER_WF_IDENT_TY_MASK);
+                }
                 have_base = true;
                 seen = true;
                 p += 1u;
@@ -4504,7 +4512,9 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                 const WfBind b = eng->binds[datas[p]];
                 if (BUSTER_LIKELY(!is_atomic_id && wf_bind_sym_kind(b) == WF_SYM_TYPEDEF))
                 {
-                    if (k1 == WF_TOK_IDENT || k1 == WF_TOK_COMMA || k1 == WF_TOK_RPAREN || (!consume_stars && k1 == WF_TOK_STAR))
+                    // `__auto_type` takes the general loop below, which deduces its type (#5576).
+                    const bool is_auto = datas[p] == BUSTER_WF_AUTO_TYPE_KW_ID;
+                    if (!is_auto && (k1 == WF_TOK_IDENT || k1 == WF_TOK_COMMA || k1 == WF_TOK_RPAREN || (!consume_stars && k1 == WF_TOK_STAR)))
                     {
                         *pos_io = p + 1u;
                         *out_type = wf_val_type(b);
@@ -4526,7 +4536,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     }
                     else
                     {
-                        if (consume_stars && k1 == WF_TOK_STAR && p + 2u < limit &&
+                        if (!is_auto && consume_stars && k1 == WF_TOK_STAR && p + 2u < limit &&
                             (kinds[p + 2u] == WF_TOK_IDENT || kinds[p + 2u] == WF_TOK_COMMA || kinds[p + 2u] == WF_TOK_RPAREN))
                         {
                             const uint8_t ex = (uint8_t)(eng->ident_ty_extra[datas[p]] & BUSTER_WF_IDENT_TY_MASK);
@@ -4651,7 +4661,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                             if (k1 == WF_TOK_IDENT && (k2 == WF_TOK_IDENT || (!consume_stars && k2 == WF_TOK_STAR)))
                             {
                                 const WfBind b = eng->binds[datas[p + 1u]];
-                                if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF)
+                                if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && datas[p + 1u] != BUSTER_WF_AUTO_TYPE_KW_ID)
                                 {
                                     *pos_io = p + 2u;
                                     *out_type = wf_val_type(b);
@@ -4925,8 +4935,15 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         const WfBind b = eng->binds[datas[p]];
                         if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF)
                         {
-                            ty = wf_val_type(b);
-                            td_ex = (uint8_t)(eng->ident_ty_extra[datas[p]] & BUSTER_WF_IDENT_TY_MASK);
+                            if (BUSTER_UNLIKELY(datas[p] == BUSTER_WF_AUTO_TYPE_KW_ID))
+                            {
+                                ty = wf_parse_auto_type_cold(eng, p, limit, &td_ex);
+                            }
+                            else
+                            {
+                                ty = wf_val_type(b);
+                                td_ex = (uint8_t)(eng->ident_ty_extra[datas[p]] & BUSTER_WF_IDENT_TY_MASK);
+                            }
                             have_base = true;
                             seen = true;
                             p += 1u;
@@ -15053,6 +15070,212 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
     {
         *out_ex = ex;
     }
+    return ty;
+}
+
+// The type `__auto_type` deduces from the initializer [s, e) (#5576): the _Generic controlling expression's
+// conversions of its type. A statement expression `({ ... last; })` is typed before its block's declarations are
+// bound, so its last expression is typed with them bound for the moment, nested `__auto_type` temporaries included.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_auto_type_infer_cold(WfEngine* eng, uint32_t s, uint32_t e, uint8_t* out_ex, uint32_t nest)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const uint8_t* const pdepths = tile->paren_depth;
+    const uint8_t* const bdepths = tile->brace_depth;
+    const bool is_stmt_expr = s + 4u <= e && nest < 16u && kinds[s] == WF_TOK_LPAREN && kinds[s + 1u] == WF_TOK_LBRACE &&
+                              kinds[e - 2u] == WF_TOK_RBRACE && kinds[e - 1u] == WF_TOK_RPAREN &&
+                              wf_find_rparen_depth(tile->rparen_mask, pdepths, s + 1u, e, pdepths[s]) == e - 1u;
+    const uint32_t blk_s = s + 2u;
+    const uint32_t blk_end = e - 2u;
+    uint32_t last_s = blk_end;
+    if (is_stmt_expr && blk_end > blk_s && kinds[blk_end - 1u] == WF_TOK_SEMI)
+    {
+        const uint8_t blk_bd = bdepths[s + 1u];
+        const uint8_t blk_pd = pdepths[s + 1u];
+        last_s = blk_end - 1u;
+        while (last_s > blk_s && !(bdepths[last_s - 1u] == blk_bd && pdepths[last_s - 1u] == blk_pd &&
+                                   (kinds[last_s - 1u] == WF_TOK_SEMI || kinds[last_s - 1u] == WF_TOK_RBRACE)))
+        {
+            last_s -= 1u;
+        }
+        if (last_s >= blk_end - 1u || wf_can_start_type(eng, kinds[last_s], datas[last_s]))
+        {
+            last_s = blk_end;
+        }
+    }
+    uint32_t ty;
+    if (last_s < blk_end)
+    {
+        const uint8_t blk_bd = bdepths[s + 1u];
+        const uint8_t blk_pd = pdepths[s + 1u];
+        const uint32_t mark = eng->undo_count;
+        uint32_t q = blk_s;
+        while (q < last_s)
+        {
+            uint32_t stmt_end = q;
+            bool braced = false;
+            while (stmt_end < last_s && !(bdepths[stmt_end] == blk_bd && pdepths[stmt_end] == blk_pd &&
+                                          (kinds[stmt_end] == WF_TOK_SEMI || kinds[stmt_end] == WF_TOK_RBRACE)))
+            {
+                braced = braced || kinds[stmt_end] == WF_TOK_LBRACE;
+                stmt_end += 1u;
+            }
+            uint32_t dp = q;
+            uint32_t base_ty = 0u;
+            bool is_static = false;
+            bool is_extern = false;
+            bool is_typedef = false;
+            if (!braced && wf_can_start_type(eng, kinds[q], datas[q]) &&
+                wf_parse_type_spec(eng, &dp, stmt_end, &base_ty, &is_static, &is_extern, &is_typedef) && !is_typedef)
+            {
+                while (dp < stmt_end)
+                {
+                    uint32_t dty = base_ty;
+                    while (dp < stmt_end && (kinds[dp] == WF_TOK_STAR || kinds[dp] == WF_TOK_KW_CONST ||
+                                             kinds[dp] == WF_TOK_KW_VOLATILE || kinds[dp] == WF_TOK_KW_RESTRICT))
+                    {
+                        if (kinds[dp] == WF_TOK_STAR)
+                        {
+                            dty = wf_ty_ptr(dty, 0u);
+                        }
+                        dp += 1u;
+                    }
+                    if (dp < stmt_end && kinds[dp] == WF_TOK_IDENT &&
+                        (dp + 1u == stmt_end || (kinds[dp + 1u] != WF_TOK_LPAREN && kinds[dp + 1u] != WF_TOK_LBRACKET)))
+                    {
+                        wf_bind_push(eng, datas[dp], wf_bind_local_stack(0, dty));
+                    }
+                    while (dp < stmt_end && !(kinds[dp] == WF_TOK_COMMA && bdepths[dp] == blk_bd && pdepths[dp] == blk_pd))
+                    {
+                        dp += 1u;
+                    }
+                    dp += 1u;
+                }
+            }
+            q = stmt_end + 1u;
+        }
+        ty = wf_auto_type_infer_cold(eng, last_s, blk_end - 1u, out_ex, nest + 1u);
+        wf_bind_pop_to(eng, mark);
+    }
+    else
+    {
+        bool is_fnptr = false;
+        ty = wf_infer_generic_type_cold(eng, s, e, out_ex, &is_fnptr);
+    }
+    return ty;
+}
+
+// Whether the expression [s, e) is a postfix chain (`s.f`, `p->f`, `a[i].f`, `(*p).f`, ...) whose last member is a
+// bit-field, which clang and gcc refuse to deduce `__auto_type` from. The expression typer strips bit-fields.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_auto_type_init_is_bitfield_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const uint8_t* const pdepths = tile->paren_depth;
+    bool result = false;
+    while (s + 2u < e && kinds[s] == WF_TOK_LPAREN && kinds[e - 1u] == WF_TOK_RPAREN &&
+           wf_find_rparen_depth(tile->rparen_mask, pdepths, s + 1u, e, pdepths[s]) == e - 1u)
+    {
+        s += 1u;
+        e -= 1u;
+    }
+    if (s + 3u <= e && kinds[e - 1u] == WF_TOK_IDENT && (kinds[e - 2u] == WF_TOK_DOT || kinds[e - 2u] == WF_TOK_ARROW))
+    {
+        const uint8_t pd = pdepths[s];
+        bool chain = true;
+        for (uint32_t q = s; chain && q < e - 2u; q += 1u)
+        {
+            const uint8_t k = kinds[q];
+            chain = pdepths[q] != pd || k == WF_TOK_IDENT || k == WF_TOK_DOT || k == WF_TOK_ARROW || k == WF_TOK_INT ||
+                    k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET || k == WF_TOK_LPAREN || k == WF_TOK_RPAREN;
+        }
+        if (chain)
+        {
+            uint8_t bex = 0u;
+            uint32_t bty = wf_infer_expr_type_cold(eng, s, e - 2u, NULL, &bex);
+            if (kinds[e - 2u] == WF_TOK_ARROW)
+            {
+                bty = wf_ty_deref_ext(eng, bty);
+            }
+            if ((bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+            {
+                const uint32_t sid = (bty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                uint32_t fi = 0u;
+                const WfVal mv = wf_member_lookup_fi(eng, sid, datas[e - 1u], &fi);
+                result = wf_ty_is_bitfield(wf_val_type(mv));
+            }
+        }
+    }
+    return result;
+}
+
+// The type `__auto_type` at p stands for (#5576): its declarator's initializer's type after lvalue, array and function
+// conversions, as in gcc and clang. Only `__auto_type [qualifiers] name [attributes] = initializer` is taken; the
+// initializer ends at the first `,` or `;` at the declaration's paren and brace depth.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint8_t* out_ex)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t* const pdepths = tile->paren_depth;
+    const uint8_t* const bdepths = tile->brace_depth;
+    uint32_t ty = wf_ty_scalar(2u, false);
+    uint8_t ex = 0u;
+    uint32_t q = p + 1u;
+    while (q < limit && (kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_RESTRICT ||
+                         kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_ATTRIBUTE))
+    {
+        if (kinds[q] == WF_TOK_KW_ATTRIBUTE)
+        {
+            wf_skip_attr_cold(eng, &q, limit, NULL);
+        }
+        else
+        {
+            q += 1u;
+        }
+    }
+    const bool has_name = q < limit && kinds[q] == WF_TOK_IDENT;
+    q += 1u;
+    while (q < limit && kinds[q] == WF_TOK_KW_ATTRIBUTE)
+    {
+        wf_skip_attr_cold(eng, &q, limit, NULL);
+    }
+    if (!has_name || q >= limit || kinds[q] != WF_TOK_ASSIGN)
+    {
+        wf_fail_cold(eng, "declaration with deduced type '__auto_type' requires a name and an initializer");
+    }
+    else
+    {
+        const uint32_t init_s = q + 1u;
+        const uint8_t pd = pdepths[p];
+        const uint8_t bd = bdepths[p];
+        uint32_t e = init_s;
+        while (e < limit && !((kinds[e] == WF_TOK_COMMA || kinds[e] == WF_TOK_SEMI) && pdepths[e] == pd && bdepths[e] == bd))
+        {
+            e += 1u;
+        }
+        if (init_s >= e || kinds[init_s] == WF_TOK_LBRACE)
+        {
+            wf_fail_cold(eng, "cannot deduce '__auto_type' from an empty or braced initializer");
+        }
+        else
+        {
+            ty = wf_auto_type_infer_cold(eng, init_s, e, &ex, 0u);
+            if (wf_ty_is_bitfield(ty) || wf_auto_type_init_is_bitfield_cold(eng, init_s, e))
+            {
+                wf_fail_cold(eng, "cannot pass bit-field as __auto_type initializer in C");
+            }
+            else if ((ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID)
+            {
+                wf_fail_cold(eng, "'__auto_type' deduced from an initializer of type 'void'");
+            }
+        }
+    }
+    *out_ex = ex;
     return ty;
 }
 
@@ -29384,7 +29607,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 {
                     const uint32_t tdid = datas[q];
                     const WfBind tb = binds[tdid];
-                    if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF))
+                    // `__auto_type` takes the general declaration path, which deduces its type (#5576).
+                    if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF && tdid != BUSTER_WF_AUTO_TYPE_KW_ID))
                     {
                         f_spec = wf_val_type(tb);
                         f_tdex = (uint8_t)(eng->ident_ty_extra[tdid] & BUSTER_WF_IDENT_TY_MASK);
