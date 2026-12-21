@@ -1597,7 +1597,8 @@ jobs:
               shift 3
               printf 'wavefront-corpus %s\n' "$label"
               # Each arm runs from a fresh copy of its executable in "$tmp" (--copies 1, #5789): the same bytes in
-              # another file read up to 1.5% apart on the 9700X, so main-again, a copy of its own, measures that.
+              # another file read up to 1.5% apart on the 9700X, so main-again, a copy of its own, measures that. One copy
+              # an arm exposes that noise but does not average it out: it cannot by itself clear a borderline 1% gate.
               if [ "$pair_mode" = compare ]; then
                   ./build/wf_bench --cpu "$cpu" --reps "$reps" --repeat 2 --sibling-max 2 --bytes "$bytes" -C "$cwd" --copies 1 --copy-dir "$tmp" --pair -- \
                       main "$base_cc" "$@" ::: head "$head_cc" "$@" ::: main-again "$base_cc" "$@"

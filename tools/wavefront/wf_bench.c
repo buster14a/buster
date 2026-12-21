@@ -894,6 +894,8 @@ static bool wfb_sibling_ok(double pct, double max_pct, int sibling)
 #define BUSTER_WFB_MAX_COPIES 8
 #define BUSTER_WFB_MAX_UNITS 32
 #define BUSTER_WFB_COPY_BYTES (UINT64_C(1) << 20)
+// Arguments --self-test forwards through a copy: past the 254 an earlier draft kept, as musl's 1,336 sources are.
+#define BUSTER_WFB_SELF_TEST_ARGS 1500u
 #define BUSTER_WFB_MAX_STATE_SAMPLES (BUSTER_WFB_MAX_REPS * BUSTER_WFB_MAX_REPEAT)
 #define BUSTER_WFB_MAX_PAIR_SAMPLES ((BUSTER_WFB_MAX_REPS + 1) * BUSTER_WFB_MAX_REPEAT * BUSTER_WFB_MAX_UNITS)
 // The predecessor of the first run of a --pair invocation: no arm of ours ran before it.
@@ -1232,6 +1234,28 @@ static bool wfb_make_copies(const char* dir, const char* const* sources, uint32_
     return ok;
 }
 
+// The argv of a copy: the arm's whole argv, however long (musl's corpus passes 1,336 sources), with argv[0] the
+// copy's path. Allocated with malloc; NULL when out of memory.
+static char** wfb_copy_argv(char* const* arm_argv, char* path)
+{
+    size_t count = 0u;
+    while (arm_argv[count] != NULL)
+    {
+        count += 1u;
+    }
+    char** result = (char**)malloc((count + 2u) * sizeof(char*));
+    if (result != NULL)
+    {
+        result[0] = path;
+        for (size_t i = 1u; i < count; i += 1u)
+        {
+            result[i] = arm_argv[i];
+        }
+        result[count > 0u ? count : 1u] = NULL;
+    }
+    return result;
+}
+
 static void wfb_remove_copies(char (*paths)[4096], uint32_t count)
 {
     for (uint32_t unit = 0u; unit < count; unit += 1u)
@@ -1397,8 +1421,8 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
     else
     {
         static char copy_paths[BUSTER_WFB_MAX_UNITS][4096];
-        static char* copy_argv[BUSTER_WFB_MAX_UNITS][256];
         char** unit_argv[BUSTER_WFB_MAX_UNITS];
+        memset(unit_argv, 0, sizeof(unit_argv));
         bool copies_made = false;
         if (copies > 0)
         {
@@ -1415,21 +1439,13 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 source_ptrs[v] = sources[v];
             }
             copies_made = resolved && wfb_make_copies(config->copy_dir, source_ptrs, (uint32_t)nv, (uint32_t)copies, copy_paths);
-            for (uint32_t unit = 0u; copies_made && unit < unit_count; unit += 1u)
+            bool argv_ok = copies_made;
+            for (uint32_t unit = 0u; argv_ok && unit < unit_count; unit += 1u)
             {
-                char** arm_argv = var_argv[unit % (uint32_t)nv];
-                uint32_t k = 0u;
-                copy_argv[unit][k] = copy_paths[unit];
-                k += 1u;
-                while (arm_argv[k] != NULL && k < 255u)
-                {
-                    copy_argv[unit][k] = arm_argv[k];
-                    k += 1u;
-                }
-                copy_argv[unit][k] = NULL;
-                unit_argv[unit] = copy_argv[unit];
+                unit_argv[unit] = wfb_copy_argv(var_argv[unit % (uint32_t)nv], copy_paths[unit]);
+                argv_ok = unit_argv[unit] != NULL;
             }
-            if (!copies_made)
+            if (!argv_ok)
             {
                 result = 1;
                 done = true;
@@ -1506,6 +1522,10 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
         if (copies_made)
         {
             wfb_remove_copies(copy_paths, unit_count);
+        }
+        for (uint32_t unit = 0u; copies > 0 && unit < unit_count; unit += 1u)
+        {
+            free(unit_argv[unit]);
         }
     }
     return result;
@@ -1625,7 +1645,8 @@ static int wfb_self_test_pair(void)
 // a one-file pair of these files reads anywhere from 0.9688 to 1.0100. Every copy must count one sample in each state
 // a round. (2) The raw line of a copy still parses with tools/ci/bench-run.c's format, and carries its copy fields.
 // (3) wfb_make_copies makes byte-identical executable files with distinct inodes and paths of one length, and
-// wfb_remove_copies removes them.
+// wfb_remove_copies removes them. (4) A copy gets its arm's whole argv: a fresh copy of sh, given 1,500 arguments
+// past its script (more than the 254 an earlier draft kept), exits 0 only if every one arrived in order.
 static int wfb_self_test_copies(void)
 {
     int result = 1;
@@ -1685,6 +1706,7 @@ static int wfb_self_test_copies(void)
     const bool first_ok = strstr(line, " state=other ") != NULL && strstr(line, " copy=0 prev_copy=-") != NULL;
 
     bool files_ok = false;
+    bool forward_ok = false;
     const char* tmp = getenv("TMPDIR");
     char dir[4096];
     snprintf(dir, sizeof(dir), "%s/wf_bench-self-test-XXXXXX", (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
@@ -1736,6 +1758,34 @@ static int wfb_self_test_copies(void)
                 files_ok = files_ok && access(paths[i], F_OK) != 0;
             }
         }
+        char sh_path[4096];
+        if (wfb_resolve_command("sh", sh_path, sizeof(sh_path)))
+        {
+            static char shell_copy[1][4096];
+            const char* const shell_source[1] = {
+                sh_path,
+            };
+            if (wfb_make_copies(dir, shell_source, 1u, 1u, shell_copy))
+            {
+                static char numbers[BUSTER_WFB_SELF_TEST_ARGS][16];
+                static char* arm[BUSTER_WFB_SELF_TEST_ARGS + 5u];
+                arm[0] = (char*)"sh";
+                arm[1] = (char*)"-c";
+                arm[2] = (char*)"[ \"$#\" -eq 1500 ] && [ \"$1\" = a0 ] && [ \"${750}\" = a749 ] && [ \"${1500}\" = a1499 ]";
+                arm[3] = (char*)"wfb";
+                for (uint32_t i = 0u; i < BUSTER_WFB_SELF_TEST_ARGS; i += 1u)
+                {
+                    snprintf(numbers[i], sizeof(numbers[i]), "a%u", i);
+                    arm[4u + i] = numbers[i];
+                }
+                arm[4u + BUSTER_WFB_SELF_TEST_ARGS] = NULL;
+                char** forwarded = wfb_copy_argv(arm, shell_copy[0]);
+                forward_ok = forwarded != NULL && forwarded[0] == shell_copy[0] && forwarded[4u + BUSTER_WFB_SELF_TEST_ARGS - 1u] == numbers[BUSTER_WFB_SELF_TEST_ARGS - 1u] &&
+                             forwarded[4u + BUSTER_WFB_SELF_TEST_ARGS] == NULL && wfb_spawn_wait4(forwarded, NULL);
+                free(forwarded);
+                wfb_remove_copies(shell_copy, 1u);
+            }
+        }
         files_ok = rmdir(dir) == 0 && files_ok;
     }
     char resolved[4096];
@@ -1754,11 +1804,16 @@ static int wfb_self_test_copies(void)
     {
         fprintf(stderr, "FAIL self-test copies 3 (fresh files in %s): files %d, command lookup %d\n", dir, (int)files_ok, (int)resolve_ok);
     }
+    else if (!forward_ok)
+    {
+        fprintf(stderr, "FAIL self-test copies 4 (a copy of sh did not get all %u arguments)\n", BUSTER_WFB_SELF_TEST_ARGS);
+    }
     else
     {
-        printf("wf_bench --self-test: --copies 3/3 PASS (two arms of two copies: head/main %.4f over the copies' means where one file each reads %.4f to %.4f, "
-               "main's copies spread %.2f%%; raw lines keep bench-run.c's fields; fresh files are byte-identical with distinct inodes and removed)\n",
-               ratio, one_file_low, one_file_high, spread * 100.0);
+        printf("wf_bench --self-test: --copies 4/4 PASS (two arms of two copies: head/main %.4f over the copies' means where one file each reads %.4f to %.4f, "
+               "main's copies spread %.2f%%; raw lines keep bench-run.c's fields; fresh files are byte-identical with distinct inodes and removed; "
+               "a copy of sh got all %u arguments)\n",
+               ratio, one_file_low, one_file_high, spread * 100.0, BUSTER_WFB_SELF_TEST_ARGS);
         result = 0;
     }
     return result;

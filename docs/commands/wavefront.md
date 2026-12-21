@@ -1287,7 +1287,7 @@ against clang, at every tile target too, and `check.sh` the refusals.
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases), `--copies` (3 cases) and `--check-placements` (6 cases).
+    `--pair`'s split by state (2 cases), `--copies` (4 cases) and `--check-placements` (6 cases).
   - `--check-placements BIN1 BIN2...` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects) and fails unless `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and
@@ -1344,12 +1344,17 @@ against clang, at every tile target too, and `check.sh` the refusals.
     over the first arm's mean, and its copies' spread (largest after-itself median over the smallest). **A gate reads
     the arm's after-itself ratio of means and the first arm's spread**, which `control |` repeats. A difference inside
     the first arm's spread is not shown to be the code's; take more copies.
+  - A copy gets its arm's whole argument list, however long (musl's corpus passes 1,336 sources); `--self-test` sends
+    1,500 through a copy of `sh`.
   - Raw lines append `copy=C prev_copy=C` after `rss_kb`, so `tools/ci/bench-run.c`, `wf_opt_bench --wf-bench-aa`
     and the records' scripts read them unchanged. A copy has no sibling files: `--wf-opt`, which execs
     `buster-wf-opt` beside the executable, fails from one.
   - `--copies 1` gives every arm one fresh file at no extra cost. An arm that repeats the first arm's command is then
     the files' A/A control. The 9700X workflow's wavefront step runs `--copies 1`, its `/dev/shm` directory the
-    `--copy-dir`, in both its pair and its compare modes, so the compare's `main-again` measures another file of main's bytes.
+    `--copy-dir`, in both its pair and its compare modes, so the compare's `main-again` measures another file of main's
+    bytes. That exposes the file-placement noise; it does not average it out. Head and main are still one file each,
+    so their ratio can be off by as much as `main-again` reads, and the workflow's numbers alone cannot clear a
+    borderline 1% gate. Decide one with `--copies 4` to 8 and the base's spread.
   - #5749's head b724cfc against main 6141fb5 on `sqlite3.c`, 31 rounds. One file an arm read head 1.0071 and 1.0050
     of main at p0, and 1.0027 and 1.0030 at p1040, with `main-again` on main's file at 1.0000 to 1.0025. Four fresh
     copies an arm read 1.0054 and 1.0017 at p0 (main's copies spread 0.15% and 0.13%; one head copy read 1.013 of
