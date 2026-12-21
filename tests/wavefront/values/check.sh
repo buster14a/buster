@@ -38,6 +38,8 @@
 # line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007, 0010, 0009 and a
 # 70-zero spelling) against clang (#5448). line_sat.c checks that huge and maximum #line operands saturate at
 # INT32_MAX instead of overflowing when lines move on (#5527).
+# A #line filename that does not close on its line is refused with clang's "invalid filename for #line directive"
+# (#5761's merge-queue fuzz campaign).
 # line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
 # clang (#5613).
 # str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
@@ -1467,6 +1469,21 @@ if [ "$status" -eq 0 ] || ! grep -q "not followed by a macro parameter" "$out/ma
     echo "macro_hash: '#' without a parameter was not refused with its diagnostic (exit $status)"
     refuse_bad=$((refuse_bad + 1))
 fi
+# A #line filename that does not close on its line (at the end of the file, before a newline, after an escaped
+# backslash) is refused with clang's diagnostic; it was scanned to the source arena's capacity, and a batch or the
+# fuzzer's reused engine then decoded it over its own source (#5761's merge-queue fuzz campaign).
+line_open_n=0
+for body in '#line 7 "\\\\' '#line 7 "ab\nint x;\n' '#line 7 "a\\\\b' '#define F "f\nint y;\n#line 3 F\nint x;\n'; do
+    line_open_n=$((line_open_n + 1))
+    printf "$body" > "$out/line_open.c"
+    if "$clang" -w -c "$out/line_open.c" -o "$out/line_open.o" 2> /dev/null; then echo "line_open case $line_open_n: clang accepts it"; refuse_bad=$((refuse_bad + 1)); fi
+    status=0
+    timeout 10 "$cc" -c -w "$out/line_open.c" -o "$out/line_open.o" 2> "$out/line_open.txt" || status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q "invalid filename for #line directive" "$out/line_open.txt"; then
+        echo "line_open case $line_open_n: not refused with the diagnostic (exit $status)"
+        refuse_bad=$((refuse_bad + 1))
+    fi
+done
 # Malformed `__VA_OPT__` replacement lists (#5599): each is refused by clang and must fail with its diagnostic.
 vo_refused=0
 vo_nrefuse=0
