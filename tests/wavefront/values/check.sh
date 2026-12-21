@@ -109,6 +109,8 @@
 # member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
 # gnu_asm.c checks the GNU `asm` keyword and empty inline-asm barriers keep operand values and renames (#5588);
 # asm_ident.c is compiled as strict C17 to check that `asm` stays an ordinary identifier while __asm__ works (#5588).
+# Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
+# (#5574); the musl gate keeps the supported templates and the x87/CRTJMP forms compiling.
 # memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
 # offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
 # unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
@@ -1174,6 +1176,41 @@ if [ "$status" -eq 0 ] || ! grep -qF "array parameter has no closing ']'" "$out/
     echo "array_param_unclosed: not refused with its diagnostic (exit $status)"
     closer_bad=$((closer_bad + 1))
 fi
+# Inline asm templates outside the supported set, and file-scope asm, are rejected with a diagnostic naming the
+# template instead of being silently dropped (#5574). clang must accept each fixture.
+asm_refuse()
+{
+    name=$1
+    body=$2
+    tmpl=$3
+    printf '%s\n' "$body" > "$out/$name.c"
+    rm -f "$out/$name.o"
+    if ! "$clang" -w -c "$out/$name.c" -o "$out/$name-clang.o" 2> /dev/null; then
+        echo "asm $name: clang refuses the fixture"
+        closer_bad=$((closer_bad + 1))
+        return
+    fi
+    status=0
+    "$cc" -c -w "$out/$name.c" -o "$out/$name.o" > "$out/$name.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/$name.o" ] ||
+       ! grep -qF "unsupported inline assembly" "$out/$name.txt" ||
+       ! grep -qF -- "$tmpl" "$out/$name.txt"; then
+        echo "asm $name: not refused with '$tmpl' unsupported inline assembly (exit $status)"
+        cat "$out/$name.txt"
+        closer_bad=$((closer_bad + 1))
+    fi
+}
+asm_refuse asm_bswap 'int f(int x) { __asm__ volatile("bswap %0" : "+r"(x)); return x; }' 'bswap %0'
+asm_refuse asm_xchg 'int f(int x, int y) { int a = x; int b = y; __asm__ volatile("xchgl %0, %1" : "+r"(a), "+r"(b)); return a + b; }' 'xchgl %0, %1'
+asm_refuse asm_cpuid_plus 'unsigned f(void) { unsigned a = 0; __asm__ volatile("cpuid" : "+a"(a) : : "rbx", "rcx", "rdx"); return a; }' 'cpuid'
+asm_refuse asm_addl 'int f(int a, int b) { int r; __asm__("addl %2, %1; movl %1, %0" : "=r"(r) : "r"(a), "r"(b)); return r; }' 'addl %2, %1; movl %1, %0'
+asm_refuse asm_keyword_bswap 'int f(int x) { asm volatile("bswap %0" : "+r"(x)); return x; }' 'bswap %0'
+asm_refuse asm_file_scope '__asm__(".globl asm_file_symbol");' '.globl asm_file_symbol'
+asm_refuse asm_file_scope_keyword 'asm(".globl asm_file_symbol2");' '.globl asm_file_symbol2'
+asm_refuse asm_fabs_constraint 'int f(int x) { __asm__("fabs" : "+r"(x)); return x; }' 'fabs'
+asm_refuse asm_fabs_arity 'long double f(long double x) { __asm__("fabs" : "+t"(x) : "r"(1)); return x; }' 'fabs'
+asm_refuse asm_fistpll_arity 'long long f(long double x) { long long r; __asm__("fistpll %0" : "=m"(r) : "t"(x), "r"(1)); return r; }' 'fistpll %0'
+asm_refuse asm_fprem_arity 'long double f(long double x, long double y) { unsigned short fpsr; __asm__("fprem1; fnstsw %%ax" : "+t"(x), "=a"(fpsr) : "u"(y), "r"(1)); return x; }' 'fprem1; fnstsw %%ax'
 # The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
 # available, and GNU modes still accept `asm` barriers and renames.
 mkdir -p "$out/asm_ident"
