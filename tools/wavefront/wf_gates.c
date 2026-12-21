@@ -4270,6 +4270,7 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
         else
         {
             struct dirent* de = NULL;
+            uint32_t found = 0u;
             while ((de = readdir(d)) != NULL)
             {
                 const size_t n = strlen(de->d_name);
@@ -4277,6 +4278,7 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
                 {
                     char full[PATH_MAX];
                     snprintf(full, sizeof(full), "%s/%s", cfg->lua_src, de->d_name);
+                    found += 1u;
                     if (cnt < 128u)
                     {
                         files[cnt++] = strdup(full);
@@ -4285,14 +4287,19 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
             }
             closedir(d);
             qsort(files, cnt, sizeof(char*), wf_cmp_strptr);
-            if (cnt < 33u)
+            if (found > 128u)
+            {
+                fprintf(stderr, "[skip] FAIL: too many Lua units: %u (limit 128)\n", found);
+                result = false;
+            }
+            else if (cnt < 33u)
             {
                 fprintf(stderr, "[skip] FAIL: expected 33 Lua units, found %u\n", cnt);
                 result = false;
             }
             else
             {
-                char* av[160];
+                char* av[15u + 128u + 1u];
                 uint32_t k = 0u;
                 snprintf(expect, sizeof(expect), "%s/tests/wavefront/skip_census/lua.tsv", cfg->repo);
                 av[k++] = (char*)cfg->wf_bin;
@@ -4310,12 +4317,20 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
                 av[k++] = clang_inc;
                 av[k++] = "-isystem";
                 av[k++] = sys_inc;
-                for (uint32_t i = 0u; i < cnt; i += 1u)
+                if (k + cnt + 1u > (uint32_t)(sizeof(av) / sizeof(av[0])))
                 {
-                    av[k++] = files[i];
+                    fprintf(stderr, "[skip] FAIL: Lua argument list overflow (%u files)\n", cnt);
+                    result = false;
                 }
-                av[k] = NULL;
-                result = wf_skip_census_run(cfg, "lua", av);
+                else
+                {
+                    for (uint32_t i = 0u; i < cnt; i += 1u)
+                    {
+                        av[k++] = files[i];
+                    }
+                    av[k] = NULL;
+                    result = wf_skip_census_run(cfg, "lua", av);
+                }
             }
             for (uint32_t i = 0u; i < cnt; i += 1u)
             {
@@ -4338,6 +4353,7 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
         else
         {
             struct dirent* de = NULL;
+            uint32_t found = 0u;
             while ((de = readdir(d)) != NULL)
             {
                 const size_t n = strlen(de->d_name);
@@ -4346,6 +4362,7 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
                 {
                     char full[PATH_MAX];
                     snprintf(full, sizeof(full), "%s/%s", cfg->ctest, de->d_name);
+                    found += 1u;
                     if (cnt < 512u)
                     {
                         files[cnt++] = strdup(full);
@@ -4354,14 +4371,19 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
             }
             closedir(d);
             qsort(files, cnt, sizeof(char*), wf_cmp_strptr);
-            if (cnt < 220u)
+            if (found > 512u)
+            {
+                fprintf(stderr, "[skip] FAIL: too many c-testsuite units: %u (limit 512)\n", found);
+                result = false;
+            }
+            else if (cnt < 220u)
             {
                 fprintf(stderr, "[skip] FAIL: expected >=220 c-testsuite units, found %u\n", cnt);
                 result = false;
             }
             else
             {
-                char* av[260];
+                char* av[13u + 512u + 1u];
                 uint32_t k = 0u;
                 snprintf(expect, sizeof(expect), "%s/tests/wavefront/skip_census/ctest.tsv", cfg->repo);
                 av[k++] = (char*)cfg->wf_bin;
@@ -4376,12 +4398,20 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
                 av[k++] = clang_inc;
                 av[k++] = "-isystem";
                 av[k++] = sys_inc;
-                for (uint32_t i = 0u; i < cnt; i += 1u)
+                if (k + cnt + 1u > (uint32_t)(sizeof(av) / sizeof(av[0])))
                 {
-                    av[k++] = files[i];
+                    fprintf(stderr, "[skip] FAIL: c-testsuite argument list overflow (%u files)\n", cnt);
+                    result = false;
                 }
-                av[k] = NULL;
-                result = wf_skip_census_run(cfg, "ctest", av);
+                else
+                {
+                    for (uint32_t i = 0u; i < cnt; i += 1u)
+                    {
+                        av[k++] = files[i];
+                    }
+                    av[k] = NULL;
+                    result = wf_skip_census_run(cfg, "ctest", av);
+                }
             }
             for (uint32_t i = 0u; i < cnt; i += 1u)
             {
@@ -4410,7 +4440,7 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
             snprintf(i4, sizeof(i4), "-I%s/libc/musl/src/internal", cfg->corpus);
             snprintf(i5, sizeof(i5), "-I%s/musl-generated/obj/include", cfg->corpus);
             snprintf(i6, sizeof(i6), "-I%s/libc/musl/include", cfg->corpus);
-            char* av[2100];
+            char* av[18u + 2048u + 1u];
             uint32_t k = 0u;
             snprintf(expect, sizeof(expect), "%s/tests/wavefront/skip_census/musl.tsv", cfg->repo);
             av[k++] = (char*)cfg->wf_bin;
@@ -4431,12 +4461,20 @@ static bool wf_gate_skip(const WfGateCfg* cfg)
             av[k++] = i4;
             av[k++] = i5;
             av[k++] = i6;
-            for (uint32_t i = 0u; i < cnt; i += 1u)
+            if (k + cnt + 1u > (uint32_t)(sizeof(av) / sizeof(av[0])))
             {
-                av[k++] = files[i];
+                fprintf(stderr, "[skip] FAIL: musl argument list overflow (%u files)\n", cnt);
+                result = false;
             }
-            av[k] = NULL;
-            result = wf_skip_census_run(cfg, "musl", av);
+            else
+            {
+                for (uint32_t i = 0u; i < cnt; i += 1u)
+                {
+                    av[k++] = files[i];
+                }
+                av[k] = NULL;
+                result = wf_skip_census_run(cfg, "musl", av);
+            }
         }
         for (uint32_t i = 0u; i < cnt; i += 1u)
         {
