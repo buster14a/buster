@@ -18161,6 +18161,43 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
     return result;
 }
 
+// The unity tier's .data huge page must be installed before the first write that reaches 64 KiB (#5721). For an
+// unsized array declaration the element count is not in its type yet, so count the initializer here, only while the
+// collapse is pending: units below the threshold keep their 4 KiB pages and no hot initializer loop pays a per-row
+// check. `file_scope` reads the tile's depth-0 closing-brace mask; a static local uses its brace depth.
+BUSTER_WF_PRESERVE_COLD
+static void wf_unity_data_unsized_ahead_cold(
+    WfEngine* eng, uint32_t doff, uint32_t elem_ty, uint32_t lbrace, uint32_t limit, bool file_scope)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    uint32_t rb = limit;
+    if (file_scope)
+    {
+        rb = wf_next_bit_long(tile->rbrace_b0_mask, lbrace + 1u, limit);
+    }
+    else
+    {
+        const uint8_t base = (uint8_t)(tile->brace_depth[lbrace] - 1u);
+        uint32_t q = lbrace + 1u;
+        while (q < limit && !(kinds[q] == WF_TOK_RBRACE && tile->brace_depth[q] == base))
+        {
+            q += 1u;
+        }
+        rb = q;
+    }
+    const uint32_t elem_size = wf_type_byte_size(eng, elem_ty);
+    if (rb < limit && elem_size > 0u)
+    {
+        const uint64_t total = (uint64_t)wf_count_unsized_elems_cold(eng, elem_ty, lbrace, rb + 1u) * (uint64_t)elem_size;
+        const uint64_t end = (uint64_t)doff + total;
+        if (end >= 65536u)
+        {
+            wf_pop_unity_data_cold(eng);
+        }
+    }
+}
+
 // Unified iterative C17 local initializer (nested braces, brace elision, chained designators, strings, bitfields, FP, _Bool, struct copy).
 // Both callers (wf_expr_compound_lit_cold and local decl lowering) pre-zero the entire stack slot via wf_emit_zero_slot_cold.
 BUSTER_WF_PRESERVE_COLD
@@ -22042,8 +22079,8 @@ static inline __attribute__((always_inline)) bool wf_try_parse_init_int_or_chain
 // 1-ZMM separator/kind validation + branchless split-word GPR accumulation with 64-byte f_sb[32] + _bzhi_u64.
 BUSTER_WF_PRESERVE_UNLIKELY
 static uint32_t wf_init_flat_struct_u128_rows_cold(
-    WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
-    uint32_t base_off, bool root_unbounded, uint32_t stride, uint32_t nf, uint32_t row_toks,
+    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
+    uint32_t stride, uint32_t nf, uint32_t row_toks,
     const uint16_t* f_sb, uint32_t w0_mask, uint32_t w1_mask,
     uint32_t straddle_f, uint64_t st_msk, uint32_t st_lsh, uint32_t st_rsh,
     __mmask64 km_sep0, __mmask64 km_val0, __m512i v_sep0, bool tail_rbrace_only,
@@ -22162,10 +22199,6 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
                              (after != WF_TOK_COMMA && after != WF_TOK_RBRACE)))
         {
             break;
-        }
-        if (root_unbounded)
-        {
-            wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
         }
         uint8_t* const dp = dst_base + idx * stride;
         if (stride == 16u)
@@ -22361,8 +22394,8 @@ static bool wf_init_flat_struct_bitor_scalar_row_cold(
 // Uses distributive-OR AVX-512 row validation + _pdep_u64 w0/w1 split + _bzhi_u32/popcnt field index + branchless tzcnt loops.
 BUSTER_WF_PRESERVE_UNLIKELY
 static uint32_t wf_init_flat_struct_bitor_rows_cold(
-    WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
-    uint32_t base_off, bool root_unbounded, uint32_t stride, uint32_t nf, uint32_t split_f,
+    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
+    uint32_t stride, uint32_t nf, uint32_t split_f,
     const uint16_t* f_sb,
     uint32_t* idx_io, uint32_t max_lim, uint32_t p, uint32_t stop_at, uint32_t limit)
 {
@@ -22499,10 +22532,6 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
         if (BUSTER_UNLIKELY(after != WF_TOK_COMMA && after != WF_TOK_RBRACE))
         {
             break;
-        }
-        if (root_unbounded)
-        {
-            wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
         }
         uint8_t* const dp = dst_base + idx * stride;
         if (stride == 16u)
@@ -22770,7 +22799,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                         if (root_unbounded && (base_off - data_off) + idx * stride > written)
                                         {
                                             const uint32_t gap_end = (base_off - data_off) + idx * stride;
-                                            wf_unity_data_write_ahead(eng, data_off + gap_end);
                                             memset(eng->data_sec + data_off + written, 0, gap_end - written);
                                             written = gap_end;
                                         }
@@ -22800,10 +22828,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                 const __m512i fields = _mm512_srai_epi64(_mm512_loadu_si512(datas + p), 32);
                                                 const __m512i bits = _mm512_sllv_epi64(_mm512_and_si512(fields, mask), shift);
                                                 const __m128i word = _mm_cvtsi64_si128(_mm512_reduce_or_epi64(bits));
-                                                if (root_unbounded)
-                                                {
-                                                    wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
-                                                }
                                                 _mm_mask_storeu_epi8(dst_base + idx * stride, bytes, word);
                                                 p += row_toks + 1u;
                                                 idx += 1u;
@@ -22890,10 +22914,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                                     }
                                                                     const uint64_t v_id = ((uint64_t)((int64_t)eb >> 32) & im0) << is0;
                                                                     const uint64_t v_in = ((uint64_t)(int64_t)(int32_t)datas[p + no0] & nm0) << ns0;
-                                                                    if (root_unbounded)
-                                                                    {
-                                                                        wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
-                                                                    }
                                                                     wf_store_u64_le8(dst_base + idx * stride, v_id | v_in, stride);
                                                                     p += step;
                                                                     idx += 1u;
@@ -22928,10 +22948,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                                     for (uint32_t c = 0u; c < n_int; c += 1u)
                                                                     {
                                                                         rw |= ((uint64_t)(int64_t)(int32_t)datas[p + int_off[c]] & int_msk[c]) << int_sh[c];
-                                                                    }
-                                                                    if (root_unbounded)
-                                                                    {
-                                                                        wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
                                                                     }
                                                                     wf_store_u64_le8(dst_base + idx * stride, rw, stride);
                                                                     p += step;
@@ -22973,10 +22989,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                                 {
                                                                     rw |= (i64_pool[datas[p + i64_off[c]]] & i64_msk[c]) << i64_sh[c];
                                                                 }
-                                                                if (root_unbounded)
-                                                                {
-                                                                    wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
-                                                                }
                                                                 wf_store_u64_le8(dst_base + idx * stride, rw, stride);
                                                                 p += step;
                                                                 idx += 1u;
@@ -23017,7 +23029,7 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                             const uint32_t st_lsh = straddle_f < 32u ? f_sh[straddle_f] : 0u;
                                             const uint32_t st_rsh = straddle_f < 32u ? f_hi_sh[straddle_f] : 0u;
                                             p = wf_init_flat_struct_u128_rows_cold(
-                                                eng, kinds, datas, dst_base, base_off, root_unbounded, stride, nf, row_toks,
+                                                eng, kinds, datas, dst_base, stride, nf, row_toks,
                                                 f_sb, w0_mask, w1_mask, straddle_f, st_msk, st_lsh, st_rsh,
                                                 km_sep0, km_val0, v_sep0, tail_rbrace_only,
                                                 &idx, max_lim, p, stop_at, limit);
@@ -23033,7 +23045,7 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                     }
                                                 }
                                                 p = wf_init_flat_struct_bitor_rows_cold(
-                                                    eng, kinds, datas, dst_base, base_off, root_unbounded, stride, nf, split_f,
+                                                    eng, kinds, datas, dst_base, stride, nf, split_f,
                                                     f_sb, &idx, max_lim, p, stop_at, limit);
                                             }
                                         }
@@ -23396,10 +23408,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                 }
                                             }
 
-                                            if (root_unbounded)
-                                            {
-                                                wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
-                                            }
                                             uint8_t* const dp = dst_base + idx * stride;
                                             if (stride >= 16u)
                                             {
@@ -23518,7 +23526,6 @@ static inline uint32_t wf_init_flat_int_array_avx512(
                     const uint32_t start_rel = (base_off - data_off) + idx * stride;
                     if (start_rel > written && data_off + start_rel <= eng->data_cap)
                     {
-                        wf_unity_data_write_ahead(eng, data_off + start_rel);
                         memset(eng->data_sec + data_off + written, 0, start_rel - written);
                         written = start_rel;
                     }
@@ -23544,10 +23551,6 @@ static inline uint32_t wf_init_flat_int_array_avx512(
                         if (_mm256_cmpeq_epi8_mask(_mm256_loadu_si256((const __m256i*)(kinds + p)), vpat) != UINT32_C(0xffffffff))
                         {
                             break;
-                        }
-                        if (root_unbounded)
-                        {
-                            wf_unity_data_write_ahead(eng, base_off + (idx + 16u) * stride);
                         }
                         const __m512i v0 = _mm512_loadu_si512((const void*)(datas + p));
                         const __m512i v1 = _mm512_loadu_si512((const void*)(datas + p + 16u));
@@ -23578,10 +23581,6 @@ static inline uint32_t wf_init_flat_int_array_avx512(
 
                 while (p + 2u <= stop_at && idx < max_lim && kinds[p] == WF_TOK_INT && kinds[p + 1u] == WF_TOK_COMMA)
                 {
-                    if (root_unbounded)
-                    {
-                        wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
-                    }
                     const uint32_t boff = idx * stride;
                     const uint32_t v = datas[p];
                     if (stride == 1u)
@@ -23608,10 +23607,6 @@ static inline uint32_t wf_init_flat_int_array_avx512(
                 }
                 if (p + 1u < stop_at && idx < max_lim && kinds[p] == WF_TOK_INT && kinds[p + 1u] == WF_TOK_RBRACE)
                 {
-                    if (root_unbounded)
-                    {
-                        wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * stride);
-                    }
                     const uint32_t boff = idx * stride;
                     const uint32_t v = datas[p];
                     if (stride == 1u)
@@ -23911,11 +23906,9 @@ static void wf_init_global_raw_bytes_cold(
                     const uint32_t start_rel = (base_off - data_off) + fr->idx * stride;
                     if (start_rel > written && data_off + start_rel <= eng->data_cap)
                     {
-                        wf_unity_data_write_ahead(eng, data_off + start_rel);
                         memset(eng->data_sec + data_off + written, 0, start_rel - written);
                         written = start_rel;
                     }
-                    wf_unity_data_write_ahead(eng, base_off + (fr->idx + chunk) * stride);
                 }
                 wf_store_raw_bytes_scalar_array(eng->data_sec + base_off + fr->idx * stride, stride, rsrc + bi, chunk);
                 fr->idx += chunk;
@@ -23975,7 +23968,6 @@ static void wf_init_global_raw_bytes_cold(
             const uint32_t need_end = (toff - data_off) + tsz;
             if (need_end > written && data_off + need_end <= eng->data_cap)
             {
-                wf_unity_data_write_ahead(eng, data_off + need_end);
                 memset(eng->data_sec + data_off + written, 0, need_end - written);
                 written = need_end;
             }
@@ -24116,7 +24108,6 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                 if (root_unbounded && (base_off - data_off) + idx * outer_stride > written)
                                 {
                                     const uint32_t gap_end = (base_off - data_off) + idx * outer_stride;
-                                    wf_unity_data_write_ahead(eng, data_off + gap_end);
                                     memset(eng->data_sec + data_off + written, 0, gap_end - written);
                                     written = gap_end;
                                 }
@@ -24291,10 +24282,6 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                     if (after != WF_TOK_COMMA && after != WF_TOK_RBRACE)
                                     {
                                         break;
-                                    }
-                                    if (root_unbounded)
-                                    {
-                                        wf_unity_data_write_ahead(eng, base_off + (idx + 1u) * outer_stride);
                                     }
                                     if (outer_stride <= 8u)
                                     {
@@ -24716,10 +24703,6 @@ static uint32_t wf_init_global_struct_burst_cold(
 
     for (;;)
     {
-        if (root_unbounded)
-        {
-            wf_unity_data_write_ahead(eng, st_base + st_stride);
-        }
         uint32_t bf_off = UINT32_MAX;
         uint8_t bf_acc = 0u;
         uint8_t bf_msk = 0u;
@@ -25126,7 +25109,6 @@ static uint32_t wf_init_global_struct_burst_cold(
                     chunk_end = eng->data_cap - data_off;
                 }
             }
-            wf_unity_data_write_ahead(eng, data_off + chunk_end);
             memset(eng->data_sec + data_off + zeroed_end, 0, chunk_end - zeroed_end);
             zeroed_end = chunk_end;
         }
@@ -25432,7 +25414,6 @@ static uint32_t wf_init_global_step_cold(
             {
                 if (data_off + need_end <= eng->data_cap)
                 {
-                    wf_unity_data_write_ahead(eng, data_off + need_end);
                     memset(eng->data_sec + data_off + written, 0, need_end - written);
                     written = need_end;
                 }
@@ -25480,8 +25461,6 @@ static uint32_t wf_init_global_step_cold(
                 // A wide literal's elements come as their code units' bytes (#5345); the NUL is one element.
                 const uint32_t cap = eng->data_cap > target_off ? eng->data_cap - target_off : 0u;
                 const uint32_t lim = (total > 0u && total < cap) ? total : cap;
-                const uint32_t span = total > 0u ? total : wf_adj_str_len_cold(eng, p, limit) + gstr_esz;
-                wf_unity_data_write_ahead(eng, target_off + span);
                 const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + target_off, lim);
                 if (target_off + ulen > eng->data_cap || (total == 0u && target_off + ulen + gstr_esz > eng->data_cap))
                 {
@@ -26203,6 +26182,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                                 {
                                     wf_unity_data_write_ahead(eng, doff + bsz);
                                     memset(eng->data_sec + doff, 0, bsz);
+                                }
+                                else if (unsized_static_brace && BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u))
+                                {
+                                    wf_unity_data_unsized_ahead_cold(eng, doff, elem_ty, p, stmt_semi, false);
                                 }
                             }
                             else
@@ -30037,6 +30020,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                         wf_unity_data_write_ahead(eng, doff + min_sz);
                         memset(eng->data_sec + doff, 0, min_sz);
                     }
+                    else if (unsized_brace && BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u))
+                    {
+                        wf_unity_data_unsized_ahead_cold(eng, doff, elem_ty, p, count, true);
+                    }
                 }
                 else
                 {
@@ -30301,6 +30288,20 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
             const uint32_t doff = (eng->data_used + 15u) & ~15u;
             uint8_t* const dst = eng->data_sec + doff;
             const uint32_t max_e = (eng->data_cap > doff) ? ((eng->data_cap - doff) >> sl) : 0u;
+            if (arr_n != 0u)
+            {
+                const uint64_t span = (uint64_t)arr_n << sl;
+                const uint64_t room = eng->data_cap > doff ? eng->data_cap - doff : 0u;
+                const uint64_t end = (uint64_t)doff + (span < room ? span : room);
+                if (end >= 65536u)
+                {
+                    wf_unity_data_write_ahead(eng, end > UINT32_MAX ? UINT32_MAX : (uint32_t)end);
+                }
+            }
+            else if (BUSTER_UNLIKELY((eng->unity_pop_stage & 2u) != 0u))
+            {
+                wf_unity_data_unsized_ahead_cold(eng, doff, base_ty, p - 1u, count, true);
+            }
 
             static const uint8_t pat_ic32[32] __attribute__((aligned(32))) = {
                 WF_TOK_INT, WF_TOK_COMMA, WF_TOK_INT, WF_TOK_COMMA, WF_TOK_INT, WF_TOK_COMMA, WF_TOK_INT, WF_TOK_COMMA,
@@ -30339,7 +30340,6 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                     const __m512i d0 = _mm512_loadu_si512((const void*)(datas + p));
                     const __m512i d1 = _mm512_loadu_si512((const void*)(datas + p + 16u));
                     const __m512i vals = _mm512_permutex2var_epi32(d0, v_even, d1);
-                    wf_unity_data_write_ahead(eng, doff + ((ne + 16u) << sl));
                     if (sl == 0u)
                     {
                         _mm_storeu_si128((__m128i*)(dst + ne), _mm512_cvtepi32_epi8(vals));
@@ -30381,7 +30381,6 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                     {
                         break;
                     }
-                    wf_unity_data_write_ahead(eng, doff + ((ne + 1u) << sl));
                     if (sl == 0u)
                     {
                         dst[ne] = (uint8_t)v;
