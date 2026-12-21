@@ -426,6 +426,10 @@ compiled them all.
 
 ## M0 instrumentation and verification commands
 
+The [real-project qualification matrix](../wavefront-project-qualification.md) gives the proposed order and
+independent acceptance criteria for [#5630](https://github.com/buster14a/buster/issues/5630). The commands below
+cover only part of that matrix. In particular, the default Lua gate makes four of the twelve link combinations.
+
 - **All correctness & sanitizer gates (one command):**
   ```sh
   ./build/wf_gates
@@ -507,6 +511,13 @@ compiled them all.
   - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
     and arithmetic. A signed exponent without a `.` (`1e-3f`, `0x1p-120L`, `12e-3f`) lexes as `1e` `-` `3f`,
     and intern parses the pieces in length buckets, so either piece may be parsed first.
+  - `numeric_literals.c` ([#5719](https://github.com/buster14a/buster/issues/5719)): valid C17 numeric constants
+    adjacent to the malformed rows (radix, leading zero, suffix, exponent, hexadecimal-significand and size limits)
+    and malformed pp-numbers kept only in stringizing, skipped groups and unused macro bodies. `check.sh` refuses
+    the malformed constants directly, in `#if`, macro bodies, `sizeof`, `_Static_assert` and `case` with clang's
+    ordinary numeric-literal diagnostic and no object; long decimal floats past the 60-byte hot parse prefix keep
+    clang's values and types; a malformed spelling is classified cold only when its shape is found irregular, so
+    well-formed constants keep the fast paths.
   - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
     type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
     x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)
@@ -763,6 +774,14 @@ compiled them all.
     value in static initializers, enumerators, case labels and array sizes (`wf_eval_str_subscript_cold`).
     `check.sh` also compiles one-line units that must fail with a diagnostic: an index outside the array and a
     string literal inside the index.
+  - `long_string.c` ([#5606](https://github.com/buster14a/buster/issues/5606)): character arrays initialized
+    from more than 4,096 characters of string literal (one literal, adjacent pieces, escapes, a `\u` sequence
+    cut by the array's end, `L`), unsized, larger and shorter, at file scope, as locals and as struct members.
+    An unsized array takes its length from `wf_adj_str_len_cold`, which counts the whole literal; a piece
+    longer than the room left keeps the bytes that fit; a local array decodes the smaller of its literal and
+    itself, and more than 4 KiB of that in the free tail of `.rodata`, cleared again afterwards
+    (`wf_emit_local_str_init_cold`). Two 9 MiB automatic arrays, larger than the whole `.rodata` buffer, hold
+    a short and a 5,000-character literal, on a 32 MiB thread stack.
   - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
     `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
     literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
@@ -887,6 +906,14 @@ compiled them all.
     descriptor (`BUSTER_WF_FN_TYPE_MARK`) with their return type and interned `WfFnSig`; declarator parsers register
     the parameter list, `wf_emit_call_full_cold` reads the signature and return type from the descriptor, and
     `wf_ty_deref_ext` resolves the descriptor's return type. Verified against clang and at every tile target from
+    16 to 80.
+  - `fn_typedef.c` ([#5598](https://github.com/buster14a/buster/issues/5598)): a function typedef (`typedef int
+    F(int);`) names a function type, the direct function pointer word without its pointer level
+    (`wf_ty_is_fn_type`: `STRUCT` and `VOID` with no `ptr_depth`), so `wf_ty_ptr` makes `F*` exactly `int (*)(int)`:
+    `*p` on it is a function designator, as for a spelled pointer, in tables, members and `**p`. A parameter `F f`
+    is adjusted to the pointer (`wf_ty_adjust_param`); the type's size and alignment are 1, as GNU C gives them. A
+    name declared `F f;` is still made an object
+    ([#5740](https://github.com/buster14a/buster/issues/5740)). Verified against clang and at every tile target from
     16 to 80.
   - `narrow_call_callee.c`, `narrow_call_caller.c` ([#5557](https://github.com/buster14a/buster/issues/5557),
     [#5669](https://github.com/buster14a/buster/issues/5669)): who converts `_Bool`, `char` and `short` values at a
