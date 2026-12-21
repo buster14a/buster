@@ -345,6 +345,7 @@ struct WfOptLineSpan
 #define BUSTER_WF_OPT_FN_OPT_ELIGIBLE UINT16_C(0x0100)
 #define BUSTER_WF_OPT_FN_PARAMS_LAZY UINT16_C(0x0200)
 #define BUSTER_WF_OPT_FN_KEEP UINT16_C(0x0400)
+#define BUSTER_WF_OPT_FN_C99_INLINE UINT16_C(0x0800)
 
 typedef struct WfOptFnDesc WfOptFnDesc;
 struct WfOptFnDesc
