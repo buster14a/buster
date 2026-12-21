@@ -144,6 +144,9 @@
 # init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 # brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic and compound literals),
 # the address of a string literal, and mixed floating/integer constant expressions converted only after evaluation.
+# long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
+# concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
+# shorter, at file scope, as locals and as struct members (#5606).
 # decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
 # object type and initializer, including arrays of function pointers and pointers to arrays.
 # func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, array type and
@@ -242,6 +245,7 @@ literals
 local_init
 long_double
 long_double_conv
+long_string
 macro_nest
 memb_sat
 narrow_cast
