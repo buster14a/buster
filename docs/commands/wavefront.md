@@ -553,6 +553,13 @@ compiled them all.
   - `dense.c` covers comments, inactive directives, decimal and hex initializers, unsized arrays,
     packed bitfields, nested calls and the six-register argument boundary. The 65 tile targets
     from 16 through 80 must each produce the default object's bytes.
+  - `packed_bitfield.c` ([#5558](https://github.com/buster14a/buster/issues/5558)): `char`, `short`, `int` and
+    `long` bit-fields of packed structs (`#pragma pack(1)` and `__attribute__((packed))`) whose bits cross the end of
+    their unit, so that they cover one byte more than the unit. `wf_emit_bitfield_load_split_cold` and
+    `wf_emit_bitfield_store_split_cold` access such a field as its first byte and the unit after it, never past its
+    last byte, and a `long` field's static initializer writes its ninth byte. The unit uses them as globals with
+    static initializers, as locals and through pointers, with compound assignments; its harness puts the pointed-to
+    structs right before a `PROT_NONE` page.
   - `array_param.c` ([#5531](https://github.com/buster14a/buster/issues/5531)): C17 §6.7.6.3 array parameter
     qualifiers inside `[]` (`[static N]`, `[const N]`, `[restrict N]`, `[volatile N]`, `[static const restrict N]`,
     `[const static N]`, other qualifier/`static` orders and a `sizeof` constant extent), multi-dimensional and
