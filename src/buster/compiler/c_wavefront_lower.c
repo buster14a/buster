@@ -6246,6 +6246,36 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
     return result;
 }
 
+// A direct call whose argument count its function's prototype refuses (C17 6.5.2.2p2, #5564): a compact signature
+// (never variadic) or a full one gives the parameter count. A function declared `f()` or `f(void)` has neither, so
+// its calls are not checked; nor are old-style definitions, whose signature is variadic with no parameters.
+BUSTER_WF_PRESERVE_COLD
+static void wf_call_count_check_cold(WfEngine* eng, WfBind fb, uint32_t nargs)
+{
+    uint32_t np = 0u;
+    bool known = false;
+    bool variadic = false;
+    if (wf_bind_fn_has_plain_sig(fb))
+    {
+        np = wf_bind_fn_plain_nparams(fb);
+        known = true;
+    }
+    else
+    {
+        const uint32_t sig_idx = wf_bind_fn_sig(fb);
+        if (sig_idx != 0u && sig_idx <= eng->fn_sig_count)
+        {
+            np = eng->fn_sigs[sig_idx].nparams;
+            variadic = wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]);
+            known = true;
+        }
+    }
+    if (known && wf_checks_on(eng) && (nargs < np || (nargs > np && !variadic)))
+    {
+        wf_fail_cold(eng, nargs < np ? "too few arguments to function call" : "too many arguments to function call");
+    }
+}
+
 #include <buster/compiler/c_wavefront_c17_cold.c>
 
 // Anchor the wavefront code sections in their established link order, and keep the cold-end section
@@ -9998,11 +10028,13 @@ static WfExprOut wf_eval_call_reg_warm(
             uint32_t nl_idx = 0xffu;
             bool multi_nl = false;
             uint32_t q = lparen + 1u;
+            uint32_t extra = 0u;
             while (q < end && kinds[q] != WF_TOK_RPAREN)
             {
                 if (BUSTER_UNLIKELY(na >= np))
                 {
                     q = wf_call_reg_extra_arg_cold(eng, q, end);
+                    extra += 1u;
                     continue;
                 }
 
@@ -10056,6 +10088,10 @@ static WfExprOut wf_eval_call_reg_warm(
             if (q < end && kinds[q] == WF_TOK_RPAREN)
             {
                 q += 1u;
+            }
+            if (BUSTER_UNLIKELY((na + extra) != np))
+            {
+                wf_call_count_check_cold(eng, fb0, na + extra);
             }
 
             if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
@@ -10552,6 +10588,7 @@ static uint32_t wf_eval_call_multi_cold(
         p += 1u;
     }
 
+    wf_call_count_check_cold(eng, eng->binds[fid], na);
     const uint32_t stack_bytes = BUSTER_UNLIKELY(na > 6u) ? wf_emit_call_stack_args_cold(eng, slots, na) : 0u;
     const uint32_t nreg = na < 6u ? na : 6u;
     for (uint32_t a = 0u; a < nreg; a += 1u)
@@ -10826,6 +10863,10 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
     }
     if (BUSTER_LIKELY(!multi))
     {
+        if (BUSTER_UNLIKELY(wf_bind_fn_has_plain_sig(bv) && na != wf_bind_fn_plain_nparams(bv)))
+        {
+            wf_call_count_check_cold(eng, bv, na);
+        }
         uint32_t mc = eng->mop_count;
 #pragma clang loop vectorize(disable) unroll(disable)
         for (uint32_t lm = leaf_mask; lm != 0u; lm &= lm - 1u)
@@ -27446,7 +27487,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                     {
                         if (BUSTER_UNLIKELY(wf_ty_is_float(ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) ||
                                              wf_ty_is_bool(ty) || wf_ty_is_i128(ity) || (for_init && need_widen) ||
-                                             (ity & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
+                                             ((ity & BUSTER_WF_TY_PTR_MASK) == 0u && (ity & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u)))
                         {
                             iv = wf_emit_cast_cold(eng, iv, ty, dst_r);
                         }
