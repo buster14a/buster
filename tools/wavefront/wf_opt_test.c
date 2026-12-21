@@ -295,7 +295,7 @@ static bool test_opt1_qualifiers_and_atomic(void)
     return ok;
 }
 
-// Test 3: Opt-1.3 distinct C17 types & TBAA alias classes (long vs long long, char variants, void*, enum, _Complex, may_alias).
+// Test 3: Opt-1.3 distinct C17 types & TBAA alias classes (long vs long long, char variants, void*, enum, may_alias).
 static bool test_opt1_distinct_types_and_tbaa(void)
 {
     bool ok = true;
@@ -311,7 +311,6 @@ static bool test_opt1_distinct_types_and_tbaa(void)
         "char *g_cp;\n"
         "int *g_ip;\n"
         "enum Color { C_RED = 1, C_BLUE = 2 } g_enum;\n"
-        "_Complex double g_cd;\n"
         "struct S1 { int a; } g_s1;\n"
         "struct S2 { int a; } g_s2;\n"
         "union U1 { int a; float b; } g_u1;\n"
@@ -338,7 +337,6 @@ static bool test_opt1_distinct_types_and_tbaa(void)
         const WfOptType* const tcp = wf_opt_test_type_of(&t_eng, "g_cp");
         const WfOptType* const tip = wf_opt_test_type_of(&t_eng, "g_ip");
         const WfOptType* const ten = wf_opt_test_type_of(&t_eng, "g_enum");
-        const WfOptType* const tcd = wf_opt_test_type_of(&t_eng, "g_cd");
         const WfOptType* const ts1 = wf_opt_test_type_of(&t_eng, "g_s1");
         const WfOptType* const ts2 = wf_opt_test_type_of(&t_eng, "g_s2");
         const WfOptType* const tu1 = wf_opt_test_type_of(&t_eng, "g_u1");
@@ -368,9 +366,9 @@ static bool test_opt1_distinct_types_and_tbaa(void)
             fprintf(stderr, "FAIL [distinct_types_tbaa]: void* vs char* vs int* mismatch\n");
             ok = false;
         }
-        if (ten == NULL || ten->kind != WF_OPT_TY_ENUM || tcd == NULL || tcd->kind != WF_OPT_TY_COMPLEX_DOUBLE)
+        if (ten == NULL || ten->kind != WF_OPT_TY_ENUM)
         {
-            fprintf(stderr, "FAIL [distinct_types_tbaa]: enum or _Complex double mismatch\n");
+            fprintf(stderr, "FAIL [distinct_types_tbaa]: enum mismatch\n");
             ok = false;
         }
         if (ts1 == NULL || ts2 == NULL || tu1 == NULL ||
@@ -992,7 +990,43 @@ static bool test_opt1_cli_predefs_and_fallback(void)
     }
 
     // Fallback Compatibility Contract (#5567): unknown __builtin_* names must refuse before emitting undefined calls,
-    // while supported -O0 builtins stay accepted.
+    // while supported -O0 builtins stay accepted. The feature macro is defined and _Complex/imaginary constants refuse (#5562).
+    {
+        const WfOptCfg no_complex_cfg = wf_opt_test_default_cfg();
+        const char* const no_complex_probe =
+            "#if !defined(__STDC_NO_COMPLEX__) || __STDC_NO_COMPLEX__ != 1\n"
+            "#error __STDC_NO_COMPLEX__ missing\n"
+            "#endif\n"
+            "#define STR_NO_COMPLEX(x) #x\n"
+            "#define IGNORE_NO_COMPLEX(x) 0\n"
+            "const char *g_no_complex_str = STR_NO_COMPLEX(1.0iF);\n"
+            "int g_no_complex_unused = IGNORE_NO_COMPLEX(1.0i);\n"
+            "int f(void) { return __STDC_NO_COMPLEX__; }\n";
+        if (!wf_opt_test_compile_mem(no_complex_probe, &no_complex_cfg, 0u))
+        {
+            fprintf(stderr, "FAIL [no_complex_feature_macro]: compile failed: %s\n",
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+            ok = false;
+        }
+        const char* const complex_cases[4] = {
+            "double _Complex g_cx;\n",
+            "double g_cx = 1.0iF;\n",
+            "double g_cx = 1e+5i;\n",
+            "double g_cx = 0x1p+5i;\n",
+        };
+        const char* const complex_wants[4] = { "_Complex", "imaginary", "imaginary", "imaginary" };
+        for (uint32_t ci = 0u; ci < 4u; ci += 1u)
+        {
+            const WfOptCfg complex_cfg = wf_opt_test_default_cfg();
+            const bool compiled_cx = wf_opt_test_compile_mem(complex_cases[ci], &complex_cfg, 0u);
+            if (compiled_cx || t_eng.fail_reason == NULL || strstr(t_eng.fail_reason, complex_wants[ci]) == NULL)
+            {
+                fprintf(stderr, "FAIL [no_complex_refusal %u]: compiled=%d reason='%s'\n", ci, compiled_cx ? 1 : 0,
+                        t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
+                ok = false;
+            }
+        }
+    }
     {
         const char* const unknown_builtin_cases[2] = {
             "int f(int x) { return __builtin_constant_p(x); }\n",

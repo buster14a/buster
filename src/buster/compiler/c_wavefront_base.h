@@ -479,6 +479,11 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
 #define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
+// `_Atomic` qualifier for scalar integer objects uses bit 17 of the type encoding, which lies inside the otherwise
+// unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee marker.
+// Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
+// the marker to scalar types and plain scalar pointers.
+#define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
 #define BUSTER_WF_TY_MASK 0x00ffffffu
 
 static inline bool wf_tok_is_atomic_kw(uint8_t kind, uint32_t data)
@@ -562,6 +567,15 @@ static inline __attribute__((always_inline)) bool wf_ty_is_i128(uint32_t t)
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_I128)) == BUSTER_WF_TY_I128;
 }
 
+// _Bool, char, short and their signed and unsigned forms: the integer types narrower than int. An argument of such a
+// parameter type is extended to 32 bits by the caller, and a result of such a type is extended from al or ax by the
+// caller, as clang and gcc do under the SysV x86-64 ABI (#5557, #5669).
+static inline __attribute__((always_inline)) bool wf_ty_is_narrow_int(uint32_t t)
+{
+    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128;
+    return (t & other) == 0u && (t & 3u) < 2u;
+}
+
 static inline __attribute__((always_inline)) bool wf_ty_is_bitfield(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_BITFIELD;
@@ -604,6 +618,23 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield(uin
     return result;
 }
 
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_ATOMIC) != 0u &&
+           (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_strip_atomic(uint32_t t)
+{
+    return wf_ty_is_atomic(t) ? (t & ~BUSTER_WF_TY_ATOMIC) : t;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_ATOMIC) != 0u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+}
+
 // Function pointer types carry a descriptor index in bits [8:18] (eng->arr_info[]), with STRUCT as a marker no
 // pointer-to-array representation has (it never sets STRUCT). The descriptor holds return type and signature.
 static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
@@ -625,7 +656,8 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr_word(uint32_t 
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
 {
-    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u &&
+                   (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u
                ? ((t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT)
                : 0u;
 }
@@ -688,8 +720,10 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_SID_MASK) : 0u;
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
+        const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
         result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
-                 (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned;
+                 (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
+                 (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
     }
     return result;
 }
@@ -753,6 +787,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
                 {
                     out = wf_ty_scalar(plog, puns) | (t & BUSTER_WF_TY_FLOAT);
                 }
+            }
+            if (wf_ty_is_atomic_pointee_ptr(t))
+            {
+                out |= BUSTER_WF_TY_ATOMIC;
             }
         }
         result = out;
@@ -1204,7 +1242,24 @@ static inline uint32_t wf_bind_fn_call_sig(WfBind b)
     return wf_bind_fn_has_plain_sig(b) ? 0u : wf_bind_fn_sig(b);
 }
 
-// Upper flags on WF_SYM_FUNC bindings (bits 55..57):
+// A char or short parameter (not _Bool) among the first six: the direct call converts its argument by the signature
+// (#5557).
+static inline __attribute__((always_inline)) bool wf_ty_is_narrow_reg_param(uint32_t t)
+{
+    return wf_ty_is_narrow_int(t) && !wf_ty_is_bool(t);
+}
+
+// Bits [58:63] of a function binding without a plain signature mark the parameters among the first six that
+// wf_ty_is_narrow_reg_param names; a plain signature has none (its parameters are int or pointers).
+#define BUSTER_WF_FUNC_NARROW_SHIFT 58u
+
+static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
+{
+    return wf_bind_fn_has_plain_sig(b) ? 0u : (uint32_t)(b >> BUSTER_WF_FUNC_NARROW_SHIFT);
+}
+
+// Upper flags on WF_SYM_FUNC bindings (bits 55..57; bits 58..63 hold the plain signature's count or the narrow
+// parameters):
 //   bit 55: variadic all-GP fast call (set by wf_bind_func_sig_cold)
 //   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
 //   bit 57: prior file-scope `static` declaration also had `inline` (C17 6.7.4p6)

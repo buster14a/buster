@@ -13,9 +13,18 @@
 // entries hold what a symbol means (a literal's byte, or a length's or a distance's base and extra bits, the code's
 // length in the low bits that a shift by the entry takes), a longer code (rare: lengths past 11 bits) through its
 // canonical counts, out of line; and a fast loop, its state in registers, while a refill takes eight bytes and the
-// output has room for two literals, a longest match and a copy's overshoot: each step takes up to three literals or the
-// literals before a match and the match, checking neither the buffer's count nor the output's room, then a careful loop
-// for the rest. Matches are copied 16 or 8 bytes at a time where the distance and the room after them allow. The
+// output has room for two literals, a longest match and a copy's overshoot. The fast loop goes by steps, not symbols: a
+// second table (InflateCodes, built from the first 16 entries at a time) maps the next BUSTER_INFLATE_STEP_BITS bits to
+// one or two literals or to a whole match of up to BUSTER_INFLATE_STEP_COPY bytes, and a turn takes its step without a
+// branch on which it is: how many literals come before a match is close to random in debug sections, and a branch on it
+// misses once a match (0.38 to 0.50 misses a symbol on the 9700X, 39 to 62% of the old loop's cycles; with steps 0.04
+// to 0.07, and 1.8 to 2.1 times the bytes a second: buster-performance's inflate-census-2026-12-21 and
+// inflate-steps-5705-2026-12-21). What is no step (a longer or overlapping match, codes past the index, a block's end)
+// leaves the loop for one symbol through the codes' own tables, and a careful loop takes a block's rest. Matches
+// outside the steps are copied by one masked load and store where they are short, or 16 or 8 bytes at a time where the
+// distance and the room after them allow. The step table's entry (two literals or a whole match, taken without a
+// branch on its kind) is the design the zlib example of Rattle describes (github.com/anthropics/rattle,
+// rattle/examples/zlib, at 3237c1496bb7); the code is written for this decoder, none of it taken from there. The
 // Adler-32 is the data-parallel part, 64 bytes at a time (inflate_adler32_vector). Every
 // read stays within the input and every write within the output. A stream that doesn't decode into exactly the output's
 // size, ends before its input's last byte, or whose Adler-32 differs is an error; a preset dictionary (FDICT) is
@@ -23,6 +32,15 @@
 
 #define BUSTER_INFLATE_TABLE_BITS 11
 #define BUSTER_INFLATE_MAX_BITS 15
+// The step table's index (InflateCodes): a step's codes, and a length's extra bits, are within these bits.
+#define BUSTER_INFLATE_STEP_BITS 12
+// A step's longest match, which one load and one store of this many bytes copy.
+#define BUSTER_INFLATE_STEP_COPY 32
+// A literal step's shift (InflateCodes): past any step's bits, and a bit no match's shift has.
+#define BUSTER_INFLATE_STEP_LITERAL 32
+// The output a block must still have room for before its step table is built: below it the careful loop is cheaper
+// than the table.
+#define BUSTER_INFLATE_STEP_FROM 1024
 // A table entry's kind (InflateCode). A table's empty entry, 0, is of kind INVALID, so that one compare tells a literal
 // (the fast loop's commonest case) from every other entry.
 #define BUSTER_INFLATE_KIND_INVALID 0u
@@ -62,6 +80,25 @@ struct InflateCode
     uint16_t counts[BUSTER_INFLATE_MAX_BITS + 1];
     uint16_t symbols[288];
     InflateAlphabet alphabet;
+};
+
+// A block's two codes and the steps its fast loop takes (inflate_steps), by the next BUSTER_INFLATE_STEP_BITS bits.
+// `taken` is the bits a whole step takes, which the loop's chain from one step to the next reads and nothing else of
+// a step: a byte an entry, a table of 4 KiB. `steps` is the rest of the step: in its low byte the shift that leaves a
+// distance's extra bits of the step's bits (the bits before them; BUSTER_INFLATE_STEP_LITERAL for literals, which
+// leaves none), the bytes it writes in the next and its value from bit 16. A step of one or two bytes is literals,
+// its value their bytes in the output's order (where the loop's load reads them); a longer one is a match of that
+// length, its value the distance's base. A step that takes 0 bits is no step: a match that is longer, closer than it
+// is long or whose codes are past the index, a code past the table's bits, the end of a block or no code at all,
+// which inflate_symbols takes through the codes' own tables. The two codes sit in one object so that one gather
+// reaches both tables.
+typedef struct InflateCodes InflateCodes;
+struct InflateCodes
+{
+    InflateCode literals;
+    InflateCode distances;
+    uint32_t steps[1u << BUSTER_INFLATE_STEP_BITS];
+    uint8_t taken[1u << BUSTER_INFLATE_STEP_BITS];
 };
 
 static const uint16_t inflate_length_base[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
@@ -225,52 +262,117 @@ static uint32_t inflate_decode(InflateBits* in, const InflateCode* code)
     return result;
 }
 
-// Copies a match of `length` bytes from `distance` bytes back to `output + at`: 16 or 8 bytes at a time where the match
-// doesn't overlap within a step and the output has room for a step's overshoot, which later bytes overwrite.
+// Copies a match of `length` bytes from `distance` bytes back to `output + at`. A match of at most
+// BUSTER_INFLATE_STEP_COPY bytes that is no closer than it is long, as most are, is one load and one store of exactly
+// its bytes, by a mask; the others go 16 or 8 bytes at a time where the match doesn't overlap within a step and the
+// output has room for a step's overshoot, which later bytes overwrite.
 static void inflate_copy(uint8_t* output, uint64_t at, uint64_t size, uint32_t length, uint32_t distance)
 {
     uint8_t* to = output + at;
     const uint8_t* from = to - distance;
-    const uint32_t step = distance >= 16 && at + length + 16 <= size ? 16 : distance >= 8 && at + length + 8 <= size ? 8 : 1;
-    if (step == 16)
+    if (length <= BUSTER_INFLATE_STEP_COPY && distance >= length)
     {
-        for (uint32_t done = 0; done < length; done += 16)
-        {
-            memcpy(to + done, from + done, 16);
-        }
-    }
-    else if (step == 8)
-    {
-        for (uint32_t done = 0; done < length; done += 8)
-        {
-            memcpy(to + done, from + done, 8);
-        }
+        const __mmask32 written = _bzhi_u32(~0u, length);
+        _mm256_mask_storeu_epi8(to, written, _mm256_maskz_loadu_epi8(written, from));
     }
     else
     {
-        for (uint32_t done = 0; done < length; done += 1)
+        const uint32_t step = distance >= 16 && at + length + 16 <= size ? 16 : distance >= 8 && at + length + 8 <= size ? 8 : 1;
+        if (step == 16)
         {
-            to[done] = from[done];
+            for (uint32_t done = 0; done < length; done += 16)
+            {
+                memcpy(to + done, from + done, 16);
+            }
+        }
+        else if (step == 8)
+        {
+            for (uint32_t done = 0; done < length; done += 8)
+            {
+                memcpy(to + done, from + done, 8);
+            }
+        }
+        else
+        {
+            for (uint32_t done = 0; done < length; done += 1)
+            {
+                to[done] = from[done];
+            }
         }
     }
 }
 
+// The steps of `codes` (InflateCodes), 16 of the table's entries at a time: the first symbol of each index from the
+// literal/length code's table, which holds 16 consecutive indices' entries next to each other, and the code after it
+// (and after a length's extra bits) from the table of what it is, a literal or a distance, by one gather. An index
+// whose second code is past its bits is a step of the first literal alone; a length's must hold the distance's code.
+static void inflate_steps(InflateCodes* codes)
+{
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m512i one = _mm512_set1_epi32(1);
+    const __m512i low_four = _mm512_set1_epi32(15);
+    const __m512i table_mask = _mm512_set1_epi32((1 << BUSTER_INFLATE_TABLE_BITS) - 1);
+    const __m512i kind_mask = _mm512_set1_epi32(BUSTER_INFLATE_KIND_MASK);
+    const __m512i literal_kind = _mm512_set1_epi32(BUSTER_INFLATE_KIND_LITERAL << 12);
+    const __m512i base_kind = _mm512_set1_epi32(BUSTER_INFLATE_KIND_BASE << 12);
+    // The distance code's table, in entries from the literal/length code's.
+    const __m512i distance_table = _mm512_set1_epi32((int)((offsetof(InflateCodes, distances.table) - offsetof(InflateCodes, literals.table)) / sizeof(uint32_t)));
+    for (uint32_t start = 0; start < (1u << BUSTER_INFLATE_STEP_BITS); start += 16)
+    {
+        const __m512i index = _mm512_add_epi32(_mm512_set1_epi32((int)start), lanes);
+        const __m512i first = _mm512_loadu_si512(codes->literals.table + (start & ((1u << BUSTER_INFLATE_TABLE_BITS) - 1)));
+        const __m512i first_length = _mm512_and_si512(first, low_four);
+        const __m512i first_extra = _mm512_and_si512(_mm512_srli_epi32(first, 8), low_four);
+        const __m512i first_value = _mm512_srli_epi32(first, 16);
+        const __mmask16 first_literal = _mm512_cmpeq_epi32_mask(_mm512_and_si512(first, kind_mask), literal_kind);
+        const __mmask16 first_base = _mm512_cmpeq_epi32_mask(_mm512_and_si512(first, kind_mask), base_kind);
+        // A length with its extra bits (a literal has none), and the bits before the second code.
+        const __m512i extra_mask = _mm512_sub_epi32(_mm512_sllv_epi32(one, first_extra), one);
+        const __m512i length = _mm512_add_epi32(first_value, _mm512_and_si512(_mm512_srlv_epi32(index, first_length), extra_mask));
+        const __m512i before = _mm512_add_epi32(first_length, first_extra);
+        const __m512i second_index = _mm512_and_si512(_mm512_srlv_epi32(index, before), table_mask);
+        const __m512i second = _mm512_i32gather_epi32(_mm512_mask_add_epi32(second_index, first_base, second_index, distance_table), codes->literals.table, sizeof(uint32_t));
+        const __m512i second_length = _mm512_and_si512(second, low_four);
+        const __m512i second_extra = _mm512_and_si512(_mm512_srli_epi32(second, 8), low_four);
+        const __m512i second_value = _mm512_srli_epi32(second, 16);
+        // The index's bits past its own are zero: a second code within them is the stream's own.
+        const __m512i both = _mm512_add_epi32(before, second_length);
+        const __mmask16 second_fits = _mm512_cmple_epu32_mask(both, _mm512_set1_epi32(BUSTER_INFLATE_STEP_BITS));
+        const __mmask16 pair = first_literal & second_fits & _mm512_cmpeq_epi32_mask(_mm512_and_si512(second, kind_mask), literal_kind);
+        const __mmask16 second_base = second_fits & _mm512_cmpeq_epi32_mask(_mm512_and_si512(second, kind_mask), base_kind);
+        // A match that one load and store copy: no longer than them, and no closer than it is long.
+        const __mmask16 whole = first_base & second_base & _mm512_cmple_epu32_mask(length, _mm512_set1_epi32(BUSTER_INFLATE_STEP_COPY)) & _mm512_cmpge_epu32_mask(second_value, length);
+        const __m512i code_bits = _mm512_mask_mov_epi32(first_length, pair | whole, both);
+        const __m512i taken = _mm512_mask_add_epi32(code_bits, whole, code_bits, second_extra);
+        const __m512i advance = _mm512_mask_mov_epi32(_mm512_mask_add_epi32(one, pair, one, one), whole, length);
+        const __m512i literals = _mm512_mask_or_epi32(first_value, pair, first_value, _mm512_slli_epi32(second_value, 8));
+        const __m512i value = _mm512_mask_mov_epi32(literals, whole, second_value);
+        const __m512i shift = _mm512_mask_mov_epi32(_mm512_set1_epi32(BUSTER_INFLATE_STEP_LITERAL), whole, both);
+        const __m512i step = _mm512_or_si512(shift, _mm512_or_si512(_mm512_slli_epi32(advance, 8), _mm512_slli_epi32(value, 16)));
+        const __mmask16 stepped = first_literal | whole;
+        _mm512_storeu_si512(codes->steps + start, _mm512_maskz_mov_epi32(stepped, step));
+        _mm_storeu_si128((__m128i*)(codes->taken + start), _mm512_maskz_cvtepi32_epi8(stepped, taken));
+    }
+}
+
 // The fixed codes of a block of type 1.
-static void inflate_fixed(InflateCode* literals, InflateCode* distances)
+static void inflate_fixed(InflateCodes* codes)
 {
     uint8_t lengths[288];
     memset(lengths, 8, 144);
     memset(lengths + 144, 9, 112);
     memset(lengths + 256, 7, 24);
     memset(lengths + 280, 8, 8);
-    inflate_build(literals, INFLATE_ALPHABET_LITERALS, lengths, 288);
+    inflate_build(&codes->literals, INFLATE_ALPHABET_LITERALS, lengths, 288);
     memset(lengths, 5, 30);
-    inflate_build(distances, INFLATE_ALPHABET_DISTANCES, lengths, 30);
+    inflate_build(&codes->distances, INFLATE_ALPHABET_DISTANCES, lengths, 30);
 }
 
 // A dynamic block's codes, from its header.
-static InflateError inflate_dynamic(InflateBits* in, InflateCode* literals, InflateCode* distances)
+static InflateError inflate_dynamic(InflateBits* in, InflateCodes* codes)
 {
+    InflateCode* const literals = &codes->literals;
+    InflateCode* const distances = &codes->distances;
     uint32_t literal_count = 0;
     uint32_t distance_count = 0;
     uint32_t length_count = 0;
@@ -367,83 +469,96 @@ static InflateError inflate_stored(InflateBits* in, uint8_t* output, uint64_t si
     return error;
 }
 
-// A block's symbols, through its codes, to its end.
-static InflateError inflate_symbols(InflateBits* in, const InflateCode* literals, const InflateCode* distances, uint8_t* output, uint64_t size, uint64_t* at)
+// A block's symbols, through its codes, to its end; `stepped` when the codes' steps are built (inflate_steps).
+static InflateError inflate_symbols(InflateBits* in, const InflateCodes* codes, bool stepped, uint8_t* output, uint64_t size, uint64_t* at)
 {
+    const InflateCode* const literals = &codes->literals;
+    const InflateCode* const distances = &codes->distances;
     InflateError error = INFLATE_ERROR_NONE;
     bool ended = false;
-    // The fast loop, its state in registers: each step refills the buffer to 56 bits or more without a branch, then
-    // takes up to three literals (11 bits each at most, from the table) or the literals before a match and the match;
-    // a match's codes and extra bits take 48 bits at most, which a second refill gives when the literals left fewer.
-    // The output has room for two literals, a longest match and a copy's overshoot; a code past the table's bits goes
-    // through inflate_decode_long.
+    // The fast loop, its state in registers, while the input has a refill's eight bytes and the output has room for
+    // two literals, a longest match and a copy's overshoot. Each turn takes one step of the codes' steps without a
+    // branch on what the step is: it shifts the buffer by the step's bits and looks the next step up, then refills
+    // (56 bits or more, of which a step takes 25 at most), so that the loop's chain from one step to the next is a
+    // shift and a load; then it stores the step's bytes, literals or a match's from the output. A step of 0 changes
+    // nothing and leaves the loop for one symbol through the codes' tables, as the careful loop takes it, but with
+    // the buffer's bits and the output's room known: a match's codes and extra bits take 48 bits at most.
     const uint64_t mask = (1u << BUSTER_INFLATE_TABLE_BITS) - 1;
+    const uint64_t step_mask = (1u << BUSTER_INFLATE_STEP_BITS) - 1;
     uint64_t bits = in->bits;
     uint32_t count = in->count;
     const uint8_t* next = in->next;
     const uint8_t* end = in->end;
     uint8_t* out = output + *at;
     uint8_t* const limit = output + size;
-    while (error == INFLATE_ERROR_NONE && !ended && end - next >= 8 && limit - out >= 2 + 258 + 16)
+    // A step's match from before the output's start: it loads and stores nothing, ends the loop and is the block's
+    // error, the output's place as it was before the step.
+    bool unreachable = false;
+    // A turn's refill moves `next` by up to 7 bytes: 16 here are the first step's refill's 8 too.
+    while (stepped && error == INFLATE_ERROR_NONE && !ended && end - next >= 16 && limit - out >= 2 + 258 + 16)
     {
+        const uint8_t* const last_refill = end - 8;
+        const uint8_t* const last_room = limit - (2 + 258 + 16);
         uint64_t word = 0;
         memcpy(&word, next, sizeof(word));
         bits |= word << count;
         next += (63 - count) >> 3;
         count |= 56;
-        uint32_t entry = literals->table[bits & mask];
-        uint32_t literal_count = 0;
-        if ((entry & BUSTER_INFLATE_KIND_MASK) == BUSTER_INFLATE_KIND_LITERAL << 12)
+        uint64_t index = bits & step_mask;
+        uint32_t taken = 0;
+        do
         {
-            out[0] = (uint8_t)(entry >> 16);
-            bits >>= entry & 63;
-            count -= entry & 15;
-            entry = literals->table[bits & mask];
-            literal_count = 1;
-            if ((entry & BUSTER_INFLATE_KIND_MASK) == BUSTER_INFLATE_KIND_LITERAL << 12)
-            {
-                out[1] = (uint8_t)(entry >> 16);
-                bits >>= entry & 63;
-                count -= entry & 15;
-                entry = literals->table[bits & mask];
-                literal_count = 2;
-                if ((entry & BUSTER_INFLATE_KIND_MASK) == BUSTER_INFLATE_KIND_LITERAL << 12)
-                {
-                    out[2] = (uint8_t)(entry >> 16);
-                    bits >>= entry & 63;
-                    count -= entry & 15;
-                    literal_count = 3;
-                }
-            }
-        }
-        out += literal_count;
-        if (literal_count < 3 && count < 48 && end - next >= 8)
-        {
+            taken = codes->taken[index];
+            const uint32_t step = codes->steps[index];
+            // A literal step's bytes, where its entry holds them: its value's two.
+            const uint8_t* const literal_bytes = (const uint8_t*)(codes->steps + index) + 2;
+            const uint64_t held = bits;
+            bits >>= taken;
+            index = bits & step_mask;
+            count -= taken;
             memcpy(&word, next, sizeof(word));
             bits |= word << count;
             next += (63 - count) >> 3;
             count |= 56;
-        }
-        if (literal_count == 3 || count < 48)
+            // How far the step reaches back: a match's distance, and 0 for literals, whose shift of
+            // BUSTER_INFLATE_STEP_LITERAL takes their bytes and the buffer's bits away. A match from before the
+            // output's start is refused before anything is loaded or stored, by one branch that no valid stream
+            // takes; it is no branch on what the step is, which the distance alone doesn't say.
+            const uint32_t advance = (step >> 8) & 255;
+            const uint64_t shift = step & 255;
+            const uint64_t distance = ((uint64_t)(step >> 16) >> (shift & BUSTER_INFLATE_STEP_LITERAL)) + (_bzhi_u64(held, taken) >> shift);
+            unreachable = distance > (uint64_t)(out - output);
+            if (!unreachable)
+            {
+                // The step's bytes, exactly, in one load and one store by its mask: a match's from the output,
+                // literals from the entry. No literal's load is at the output's own place, where it would wait
+                // for the stores before it.
+                const __mmask32 written = _bzhi_u32(~0u, advance);
+                const __m256i bytes = _mm256_maskz_loadu_epi8(written, advance > 2 ? out - distance : literal_bytes);
+                _mm256_mask_storeu_epi8(out, written, bytes);
+                out += advance;
+            }
+        } while (taken != 0 && !unreachable && next <= last_refill && out <= last_room);
+        if (unreachable)
         {
-            // Three literals, or a match without the bits it may take in the buffer: the next step (or the careful
-            // loop) goes on from here.
+            error = INFLATE_ERROR_DATA;
         }
-        else
+        else if (taken == 0)
         {
-            entry = entry != 0 ? entry : inflate_decode_long(bits, count, literals);
-            bits >>= entry & 63;
-            count -= entry & 15;
-            const uint32_t kind = entry & BUSTER_INFLATE_KIND_MASK;
+            uint32_t symbol = literals->table[bits & mask];
+            symbol = symbol != 0 ? symbol : inflate_decode_long(bits, count, literals);
+            bits >>= symbol & 63;
+            count -= symbol & 15;
+            const uint32_t kind = symbol & BUSTER_INFLATE_KIND_MASK;
             if (kind == BUSTER_INFLATE_KIND_LITERAL << 12)
             {
-                *out = (uint8_t)(entry >> 16);
+                *out = (uint8_t)(symbol >> 16);
                 out += 1;
             }
             else if (kind == BUSTER_INFLATE_KIND_BASE << 12)
             {
-                const uint32_t length_extra = (entry >> 8) & 15;
-                const uint32_t length = (entry >> 16) + (uint32_t)(bits & ((1u << length_extra) - 1));
+                const uint32_t length_extra = (symbol >> 8) & 15;
+                const uint32_t length = (symbol >> 16) + (uint32_t)(bits & ((1u << length_extra) - 1));
                 bits >>= length_extra;
                 count -= length_extra;
                 uint32_t place = distances->table[bits & mask];
@@ -622,10 +737,11 @@ static InflateError inflate_zlib_stream(const uint8_t* input, uint64_t input_len
     InflateBits in = { .next = input + 2, .end = input + input_length - 4 };
     uint64_t at = 0;
     bool last = false;
-    // The two codes: a dynamic block's code length code is built in the literals' place, which it fills after.
-    InflateCode literals;
-    InflateCode distances;
+    // The codes: a dynamic block's code length code is built in the literals' place, which it fills after. Their steps
+    // are built for a block the output has room to gain from.
+    InflateCodes codes;
     bool have_fixed_codes = false;
+    bool stepped = false;
     while (error == INFLATE_ERROR_NONE && !last)
     {
         uint32_t header = 0;
@@ -640,20 +756,29 @@ static InflateError inflate_zlib_stream(const uint8_t* input, uint64_t input_len
         {
             if (!have_fixed_codes)
             {
-                inflate_fixed(&literals, &distances);
+                inflate_fixed(&codes);
                 have_fixed_codes = true;
+                stepped = false;
             }
-            error = inflate_symbols(&in, &literals, &distances, output, size, &at);
         }
         else if (error == INFLATE_ERROR_NONE && type == 2)
         {
             have_fixed_codes = false;
-            error = inflate_dynamic(&in, &literals, &distances);
-            error = error == INFLATE_ERROR_NONE ? inflate_symbols(&in, &literals, &distances, output, size, &at) : error;
+            stepped = false;
+            error = inflate_dynamic(&in, &codes);
         }
         else if (error == INFLATE_ERROR_NONE)
         {
             error = INFLATE_ERROR_DATA;
+        }
+        if (error == INFLATE_ERROR_NONE && type != 0)
+        {
+            if (!stepped && size - at >= BUSTER_INFLATE_STEP_FROM)
+            {
+                inflate_steps(&codes);
+                stepped = true;
+            }
+            error = inflate_symbols(&in, &codes, stepped, output, size, &at);
         }
     }
     // The data ends in its last byte, which may have up to 7 bits left; then the Adler-32, big-endian.

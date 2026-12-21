@@ -524,7 +524,12 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     const uint8_t k = kinds[p];
     WfB1Val out = wf_b1_v_none();
 
-    if (k == WF_TOK_CHAR)
+    if (k == WF_TOK_PP_NUMBER)
+    {
+        wf_fail_pp_number_cold(eng, datas[p++]);
+        out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false));
+    }
+    else if (k == WF_TOK_CHAR)
     {
         out = wf_b1_make_imm_i((int64_t)(int32_t)datas[p++], wf_ty_scalar(2u, false));
     }

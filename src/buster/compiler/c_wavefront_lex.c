@@ -316,6 +316,55 @@ static double wf_parse_double(const char* text, char** end)
     return result;
 }
 
+// Whether a literal's suffix is an imaginary-constant suffix: one i/I/j/J, optionally with one f/F/l/L in either order.
+// The engine defines __STDC_NO_COMPLEX__ and refuses such constants when they survive preprocessing (#5562).
+static inline bool wf_imaginary_suffix(const char* text, uint32_t len)
+{
+    bool imaginary = false;
+    bool scale = false;
+    bool ok = len != 0u;
+    for (uint32_t i = 0u; ok && i < len; i += 1u)
+    {
+        const char c = text[i];
+        if (c == 'i' || c == 'I' || c == 'j' || c == 'J')
+        {
+            ok = !imaginary;
+            imaginary = true;
+        }
+        else if (c == 'f' || c == 'F' || c == 'l' || c == 'L')
+        {
+            ok = !scale;
+            scale = true;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    return ok && imaginary;
+}
+
+// Whether a pp-number spelling ends in an imaginary-constant suffix (1.0i, 1.0iF, 1.0fi, 1i, 0x1p0i, ...).
+static inline bool wf_pp_number_is_imaginary(const uint8_t* text, uint32_t len)
+{
+    bool result = false;
+    if (len != 0u && ((text[0] >= '0' && text[0] <= '9') || text[0] == '.'))
+    {
+        uint32_t s = len;
+        while (s > 0u)
+        {
+            const uint8_t c = text[s - 1u];
+            if (c != 'f' && c != 'F' && c != 'l' && c != 'L' && c != 'i' && c != 'I' && c != 'j' && c != 'J')
+            {
+                break;
+            }
+            s -= 1u;
+        }
+        result = s < len && wf_imaginary_suffix((const char*)text + s, len - s);
+    }
+    return result;
+}
+
 static void wf_parse_float_literal(const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind, uint16_t* out_hi,
                                    uint32_t* out_end_off)
 {
@@ -454,7 +503,13 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             uint16_t hi = 0u;
             uint32_t end_off = 0u;
             wf_parse_float_literal(buf, bl, &bits, &kind, &hi, &end_off);
-            if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
+            if (BUSTER_UNLIKELY(end_off < flen && wf_imaginary_suffix((const char*)p + end_off, flen - end_off)))
+            {
+                tile->kind[idx] = WF_TOK_PP_NUMBER;
+                tile->data[idx] = wf_intern_one(eng, p, flen, NULL);
+                tile->tok_len[idx] = (uint8_t)(flen < 255u ? flen : 255u);
+            }
+            else if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
             {
                 const uint32_t fid = eng->f64_count++;
                 eng->f64_pool[fid] = bits;
@@ -493,7 +548,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             if (has_non_suffix)
             {
                 tile->kind[idx] = WF_TOK_PP_NUMBER;
-                tile->data[idx] = (uint32_t)(p - eng->src);
+                tile->data[idx] = wf_intern_one(eng, p, len, NULL);
             }
             else
             {
@@ -4375,16 +4430,6 @@ static inline uint32_t wf_punct_tok_len(uint8_t k)
         [WF_TOK_SLASH] = 1u, [WF_TOK_PERCENT] = 1u, [WF_TOK_LNOT] = 1u, [WF_TOK_DEC] = 2u, [WF_TOK_INC] = 2u,
     };
     return k < 64u ? (uint32_t)lut[k] : 0u;
-}
-
-static inline uint32_t wf_pp_num_len_from_src(const uint8_t* src, uint32_t off, uint32_t limit)
-{
-    uint32_t p = off;
-    while (p < limit && wf_ident_char_lut[src[p]] != 0u)
-    {
-        p += 1u;
-    }
-    return p - off;
 }
 
 // A character constant as clang decodes it (#5419): the offset past its closing quote, its value's 32 bits and its

@@ -44,6 +44,9 @@
 # arguments and replacement lists and through nested expanded operands (#5448).
 # str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
 # spelling at every macro level (#5448).
+# spell_batch.c's spelled literals are restored in batches (#5704): 133 in one tile, so a batch passes 64 entries and
+# carries the rest, cold fallbacks on both sides of the flush, and the last batch is a partial chunk of fast and cold
+# lanes whose last literal is the last byte of spell_batch_tail.h; checked at every tile target too.
 # str_lit.c stringizes literals the engine keeps in its pools (suffixed and wide integers, floating constants, u, U and
 # negative character constants, and plain integers and character constants in a replacement list), which keep their
 # exact spelling at every macro level (#5448); check.sh also generates a non-stringizing 138,240-literal TU to check
@@ -147,7 +150,14 @@
 # static-initializer semantics of #5561, using defined non-crashing checks only.
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
-# the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment.
+# the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`
+# integer read-modify-write slice: `++`, `--` and compound assignment on all declaration forms, members, array elements,
+# pointer dereferences and shared globals across four pthreads.
+# narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
+# results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
+# from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
+# clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's narrow_call_main.c, must print the
+# same values; both files are checked at every tile target too.
 # vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 # int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 # compound assignment and nested expressions.
@@ -161,6 +171,9 @@
 # object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
 # unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 # unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
+# C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
+# names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
+# groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
 set -eu
 cc="$1"; clang="${2:-clang}"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -170,6 +183,7 @@ units="
 anon_member
 array_param
 atomic_layout
+atomic_rmw
 bitfield_promote
 bool_conversion
 brace_depth
@@ -232,6 +246,7 @@ pragma_pack_body
 prefetch
 return_expressions
 scalar_excess
+spell_batch
 splice_skip
 splice_skip_crlf
 splice_token
@@ -312,6 +327,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 scalar_excess
+spell_batch
 splice_skip
 splice_skip_crlf
 splice_token
@@ -457,6 +473,22 @@ for vd_case in i128_div i128_rem i128_div_assign i128_rem_assign ld_div ld_div_a
        ! grep -q "$vd_diag" "$out/vd_$vd_case.txt"; then
         echo "vector_div: $vd_case was not refused with its diagnostic (exit $status)"
         cat "$out/vd_$vd_case.txt"
+        bad=$((bad + 1))
+    fi
+done
+# Atomic compound assignment is an integer-only RMW path: a floating-point or wider-than-64-bit operand is refused
+# with a diagnostic instead of silently running through the integer emitters.
+printf '_Atomic int atm_a; void atm_f(void) { atm_a += 1.5; }\n' > "$out/atm_float.c"
+printf '_Atomic int atm_a; void atm_f(void) { atm_a *= (__int128)2; }\n' > "$out/atm_int128.c"
+printf '_Atomic long atm_a; void atm_f(void) { atm_a /= (long double)2; }\n' > "$out/atm_ld.c"
+for atm_case in atm_float atm_int128 atm_ld; do
+    rm -f "$out/$atm_case.o"
+    status=0
+    "$cc" -c -w "$out/$atm_case.c" -o "$out/$atm_case.o" > "$out/$atm_case.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/$atm_case.o" ] ||
+       ! grep -q "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported" "$out/$atm_case.txt"; then
+        echo "atomic_rmw: $atm_case was not refused with its support-boundary diagnostic (exit $status)"
+        cat "$out/$atm_case.txt"
         bad=$((bad + 1))
     fi
 done
@@ -1393,6 +1425,104 @@ asm_refuse asm_fabs_constraint 'int f(int x) { __asm__("fabs" : "+r"(x)); return
 asm_refuse asm_fabs_arity 'long double f(long double x) { __asm__("fabs" : "+t"(x) : "r"(1)); return x; }' 'fabs'
 asm_refuse asm_fistpll_arity 'long long f(long double x) { long long r; __asm__("fistpll %0" : "=m"(r) : "t"(x), "r"(1)); return r; }' 'fistpll %0'
 asm_refuse asm_fprem_arity 'long double f(long double x, long double y) { unsigned short fpsr; __asm__("fprem1; fnstsw %%ax" : "+t"(x), "=a"(fpsr) : "u"(y), "r"(1)); return x; }' 'fprem1; fnstsw %%ax'
+# C17 6.10.8.3 makes complex types conditional (#5562): __STDC_NO_COMPLEX__ is 1, declarations using _Complex and
+# imaginary constants refuse with a diagnostic and no object, while dormant macro bodies, skipped groups, stringized
+# and unused macro arguments stay accepted.
+complex_bad=0
+mkdir -p "$out/complex"
+cat > "$out/complex/macro.c" <<'EOF'
+#if !defined(__STDC_NO_COMPLEX__) || __STDC_NO_COMPLEX__ != 1
+#error __STDC_NO_COMPLEX__ must be defined to 1
+#endif
+int complex_feature_macro(void) { return __STDC_NO_COMPLEX__; }
+EOF
+if ! "$cc" -c -w "$out/complex/macro.c" -o "$out/complex/macro.o"; then
+    echo "complex: __STDC_NO_COMPLEX__ is not defined to 1"
+    complex_bad=$((complex_bad + 1))
+fi
+cat > "$out/complex/fallback.c" <<'EOF'
+#ifdef __STDC_NO_COMPLEX__
+int complex_fallback(void) { return 1; }
+#else
+#include <complex.h>
+int complex_fallback(void) { return 0; }
+#endif
+EOF
+if ! "$cc" -c -w "$out/complex/fallback.c" -o "$out/complex/fallback.o"; then
+    echo "complex: __STDC_NO_COMPLEX__ fallback branch failed to compile"
+    complex_bad=$((complex_bad + 1))
+fi
+cat > "$out/complex/dormant.c" <<'EOF'
+#define DORMANT_IMAGINARY 1.0iF
+#define DORMANT_COMPLEX _Complex
+#if 0
+double _Complex skipped_complex;
+double skipped_imaginary = 1.0iF;
+#endif
+int complex_dormant(void) { return 1; }
+EOF
+if ! "$cc" -c -w "$out/complex/dormant.c" -o "$out/complex/dormant.o"; then
+    echo "complex: dormant macro bodies or skipped groups failed to compile"
+    complex_bad=$((complex_bad + 1))
+fi
+cat > "$out/complex/boundary.c" <<'EOF'
+#define STR_IMAG(x) #x
+#define WRAP_STR_IMAG(x) STR_IMAG(x)
+#define IGNORE_IMAG(x) 0
+#define IMAG_VALUE 1.0iF
+const char *complex_str_a = STR_IMAG(1.0i);
+const char *complex_str_b = STR_IMAG(1.0iF);
+const char *complex_str_c = STR_IMAG(1e+5i);
+const char *complex_str_d = STR_IMAG(0x1.0p0i);
+const char *complex_str_e = WRAP_STR_IMAG(IMAG_VALUE);
+const char *complex_str_float = STR_IMAG(1.0f);
+const char *complex_str_float_space = STR_IMAG(1.0 f);
+int complex_unused_arg = IGNORE_IMAG(1.0iF);
+#define i
+double complex_float_space = 1.0 i;
+#undef i
+EOF
+if ! "$cc" -c -w "$out/complex/boundary.c" -o "$out/complex/boundary.o"; then
+    echo "complex: stringized or unused imaginary macro arguments failed to compile"
+    complex_bad=$((complex_bad + 1))
+fi
+complex_refuse()
+{
+    name=$1
+    want=$2
+    body=$3
+    printf '%s\n' "$body" | sed 's/@@/\n/g' > "$out/complex/refuse.c"
+    rm -f "$out/complex/refuse.o"
+    status=0
+    "$cc" -c -w "$out/complex/refuse.c" -o "$out/complex/refuse.o" > "$out/complex/refuse.txt" 2>&1 || status=$?
+    if [ "$status" -eq 0 ] || [ -e "$out/complex/refuse.o" ] || ! grep -qF -- "$want" "$out/complex/refuse.txt"; then
+        echo "complex $name: not refused with '$want' (exit $status)"
+        cat "$out/complex/refuse.txt"
+        complex_bad=$((complex_bad + 1))
+    fi
+}
+complex_refuse complex_decl '_Complex' 'double _Complex x;'
+complex_refuse complex_last '_Complex' 'typedef double _Complex cx;'
+complex_refuse complex_macro '_Complex' '#define C _Complex@@double C x;'
+complex_refuse complex_param '_Complex' 'double _Complex f(double _Complex x) { return x; }'
+complex_refuse complex_field '_Complex' 'struct S { double _Complex x; };'
+complex_refuse complex_sizeof '_Complex' 'int x = (int)sizeof(double _Complex);'
+complex_refuse complex_cast '_Complex' 'double f(double x) { return (double _Complex)x; }'
+complex_refuse imag_plain 'imaginary' 'double x = 1.0i;'
+complex_refuse imag_f 'imaginary' 'double x = 1.0iF;'
+complex_refuse imag_float_first 'imaginary' 'float x = 1.0fi;'
+complex_refuse imag_j 'imaginary' 'double x = 1.0j;'
+complex_refuse imag_int 'imaginary' 'double x = 1i;'
+complex_refuse imag_hex 'imaginary' 'double x = 0x1p0iF;'
+complex_refuse imag_hex_float 'imaginary' 'double x = 0x1.0p0i;'
+complex_refuse imag_exp_signed 'imaginary' 'double x = 1e+5i;'
+complex_refuse imag_hex_exp_signed 'imaginary' 'double x = 0x1p+5i;'
+complex_refuse imag_dotted_exp_signed 'imaginary' 'double x = 1.0e+5iF;'
+complex_refuse imag_macro 'imaginary' '#define X 1.0iF@@double x = X;'
+complex_refuse imag_named_i_macro 'imaginary' '#define i@@double x = 1.0i;'
+complex_refuse imag_if 'imaginary' '#if 1.0iF@@int x;@@#endif'
+complex_refuse imag_if_exp_signed 'imaginary' '#if 1e+5i@@int x;@@#endif'
+bad=$((bad + complex_bad))
 # The GNU alternate keyword is mode-sensitive (#5588): strict C17 keeps `asm` an identifier while __asm__ stays
 # available, and GNU modes still accept `asm` barriers and renames.
 mkdir -p "$out/asm_ident"
@@ -1609,6 +1739,55 @@ else
     echo "variadic_long_double: a build or the reference run failed"
     vld_bad=$((vld_bad + 1))
 fi
+# narrow_call (#5557, #5669): each side of a call is built by wavefront, by clang at -O0 and -O2 and, where installed,
+# by gcc at -O0 and -O2; every pairing of a callee build with a caller build must print what clang -O0 with clang -O0
+# prints. Both files are checked at every tile target too. -std=c17 keeps their unprototyped declarations (gcc 15's
+# default is C23, where () declares no parameters).
+nc="$out/narrow_call"
+mkdir -p "$nc"
+nc_bad=0
+nc_pairs=0
+nc_builds="wf clang-O0 clang-O2"
+if command -v gcc > /dev/null 2>&1; then nc_builds="$nc_builds gcc-O0 gcc-O2"; fi
+nc_ready=1
+"$clang" -std=c17 -w -c "$here/narrow_call_main.c" -o "$nc/main.o" || nc_ready=0
+for nc_side in callee caller; do
+    for nc_b in $nc_builds; do
+        case "$nc_b" in
+            wf) "$cc" -std=c17 -c -w "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$nc_b.o" || nc_ready=0 ;;
+            clang-*) "$clang" -std=c17 -w "-${nc_b#clang-}" -c "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$nc_b.o" || nc_ready=0 ;;
+            gcc-*) gcc -std=c17 -w "-${nc_b#gcc-}" -c "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$nc_b.o" || nc_ready=0 ;;
+        esac
+    done
+done
+if [ "$nc_ready" -eq 1 ] && "$clang" "$nc/main.o" "$nc/callee-clang-O0.o" "$nc/caller-clang-O0.o" -o "$nc/run-ref" && "$nc/run-ref" > "$nc/ref.txt"; then
+    for nc_callee in $nc_builds; do
+        for nc_caller in $nc_builds; do
+            nc_pairs=$((nc_pairs + 1))
+            nc_run="$nc/run-$nc_callee-$nc_caller"
+            if ! "$clang" "$nc/main.o" "$nc/callee-$nc_callee.o" "$nc/caller-$nc_caller.o" -o "$nc_run" 2> "$nc_run.log"; then
+                echo "narrow_call: callee $nc_callee with caller $nc_caller does not link"
+                head -5 "$nc_run.log"
+                nc_bad=$((nc_bad + 1))
+            elif ! "$nc_run" > "$nc_run.txt" 2> /dev/null || ! cmp -s "$nc/ref.txt" "$nc_run.txt"; then
+                echo "narrow_call: callee $nc_callee with caller $nc_caller differs from clang -O0 with clang -O0 (reference <, pairing >):"
+                diff "$nc/ref.txt" "$nc_run.txt" | head -10 || true
+                nc_bad=$((nc_bad + 1))
+            fi
+        done
+    done
+    t=16
+    while [ "$t" -le 80 ]; do
+        for nc_side in callee caller; do
+            "$cc" --tile-target "$t" -std=c17 -c -w "$here/narrow_call_$nc_side.c" -o "$nc/$nc_side-$t.o" 2> /dev/null || true
+            if ! cmp -s "$nc/$nc_side-$t.o" "$nc/$nc_side-wf.o"; then echo "narrow_call_$nc_side.c: tile target $t gives another object"; nc_bad=$((nc_bad + 1)); fi
+        done
+        t=$((t + 1))
+    done
+else
+    echo "narrow_call: a build or the reference run failed"
+    nc_bad=$((nc_bad + 1))
+fi
 stripe=0
 while [ "$stripe" -lt "$stripes" ]; do
     (
@@ -1675,5 +1854,5 @@ else
         fi
     fi
 fi
-echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $targets of $builds tile builds differ from the default"
-[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$targets" -eq 0 ]
+echo "value fixtures: $bad of $count units differ from clang or compile a refusal ($refused of $nrefuse refused, $cc_refused of $cc_nrefuse character constant and $num_refused of $num_nrefuse incomplete pp-number refusals); $unwind_bad unwind cases fail; $vld_bad variadic_long_double checks of $vld_pairs pairings fail; $refuse_bad of $refuse_cases elide_refuse.c cases fail; $deep_bad paren depth cases fail; $brace_bad brace depth cases fail; $closer_bad unmatched closer cases fail; $expr_bad expression depth cases fail; $line_sat_bad line saturation cases fail; $implicit_bad implicit-int function definition cases fail; $nc_bad narrow_call checks of $nc_pairs pairings fail; $targets of $builds tile builds differ from the default"
+[ "$bad" -eq 0 ] && [ "$unwind_bad" -eq 0 ] && [ "$vld_bad" -eq 0 ] && [ "$refuse_bad" -eq 0 ] && [ "$deep_bad" -eq 0 ] && [ "$brace_bad" -eq 0 ] && [ "$closer_bad" -eq 0 ] && [ "$expr_bad" -eq 0 ] && [ "$line_sat_bad" -eq 0 ] && [ "$implicit_bad" -eq 0 ] && [ "$nc_bad" -eq 0 ] && [ "$targets" -eq 0 ]

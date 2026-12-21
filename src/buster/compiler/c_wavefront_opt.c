@@ -2587,6 +2587,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
         }
         else if (k == WF_TOK_KW_COMPLEX)
         {
+            wf_fail_cold(eng, "_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)");
             is_complex = true;
             res.seen = true;
             p += 1u;
