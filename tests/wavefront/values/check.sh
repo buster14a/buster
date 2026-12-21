@@ -118,6 +118,9 @@
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
+# long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
+# float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields, assignments,
+# arguments, returns and conditional arms, at every tile target too.
 # bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 # pointer target or bit-field to 0 or 1 (#5563, #5593).
 # expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -185,6 +188,7 @@ lit_prefix
 literals
 local_init
 long_double
+long_double_conv
 macro_nest
 memb_sat
 narrow_cast
@@ -262,6 +266,7 @@ line_marker
 lit_prefix
 local_init
 long_double
+long_double_conv
 macro_nest
 narrow_cast
 nested_regs

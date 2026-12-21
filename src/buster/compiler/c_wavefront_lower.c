@@ -6572,8 +6572,9 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                             {
                                 if (kind == WF_TOK_LNOT)
                                 {
-                                    const WfVal d = wf_emit_ldouble_cast_cold(eng, rhs, wf_ty_float(true), dst_reg);
-                                    wf_emit_fp_to_bool_cold(eng, true, dst_reg, wf_val_reg(d), true);
+                                    const WfVal b = wf_emit_cast_cold(eng, rhs, wf_ty_bool(), dst_reg);
+                                    wf_emit_load_lval(eng, b, dst_reg);
+                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RI, 2u, dst_reg, 0u, 0u, 0u, 1));
                                     result = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
                                 }
                                 else
@@ -10997,8 +10998,8 @@ static void wf_expr_sc_test_rare_cold(WfEngine* eng, WfVal vtop, uint8_t treg)
     }
     else if (wf_ty_is_ldouble(vty))
     {
-        const WfVal d = wf_emit_ldouble_cast_cold(eng, vtop, wf_ty_float(true), treg);
-        wf_emit_fp_to_bool_cold(eng, true, treg, wf_val_reg(d), false);
+        const WfVal b = wf_emit_cast_cold(eng, vtop, wf_ty_bool(), treg);
+        wf_emit_load_lval(eng, b, treg);
     }
     else
     {
@@ -12009,8 +12010,8 @@ static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label
     }
     else if (wf_ty_is_ldouble(vty))
     {
-        const WfVal d = wf_emit_ldouble_cast_cold(eng, cv, wf_ty_float(true), WF_REG_RAX);
-        wf_emit_fp_to_bool_cold(eng, true, WF_REG_RAX, wf_val_reg(d), false);
+        const WfVal b = wf_emit_cast_cold(eng, cv, wf_ty_bool(), WF_REG_RAX);
+        wf_emit_load_lval(eng, b, WF_REG_RAX);
     }
     else if (wf_ty_is_float(vty))
     {
