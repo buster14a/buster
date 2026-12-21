@@ -142,6 +142,8 @@
 # builtins.c checks the supported ordinary builtins still compile and run, while unknown __builtin_* calls are refused
 # with a diagnostic naming the builtin and no object (#5565).
 # case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
+# switch_table.c checks jump-table dispatch (#5744) at each edge of its rule (48 cases, a span of 10 times the values
+# covered, 4096 entries), with holes, ranges, fall through, nesting and every selector width; also at every tile target.
 # long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
 # global/static/local initializers and prototyped calls, at every tile target too.
 # long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
@@ -326,6 +328,7 @@ str_prefix
 str_subscript
 stray
 stream_depth
+switch_table
 t1l_pp
 tag_scope
 tiles
@@ -408,6 +411,7 @@ splice_token_crlf
 static_linkage
 static_lit
 stream_depth
+switch_table
 t1l_pp
 tag_scope
 tiles

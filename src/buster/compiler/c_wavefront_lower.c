@@ -13891,6 +13891,138 @@ static void wf_emit_switch_cases_cold(WfEngine* eng, uint32_t case_start, uint32
     }
 }
 
+// Jump-table dispatch (#5744): a switch with at least BUSTER_WF_SWITCH_TABLE_MIN_CASES cases whose values span at
+// most BUSTER_WF_SWITCH_TABLE_DENSITY times the values its cases cover (a range covers its span), and at most
+// BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES values, jumps through a table in .text right after its indirect jump instead of
+// walking a compare chain. Each entry is a 4-byte branch patch (a raw mop flagged as a branch), so the tile's label
+// resolution writes it as the case label minus the entry's own end, with no relocation; the dispatch adds that end.
+// The 48-case floor is measured (9700X): with 4, speedtest1 gains as much but radbin loses 1.5% of its cycles to 12%
+// more mispredicts. The likely reason: a chain's taken `je` has an address of its own for each case value, so the
+// branch history after it names the value; the table's one `jmp *%rax` names only the label, which RAD's ~40-value
+// DWARF form switch shares among many values, and the loops after it predict worse. At 48 cases or more no program's
+// mispredicts rose.
+#define BUSTER_WF_SWITCH_TABLE_MIN_CASES 48u
+#define BUSTER_WF_SWITCH_TABLE_DENSITY 10u
+#define BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES 4096u
+_Static_assert(BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES + 64u < BUSTER_WF_MOP_MID_FLUSH_AT, "a jump table must fit in the mop ring");
+
+// Unsigned values keep their bits and signed ones flip their sign bit, so keys order as the compare chain does.
+static inline uint64_t wf_switch_key(int64_t val, bool is_unsigned)
+{
+    return is_unsigned ? (uint64_t)val : ((uint64_t)val ^ (UINT64_C(1) << 63));
+}
+
+static inline uint64_t wf_switch_table_entry_mop(uint32_t label_id)
+{
+    return wf_mop_pack(WF_MOP_NOP, 0u, 0u, 0u, 4u, BUSTER_WF_MOP_FLAG_RAW | BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)label_id);
+}
+
+// The table's entry count, or 0 to keep the compare chain; *lo_key_out gets the key of the lowest case value.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_switch_table_plan_cold(const WfEngine* eng, uint32_t case_start, uint32_t cond_ty, uint64_t* lo_key_out)
+{
+    const bool is_unsigned = wf_switch_case_unsigned(cond_ty);
+    uint64_t lo_key = UINT64_MAX;
+    uint64_t hi_key = 0u;
+    uint64_t covered = 0u;
+    uint32_t cases = 0u;
+    for (uint32_t i = case_start; i < eng->switch_case_count; i += 1u)
+    {
+        const WfSwitchCase sc = eng->switch_cases[i];
+        const uint64_t a = wf_switch_key(wf_switch_case_norm(sc.val, cond_ty), is_unsigned);
+        const uint64_t b = wf_switch_key(wf_switch_case_norm(sc.hi, cond_ty), is_unsigned);
+        if (a <= b)
+        {
+            const uint64_t width = b - a;
+            lo_key = a < lo_key ? a : lo_key;
+            hi_key = b > hi_key ? b : hi_key;
+            covered = width >= BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES ? BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES : covered + width + 1u;
+            covered = covered > BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES ? BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES : covered;
+            cases += 1u;
+        }
+    }
+    uint32_t entries = 0u;
+    if (cases >= BUSTER_WF_SWITCH_TABLE_MIN_CASES && hi_key - lo_key < BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES)
+    {
+        const uint64_t span = hi_key - lo_key + 1u;
+        entries = span <= covered * BUSTER_WF_SWITCH_TABLE_DENSITY ? (uint32_t)span : 0u;
+    }
+    *lo_key_out = lo_key;
+    return entries;
+}
+
+// The selector is in rax. Entry k is the label of value lo + k (the first case that holds it, as in the chain) or the
+// default; after `ja` the index is below `entries`, zero-extended in rax.
+//     sub   $lo,%eax (or %rax; movabs through r11 when lo needs 64 bits)
+//     cmp   $(entries - 1),%eax
+//     ja    default
+//     lea   table+4(%rip),%r11
+//     lea   (%r11,%rax,4),%r11     # the end of entry k
+//     movslq -4(%r11),%rax
+//     add   %r11,%rax
+//     jmp   *%rax
+// table: entry 0, the table+4 label, entries 1 .. entries - 1.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_switch_table_cold(WfEngine* eng, WfSwitchFrame sf, uint32_t rsz, uint64_t lo_key, uint32_t entries, uint32_t def_lbl)
+{
+    const bool is_unsigned = wf_switch_case_unsigned(sf.cond_ty);
+    const int64_t lo = (int64_t)(is_unsigned ? lo_key : (lo_key ^ (UINT64_C(1) << 63)));
+    if (eng->mop_count + entries + 64u >= BUSTER_WF_MOP_MID_FLUSH_AT)
+    {
+        wf_encode_flush(eng);
+    }
+    if (lo != 0)
+    {
+        if (rsz == 3u && lo != (int64_t)(int32_t)lo)
+        {
+            wf_emit_movabs_i64_cold(eng, WF_REG_R11, (uint64_t)lo);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RR, 3u, WF_REG_RAX, WF_REG_R11, 0u, 0u, 0));
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RI, rsz, WF_REG_RAX, 0u, 0u, 0u, (int32_t)lo));
+        }
+    }
+    const uint32_t tab_lbl = eng->label_count++;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CMP_RI, rsz, WF_REG_RAX, 0u, 0u, 0u, (int32_t)(entries - 1u)));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_A, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)def_lbl));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, WF_REG_R11, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)tab_lbl));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_SIB, 2u, WF_REG_R11, WF_REG_R11, WF_REG_RAX, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP32S, 3u, WF_REG_RAX, WF_REG_R11, 0u, 0u, -4));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RR, 3u, WF_REG_RAX, WF_REG_R11, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_NOP, 0u, 0u, 0u, 2u, BUSTER_WF_MOP_FLAG_RAW, 0xe0ff));
+
+    // Slots: entry 0 at base, the label at base + 1, entry k >= 1 at base + 1 + k. Fill every entry with the default,
+    // then write the cases from last to first so that the first case holding a value wins.
+    uint64_t* const slots = eng->mops + eng->mop_count;
+    const uint32_t nslots = entries + 1u;
+    const __m512i v_def = _mm512_set1_epi64((long long)wf_switch_table_entry_mop(def_lbl));
+    for (uint32_t k = 0u; k < nslots; k += 8u)
+    {
+        const uint32_t rem = nslots - k;
+        const __mmask8 km = rem >= 8u ? (__mmask8)0xffu : (__mmask8)((1u << rem) - 1u);
+        _mm512_mask_storeu_epi64((void*)(slots + k), km, v_def);
+    }
+    for (uint32_t i = eng->switch_case_count; i > sf.case_start; i -= 1u)
+    {
+        const WfSwitchCase sc = eng->switch_cases[i - 1u];
+        const uint64_t a = wf_switch_key(wf_switch_case_norm(sc.val, sf.cond_ty), is_unsigned);
+        const uint64_t b = wf_switch_key(wf_switch_case_norm(sc.hi, sf.cond_ty), is_unsigned);
+        if (a <= b)
+        {
+            const uint64_t mop = wf_switch_table_entry_mop(sc.label_id);
+            const uint32_t k_end = (uint32_t)(b - lo_key);
+            for (uint32_t k = (uint32_t)(a - lo_key); k <= k_end; k += 1u)
+            {
+                slots[k + (k != 0u ? 1u : 0u)] = mop;
+            }
+        }
+    }
+    slots[1] = wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)tab_lbl);
+    eng->mop_count += nslots;
+    BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE(eng);
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_switch_dispatch_cold(WfEngine* eng)
 {
@@ -13908,9 +14040,20 @@ static void wf_emit_switch_dispatch_cold(WfEngine* eng)
         {
             eng->switch_wide &= (uint16_t)~(1u << eng->switch_depth);
         }
-        wf_emit_switch_cases_cold(eng, sf.case_start, rsz, sf.cond_ty, wide_cases);
         const uint32_t def_lbl = sf.default_lbl != UINT32_MAX ? sf.default_lbl : sf.end_lbl;
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)def_lbl));
+        uint64_t lo_key = 0u;
+        const uint32_t entries = eng->switch_case_count - sf.case_start >= BUSTER_WF_SWITCH_TABLE_MIN_CASES
+                                     ? wf_switch_table_plan_cold(eng, sf.case_start, sf.cond_ty, &lo_key)
+                                     : 0u;
+        if (entries != 0u)
+        {
+            wf_emit_switch_table_cold(eng, sf, rsz, lo_key, entries, def_lbl);
+        }
+        else
+        {
+            wf_emit_switch_cases_cold(eng, sf.case_start, rsz, sf.cond_ty, wide_cases);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)def_lbl));
+        }
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)sf.end_lbl));
         eng->switch_case_count = sf.case_start;
     }

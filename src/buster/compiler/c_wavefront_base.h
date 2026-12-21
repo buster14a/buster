@@ -5350,6 +5350,7 @@ BUSTER_WF_PRESERVE_COLD static void wf_census_func_scan_cold(
     uint32_t nlocals, uint32_t nparams, uint32_t mop_delta);
 BUSTER_WF_PRESERVE_COLD static void wf_census_drain_mops_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_COLD static void wf_census_note_ind_jmp_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_COLD static void wf_census_note_switch_table_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_COLD static void wf_census_release_cold(WfCensus* c);
 BUSTER_WF_PRESERVE_COLD static void wf_census_call_args_cold(
     WfEngine* eng, const uint32_t* arg_s, const uint32_t* arg_e, uint32_t nargs);
@@ -5371,9 +5372,11 @@ static inline void wf_census_note_call(WfEngine* eng, bool is_implicit)
 }
 #define BUSTER_WF_CENSUS_NOTE_CALL(eng, is_implicit) wf_census_note_call((eng), (is_implicit))
 #define BUSTER_WF_CENSUS_NOTE_IND_JMP(eng) do { if (BUSTER_UNLIKELY((eng)->census != NULL && (eng)->census->cfg_in_func != 0u)) { wf_census_note_ind_jmp_cold((eng)); } } while (0)
+#define BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE(eng) do { if (BUSTER_UNLIKELY((eng)->census != NULL && (eng)->census->cfg_in_func != 0u)) { wf_census_note_switch_table_cold((eng)); } } while (0)
 #else
 #define BUSTER_WF_CENSUS_NOTE_CALL(eng, is_implicit) ((void)0)
 #define BUSTER_WF_CENSUS_NOTE_IND_JMP(eng) ((void)0)
+#define BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE(eng) ((void)0)
 #endif
 
 static inline bool wf_trace_active(const WfEngine* eng)

@@ -1229,6 +1229,24 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   rerun both are in
   [buster-performance's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/t1-recognizer-census-2026-12-21).
 
+## Switch dispatch: jump tables (#5744)
+
+`wf_emit_switch_dispatch_cold` (`c_wavefront_lower.c`) emits a `switch` with at least 48 cases whose values span at
+most 10 times the values its cases cover (a `case a ... b` range covers its span), and at most 4,096 values, as a bounds
+check and a jump through a table of 32-bit entries in `.text` right after the `jmp *%rax`. Every other switch keeps the
+linear `cmp`/`je` chain. Each entry is a raw 4-byte mop flagged as a branch, so the tile's label resolution writes it
+as the case label minus the entry's own end: no relocation, no `.rodata`. The dispatch is `sub $lo` (`movabs` through
+`r11` when a 64-bit `lo` needs it), `cmp $(n-1)`, `ja default`, `lea table+4(%rip),%r11`, `lea (%r11,%rax,4),%r11`,
+`movslq -4(%r11),%rax`, `add %r11,%rax`, `jmp *%rax`. A value two cases hold goes to the first, as in the chain. The
+value fixture `switch_table.c` covers each edge of the rule and every selector width. The census reads each entry as
+an edge to its label, as it read the chain's `je`.
+
+The 48-case floor is measured on the 9700X
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/switch-jump-tables-2026-12-21)):
+with the issue's floor of 4, speedtest1 gained as much but radbin lost 1.5% of its cycles to 12% more mispredicts, in
+the loops after RAD's ~40-value DWARF form switch. The likely reason: a chain's taken `je` tells the branch history
+which value matched, the table's one `jmp` only which label, and that switch's values share labels.
+
 ## Inline assembly templates (#5574)
 
 `wf_lower_inline_asm_cold` emits the closed set of musl and compiler templates it recognizes (empty barriers,
