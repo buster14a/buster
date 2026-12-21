@@ -2523,6 +2523,239 @@ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty,
 // 3. Attributes, __asm__ Symbol Rename, WfArrayInfo, WfFnSig, offsetof, _Generic
 // ---------------------------------------------------------------------------
 
+// Fails the compile on an attribute that changes the program in a way the engine does not implement (#5572), naming it.
+BUSTER_WF_COLD
+static void wf_attr_refuse_cold(WfEngine* eng, const uint8_t* name, uint32_t len, const char* suffix)
+{
+    char nbuf[64];
+    const uint32_t nl = len < (uint32_t)sizeof(nbuf) - 1u ? len : (uint32_t)sizeof(nbuf) - 1u;
+    memcpy(nbuf, name, nl);
+    nbuf[nl] = '\0';
+    wf_fail_named_cold(eng, nbuf, suffix);
+}
+
+// The interned identifier of an attribute's string argument ("..." at pos), or 0.
+BUSTER_WF_COLD
+static uint32_t wf_attr_str_arg_cold(WfEngine* eng, uint32_t pos, uint32_t limit)
+{
+    uint32_t result = 0u;
+    if (pos < limit && eng->tile->kind[pos] == WF_TOK_STR)
+    {
+        uint32_t sp = pos;
+        uint8_t tbuf[256];
+        const uint32_t tlen = wf_unescape_adj_str_cold(eng, &sp, limit, tbuf, sizeof(tbuf) - 1u);
+        if (tlen > 0u)
+        {
+            result = wf_intern_str_cold(eng, tbuf, tlen);
+        }
+    }
+    return result;
+}
+
+static inline bool wf_attr_is(const uint8_t* name, uint32_t len, const char* want)
+{
+    const size_t wl = strlen(want);
+    return (size_t)len == wl && memcmp(name, want, wl) == 0;
+}
+
+// One item of an attribute list: NAME (spelled with or without the __ __ wrapping) and the tokens of its
+// parenthesized arguments, [args, args_end), empty when it has none. Attributes that only advise (cold, pure, nonnull,
+// format, unused, ...) are ignored; those that change layout, linkage, the calling convention or control flow are
+// applied or refuse the compile (#5572).
+BUSTER_WF_PRESERVE_COLD
+static void wf_apply_attr_item_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, uint32_t args_end,
+                                    uint32_t* out_align)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    const bool has_args = args < args_end;
+    if (len > 4u && name[0] == '_' && name[1] == '_' && name[len - 1u] == '_' && name[len - 2u] == '_')
+    {
+        name += 2u;
+        len -= 4u;
+    }
+    if (wf_attr_is(name, len, "weak"))
+    {
+        eng->decl_is_weak = true;
+        eng->decl_link_attrs |= BUSTER_WF_LINK_WEAK;
+    }
+    else if (wf_attr_is(name, len, "used"))
+    {
+        eng->decl_keep_fn = true;
+    }
+    else if (wf_attr_is(name, len, "alias"))
+    {
+        const uint32_t tid = wf_attr_str_arg_cold(eng, args, args_end);
+        if (tid != 0u)
+        {
+            eng->decl_alias_target_id = tid;
+        }
+    }
+    else if (wf_attr_is(name, len, "packed"))
+    {
+        eng->decl_is_packed = true;
+    }
+    else if (wf_attr_is(name, len, "aligned"))
+    {
+        if (has_args)
+        {
+            uint32_t ap = args;
+            const int64_t av = wf_eval_const_expr_cold(eng, args, args_end, &ap);
+            if (av > 0 && av <= 4096)
+            {
+                eng->decl_attr_align = (uint32_t)av;
+                if (out_align != NULL && (uint32_t)av > *out_align)
+                {
+                    *out_align = (uint32_t)av;
+                }
+            }
+        }
+    }
+    else if (wf_attr_is(name, len, "gnu_inline"))
+    {
+        eng->decl_is_gnu_inline = true;
+    }
+    else if (wf_attr_is(name, len, "always_inline"))
+    {
+        eng->decl_is_inline = true;
+    }
+    else if (wf_attr_is(name, len, "vector_size"))
+    {
+        if (has_args)
+        {
+            uint32_t vp = args;
+            const int64_t vs = wf_eval_const_expr_cold(eng, args, args_end, &vp);
+            if (vs > 0 && vs <= 64)
+            {
+                eng->decl_vec_size = (uint32_t)vs;
+            }
+        }
+    }
+    else if (wf_attr_is(name, len, "constructor") || wf_attr_is(name, len, "destructor"))
+    {
+        const bool is_ctor = name[0] == 'c';
+        uint32_t prio = BUSTER_WF_INIT_PRIO_NONE;
+        if (has_args)
+        {
+            uint32_t pp = args;
+            const int64_t pv = wf_eval_const_expr_cold(eng, args, args_end, &pp);
+            if (pv < 0 || pv > 65535)
+            {
+                wf_fail_cold(eng, "constructor and destructor priorities are 0 to 65535");
+            }
+            else
+            {
+                prio = (uint32_t)pv + 1u;
+            }
+        }
+        eng->decl_keep_fn = true;
+        if (is_ctor)
+        {
+            eng->decl_ctor_prio = prio;
+            eng->decl_link_attrs |= BUSTER_WF_LINK_CTOR;
+        }
+        else
+        {
+            eng->decl_dtor_prio = prio;
+            eng->decl_link_attrs |= BUSTER_WF_LINK_DTOR;
+        }
+    }
+    else if (wf_attr_is(name, len, "visibility"))
+    {
+        const uint32_t vid = wf_attr_str_arg_cold(eng, args, args_end);
+        const uint8_t* const vs = vid != 0u ? wf_ident_ptr(eng, vid) : NULL;
+        const uint32_t vl = vid != 0u ? eng->ident_str_len[vid] : 0u;
+        uint8_t vis = 0u;
+        if (vs != NULL && (wf_attr_is(vs, vl, "hidden") || wf_attr_is(vs, vl, "internal")))
+        {
+            vis = STV_HIDDEN;
+        }
+        else if (vs != NULL && wf_attr_is(vs, vl, "protected"))
+        {
+            vis = STV_PROTECTED;
+        }
+        else if (vs != NULL && wf_attr_is(vs, vl, "default"))
+        {
+            vis = BUSTER_WF_ATTR_VIS_DEFAULT;
+        }
+        else
+        {
+            wf_fail_cold(eng, "visibility attribute takes \"default\", \"hidden\", \"internal\" or \"protected\"");
+        }
+        eng->decl_attr_vis = vis;
+        eng->decl_link_attrs |= BUSTER_WF_LINK_VIS;
+    }
+    else if (wf_attr_is(name, len, "section"))
+    {
+        const uint32_t sid = wf_attr_str_arg_cold(eng, args, args_end);
+        if (sid == 0u)
+        {
+            wf_fail_cold(eng, "section attribute takes a section name");
+        }
+        eng->decl_section_id = sid;
+        eng->decl_link_attrs |= BUSTER_WF_LINK_SECTION;
+    }
+    else if (wf_attr_is(name, len, "cleanup"))
+    {
+        if (args + 1u == args_end && kinds[args] == WF_TOK_IDENT)
+        {
+            eng->decl_cleanup_fn = datas[args];
+        }
+        else
+        {
+            wf_fail_cold(eng, "cleanup attribute takes a function name");
+        }
+    }
+    else if (wf_attr_is(name, len, "ifunc"))
+    {
+        const uint32_t rid = wf_attr_str_arg_cold(eng, args, args_end);
+        if (rid == 0u)
+        {
+            wf_fail_cold(eng, "ifunc attribute takes a resolver name");
+        }
+        eng->decl_ifunc_id = rid;
+        eng->decl_link_attrs |= BUSTER_WF_LINK_IFUNC;
+    }
+    else if (wf_attr_is(name, len, "mode"))
+    {
+        uint8_t msz = 0u;
+        if (args + 1u == args_end && kinds[args] == WF_TOK_IDENT)
+        {
+            const uint32_t mid = datas[args];
+            const uint8_t* ms = wf_ident_ptr(eng, mid);
+            uint32_t ml = eng->ident_str_len[mid];
+            if (ml > 4u && ms[0] == '_' && ms[1] == '_' && ms[ml - 1u] == '_' && ms[ml - 2u] == '_')
+            {
+                ms += 2u;
+                ml -= 4u;
+            }
+            msz = wf_attr_is(ms, ml, "QI") || wf_attr_is(ms, ml, "byte") ? 1u
+                  : wf_attr_is(ms, ml, "HI")                              ? 2u
+                  : wf_attr_is(ms, ml, "SI")                              ? 4u
+                  : wf_attr_is(ms, ml, "DI") || wf_attr_is(ms, ml, "word") || wf_attr_is(ms, ml, "pointer") ? 8u
+                  : wf_attr_is(ms, ml, "TI")                              ? 16u
+                                                                          : 0u;
+        }
+        if (msz == 0u)
+        {
+            wf_fail_cold(eng, "mode attribute is supported only for the integer modes QI, HI, SI, DI, TI, byte, word and pointer");
+        }
+        eng->decl_attr_mode = msz;
+    }
+    else if (wf_attr_is(name, len, "ms_abi") || wf_attr_is(name, len, "regparm") || wf_attr_is(name, len, "stdcall") ||
+             wf_attr_is(name, len, "fastcall") || wf_attr_is(name, len, "thiscall") || wf_attr_is(name, len, "vectorcall") ||
+             wf_attr_is(name, len, "naked") || wf_attr_is(name, len, "transparent_union") ||
+             wf_attr_is(name, len, "scalar_storage_order") || wf_attr_is(name, len, "overloadable") ||
+             wf_attr_is(name, len, "weakref") || wf_attr_is(name, len, "interrupt") || wf_attr_is(name, len, "ms_struct") ||
+             wf_attr_is(name, len, "target_clones") || wf_attr_is(name, len, "no_caller_saved_registers") ||
+             wf_attr_is(name, len, "preserve_most") || wf_attr_is(name, len, "preserve_all") ||
+             wf_attr_is(name, len, "preserve_none") || wf_attr_is(name, len, "ext_vector_type") ||
+             wf_attr_is(name, len, "address_space"))
+    {
+        wf_attr_refuse_cold(eng, name, len, " attribute is not supported");
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
 {
@@ -2552,178 +2785,34 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                 const uint8_t pd = pdepths[p];
                 const uint32_t inner_s = p + 1u;
                 p = wf_find_rparen_depth(tile->rparen_mask, pdepths, inner_s, limit, pd);
-                if (k == WF_TOK_KW_ATTRIBUTE && inner_s < p)
+                if (k == WF_TOK_KW_ATTRIBUTE && inner_s < p && kinds[inner_s] == WF_TOK_LPAREN)
                 {
-                    const uint32_t* const datas = tile->data;
-                    for (uint32_t q = inner_s; q < p; q += 1u)
+                    // `__attribute__((item, item(args), ...))`: walk the items of the inner parentheses.
+                    const uint32_t list_end = wf_find_rparen_depth(tile->rparen_mask, pdepths, inner_s + 1u, p, pdepths[inner_s]);
+                    uint32_t q = inner_s + 1u;
+                    while (q < list_end)
                     {
-                        if (kinds[q] != WF_TOK_IDENT)
+                        const uint8_t qk = kinds[q];
+                        if (qk == WF_TOK_COMMA)
                         {
+                            q += 1u;
                             continue;
                         }
-                        const uint32_t aid = datas[q];
-                        const uint32_t alen = eng->ident_str_len[aid];
-                        const uint8_t* const astr = wf_ident_ptr(eng, aid);
-                        switch (alen)
+                        uint32_t args = q + 1u;
+                        uint32_t args_end = q + 1u;
+                        uint32_t next = q + 1u;
+                        if (q + 1u < list_end && kinds[q + 1u] == WF_TOK_LPAREN)
                         {
-                            case 4u:
-                                if (memcmp(astr, "weak", 4u) == 0)
-                                {
-                                    eng->decl_is_weak = true;
-                                }
-                                else if (memcmp(astr, "used", 4u) == 0)
-                                {
-                                    eng->decl_keep_fn = true;
-                                }
-                                break;
-                            case 5u:
-                                if (memcmp(astr, "alias", 5u) == 0 &&
-                                    q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN && kinds[q + 2u] == WF_TOK_STR)
-                                {
-                                    uint32_t sp = q + 2u;
-                                    uint8_t tbuf[256];
-                                    const uint32_t tlen = wf_unescape_adj_str_cold(eng, &sp, p, tbuf, sizeof(tbuf) - 1u);
-                                    if (tlen > 0u)
-                                    {
-                                        eng->decl_alias_target_id = wf_intern_str_cold(eng, tbuf, tlen);
-                                    }
-                                    q = sp;
-                                }
-                                break;
-                            case 6u:
-                                if (memcmp(astr, "packed", 6u) == 0)
-                                {
-                                    eng->decl_is_packed = true;
-                                }
-                                break;
-                            case 7u:
-                                if (memcmp(astr, "aligned", 7u) == 0 && q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
-                                {
-                                    uint32_t ap = q + 2u;
-                                    const int64_t av = wf_eval_const_expr_cold(eng, ap, p, &ap);
-                                    if (av > 0 && av <= 4096)
-                                    {
-                                        eng->decl_attr_align = (uint32_t)av;
-                                        if (out_align != NULL && (uint32_t)av > *out_align)
-                                        {
-                                            *out_align = (uint32_t)av;
-                                        }
-                                    }
-                                    q = ap;
-                                }
-                                break;
-                            case 8u:
-                                if (astr[2] == 'w' && memcmp(astr, "__weak__", 8u) == 0)
-                                {
-                                    eng->decl_is_weak = true;
-                                }
-                                else if (astr[2] == 'u' && memcmp(astr, "__used__", 8u) == 0)
-                                {
-                                    eng->decl_keep_fn = true;
-                                }
-                                break;
-                            case 9u:
-                                if (astr[2] == 'a' && memcmp(astr, "__alias__", 9u) == 0 &&
-                                    q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN && kinds[q + 2u] == WF_TOK_STR)
-                                {
-                                    uint32_t sp = q + 2u;
-                                    uint8_t tbuf[256];
-                                    const uint32_t tlen = wf_unescape_adj_str_cold(eng, &sp, p, tbuf, sizeof(tbuf) - 1u);
-                                    if (tlen > 0u)
-                                    {
-                                        eng->decl_alias_target_id = wf_intern_str_cold(eng, tbuf, tlen);
-                                    }
-                                    q = sp;
-                                }
-                                break;
-                            case 10u:
-                                if (astr[0] == '_' && memcmp(astr, "__packed__", 10u) == 0)
-                                {
-                                    eng->decl_is_packed = true;
-                                }
-                                else if (astr[0] == 'g' && memcmp(astr, "gnu_inline", 10u) == 0)
-                                {
-                                    eng->decl_is_gnu_inline = true;
-                                }
-                                else if (astr[0] == 'd' && memcmp(astr, "destructor", 10u) == 0)
-                                {
-                                    eng->decl_keep_fn = true;
-                                }
-                                break;
-                            case 11u:
-                                if (astr[0] == 'c' && memcmp(astr, "constructor", 11u) == 0)
-                                {
-                                    eng->decl_keep_fn = true;
-                                }
-                                if (astr[0] == 'v' && memcmp(astr, "vector_size", 11u) == 0 &&
-                                    q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
-                                {
-                                    uint32_t vp = q + 2u;
-                                    const int64_t vs = wf_eval_const_expr_cold(eng, vp, p, &vp);
-                                    if (vs > 0 && vs <= 64)
-                                    {
-                                        eng->decl_vec_size = (uint32_t)vs;
-                                    }
-                                    q = vp;
-                                }
-                                else if (astr[2] == 'a' && memcmp(astr, "__aligned__", 11u) == 0 &&
-                                         q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
-                                {
-                                    uint32_t ap = q + 2u;
-                                    const int64_t av = wf_eval_const_expr_cold(eng, ap, p, &ap);
-                                    if (av > 0 && av <= 4096)
-                                    {
-                                        eng->decl_attr_align = (uint32_t)av;
-                                        if (out_align != NULL && (uint32_t)av > *out_align)
-                                        {
-                                            *out_align = (uint32_t)av;
-                                        }
-                                    }
-                                    q = ap;
-                                }
-                                break;
-                            case 13u:
-                                if (astr[0] == 'a' && memcmp(astr, "always_inline", 13u) == 0)
-                                {
-                                    eng->decl_is_inline = true;
-                                }
-                                break;
-                            case 14u:
-                                if (astr[2] == 'g' && memcmp(astr, "__gnu_inline__", 14u) == 0)
-                                {
-                                    eng->decl_is_gnu_inline = true;
-                                }
-                                else if (astr[2] == 'd' && memcmp(astr, "__destructor__", 14u) == 0)
-                                {
-                                    eng->decl_keep_fn = true;
-                                }
-                                break;
-                            case 15u:
-                                if (astr[2] == 'c' && memcmp(astr, "__constructor__", 15u) == 0)
-                                {
-                                    eng->decl_keep_fn = true;
-                                }
-                                if (astr[2] == 'v' && memcmp(astr, "__vector_size__", 15u) == 0 &&
-                                    q + 2u < p && kinds[q + 1u] == WF_TOK_LPAREN)
-                                {
-                                    uint32_t vp = q + 2u;
-                                    const int64_t vs = wf_eval_const_expr_cold(eng, vp, p, &vp);
-                                    if (vs > 0 && vs <= 64)
-                                    {
-                                        eng->decl_vec_size = (uint32_t)vs;
-                                    }
-                                    q = vp;
-                                }
-                                break;
-                            case 17u:
-                                if (astr[2] == 'a' && memcmp(astr, "__always_inline__", 17u) == 0)
-                                {
-                                    eng->decl_is_inline = true;
-                                }
-                                break;
-                            default:
-                                break;
+                            args = q + 2u;
+                            args_end = wf_find_rparen_depth(tile->rparen_mask, pdepths, args, list_end, pdepths[q + 1u]);
+                            next = args_end + 1u;
                         }
+                        if (qk == WF_TOK_IDENT)
+                        {
+                            const uint32_t aid = tile->data[q];
+                            wf_apply_attr_item_cold(eng, wf_ident_ptr(eng, aid), eng->ident_str_len[aid], args, args_end, out_align);
+                        }
+                        q = next;
                     }
                 }
                 if (out_align != NULL && k == WF_TOK_KW_ALIGNAS && inner_s < p)

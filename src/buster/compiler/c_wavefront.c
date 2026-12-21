@@ -2107,6 +2107,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->decl_attr_align = 0u;
     eng->decl_alias_target_id = 0u;
     eng->inl_def_count = 0u;
+    wf_reset_decl_link_attrs(eng);
+    eng->attr_weak_count = 0u;
+    eng->init_fn_count = 0u;
+    eng->sec_obj_count = 0u;
+    eng->cleanup_count = 0u;
+    eng->cleanup_goto_count = 0u;
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
     eng->inl_data_used = 0u;
@@ -5595,6 +5601,9 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_attr_align = eng->decl_attr_align;
     out->decl_alias_target_id = eng->decl_alias_target_id;
     out->keep_fn_count = eng->keep_fn_count;
+    out->attr_weak_count = eng->attr_weak_count;
+    out->init_fn_count = eng->init_fn_count;
+    out->sec_obj_count = eng->sec_obj_count;
     out->cond_ran_mask = eng->cond_ran_mask;
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
@@ -5670,6 +5679,9 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_attr_align = sc->decl_attr_align;
     eng->decl_alias_target_id = sc->decl_alias_target_id;
     eng->keep_fn_count = sc->keep_fn_count;
+    eng->attr_weak_count = sc->attr_weak_count;
+    eng->init_fn_count = sc->init_fn_count;
+    eng->sec_obj_count = sc->sec_obj_count;
     eng->cond_ran_mask = sc->cond_ran_mask;
     eng->pragma_pack = sc->pragma_pack;
     eng->pragma_pack_sp = sc->pragma_pack_sp;
@@ -5888,6 +5900,16 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         {
             const uint32_t nk = eng->keep_fn_count < 32u ? eng->keep_fn_count : 32u;
             ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, keep_fn_ids), eng->keep_fn_ids, nk * 4u);
+        }
+        if (eng->init_fn_count != 0u)
+        {
+            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, init_fns), eng->init_fns,
+                                  eng->init_fn_count * (uint32_t)sizeof(WfInitFn));
+        }
+        if (eng->sec_obj_count != 0u)
+        {
+            ok = ok && wf_pre_put(pool, WF_PRE_K_FIELD, 0u, (uint32_t)offsetof(WfEngine, sec_objs), eng->sec_objs,
+                                  eng->sec_obj_count * (uint32_t)sizeof(WfSecObj));
         }
         // A conditional header's #define/#undef state is read only under its bit of cond_ran_mask, and written in full
         // when the bit is set: only the rows of set bits matter.
@@ -6994,6 +7016,9 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_attr_align = hwm->decl_attr_align;
     eng->decl_alias_target_id = hwm->decl_alias_target_id;
     eng->keep_fn_count = hwm->keep_fn_count;
+    eng->attr_weak_count = hwm->attr_weak_count;
+    eng->init_fn_count = hwm->init_fn_count;
+    eng->sec_obj_count = hwm->sec_obj_count;
     eng->cond_ran_mask = hwm->cond_ran_mask;
     eng->pragma_pack = hwm->pragma_pack;
     eng->pragma_pack_sp = hwm->pragma_pack_sp;
@@ -7036,6 +7061,9 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->sym_alias_count = 0u;
     eng->decl_keep_fn = false;
     eng->emitting_deferred = false;
+    wf_reset_decl_link_attrs(eng);
+    eng->cleanup_count = 0u;
+    eng->cleanup_goto_count = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->local_scope_depth = 0u;

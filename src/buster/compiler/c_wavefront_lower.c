@@ -3096,6 +3096,112 @@ static inline void wf_apply_pragma_visibility_sym(WfEngine* eng, uint32_t name_i
     }
 }
 
+// A declarator's attributes that outlive its declaration (#5572), once its name and trailing attributes are known:
+// `weak` and `visibility` on any declaration reach every global symbol of the name (bit 7 of ident_ty_extra, applied
+// by wf_build_elf, and the visibility bits #5303 keeps), `constructor` and `destructor` register the function for
+// .init_array and .fini_array, `section` places the object and `ifunc` makes the name an STT_GNU_IFUNC alias of its
+// resolver. Each list keeps one entry a name, so a later declaration only updates it.
+BUSTER_WF_COLD
+static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
+{
+    const uint8_t la = eng->decl_link_attrs;
+    if (name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS)
+    {
+        if ((la & BUSTER_WF_LINK_WEAK) != 0u)
+        {
+            const uint8_t old = eng->ident_ty_extra[name_id];
+            if ((old & BUSTER_WF_IDENT_WEAK_BIT) == 0u)
+            {
+                wf_set_ty_extra_full(eng, name_id, (uint8_t)(old | BUSTER_WF_IDENT_WEAK_BIT));
+            }
+            eng->attr_weak_count += 1u;
+        }
+        if ((la & BUSTER_WF_LINK_VIS) != 0u)
+        {
+            wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
+            const uint32_t si = eng->ident_sym_idx[name_id];
+            if (si != 0u && si < eng->sym_count)
+            {
+                wf_apply_pragma_visibility_sym(eng, name_id, si);
+            }
+        }
+        for (uint32_t kind = 0u; kind < 2u; kind += 1u)
+        {
+            const uint32_t prio = kind == 0u ? eng->decl_ctor_prio : eng->decl_dtor_prio;
+            if (prio != 0u)
+            {
+                uint32_t at = eng->init_fn_count;
+                for (uint32_t i = 0u; i < eng->init_fn_count; i += 1u)
+                {
+                    at = (eng->init_fns[i].name_id == name_id && eng->init_fns[i].is_fini == kind) ? i : at;
+                }
+                if (at < BUSTER_WF_MAX_INIT_FNS)
+                {
+                    eng->init_fns[at] = (WfInitFn){ .name_id = name_id, .prio = prio, .is_fini = kind };
+                    eng->init_fn_count += at == eng->init_fn_count ? 1u : 0u;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "more than 64 constructor and destructor functions in one unit");
+                }
+            }
+        }
+        if ((la & BUSTER_WF_LINK_SECTION) != 0u && eng->decl_section_id != 0u)
+        {
+            uint32_t at = eng->sec_obj_count;
+            for (uint32_t i = 0u; i < eng->sec_obj_count; i += 1u)
+            {
+                at = (eng->sec_objs[i].by_sym == 0u && eng->sec_objs[i].id == name_id) ? i : at;
+            }
+            if (at < BUSTER_WF_MAX_SEC_OBJS)
+            {
+                const uint32_t prev_align = at < eng->sec_obj_count ? eng->sec_objs[at].align : 0u;
+                eng->sec_objs[at] = (WfSecObj){
+                    .id = name_id,
+                    .sec_id = eng->decl_section_id,
+                    .align = eng->decl_attr_align > prev_align ? eng->decl_attr_align : prev_align,
+                    .by_sym = 0u,
+                };
+                eng->sec_obj_count += at == eng->sec_obj_count ? 1u : 0u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "more than 256 objects placed by the section attribute in one unit");
+            }
+        }
+        if ((la & BUSTER_WF_LINK_IFUNC) != 0u && eng->decl_ifunc_id != 0u)
+        {
+            bool known = false;
+            for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
+            {
+                known = known || eng->sym_aliases[i].alias_id == name_id;
+            }
+            if (!known && eng->sym_alias_count < BUSTER_WF_MAX_SYM_ALIASES)
+            {
+                eng->sym_aliases[eng->sym_alias_count++] = (WfSymAlias){
+                    .alias_id = name_id,
+                    .target_id = eng->decl_ifunc_id,
+                    .bind = eng->decl_is_weak ? STB_WEAK : STB_GLOBAL,
+                    .vis = wf_decl_vis(eng),
+                    .is_ifunc = 1u,
+                };
+            }
+            else if (!known)
+            {
+                wf_fail_cold(eng, "symbol alias table capacity exceeded");
+            }
+        }
+    }
+}
+
+static inline void wf_note_decl_link(WfEngine* eng, uint32_t name_id)
+{
+    if (BUSTER_UNLIKELY(eng->decl_link_attrs != 0u))
+    {
+        wf_note_decl_link_cold(eng, name_id);
+    }
+}
+
 static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
 {
     const uint32_t op = code >> 16;
@@ -25462,7 +25568,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
     uint32_t cur_ty = first_ty;
     for (;;)
     {
-        wf_note_ident_vis(eng, cur_name, eng->pragma_visibility);
+        wf_note_ident_vis(eng, cur_name, wf_decl_vis(eng));
         uint32_t dims[8];
         uint32_t nd = 0u;
         bool unsized_arr = false;
@@ -25502,6 +25608,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 wf_parse_asm_rename_cold(eng, &p, count, cur_name);
             }
         }
+        wf_note_decl_link(eng, cur_name);
 
         const uint32_t prior_sym = eng->ident_sym_idx[cur_name];
         const bool prior_local = is_extern && prior_sym != 0u && eng->syms[prior_sym].bind == STB_LOCAL;
@@ -25514,7 +25621,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     .alias_id = cur_name,
                     .target_id = eng->decl_alias_target_id,
                     .bind = sbind,
-                    .vis = eng->pragma_visibility,
+                    .vis = wf_decl_vis(eng),
                 };
             }
             else
@@ -25879,7 +25986,8 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
-    wf_note_ident_vis(eng, name_id, eng->pragma_visibility);
+    wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
+    wf_note_decl_link(eng, name_id);
 
     if (BUSTER_LIKELY((flags & 16u) == 0u && (base_ty & ~7u) == 0u && (base_ty & 3u) <= 2u &&
                          eng->ident_sym_idx[name_id] == 0u && eng->decl_alias_target_id == 0u &&
@@ -27294,6 +27402,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
             eng->decl_vec_size = 0u;
             eng->decl_attr_align = 0u;
             eng->decl_alias_target_id = 0u;
+            wf_reset_decl_link_attrs(eng);
             uint32_t pt_spec = 0u;
             bool pt_st = false, pt_ex = false, pt_td = false;
             if (!wf_parse_type_spec(eng, &p, count, &pt_spec, &pt_st, &pt_ex, &pt_td) || pt_td || pt_ex || eng->decl_is_tls)
@@ -27375,6 +27484,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                             wf_parse_asm_rename_cold(eng, &p, count, cur_name);
                         }
                     }
+                    wf_note_decl_link(eng, cur_name);
                     if (p + 1u >= count || kinds[p] != WF_TOK_ASSIGN || kinds[p + 1u] != WF_TOK_LBRACE)
                     {
                         result = 0u;
@@ -28378,7 +28488,7 @@ static void wf_register_sym_alias_cold(WfEngine* eng, uint32_t name_id, uint32_t
             .alias_id = name_id,
             .target_id = eng->decl_alias_target_id,
             .bind = abind,
-            .vis = eng->pragma_visibility,
+            .vis = wf_decl_vis(eng),
         };
     }
     else
@@ -28411,6 +28521,7 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
             p += 1u;
         }
     }
+    wf_note_decl_link(eng, name_id);
     return p;
 }
 
@@ -28421,7 +28532,7 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
 {
     const uint32_t name = item->name_id;
     const uint32_t ret_ty = item->ty;
-    wf_note_ident_vis(eng, name, eng->pragma_visibility);
+    wf_note_ident_vis(eng, name, wf_decl_vis(eng));
     wf_set_ty_extra(eng, name, item->decl_ex);
     p = wf_apply_trailing_meta_cold(eng, p, count, name);
     if (eng->qfn_count != 0u)
@@ -29279,6 +29390,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 eng->decl_vec_size = 0u;
                 eng->decl_attr_align = 0u;
                 eng->decl_alias_target_id = 0u;
+                wf_reset_decl_link_attrs(eng);
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
                 {
@@ -29440,7 +29552,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         decl_flags = df;
                         eng->decl_is_inline = ((df & 4u) != 0u);
                         name_id = datas[q];
-                        wf_note_ident_vis(eng, name_id, eng->pragma_visibility);
+                        wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
+                        wf_note_decl_link(eng, name_id);
                         p = q + 1u;
                         const uint8_t base_ex = (uint8_t)((f_tdex & 7u) | ((base_const || (f_tdex & 8u) != 0u) ? 8u : 0u));
                         const uint8_t decl_ex = (uint8_t)((f_tdex & 6u) | (ptr_c ? 1u : 0u) | (top_c ? 8u : 0u));
@@ -29483,7 +29596,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     decl_spec_ex = sd.spec_ex;
                     name_id = sd.name_id;
                     ret_fnptr = sd.ret_fnptr;
-                    wf_note_ident_vis(eng, name_id, eng->pragma_visibility);
+                    wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
+                    wf_note_decl_link(eng, name_id);
                 }
 
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
