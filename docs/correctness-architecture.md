@@ -348,8 +348,9 @@ verdict, and an equal result proves nothing about the code's meaning.
 | Abstract | A token run replaced by a macro that expands to it | Identical object: the expanded token stream is the same |
 | Parenthesize, rename, permute, pad | The semantic relations' transformations | Reported, not required. Reordering definitions legitimately moves data, changes PC-relative references and renumbers local symbols, so objects are compared only after normalizing every relocation, symbol index and section offset, and what still differs is listed for triage |
 
-**Corpora and projects.** #5630's inventory and its rule that a missing result is a failure apply to every run in
-this layer.
+**Corpora and projects.** The [real-project qualification matrix](wavefront-project-qualification.md) applies
+#5630's inventory to this layer. Freeze the expected observations independently for each profile. A missing
+result prevents qualification even when a duplicate preserves the total.
 
 ### Layer 4: the self-hosting ladder
 
