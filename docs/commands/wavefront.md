@@ -235,6 +235,21 @@ not change. `-Wl,-e,wf_cc_start` enters the driver at its own symbol, before gli
 ([below](#start-up-a-compile-ends-before-glibc-starts-4961)); without it the program starts as any other does and
 compiles the same objects.
 
+**The compiler's text in one 2 MiB file-backed page is NO-GO (#5723).** The candidate linked the same objects with
+one RX segment at a 2 MiB boundary and padding to 2 MiB (`-Wl,-z,noseparate-code -Wl,-z,max-page-size=0x200000` and a
+`.rodata.zzpad` section), collapsing the first 2 MiB in the page cache with `MADV_COLLAPSE`. Whole-core cycles per
+compile from four fresh copies of each arm on all ten corpora showed the gains are concentrated in the small units
+(`int x;` −20.7%, `hello` −6.6%, the other eight −0.4% to −1.5%) and that the uncollapsed padded fallback is slower
+than stock (`hello` +0.53%, `lua` +0.43%, `shell.c` +0.12%, `sqlite3.c` +0.12%), failing the gate's fallback
+condition; a protection-preserving `separate-code` layout with an RX `.text` tail pad was slower on `hello` (+1.33%)
+and `lua` (+0.44%) and kept smaller gains. Collapse is not free: `MADV_COLLAPSE` costs ~1.29 M cycles per file
+(+1.28 M in paired install-helper runs), asking again per process when already collapsed costs ~4.6 K cycles a
+compile (+1.6% on collapsed `int x;`), and a first self-request compile on a fresh page-cache-warm file costs +1.16 M
+cycles (break-even 14–18 fresh compiles on `int x;` and `hello`, 0.8–10.9 on the large corpora). The `#5723` link also
+drops `-z separate-code` into one RX segment (ELF headers and `.rodata` executable). The production build and its
+segment protections are left unchanged; keep the stock layout
+([record](https://github.com/buster14a/buster-performance/tree/3c24e9126901ae245cdc1e55b62113069a684632/docs/measurements/wavefront-5723-text-hugepage-break-even-2026-12-21)).
+
 ## Single-threaded throughput
 
 The normal drivers select the SIMD paths automatically. The lexer packs runs of complete,
