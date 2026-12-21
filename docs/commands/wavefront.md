@@ -1112,7 +1112,9 @@ statement and declaration dispatcher already takes it as a declaration's type wi
 typedef type is a void-array marker the fast type parsers refuse; the general specifier parsers replace it with
 `wf_parse_auto_type_cold`'s deduction: the initializer's type after `_Generic`'s lvalue, array and function
 conversions. A statement-expression initializer is typed with its block's declarations bound for the moment
-(`wf_auto_type_infer_cold`), so the temporaries of a type-generic `({ __auto_type a_ = (a); ... })` macro resolve. A
+(`wf_auto_type_infer_cold`: scalars, pointers and sized, unsized and multi-dimensional arrays with their qualifier bits,
+put back afterwards; a statement whose brace opens before its `=`, a struct or enum body, binds nothing), so the
+temporaries of a type-generic `({ __auto_type a_ = (a); ... })` macro and block-local arrays resolve. A
 declaration without a name and an initializer, a braced, `void` or bit-field initializer, and a pointer declarator
 fail with a diagnostic. `tests/wavefront/values/auto_type.c` checks the deduced sizes, `_Generic` types and values
 against clang, at every tile target too, and `check.sh` the refusals.

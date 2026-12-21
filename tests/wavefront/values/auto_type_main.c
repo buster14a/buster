@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 int at_sizes(long* out);
+int at_arrays(long* out);
 int at_values(long* longs, double* doubles);
 
 int main(void)
@@ -13,6 +14,12 @@ int main(void)
     for (int i = 0; i < nsizes; i += 1)
     {
         printf("size %d %ld\n", i, sizes[i]);
+    }
+    long arrays[32];
+    const int narrays = at_arrays(arrays);
+    for (int i = 0; i < narrays; i += 1)
+    {
+        printf("array %d %ld\n", i, arrays[i]);
     }
     long longs[32];
     double doubles[4];

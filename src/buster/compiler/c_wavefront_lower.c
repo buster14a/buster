@@ -1903,6 +1903,7 @@ static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint
 BUSTER_WF_PRESERVE_COLD static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* out_ex);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint8_t* out_ex);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count);
 BUSTER_WF_PRESERVE_COLD static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes, uint8_t* out_ex);
@@ -15111,15 +15112,23 @@ static uint32_t wf_auto_type_infer_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         const uint8_t blk_bd = bdepths[s + 1u];
         const uint8_t blk_pd = pdepths[s + 1u];
         const uint32_t mark = eng->undo_count;
+        // Qualifier bits (`const char text[]`) are per identifier, not scoped: the old ones are put back afterwards.
+        uint32_t ex_ids[32];
+        uint8_t ex_old[32];
+        uint32_t ex_count = 0u;
         uint32_t q = blk_s;
         while (q < last_s)
         {
+            // A brace before the statement's first `=` opens a struct, union or enum body (or a compound statement),
+            // which the specifier parser would define a second time: such statements bind nothing here.
             uint32_t stmt_end = q;
             bool braced = false;
+            bool seen_assign = false;
             while (stmt_end < last_s && !(bdepths[stmt_end] == blk_bd && pdepths[stmt_end] == blk_pd &&
                                           (kinds[stmt_end] == WF_TOK_SEMI || kinds[stmt_end] == WF_TOK_RBRACE)))
             {
-                braced = braced || kinds[stmt_end] == WF_TOK_LBRACE;
+                seen_assign = seen_assign || kinds[stmt_end] == WF_TOK_ASSIGN;
+                braced = braced || (!seen_assign && kinds[stmt_end] == WF_TOK_LBRACE);
                 stmt_end += 1u;
             }
             uint32_t dp = q;
@@ -15130,22 +15139,89 @@ static uint32_t wf_auto_type_infer_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             if (!braced && wf_can_start_type(eng, kinds[q], datas[q]) &&
                 wf_parse_type_spec(eng, &dp, stmt_end, &base_ty, &is_static, &is_extern, &is_typedef) && !is_typedef)
             {
+                const uint8_t base_ex = eng->last_ty_extra;
                 while (dp < stmt_end)
                 {
                     uint32_t dty = base_ty;
+                    bool top_c = (base_ex & BUSTER_WF_TYEX_TOP_CONST) != 0u;
+                    bool top_v = (base_ex & BUSTER_WF_TYEX_TOP_VOLATILE) != 0u;
+                    bool ptr_c = (base_ex & BUSTER_WF_TYEX_PTR_CONST) != 0u;
                     while (dp < stmt_end && (kinds[dp] == WF_TOK_STAR || kinds[dp] == WF_TOK_KW_CONST ||
                                              kinds[dp] == WF_TOK_KW_VOLATILE || kinds[dp] == WF_TOK_KW_RESTRICT))
                     {
                         if (kinds[dp] == WF_TOK_STAR)
                         {
                             dty = wf_ty_ptr(dty, 0u);
+                            ptr_c = top_c;
+                            top_c = false;
+                            top_v = false;
+                        }
+                        else if (kinds[dp] == WF_TOK_KW_CONST)
+                        {
+                            top_c = true;
+                        }
+                        else if (kinds[dp] == WF_TOK_KW_VOLATILE)
+                        {
+                            top_v = true;
                         }
                         dp += 1u;
                     }
-                    if (dp < stmt_end && kinds[dp] == WF_TOK_IDENT &&
-                        (dp + 1u == stmt_end || (kinds[dp + 1u] != WF_TOK_LPAREN && kinds[dp + 1u] != WF_TOK_LBRACKET)))
+                    if (dp < stmt_end && kinds[dp] == WF_TOK_IDENT && (dp + 1u == stmt_end || kinds[dp + 1u] != WF_TOK_LPAREN))
                     {
-                        wf_bind_push(eng, datas[dp], wf_bind_local_stack(0, dty));
+                        const uint32_t vid = datas[dp];
+                        uint32_t dims[8];
+                        uint32_t nd = 0u;
+                        dp += 1u;
+                        while (dp < stmt_end && kinds[dp] == WF_TOK_LBRACKET && nd < 8u)
+                        {
+                            dp += 1u;
+                            uint32_t d = 0u;
+                            if (dp < stmt_end && kinds[dp] != WF_TOK_RBRACKET)
+                            {
+                                const int64_t dv = wf_eval_const_expr_cold(eng, dp, stmt_end, &dp);
+                                d = dv > 0 ? wf_array_dim(eng, dv) : 1u;
+                            }
+                            if (dp < stmt_end && kinds[dp] == WF_TOK_RBRACKET)
+                            {
+                                dp += 1u;
+                            }
+                            dims[nd] = d;
+                            nd += 1u;
+                        }
+                        uint32_t elem_ty = dty;
+                        for (uint32_t di = nd; di > 1u; di -= 1u)
+                        {
+                            elem_ty = wf_make_array_type_cold(eng, elem_ty, dims[di - 1u] != 0u ? dims[di - 1u] : 1u);
+                        }
+                        uint32_t var_ty = dty;
+                        if (nd > 0u)
+                        {
+                            uint32_t count = dims[0];
+                            if (count == 0u && dp + 1u < stmt_end && kinds[dp] == WF_TOK_ASSIGN && kinds[dp + 1u] == WF_TOK_LBRACE)
+                            {
+                                count = wf_count_unsized_elems_cold(eng, elem_ty, dp + 1u, stmt_end);
+                            }
+                            else if (count == 0u && dp + 1u < stmt_end && kinds[dp] == WF_TOK_ASSIGN && kinds[dp + 1u] == WF_TOK_STR)
+                            {
+                                uint32_t sp_tmp = dp + 1u;
+                                uint8_t tmp[4096];
+                                const uint32_t blen = wf_unescape_adj_str_cold(eng, &sp_tmp, stmt_end, tmp, sizeof(tmp));
+                                const uint32_t esz = nd == 1u ? wf_str_adj_width(eng, dp + 1u, stmt_end) : 1u;
+                                count = blen / esz + 1u;
+                            }
+                            var_ty = wf_make_array_type_cold(eng, elem_ty, count != 0u ? count : 1u);
+                        }
+                        wf_bind_push(eng, vid, wf_bind_local_stack(0, var_ty));
+                        if (ex_count < 32u)
+                        {
+                            ex_ids[ex_count] = vid;
+                            ex_old[ex_count] = eng->ident_ty_extra[vid];
+                            ex_count += 1u;
+                            wf_set_ty_extra(eng, vid, (uint8_t)((base_ex & (BUSTER_WF_TYEX_SIGNED_CHAR | BUSTER_WF_TYEX_LONG_LONG)) |
+                                                                (ptr_c ? BUSTER_WF_TYEX_PTR_CONST : 0u) |
+                                                                (top_c ? BUSTER_WF_TYEX_TOP_CONST : 0u) |
+                                                                (top_v ? BUSTER_WF_TYEX_TOP_VOLATILE : 0u)));
+                        }
                     }
                     while (dp < stmt_end && !(kinds[dp] == WF_TOK_COMMA && bdepths[dp] == blk_bd && pdepths[dp] == blk_pd))
                     {
@@ -15158,6 +15234,10 @@ static uint32_t wf_auto_type_infer_cold(WfEngine* eng, uint32_t s, uint32_t e, u
         }
         ty = wf_auto_type_infer_cold(eng, last_s, blk_end - 1u, out_ex, nest + 1u);
         wf_bind_pop_to(eng, mark);
+        for (uint32_t i = ex_count; i > 0u; i -= 1u)
+        {
+            wf_set_ty_extra(eng, ex_ids[i - 1u], ex_old[i - 1u]);
+        }
     }
     else
     {

@@ -187,7 +187,8 @@
 # definition fails like clang.
 # auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
 # initializer's type after lvalue, array and function conversions, statement-expression initializers and the
-# temporaries of a type-generic MAX macro included, at every tile target too. A declaration without a name and an
+# temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
+# included, at every tile target too. A declaration without a name and an
 # initializer, a braced, void or bit-field initializer, or a pointer declarator is refused with a diagnostic and no
 # object.
 set -eu
