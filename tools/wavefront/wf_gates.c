@@ -1861,6 +1861,23 @@ static bool wf_b2_check_wfmop_hdr(const char* path, uint32_t want_funcs)
     return ok;
 }
 
+// T3.1 (#4969): the early-exit scan recognizer's verdict and predicate form for every loop of its fixture.
+static bool wf_gate_self_t3(const WfGateCfg* cfg)
+{
+    char src[PATH_MAX];
+    char log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_t3/scans.c", cfg->repo);
+    snprintf(log, sizeof(log), "%s/self_opt_t3.log", cfg->tmp_dir);
+    char* av[] = { (char*)cfg->wf_opt_b1_test_bin, "--file", src, "--t3-expect", NULL };
+    const bool ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: wf_opt_b1_test --t3-expect on tests/wavefront/opt_t3/scans.c:\n");
+        wf_print_file_tail(log, 4096u);
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_b2(const WfGateCfg* cfg)
 {
     bool ok = true;
@@ -2282,6 +2299,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) : false;
+    const bool opt_t3_ok = opt_b1_test_built ? wf_gate_self_t3(cfg) : false;
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
     for (uint32_t i = 0u; i < 11u; i += 1u)
     {
@@ -2335,12 +2353,16 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             printf("  [self] M1b Opt-2.3 (#5523) B2 --dump-mop CLI validation (9 rejected cases, full+named WFMOMOP1 exports, /dev/full fclose check) PASS\n");
         }
+        if (i == 8u && opt_t3_ok)
+        {
+            printf("  [self] T3.1 (#4969) early-exit scan recognizer: every loop of tests/wavefront/opt_t3/scans.c gets its verdict and predicate form PASS\n");
+        }
         if (i == 8u && tls_lbl_ok)
         {
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && include_ok && opt_ok && opt_b2_ok && tls_lbl_ok;
+    return ok && include_ok && opt_ok && opt_b2_ok && opt_t3_ok && tls_lbl_ok;
 }
 
 // ---------------------------------------------------------------------------
