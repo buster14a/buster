@@ -26,12 +26,13 @@ A current bug to reproduce in ten minutes:
   ([#4961](https://github.com/buster14a/buster/issues/4961)):
   `src/buster/compiler/c_wavefront*.c` and `tools/wavefront/`, built as
   `buster-wf-cc` and `buster-wf` ([guide](docs/commands/wavefront.md)).
-- **The linker**: `link-foreign` and the standalone `buster-ld`, with the link
-  representation, the object import, the foreign linker and the executable
-  writer ([design](docs/object-writer-and-linker.md)). They build as
-  `build/compiler`, which compiles no C since the earlier C compile path was
-  deleted ([#5156](https://github.com/buster14a/buster/issues/5156)). The
-  assembler, disassembler, x86-64 encoder and object writer were deleted too
+- **The linker**: `build/compiler link-foreign` and the standalone
+  `build/buster-ld`, a separate executable, with the link representation, the
+  object import, the foreign linker and the executable writer
+  ([design](docs/object-writer-and-linker.md), [driver](docs/commands/driver.md)).
+  `build/compiler` compiles no C since the earlier C compile path was deleted
+  ([#5156](https://github.com/buster14a/buster/issues/5156)). The assembler,
+  disassembler, x86-64 encoder and object writer were deleted too
   ([#5383](https://github.com/buster14a/buster/issues/5383),
   [#5396](https://github.com/buster14a/buster/issues/5396)).
 
