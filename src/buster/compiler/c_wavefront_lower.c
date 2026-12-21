@@ -11098,6 +11098,30 @@ static WfExprOut wf_eval_direct_call_narrow_cold(
                                true);
 }
 
+// A lazily materialized prototype can become fast-eligible on its first call; keep the same fast/convert
+// routing the pre-reordered check had, in cold code.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfExprOut wf_eval_direct_call_after_materialize_cold(
+    WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase)
+{
+    WfExprOut result;
+    if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT)) == 0u && lbase + 6u <= 128u)
+    {
+        const WfTile* const tile = eng->tile;
+        result = wf_direct_call_body(eng, id, bv, tile->kind, tile->data, eng->binds, eng->expr_end, p, save_mask, call_dst, lbase,
+                                     false);
+    }
+    else if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u && lbase + 6u <= 128u)
+    {
+        result = wf_eval_direct_call_narrow_cold(eng, id, bv, p, save_mask, call_dst, lbase);
+    }
+    else
+    {
+        result = wf_expr_call_slow_cold(eng, p + 1u, eng->expr_end, id, bv, (save_mask << 8) | call_dst);
+    }
+    return result;
+}
+
 // Unified hot direct call lowerer (inside .text.wf_hot_be, ~1.2 KB, ZERO stack canary!): a call that converts
 // (BUSTER_WF_FUNC_NARROW_BIT) goes to wf_eval_direct_call_narrow_cold.
 BUSTER_WF_HOT_BE_PM_CC
@@ -11135,25 +11159,25 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
         ret_v = cr.v;
         p = cr.next_p;
     }
+    else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u))
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+        bv = binds[id];
+        const WfExprOut cr = wf_eval_direct_call_after_materialize_cold(eng, id, bv, p, save_mask, call_dst, lbase);
+        ret_v = cr.v;
+        p = cr.next_p;
+    }
+    else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u && lbase + 6u <= 128u))
+    {
+        const WfExprOut cr = wf_eval_direct_call_narrow_cold(eng, id, bv, p, save_mask, call_dst, lbase);
+        ret_v = cr.v;
+        p = cr.next_p;
+    }
     else
     {
-        if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u))
-        {
-            wf_materialize_fn_proto_cold(eng, id);
-            bv = binds[id];
-        }
-        if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u && lbase + 6u <= 128u))
-        {
-            const WfExprOut cr = wf_eval_direct_call_narrow_cold(eng, id, bv, p, save_mask, call_dst, lbase);
-            ret_v = cr.v;
-            p = cr.next_p;
-        }
-        else
-        {
-            const WfExprOut cr = wf_expr_call_slow_cold(eng, p + 1u, end, id, bv, (save_mask << 8) | call_dst);
-            ret_v = cr.v;
-            p = cr.next_p;
-        }
+        const WfExprOut cr = wf_expr_call_slow_cold(eng, p + 1u, end, id, bv, (save_mask << 8) | call_dst);
+        ret_v = cr.v;
+        p = cr.next_p;
     }
     eng->expr_stk_top = (uint16_t)sb;
     eng->expr_cast_top = (uint16_t)cb;
