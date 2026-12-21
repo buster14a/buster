@@ -29,6 +29,21 @@ wavefront-compiled C frames, and `backtrace()` walks them. The value fixture `un
 the issue's middle/deep pair, all five callee-saved pushes, static/alias/variadic/sret frames and `backtrace()` from a
 callback (call-site unwinding, not asynchronous).
 
+**Requested alignment** (#5571): `_Alignas` and `aligned` (bare `aligned` asks for 16) raise a member's offset, not
+only its struct's alignment, also on a nested struct member and inside the specifiers; `#pragma pack` caps an
+explicit member alignment as clang does. An `aligned` typedef keeps its alignment in its binding's upper half
+(`wf_bind_typedef_cold`), so members, objects and `_Alignof` of the name honour it (a pointer declarator drops it).
+Globals, static and thread-local objects go to `max(16, type alignment, request)` and raise their section's
+`sh_addralign` (`wf_obj_offset`). A local's slot is moved to its alignment; a function with a local aligned above 16
+realigns its frame when it ends (`wf_realign_frame_cold`): after the prologue's `sub rsp` it builds a second frame
+record at an aligned address below the callee-saved pushes (saved rbp and a copy of the return address), copies its
+stack-argument qwords beside it and moves rbp there, using only r10 and r11; the epilogue starts with
+`mov rbp, [rbp]`. Its FDE adds `DW_CFA_advance_loc1` to the body and `DW_CFA_def_cfa_expression` `[rbp] + 16`
+(`wf_eh_realign_delta`). A request that is not a power of two or is above 4096 fails, and so does an over-aligned
+local in a variadic function, with over 96 bytes of stack arguments or in a function long enough to have flushed its
+prologue. `tests/wavefront/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
+`uw_aligned` throws and walks through a realigned frame.
+
 ## Drivers and tools
 
 | Tool | Source | Purpose |

@@ -171,6 +171,8 @@
 # object; comments, strings, skipped groups, stringizing and unused macro bodies naming them still compile.
 # unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 # unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
+# request_align.c (#5571) checks `_Alignas` and `aligned` on members, typedefs, globals, static, thread-local and
+# automatic objects against clang; unwind.c's uw_aligned throws and walks through a frame realigned for its local.
 # C17 6.10.8.3 complex support (#5562): __STDC_NO_COMPLEX__ is defined to 1; active _Complex declarations and type
 # names and imaginary constants are refused with a diagnostic and no object, while dormant macro bodies, skipped
 # groups, stringized and unused macro arguments, and <complex.h> fallback branches guarded by the macro compile.
@@ -249,6 +251,7 @@ pp_tmpl
 pragma_op
 pragma_pack_body
 prefetch
+request_align
 return_expressions
 scalar_excess
 spell_batch
