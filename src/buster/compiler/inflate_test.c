@@ -558,25 +558,26 @@ static void inflate_test_streams(InflateTestTally* tally, const char* directory,
             }
         }
     }
-    // Valid gzip streams a byte under the step table's threshold (the symbol fast loop), at it and a byte over it (the
-    // table): each input kind at level 6.
+    // Valid gzip streams of DWARF's strings a byte under the step table's threshold (the symbol fast loop), at it and
+    // a byte over it (the table), level 6. Each must be a dynamic block with enough input for a fast loop's refill, so
+    // the boundary checks cannot pass through a stored or fixed block, or the careful loop alone.
     static const uint64_t threshold_sizes[] = { BUSTER_INFLATE_STEP_FROM - 1, BUSTER_INFLATE_STEP_FROM, BUSTER_INFLATE_STEP_FROM + 1 };
     for (uint32_t s = 0; input != 0 && stream != 0 && s < BUSTER_ARRAY_LENGTH(threshold_sizes); s += 1)
     {
-        for (uint32_t kind = 0; kind < 4; kind += 1)
+        inflate_test_input(input, threshold_sizes[s], 1, &state);
+        const uint64_t length = inflate_test_gzip(directory, input, threshold_sizes[s], 6, stream, capacity, arena);
+        const uint64_t detail = threshold_sizes[s] * 100 + 16;
+        inflate_test_expect(tally, length != 0, "gzip's threshold stream made", detail);
+        if (length != 0)
         {
-            inflate_test_input(input, threshold_sizes[s], kind, &state);
-            const uint64_t length = inflate_test_gzip(directory, input, threshold_sizes[s], 6, stream, capacity, arena);
-            const uint64_t detail = threshold_sizes[s] * 100 + kind * 10 + 6;
-            inflate_test_expect(tally, length != 0, "gzip's threshold stream made", detail);
-            if (length != 0)
-            {
-                bool same = false;
-                made += 1;
-                inflate_test_expect(tally, inflate_test_guarded(stream, length, threshold_sizes[s], input, &same) == INFLATE_ERROR_NONE && same, "gzip's threshold stream decompressed", detail);
-                inflate_test_expect(tally, inflate_test_guarded(stream, length, threshold_sizes[s] - 1, 0, &same) == INFLATE_ERROR_SIZE, "a threshold output a byte short", detail);
-                inflate_test_expect(tally, inflate_test_guarded(stream, length, threshold_sizes[s] + 1, 0, &same) == INFLATE_ERROR_SIZE, "a threshold output a byte long", detail);
-            }
+            bool same = false;
+            made += 1;
+            // The first block is dynamic and single, the stream has at least 64 bytes of DEFLATE data (enough for the
+            // dynamic header and a fast loop's refill), and the output sizes are over their 276-byte room.
+            inflate_test_expect(tally, ((stream[2] >> 1) & 3) == 2 && (stream[2] & 1) != 0 && length - 6 >= 64, "gzip's threshold stream is a single dynamic block", detail);
+            inflate_test_expect(tally, inflate_test_guarded(stream, length, threshold_sizes[s], input, &same) == INFLATE_ERROR_NONE && same, "gzip's threshold stream decompressed", detail);
+            inflate_test_expect(tally, inflate_test_guarded(stream, length, threshold_sizes[s] - 1, 0, &same) == INFLATE_ERROR_SIZE, "a threshold output a byte short", detail);
+            inflate_test_expect(tally, inflate_test_guarded(stream, length, threshold_sizes[s] + 1, 0, &same) == INFLATE_ERROR_SIZE, "a threshold output a byte long", detail);
         }
     }
     printf("  %llu of gzip's streams, %llu cuts, %llu changed bytes (%llu accepted, all giving the input back)\n", (unsigned long long)made, (unsigned long long)cut,
