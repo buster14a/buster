@@ -18729,7 +18729,7 @@ struct WfFloatOp
 };
 
 BUSTER_WF_COLD
-static bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
+static bool wf_float_reduce_op(WfEngine* eng, WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
 {
     bool ok = true;
     if (op.kind == WF_FLOAT_OP_C)
@@ -18746,6 +18746,10 @@ static bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
             const WfFloatVal true_v = vals[*vsp];
             *vsp -= 1u;
             const WfFloatVal cond_v = vals[*vsp];
+            if (BUSTER_UNLIKELY((true_v.cx || false_v.cx) && (true_v.cls == WF_FVAL_Q || false_v.cls == WF_FVAL_Q)))
+            {
+                wf_fail_cold(eng, "complex arithmetic with a __float128 operand is not supported");
+            }
             vals[*vsp] = wf_float_val_conditional(cond_v, true_v, false_v);
             *vsp += 1u;
         }
@@ -18764,6 +18768,11 @@ static bool wf_float_reduce_op(WfFloatOp op, WfFloatVal* vals, uint32_t* vsp)
         const WfFloatVal right = vals[*vsp];
         *vsp -= 1u;
         const WfFloatVal left = vals[*vsp];
+        if (BUSTER_UNLIKELY((left.cx || right.cx) && (left.cls == WF_FVAL_Q || right.cls == WF_FVAL_Q)))
+        {
+            // There is no complex binary128 type; the function path refuses the same mix (wf_cx_real_kind, #5600).
+            wf_fail_cold(eng, "complex arithmetic with a __float128 operand is not supported");
+        }
         vals[*vsp] = wf_float_val_binop(op.kind, left, right);
         *vsp += 1u;
     }
@@ -19139,7 +19148,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                     while (!failed && osp > 0u && ops[osp - 1u].prec > 0u)
                     {
                         osp -= 1u;
-                        failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                        failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                     }
                     if (!failed && osp < 32u)
                     {
@@ -19158,7 +19167,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                     while (!failed && osp > 0u && ops[osp - 1u].kind != WF_FLOAT_OP_Q)
                     {
                         osp -= 1u;
-                        failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                        failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                     }
                     if (!failed && osp > 0u && ops[osp - 1u].kind == WF_FLOAT_OP_Q && vsp >= 2u && osp < 32u)
                     {
@@ -19185,7 +19194,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                         while (!failed && osp > 0u && ops[osp - 1u].prec >= prec)
                         {
                             osp -= 1u;
-                            failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                            failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
                         }
                         if (!failed && osp < 32u)
                         {
@@ -19207,7 +19216,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
             while (!failed && osp > 0u)
             {
                 osp -= 1u;
-                failed = !wf_float_reduce_op(ops[osp], vals, &vsp);
+                failed = !wf_float_reduce_op(eng, ops[osp], vals, &vsp);
             }
             if (!failed && vsp == 1u)
             {

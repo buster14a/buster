@@ -2,7 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The binary128 spellings clang does not accept (#5600): the _Float128 keyword and the TS 18661-3 f128/F128 literal
 // suffix, beside __float128 and q/Q, in declarations, typedefs, struct members, casts, sizeof, _Generic and macros
-// (pasted and stringized). check.sh builds this program with wavefront and with gcc and compares their output.
+// (pasted and stringized), and conversions between __float128 and the complex types, through their real part.
+// check.sh builds this program with wavefront and with gcc and compares their output.
 
 #include <stdio.h>
 #include <string.h>
@@ -53,5 +54,11 @@ int main(void)
     printf("%d %d %d %d\n", (int)sizeof(_Float128), (int)_Alignof(F128T), (int)__builtin_offsetof(struct F128Gnu, w),
            _Generic(x, __float128: 1, default: 0) + _Generic(f128_gnu_a, _Float128: 2, default: 0));
     printf("%.17g %.9g %lld\n", (double)f128_gnu_b, (float)f128_gnu_s.v, (long long)(f128_gnu_b * 1e18f128));
+    _Complex double z = f128_gnu_s.v;
+    _Complex long double w = f128_gnu_b;
+    const double* const zp = (const double*)&z;
+    printf("%g %g\n", zp[0], zp[1]);
+    f128_gnu_print("from complex", (_Float128)z);
+    f128_gnu_print("from complex long double", (_Float128)w);
     return 0;
 }

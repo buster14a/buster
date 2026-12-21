@@ -1307,8 +1307,10 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   `0.1q` are gcc's bits. The host arithmetic links libgcc's routines into the drivers; `tools/wavefront/wf_cc_glibc.allow`
   lists them beside `strtof128`, since they use no glibc state.
 - **Complex.** There is no complex binary128 type: `_Complex __float128` (which gcc does not accept either), complex
-  arithmetic with a `__float128` operand and a binary128 imaginary constant fail with a diagnostic instead of computing
-  as long double; conversions between `__float128` and the complex types go through the real part.
+  arithmetic with a `__float128` operand (`wf_cx_real_kind` in a function, `wf_float_reduce_op` in a static
+  initializer's fold, `?:` arms included) and a binary128 imaginary constant fail with a diagnostic and no object instead
+  of computing as long double; `check.sh` pins each. Conversions between `__float128` and the complex types go through
+  the real part, as `float128_gnu.c` checks against gcc.
 - **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
   binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
   lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching

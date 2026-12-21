@@ -199,7 +199,9 @@
 # compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
 # arguments and results (also on the stack and through va_arg), struct { __float128 } by value and calls to and from
 # the clang-built harness; at every tile target too. float128_gnu.c, compiled by wavefront and by gcc, checks the
-# spellings clang lacks (_Float128, the f128/F128 suffix) and pasted and stringized binary128 tokens.
+# spellings clang lacks (_Float128, the f128/F128 suffix), pasted and stringized binary128 tokens and conversions
+# between __float128 and the complex types; mixing __float128 with complex arithmetic, a binary128 imaginary constant
+# and _Complex __float128 must fail with a diagnostic and no object, in functions and static initializers alike.
 # unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
 # unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
 # request_align.c (#5571) checks `_Alignas` and `aligned` on members, typedefs, globals, static, thread-local and
@@ -1301,6 +1303,42 @@ if command -v gcc > /dev/null 2>&1; then
         bad=$((bad + 1))
     fi
 fi
+# There is no complex binary128 type (#5600): a mix of __float128 and a complex operand, in a function's expression
+# or folded in a static initializer (separate paths), a binary128 imaginary constant and _Complex __float128 must fail
+# with a diagnostic and leave no object. Each row is one unit (printf %b, so \n ends a line).
+f128cx_refused=0
+f128cx_nrefuse=0
+while IFS= read -r body; do
+    f128cx_nrefuse=$((f128cx_nrefuse + 1))
+    printf '%b\n' "$body" > "$out/f128cx_refuse.c"
+    rm -f "$out/f128cx_refuse.o"
+    if "$cc" -c -w "$out/f128cx_refuse.c" -o "$out/f128cx_refuse.o" > "$out/f128cx_refuse.txt" 2>&1; then
+        echo "complex binary128 refusal $f128cx_nrefuse compiled, and must fail: $body"
+        bad=$((bad + 1))
+    elif ! grep -Eq '__float128 operand|binary128 imaginary|_Complex is supported only' "$out/f128cx_refuse.txt" ||
+        [ -e "$out/f128cx_refuse.o" ]; then
+        echo "complex binary128 refusal $f128cx_nrefuse failed without its diagnostic or left an object: $body"
+        cat "$out/f128cx_refuse.txt"
+        bad=$((bad + 1))
+    else
+        f128cx_refused=$((f128cx_refused + 1))
+    fi
+done <<'UNITS'
+_Complex double f(_Complex double z, __float128 q) { return z + q; }
+_Complex long double f(__float128 q, _Complex long double z) { return q * z; }
+void f(_Complex double* z, __float128 q) { *z /= q; }
+int f(_Complex float z, __float128 q) { return z == q; }
+_Complex double f(void) { _Complex double z = 1.0i + 0.5q; return z; }
+_Complex double g = 1.0i + (__float128)2;
+static _Complex long double g = 2.5q - 1.0i;
+_Complex double g = 1 ? 1.0i : 2.0q;
+int f(void) { static _Complex double s = 1.0i + 0.5q; return s != 0; }
+_Complex double g = 1.0qi;
+_Complex double f(void) { return 2.0Qi; }
+_Complex __float128 x;
+typedef __float128 Q;\nint f(void) { return sizeof(_Complex Q); }
+UNITS
+if [ "$f128cx_refused" -ne "$f128cx_nrefuse" ]; then bad=$((bad + 1)); fi
 cc_refused=0
 cc_nrefuse=0
 while IFS= read -r body; do
