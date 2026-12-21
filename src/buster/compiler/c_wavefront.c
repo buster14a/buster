@@ -8475,6 +8475,13 @@ static void wf_census_drain_mops_cold(WfEngine* eng)
         {
             const uint64_t mop = eng->mops[i];
             const uint32_t flags = (uint32_t)((mop >> 20) & 0xffu);
+            if ((flags & (BUSTER_WF_MOP_FLAG_RAW | BUSTER_WF_MOP_FLAG_BRANCH)) == (BUSTER_WF_MOP_FLAG_RAW | BUSTER_WF_MOP_FLAG_BRANCH))
+            {
+                // A jump-table entry (#5744) is an edge to its label, as the compare chain's `je` was.
+                wf_census_push_cfg_ev_cold(c, (uint8_t)WF_CFG_EV_JCC, (uint32_t)(mop >> 32));
+                c->cfg_had_non_label = 0u;
+                continue;
+            }
             if ((flags & BUSTER_WF_MOP_FLAG_RAW) != 0u)
             {
                 c->cfg_had_non_label = 1u;
@@ -8520,6 +8527,23 @@ static void wf_census_note_ind_jmp_cold(WfEngine* eng)
     {
         wf_census_drain_mops_cold(eng);
         wf_census_push_cfg_ev_cold(c, (uint8_t)WF_CFG_EV_IND_JMP, 0u);
+        c->cfg_had_non_label = 0u;
+    }
+}
+
+// After a jump table (#5744): its entries were drained as conditional edges; the last one ends the dispatch as the
+// chain's `jmp default` did, with no edge into the code after the table.
+BUSTER_WF_PRESERVE_COLD
+static void wf_census_note_switch_table_cold(WfEngine* eng)
+{
+    WfCensus* const c = eng->census;
+    if (c != NULL && c->cfg_in_func != 0u)
+    {
+        wf_census_drain_mops_cold(eng);
+        if (c->cfg_ev_count != 0u && c->cfg_evs[c->cfg_ev_count - 1u].op == WF_CFG_EV_JCC)
+        {
+            c->cfg_evs[c->cfg_ev_count - 1u].op = (uint8_t)WF_CFG_EV_JMP;
+        }
         c->cfg_had_non_label = 0u;
     }
 }

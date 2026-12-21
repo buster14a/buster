@@ -13133,7 +13133,12 @@ static void wf_emit_switch_cases_cold(WfEngine* eng, uint32_t case_start, uint32
 // BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES values, jumps through a table in .text right after its indirect jump instead of
 // walking a compare chain. Each entry is a 4-byte branch patch (a raw mop flagged as a branch), so the tile's label
 // resolution writes it as the case label minus the entry's own end, with no relocation; the dispatch adds that end.
-#define BUSTER_WF_SWITCH_TABLE_MIN_CASES 4u
+// The 48-case floor is measured (9700X): with 4, speedtest1 gains as much but radbin loses 1.5% of its cycles to 12%
+// more mispredicts. The likely reason: a chain's taken `je` has an address of its own for each case value, so the
+// branch history after it names the value; the table's one `jmp *%rax` names only the label, which RAD's ~40-value
+// DWARF form switch shares among many values, and the loops after it predict worse. At 48 cases or more no program's
+// mispredicts rose.
+#define BUSTER_WF_SWITCH_TABLE_MIN_CASES 48u
 #define BUSTER_WF_SWITCH_TABLE_DENSITY 10u
 #define BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES 4096u
 _Static_assert(BUSTER_WF_SWITCH_TABLE_MAX_ENTRIES + 64u < BUSTER_WF_MOP_MID_FLUSH_AT, "a jump table must fit in the mop ring");
@@ -13222,7 +13227,6 @@ static void wf_emit_switch_table_cold(WfEngine* eng, WfSwitchFrame sf, uint32_t 
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_SIB, 2u, WF_REG_R11, WF_REG_R11, WF_REG_RAX, 0u, 0));
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP32S, 3u, WF_REG_RAX, WF_REG_R11, 0u, 0u, -4));
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RR, 3u, WF_REG_RAX, WF_REG_R11, 0u, 0u, 0));
-    BUSTER_WF_CENSUS_NOTE_IND_JMP(eng);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_NOP, 0u, 0u, 0u, 2u, BUSTER_WF_MOP_FLAG_RAW, 0xe0ff));
 
     // Slots: entry 0 at base, the label at base + 1, entry k >= 1 at base + 1 + k. Fill every entry with the default,
@@ -13253,6 +13257,7 @@ static void wf_emit_switch_table_cold(WfEngine* eng, WfSwitchFrame sf, uint32_t 
     }
     slots[1] = wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)tab_lbl);
     eng->mop_count += nslots;
+    BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE(eng);
 }
 
 BUSTER_WF_PRESERVE_COLD
