@@ -137,7 +137,9 @@
 # static-initializer semantics of #5561, using defined non-crashing checks only.
 # atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
 # file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
-# the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment.
+# the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`
+# integer read-modify-write slice: `++`, `--` and compound assignment on all declaration forms, members, array elements,
+# pointer dereferences and shared globals across four pthreads.
 # narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 # results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
 # from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
@@ -168,6 +170,7 @@ units="
 anon_member
 array_param
 atomic_layout
+atomic_rmw
 bitfield_promote
 bool_conversion
 brace_depth

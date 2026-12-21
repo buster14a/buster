@@ -479,6 +479,11 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_TY_VOID (UINT32_C(1) << 21)
 #define BUSTER_WF_TY_ARRAY (UINT32_C(1) << 22)
 #define BUSTER_WF_TY_PUNSIGNED (UINT32_C(1) << 23)
+// `_Atomic` qualifier for scalar integer objects uses bit 17 of the type encoding, which lies inside the otherwise
+// unused id field of scalar types; plain pointers to atomic scalars carry the same bit as their pointee marker.
+// Array, struct and function-pointer encodings use the id field for their own ids, so the helpers below restrict
+// the marker to scalar types and plain scalar pointers.
+#define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
 #define BUSTER_WF_TY_MASK 0x00ffffffu
 
 static inline bool wf_tok_is_atomic_kw(uint8_t kind, uint32_t data)
@@ -613,6 +618,23 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield(uin
     return result;
 }
 
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_ATOMIC) != 0u &&
+           (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_strip_atomic(uint32_t t)
+{
+    return wf_ty_is_atomic(t) ? (t & ~BUSTER_WF_TY_ATOMIC) : t;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_atomic_pointee_ptr(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_ATOMIC) != 0u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+}
+
 // Function pointer types carry a descriptor index in bits [8:18] (eng->arr_info[]), with STRUCT as a marker no
 // pointer-to-array representation has (it never sets STRUCT). The descriptor holds return type and signature.
 static inline __attribute__((always_inline)) bool wf_ty_is_fnptr(uint32_t t)
@@ -634,7 +656,8 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_fnptr_word(uint32_t 
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_arr_id(uint32_t t)
 {
-    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_STRUCT) == 0u &&
+                   (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u
                ? ((t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT)
                : 0u;
 }
@@ -697,8 +720,10 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t sid_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? (base & BUSTER_WF_TY_SID_MASK) : 0u;
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
+        const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
         result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (capped << BUSTER_WF_TY_PTR_SHIFT) |
-                 (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned;
+                 (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
+                 (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
     }
     return result;
 }
@@ -762,6 +787,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
                 {
                     out = wf_ty_scalar(plog, puns) | (t & BUSTER_WF_TY_FLOAT);
                 }
+            }
+            if (wf_ty_is_atomic_pointee_ptr(t))
+            {
+                out |= BUSTER_WF_TY_ATOMIC;
             }
         }
         result = out;
