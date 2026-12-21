@@ -58,8 +58,9 @@ layouts and placements with clang, and `unwind.c`'s
 | `wf_opt_test` | `tools/wavefront/wf_opt_test.c` | Unit & negative test suite for the Opt-1 seam (#5522: persistent capture, C17 qualifiers/`_Atomic`, TBAA, exact array bounds `T[static N]` vs decayed refusal, fn-ptr signatures, attributes, `#5278` address-taken precision, Clang 23.1.4 predefines, `#pragma STDC`, Fallback Compatibility Contract) |
 | `wf_opt_ir_test` | `tools/wavefront/wf_opt_ir_test.c` | Unit, negative, linear-complexity & interpreter test suite for M1a Opt-2.1/Opt-3 (#5523/#5524: provisional 16 B + 16 B `WfOptIr`, positional phis & edge ordinals, neutral `WFIRBIN1`+CRC32C binary dump & canonical textual roundtrip, 2-tier `#4337` SSA builder, iterative Tarjan SCC acyclic & independent leaf checks, 25 negative verifier tests incl. call-signature checks (#5568), 4x complexity scaling guards, and `M1a` `wf_opt_interp` with runtime `call.ind` signature traps, a definedness shadow (an undefined branch, address, divisor, libc argument or entry return from `undef` or uninitialized `alloca`/`malloc` bytes, and a shift count not below the width, are refused; #5568), host libc allowlist, virtual `FILE*`, strict refusal & T3 mapped-page semantics) |
 | `wf_opt_b1_test` | `tools/wavefront/wf_opt_b1_test.c` | M1b Opt-2.2 (#5523) C17-to-SSA-IR builder (`c_wavefront_opt_b1_sink.c`, Arm 2 `c_wavefront_lower.c` reduction sink): runs 7/7 op-families, the binary128 refusal suite (#5600: five functions that add, compare, convert to and from and load a `q` literal of `__float128` are each refused as `unsupported_expr` and have no IR body, a plain one beside them builds) & 220/220 c-testsuite zero-fallback verification/interpretation (`00144.c` passes as an expected refusal: it branches on an uninitialized `int`, #5568), verifies 4-corpus IR (`sqlite3.c` incl. `sqlite3VdbeExec`/`yy_reduce`, `lua33` incl. `luaV_execute`, `raddbg_main.c`, `musl`), and emits canonical IR & neutral `WFIRBIN1` dumps for downstream B2 (`Opt-2.3`); `--t1-self-test` and `--t1-report`/`--t1-list` run loop transform T1's report-only recognizer (#4967 T1.1, `c_wavefront_opt_t1.c`) |
-| `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, verifies exact liveness / SSA value-flow / fold-legality / physical-register & parallel-phi-edge certificates (`record_certs=false` vs `true` bit-identity), computes `10^min(depth, 4)` loop-weighted quality metrics, and exports deterministic `WFMOP1` dumps for #5525 (`Opt-10` / B4) |
+| `wf_opt_b2_test` | `tools/wavefront/wf_opt_b2_test.c` | M1b Opt-2.3 (#5523) winning AVX-512 Data-Parallel SoA Sweep 2 & 3 engine (`c_wavefront_opt_b2_soa.c`, `buster-performance@19d1fc8f04`, follow-up #5620): runs `K-LiveDCE`, `K-Match`, and `K-RA` over 64-element-padded columns from `WFIRBIN1` dumps, verifies exact liveness / SSA value-flow / fold-legality / physical-register & parallel-phi-edge certificates (`record_certs=false` vs `true` bit-identity), computes `10^min(depth, 4)` loop-weighted quality metrics and the same scaled by each block's fan-out frequency (`fo_w_*`, #5680: a dispatch loop's arms weigh 1/fan-out of a turn), checks K-RA's two-address tie in `--self-test` (a dying first operand reuses its register; a phi-edge or live-in operand keeps it), and exports deterministic `WFMOP1` dumps for #5525 (`Opt-10` / B4) |
 | `wf_opt_enc_wide_test` | `tools/wavefront/wf_opt_enc_wide_test.c` | M1b #5525 wide-EVEX 16B-lane displacement encoder & parity fixture suite (`src/buster/compiler/c_wavefront_opt_enc_wide.c`): 16-wide AVX-512 16B-lane encoder solving #5287's 8B EVEX `disp32` overflow (`+0 B` in `-O0` `buster-wf-cc`), covering `vmovdqu{8,16,32,64}`/`vpxor{d,q}` `zmm16..31`/`ymm16..31`/`xmm16..31` `disp8*N` vs `disp32` boundaries, `{1toN}` broadcasts, all 16 GPRs/`rbp`/`r13`/`rsp`/`r12`/SIB/RIP relocations (including signed 64-bit `INT32_MIN` boundary addends), T1–T5 (`vfmadd231*`, `vpcompress{b,d,q}` `T1S` `N=1/4/8`, `vpcmpeq*`, `vpmovmskb`, `kmov*`, `vpshufb`, `vpermb`, `vpclmulqdq`, `pclmulqdq`), BMI1/BMI2 & SSE2, verified byte-for-byte against Clang/LLVM MC, `llvm-objdump`, `llvm-readobj -r`, 5 failing-control mutations, live AVX-512 silicon execution, guard-page bounds, `WFEVEX1`+CRC32C fixture roundtrip, and `BUSTER_WF_ISA_*` feature-gating / legality refusals |
+| `wf_t3_trips` | `tools/wavefront/wf_t3_trips.c`, `tools/wavefront/wf_t3_trips_rt.c` | T3.1 (#4969) trip counts: rewrites the scans `wf_opt_b1_test --t3-report` found in a preprocessed unit so that a run records the bytes each scan execution examined; `report` prints the histogram |
 | `wf_fuzz` | `tools/wavefront/wf_fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
 | `wf_bench` | `tools/wavefront/wf_bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation) |
 | `wf_opt_bench` | `tools/wavefront/wf_opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
@@ -1004,6 +1005,20 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     flush reuses. Every declared `float` parameter converts its incoming promoted `double` at entry, from an SSE
     register or from the stack past the eighth FP argument. Verified against clang and at every tile target from 16
     to 80.
+  - `fn_typedef_decl.c` ([#5740](https://github.com/buster14a/buster/issues/5740)): a plain declarator through a
+    function typedef (`typedef unsigned char F(int); F f;`, `extern F f;`, `static F g, h;`, `typedef F G; G g;`)
+    declares a function with no storage, at file and block scope, with the signature the typedef's function type
+    names (#5598's descriptor: return type and parameter types resolved where the typedef was declared, read by
+    `wf_fn_typedef_sig_cold`), so a block that shadows a typedef the parameter list names does not change it.
+    `wf_lower_tile`'s fast path and the body's statement dispatcher leave `F name` to the slow and cold declaration
+    paths, whatever the binding's upper half (#5571's alignment) holds: `wf_lower_fn_typedef_decls_cold` and
+    `wf_lower_local_fn_typedef_decls_cold` bind each plain declarator through `wf_bind_func_sig_cold`, as a
+    spelled-out prototype is bound. Those paths look for a function typedef among their specifiers only once one has
+    been bound (`eng->seen_fn_typedef`, set in `wf_bind_typedef_cold`, never cleared), and `F *p` keeps its paths and
+    objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
+    object after the functions, attributes, `asm` labels, an aligned function typedef, `(*f)(x)`, a block declaration
+    hiding a local object, shadowed parameter typedefs, and a typedef'd struct with an `F*` member (still a struct).
+    Verified against clang and gcc and at every tile target from 16 to 80.
   - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
     relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
     directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
@@ -1174,6 +1189,35 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```
   Covers the restored 28-kernel array/numeric loop suite (`tests/wavefront/opt_bench/array_loops.c`, `tests/wavefront/opt_bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`tests/wavefront/opt_bench/track2_plain.c`, `tests/wavefront/opt_bench/track2_legality.c`, `tests/wavefront/opt_bench/track2_c17_static.c`, `tests/wavefront/opt_bench/track2_hand.c`, `tests/wavefront/opt_bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5 scripts), and `speedtest1` (`--verify`).
 
+- **T3.1 early-exit scan census (`--t3-report`, `--t3-expect`, `wf_t3_trips`, #4969):**
+  `src/buster/compiler/c_wavefront_opt_t3.c` is a report-only recognizer over B1's `WfOptIr`: an innermost natural
+  loop with one entry and one back edge whose header carries affine IVs only (one is the scan's: an index stepping
+  one element or a pointer stepping the element size; the others are recomputable from the exit index), that loads
+  one element stream (or a table indexed by the element), has no store, call, `volatile`, atomic or trapping
+  division, branches only on the element against invariants and the IV against a bound, has an exit that depends
+  on the element and leaves nothing but IVs live after it. `--t3-report PATH` appends one TSV row per natural loop
+  (unit, function, loop ordinal, header block, blocks, verdict or `outer`, predicate form `eq`/`eq_set`/`range`/
+  `table`, element bytes, `idx`/`ptr`, `bounded`/`sentinel`, equality, range and table leaves, secondary IVs) and
+  prints the totals; `--t3-expect` checks `tests/wavefront/opt_t3/scans.c`'s `// t3:` lines (the self gate runs it).
+  ```sh
+  ./build/wf_opt_b1_test --file "$corpus/sqlite/sqlite3.c" --t3-report sqlite.tsv -w -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION
+  ./build/wf_opt_b1_test --file tests/wavefront/opt_t3/scans.c --t3-expect
+  ```
+  Trip counts: preprocess a unit, take the census of the `.i` itself (the rows name it), rewrite it, build and run:
+  ```sh
+  clang -std=c17 -O2 -Wall -Wextra -Werror tools/wavefront/wf_t3_trips.c -o build/wf_t3_trips
+  clang -std=c17 -O2 -Wall -Wextra -Werror -c tools/wavefront/wf_t3_trips_rt.c -o build/wf_t3_trips_rt.o
+  clang -E -w $FLAGS unit.c -o unit.i
+  ./build/wf_opt_b1_test --file unit.i --t3-report census.tsv --no-verify -w
+  next=$(./build/wf_t3_trips instrument unit.i census.tsv "$first_id" unit.t3.c map.tsv)
+  clang -O2 -w -c unit.t3.c -o unit.o   # link every unit with build/wf_t3_trips_rt.o
+  WF_T3_OUT=counts.tsv ./program ...
+  ./build/wf_t3_trips report map.tsv counts.tsv
+  ```
+  The rewrite maps a function's k-th natural loop to its k-th loop keyword (B1 makes a loop's header at its
+  keyword) and skips a function whose keyword count differs (loops made by `goto`). The census and histograms for
+  `sqlite3.c`, Lua, musl, RAD, the compiler's `main.c`, speedtest1 and Lua's scripts are in [the T3.1
+  record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-t3-census-4969-2026-12-21).
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,
   #4967 T1.1):**
   ```sh
@@ -1194,6 +1238,24 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   fixtures with `--op-families`. The census over the corpora, its clang 23 remark cross-check and the scripts that
   rerun both are in
   [buster-performance's record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/t1-recognizer-census-2026-12-21).
+
+## Switch dispatch: jump tables (#5744)
+
+`wf_emit_switch_dispatch_cold` (`c_wavefront_lower.c`) emits a `switch` with at least 48 cases whose values span at
+most 10 times the values its cases cover (a `case a ... b` range covers its span), and at most 4,096 values, as a bounds
+check and a jump through a table of 32-bit entries in `.text` right after the `jmp *%rax`. Every other switch keeps the
+linear `cmp`/`je` chain. Each entry is a raw 4-byte mop flagged as a branch, so the tile's label resolution writes it
+as the case label minus the entry's own end: no relocation, no `.rodata`. The dispatch is `sub $lo` (`movabs` through
+`r11` when a 64-bit `lo` needs it), `cmp $(n-1)`, `ja default`, `lea table+4(%rip),%r11`, `lea (%r11,%rax,4),%r11`,
+`movslq -4(%r11),%rax`, `add %r11,%rax`, `jmp *%rax`. A value two cases hold goes to the first, as in the chain. The
+value fixture `switch_table.c` covers each edge of the rule and every selector width. The census reads each entry as
+an edge to its label, as it read the chain's `je`.
+
+The 48-case floor is measured on the 9700X
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/switch-jump-tables-2026-12-21)):
+with the issue's floor of 4, speedtest1 gained as much but radbin lost 1.5% of its cycles to 12% more mispredicts, in
+the loops after RAD's ~40-value DWARF form switch. The likely reason: a chain's taken `je` tells the branch history
+which value matched, the table's one `jmp` only which label, and that switch's values share labels.
 
 ## Inline assembly templates (#5574)
 

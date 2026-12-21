@@ -524,6 +524,12 @@ struct WfOptB2Stats
     uint64_t weighted_spills;     // spill_stores + reload_loads
     uint64_t weighted_spill_mem;  // folded_spill_mem
     uint64_t weighted_edge_moves; // edge moves + crit stub jmps
+
+    // The same, each block's weight scaled by its fan-out frequency (#5680, wf_b2_fanout_rel), in Q16
+    uint64_t fo_weighted_mops;
+    uint64_t fo_weighted_spills;
+    uint64_t fo_weighted_spill_mem;
+    uint64_t fo_weighted_edge_moves;
 };
 
 enum WfOptB2KernelMask
