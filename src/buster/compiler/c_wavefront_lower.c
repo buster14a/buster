@@ -408,6 +408,8 @@ static const uint8_t wf_role_lut[256] __attribute__((aligned(64))) = {
     [WF_TOK_KW_THREAD_LOCAL] = BUSTER_WF_ROLE_TYPE_START,
     [WF_TOK_KW_ALIGNAS]      = BUSTER_WF_ROLE_TYPE_START,
     [WF_TOK_KW_TYPEOF]       = BUSTER_WF_ROLE_TYPE_START,
+    [WF_TOK_KW_REAL]         = BUSTER_WF_ROLE_UNARY,
+    [WF_TOK_KW_IMAG]         = BUSTER_WF_ROLE_UNARY,
 };
 
 // Direct keyword-to-(WfType+1) LUT indexed by (tok - WF_TOK_KW_VOID) for fast inline local decls (0 = slow).
@@ -2723,6 +2725,15 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 p += 1u;
                 continue;
             }
+            if (k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG)
+            {
+                if (osp < 32u)
+                {
+                    ostack[osp++] = (depth << 20) | 0xd0100u | (uint32_t)k;
+                }
+                p += 1u;
+                continue;
+            }
             break;
         }
         if (!got_atom)
@@ -2795,6 +2806,16 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     vtop = (vtop == 0) ? 1 : 0;
                     vty = 0u;
+                }
+                else if (uk == WF_TOK_KW_REAL)
+                {
+                    // A real or complex constant's real part; integers keep their value here.
+                }
+                else if (uk == WF_TOK_KW_IMAG)
+                {
+                    // A real constant's imaginary part is +0 of its type; complex constants are folded by the
+                    // floating initializer evaluator, not this integer constant-expression evaluator.
+                    vtop = 0;
                 }
                 else if (uk == WF_TOK_LPAREN)
                 {
@@ -6300,22 +6321,6 @@ static void wf_fail_undeclared_cold(WfEngine* eng, uint32_t id, const char* what
     }
 }
 
-// GNU's __real__ and __imag__ operators are not implemented (#5562): an undeclared identifier spelled as one fails
-// the compile instead of becoming a symbol.
-BUSTER_WF_PRESERVE_COLD
-static void wf_refuse_real_imag_cold(WfEngine* eng, uint32_t id)
-{
-    const uint32_t len = (uint32_t)eng->ident_str_len[id];
-    if (len == 6u || len == 8u)
-    {
-        const uint8_t* const name = wf_ident_ptr(eng, id);
-        if (memcmp(name, "__real__", len) == 0 || memcmp(name, "__imag__", len) == 0)
-        {
-            wf_fail_cold(eng, "the __real__ and __imag__ operators are not supported");
-        }
-    }
-}
-
 // The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
 // spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
 // the function; the object and its array type are cached across inner block scopes so every use names the same array.
@@ -6916,7 +6921,6 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
             WfBind b = eng->binds[d];
             if (BUSTER_UNLIKELY(b == 0u))
             {
-                wf_refuse_real_imag_cold(eng, d);
                 b = wf_func_name_bind_cold(eng, d);
             }
             if (wf_bind_is_fast(b))
@@ -12613,7 +12617,11 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
     const bool r_int = (rty & ~7u) == 0u;
     const bool r_ptr = (rty & BUSTER_WF_TY_PTR_MASK) != 0u && (rty & BUSTER_WF_TY_ARRAY) == 0u;
 
-    if (uop == 0xfeu)
+    if (uop == WF_TOK_KW_REAL || uop == WF_TOK_KW_IMAG)
+    {
+        result = wf_emit_cx_part_cold(eng, uop == WF_TOK_KW_IMAG, vtop);
+    }
+    else if (uop == 0xfeu)
     {
         const uint32_t cty = (uint32_t)(info >> 16);
         if (cty == BUSTER_WF_TY_VOID)
@@ -16036,6 +16044,18 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     cur_s += 1u;
                     continue;
                 }
+                if (k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG)
+                {
+                    if (pfx_cnt < 8u)
+                    {
+                        pfx_ops[pfx_cnt] = k == WF_TOK_KW_REAL ? 6u : 7u;
+                        pfx_ex[pfx_cnt] = 0u;
+                        pfx_cast_voidptr[pfx_cnt] = 0u;
+                        pfx_cnt += 1u;
+                    }
+                    cur_s += 1u;
+                    continue;
+                }
                 if (k == WF_TOK_INC || k == WF_TOK_DEC)
                 {
                     cur_s += 1u;
@@ -16604,6 +16624,28 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     npc = 0u;
                     ty = wf_ty_scalar(2u, false);
                     ex = 0u;
+                }
+                else if (op == 6u || op == 7u) // __real__ or __imag__
+                {
+                    str_bytes = 0u;
+                    npc = 0u;
+                    const uint32_t vty = wf_ty_strip_bitfield(ty);
+                    if (wf_ty_is_complex(eng, vty))
+                    {
+                        ty = wf_complex_elem_ty(eng, vty);
+                        ex = (uint8_t)(ex & (BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE));
+                    }
+                    else if ((vty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u)
+                    {
+                        ty = vty;
+                        ex = op == 6u ? ex : (uint8_t)(ex & ~(BUSTER_WF_TYEX_TOP_CONST | BUSTER_WF_TYEX_TOP_VOLATILE));
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "invalid operand to __real__ or __imag__");
+                        ty = wf_ty_scalar(2u, false);
+                        ex = 0u;
+                    }
                 }
             }
         }
@@ -19466,6 +19508,8 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         WF_FPRE_NEG = 1,
         WF_FPRE_LNOT = 2,
         WF_FPRE_BNOT = 3,
+        WF_FPRE_REAL = 4,
+        WF_FPRE_IMAG = 5,
     };
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -19520,6 +19564,18 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         else if (kinds[p] == WF_TOK_BITNOT)
         {
             kind = WF_FPRE_BNOT;
+            have = true;
+            p += 1u;
+        }
+        else if (kinds[p] == WF_TOK_KW_REAL)
+        {
+            kind = WF_FPRE_REAL;
+            have = true;
+            p += 1u;
+        }
+        else if (kinds[p] == WF_TOK_KW_IMAG)
+        {
+            kind = WF_FPRE_IMAG;
             have = true;
             p += 1u;
         }
@@ -19719,6 +19775,31 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         {
             wf_float_val_lnot(&val);
         }
+        else if (kind == WF_FPRE_REAL)
+        {
+            if (val.cx)
+            {
+                val.im = 0.0L;
+                val.cx = false;
+            }
+        }
+        else if (kind == WF_FPRE_IMAG)
+        {
+            if (val.cx)
+            {
+                val.fv = val.im;
+                val.qv = 0;
+                val.im = 0.0L;
+                val.cx = false;
+            }
+            else
+            {
+                val.iv = 0;
+                val.fv = 0.0L;
+                val.qv = 0;
+                val.im = 0.0L;
+            }
+        }
         else
         {
             wf_float_val_bnot(&val);
@@ -19777,6 +19858,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                    k == WF_TOK_STR || k == WF_TOK_LBRACKET || k == WF_TOK_RBRACKET ||
                    k == WF_TOK_KW_BUILTIN_OFFSETOF || k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF ||
                    k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF || k == WF_TOK_KW_EXTENSION ||
+                   k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG ||
                    k == WF_TOK_PP_NUMBER))
         {
             unsupported = true;
@@ -20033,7 +20115,9 @@ static bool wf_expr_has_float_cold(WfEngine* eng, uint32_t p, uint32_t end)
     for (uint32_t q = p; q < end && !result; q += 1u)
     {
         const uint8_t k = kinds[q];
-        if (k == WF_TOK_FLOAT || k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF)
+        if (k == WF_TOK_FLOAT || k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF ||
+            k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG ||
+            (k == WF_TOK_PP_NUMBER && wf_pp_number_data_is_imaginary(eng, datas[q])))
         {
             result = true;
         }
@@ -20443,6 +20527,8 @@ enum
     WF_AC_OP_BNOT = 0x114u,
     WF_AC_OP_LNOT = 0x115u,
     WF_AC_OP_CAST = 0x116u,
+    WF_AC_OP_REAL = 0x117u,
+    WF_AC_OP_IMAG = 0x118u,
 };
 
 // Stack capacity of wf_eval_global_addr_cold; a deeper initializer fails the unit.
@@ -20595,6 +20681,42 @@ static void wf_ac_reduce_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s)
         {
             r = wf_ac_cast_cold(c, wf_ac_rvalue_cold(c, x), op.arg);
         }
+        else if (op.kind == WF_AC_OP_REAL || op.kind == WF_AC_OP_IMAG)
+        {
+            const uint32_t vty = wf_ty_strip_bitfield(x.ty);
+            if (wf_ty_is_complex(eng, vty))
+            {
+                if (x.kind == WF_AC_LV)
+                {
+                    const uint32_t ety = wf_complex_elem_ty(eng, vty);
+                    r = x;
+                    r.ty = ety;
+                    if (op.kind == WF_AC_OP_IMAG)
+                    {
+                        r.v = (int64_t)((uint64_t)r.v + (uint64_t)wf_type_byte_size(eng, ety));
+                    }
+                }
+                else
+                {
+                    wf_ac_bad_cold(c, "initializer element is not a compile-time constant: a complex temporary's part");
+                }
+            }
+            else if ((vty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u)
+            {
+                if (op.kind == WF_AC_OP_REAL)
+                {
+                    r = x;
+                }
+                else
+                {
+                    r = wf_ac_int(0, 0u);
+                }
+            }
+            else
+            {
+                wf_ac_bad_cold(c, "initializer element is not a compile-time constant: invalid operand to __real__ or __imag__");
+            }
+        }
         else
         {
             const WfAcVal v = wf_ac_rvalue_cold(c, x);
@@ -20715,6 +20837,8 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
             un = k == WF_TOK_MINUS ? WF_AC_OP_NEG : un;
             un = k == WF_TOK_BITNOT ? WF_AC_OP_BNOT : un;
             un = k == WF_TOK_LNOT ? WF_AC_OP_LNOT : un;
+            un = k == WF_TOK_KW_REAL ? WF_AC_OP_REAL : un;
+            un = k == WF_TOK_KW_IMAG ? WF_AC_OP_IMAG : un;
             if (k == WF_TOK_KW_EXTENSION)
             {
                 c->p += 1u;

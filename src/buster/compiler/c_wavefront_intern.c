@@ -227,10 +227,11 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
 }
 
 // `asm` is the GNU alternate spelling only in GNU modes; strict ISO C17 keeps it an ordinary identifier.
-// The two IEEE binary128 spellings are reserved GCC/Clang type names; giving them a keyword token kind lets
-// every type parser diagnose them (#5600). Ordinary baked identifiers skip the length test; persistent batch
-// mode's wf_t1_store_kind() can call this per stored token, where the 9/10-byte filter keeps the memcmp off
-// the common path.
+// The two IEEE binary128 spellings are reserved GCC/Clang type names, and GNU's __real__/__imag__ (or the short
+// __real/__imag spellings) are operator keywords in every mode; giving them a keyword token kind lets every type
+// parser diagnose the former (#5600) and expressions take the latter as unary operators (#5562). Ordinary baked
+// identifiers skip the length test; persistent batch mode's wf_t1_store_kind() can call this per stored token,
+// where the lengths 6, 8, 9 and 10 keep the memcmp off the common path.
 static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
     uint8_t result = wf_kw_kind_for_id(id);
@@ -244,6 +245,19 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
                 (len == 9u && memcmp(name, "_Float128", 9u) == 0))
             {
                 result = WF_TOK_KW_FLOAT128;
+            }
+        }
+        else if (len == 8u || len == 6u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            const bool dunder = name[0] == '_' && name[1] == '_';
+            if (dunder && ((len == 8u && memcmp(name, "__real__", 8u) == 0) || (len == 6u && memcmp(name, "__real", 6u) == 0)))
+            {
+                result = WF_TOK_KW_REAL;
+            }
+            else if (dunder && ((len == 8u && memcmp(name, "__imag__", 8u) == 0) || (len == 6u && memcmp(name, "__imag", 6u) == 0)))
+            {
+                result = WF_TOK_KW_IMAG;
             }
         }
     }

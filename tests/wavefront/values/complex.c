@@ -30,6 +30,32 @@ cd cx_ghex = 0x1p-2i + 0x1.8p1;
 cf cx_gsuffix = 2.0fi;
 cd cx_gconst = (1.0 + 2.0i) * 3.0 - 1.0i / 2.0;
 
+// GNU __real__/__imag__ (#5562): folded constants and integer constant expressions.
+double cx_greal = __real__ (1.5 - 2.25i);
+double cx_gimag = __imag__ (1.5 - 2.25i);
+float cx_gimag_f = __imag__ (1.5f + 2.75iF);
+long double cx_greal_l = __real__ (1.5L - 2.75iL);
+long double cx_gimag_l = __imag__ (1.5L - 2.75iL);
+double cx_gimag_real = __imag__ 3.5;
+double cx_greal_real = __real__ -3.5;
+int cx_gimag_int = __imag__ 7;
+int cx_greal_int = __real__ 7;
+double cx_gfold = __real__ (1.0 + 2.0i) * 4.0 - __imag__ (1.0 + 2.0i);
+double cx_gshort = __real (3.0 + 4.0i) + __imag (3.0 + 4.0i);
+cd cx_gparts = 1.0 + 2.0i;
+cd cx_gbraced_parts = { __real__ (4.0 + 5.0i), __imag__ (4.0 + 5.0i) };
+cd cx_gaddr = 1.5 - 2.5i;
+double *cx_gpart_real = &__real__ cx_gaddr;
+double *cx_gpart_imag = &__imag__ cx_gaddr;
+_Static_assert(__real__ 9 == 9, "real part of an integer constant");
+_Static_assert(__imag__ 9 == 0, "imaginary part of an integer constant");
+enum
+{
+    CX_E_REAL = __real__ 7,
+    CX_E_IMAG = __imag__ 7,
+};
+int cx_garr_dim[__real__ 3];
+
 cf cx_add_f(cf a, cf b) { return a + b; }
 cd cx_add_d(cd a, cd b) { return a + b; }
 cl cx_add_l(cl a, cl b) { return a + b; }
@@ -226,6 +252,124 @@ cd cx_small_calls(cd z)
     const struct CxFI r1 = cx_cb_fi(fi, in, d);
     const struct CxD r2 = cx_cb_d(d, 0.5, r1);
     return r2.d + r1.f + r1.k;
+}
+
+// GNU __real__/__imag__: parts of complex rvalues and lvalues, whole real operands and zero imaginary parts, lvalue
+// writes and addresses, nested operators, casts through the operators and their use in constant expressions.
+double cx_real(cd z) { return __real__ z; }
+double cx_imag(cd z) { return __imag__ z; }
+float cx_real_f(cf z) { return __real__ z; }
+float cx_imag_f(cf z) { return __imag__ z; }
+long double cx_real_l(cl z) { return __real__ z; }
+long double cx_imag_l(cl z) { return __imag__ z; }
+double cx_real_real(double x) { return __real__ x; }
+double cx_imag_real(double x) { return __imag__ x; }
+float cx_imag_float(float x) { return __imag__ x; }
+long double cx_imag_ldouble(long double x) { return __imag__ x; }
+long cx_imag_long(long x) { return __imag__ x; }
+int cx_real_int(int x) { return __real__ x; }
+int cx_imag_bool(_Bool b) { return __imag__ b; }
+double cx_real_lv(double x)
+{
+    __real__ x = 2.5;
+    return x;
+}
+double cx_real_addr(double x)
+{
+    double *p = &__real__ x;
+    *p = 3.5;
+    return x;
+}
+cd cx_set_parts(cd z, double re, double im)
+{
+    __real__ z = re;
+    __imag__ z = im;
+    return z;
+}
+cf cx_set_parts_f(cf z, float re, float im)
+{
+    __real__ z = re;
+    __imag__ z = im;
+    return z;
+}
+cl cx_set_parts_l(cl z, long double re, long double im)
+{
+    __real__ z = re;
+    __imag__ z = im;
+    return z;
+}
+cd cx_compound_parts(cd z, double a)
+{
+    __real__ z += a;
+    __imag__ z *= a;
+    __real__ z /= 2.0;
+    return z;
+}
+cd cx_inc_parts(cd z)
+{
+    cd old = __real__ z++;
+    --__imag__ z;
+    __real__ z--;
+    return old + z;
+}
+double cx_part_addr(cd z)
+{
+    double *p = &__real__ z;
+    double *q = &__imag__ z;
+    *p = 1.5;
+    *q = -3.5;
+    return __real__ z * 10.0 + __imag__ z;
+}
+cd cx_part_addr_member(struct CxPair* p)
+{
+    double *q = &__imag__ p->d;
+    *q = 4.5;
+    return p->d;
+}
+double cx_nested(cd z) { return __real__ __imag__ z + __imag__ __real__ z; }
+double cx_short_spellings(cd z) { return __real z * 10.0 + __imag z; }
+int cx_part_cond(cd z) { return __real__ z && __imag__ z; }
+double cx_rvalue_parts(cd a, cd b) { return __real__ (a * b) + __imag__ (a / b) + __real__ (a + b) - __imag__ (a - b); }
+double cx_precedence(cd z) { return __imag__ z * 3.0 + __real__ z / 2.0; }
+double cx_real_builtin(double re, double im) { return __real__ __builtin_complex(re, im); }
+double cx_imag_builtin(double re, double im) { return __imag__ __builtin_complex(re, im); }
+int cx_generic_parts(cd z, cf f)
+{
+    return _Generic(__real__ z, double: 1, default: 0) + _Generic(__imag__ z, double: 2, default: 0) * 10 +
+           _Generic(__real__ f, float: 1, default: 0) + _Generic(__imag__ f, float: 2, default: 0) * 10 +
+           _Generic(__real__ 1.0, double: 1, default: 0) + _Generic(__imag__ 1.0, double: 2, default: 0) * 10;
+}
+long cx_part_sizes(void)
+{
+    return (long)sizeof(__real__ cx_gd) + (long)sizeof(__imag__ cx_gd) * 10 + (long)sizeof(__real__ cx_gf) * 100 +
+           (long)sizeof(__imag__ cx_gf) * 1000;
+}
+int cx_part_align(void)
+{
+    return (int)(_Alignof(__real__ cx_gd) + _Alignof(__imag__ cx_gl) * 10 + CX_E_REAL * 100 + CX_E_IMAG * 1000 +
+                 (int)(sizeof(cx_garr_dim) / sizeof(cx_garr_dim[0])) * 10000);
+}
+double cx_global_set(cd z)
+{
+    __real__ cx_gparts = __real__ z;
+    __imag__ cx_gparts = __imag__ z;
+    return __real__ cx_gparts + __imag__ cx_gparts;
+}
+cd cx_local_static(void)
+{
+    static double sre = __real__ (4.0 + 5.0i);
+    static double sim = __imag__ (4.0 + 5.0i);
+    static double srealimag = __imag__ 9.0;
+    static int si = __imag__ 9;
+    return sre + sim * 10.0 + srealimag * 100.0 + si;
+}
+double cx_member_parts(const struct CxPair* p, cd* arr)
+{
+    const double a = __real__ p->d;
+    const double b = __imag__ p->f;
+    __real__ arr[1] = 5.5;
+    __imag__ arr[1] = -6.5;
+    return a + b * 10.0 + __real__ arr[1] * 100.0 + __imag__ arr[1] * 1000.0;
 }
 
 int cx_sizes(void)
