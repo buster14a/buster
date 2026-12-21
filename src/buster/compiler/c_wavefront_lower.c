@@ -6270,6 +6270,59 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
     return result;
 }
 
+// A direct call whose argument count its function's prototype refuses (C17 6.5.2.2p2, #5564): a compact signature
+// (never variadic) or a full one gives the parameter count. A function declared `f()` or `f(void)` has neither, so
+// its calls are not checked; nor are old-style definitions, whose signature is variadic with no parameters.
+BUSTER_WF_PRESERVE_COLD
+static void wf_call_count_check_cold(WfEngine* eng, WfBind fb, uint32_t nargs)
+{
+    uint32_t np = 0u;
+    bool known = false;
+    bool variadic = false;
+    if (wf_bind_fn_has_plain_sig(fb))
+    {
+        np = wf_bind_fn_plain_nparams(fb);
+        known = true;
+    }
+    else
+    {
+        const uint32_t sig_idx = wf_bind_fn_sig(fb);
+        if (sig_idx != 0u && sig_idx <= eng->fn_sig_count)
+        {
+            np = eng->fn_sigs[sig_idx].nparams;
+            variadic = wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]);
+            known = true;
+        }
+    }
+    if (known && wf_checks_on(eng) && (nargs < np || (nargs > np && !variadic)))
+    {
+        wf_fail_cold(eng, nargs < np ? "too few arguments to function call" : "too many arguments to function call");
+    }
+}
+
+// An expression statement or a local initializer whose expression ends before its `;` (`int x = 1 return x;`, C17
+// 6.8.3p1, 6.7p1, #5564): the tokens the expression does not take are not skipped.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_expected_semi_cold(WfEngine* eng)
+{
+    if (wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "expected ';' after an expression");
+    }
+}
+
+// `sizeof` or `_Alignof` of a struct or union type with no body (C17 6.5.3.4p1, #5564). ty is a struct type, not a
+// pointer to one nor an array; its size has just been asked for, which parses a lazily kept body.
+BUSTER_WF_PRESERVE_COLD
+static void wf_sizeof_incomplete_check_cold(WfEngine* eng, uint32_t ty)
+{
+    if ((eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u && !wf_ty_is_vector(eng, ty) &&
+        !wf_ty_is_complex(eng, ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "sizeof or _Alignof of an incomplete struct or union type");
+    }
+}
+
 #include <buster/compiler/c_wavefront_c17_cold.c>
 
 // Anchor the wavefront code sections in their established link order, and keep the cold-end section
@@ -7782,6 +7835,10 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             if (cn == q && !(q < end && kinds[q] == WF_TOK_LBRACE))
             {
                 sz = is_align ? wf_type_align(eng, ty) : wf_type_byte_size_fast(eng, ty);
+                if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT))
+                {
+                    wf_sizeof_incomplete_check_cold(eng, ty);
+                }
                 if (BUSTER_UNLIKELY(is_align && eng->spec_td_align > sz && (ty & BUSTER_WF_TY_PTR_MASK) == 0u))
                 {
                     sz = eng->spec_td_align;
@@ -8045,6 +8102,11 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
     wf_trace_ev(eng, WF_REV_UNARY, kind, rty, rhs, 0u, u_cold, eng->cur_fn_body_start, 0u);
     if (kind == WF_TOK_AMP)
     {
+        if (BUSTER_UNLIKELY(wf_ty_is_bitfield(raw_rty) && wf_checks_on(eng)))
+        {
+            // C17 6.5.3.2p1: the operand of unary `&` is not a bit-field (#5564).
+            wf_fail_cold(eng, "the address of a bit-field cannot be taken");
+        }
         if (wf_val_is_stack(rhs))
         {
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, wf_val_disp(rhs)));
@@ -8088,6 +8150,13 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
     {
         if (kind == WF_TOK_STAR)
         {
+            if (BUSTER_UNLIKELY((rty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == 0u && (rhs & BUSTER_WF_VAL_FAST_LOCAL) != 0u &&
+                                wf_checks_on(eng)))
+            {
+                // C17 6.5.3.2p2: the operand of unary `*` has pointer type (#5564). Only a local variable's own type is
+                // trusted here: an element of an array of function pointers (`*fp[i]`) is not typed as a pointer.
+                wf_fail_cold(eng, "indirection requires a pointer operand");
+            }
             wf_emit_load_lval(eng, rhs, dst_reg);
             if (wf_ty_is_fnptr(rty) && (rty & 3u) == 3u)
             {
@@ -8845,6 +8914,26 @@ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs
     return result;
 }
 
+// Operands a binary operator does not take (C17 6.5.5p2, 6.5.6p2-3, 6.5.7p2, 6.5.8p2, 6.5.9p2, 6.5.10-12p2, #5564):
+// a struct or union value (a vector or complex value is lowered before this), or a floating operand of `%`, a shift
+// or a bitwise operator. Fails the unit; the caller stands an int in for the result.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_binop_operands_invalid_cold(WfEngine* eng, uint8_t kind, uint32_t lty, uint32_t rty)
+{
+    const uint32_t agg = BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY;
+    const bool aggregate = (lty & agg) == BUSTER_WF_TY_STRUCT || (rty & agg) == BUSTER_WF_TY_STRUCT;
+    const bool integer_op = kind == WF_TOK_PERCENT || kind == WF_TOK_SHL || kind == WF_TOK_SHR || kind == WF_TOK_AMP ||
+                            kind == WF_TOK_BITOR || kind == WF_TOK_BITXOR;
+    const bool floating = wf_ty_is_float(lty) || wf_ty_is_float(rty) || wf_ty_is_ldouble(lty) || wf_ty_is_ldouble(rty);
+    const bool invalid = wf_checks_on(eng) && (aggregate || (integer_op && floating));
+    if (invalid)
+    {
+        wf_fail_cold(eng, aggregate ? "invalid operands to a binary operator: a struct or union value"
+                                    : "invalid operands to a binary operator: '%', a shift or a bitwise operator on a floating value");
+    }
+    return invalid;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_binop_fp_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint32_t lty, uint32_t rty, uint8_t dst_reg)
 {
@@ -9114,6 +9203,11 @@ static bool wf_emit_binop_special_cold(
     else if (wf_ty_is_complex(eng, lty) || wf_ty_is_complex(eng, rty))
     {
         *out_v = wf_emit_cx_binop_cold(eng, kind, lhs, rhs, dst_reg);
+        result = true;
+    }
+    else if (BUSTER_UNLIKELY(wf_binop_operands_invalid_cold(eng, kind, lty, rty)))
+    {
+        *out_v = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
         result = true;
     }
     else
@@ -10028,11 +10122,13 @@ static WfExprOut wf_eval_call_reg_warm(
             uint32_t nl_idx = 0xffu;
             bool multi_nl = false;
             uint32_t q = lparen + 1u;
+            uint32_t extra = 0u;
             while (q < end && kinds[q] != WF_TOK_RPAREN)
             {
                 if (BUSTER_UNLIKELY(na >= np))
                 {
                     q = wf_call_reg_extra_arg_cold(eng, q, end);
+                    extra += 1u;
                     continue;
                 }
 
@@ -10086,6 +10182,10 @@ static WfExprOut wf_eval_call_reg_warm(
             if (q < end && kinds[q] == WF_TOK_RPAREN)
             {
                 q += 1u;
+            }
+            if (BUSTER_UNLIKELY((na + extra) != np))
+            {
+                wf_call_count_check_cold(eng, fb0, na + extra);
             }
 
             if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
@@ -10339,6 +10439,11 @@ static WfExprOut wf_expr_call_slow_cold(
         WfVal rv;
         if (bk != WF_SYM_FUNC && bk != WF_SYM_NONE)
         {
+            if (BUSTER_UNLIKELY((wf_val_type(fb0) & BUSTER_WF_TY_PTR_MASK) == 0u && wf_checks_on(eng)))
+            {
+                // C17 6.5.2.2p1: a called name must designate a function or a pointer to one (#5564).
+                wf_fail_cold(eng, "called object is not a function or function pointer");
+            }
             const WfVal cv = wf_bind_is_fast(fb0) ? fb0 : wf_leaf_slow(eng, lparen - 1u, WF_REG_RAX);
             rv = wf_emit_call_full_cold(eng, 0u, lparen, rp, call_dst, call_live, cv, true);
         }
@@ -10577,6 +10682,7 @@ static uint32_t wf_eval_call_multi_cold(
         p += 1u;
     }
 
+    wf_call_count_check_cold(eng, eng->binds[fid], na);
     const uint32_t stack_bytes = BUSTER_UNLIKELY(na > 6u) ? wf_emit_call_stack_args_cold(eng, slots, na) : 0u;
     const uint32_t nreg = na < 6u ? na : 6u;
     for (uint32_t a = 0u; a < nreg; a += 1u)
@@ -10851,6 +10957,10 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
     }
     if (BUSTER_LIKELY(!multi))
     {
+        if (BUSTER_UNLIKELY(wf_bind_fn_has_plain_sig(bv) && na != wf_bind_fn_plain_nparams(bv)))
+        {
+            wf_call_count_check_cold(eng, bv, na);
+        }
         uint32_t mc = eng->mop_count;
 #pragma clang loop vectorize(disable) unroll(disable)
         for (uint32_t lm = leaf_mask; lm != 0u; lm &= lm - 1u)
@@ -12050,7 +12160,12 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
                         if (q < end && kinds[q] == WF_TOK_RPAREN)
                         {
                             eng->expr_io[0] = (uint64_t)(q + 1u);
-                            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(3u, true), (int32_t)wf_type_byte_size(eng, ty));
+                            const uint32_t tsz = wf_type_byte_size(eng, ty);
+                            if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT))
+                            {
+                                wf_sizeof_incomplete_check_cold(eng, ty);
+                            }
+                            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(3u, true), (int32_t)tsz);
                             done = true;
                         }
                     }
@@ -27523,6 +27638,13 @@ static WfBind wf_stmt_local_struct_alloc_cold(WfEngine* eng, uint32_t ty, uint32
     (void)wf_frame_sub(eng, total_sz < 8u ? 8u : total_sz);
     // wf_type_byte_size above has completed the struct, so its alignment is known.
     wf_local_align_slot(eng, eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].align);
+    if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
+                        (eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u &&
+                        !wf_ty_is_vector(eng, ty) && wf_checks_on(eng)))
+    {
+        // C17 6.7p7: an object defined in a block has a complete type (#5564).
+        wf_fail_cold(eng, "a variable has an incomplete struct or union type");
+    }
     const int32_t slot_off = eng->fn_next_slot;
     *out_bsz = st_bsz;
     *out_slot = slot_off;
@@ -27732,6 +27854,10 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                         const WfExprOut er = wf_eval_expr(eng, q, (uint32_t)dst_r << 8);
                         iv = er.v;
                         q = er.next_p;
+                        if (BUSTER_UNLIKELY(kinds[q] != WF_TOK_SEMI && kinds[q] != WF_TOK_COMMA))
+                        {
+                            wf_fail_expected_semi_cold(eng);
+                        }
                     }
                     const uint32_t ity = wf_val_type(iv);
                     const bool need_widen = wf_ty_size_log2(ty) == 3u && wf_ty_size_log2(ity) < 3u;
@@ -27745,7 +27871,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                     {
                         if (BUSTER_UNLIKELY(wf_ty_is_float(ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) ||
                                              wf_ty_is_bool(ty) || wf_ty_is_i128(ity) || (for_init && need_widen) ||
-                                             (ity & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
+                                             ((ity & BUSTER_WF_TY_PTR_MASK) == 0u && (ity & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u)))
                         {
                             iv = wf_emit_cast_cold(eng, iv, ty, dst_r);
                         }
@@ -27973,6 +28099,10 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     else if (result == before)
     {
         result += 1u;
+    }
+    else
+    {
+        wf_fail_expected_semi_cold(eng);
     }
     return result;
 }

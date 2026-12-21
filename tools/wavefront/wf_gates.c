@@ -135,6 +135,22 @@ static bool wf_write_text(const char* path, const char* text)
     return result;
 }
 
+// Whether the file at PATH, read up to 64 KiB, holds NEEDLE.
+static bool wf_file_has(const char* path, const char* needle)
+{
+    bool found = false;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        static char buf[65537];
+        const size_t n = fread(buf, 1u, sizeof(buf) - 1u, fp);
+        buf[n] = '\0';
+        found = strstr(buf, needle) != NULL;
+        fclose(fp);
+    }
+    return found;
+}
+
 static bool wf_files_equal(const char* a, const char* b)
 {
     const int fa = open(a, O_RDONLY);
@@ -2757,6 +2773,43 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
         "INSERT INTO boxes VALUES(1,0.0,10.0,0.0,10.0),(2,5.0,15.0,5.0,15.0);\n"
         "SELECT id FROM boxes WHERE maxX >= 8.0 AND minY <= 6.0 ORDER BY id;\n"
         "SELECT printf('%.6f', sqrt(2.0)), printf('%.6f', sin(1.0)), json_extract('{\"a\":[10,20,30]}', '$.a[2]');\n");
+    // cli14 keeps loadable extensions (#5794: SQLite's unixDlSym casts dlsym through a nested function-pointer type the
+    // engine once dropped): a clang-built extension registers wf_answer(), which the shell loads and calls.
+    char ext_c[PATH_MAX], ext_so[PATH_MAX], ext_load[PATH_MAX * 2 + 64];
+    snprintf(ext_c, sizeof(ext_c), "%s/wfext.c", cfg->tmp_dir);
+    snprintf(ext_so, sizeof(ext_so), "%s/wfext.so", cfg->tmp_dir);
+    snprintf(ext_load, sizeof(ext_load), ".load %s/wfext\nSELECT wf_answer(), wf_answer(20);\n", cfg->tmp_dir);
+    wf_write_text(ext_c,
+        "#include <sqlite3ext.h>\n"
+        "SQLITE_EXTENSION_INIT1\n"
+        "static void wf_answer(sqlite3_context* ctx, int argc, sqlite3_value** argv)\n"
+        "{\n"
+        "    sqlite3_result_int(ctx, argc == 1 ? sqlite3_value_int(argv[0]) * 2 + 1 : 42);\n"
+        "}\n"
+        "int sqlite3_wfext_init(sqlite3* db, char** err, const sqlite3_api_routines* api)\n"
+        "{\n"
+        "    SQLITE_EXTENSION_INIT2(api);\n"
+        "    (void)err;\n"
+        "    return sqlite3_create_function(db, \"wf_answer\", -1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, 0, wf_answer, 0, 0);\n"
+        "}\n");
+    {
+        FILE* const fp = fopen(ext_sql, "ab");
+        if (fp != NULL)
+        {
+            fputs(ext_load, fp);
+            fclose(fp);
+        }
+    }
+    {
+        char* av_ext[] = { (char*)cfg->clang_bin, "-O0", "-w", "-shared", "-fPIC", sql_inc, ext_c, "-o", ext_so, NULL };
+        if (wf_run_proc(av_ext, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) != 0)
+        {
+            fprintf(stderr, "[sqlite] FAIL: the loadable extension did not build\n");
+            wf_print_file_tail(log, 2048u);
+            result = false;
+            done = true;
+        }
+    }
 
     for (uint32_t mode = 0u; !done && mode < 2u; mode += 1u)
     {
@@ -2775,7 +2828,10 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
         const char* extra[20];
         uint32_t ne = 0u;
         extra[ne++] = "-DSQLITE_THREADSAFE=0";
-        extra[ne++] = "-DSQLITE_OMIT_LOAD_EXTENSION";
+        if (mode == 0u)
+        {
+            extra[ne++] = "-DSQLITE_OMIT_LOAD_EXTENSION";
+        }
         if (mode == 1u)
         {
             extra[ne++] = "-DSQLITE_ENABLE_FTS4";
@@ -2848,6 +2904,14 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
                 done = true;
                 break;
             }
+            if (mode == 1u && !wf_file_has(out_wf, "42|41"))
+            {
+                fprintf(stderr, "[sqlite] FAIL: cli14 did not load the extension and call wf_answer() (#5794)\n");
+                wf_print_file_tail(out_wf, 2048u);
+                result = false;
+                done = true;
+                break;
+            }
         }
     }
     if (!done)
@@ -2886,7 +2950,7 @@ static bool wf_gate_sqlite(const WfGateCfg* cfg)
             }
             else
             {
-                printf("  [sqlite] sys0 (bench.sql) + cli14 (FTS5/RTree/math/JSON) PASS byte-equal vs clang -O0 (+ B1/B2 IR+SoA+WFMOP1 verified incl. sqlite3VdbeExec/yy_reduce)\n");
+                printf("  [sqlite] sys0 (bench.sql) + cli14 (FTS5/RTree/math/JSON, loadable extension wf_answer()) PASS byte-equal vs clang -O0 (+ B1/B2 IR+SoA+WFMOP1 verified incl. sqlite3VdbeExec/yy_reduce)\n");
                 result = true;
             }
         }

@@ -54,7 +54,31 @@ bad|unbal_paren|a '"'"'('"'"' is never closed|int main(void) { return (1 + 2; }
 bad|unbal_brace|a '"'"'{'"'"' is never closed|int main(void) { return 0;
 bad|void_return_val|void function should not return a value|void f(void) { return 1; }
 bad|nonvoid_return|non-void function should return a value|int f(void) { return; }
-ok|void_return_ok||void g(void);\nvoid f(int x) { if (x) return; return g(); }'
+ok|void_return_ok||void g(void);\nvoid f(int x) { if (x) return; return g(); }
+bad|dbl_mod|invalid operands to a binary operator|int f(double d) { return d %% 2; }
+bad|dbl_shl|invalid operands to a binary operator|int f(double d) { return d << 2; }
+bad|struct_cmp|invalid operands to a binary operator|struct s { int a; };\nint f(struct s a, struct s b) { return a == b; }
+ok|arith_ok||double f(double a, int b) { return a * b + a / b - (a < b); }
+bad|deref_int|indirection requires a pointer operand|int main(void) { int a = 1; return *a; }
+ok|deref_ok||int g(int);\nint f(int *p, int a[3]) { int (*fp)(int) = g; return *p + *a + (*fp)(1) + (*g)(2); }
+bad|call_int|called object is not a function or function pointer|int main(void) { int a = 1; return a(2); }
+ok|call_ok||int f(int (*t[2])(int), int (*fp)(int)) { return t[1](3) + fp(4); }
+bad|struct_to_int|a struct or union value cannot be converted to a scalar type|struct s { int a; };\nint main(void) { struct s v = { 1 }; int x = v; return x; }
+bad|dbl_to_ptr|a floating value and a pointer cannot be converted to each other|int main(void) { int *p = 5.5; return p != 0; }
+bad|void_value|a void expression cannot be used as a value|void f(void);\nint main(void) { int x = f(); return x; }
+ok|cast_ok||void g(void);\ndouble f(int *p) { (void)g(); return (double)(long)p; }
+bad|too_many|too many arguments to function call|int f(int);\nint main(void) { return f(1, 2, 3); }
+bad|too_few|too few arguments to function call|int f(int, int);\nint main(void) { return f(1); }
+bad|too_few_sig|too few arguments to function call|int f(double, int);\nint main(void) { return f(1.0); }
+bad|too_few_stack|too few arguments to function call|int f(int, int, int, int, int, int, int, int);\nint main(void) { return f(1, 2, 3, 4, 5, 6, 7); }
+ok|call_count_ok||int printf(const char *, ...);\nint f(int, int);\nint g();\nint main(void) { return printf("%%d", 1) + f(1, 2) + g(1, 2); }
+bad|missing_semi|expected '"'"';'"'"' after an expression|int main(void) { int x = 1 return x; }
+bad|missing_semi_stmt|expected '"'"';'"'"' after an expression|int g(int);\nint main(void) { int x = 0; x = 1 g(2); return x; }
+ok|nested_cast_ok||void *s(void *h, const char *z) { return h ? (void *)z : 0; }\nvoid (*get(void *p, const char *z))(void) { void (*(*x)(void *, const char *))(void); x = (void (*(*)(void *, const char *))(void))s; return (*x)(p, z); }
+bad|addr_bitfield|the address of a bit-field cannot be taken|struct s { int a : 3; };\nint main(void) { struct s v = { 1 }; int *p = &v.a; return p != 0; }
+bad|incomplete_obj|a variable has an incomplete struct or union type|struct t;\nint main(void) { struct t v; return 0; }
+bad|sizeof_incomplete|sizeof or _Alignof of an incomplete struct or union type|struct u;\nint main(void) { return sizeof(struct u); }
+ok|incomplete_ok||struct t;\nstruct t *p;\nstruct t { int a; };\nint f(void) { struct t v = { 1 }; return v.a + (int)sizeof(struct t); }'
 
 write_unit()
 {

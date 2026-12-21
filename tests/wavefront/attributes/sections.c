@@ -26,3 +26,7 @@ __attribute__((section("as_zz"), used)) static int as_k3;
 __attribute__((section(".bss.as_foo"), used)) static int as_k4;
 __attribute__((section(".rodata.as_x"), used)) static const int as_k5 = 5;
 __attribute__((section("as_ptrs"), used)) static const void* as_k6 = &as_k5;
+// A section name longer than the writer's old 80-byte name buffer, holding a relocated pointer so that its .rela
+// name is long too (the fuzzer's stack-buffer-overflow in wf_extra_write_cold).
+__attribute__((section("as_long_name_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"))) int as_long_value = 7;
+__attribute__((section("as_long_name_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"))) int* as_long_ptr = &as_long_value;

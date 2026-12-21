@@ -2412,10 +2412,11 @@ static void wf_extra_write_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, 
     for (uint32_t i = 0u; i < xl->sec_count; i += 1u)
     {
         WfExtraSec* const s = &xl->secs[i];
-        char name[80];
-        const uint32_t n = wf_extra_name_cold(eng, s, name);
+        // The name goes straight into .shstrtab, whose room wf_extra_layout counted from the name's own length: a
+        // `section("...")` name has no fixed bound, and an 80-byte buffer here overflowed on a long one.
+        uint8_t* const name = shstr + nw;
+        const uint32_t n = wf_extra_name_cold(eng, s, (char*)name);
         s->name_off = shstr_base + nw;
-        memcpy(shstr + nw, name, n);
         shstr[nw + n] = 0u;
         nw += n + 1u;
         const uint32_t shi = sh_first + s->sh;
