@@ -221,6 +221,9 @@ __asm__(
 #define BUSTER_WF_MOP_MID_FLUSH_AT (BUSTER_WF_MOP_RING_CAP - 256u)
 #define BUSTER_WF_PROLOG_TRIM_MAX_MOPS (BUSTER_WF_MOP_MID_FLUSH_AT - BUSTER_WF_MOP_FLUSH_AT)
 #define BUSTER_WF_MAX_FN_FIXUPS 512u
+// The longest frame realignment stub wf_realign_frame_cold writes: 40 bytes and 14 per copied stack argument qword, up
+// to 12.
+#define BUSTER_WF_REALIGN_BYTES_MAX 208u
 
 #define BUSTER_WF_MAX_IDENTS 131072u
 #define BUSTER_WF_MAX_MACROS 32768u
@@ -1237,11 +1240,19 @@ static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
 }
 
+// Bit 55 of a function binding reads by bit 32 (needs_full). With bit 32 set it is BUSTER_WF_FUNC_GP_VAR_BIT, which only
+// a variadic function, always needing the full paths, carries. With bit 32 clear it marks a direct call that converts
+// (#5557, #5669, #5747): a _Bool, char or short result, or a char or short parameter among the first six
+// (wf_bind_fn_narrow_mask). wf_eval_direct_call_hot leaves such a call to wf_eval_direct_call_narrow_cold, so the
+// other calls pay one bit for it.
+#define BUSTER_WF_FUNC_NARROW_BIT (UINT64_C(1) << 55)
+
 static inline WfBind wf_bind_func(uint32_t ret_type, uint32_t sig_idx, bool needs_full, uint32_t p64_mask)
 {
     return ((uint64_t)WF_SYM_FUNC) | ((uint64_t)(ret_type & BUSTER_WF_TY_MASK) << 8) |
            ((uint64_t)(needs_full ? 1u : 0u) << 32) | ((uint64_t)(sig_idx & 0xffffu) << 33) |
-           ((uint64_t)(p64_mask & 0x3fu) << 49);
+           ((uint64_t)(p64_mask & 0x3fu) << 49) |
+           ((!needs_full && wf_ty_is_narrow_int(ret_type)) ? BUSTER_WF_FUNC_NARROW_BIT : 0u);
 }
 
 static inline uint32_t wf_bind_fn_sig(WfBind b)
@@ -1288,7 +1299,8 @@ static inline __attribute__((always_inline)) bool wf_ty_is_narrow_reg_param(uint
 }
 
 // Bits [58:63] of a function binding without a plain signature mark the parameters among the first six that
-// wf_ty_is_narrow_reg_param names; a plain signature has none (its parameters are int or pointers).
+// wf_ty_is_narrow_reg_param names; a plain signature has none (its parameters are int or pointers). Only a binding
+// with BUSTER_WF_FUNC_NARROW_BIT is read for them.
 #define BUSTER_WF_FUNC_NARROW_SHIFT 58u
 
 static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
@@ -1299,7 +1311,7 @@ static inline uint32_t wf_bind_fn_narrow_mask(WfBind b)
 // Upper flags on WF_SYM_FUNC bindings (bits 55..57; bits 58..63 hold the plain signature's count or the narrow
 // parameters):
 //   bit 4:  a file-scope external declaration was not `inline` without `extern` (C17 6.7.4p7)
-//   bit 55: variadic all-GP fast call (set by wf_bind_func_sig_cold)
+//   bit 55: with bit 32, variadic all-GP fast call (set by wf_bind_func_sig_cold); without, BUSTER_WF_FUNC_NARROW_BIT
 //   bit 56: prior file-scope declaration had internal linkage (`static`, C17 6.2.2p4-5)
 //   bit 57: prior file-scope `static` declaration also had `inline` (C17 6.7.4p6)
 #define BUSTER_WF_FUNC_EXTDEF_BIT (UINT64_C(1) << 4)
@@ -1954,6 +1966,64 @@ struct WfStreamInit
     WfInitFrame st[16];
 };
 
+// A compound literal a static initializer's scalar names, `(T){...}` or `&(T){...}`, reserved in .data at `aoff` and
+// waiting for its own initializer (wf_eval_global_scalar_cold), after which wf_eval_global_lit_finish_cold relocates
+// the pointer at `ptr_off` to it (#5443).
+typedef struct WfGlobalLit WfGlobalLit;
+struct WfGlobalLit
+{
+    uint32_t ptr_off;
+    uint32_t aoff;
+    uint32_t cty;
+    uint32_t open_parens;
+    bool amp;
+};
+
+// A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
+// evaluate is `ri` (wf_init_global_scalar_run_cold).
+typedef struct WfGInitScalar WfGInitScalar;
+struct WfGInitScalar
+{
+    uint32_t op;
+    uint32_t target_off;
+    uint32_t target_ty;
+    uint32_t range_cnt;
+    uint32_t range_stride;
+    uint32_t val_p;
+    uint32_t ri;
+    bool scalar_braced;
+};
+
+// One static initializer in progress on wf_init_global_run_cold's stack (#5443): the declaration's own, or a compound
+// literal one of its scalars named. A literal's initializer runs to its end before its scalar goes on, so the literals
+// take their .data and relocations in the order of a depth-first walk.
+typedef enum WfGInitState
+{
+    WF_GINIT_START, // at the initializer's `{` (or its string): nothing read yet
+    WF_GINIT_FRAMES, // in wf_init_global_step_cold's frames
+    WF_GINIT_SCALAR, // in a scalar element whose literal has just been initialized
+    WF_GINIT_ROOT_SCALAR, // a declaration's scalar initializer whose literal has just been initialized
+} WfGInitState;
+
+typedef struct WfGInitLevel WfGInitLevel;
+struct WfGInitLevel
+{
+    WfInitFrame st[16];
+    WfGInitScalar rs;
+    WfGlobalLit lit;
+    uint32_t data_off;
+    uint32_t ty;
+    uint32_t sp;
+    uint32_t written;
+    uint8_t state;
+    uint8_t trailing_rparen;
+    bool root_unbounded;
+};
+
+// Each literal opens a parenthesis, so the tile's nesting cap (#5373) bounds a declaration's levels to about 256; a
+// local static's initializer can start inside another's (a type name that flushes the queued functions), hence the room.
+#define BUSTER_WF_GINIT_MAX_LEVELS 1024u
+
 // Flat engine-resident expression stacks (eliminates 768 B per-call frames and shrinks L1D working set!).
 #define BUSTER_WF_EXPR_STACK_CAP 512u
 #define BUSTER_WF_CAST_STACK_CAP 128u
@@ -2341,6 +2411,9 @@ struct WfEngine
     uint8_t pragma_pack_stk[16];
     uint16_t stream_init_lead; // tokens wf_stream_init_continue_cold left open at the next tile's front (#5453)
     WfStreamInit stream_init;
+    // Static initializers in progress (wf_init_global_run_cold), mapped at the first one; levels [0, ginit_top) are live.
+    WfGInitLevel* ginit;
+    uint32_t ginit_top;
 
     // Sparse dirty-set trackers for O(touched) warm reset across multi-TU batches (the sets are at the end)
     uint32_t t1s_dirty_count;
@@ -2663,6 +2736,30 @@ struct WfEngine
     uint32_t cur_fn_name_id;
     uint32_t cur_fn_name_sym;
     uint32_t cur_fn_name_ty;
+    // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
+    // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
+    // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
+    // tail so no hot field moves.
+    uint32_t init_self_id;
+    uint32_t init_self_ty;
+    uint32_t init_self_off;
+    bool init_self_local;
+    // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
+    // `aligned` value among a declaration's specifiers and declarators, and spec_td_align, apart from it, the
+    // alignment of an `aligned` typedef its specifiers name; each consumer clears both before it parses a
+    // declaration's specifiers. fn_local_align is the largest alignment above 16 a local of the function being
+    // lowered needs (0 for none: the function then realigns its frame, which clears it). The section alignments are
+    // the largest an object placed in each section asked for (16 when smaller), and realign_fn_count counts the
+    // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
+    uint32_t decl_req_align;
+    uint32_t spec_td_align;
+    uint32_t fn_local_align;
+    uint32_t rodata_align;
+    uint32_t data_align;
+    uint32_t bss_align;
+    uint32_t tdata_align;
+    uint32_t tbss_align;
+    uint32_t realign_fn_count;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.

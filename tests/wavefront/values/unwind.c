@@ -2,7 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Ordinary C/C++ unwind interoperability fixture (#5615): wavefront compiles these plain C frames, and the C++ harness
 // throws through them and walks backtraces from a callback. It covers the issue's middle/deep pair, all five
-// callee-saved pushes, a static function, a weak alias, a variadic frame and a hidden memory-return aggregate.
+// callee-saved pushes, a static function, a weak alias, a variadic frame and a hidden memory-return aggregate, and a
+// frame realigned for a 64-byte local with a stack argument (#5571).
 #include <stdarg.h>
 #include <string.h>
 
@@ -80,4 +81,20 @@ UnwindBig uw_big(long (*cb)(long), long v)
         out.v[i] = x + i * 3;
     }
     return out;
+}
+
+// The frame of a function with a 64-byte-aligned local is realigned (#5571): its body runs on a second, aligned frame
+// record, its FDE takes the CFA from that record's saved rbp, its stack argument is copied beside the record and its
+// callee-saved registers stay where the prologue pushed them. The result holds the buffer's address modulo 64.
+long uw_aligned(long (*cb)(long), long a, long b, long c, long d, long e, long g)
+{
+    _Alignas(64) char buf[70];
+    memset(buf, (int)g, sizeof(buf));
+    long p = a + 1;
+    long q = b + 2;
+    long r = c + 3;
+    long s = d + 4;
+    long t = e + 5;
+    long got = cb(buf[3] + (long)((unsigned long)buf % 64u));
+    return got + p * 3 + q * 5 + r * 7 + s * 11 + t * 13 + g;
 }
