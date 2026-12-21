@@ -507,6 +507,12 @@ compiled them all.
   - `literals.c`: floating literals the lexer splits into pieces, in plain use, both conditional arms, a macro
     and arithmetic. A signed exponent without a `.` (`1e-3f`, `0x1p-120L`, `12e-3f`) lexes as `1e` `-` `3f`,
     and intern parses the pieces in length buckets, so either piece may be parsed first.
+  - `numeric_literals.c` ([#5719](https://github.com/buster14a/buster/issues/5719)): valid C17 numeric constants
+    adjacent to the malformed rows (radix, leading zero, suffix, exponent, hexadecimal-significand and size limits)
+    and malformed pp-numbers kept only in stringizing, skipped groups and unused macro bodies. `check.sh` refuses
+    the malformed constants directly, in `#if`, macro bodies, `sizeof`, `_Static_assert` and `case` with clang's
+    ordinary numeric-literal diagnostic and no object; a malformed spelling is classified cold only when its shape
+    is found irregular, so well-formed constants keep the fast paths.
   - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
     type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
     x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)

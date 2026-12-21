@@ -2268,25 +2268,39 @@ static inline int64_t wf_const_float_to_i64(long double value)
     return result;
 }
 
-// Whether a pp-number token's data is the interned identifier whose spelling ends in an imaginary-constant suffix (#5562).
-BUSTER_WF_COLD
-static bool wf_pp_number_data_is_imaginary(const WfEngine* eng, uint32_t id)
-{
-    bool result = false;
-    if (id != 0u && id < BUSTER_WF_MAX_IDENTS && id <= eng->ident_count)
-    {
-        result = wf_pp_number_is_imaginary(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]);
-    }
-    return result;
-}
-
-// Refuses a pp-number that survived preprocessing (an imaginary constant or an invalid suffix, #5562).
+// Refuses a pp-number that survived preprocessing (an imaginary constant or a malformed numeric constant, #5562).
 BUSTER_WF_COLD
 static void wf_fail_pp_number_cold(WfEngine* eng, uint32_t id)
 {
-    const bool imaginary = wf_pp_number_data_is_imaginary(eng, id);
-    wf_fail_cold(eng, imaginary ? "imaginary constants are not supported (__STDC_NO_COMPLEX__ is defined)"
-                                : "invalid suffix on numeric constant");
+    bool diagnosed = false;
+    bool imaginary = false;
+    if (id != 0u && id < BUSTER_WF_MAX_IDENTS && id <= eng->ident_count)
+    {
+        const uint8_t* const text = wf_ident_ptr(eng, id);
+        const uint32_t len = (uint32_t)eng->ident_str_len[id];
+        diagnosed = wf_diagnose_numeric_cold(eng, text, len);
+        imaginary = !diagnosed && wf_pp_number_is_imaginary(text, len);
+    }
+    if (!diagnosed)
+    {
+        wf_fail_cold(eng, imaginary ? "imaginary constants are not supported (__STDC_NO_COMPLEX__ is defined)"
+                                    : "invalid suffix on numeric constant");
+    }
+}
+
+// Refuses every pp-number that survived preprocessing in [start, end), such as a _Static_assert operand that the
+// engine skips evaluating: C17 still requires its numeric constants to be valid tokens.
+BUSTER_WF_COLD
+static void wf_fail_pp_numbers_range_cold(WfEngine* eng, uint32_t start, uint32_t end)
+{
+    const WfTile* const tile = eng->tile;
+    for (uint32_t i = start; i < end && !eng->failed; i += 1u)
+    {
+        if (tile->kind[i] == WF_TOK_PP_NUMBER)
+        {
+            wf_fail_pp_number_cold(eng, tile->data[i]);
+        }
+    }
 }
 
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
@@ -14754,6 +14768,14 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 npc = 0u;
                 post_start = cur_s + 1u;
             }
+            else if (kinds[cur_s] == WF_TOK_PP_NUMBER)
+            {
+                wf_fail_pp_number_cold(eng, datas[cur_s]);
+                ty = wf_ty_scalar(2u, false);
+                ex = 0u;
+                npc = 0u;
+                post_start = cur_s + 1u;
+            }
             else
             {
                 ty = wf_ty_scalar(2u, false);
@@ -23275,7 +23297,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                 {
                     if (k == WF_TOK_KW_STATIC_ASSERT)
                     {
+                        const uint32_t start = p;
                         p = wf_next_bit(tile->semi_mask, p, body_end);
+                        wf_fail_pp_numbers_range_cold(eng, start, p);
                         if (p < body_end && kinds[p] == WF_TOK_SEMI)
                         {
                             p += 1u;
@@ -29238,7 +29262,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_STATIC_ASSERT))
                 {
+                    const uint32_t start = p;
                     p = wf_next_bit(tile->semi_mask, p, count);
+                    wf_fail_pp_numbers_range_cold(eng, start, p);
                     if (p < count)
                     {
                         p += 1u;
