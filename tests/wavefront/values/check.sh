@@ -204,6 +204,11 @@
 # vector_divmod.c covers ordinary integer GCC/clang vector division and remainder (#5573): signed and unsigned
 # byte, short, int, long, long long lanes at 8, 16, 32 and 64 bytes, vector by vector, scalar on both sides,
 # compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
+# vector_arith.c covers the rest of the supported ordinary vector arithmetic slice (#5573): integer + - * / % & | ^,
+# scalar and per-lane shifts, unary - and ~, comparisons, compound assignments and scalar broadcasts at 8, 16, 32 and
+# 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
+# comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
+# range, nonzero divisors, shift counts below the lane width).
 # float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
 # NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
 # compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
@@ -360,6 +365,7 @@ uint_fold
 unity
 unity_grow
 va_opt
+vector_arith
 vector_div
 vector_divmod
 vector_mul
@@ -445,6 +451,7 @@ two_phase
 unity
 va_opt
 zero_fill
+vector_arith
 vector_div
 vector_divmod
 vector_mul

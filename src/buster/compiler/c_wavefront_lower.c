@@ -6297,6 +6297,17 @@ static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32
     return result;
 }
 
+// GNU C comparisons of two vectors yield a vector of signed integer elements of the operand's element width.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_vec_cmp_result_type_cold(WfEngine* eng, uint32_t vty)
+{
+    const uint32_t ety = wf_vec_elem_ty(eng, vty);
+    const uint32_t esz_log2 = wf_ty_size_log2(ety);
+    const uint32_t sz = wf_type_byte_size_fast(eng, vty);
+    const uint32_t al = wf_type_align(eng, vty);
+    return wf_make_vector_type_cold(eng, wf_ty_scalar(esz_log2, false), sz, al);
+}
+
 // A direct call whose argument count its function's prototype refuses (C17 6.5.2.2p2, #5564): a compact signature
 // (never variadic) or a full one gives the parameter count. A function declared `f()` or `f(void)` has neither, so
 // its calls are not checked; nor are old-style definitions, whose signature is variadic with no parameters.
@@ -16044,8 +16055,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             }
         }
 
-        if (best_prec < 99u && (kinds[best_pos] == WF_TOK_LOR || kinds[best_pos] == WF_TOK_LAND ||
-                                (kinds[best_pos] >= WF_TOK_EQ && kinds[best_pos] <= WF_TOK_GE)))
+        if (best_prec < 99u && (kinds[best_pos] == WF_TOK_LOR || kinds[best_pos] == WF_TOK_LAND))
         {
             ty = wf_ty_scalar(2u, false);
             ex = 0u;
@@ -16666,6 +16676,18 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                         ty = rty;
                         ex = rex;
                     }
+                }
+                else if (bop >= WF_TOK_EQ && bop <= WF_TOK_GE)
+                {
+                    if (wf_ty_is_vector(eng, lty) || wf_ty_is_vector(eng, rty))
+                    {
+                        ty = wf_vec_cmp_result_type_cold(eng, wf_ty_is_vector(eng, lty) ? lty : rty);
+                    }
+                    else
+                    {
+                        ty = wf_ty_scalar(2u, false);
+                    }
+                    ex = 0u;
                 }
                 else if (wf_ty_is_vector(eng, lty))
                 {
