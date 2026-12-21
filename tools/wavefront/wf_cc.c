@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Lean production single-threaded C17 compiler driver for Wavefront Engine (zero test/bench harness, zero libm).
+// tools/wavefront/wf_memtrace_cc.c includes this file with the trace hooks on, for its stage marks.
+#ifndef BUSTER_WF_ENABLE_TRACE
 #define BUSTER_WF_ENABLE_TRACE 0
+#endif
 #include <buster/compiler/c_wavefront.c>
 #define BUSTER_WF_CC_TOOL "buster-wf-cc"
 #include "wf_cc_start.c"
