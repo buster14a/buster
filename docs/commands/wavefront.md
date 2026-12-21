@@ -1727,7 +1727,9 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       back (dropping them from the record makes `d_2.c` and `d_3.c` differ);
     - `c_*`: a block that ends inside a conditional header's run, so `cond_ran_mask` is set at the
       capture. This only exercises the path: a header's rows read the same in every run of a batch,
-      so a missed row changes no object.
+      so a missed row changes no object;
+    - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
+      fresh, restored or sticky preamble unit, matching the unit compiled alone.
   - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
     a full store. `-include` turns the pool off.
 
@@ -1972,14 +1974,17 @@ Found this way (#4961): a signed exponent without a `.` (`1e-3f`, musl's `0x1p-1
 - Defining `__clang__` causes RAD Debugger's `base_context_cracking.h` to take the Clang intrinsic path and `#include <immintrin.h>`, which selects clang-only paths the wavefront engine does not implement.
 - The x86-64 baseline target macros of [#5611](https://github.com/buster14a/buster/issues/5611) (`__SSE__`, `__SSE2__`, `__MMX__`, `__SSE_MATH__`, `__SSE2_MATH__`, `__FXSR__`, `__k8__`/`__k8`, plus the ordinary floating-point, sync/atomic, integer-width and supported common predefines) are seeded and baked, and match gcc's and clang's values. With `__SSE2__` defined, RAD selects its SSE2 vector paths through clang's intrinsic headers, whose vector expressions the engine compiles; the `rad` gate still passes 5/5 unity builds and 8/8 official tests byte-equal to clang's.
 - Compiler-capability macros for unimplemented features stay undefined: `__PRAGMA_REDEFINE_EXTNAME` (the pragma remains refused), `__GCC_ASM_FLAG_OUTPUTS__` and `__GCC_HAVE_DWARF2_CFI_ASM` (inline-asm templates are a closed set), `__STDC_EMBED_*` (no `#embed`), and `__SEG_FS`/`__SEG_GS` (segment asm). `tests/wavefront/values/check.sh` asserts their absence through the wavefront driver, and `wf_opt_test` checks them too.
-- `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [above](#ieee-binary128-__float128-_float128-5600)); it is seeded after every other predefine and after `__auto_type`'s fixed identifier id, so no fixed id moves. Long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`) come from [#5559](https://github.com/buster14a/buster/issues/5559).
+- `__PIC__`/`__PIE__`/`__pic__`/`__pie__` are omitted: the objects are not PIC. `__SIZEOF_FLOAT128__` is `16`, as in gcc and clang, since binary128 is supported ([#5600](https://github.com/buster14a/buster/issues/5600), [above](#ieee-binary128-__float128-_float128-5600)); it is seeded after every other predefine and after `__auto_type`'s fixed identifier id, so no fixed id moves. The long-double macros (`__LDBL_*`, `__DECIMAL_DIG__`, including the 80-bit x87 bounds and `LDBL_*` through `<float.h>`) are seeded and baked as [#5559](https://github.com/buster14a/buster/issues/5559) defines them; the `__LDBL_NORM_MAX__`/`__LDBL_DENORM_MIN__` values feed `LDBL_NORM_MAX`/`LDBL_TRUE_MIN`. When a floating predefine has no source spelling (the baked table or a preamble snapshot), stringizing it appends the `L` suffix for its long double type, so `STR(__LDBL_MAX__)` still spells a long double constant.
 - In the `--wf-opt` optimizing path, baseline SSE macros stay defined for every x86-64 target, while the `k8` tuning macros `__k8__`/`__k8` are undefined for `-march=x86-64-v2`, `v3`, `v4` and `znver5`, as clang's target predefines do.
 
 ## Predefine value fixture
 
 `tests/wavefront/values/predefines.c` ([#5611](https://github.com/buster14a/buster/issues/5611)) checks the ordinary floating-point
-`DECIMAL_DIG` and `__FLT16_*` macros through `<float.h>` and direct values, the x86-64 baseline target macros, the
-sync/atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison with clang's.
+`DECIMAL_DIG` and `__FLT16_*` macros through `<float.h>` and direct values, the long-double `__LDBL_*`,
+`__DECIMAL_DIG__`, `__SIZEOF_FLOAT128__` and `<float.h>` `LDBL_*` values, types and spellings, the x86-64 baseline
+target macros, the sync/atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison
+with clang's. `wf_opt_test`'s predefine matrix checks the long-double integer values and 16-byte literal sizes in
+every optimizing target profile.
 
 ## Explicit hard-limit failures
 

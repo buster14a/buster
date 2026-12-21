@@ -228,7 +228,8 @@
 # an integer type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a
 # diagnostic and no object, while dormant macro bodies, skipped groups and stringized and unused macro arguments
 # compile.
-# predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines and x86-64 target,
+# predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG/__FLT16_* predefines, the long-double
+# __LDBL_*/__DECIMAL_DIG__/__SIZEOF_FLOAT128__ and <float.h> LDBL_* values, types and spellings, the x86-64 target,
 # atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
 # unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
 # inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
