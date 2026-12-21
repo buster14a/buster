@@ -36,6 +36,8 @@
 #define BUSTER_INFLATE_STEP_BITS 12
 // A step's longest match, which one load and one store of this many bytes copy.
 #define BUSTER_INFLATE_STEP_COPY 32
+// A literal step's shift (InflateCodes): past any step's bits, and a bit no match's shift has.
+#define BUSTER_INFLATE_STEP_LITERAL 32
 // The output a block must still have room for before its step table is built: below it the careful loop is cheaper
 // than the table.
 #define BUSTER_INFLATE_STEP_FROM 1024
@@ -82,8 +84,9 @@ struct InflateCode
 
 // A block's two codes and the steps its fast loop takes (inflate_steps), by the next BUSTER_INFLATE_STEP_BITS bits.
 // `taken` is the bits a whole step takes, which the loop's chain from one step to the next reads and nothing else of
-// a step: a byte an entry, a table of 4 KiB. `steps` is the rest of the step: the bits before a distance's extra bits
-// in its low byte, the bytes it writes in the next and its value from bit 16. A step of one or two bytes is literals,
+// a step: a byte an entry, a table of 4 KiB. `steps` is the rest of the step: in its low byte the shift that leaves a
+// distance's extra bits of the step's bits (the bits before them; BUSTER_INFLATE_STEP_LITERAL for literals, which
+// leaves none), the bytes it writes in the next and its value from bit 16. A step of one or two bytes is literals,
 // its value their bytes in the output's order (where the loop's load reads them); a longer one is a match of that
 // length, its value the distance's base. A step that takes 0 bits is no step: a match that is longer, closer than it
 // is long or whose codes are past the index, a code past the table's bits, the end of a block or no code at all,
@@ -344,7 +347,8 @@ static void inflate_steps(InflateCodes* codes)
         const __m512i advance = _mm512_mask_mov_epi32(_mm512_mask_add_epi32(one, pair, one, one), whole, length);
         const __m512i literals = _mm512_mask_or_epi32(first_value, pair, first_value, _mm512_slli_epi32(second_value, 8));
         const __m512i value = _mm512_mask_mov_epi32(literals, whole, second_value);
-        const __m512i step = _mm512_or_si512(code_bits, _mm512_or_si512(_mm512_slli_epi32(advance, 8), _mm512_slli_epi32(value, 16)));
+        const __m512i shift = _mm512_mask_mov_epi32(_mm512_set1_epi32(BUSTER_INFLATE_STEP_LITERAL), whole, both);
+        const __m512i step = _mm512_or_si512(shift, _mm512_or_si512(_mm512_slli_epi32(advance, 8), _mm512_slli_epi32(value, 16)));
         const __mmask16 stepped = first_literal | whole;
         _mm512_storeu_si512(codes->steps + start, _mm512_maskz_mov_epi32(stepped, step));
         _mm_storeu_si128((__m128i*)(codes->taken + start), _mm512_maskz_cvtepi32_epi8(stepped, taken));
@@ -487,8 +491,8 @@ static InflateError inflate_symbols(InflateBits* in, const InflateCodes* codes, 
     const uint8_t* end = in->end;
     uint8_t* out = output + *at;
     uint8_t* const limit = output + size;
-    // A match from before the output's start: a step that meets one copies nothing, and the loop goes on to its next
-    // exit, where it is the block's error.
+    // A step's match from before the output's start: it loads and stores nothing, ends the loop and is the block's
+    // error, the output's place as it was before the step.
     bool unreachable = false;
     // A turn's refill moves `next` by up to 7 bytes: 16 here are the first step's refill's 8 too.
     while (stepped && error == INFLATE_ERROR_NONE && !ended && end - next >= 16 && limit - out >= 2 + 258 + 16)
@@ -516,20 +520,25 @@ static InflateError inflate_symbols(InflateBits* in, const InflateCodes* codes, 
             bits |= word << count;
             next += (63 - count) >> 3;
             count |= 56;
-            // The step's bytes, exactly, in one load and one store by its mask: a match's from the output, literals
-            // from the entry (as is a match's before the output's start). No literal's load is at the output's own
-            // place, where it would wait for the stores before it.
+            // How far the step reaches back: a match's distance, and 0 for literals, whose shift of
+            // BUSTER_INFLATE_STEP_LITERAL takes their bytes and the buffer's bits away. A match from before the
+            // output's start is refused before anything is loaded or stored, by one branch that no valid stream
+            // takes; it is no branch on what the step is, which the distance alone doesn't say.
             const uint32_t advance = (step >> 8) & 255;
-            const uint64_t distance = (step >> 16) + (_bzhi_u64(held, taken) >> (step & 255));
-            const uintptr_t source = (uintptr_t)out - distance;
-            const bool match = advance > 2;
-            const bool reachable = source >= (uintptr_t)output;
-            const __mmask32 written = _bzhi_u32(~0u, advance);
-            const __m256i bytes = _mm256_maskz_loadu_epi8(written, (match & reachable) ? (const uint8_t*)source : literal_bytes);
-            _mm256_mask_storeu_epi8(out, written, bytes);
-            out += advance;
-            unreachable |= match & !reachable;
-        } while (taken != 0 && next <= last_refill && out <= last_room);
+            const uint64_t shift = step & 255;
+            const uint64_t distance = ((uint64_t)(step >> 16) >> (shift & BUSTER_INFLATE_STEP_LITERAL)) + (_bzhi_u64(held, taken) >> shift);
+            unreachable = distance > (uint64_t)(out - output);
+            if (!unreachable)
+            {
+                // The step's bytes, exactly, in one load and one store by its mask: a match's from the output,
+                // literals from the entry. No literal's load is at the output's own place, where it would wait
+                // for the stores before it.
+                const __mmask32 written = _bzhi_u32(~0u, advance);
+                const __m256i bytes = _mm256_maskz_loadu_epi8(written, advance > 2 ? out - distance : literal_bytes);
+                _mm256_mask_storeu_epi8(out, written, bytes);
+                out += advance;
+            }
+        } while (taken != 0 && !unreachable && next <= last_refill && out <= last_room);
         if (unreachable)
         {
             error = INFLATE_ERROR_DATA;

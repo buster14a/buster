@@ -290,9 +290,9 @@ static void inflate_test_by_hand(InflateTestTally* tally)
     inflate_test_code(&bits, 0, 7);
     length = inflate_test_wrap(stream, header, bits.bytes, (bits.count + 7) / 8, (const uint8_t*)"aaa", 3);
     inflate_test_expect(tally, inflate_test_guarded(stream, length, 3, 0, &same) == INFLATE_ERROR_DATA, "a distance before the output's start", 0);
-    // The same among the fast loop's steps, which report it when they next leave the loop: 'a', a match of 3 at
-    // distance 3 (distance code 2), then 20 matches of 258 at distance 1 (length symbol 285, 8 bits) for the room and
-    // the input the loop asks for. With the first match at distance 1 it is 5,164 times 'a'.
+    // The same among the fast loop's steps: 'a', a match of 3 at distance 3 (distance code 2), then 20 matches of 258
+    // at distance 1 (length symbol 285, 8 bits) for the room and the input the loop asks for. The refused match
+    // writes nothing: the output after 'a' stays as it was. With the first match at distance 1 it is 5,164 times 'a'.
     for (uint32_t reachable = 0; reachable < 2; reachable += 1)
     {
         uint8_t run[1 + 3 + 20 * 258];
@@ -312,6 +312,15 @@ static void inflate_test_by_hand(InflateTestTally* tally)
         length = inflate_test_wrap(stream, header, bits.bytes, (bits.count + 7) / 8, run, sizeof(run));
         const InflateError error = inflate_test_guarded(stream, length, sizeof(run), run, &same);
         inflate_test_expect(tally, reachable ? error == INFLATE_ERROR_NONE && same : error == INFLATE_ERROR_DATA, "a step's distance before the output's start, or its control decoded", reachable);
+        uint8_t untouched[sizeof(run)];
+        memset(untouched, 0x5a, sizeof(untouched));
+        const InflateError direct = inflate_zlib(stream, length, untouched, sizeof(untouched));
+        uint64_t kept = 0;
+        for (uint64_t i = 1; i < sizeof(untouched); i += 1)
+        {
+            kept += untouched[i] == 0x5a ? 1 : 0;
+        }
+        inflate_test_expect(tally, reachable ? direct == INFLATE_ERROR_NONE : direct == INFLATE_ERROR_DATA && untouched[0] == 'a' && kept == sizeof(untouched) - 1, "a refused step writes nothing", reachable);
     }
     // A block of type 3.
     bits = (InflateTestBits){ 0 };
