@@ -490,6 +490,34 @@ static _Bool nc_local_b(short v)
     return v;
 }
 
+// Functions of this file alone: static, inline, without parameters, and declared before their definitions.
+static inline signed char nc_inl_s8(int v)
+{
+    return v + 0x17f;
+}
+
+static inline long nc_inl_arg_u16(unsigned short v)
+{
+    return v;
+}
+
+static inline unsigned short nc_inl_void_u16(void)
+{
+    return nc_g_long + 0x7000;
+}
+
+static inline _Bool nc_inl_void_b(void)
+{
+    return nc_g_int;
+}
+
+static short nc_fwd_void_s16(void);
+static long nc_fwd_arg_s8(signed char v, long w);
+inline unsigned char nc_ext_inl_u8(long v)
+{
+    return v + 0x2ff;
+}
+
 int nc_run_decls(const NcIn* in, long* out)
 {
     extern short nc_blk_ret_s16(int x);
@@ -528,8 +556,33 @@ int nc_run_decls(const NcIn* in, long* out)
     NC_OUT(nc_local_u8(lbig));
     NC_OUT(nc_local_b(in->i[6]));
     NC_OUT(nc_local_b(lneg) + nc_local_u8(nc_ret_u16(a)));
+    NC_OUT(nc_inl_s8(big));
+    NC_OUT(nc_longs[nc_inl_s8(big) & 3] + nc_inl_s8(neg));
+    NC_OUT(nc_inl_arg_u16(lbig));
+    NC_OUT(nc_inl_arg_u16(neg) + nc_inl_arg_u16(big * 3));
+    NC_OUT(nc_inl_void_u16());
+    NC_OUT(nc_inl_void_u16() + 1000000L);
+    NC_OUT(nc_inl_void_b());
+    NC_OUT(nc_fwd_void_s16());
+    NC_OUT(nc_fwd_void_s16() * 3L);
+    NC_OUT(nc_fwd_arg_s8(big, lbig));
+    NC_OUT(nc_fwd_arg_s8(big + 0x4d, neg));
+    NC_OUT(nc_ext_inl_u8(lbig));
+    NC_OUT(nc_ext_inl_u8(neg) + (long)nc_ext_inl_u8(big));
     return n;
 }
+
+static short nc_fwd_void_s16(void)
+{
+    return nc_g_long + 0x1234;
+}
+
+static long nc_fwd_arg_s8(signed char v, long w)
+{
+    return v * 1000L + (w & 0xff);
+}
+
+extern inline unsigned char nc_ext_inl_u8(long v);
 
 static long nc_call_cb(NcRetU8 cb, unsigned x)
 {

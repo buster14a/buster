@@ -797,7 +797,10 @@ compiled them all.
       (#5556), so its objects also work with a caller that leaves the upper bits alone.
     `wf_ty_is_narrow_int` marks a function with such a type in its signature as needing the typed call paths
     (`wf_bind_func`'s bit 32, set for a narrow result however the function was declared), so the hot direct-call
-    path, which knows only which parameters are 64 bits wide, never sees one. `wf_eval_call_reg_warm` and
+    path, which knows only which parameters are 64 bits wide, never sees one. Only the callers change path: the
+    definition stays on the fast prologue (`has_special_param` still names `_Bool` alone), which narrows such
+    parameters already; marking it special too cost 0.5% to 1.4% of each gated corpus's compile time on the 9700X.
+    `wf_eval_call_reg_warm` and
     `wf_emit_call_full_cold` convert the arguments, also a computed value that already has the parameter's type,
     and extend the result with `wf_emit_call_ret_narrow_cold` (`movzx`/`movsx` from `al`/`ax` into the destination,
     in place of the `mov`). Each file is built by wavefront, clang `-O0`/`-O2` and gcc `-O0`/`-O2`, and all 25

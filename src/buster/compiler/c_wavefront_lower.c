@@ -26385,9 +26385,11 @@ static uint32_t wf_try_defer_inline_lazy_cold(
             (prev_is_fn && prev_pidx == 0u && !prev_is_var &&
              wf_val_type(prev_b) == base_ty &&
              (eng->ident_sym_idx[name_id] != 0u || prev_sig != 0u || wf_bind_fn_p64_mask(prev_b) != 0u));
-        const bool ret_special = wf_ty_is_float(base_ty) || wf_ty_is_narrow_int(base_ty) ||
+        const bool ret_special = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) ||
                                  wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                                  ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
+        // A char or short result needs no special definition, but its callers take the signature's call paths (#5669).
+        const bool ret_sig = ret_special || wf_ty_is_narrow_int(base_ty);
         const bool no_params = (plen == 0u) || (plen == 1u && kinds[ps] == WF_TOK_KW_VOID);
 #if BUSTER_WF_OPT
         if (wf_opt_should_capture(eng))
@@ -26402,7 +26404,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     {
                         wf_set_fn_proto_idx(eng, name_id, 0u);
                     }
-                    if (ret_special || prev_sig != 0u)
+                    if (ret_sig || prev_sig != 0u)
                     {
                         wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, false, kept_linkage);
                     }
@@ -26460,7 +26462,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 {
                     wf_set_fn_proto_idx(eng, name_id, 0u);
                 }
-                if (ret_special || prev_sig != 0u)
+                if (ret_sig || prev_sig != 0u)
                 {
                     wf_bind_func_sig_cold(eng, name_id, base_ty, NULL, 0u, false, kept_linkage);
                 }
@@ -27098,7 +27100,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
         {
             *record_sig_io = true;
         }
-        if (wf_ty_is_float(pty) || wf_ty_is_narrow_int(pty) || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty) ||
+        if (wf_ty_is_float(pty) || wf_ty_is_bool(pty) || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty) ||
             ((pty & BUSTER_WF_TY_STRUCT) != 0u && !is_ptr) ||
             (!is_ptr && wf_ty_size_log2(pty) == 3u))
         {
@@ -27167,9 +27169,11 @@ static uint32_t wf_parse_fn_params_cold(
     uint32_t nparams = 0u;
     uint32_t p64_mask = 0u;
     bool is_variadic = false;
-    bool has_special_param = wf_ty_is_float(base_ty) || wf_ty_is_narrow_int(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
+    bool has_special_param = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                              ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-    bool record_sig = has_special_param;
+    // A char or short result or parameter is not special for the definition, whose prologue narrows it, but it
+    // records the signature: the callers convert by it (#5557, #5669).
+    bool record_sig = has_special_param || wf_ty_is_narrow_int(base_ty);
     for (;;)
     {
         const uint32_t old_pp = p;
@@ -27289,7 +27293,7 @@ static uint32_t wf_parse_fn_params_cold(
                 if (!is_ptr && pty != wf_ty_scalar(2u, false))
                 {
                     record_sig = true;
-                    if (wf_ty_is_float(pty) || wf_ty_is_narrow_int(pty) || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty) ||
+                    if (wf_ty_is_float(pty) || wf_ty_is_bool(pty) || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty) ||
                         (pty & BUSTER_WF_TY_STRUCT) != 0u || wf_ty_size_log2(pty) == 3u)
                     {
                         has_special_param = true;
@@ -29147,9 +29151,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     if (BUSTER_UNLIKELY(pk_after == WF_TOK_LBRACE && !ret_fnptr &&
                                          (plen_def == 0u || (plen_def == 1u && kinds[p + 1u] == WF_TOK_KW_VOID))))
                     {
-                        has_special_param = wf_ty_is_float(base_ty) || wf_ty_is_narrow_int(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
+                        has_special_param = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
                                             ((base_ty & BUSTER_WF_TY_STRUCT) != 0u && (base_ty & BUSTER_WF_TY_PTR_MASK) == 0u);
-                        record_sig = has_special_param;
+                        record_sig = has_special_param || wf_ty_is_narrow_int(base_ty);
                         p = rp + 1u;
                     }
                     else
