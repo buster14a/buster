@@ -2281,11 +2281,12 @@ static FixupId foreign_driver_next_warned(const LinkFixups* fixups, const uint32
 }
 
 // Prints each .gnu.warning text once (#5035), as GNU ld does: a tied warning at its first reference from a kept
-// section (naming the referencing input, function and place), a plain one when its input was loaded. Returns how
-// many printed (the caller fails the link on any when --fatal-warnings was given). References are the converted
-// link's fixups, so a reference a discarded section held does not warn.
-static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLink* converted, Arena* arena)
+// section (naming the referencing input, function and place), a plain one when its input was loaded. *printed is
+// how many did (the caller fails the link on any when --fatal-warnings was given). References are the converted
+// link's fixups, so a reference a discarded section held does not warn. False without room in `arena` to look for them.
+static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* converted, Arena* arena, uint32_t* printed)
 {
+    bool fits = true;
     uint32_t total = 0;
     for (uint32_t id = 1; id < foreign->object_count; id += 1)
     {
@@ -2309,6 +2310,7 @@ static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLin
     {
         ForeignDriverWarning* const warnings = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDriverWarning, total);
         const Link* link = &converted->link;
+        fits = warnings != 0;
         uint32_t at = 0;
         for (uint32_t id = 1; id < foreign->object_count && warnings != 0; id += 1)
         {
@@ -2343,6 +2345,7 @@ static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLin
         AtomId atom_cursor = 1;
         // Only a reference to a tied warning's symbol prints: glibc's static dlopen has one, in a link of a million fixups.
         uint32_t* const marked = at != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, ((uint64_t)link->symbols.count + 31) / 32) : 0;
+        fits = fits && marked != 0;
         if (marked != 0)
         {
             foreign_driver_warned_symbols(link, warnings, at, marked);
@@ -2457,7 +2460,8 @@ static uint32_t foreign_driver_warnings(const Foreign* foreign, const ForeignLin
             }
         }
     }
-    return warned;
+    *printed = warned;
+    return fits;
 }
 
 // A conversion's refusal, as link-foreign words it.
@@ -3546,7 +3550,14 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
         }
     }
-    if (succeeded && !driver.help && foreign_driver_warnings(&foreign, &converted, &arena) != 0 && driver.linker.fatal_warnings)
+    uint32_t warnings_printed = 0;
+    if (succeeded && !driver.help && !foreign_driver_warnings(&foreign, &converted, &arena, &warnings_printed))
+    {
+        // A warning that can't be looked for isn't passed over, as --fatal-warnings would then pass.
+        fprintf(stderr, "link-foreign: out of memory\n");
+        succeeded = false;
+    }
+    if (succeeded && warnings_printed != 0 && driver.linker.fatal_warnings)
     {
         // --fatal-warnings (#5035): the warnings above were printed; the link fails without writing, as GNU ld's does.
         succeeded = false;

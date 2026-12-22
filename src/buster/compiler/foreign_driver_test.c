@@ -3652,6 +3652,33 @@ static void foreign_driver_test_warnings(ForeignTestTally* tally, const char* di
         };
         foreign_driver_test_invoke(tally, directory, "warning_no_fatal", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
     }
+    {
+        // Without room for the warnings, or for the marks of their symbols, the search fails rather than find none (#5955).
+        char* inputs[] = {
+            files->objects[FOREIGN_DRIVER_TEST_WARNING_CALLER],
+            files->objects[FOREIGN_DRIVER_TEST_WARNING],
+        };
+        const uint64_t saved = arena->length;
+        ForeignCommand command = { 0 };
+        Foreign foreign = { 0 };
+        ForeignLink converted = { 0 };
+        Arena names = arena_reserve(1ull << 28);
+        const bool ready = foreign_test_command(&command, inputs, BUSTER_ARRAY_LENGTH(inputs), arena) && foreign_run(&foreign, &command, 1, 0).error == FOREIGN_ERROR_NONE &&
+                           foreign_link_build_kind(&converted, &foreign, arena, &names, RUNTIME_KIND_STATIC, (String8){ 0 }, (ForeignLinkOptions){ .entry = foreign_string("_start") }).error == FOREIGN_LINK_ERROR_NONE;
+        foreign_test_expect(tally, ready, "convert the warning fixture", "warning_room");
+        ForeignDriverWarning storage[3];
+        for (uint32_t room = 0; ready && room <= BUSTER_ARRAY_LENGTH(storage); room += 1)
+        {
+            // The fixture has two warnings: no room, room for one, for both, and for both with their marks.
+            Arena small = { .base = (uint8_t*)storage, .capacity = room * sizeof(storage[0]) };
+            uint32_t printed = 0;
+            const bool fits = foreign_driver_warnings(&foreign, &converted, &small, &printed);
+            foreign_test_expect(tally, fits == (room == BUSTER_ARRAY_LENGTH(storage)) && (!fits || printed == 2), "a warning search without room fails", "warning_room");
+        }
+        foreign_release(&foreign);
+        arena_release(&names);
+        arena_pop_to(arena, saved);
+    }
 }
 
 // Single-dash long options (#5023, GNU ld's getopt_long_only): every spelling below links the start fixture and
