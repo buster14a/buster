@@ -20,11 +20,12 @@
 // 132,306 references through one in 22,058 objects of GCC, GNU as, rustc and clang, every one is to a string's start
 // (#5846).
 //
-// A section stays as it is if it has relocations, if its last byte isn't a NUL, if it is aligned past a page, or if it
-// is one of a __start_ and __stop_ group's. And what a map can't say keeps the section's own bytes, in its order, after its pool's strings: a
-// symbol whose size passes its string's end, or that is at the section's end; and a reference through the section's
-// symbol to a place outside it, or to one inside a string where 4 bytes on is a string's start, which may be one with
-// an instruction's bias. Only those symbols and references are to the copy.
+// A section stays as it is if it has relocations, if its last byte isn't a NUL, or if it is aligned past a page; and one
+// whose name is a C identifier, which a __start_ and __stop_ group is made of, is never of the class. What a map can't say
+// keeps the section's own bytes, in its order, after its pool's strings: a symbol whose size passes its string's end, or
+// that is at the section's end; and a reference through the section's symbol to a place outside it, or to one inside a
+// string where 4 bytes on is a string's start, which may be one with an instruction's bias. Only those symbols and
+// references are to the copy.
 //
 // With a SECTIONS script the writer's scripted layout merges the strings itself (executable_script_dedup_strings), and
 // this pass doesn't run.

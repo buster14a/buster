@@ -21,7 +21,8 @@ These stay as they are:
 
 - a section that has relocations, or whose last byte isn't a NUL;
 - a section aligned past a page;
-- a section of a `__start_` and `__stop_` group, whose bounds are its contents;
+- a section whose name is a C identifier, as those of a `__start_` and `__stop_`
+  group are;
 - strings of wider characters and constants
   ([#5899](https://github.com/buster14a/buster/issues/5899)).
 

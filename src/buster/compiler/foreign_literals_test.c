@@ -154,11 +154,11 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // the place before the section, the one inside a string, and the last. The section's bytes are kept beside the merged.
         .name = "biased",
         .sources = {
+            "strings\nown_b:\n.asciz \"biased\"\n.asciz \"z\"\n.asciz \"abcdef\"\n.data\npointer_b:\n.quad .rodata.str1.1+9\nbegin _start\ncall check_a\n"
+            "lea own_b(%rip),%rdi\nis \"biased\"\nmov pointer_b(%rip),%rdi\nis \"abcdef\"\nfinish\n",
             "strings\n.asciz \"abcdef\"\n.asciz \"biased\"\n.asciz \"z\"\nbegin check_a\nlea .rodata.str1.1(%rip),%rdi\nis \"abcdef\"\n"
             "lea .rodata.str1.1+7(%rip),%rdi\nis \"biased\"\nlea .rodata.str1.1+14(%rip),%rdi\nis \"z\"\nmov .rodata.str1.1@GOTPCREL(%rip),%rdi\nis \"abcdef\"\n"
             "ret\n",
-            "strings\nown_b:\n.asciz \"biased\"\n.asciz \"z\"\n.asciz \"abcdef\"\n.data\npointer_b:\n.quad .rodata.str1.1+9\nbegin _start\ncall check_a\n"
-            "lea own_b(%rip),%rdi\nis \"biased\"\nmov pointer_b(%rip),%rdi\nis \"abcdef\"\nfinish\n",
         },
         .options = { "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" },
         .texts = {
@@ -177,11 +177,12 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // A symbol of two strings, and one at the section's end, which keep the section's bytes; a symbol of the bytes of one.
         .name = "spans",
         .sources = {
-            "strings\n.asciz \"before\"\n.globl pair\n.type pair,@object\npair:\n.asciz \"one\"\n.asciz \"two\"\n.size pair,8\n.globl single\n"
-            ".type single,@object\nsingle:\n.asciz \"three\"\n.size single,6\nend_a:\nbegin check_a\nlea pair(%rip),%rdi\nis \"one\"\nlea pair+4(%rip),%rdi\n"
-            "is \"two\"\nlea single(%rip),%rdi\nis \"three\"\nlea end_a(%rip),%rdi\nsub $6,%rdi\nis \"three\"\nret\n",
             "strings\n.asciz \"two\"\n.asciz \"one\"\n.asciz \"three\"\n.data\npointers_b:\n.quad .rodata.str1.1,.rodata.str1.1+4,.rodata.str1.1+8\nbegin _start\n"
             "call check_a\nmov pointers_b(%rip),%rdi\nis \"two\"\nmov pointers_b+8(%rip),%rdi\nis \"one\"\nmov pointers_b+16(%rip),%rdi\nis \"three\"\nfinish\n",
+            "strings\n.asciz \"before\"\n.globl pair\n.type pair,@object\npair:\n.asciz \"one\"\n.asciz \"two\"\n.size pair,8\n.globl single\n"
+            ".type single,@object\nsingle:\n.asciz \"three\"\n.size single,6\nend_a:\nbegin check_a\nlea pair(%rip),%rdi\nis \"one\"\nlea pair+4(%rip),%rdi\n"
+            "is \"two\"\nlea single(%rip),%rdi\nis \"three\"\nlea end_a(%rip),%rdi\nsub $6,%rdi\nis \"three\"\nlea end_a(%rip),%rdi\nsub $10,%rdi\nis \"two\"\n"
+            "ret\n",
         },
         .options = { "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" },
         .texts = {
@@ -204,19 +205,19 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         // A section with a relocation, one whose last byte isn't a NUL, and one of a __start_ group: as they are.
         .name = "kept",
         .sources = {
-            "strings\n.asciz \"kept\"\n.section .rodata.str1.1.related,\"aMS\",@progbits,1\nrelated:\n.asciz \"kept\"\n.long related-.\n.byte 0\n"
+            ".data\n.globl target_b\ntarget_b:\n.asciz \"target\"\nstrings\nown_b:\n.asciz \"kept\"\n.section group,\"aMS\",@progbits,1\n.asciz \"kept\"\n"
+            "begin _start\ncall check_a\nlea own_b(%rip),%rdi\nis \"kept\"\nlea __start_group(%rip),%rdi\nis \"kept\"\nlea __start_group+5(%rip),%rdi\n"
+            "is \"kept\"\nlea __stop_group(%rip),%rax\nlea __start_group(%rip),%rdi\nsub %rdi,%rax\ncmp $10,%rax\njne failed\nfinish\n",
+            "strings\n.asciz \"kept\"\n.section .rodata.str1.1.related,\"aMS\",@progbits,1\nrelated:\n.asciz \"kept\"\n.long target_b-.\n.byte 0\n"
             ".section .rodata.str1.1.open,\"aMS\",@progbits,1\nopen:\n.asciz \"kept\"\n.ascii \"tail\"\n.section group,\"aMS\",@progbits,1\n.asciz \"kept\"\n"
-            "begin check_a\nlea related(%rip),%rdi\nis \"kept\"\nlea related+5(%rip),%rdi\nmovslq (%rdi),%rax\nadd %rax,%rdi\nis \"kept\"\nlea open(%rip),%rdi\n"
+            "begin check_a\nlea related(%rip),%rdi\nis \"kept\"\nlea related+5(%rip),%rdi\nmovslq (%rdi),%rax\nadd %rax,%rdi\nis \"target\"\nlea open(%rip),%rdi\n"
             "is \"kept\"\ncmpl $0x6c696174,open+5(%rip)\njne failed\nret\n",
-            "strings\nown_b:\n.asciz \"kept\"\n.section group,\"aMS\",@progbits,1\n.asciz \"kept\"\nbegin _start\ncall check_a\nlea own_b(%rip),%rdi\nis \"kept\"\n"
-            "lea __start_group(%rip),%rdi\nis \"kept\"\nlea __start_group+5(%rip),%rdi\nis \"kept\"\nlea __stop_group(%rip),%rax\nlea __start_group(%rip),%rdi\n"
-            "sub %rdi,%rax\ncmp $10,%rax\njne failed\nfinish\n",
         },
         .options = { "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" },
         .texts = {
             {
                 .text = "kept",
-                .count = 4,
+                .count = 5,
             },
         },
         .type = ET_DYN,
