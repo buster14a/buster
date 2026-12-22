@@ -968,6 +968,7 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
     const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     bool ok = wf_run_proc(cc_main, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     uint32_t pairs = 0u;
+    uint32_t gcc_pairs = 0u; // with -DPSABI, what clang does in another way, against gcc
     for (uint32_t set = 0u; set < 4u && ok; set += 1u)
     {
         const bool psabi = (set & 1u) != 0u;
@@ -1001,6 +1002,7 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
                 char* ld[] = { obj[x][0], obj[y][1], main_o, "-o", exe, NULL };
                 ok = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && (!runs || wf_opt_run_to(exe, cfg->tmp_dir, log) == 0);
                 pairs += 1u;
+                gcc_pairs += psabi && (x == 1u || y == 1u) ? 1u : 0u;
                 if (!ok)
                 {
                     fprintf(stderr, "[self] FAIL: opt_exec/wide_abi.c %s%s: side a from %s and side b from %s disagree:\n", arch, psabi ? " -DPSABI" : "",
@@ -1012,9 +1014,9 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] vectors wider than 16 bytes between compilers with AVX (#5849): opt_exec/wide_abi.c, %u pairings of clang, %s and buster-wf-opt "
-               "-O0 and -O2 for x86-64-v3 and x86-64-v4%s PASS\n",
-               pairs, has_gcc ? "gcc" : "no gcc (not installed)", v4_runs ? "" : " (its runs SKIPPED: this CPU has no AVX-512)");
+        printf("  [self] vectors wider than 16 bytes between compilers with AVX (#5849): opt_exec/wide_abi.c, %u pairings of clang, gcc and buster-wf-opt -O0 "
+               "and -O2 for x86-64-v3 and x86-64-v4%s; what clang passes in its own way, %s%u pairings with gcc PASS\n",
+               pairs, v4_runs ? "" : " (its runs SKIPPED: this CPU has no AVX-512)", has_gcc ? "" : "NOT CHECKED against gcc, which isn't installed: ", gcc_pairs);
     }
     return ok;
 }
