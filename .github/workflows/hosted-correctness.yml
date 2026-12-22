@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-26.04
     # On pull requests and merge-queue candidates, 15 minutes: GitHub ends a job whose runner died only at its limit, and
     # 5 minutes later (#5963), and the queue waits for it. The longest passing job took 5.8 minutes (docs/ci.md).
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
     # The runtime artifact service carries assignments and products. Bounded REST reads resolve rerun job identities.
     permissions:
       contents: read
@@ -425,9 +425,12 @@ jobs:
         run: |
           timeout=600
           # A detector makes the commands several times slower, so the command limit leaves room for the slowest on a
-          # loaded runner (the job's limit is longer still).
-          # A candidate's job ends at 15 minutes, so a hung command must fail by name before that (#5963).
-          if [ "$BUSTER_SANITIZER" != none ] && [ "$GITHUB_EVENT_NAME" != merge_group ]; then timeout=7200; fi
+          # loaded runner (the job's limit is longer still). Not where the job ends at 15 minutes (#5963): there a hung
+          # command usually fails by name first, but not in a job that spent over 5 minutes on its draw and its build.
+          case $GITHUB_EVENT_NAME in
+              pull_request | merge_group) ;;
+              *) if [ "$BUSTER_SANITIZER" != none ]; then timeout=7200; fi ;;
+          esac
           # This row's shard of the inventory: the runner deals the commands to the row's shards by the row's own costs
           # (tools/ci/costs/ROW.costs, which tools/ci/costs.c generates from the rows' logs), simulating each shard's
           # schedule on the runner the costs name, the same deal on every shard's runner, so that the row's shards run
@@ -600,7 +603,7 @@ jobs:
     needs: [collect-1]
     if: ${{ !cancelled() && needs.collect-1.result == 'success' && needs.collect-1.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
     permissions:
       contents: read
       actions: read
@@ -642,7 +645,7 @@ jobs:
     needs: [collect-2]
     if: ${{ !cancelled() && needs.collect-2.result == 'success' && needs.collect-2.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
     permissions:
       contents: read
       actions: read
@@ -684,7 +687,7 @@ jobs:
     needs: [collect-3]
     if: ${{ !cancelled() && needs.collect-3.result == 'success' && needs.collect-3.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}
     permissions:
       contents: read
       actions: read

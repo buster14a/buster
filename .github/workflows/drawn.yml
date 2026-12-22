@@ -55,7 +55,7 @@ jobs:
     # Each job's own budget, as its workflow gave it, and 5 minutes for its draw. On pull requests and merge-queue
     # candidates, 15 minutes: GitHub ends a job whose runner died only at its limit, and 5 minutes later (#5963), and the
     # queue waits for it. The longest passing job took 6.3 minutes (docs/ci.md).
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     # The runtime artifact service carries assignments. Bounded REST reads resolve rerun job identities.
     permissions:
       contents: read
@@ -633,7 +633,7 @@ jobs:
     needs: [collect-1]
     if: ${{ !cancelled() && needs.collect-1.result == 'success' && needs.collect-1.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -675,7 +675,7 @@ jobs:
     needs: [collect-2]
     if: ${{ !cancelled() && needs.collect-2.result == 'success' && needs.collect-2.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     permissions:
       contents: read
       actions: read
@@ -717,7 +717,7 @@ jobs:
     needs: [collect-3]
     if: ${{ !cancelled() && needs.collect-3.result == 'success' && needs.collect-3.outputs.count != '0' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || fromJSON('{"regressions":50,"fuzz":50,"wavefront":30}')[inputs.row] }}
     permissions:
       contents: read
       actions: read

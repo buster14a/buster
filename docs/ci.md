@@ -2031,8 +2031,11 @@ builds with clang at `-O0 -g`, like the Wavefront sanitizer driver.)
 On daily and dispatched runs the sanitizer rows' job limit is 360 minutes and
 each command's is 7200 seconds, while the plain rows have a 120-minute job limit
 and a 600-second command limit. On pull requests and merge-queue candidates
-every row has 15 minutes and 600 seconds, so that a hung command fails by name
-before its job's limit (#5963).
+every row has 15 minutes and 600 seconds, so a hung command usually fails by name
+before its job's limit (#5963). That is best effort: the 15 minutes also cover
+the draw's wait, the build and the uploads, so in a job that spent more than 5
+minutes on those the limit comes first and the command goes unnamed.
+`tools/ci/changes.c` checks which events get which limits.
 
 | `BUSTER_SANITIZER` | Checks |
 | --- | --- |

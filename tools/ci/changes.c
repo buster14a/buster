@@ -3877,6 +3877,12 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
     const TextList predicate = changes_predicate_macros(host_isa, "#if ");
     const TextList probe = changes_predicate_macros(probe_source, "#if !(");
     bool valid = predicate.count != 0 && predicate.count == probe.count;
+    // Each draw's job limit and its commands' are the short ones on the same events (#5963).
+    const char* limits_text = text_terminated(row);
+    static const char job_limit[] = "\n    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || (inputs.sanitizer == 'none' && 120 || 360) }}\n";
+    static const char command_limit[] = "\n          case $GITHUB_EVENT_NAME in\n              pull_request | merge_group) ;;\n"
+                                        "              *) if [ \"$BUSTER_SANITIZER\" != none ]; then timeout=7200; fi ;;\n          esac\n";
+    valid = valid && changes_count(limits_text, job_limit) == 4 && changes_count(limits_text, command_limit) == 1;
     for (uint32_t i = 0; valid && i < predicate.count; i += 1)
     {
         valid = text_equal(predicate.items[i], probe.items[i]);
@@ -3991,6 +3997,8 @@ static void changes_test_vector_policy(ChangesTest* test, Text row, Text host_is
         const char* after;
         const char* name;
     } mutants[] = {
+        { 0, " || github.event_name == 'merge_group') && 15 || (inputs", ") && 15 || (inputs", "a candidate's job with the daily limit" },
+        { 0, "              pull_request | merge_group) ;;\n", "              merge_group) ;;\n", "a command limit on other events than its job's" },
         { 1, "defined(__AVX512VNNI__) && ", "defined(__AVX512VNNI__) && defined(__AVX512IFMA__) && ", "a predicate feature the probe lacks" },
         { 1, "defined(__XSAVE__)", "defined(__XSAVE__) && defined(__SHA__)", "a predicate feature at the end the probe lacks" },
         { 3, "defined(__GFNI__) && ", "", "a probe #if without a predicate feature" },
@@ -4106,6 +4114,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         valid = valid && strstr(text, required[i]) != NULL;
     }
     valid = valid && changes_count(text, "\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}\n") == 4;
+    valid = valid && changes_count(text, "\n    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 15 || fromJSON('{\"regressions\":50,\"fuzz\":50,\"wavefront\":30}')[inputs.row] }}\n") == 4;
     const char* script_text = text_terminated(script);
     static const char fuzz_table[] =
         "\n        else if (strcmp(draw_row, \"fuzz\") == 0)\n"
@@ -4424,6 +4433,7 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "          \"$RUNNER_TEMP/parent-objects-bin\" setup\n", "          true\n", "a linker fuzzer that never restores parent objects" },
         { 0, "then runs=100; fi", "then runs=10000; fi", "the override campaign as long as the default" },
         { 0, "    strategy:\n      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}", "    strategy:\n      fail-fast: false", "a candidate's job that doesn't fail fast" },
+        { 0, " || github.event_name == 'merge_group') && 15 || fromJSON", ") && 15 || fromJSON", "a candidate's drawn job with the daily limit" },
         { 0, "      - name: Check the build's regressions\n        if: env.BUSTER_SHARD != '' && inputs.row == 'regressions'", "      - name: Check the build's regressions\n        if: inputs.row == 'regressions'", "a job's step in every redraw" },
         { 0, "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && env.BUSTER_SHARD != '' && inputs.row == 'fuzz'", "      - name: Preserve every campaign's corpus, crash inputs, logs and reports\n        if: always() && inputs.row == 'fuzz'", "a job's upload in every redraw" },
         { 0, "      - name: Check out triggering commit\n        if: env.BUSTER_SHARD != ''\n", "      - name: Check out triggering commit\n", "a redraw's checkout" },
