@@ -70,6 +70,12 @@
 # addr_const.c initializes static objects from address constants that are cast, offset, subtracted, compared or
 # tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
 # engine's not-a-compile-time-constant diagnostic and leave no object (#5577).
+# label_diff.c (#5857) initializes static objects with differences of GNU label addresses, `&&a - &&b`: int, long and
+# unsigned tables, casts, structures, ranges, thread-local objects, later initializers that replace them, differences
+# past 127 and 32767, and more tables in one tile than one function's fix-ups. Every tile target too. label_diff_gnu.c,
+# compiled by wavefront and by gcc, checks what clang refuses: one- and two-byte elements and `+ n` or `- n`. The check
+# below requires no relocation for a difference, a batch's objects to be the cold ones, and refuses a value that does
+# not fit its element, an address in a narrow one and every other expression over labels.
 # narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
 # convert their operand to the cast type before the object's, integer or floating (#5449).
 # bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
@@ -321,6 +327,7 @@ init_addr
 init_arith
 init_string
 kr_call
+label_diff
 lazy_member
 line
 line_marker
@@ -424,6 +431,7 @@ init_addr
 init_arith
 init_string
 kr_call
+label_diff
 lazy_member
 line
 line_marker
@@ -1376,6 +1384,92 @@ if command -v gcc > /dev/null 2>&1; then
         diff "$out/float128_gnu-gcc.txt" "$out/float128_gnu-wf.txt" | head -20 || true
         bad=$((bad + 1))
     fi
+fi
+# GNU label differences (#5857), described at the top.
+if command -v gcc > /dev/null 2>&1; then
+    if ! gcc -w "$here/label_diff_gnu.c" -o "$out/label_diff_gnu-gcc" ||
+        ! "$out/label_diff_gnu-gcc" > "$out/label_diff_gnu-gcc.txt"; then
+        echo "label_diff_gnu: the gcc build or run failed"
+        bad=$((bad + 1))
+    elif ! "$cc" -c -w "$here/label_diff_gnu.c" -o "$out/label_diff_gnu-wf.o" ||
+        ! gcc "$out/label_diff_gnu-wf.o" -o "$out/label_diff_gnu-wf" ||
+        ! "$out/label_diff_gnu-wf" > "$out/label_diff_gnu-wf.txt"; then
+        echo "label_diff_gnu: the wavefront build or run failed"
+        bad=$((bad + 1))
+    elif ! cmp -s "$out/label_diff_gnu-gcc.txt" "$out/label_diff_gnu-wf.txt"; then
+        echo "label_diff_gnu: values differ from gcc's (gcc <, wavefront >):"
+        diff "$out/label_diff_gnu-gcc.txt" "$out/label_diff_gnu-wf.txt" | head -20 || true
+        bad=$((bad + 1))
+    fi
+fi
+ldiff="$out/label_diff"
+mkdir -p "$ldiff/cold" "$ldiff/batch"
+printf 'int f(int x) { static const int t[] = { &&a - &&b, &&b - &&a }; static const short s[] = { &&b - &&a }; static const long w = &&b - &&a; goto *(&&a + t[x]); a: x += 3; b: return x + s[0] - (int)w; }\n' > "$ldiff/ld_norel.c"
+printf 'int g(int x) { static const void *const t[] = { &&a, &&b }; static const char d = &&b - &&a; goto *t[x]; a: x += d; b: return x; }\n' > "$ldiff/ld_mix.c"
+cp "$here/label_diff.c" "$here/label_diff_gnu.c" "$ldiff/"
+if ! (cd "$ldiff/batch" && "$inl_cc" -c -w ../ld_norel.c ../label_diff.c ../ld_mix.c ../label_diff_gnu.c); then
+    echo "label_diff: the batch compile failed"
+    bad=$((bad + 1))
+fi
+for tu in ld_norel label_diff ld_mix label_diff_gnu; do
+    if ! (cd "$ldiff/cold" && "$inl_cc" -c -w "../$tu.c") || ! cmp -s "$ldiff/cold/$tu.o" "$ldiff/batch/$tu.o"; then
+        echo "label_diff: $tu.o from a batch differs from its cold compile"
+        bad=$((bad + 1))
+    fi
+done
+if readelf -SW "$ldiff/cold/ld_norel.o" | grep -q '\.rela\.data' ||
+   [ "$(readelf -rW "$ldiff/cold/ld_mix.o" | grep -c R_X86_64_64)" != 2 ]; then
+    echo "label_diff: a label difference has a relocation, or an address lacks one"
+    bad=$((bad + 1))
+fi
+while IFS='|' read -r msg decl; do
+    printf '#define P v = v * 33u + (v >> 7); v ^= v << 5;\n#define P8 P P P P P P P P\n#define P64 P8 P8 P8 P8 P8 P8 P8 P8\n#define P512 P64 P64 P64 P64 P64 P64 P64 P64\nunsigned f(unsigned v) { %s; if (v > 9) goto *(void *)(long)v; a: P8 b: P512 P512 c: return v + sizeof t; }\n' "$decl" > "$ldiff/refuse.c"
+    rm -f "$ldiff/refuse.o"
+    status=0
+    "$cc" -c -w "$ldiff/refuse.c" -o "$ldiff/refuse.o" > "$ldiff/refuse.txt" 2>&1 || status=$?
+    if [ -z "$msg" ]; then
+        if [ "$status" -ne 0 ]; then echo "label_diff: a valid initializer is refused: $decl"; cat "$ldiff/refuse.txt"; bad=$((bad + 1)); fi
+    elif [ "$status" -eq 0 ] || [ -e "$ldiff/refuse.o" ] || ! grep -qF -- "$msg" "$ldiff/refuse.txt"; then
+        echo "label_diff: not refused with \"$msg\" and no object (exit $status): $decl"
+        cat "$ldiff/refuse.txt"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+|static const int t[] = { &&c - &&a, &&a - &&c }
+|static const short t[] = { &&b - &&a, &&a - &&b }
+does not fit its initializer element|static const short t[] = { &&c - &&a }
+does not fit its initializer element|static const short t[] = { &&a - &&c }
+does not fit its initializer element|static const unsigned short t[] = { &&a - &&b }
+does not fit its initializer element|static const unsigned t[] = { &&a - &&b }
+does not fit its initializer element|static const signed char t[] = { &&b - &&a }
+does not fit its initializer element|static const char t[] = { 0, &&a - &&a + 128 }
+does not fit its initializer element|static const long t[] = { (short)(&&c - &&a) }
+does not fit its initializer element|static const int t[] = { &&b - &&a + 0x7fffffff }
+does not fit its initializer element|static const long t[] = { &&b - &&a + 0x7fffffffffffffff }
+|static const signed char t[] = { &&b - &&b + 127, &&b - &&b - 128 }
+narrower than a pointer|static const int t[] = { &&a }
+narrower than a pointer|static const int t[] = { (int)&&a }
+narrower than a pointer|static const short t[] = { &&a + 1 }
+unexpected token|static const void *const t[] = { &&a 5 }
+unexpected token|static const int t[] = { &&a - &&b 5 }
+unsupported operation|static const long t[] = { &&a + &&b }
+unsupported operation|static const long t[] = { &&a - &&b - &&c }
+unsupported operation|static const long t[] = { 1 - (&&a - &&b) }
+unsupported operation|static const int t[] = { (&&a - &&b) / 4 }
+unsupported operation|static const int t[] = { (&&a - &&b) * 2 }
+unsupported operation|static const int t[] = { &&a - &&b > 0 }
+unsupported operation|static const int t[] = { (int *)&&a - (int *)&&b }
+it tests a difference|static const int t[] = { (&&a - &&b) ? 1 : 2 }
+needs an integer element|static const _Bool t[] = { &&a - &&b }
+needs an integer element|static const struct { int x : 20; } t[] = { &&a - &&b }
+needs an integer element|static void *const t[] = { &&a - &&b }
+floating object|static const double t[] = { &&a - &&b }
+use of undeclared label 'nowhere'|static const int t[] = { &&a - &&nowhere }
+UNITS
+printf 'int f(void) { a: return 0; }\nint t[] = { &&a - &&a };\n' > "$ldiff/file.c"
+if "$cc" -c -w "$ldiff/file.c" -o "$ldiff/file.o" > "$ldiff/file.txt" 2>&1 || ! grep -q 'outside of a function body' "$ldiff/file.txt"; then
+    echo "label_diff: a file-scope label address is not refused"
+    bad=$((bad + 1))
 fi
 # There is no complex binary128 type (#5600): a mix of __float128 and a complex operand, in a function's expression
 # or folded in a static initializer (separate paths), a binary128 imaginary constant and _Complex __float128 must fail

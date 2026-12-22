@@ -678,6 +678,22 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     symbols) fails the unit with `initializer element is not a compile-time constant`, as clang does; `check.sh`
     keeps nine such refusals. An integer initializer it folds is stored the same way; one it cannot fold without an
     address (a floating operand) goes to the integer and floating paths, and `f` or `&x` alone skip the descent.
+  - `label_diff.c` and `label_diff_gnu.c` ([#5857](https://github.com/buster14a/buster/issues/5857)): GNU label
+    addresses in static initializers. `&&a` is an `R_X86_64_64` relocation, as before, now with `+ n` or `- n` too;
+    `&&a - &&b` is a constant of the element's width (1, 2, 4 or 8 bytes) with no relocation. Both go through
+    `wf_eval_global_addr_cold`, so parentheses, casts and constant conditionals work around them. A
+    `WfLabelDataFixup` holds the two labels, the added constant and the range of differences that the element and
+    every cast can hold, and `wf_label_data_resolve_cold` writes the value when the tile's labels have offsets. A
+    value outside the range fails the unit (`does not fit its initializer element`), including a negative one in an
+    unsigned element under 8 bytes, which clang and gcc wrap; `unsigned long` keeps its bits. An address in an
+    element narrower than 8 bytes, a label at file scope, a token left over and any other operation on a label or a
+    difference (`/`, `*`, a comparison, a truth test, a floating, `_Bool`, bit-field or pointer element) fail with a
+    diagnostic. A later initializer that replaces a waiting element drops its fix-up (`wf_label_data_drop_cold`). The
+    table holds 1,024 elements a function and an element past it fails the unit; functions of one tile used to share
+    it, so 20 functions with 100 labels each failed. `label_diff.c` is compared with clang, also at every tile
+    target; `label_diff_gnu.c` holds what clang refuses (one- and two-byte elements, `+ n`) and is compared with
+    gcc's build. `check.sh` also checks the relocations, a batch's objects against cold ones, and each refusal. B1
+    refuses a static initializer that computes with labels (`wf_opt_b1_test`'s `label_diff_refusal`).
   - `array_typedef_ptr.c` ([#5589](https://github.com/buster14a/buster/issues/5589)): `T*` where `T` is an array
     typedef points to the whole array, as `elem (*)[N]` does: `sizeof *p`, its stride, `*p` decaying, a row pointer
     `r[i][j]`, a `va_list*` helper, `va_start(*p, n)` on a heap `va_list` and `longjmp(*j, v)` through a `jmp_buf*`.

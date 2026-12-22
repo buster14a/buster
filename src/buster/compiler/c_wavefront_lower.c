@@ -20699,6 +20699,10 @@ static bool wf_expr_has_float_cold(WfEngine* eng, uint32_t p, uint32_t end)
 // An integer keeps the class wf_const_class() gives its type. Arithmetic on integers without a symbol is
 // wf_const_binop_typed_cold's; an address may be offset, cast to a pointer or a 64-bit integer, subtracted from an
 // address in the same symbol, compared with one or with a null pointer, and tested for truth.
+// A GNU `&&label` is a void pointer whose sym is BUSTER_WF_AC_SYM_LABEL plus the label (#5857). The difference of two is
+// an integer with a nonzero sub, the symbol subtracted: it takes an integer constant added or subtracted and casts to
+// integer types, and lo and hi bound the label difference for which each cast keeps the value.
+#define BUSTER_WF_AC_SYM_LABEL UINT32_C(0x40000000)
 enum
 {
     WF_AC_INT = 0,
@@ -20710,7 +20714,10 @@ typedef struct WfAcVal
 {
     int64_t v;
     uint32_t sym;
+    uint32_t sub;
     uint32_t ty;
+    int32_t lo;
+    int32_t hi;
     uint8_t kind;
     uint8_t cls;
     bool is_fn;
@@ -20804,10 +20811,38 @@ static WfAcVal wf_ac_rvalue_cold(WfAcCtx* c, WfAcVal x)
     return r;
 }
 
-// Whether an rvalue is nonzero: the address of an object or function never is null.
-static inline bool wf_ac_truth(WfAcVal x)
+// Whether an rvalue is nonzero: the address of an object, function or label never is null.
+BUSTER_WF_COLD
+static bool wf_ac_truth_cold(WfAcCtx* c, WfAcVal x)
 {
+    if (x.sub != 0u)
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: it tests a difference of two label addresses");
+    }
     return x.sym != 0u || x.v != 0;
+}
+
+// Narrows the label differences x allows to those for which x has a value of the integer type ty, whose conversion
+// then keeps it. `unsigned long` keeps a negative value's bits.
+BUSTER_WF_COLD
+static WfAcVal wf_ac_diff_fit_cold(WfAcVal x, uint32_t ty)
+{
+    WfAcVal r = x;
+    const uint32_t size = ty & BUSTER_WF_TY_SIZE_MASK;
+    const bool is_unsigned = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    if (size < 3u || !is_unsigned)
+    {
+        const uint32_t bits = (UINT32_C(8) << size) - (is_unsigned ? 0u : 1u);
+        const __int128 top = ((__int128)1 << bits) - 1;
+        const __int128 lo = (is_unsigned ? 0 : -top - 1) - (__int128)x.v;
+        const __int128 hi = top - (__int128)x.v;
+        // No label difference reaches INT32_MIN or INT32_MAX: an empty range stays empty when clamped to them.
+        const int32_t lo32 = lo < INT32_MIN ? INT32_MIN : (lo > INT32_MAX ? INT32_MAX : (int32_t)lo);
+        const int32_t hi32 = hi < INT32_MIN ? INT32_MIN : (hi > INT32_MAX ? INT32_MAX : (int32_t)hi);
+        r.lo = lo32 > x.lo ? lo32 : x.lo;
+        r.hi = hi32 < x.hi ? hi32 : x.hi;
+    }
+    return r;
 }
 
 // The integer v converted to the integer type cty (C17 6.3.1.2, 6.3.1.3); *out_cls receives the class.
@@ -20841,7 +20876,19 @@ static WfAcVal wf_ac_cast_cold(WfAcCtx* c, WfAcVal x, uint32_t cty0)
     const bool is_ptr = (cty & BUSTER_WF_TY_PTR_MASK) != 0u && (cty & BUSTER_WF_TY_ARRAY) == 0u;
     const bool is_int = (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID |
                                 BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u;
-    if (is_ptr)
+    if (x.sub != 0u)
+    {
+        if (is_int && !wf_ty_is_bool(cty))
+        {
+            r = wf_ac_diff_fit_cold(x, cty);
+            r.cls = (uint8_t)wf_const_class(cty);
+        }
+        else
+        {
+            wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unsupported cast of a difference of two label addresses");
+        }
+    }
+    else if (is_ptr)
     {
         c->saw_addr = true;
         r.kind = WF_AC_PTR;
@@ -20882,7 +20929,21 @@ static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l
     const bool lp = wf_ac_is_plain_int(l);
     const bool rp = wf_ac_is_plain_int(r);
     const bool cmp = bk >= WF_TOK_EQ && bk <= WF_TOK_GE;
-    if (lp && rp)
+    const bool diff = (l.sub | r.sub) != 0u;
+    const bool labels = !diff && ((l.sym & r.sym) >> 30) == 1u;
+    if (diff && !((bk == WF_TOK_PLUS && (lp || rp)) || (bk == WF_TOK_MINUS && rp)))
+    {
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: unsupported operation on a difference of two label addresses");
+    }
+    else if (labels && bk == WF_TOK_MINUS && l.kind == r.kind && (l.kind == WF_AC_INT || (wf_ac_scale_cold(eng, l.ty) == 1 && wf_ac_scale_cold(eng, r.ty) == 1)))
+    {
+        res = wf_ac_int((int64_t)((uint64_t)l.v - (uint64_t)r.v), l.kind == WF_AC_INT ? wf_const_common(l.cls, r.cls) : 2u);
+        res.sym = l.sym;
+        res.sub = r.sym;
+        res.lo = INT32_MIN;
+        res.hi = INT32_MAX;
+    }
+    else if (lp && rp)
     {
         uint32_t vty = r.cls;
         const int64_t v = wf_const_binop_typed_cold(bk, l.v, l.cls, r.v, &vty);
@@ -20890,7 +20951,7 @@ static WfAcVal wf_ac_binop_cold(WfEngine* eng, WfAcCtx* c, uint8_t bk, WfAcVal l
     }
     else if (bk == WF_TOK_LAND || bk == WF_TOK_LOR)
     {
-        const bool b = bk == WF_TOK_LAND ? (wf_ac_truth(l) && wf_ac_truth(r)) : (wf_ac_truth(l) || wf_ac_truth(r));
+        const bool b = bk == WF_TOK_LAND ? (wf_ac_truth_cold(c, l) && wf_ac_truth_cold(c, r)) : (wf_ac_truth_cold(c, l) || wf_ac_truth_cold(c, r));
         res = wf_ac_int(b ? 1 : 0, 0u);
     }
     else if (bk == WF_TOK_PLUS && l.kind == WF_AC_PTR && rp)
@@ -21284,7 +21345,7 @@ static void wf_ac_reduce_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s)
             const WfAcVal v = wf_ac_rvalue_cold(c, x);
             if (op.kind == WF_AC_OP_LNOT)
             {
-                r = wf_ac_int(wf_ac_truth(v) ? 0 : 1, 0u);
+                r = wf_ac_int(wf_ac_truth_cold(c, v) ? 0 : 1, 0u);
             }
             else if (!wf_ac_is_plain_int(v))
             {
@@ -21317,7 +21378,26 @@ static void wf_ac_reduce_above_cold(WfEngine* eng, WfAcCtx* c, WfAcStacks* s, ui
     }
 }
 
-// The primary expression at the cursor, an operand: a literal, an identifier, `"..."[i]`, sizeof, _Alignof or
+// The address of the label `id`, `&&id`, which only a function has (#5857).
+BUSTER_WF_COLD
+static WfAcVal wf_ac_label_cold(WfEngine* eng, WfAcCtx* c, uint32_t id)
+{
+    WfAcVal r = wf_ac_int(0, 0u);
+    c->saw_addr = true;
+    if (eng->local_scope_depth != 0u)
+    {
+        r.kind = WF_AC_PTR;
+        r.sym = BUSTER_WF_AC_SYM_LABEL | wf_get_goto_label_cold(eng, id);
+        r.ty = wf_ty_ptr(wf_ty_void(), 0u);
+    }
+    else
+    {
+        wf_ac_syntax_cold(c, "use of address-of-label extension outside of a function body");
+    }
+    return r;
+}
+
+// The primary expression at the cursor, an operand: a literal, an identifier, `&&label`, `"..."[i]`, sizeof, _Alignof or
 // __builtin_offsetof. Anything else (a floating literal, for one) is unsupported, and the callers' other paths take it.
 BUSTER_WF_COLD
 static WfAcVal wf_ac_primary_cold(WfEngine* eng, WfAcCtx* c)
@@ -21341,6 +21421,11 @@ static WfAcVal wf_ac_primary_cold(WfEngine* eng, WfAcCtx* c)
     {
         x = wf_ac_ident_cold(eng, c, datas[c->p]);
         c->p += 1u;
+    }
+    else if (k == WF_TOK_LAND && c->p + 1u < c->limit && kinds[c->p + 1u] == WF_TOK_IDENT)
+    {
+        x = wf_ac_label_cold(eng, c, datas[c->p + 1u]);
+        c->p += 2u;
     }
     else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
     {
@@ -21528,7 +21613,7 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
             bool skip = false;
             if ((k == WF_TOK_LAND || k == WF_TOK_LOR) && s.vsp > 0u)
             {
-                const bool left = wf_ac_truth(wf_ac_rvalue_cold(c, s.vals[s.vsp - 1u]));
+                const bool left = wf_ac_truth_cold(c, wf_ac_rvalue_cold(c, s.vals[s.vsp - 1u]));
                 skip = k == WF_TOK_LAND ? !left : left;
             }
             wf_ac_push_op_cold(c, &s, k, 0u, prec, skip);
@@ -21538,7 +21623,7 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
         else if (k == WF_TOK_QUESTION)
         {
             wf_ac_reduce_above_cold(eng, c, &s, BUSTER_WF_AC_PREC_TERN);
-            const bool take = s.vsp > 0u && wf_ac_truth(wf_ac_rvalue_cold(c, s.vals[s.vsp - 1u]));
+            const bool take = s.vsp > 0u && wf_ac_truth_cold(c, wf_ac_rvalue_cold(c, s.vals[s.vsp - 1u]));
             wf_ac_push_op_cold(c, &s, WF_AC_OP_QUESTION, take ? 1u : 0u, BUSTER_WF_AC_PREC_TERN, !take);
             c->p += 1u;
             expect = true;
@@ -21581,6 +21666,52 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
     return s.vsp > 0u ? s.vals[s.vsp - 1u] : wf_ac_int(0, 0u);
 }
 
+// Stores the value r, which names a label, in the object of type ty at data_off once the labels have offsets (#5857):
+// an address by a relocation, whose addend the fix-up completes, and a difference of two by the fix-up alone. Until
+// then the difference's bytes are nonzero, so that a thread-local object holding it isn't taken for a zero one.
+BUSTER_WF_COLD
+static void wf_store_label_value_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, WfAcVal r)
+{
+    const bool is_diff = r.sub != 0u;
+    const bool is_int = (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY |
+                               BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == 0u && !wf_ty_is_bool(ty);
+    const WfAcVal v = is_diff && is_int ? wf_ac_diff_fit_cold(r, ty) : r;
+    WfLabelDataFixup lf = {
+        .add = v.v,
+        .data_off = data_off,
+        .data_reloc_idx = UINT32_MAX,
+        .min = v.lo,
+        .max = v.hi,
+        .label_a = (uint16_t)v.sym,
+        .label_b = (uint16_t)(is_diff ? v.sub : v.sym),
+        .width = is_diff ? (uint8_t)(1u << (ty & BUSTER_WF_TY_SIZE_MASK)) : 8u,
+        .is_tls = eng->data_sec == eng->tdata,
+    };
+    if (is_diff && !is_int)
+    {
+        wf_fail_cold(eng, "initializer element is not a compile-time constant: a difference of two label addresses needs an integer element");
+    }
+    else if (data_off + lf.width > eng->data_cap)
+    {
+        wf_fail_cold(eng, "data section capacity exceeded");
+    }
+    else
+    {
+        if (is_diff)
+        {
+            wf_store_global_int_inline(eng, data_off, ty, -1);
+        }
+        else
+        {
+            lf.data_reloc_idx = wf_add_data_reloc_cold(eng, data_off, UINT32_C(0x80000001), 0, R_X86_64_64);
+        }
+        if (!eng->failed)
+        {
+            wf_label_data_add_cold(eng, lf);
+        }
+    }
+}
+
 // Evaluates the initializer at saved_p for an object of type target_ty at data_off when it involves an address
 // (#5577): it names an object or function, takes an address with `&` or casts to a pointer type. Stores an integer,
 // a 64-bit relocation, or a _Bool's 1, and returns true; an address expression it cannot fold fails the unit. An
@@ -21605,13 +21736,19 @@ static bool wf_eval_global_addr_cold(
         .saw_addr = false,
         .bad = false,
     };
-    // `f` and `&x` alone, most of the address initializers in tables, skip the descent.
+    // `f`, `&x` and `&&label` alone, most of the address initializers in tables, skip the descent.
     const bool amp = saved_p < limit && kinds[saved_p] == WF_TOK_AMP;
-    const uint32_t q = saved_p + (amp ? 1u : 0u);
+    const bool land = saved_p < limit && kinds[saved_p] == WF_TOK_LAND;
+    const uint32_t q = saved_p + (amp || land ? 1u : 0u);
     const uint8_t after = q + 1u < limit ? kinds[q + 1u] : WF_TOK_SEMI;
     const bool lone = q < limit && kinds[q] == WF_TOK_IDENT && (after == WF_TOK_COMMA || after == WF_TOK_RBRACE || after == WF_TOK_SEMI);
     WfAcVal r;
-    if (lone)
+    if (lone && land)
+    {
+        r = wf_ac_label_cold(eng, &c, eng->tile->data[q]);
+        c.p = q + 1u;
+    }
+    else if (lone)
     {
         const WfAcVal x = wf_ac_ident_cold(eng, &c, eng->tile->data[q]);
         c.p = q + 1u;
@@ -21641,6 +21778,10 @@ static bool wf_eval_global_addr_cold(
         {
             wf_store_global_int_inline(eng, data_off, target_ty, r.v);
         }
+        else if (r.sub != 0u)
+        {
+            wf_store_label_value_cold(eng, data_off, wf_ty_strip_atomic(target_ty), r);
+        }
         else if (wf_ty_is_bool(target_ty))
         {
             wf_store_global_int_inline(eng, data_off, target_ty, 1);
@@ -21652,6 +21793,10 @@ static bool wf_eval_global_addr_cold(
         else if (r.v < INT32_MIN || r.v > INT32_MAX)
         {
             wf_fail_cold(eng, "initializer element is not a compile-time constant: an address offset outside 32 bits");
+        }
+        else if ((r.sym >> 30) == 1u)
+        {
+            wf_store_label_value_cold(eng, data_off, target_ty, r);
         }
         else
         {
@@ -21870,35 +22015,18 @@ static bool wf_eval_global_scalar_cold(
         }
         else
         {
-            // 1b. GNU label-as-value (`&&label` inside static local initializer) -> R_X86_64_64 to .text + label_off!
-            if (p + 1u < limit && kinds[p] == WF_TOK_LAND && kinds[p + 1u] == WF_TOK_IDENT)
+            // 1b. GNU label-as-value (`&&label`, `&&a - &&b`) is evaluated with the addresses below; a floating object
+            // takes neither.
+            const bool is_flt = wf_ty_is_float(target_ty) || wf_ty_is_ldouble(target_ty) || wf_ty_is_complex(eng, target_ty);
+            if (is_flt && p + 1u < limit && kinds[p] == WF_TOK_LAND && kinds[p + 1u] == WF_TOK_IDENT)
             {
-                const uint32_t lbl = wf_get_goto_label_cold(eng, datas[p + 1u]);
-                p += 2u;
-                const uint32_t ridx = wf_add_data_reloc_cold(eng, data_off, UINT32_C(0x80000001), 0, R_X86_64_64);
-                if (ridx < BUSTER_WF_MAX_DATA_RELOCS && eng->label_data_fixup_count < BUSTER_WF_MAX_LABEL_DATA_FIXUPS)
-                {
-                    eng->label_data_fixups[eng->label_data_fixup_count++] = (WfLabelDataFixup){
-                        .data_reloc_idx = ridx,
-                        .label_id = lbl,
-                    };
-                }
-                else if (ridx < BUSTER_WF_MAX_DATA_RELOCS)
-                {
-                    wf_fail_cold(eng, "label data fixup table capacity exceeded");
-                }
-                while (open_parens > 0u && p < limit && kinds[p] == WF_TOK_RPAREN)
-                {
-                    open_parens -= 1u;
-                    p += 1u;
-                }
-                *pos_io = p;
+                wf_fail_cold(eng, "initializer element is not a compile-time constant: a label address in a floating object");
             }
             else
             {
                 // 2. An initializer involving an address: an address constant, or an integer computed from addresses,
                 // evaluated whole (#5577).
-                done = !wf_ty_is_float(target_ty) && !wf_ty_is_ldouble(target_ty) && !wf_ty_is_complex(eng, target_ty) &&
+                done = !is_flt &&
                        wf_eval_global_addr_cold(eng, data_off, target_ty, saved_p, limit, pos_io, NULL, 0u);
                 // 2b. A symbol address the evaluator declined (`&sym`, `func`, `global_arr + n`) -> R_X86_64_64 reloc!
                 bool is_addr = false;
@@ -24245,6 +24373,10 @@ static void wf_init_global_raw_bytes_cold(
                         written = start_rel;
                     }
                 }
+                if (BUSTER_UNLIKELY(wf_label_data_ahead(eng, base_off + fr->idx * stride)))
+                {
+                    wf_label_data_drop_cold(eng, base_off + fr->idx * stride, chunk * stride);
+                }
                 wf_store_raw_bytes_scalar_array(eng->data_sec + base_off + fr->idx * stride, stride, rsrc + bi, chunk);
                 fr->idx += chunk;
                 bi += chunk;
@@ -24297,6 +24429,10 @@ static void wf_init_global_raw_bytes_cold(
             continue;
         }
         const uint32_t bv = (uint32_t)rsrc[bi++];
+        if (BUSTER_UNLIKELY(wf_label_data_ahead(eng, toff)))
+        {
+            wf_label_data_drop_cold(eng, toff, wf_type_byte_size(eng, tty));
+        }
         if (root_unbounded)
         {
             const uint32_t tsz = wf_type_byte_size(eng, tty);
@@ -25609,7 +25745,9 @@ static uint32_t wf_init_global_step_cold(
         }
         else if (fr->is_array)
         {
-            if (kinds[p] == WF_TOK_INT && p + 1u < stop_at && kinds[p + 1u] == WF_TOK_COMMA)
+            // The bursts below write without looking for elements that wait for their labels.
+            const bool burst_ok = !wf_label_data_ahead(eng, (uint32_t)fr->base_off + fr->idx * fr->stride);
+            if (burst_ok && kinds[p] == WF_TOK_INT && p + 1u < stop_at && kinds[p + 1u] == WF_TOK_COMMA)
             {
                 const uint32_t np = wf_init_flat_int_array_avx512(eng, fr, data_off, root_unbounded, &written, p, stop_at);
                 if (np != p)
@@ -25618,7 +25756,7 @@ static uint32_t wf_init_global_step_cold(
                     continue;
                 }
             }
-            if (kinds[p] == WF_TOK_LBRACE &&
+            if (burst_ok && kinds[p] == WF_TOK_LBRACE &&
                 (fr->elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT &&
                 (fr->count == 0u || fr->idx + 3u < fr->count) && p + 3u <= limit)
             {
@@ -25635,7 +25773,7 @@ static uint32_t wf_init_global_step_cold(
                     }
                 }
             }
-            if (kinds[p] == WF_TOK_LBRACE && p + 4u <= limit && kinds[p + 1u] == WF_TOK_LBRACE &&
+            if (burst_ok && kinds[p] == WF_TOK_LBRACE && p + 4u <= limit && kinds[p + 1u] == WF_TOK_LBRACE &&
                 (fr->elem_ty & BUSTER_WF_TY_ARRAY) != 0u &&
                 (fr->count == 0u || fr->idx + 3u < fr->count))
             {
@@ -25657,7 +25795,7 @@ static uint32_t wf_init_global_step_cold(
                 // Tight inner scalar-field burst for flat struct initializers (e.g. generated instruction/descriptor tables):
                 const uint32_t st_base = (uint32_t)fr->base_off;
                 const bool st_zeroed = !root_unbounded || (sp > 1u && (st_base - data_off) + fr->stride <= written);
-                if (BUSTER_LIKELY(st_zeroed && kinds[p] != WF_TOK_AMP))
+                if (BUSTER_LIKELY(st_zeroed && kinds[p] != WF_TOK_AMP && !wf_label_data_ahead(eng, st_base + eng->struct_fields[fr->cur_fi].byte_off)))
                 {
                     WfInitFrame* const parent_arr =
                         (sp >= 2u && fr->has_brace && fr->trailing_rparen == 0u &&
@@ -25757,6 +25895,13 @@ static uint32_t wf_init_global_step_cold(
                     wf_fail_cold(eng, "data section capacity exceeded");
                 }
             }
+        }
+
+        // What this element replaces no longer waits for its labels. An aggregate without braces replaces only the
+        // members that then follow.
+        if (BUSTER_UNLIKELY(wf_label_data_ahead(eng, target_off)) && (kinds[p] == WF_TOK_LBRACE || kinds[p] == WF_TOK_STR || !(t_is_arr || t_is_st)))
+        {
+            wf_label_data_drop_cold(eng, target_off, (range_cnt - 1u) * range_stride + wf_type_byte_size(eng, target_ty));
         }
 
         if (BUSTER_LIKELY(!burst_scalar_failed && !t_is_arr && !t_is_st && range_cnt == 1u &&
@@ -29662,8 +29807,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     if (BUSTER_UNLIKELY(body_len > 4096u ||
                          eng->label_count + 256u >= BUSTER_WF_MAX_LABELS ||
                          eng->patch_count + 512u >= BUSTER_WF_MAX_PATCHES ||
-                         eng->fn_fixup_count >= BUSTER_WF_MAX_FN_FIXUPS))
+                         eng->fn_fixup_count >= BUSTER_WF_MAX_FN_FIXUPS ||
+                         eng->label_data_fixup_count != 0u))
     {
+        // An earlier function's label tables go out here, so that each function has the whole fix-up table.
         wf_flush_and_patch_tile(eng);
     }
     else if (BUSTER_UNLIKELY(eng->mop_count >= BUSTER_WF_MOP_FLUSH_AT))
