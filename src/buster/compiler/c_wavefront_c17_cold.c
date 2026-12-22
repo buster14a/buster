@@ -4997,8 +4997,8 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, ap_reg, 0u, 0u, 8));
             if (al >= 16u)
             {
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RI, 3u, WF_REG_R11, 0u, 0u, 0u, 15));
-                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 3u, WF_REG_R11, 0u, 0u, 0u, -16));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RI, 3u, WF_REG_R11, 0u, 0u, 0u, (int32_t)al - 1));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 3u, WF_REG_R11, 0u, 0u, 0u, -(int32_t)al));
             }
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RI, 3u, WF_REG_R11, 0u, 0u, 0u, ovf_step));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, ap_reg, 0u, 0u, 8));
@@ -7643,8 +7643,8 @@ static WfVal wf_call_full_cast_arg_cold(
 BUSTER_WF_COLD_OZ
 static void wf_call_full_struct_arg_cold(
     WfEngine* eng, WfVal av, uint32_t aty, bool reuse_stack, uint32_t a,
-    uint32_t* io_n_gp, uint32_t* io_n_fp, uint32_t* io_stack_qwords,
-    int32_t* arg_slots, uint32_t* arg_tys, uint32_t* arg_szs, uint8_t* arg_cls, uint8_t* arg_loc, uint8_t* arg_st_cls)
+    uint32_t* io_n_gp, uint32_t* io_n_fp, uint32_t* io_stack_qwords, uint32_t* io_stack_align,
+    int32_t* arg_slots, uint32_t* arg_tys, uint32_t* arg_szs, uint8_t* arg_cls, uint32_t* arg_loc, uint8_t* arg_st_cls)
 {
     uint32_t ssz = 0u;
     const uint32_t scls = wf_sysv_struct_info_cold(eng, aty, &ssz);
@@ -7671,24 +7671,26 @@ static void wf_call_full_struct_arg_cold(
         {
             *io_stack_qwords = (*io_stack_qwords + 1u) & ~1u;
             arg_cls[a] = 3u;
-            arg_loc[a] = (uint8_t)*io_stack_qwords;
+            arg_loc[a] = *io_stack_qwords;
             *io_stack_qwords += 2u;
         }
         else if (wf_sysv_assign_struct_regs(scls, io_n_gp, io_n_fp, &gp0, &fp0))
         {
             arg_cls[a] = 1u;
             arg_st_cls[a] = (uint8_t)scls;
-            arg_loc[a] = (uint8_t)((gp0 & 7u) | ((fp0 & 7u) << 4));
+            arg_loc[a] = (gp0 & 7u) | ((uint32_t)(fp0 & 7u) << 4);
         }
         else
         {
             const uint32_t qws = (ssz + 7u) >> 3;
-            if (wf_type_align(eng, aty) >= 16u)
+            const uint32_t al = wf_type_align(eng, aty);
+            if (al >= 16u)
             {
-                *io_stack_qwords = (*io_stack_qwords + 1u) & ~1u;
+                *io_stack_qwords = (*io_stack_qwords + al / 8u - 1u) & ~(al / 8u - 1u);
+                *io_stack_align = al > *io_stack_align ? al : *io_stack_align;
             }
             arg_cls[a] = 3u;
-            arg_loc[a] = (uint8_t)*io_stack_qwords;
+            arg_loc[a] = *io_stack_qwords;
             *io_stack_qwords += (qws > 0u ? qws : 1u);
         }
     }
@@ -7781,13 +7783,35 @@ static uint32_t wf_call_scan_args_slow_cold(
     return nargs;
 }
 
+// Makes room for a call's stack_bytes of stack arguments when one is aligned to more than 16 bytes (#6029), at a multiple
+// of stack_align, and returns the slot that keeps the stack pointer for after the call. The frame keeps only 16.
+BUSTER_WF_PRESERVE_COLD
+static int32_t wf_call_align_stack_cold(WfEngine* eng, uint32_t stack_bytes, uint32_t stack_align)
+{
+    eng->fn_next_slot -= 8;
+    const int32_t slot = eng->fn_next_slot;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RSP, WF_REG_RBP, 0u, 0u, slot));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RI, 3u, WF_REG_RSP, 0u, 0u, 0u, (int32_t)stack_bytes));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 3u, WF_REG_RSP, 0u, 0u, 0u, -(int32_t)stack_align));
+    return slot;
+}
+
+// Returns the slot of wf_call_align_stack_cold, or 0 when the arguments need no more than the frame's alignment.
 BUSTER_WF_PRESERVE_COLD_OZ
-static void wf_call_emit_stack_args_cold(
-    WfEngine* eng, uint32_t nargs, uint32_t stack_bytes,
-    const uint8_t* arg_cls, const uint8_t* arg_loc, const uint32_t* arg_tys,
+static int32_t wf_call_emit_stack_args_cold(
+    WfEngine* eng, uint32_t nargs, uint32_t stack_bytes, uint32_t stack_align,
+    const uint8_t* arg_cls, const uint32_t* arg_loc, const uint32_t* arg_tys,
     const uint32_t* arg_szs, const int32_t* arg_slots)
 {
-    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RI, 3u, WF_REG_RSP, 0u, 0u, 0u, (int32_t)stack_bytes));
+    int32_t rsp_slot = 0;
+    if (BUSTER_UNLIKELY(stack_align > 16u))
+    {
+        rsp_slot = wf_call_align_stack_cold(eng, stack_bytes, stack_align);
+    }
+    else
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RI, 3u, WF_REG_RSP, 0u, 0u, 0u, (int32_t)stack_bytes));
+    }
     for (uint32_t a = 0u; a < nargs; a += 1u)
     {
         if (arg_cls[a] != 3u)
@@ -7810,6 +7834,7 @@ static void wf_call_emit_stack_args_cold(
             wf_emit_raw_cold(eng, st, 8u);
         }
     }
+    return rsp_slot;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -7987,12 +8012,13 @@ static WfVal wf_emit_call_full_cold(
         uint32_t n_gp = use_sret ? 1u : 0u;
         uint32_t n_fp = 0u;
         uint32_t stack_qwords = 0u;
+        uint32_t stack_align = 16u;
         int32_t arg_slots[BUSTER_WF_MAX_PARAMS];
         WfVal arg_leaf[BUSTER_WF_MAX_PARAMS];
         uint32_t arg_tys[BUSTER_WF_MAX_PARAMS];
         uint32_t arg_szs[BUSTER_WF_MAX_PARAMS];
         uint8_t arg_cls[BUSTER_WF_MAX_PARAMS]; // 0=GP1 slot, 1=SysV reg struct, 2=XMM slot, 3=STACK, 4=leaf GP, 5=leaf GP w64, 6=leaf STR, 7=empty
-        uint8_t arg_loc[BUSTER_WF_MAX_PARAMS];
+        uint32_t arg_loc[BUSTER_WF_MAX_PARAMS]; // the register, or on the stack the offset in eightbytes
         uint8_t arg_st_cls[BUSTER_WF_MAX_PARAMS];
         for (uint32_t a = 0u; a < nargs; a += 1u)
         {
@@ -8029,7 +8055,7 @@ static WfVal wf_emit_call_full_cold(
                             const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u && wf_ty_size_log2(raw_ty) < 3u;
                             arg_leaf[a] = lv;
                             arg_cls[a] = w64 ? 5u : 4u;
-                            arg_loc[a] = (uint8_t)n_gp++;
+                            arg_loc[a] = n_gp++;
                             continue;
                         }
                         av = lv;
@@ -8044,7 +8070,7 @@ static WfVal wf_emit_call_full_cold(
                         const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u;
                         arg_leaf[a] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
                         arg_cls[a] = w64 ? 5u : 4u;
-                        arg_loc[a] = (uint8_t)n_gp++;
+                        arg_loc[a] = n_gp++;
                         continue;
                     }
                     av = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
@@ -8053,7 +8079,7 @@ static WfVal wf_emit_call_full_cold(
                 else if (k0 == WF_TOK_STR && n_gp < 6u && pty_plain_gp)
                 {
                     arg_cls[a] = 6u;
-                    arg_loc[a] = (uint8_t)n_gp++;
+                    arg_loc[a] = n_gp++;
                     continue;
                 }
             }
@@ -8076,7 +8102,7 @@ static WfVal wf_emit_call_full_cold(
             if (is_st)
             {
                 wf_call_full_struct_arg_cold(eng, av, aty, is_leaf_ident || a + 1u == nargs, a,
-                                             &n_gp, &n_fp, &stack_qwords, arg_slots, arg_tys, arg_szs, arg_cls, arg_loc, arg_st_cls);
+                                             &n_gp, &n_fp, &stack_qwords, &stack_align, arg_slots, arg_tys, arg_szs, arg_cls, arg_loc, arg_st_cls);
             }
             else
             {
@@ -8091,31 +8117,32 @@ static WfVal wf_emit_call_full_cold(
                     if (n_fp < 8u)
                     {
                         arg_cls[a] = 2u;
-                        arg_loc[a] = (uint8_t)n_fp++;
+                        arg_loc[a] = n_fp++;
                     }
                     else
                     {
                         arg_cls[a] = 3u;
-                        arg_loc[a] = (uint8_t)stack_qwords;
+                        arg_loc[a] = stack_qwords;
                         stack_qwords += 1u;
                     }
                 }
                 else if (BUSTER_LIKELY(n_gp < 6u))
                 {
                     arg_cls[a] = 0u;
-                    arg_loc[a] = (uint8_t)n_gp++;
+                    arg_loc[a] = n_gp++;
                 }
                 else
                 {
                     arg_tys[a] = aty;
                     arg_cls[a] = 3u;
-                    arg_loc[a] = (uint8_t)stack_qwords;
+                    arg_loc[a] = stack_qwords;
                     stack_qwords += 1u;
                 }
             }
         }
 
-        // Reserve 16-byte-aligned outgoing stack argument area if any stack args exist!
+        // Reserve the outgoing stack argument area, aligned to 16 or its most aligned argument, if any stack args exist!
+        int32_t rsp_slot = 0;
         const uint32_t stack_bytes = ((stack_qwords * 8u) + 15u) & ~15u;
 #if BUSTER_WF_ENABLE_TRACE
         if (BUSTER_UNLIKELY(eng->trace_on != 0u))
@@ -8130,7 +8157,7 @@ static WfVal wf_emit_call_full_cold(
 #endif
         if (BUSTER_UNLIKELY(stack_bytes != 0u))
         {
-            wf_call_emit_stack_args_cold(eng, nargs, stack_bytes, arg_cls, arg_loc, arg_tys, arg_szs, arg_slots);
+            rsp_slot = wf_call_emit_stack_args_cold(eng, nargs, stack_bytes, stack_align, arg_cls, arg_loc, arg_tys, arg_szs, arg_slots);
         }
         if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
         {
@@ -8175,7 +8202,7 @@ static WfVal wf_emit_call_full_cold(
             }
             else if (cls == 2u)
             {
-                wf_emit_xmm_mem_cold(eng, false, wf_ty_is_f64(arg_tys[a]), arg_loc[a], WF_REG_RBP, arg_slots[a]);
+                wf_emit_xmm_mem_cold(eng, false, wf_ty_is_f64(arg_tys[a]), (uint8_t)arg_loc[a], WF_REG_RBP, arg_slots[a]);
             }
         }
 
@@ -8211,7 +8238,14 @@ static WfVal wf_emit_call_full_cold(
 
         if (BUSTER_UNLIKELY(stack_bytes != 0u))
         {
-            wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)stack_bytes);
+            if (BUSTER_UNLIKELY(rsp_slot != 0))
+            {
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_RSP, WF_REG_RBP, rsp_slot);
+            }
+            else
+            {
+                wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)stack_bytes);
+            }
         }
 
         if (ret_is_struct)

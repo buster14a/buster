@@ -44,9 +44,17 @@ into the text after a flush at the function's end, so a long function whose prol
 same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_advance_loc 7` and
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
 a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
-variadic function or with over 96 bytes of stack arguments. `tests/wavefront/values/request_align.c` compares
-layouts and placements with clang, and `unwind.c`'s
+variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+`tests/wavefront/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame.
+
+**Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
+area and in memory. A call that has one saves `rsp` in a frame slot, takes the area and rounds `rsp` down
+(`wf_call_align_stack_cold`), and loads the slot after the call; other calls keep their `sub` and `add`. `va_arg` rounds
+the overflow area's pointer to the type's alignment. In the callee the arguments start 16 bytes above rbp, so rbp is 16
+below a multiple of the largest parameter alignment, and `wf_local_align_slot_cold` places over-aligned locals from
+there. Only a local that needs more than the parameters do realigns the frame, whose record then goes 16 below such a
+multiple too, so that the copied arguments keep their alignment.
 
 ## Drivers and tools
 
@@ -717,6 +725,13 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     and gcc `-O0`/`-O2`, and all 25 pairings, linked with clang's `variadic_long_double_main.c`, must print what
     clang `-O0` with clang `-O0` prints; both files are checked at every tile target from 16 to 80 and compiled
     under ASan+UBSan in `san`.
+  - `aligned_args_callee.c`, `aligned_args_caller.c` ([#6029](https://github.com/buster14a/buster/issues/6029)):
+    the two sides of calls with arguments aligned to 32, 64 and 4,096 bytes, by `_Alignas`, `aligned`, a nested member,
+    a union and a 32-byte vector: named and variadic, after arguments that leave a gap, more than 255 eightbytes into the
+    area, with calls among the arguments, and in callees whose own locals need more, less or as much. Every callee prints
+    its parameters' misalignment. `aligned_args_main.c` calls at eight stack depths 16 bytes apart. The fixture is paired,
+    checked at every tile target and compiled in `san` as `variadic_long_double`'s is. No call is in a function with a
+    variable length array: clang `-O0` itself doesn't align the area there, though gcc does.
   - `float128.c` ([#5600](https://github.com/buster14a/buster/issues/5600)): IEEE binary128 through libgcc's
     soft-float routines, [below](#ieee-binary128-__float128-_float128-5600): `q`/`Q` literals (`0.1q`, `1e4000Q`, a
     subnormal, a 112-bit hexadecimal constant), `+ - * /` over 15 values including signed zeros, infinities and NaN,

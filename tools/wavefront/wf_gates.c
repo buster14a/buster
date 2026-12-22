@@ -4765,6 +4765,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                             char vdir[PATH_MAX];
                             snprintf(vdir, sizeof(vdir), "%s/tests/wavefront/values", cfg->repo);
                             static const char* const vunits[] = {
+                                "aligned_args_callee",
+                                "aligned_args_caller",
                                 "array_param",
                                 "brace_depth",
                                 "builtins",
