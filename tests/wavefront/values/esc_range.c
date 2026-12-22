@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // In-range \x and octal escapes in narrow and u8 string literals (#5429): each is one byte of its value, up to
 // "\xff" and "\377", leading zeros and all; an octal escape takes at most three digits, so "\1234" is 'S' then '4'.
-// The engine refuses an escape past a byte (check.sh's refusal list); these keep clang's bytes in initializers,
+// The engine refuses an escape past a byte (the values suite's refusal list); these keep clang's bytes in initializers,
 // .rodata pointers, adjacent pieces, a literal with a universal character name, locals and sizeof.
 // GNU's \e and \E are ESC (27) in narrow, u8 and wide string literals as in character constants (#5610).
 // esc_range_main.c prints each object's bytes and each function's value.

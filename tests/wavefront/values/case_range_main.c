@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every function of case_range.c; check.sh builds this with clang.
+// Prints every function of case_range.c; the values suite builds this with clang.
 #include <stdio.h>
 int cr_int(int);
 int cr_neg(int);

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Block-scoped enumeration constants (#5595): an enumerator declared in a block shadows an outer constant only until
 // that block ends, and a function's local enumerators do not leak to later functions or outlive their block.
-// enum_scope_main.c prints every result; check.sh compares it with clang.
+// enum_scope_main.c prints every result; the values suite compares it with clang.
 
 enum
 {

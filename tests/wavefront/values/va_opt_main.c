@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints the `__VA_OPT__` fixture's strings and values; check.sh builds this with clang.
+// Prints the `__VA_OPT__` fixture's strings and values; the values suite builds this with clang.
 
 #include <stdarg.h>
 #include <stdio.h>

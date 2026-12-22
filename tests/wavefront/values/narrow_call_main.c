@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Clang-compiled harness of the narrow call-boundary fixture (#5557, #5669): it prints every value that
-// narrow_call_caller.c computes with narrow_call_callee.c's functions. check.sh links it with each pairing of the two
+// narrow_call_caller.c computes with narrow_call_callee.c's functions. The values suite links it with each pairing of the two
 // files' builds.
 
 #include <stdio.h>

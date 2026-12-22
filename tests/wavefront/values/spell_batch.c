@@ -8,7 +8,7 @@
 // rest into the next batch, with cold shapes on both sides of the flush and three chunks of fast lanes alone. The unit
 // holds 133 spelled literals, so its last batch is a partial chunk of five, fast and cold lanes mixed, whose last
 // literal is the last byte of spell_batch_tail.h (no newline follows it): the decode's loads run into the zero padding
-// after the file. check.sh also compiles the unit at every tile target from 16 to 80: the first tile then ends after
+// after the file. The values suite also compiles the unit at every tile target from 16 to 80: the first tile then ends after
 // 6 to 40 of the literals, and the walks' last chunks hold every number of lanes from one to eight.
 
 const int sb_carry[] = {

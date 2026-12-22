@@ -3,7 +3,7 @@
 // Ordinary declarators returning pointers to arrays keep the function definition and its return type (#5594):
 // function definitions and prototypes, multi-dimensional arrays, struct arrays, static and typedef array returns,
 // pointer-to-array objects and function-returning-function-pointer controls.
-// declarator_types_main.c prints every result; check.sh compares them with clang.
+// declarator_types_main.c prints every result; the values suite compares them with clang.
 
 struct DtS
 {

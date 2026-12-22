@@ -4,7 +4,7 @@
 // at file scope, in blocks, in for-init clauses and in the temporaries of a type-generic statement-expression macro.
 // Block-local arrays (sized, unsized with braces or a string, two-dimensional) in a statement expression's last
 // expression decay as outside one; values are read through static arrays, so every pointer stays valid.
-// check.sh compares the sizes and values printed by auto_type_main.c with clang's.
+// The values suite compares the sizes and values printed by auto_type_main.c with clang's.
 struct AtPair
 {
     int a;

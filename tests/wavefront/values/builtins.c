@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Supported ordinary builtins (#5565): every call the wavefront engine implements keeps compiling and producing
-// clang's values. unknown_builtin refusals in check.sh cover the unimplemented names.
+// clang's values. unknown_builtin refusals in the values suite cover the unimplemented names.
 #include <math.h>
 
 struct bi_pair

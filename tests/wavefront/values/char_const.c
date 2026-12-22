@@ -4,7 +4,7 @@
 // source characters their code point, a plain constant of one character a signed char and of more its last four
 // bytes, u'' is an unsigned short, U'' an unsigned int and L'' an int. Each reading in expressions, case labels,
 // static initializers, macro bodies and #if, where clang's values are the oracle; char_const_main.c prints them.
-// check.sh also compiles one-line units that clang refuses and that must fail with a diagnostic. char_residual.c has
+// The values suite also compiles one-line units that clang refuses and that must fail with a diagnostic. char_residual.c has
 // a negative constant of a macro body in 8-byte array elements and in #if of a body of more tokens (#5451).
 #define M_WIDE_HEX L'\x12345'
 #define M_UCN u'\u00e9'

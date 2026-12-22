@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints every function of asm_ident.c; check.sh builds this with clang and compiles the fixture as strict C17.
+// Prints every function of asm_ident.c; the values suite builds this with clang and compiles the fixture as strict C17.
 #include <stdio.h>
 
 extern int ai_use(int);

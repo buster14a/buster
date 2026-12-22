@@ -389,7 +389,7 @@ unsigned ar_floating(void)
     return h;
 }
 
-// The two mixed-type forms where clang 23 deviates from C17 6.5.16.2p3, kept at their defining operands. check.sh
+// The two mixed-type forms where clang 23 deviates from C17 6.5.16.2p3, kept at their defining operands. The values suite
 // links this with its own harness and asserts the values, so the clang differential (atomic_rmw_main.c never calls
 // it) does not read them: 240 - 100.75 is 139.25 in double and truncates to 139 (clang: 140), and -6 converts to
 // -6.0 as a signed long, so -6 * -1.75 is 10.5 and truncates to 10 (clang: LONG_MIN). Each pair is the expression's

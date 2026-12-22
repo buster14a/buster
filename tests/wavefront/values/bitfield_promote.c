@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Ordinary C integer promotion of unsigned bit-field values (#5582): widths 1, 3 and 31 promote to signed int,
 // while width 32 remains unsigned int. The signed bit-field and ordinary unsigned object are controls.
-// bitfield_promote_main.c prints every expression; check.sh compares them with clang.
+// bitfield_promote_main.c prints every expression; the values suite compares them with clang.
 
 struct BpFields
 {

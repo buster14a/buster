@@ -4,7 +4,7 @@
 // one tile's part stops, two or three braces are still open. The next tile's brace depths must start there, not at
 // 0: from 0 they wrapped below zero when the initializer closed, and the next `{` read as 255 levels deep. Each table
 // is followed by functions with nested blocks and by another braced initializer, which must lower at their true depth.
-// The rows come from macros, so each table is one long run of expanded tokens; at some of check.sh's tile targets
+// The rows come from macros, so each table is one long run of expanded tokens; at some of the values suite's tile targets
 // (40 and 80 among them) the engine stops inside one.
 
 #include <stdint.h>

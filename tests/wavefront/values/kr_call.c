@@ -3,7 +3,7 @@
 // Ordinary old-style (K&R) function calls (#5614): a call before the K&R definitions in the same unit applies the
 // default argument promotions, and the definitions following queued functions keep their declared parameter types.
 // kr_many() spans ten float parameters so the last two arrive as promoted doubles in stack slots; kr_call_main.c
-// calls kr_report(), kr_many() and kr_many_report(); check.sh compares its output with clang's.
+// calls kr_report(), kr_many() and kr_many_report(); the values suite compares its output with clang's.
 
 #include <stdio.h>
 

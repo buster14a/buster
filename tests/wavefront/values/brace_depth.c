@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Compound statements nested 253 levels deep inside a function body (#5418): the tile stores each token's brace depth
 // in a byte and the control stack keeps 255 for a brace-less body, so brace depth 254 (the body's `{` counts as 1) is
-// the deepest the engine compiles; check.sh's refusal cases cover 254 nested statements and beyond. Every result must
+// the deepest the engine compiles; the values suite's refusal cases cover 254 nested statements and beyond. Every result must
 // match clang's.
 #define BL1(x) { int v = ++k; x r += v; }
 #define BL2(x) BL1(BL1(x))
