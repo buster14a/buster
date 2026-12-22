@@ -2439,8 +2439,9 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
 - **In an object-like macro's body** a `#` stays `WF_TOK_PP_STR`, so that `#` spells it and `# ## #` joins it (the
   example of C17 6.10.3.3p4). A body that has one sets `saw_stray`, and the scan before lowering refuses a
   `WF_TOK_PP_STR` or a `WF_TOK_PP_PASTE` that reached the code.
-- **Fixtures:** `tests/wavefront/values/hash_line.c` (LF and CRLF, every tile target from 16 to 80), the stray refusal
-  rows of `check.sh`, and `wf_pptok`'s `#`, `##` and `%:` rows.
+- **Fixtures:** `tests/wavefront/values/hash_line.c` (LF and CRLF, every tile target from 16 to 80) with two headers it
+  includes again, for the recorded place across files, the stray refusal rows and batches of `check.sh`, and
+  `wf_pptok`'s `#`, `##` and `%:` rows.
 
 ## Preprocessing tokens by macro place (#5895)
 

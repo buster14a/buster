@@ -13,6 +13,13 @@ extern const int hl_body_dropped[];
 extern const char* const hl_pad[];
 extern int hl_after;
 extern int hl_after_line;
+extern int hl_header1;
+extern int hl_header2;
+extern int hl_header3;
+extern int hl_again1;
+extern int hl_again2;
+extern int hl_returned;
+extern int hl_returned_twice;
 int hl_function(int x);
 
 int main(void)
@@ -41,6 +48,7 @@ int main(void)
     {
         printf("pad %d: %s\n", i, hl_pad[i]);
     }
+    printf("header %d %d %d, again %d %d, returned %d %d\n", hl_header1, hl_header2, hl_header3, hl_again1, hl_again2, hl_returned, hl_returned_twice);
     printf("%d %d %d %d\n", hl_after, hl_after_line, hl_if, hl_function(1));
     return 0;
 }

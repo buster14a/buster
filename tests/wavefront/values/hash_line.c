@@ -65,6 +65,32 @@ const int hl_dropped[] = {
 const int hl_if = 1;
 #endif
 
+// A header and the return from it: the last place checked lies in the other file, or further on in the same one.
+#define HL_PASTE(a, b) a##b
+#define HL_JOIN(a, b) HL_PASTE(a, b)
+#define hl_header_(n) HL_JOIN(hl_header, n)
+/* c */ #define HL_COUNT 1
+/* c */ #include "hash_line.h"
+/* a comment longer than the header, so that no place in one file is as far on in the other: # # # # # # # # # # # # #
+   # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
+   # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # */ #undef HL_COUNT
+/* c */ #define HL_COUNT 2
+/* c */ %:include "hash_line.h"
+int hl_returned = HL_HEADER; /* c
+  */
+/* c */ #undef HL_COUNT
+\
+/* c */ #define HL_COUNT 3
+#include "hash_line.h"
+/* c */ #define HL_RETURNED 23
+int hl_returned_twice = HL_RETURNED;
+#define hl_again_(n) HL_JOIN(hl_again, n)
+#undef HL_COUNT
+#define HL_COUNT 1
+#include "hash_line_again.h"
+#define HL_COUNT 2
+#include "hash_line_again.h"
+
 // Object-like macros: a '#' of the body is an ordinary token until it reaches the code.
 #define HASH #
 #define HASHES # ## #

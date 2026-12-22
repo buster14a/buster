@@ -1854,13 +1854,57 @@ if [ "$status" -ne 0 ]; then
     echo "hash_many: 60,000 directives behind comments did not compile in 10 seconds (exit $status)"
     stray_bad=$((stray_bad + 1))
 fi
-# Two units of one process (#5912): the place the first one's last check recorded lies in a comment of the second.
+# Units of one process (#5912): the place that one unit's last check recorded lies in a comment of the next one. Two
+# units share hash_line.h, whose text the second may take from the first. In each order every object must be the one
+# that the unit gives alone.
 printf 'int hash_a; int hash_aa;\n/* c */ #define HASH_A 1\n' > "$out/hash_a.c"
 printf '/* a comment longer than the first unit is, with words after its end */ #define HASH_B 2\nint hash_b = HASH_B;\n' > "$out/hash_b.c"
-printf '#buster-wf-manifest-v1\njob a\nsrc %s\nobj %s\ndep \ntarget \njob b\nsrc %s\nobj %s\ndep \ntarget \n' "$out/hash_a.c" "$out/hash_a.o" "$out/hash_b.c" "$out/hash_b.o" > "$out/hash.man"
-if ! "$cc" -c -w "@$out/hash.man" > "$out/hash_man.txt" 2>&1 || ! "$cc" -c -w "$out/hash_b.c" -o "$out/hash_b1.o" || ! cmp -s "$out/hash_b.o" "$out/hash_b1.o"; then
-    echo "hash_man: the second unit of a batch differs from the unit alone"
-    cat "$out/hash_man.txt"
+cat > "$out/hash_c.c" <<'EOF'
+#define D(x) 1
+#define hl_header_(n) hash_c
+/* c */ #define HL_COUNT 4
+/* c */ #include "hash_line.h"
+/* c */ #define HASH_C HL_HEADER
+int hash_c_returned = HASH_C;
+EOF
+{
+    echo '/* a longer unit, whose text puts the header at another place */ #define HASH_D 5'
+    cat "$out/hash_c.c"
+    echo '/* c */ #undef HL_HEADER'
+    echo 'int hash_d = HASH_D;'
+} > "$out/hash_d.c"
+for unit in a b c d; do
+    if ! "$cc" -c -w -I"$here" "$out/hash_$unit.c" -o "$out/hash_$unit-alone.o"; then stray_bad=$((stray_bad + 1)); fi
+done
+for order in "a b c d" "d c b a" "c d c a d b"; do
+    {
+        echo '#buster-wf-manifest-v1'
+        n=0
+        for unit in $order; do
+            n=$((n + 1))
+            printf 'job %s\nsrc %s\nobj %s\ndep \ntarget \n' "$n" "$out/hash_$unit.c" "$out/hash_man-$n.o"
+        done
+    } > "$out/hash.man"
+    status=0
+    "$cc" -c -w -I"$here" "@$out/hash.man" > "$out/hash_man.txt" 2>&1 || status=$?
+    n=0
+    for unit in $order; do
+        n=$((n + 1))
+        if [ "$status" -ne 0 ] || ! cmp -s "$out/hash_man-$n.o" "$out/hash_$unit-alone.o"; then
+            echo "hash_man: unit $unit, number $n of the batch '$order', differs from the unit alone (exit $status)"
+            cat "$out/hash_man.txt"
+            stray_bad=$((stray_bad + 1))
+        fi
+    done
+done
+# After an #include, a '#' behind a number, whose token doesn't name its place, is still no directive (#5912).
+echo '1 +' > "$out/hash_one.h"
+printf 'int hash_sum =\n#include "hash_one.h"\n5 /* c */ #define HASH_AFTER 7\n;\nint hash_after = HASH_AFTER;\n' > "$out/hash_int.c"
+status=0
+"$cc" -c -w "$out/hash_int.c" -o "$out/hash_int.o" > "$out/hash_int.txt" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "stray '#' in program" "$out/hash_int.txt" || "$clang" -c -w "$out/hash_int.c" -o "$out/hash_int.o" 2> /dev/null; then
+    echo "hash_int: a '#' behind a number after an #include is taken for a directive (exit $status)"
+    cat "$out/hash_int.txt"
     stray_bad=$((stray_bad + 1))
 fi
 # A lone CR ends a line to clang, so a '#' behind it starts a directive.
