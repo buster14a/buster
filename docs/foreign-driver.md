@@ -985,3 +985,31 @@ every input. The report retains all placement comparisons and phase costs.
 Its preserved executable matches every PR-head compiler source except the
 later benchmark-row change; the final four benchmark rows are separately
 qualified by [the successful PR-head hardware job](https://github.com/buster14a/buster/actions/runs/40577932661/job/122449332690).
+
+### Compressed inputs
+
+A `-gz` object is smaller in the file and more work: its streams are read,
+decompressed and written, so the sum above counts each `SHF_COMPRESSED`
+section at its `ch_size` (`foreign_object_weight`, #5847), read from the
+section headers of each first input as lane 0 opens it. A header may say
+anything there: a section adds at most 4 GB, DWARF32's reach, a stream outside
+the file nothing, and the sum chooses the lanes and nothing else. Archives
+under `--whole-archive` and ELF32 objects count as stored.
+
+On the 9700X, SQLite's shell and `sqlite3.c` (`-O2 -g`) and buster's 10 Release
+objects, their debug sections compressed by `llvm-objcopy`, on
+main's `c03ccb09`: process wall ms, medians of 600 and 360 links, every lane
+count in turn in a new order each round, the fastest in bold:
+
+| Input | Stored | Decompressed | 2 | 3 | 4 | 5 | 6 | 7 | 8 | Default before | Now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SQLite, zlib | 4.9 MB | 6.9 MB | 4.060 | 3.242 | 2.929 | 2.882 | **2.686** | 2.728 | 2.746 | 2 lanes | 3 lanes |
+| SQLite, zstd | 5.0 MB | 6.9 MB | 7.037 | 5.276 | 4.816 | 4.791 | **4.577** | 4.626 | 4.651 | 2 lanes | 3 lanes |
+| buster, zlib | 15.8 MB | 22.3 MB | 14.183 | 11.256 | 9.860 | 8.963 | 7.545 | 7.347 | **7.319** | 6 lanes | 8 lanes |
+| buster, zstd | 15.9 MB | 22.3 MB | 22.526 | 16.997 | 14.160 | 12.408 | 10.526 | **10.447** | 10.489 | 6 lanes | 8 lanes |
+
+A stream decodes on one lane, so the longest bounds what lanes give:
+`.debug_loclists` of `sqlite3.o` takes 0.76 ms with zlib and 2.54 ms with zstd
+(its `.debug_info` 2.83 ms), and of buster's `native.o` 1.46 and 4.92 ms.
+SQLite's links are still fastest on 6 lanes: a decompressed byte is more work
+than a stored one, which this sum doesn't count.
