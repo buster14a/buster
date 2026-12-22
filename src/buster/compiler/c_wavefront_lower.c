@@ -8200,6 +8200,33 @@ static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end)
     return q;
 }
 
+// The end of the postfix operators at token q, which follow a primary expression.
+static uint32_t wf_postfix_end(const uint8_t* kinds, uint32_t q, uint32_t end)
+{
+    bool postfix = true;
+    while (postfix && q < end)
+    {
+        const uint8_t k = kinds[q];
+        if (k == WF_TOK_LBRACKET || k == WF_TOK_LPAREN)
+        {
+            q = wf_group_end(kinds, q, end);
+        }
+        else if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && q + 1u < end && kinds[q + 1u] == WF_TOK_IDENT)
+        {
+            q += 2u;
+        }
+        else if (k == WF_TOK_INC || k == WF_TOK_DEC)
+        {
+            q += 1u;
+        }
+        else
+        {
+            postfix = false;
+        }
+    }
+    return q;
+}
+
 // The end of the unary expression at token p, the operand of sizeof or _Alignof (C17 6.5.3): its prefix operators, the
 // casts after them, and a primary expression or compound literal with every postfix operator (#5989). A type name in
 // parentheses is an operand by itself only after sizeof or _Alignof.
@@ -8241,27 +8268,7 @@ static uint32_t wf_unary_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t end)
                                    : (k == WF_TOK_STR ? wf_kind_run_end(kinds, q, end, WF_TOK_STR) : q + 1u);
         }
     }
-    while (postfix && q < end)
-    {
-        const uint8_t k = kinds[q];
-        if (k == WF_TOK_LBRACKET || k == WF_TOK_LPAREN)
-        {
-            q = wf_group_end(kinds, q, end);
-        }
-        else if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && q + 1u < end && kinds[q + 1u] == WF_TOK_IDENT)
-        {
-            q += 2u;
-        }
-        else if (k == WF_TOK_INC || k == WF_TOK_DEC)
-        {
-            q += 1u;
-        }
-        else
-        {
-            postfix = false;
-        }
-    }
-    return q;
+    return postfix ? wf_postfix_end(kinds, q, end) : q;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -8317,6 +8324,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
     if (!done)
     {
         bool expr = false;
+        uint32_t primary_end = 0u; // past a parenthesized operand that is known to be an expression
         if (p < end && kinds[p] == WF_TOK_LPAREN)
         {
             uint32_t q = p + 1u;
@@ -8362,6 +8370,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             else
             {
                 expr = true;
+                primary_end = cn == q ? 0u : q;
             }
         }
         else
@@ -8371,7 +8380,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
         if (expr)
         {
             // An expression: the whole unary expression, `(a)[i]` and `(T){...}.f` as much as `(a)` (C17 6.5.3p1).
-            const uint32_t uend = wf_unary_expr_end_cold(eng, p, end);
+            const uint32_t uend = primary_end != 0u ? wf_postfix_end(kinds, primary_end, end) : wf_unary_expr_end_cold(eng, p, end);
             uint32_t str_sz = 0u;
             const uint32_t ety = wf_infer_expr_type_cold(eng, p, uend, &str_sz, NULL);
             sz = is_align ? (str_sz != 0u ? 1u : wf_type_align(eng, ety)) : (str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety));
