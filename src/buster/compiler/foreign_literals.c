@@ -123,14 +123,17 @@ static bool foreign_literals_note(Arena* arena, uint32_t** list, uint32_t* count
 static bool foreign_literals_proceed(ForeignLiterals* literals)
 {
     lane_sync();
+    // Lane 0's to say: the others don't read the error while it may write it.
+    bool more = false;
     if (lane_index() == 0)
     {
         for (uint32_t lane = 0; lane < lane_count(); lane += 1)
         {
             literals->error = literals->lanes[lane].failed && literals->error == FOREIGN_LINK_ERROR_NONE ? FOREIGN_LINK_ERROR_MEMORY : literals->error;
         }
+        more = literals->error == FOREIGN_LINK_ERROR_NONE;
     }
-    return lane_broadcast(literals->error == FOREIGN_LINK_ERROR_NONE ? 1 : 0, 0) != 0;
+    return lane_broadcast(more ? 1 : 0, 0) != 0;
 }
 
 // How many strings a section has: its NULs, 64 bytes a compare.
