@@ -1101,7 +1101,10 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     to 80. A definition lowered later than it is parsed keeps that conversion
     ([#5882](https://github.com/buster14a/buster/issues/5882)): the optimizing path's captured functions carry
     `kr_float_mask` in `WfOptFnDesc`, a unity unit's deferred `static` functions carry `BUSTER_WF_INL_KR_FLOAT`, and
-    the B1 builder types the parameter `f64` and truncates it (`wf_opt_b1_test`'s `kr_float_params`). `wf_gates`'
+    the B1 builder types every parameter of an old-style definition at its promoted type (`BUSTER_WF_OPT_FN_OLD_STYLE`:
+    `f64` for `float`, `i32` for `char`, `short` and `_Bool`,
+    [#5926](https://github.com/buster14a/buster/issues/5926)) and converts it at entry (`wf_opt_b1_test`'s
+    `kr_float_params` and `kr_narrow_params`). `wf_gates`'
     `self` gate also builds `kr_call.c`, both `kr_declarator` files and `unity.c` with `buster-wf-opt --wf-opt` at
     `-O0` and `-O2`; every pairing of those objects with clang's must print what clang's objects print.
   - `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
