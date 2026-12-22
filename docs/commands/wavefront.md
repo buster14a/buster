@@ -204,9 +204,9 @@ failure statuses, depfiles through the manifest and the GNU Make `$(file >>manif
 ## Build commands (Zen 5 / `benchpress`)
 
 ```sh
-clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -no-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
-clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
+clang -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -no-pie -Isrc tools/wavefront/wf_driver.c -o build/buster-wf -lm
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o build/buster-wf-cc
+clang -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_opt_cc.c -o build/buster-wf-opt
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o build/wf_bench -lm
 ```
@@ -222,6 +222,10 @@ does not assume the trampoline clobbers nothing (#5746).
 `-fno-pie`: the drivers are linked at a fixed address, and clang compiles for any address by default. With it a table's
 address is part of the load that reads it, not an instruction and a register of its own: 1.1 to 1.3% fewer instructions
 and 0.4% less time on average over seven corpora (#5820). A dynamically linked driver also needs `-no-pie` at its link.
+The four `-mllvm` options after `-enable-ipra` turn more small branches into straight-line code (the two `phi-node`
+folding thresholds), order blocks by the ext-TSP model and inline less: 0.3 to 0.6% less time on average over
+the seven corpora, with the same objects (#5819). They are hidden LLVM options, so re-time them when the pinned clang
+changes: a removed one fails the build, but one whose meaning changes fails nothing.
 The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefront/wf_memtrace_cc.c` with
 `-fsyntax-only` ([below](#data-movement-by-stage-and-buffer-wf_memtrace-5687)).
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
@@ -1570,7 +1574,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 
   ```sh
   for n in 0 16 32 48 1040; do
-    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
+    clang -O3 -march=znver5 -fno-strict-aliasing -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$n -Isrc -c tools/wavefront/wf_cc.c -o build/wf_cc_p${n}.o
     clang -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start build/wf_cc_p${n}.o -o build/buster-wf-cc-p${n}
   done
   build/wf_bench --check-placements build/buster-wf-cc-p0 build/buster-wf-cc-p16 build/buster-wf-cc-p32 build/buster-wf-cc-p48 build/buster-wf-cc-p1040
