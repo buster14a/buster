@@ -102,13 +102,22 @@ static bool wf_driver_write_mops(const char* path, WfEngine* e)
                 if ((s.name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u)
                 {
                     const uint32_t id = s.name_off & ~BUSTER_WF_IDENT_SRC_BIT;
-                    nm = wf_ident_ptr(e, id);
-                    sl = (uint32_t)e->ident_str_len[id];
+                    const uint32_t off = e->ident_str_off[id];
+                    const uint8_t* const base =
+                        (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? e->src : e->str_pool;
+                    if (base != NULL)
+                    {
+                        nm = base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
+                        sl = (uint32_t)e->ident_str_len[id];
+                    }
                 }
                 else if (s.name_off < e->str_pool_used || s.name_off >= e->asm_str_top)
                 {
-                    nm = e->str_pool + s.name_off;
-                    sl = (uint32_t)strlen((const char*)nm);
+                    if (e->str_pool != NULL)
+                    {
+                        nm = e->str_pool + s.name_off;
+                        sl = (uint32_t)strlen((const char*)nm);
+                    }
                 }
                 if (nm != NULL && sl != 0u)
                 {
