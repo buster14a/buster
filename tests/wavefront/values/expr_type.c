@@ -3,7 +3,7 @@
 // Ordinary expression typing for _Generic controlling expressions (#5583) and __typeof__ (#5604):
 // lvalue conversion, integer promotions, usual arithmetic conversions, pointer/array/function typing,
 // casts, shifts, comparisons, conditionals, comma, calls, member access and string literals.
-// expr_type_main.c prints every result; check.sh compares them with clang.
+// expr_type_main.c prints every result; the values suite compares them with clang.
 
 struct EtS
 {

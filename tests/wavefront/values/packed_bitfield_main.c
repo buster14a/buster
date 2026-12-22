@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Prints the values and bytes of packed_bitfield.c, giving it the end of a page followed by a PROT_NONE page, so an
-// access past a field's last byte faults; check.sh builds this with clang.
+// access past a field's last byte faults; the values suite builds this with clang.
 
 #include <stdio.h>
 #include <sys/mman.h>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Prints the line-marker values of line_marker.c; check.sh builds this with clang.
+// Prints the line-marker values of line_marker.c; the values suite builds this with clang.
 #include <stdio.h>
 int lm_hdr_call_before(void);
 int lm_hdr_call_line(void);

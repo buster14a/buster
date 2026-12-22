@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // GNU alternate keyword `asm` and empty inline-asm barriers (#5588): the barrier's operand must keep its value,
 // including when `asm` is used as a trailing symbol-rename keyword. The x87 supported templates, musl's atomics and
-// the accepted cpuid forms (#5574) also keep their values. gnu_asm_main.c prints the results and check.sh compares them with clang's.
+// the accepted cpuid forms (#5574) also keep their values. gnu_asm_main.c prints the results and the values suite compares them with clang's.
 
 int ga_barrier(int x)
 {

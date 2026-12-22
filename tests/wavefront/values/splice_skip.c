@@ -3,7 +3,7 @@
 // Splices in skipped groups (#5293, card #5327): a `#` is a directive only at the start of a logical line. A physical
 // line that ends in a splice continues onto the next, so a `#endif`, `#else`, `#elif` or `#if` that starts the next
 // physical line is part of the line before it, unless only whitespace and comments precede it there. Each sk_NN
-// returns what its group leaves in r; splice_skip_main.c prints them. check.sh also compiles a CRLF copy and every
+// returns what its group leaves in r; splice_skip_main.c prints them. The values suite also compiles a CRLF copy and every
 // tile target from 16 to 80. Joining splices inside tokens and directive names are splice_token's (#5326, #5312).
 
 // The header's include guard only looks complete if its spliced `#if` and `#endif` lines count as directives; it

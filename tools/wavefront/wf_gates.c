@@ -2897,28 +2897,26 @@ static bool wf_gate_self_tls_label_cap(const WfGateCfg* cfg)
 static bool wf_gate_self(const WfGateCfg* cfg)
 {
     bool ok = cfg->ld_clang || wf_build_wait(cfg, 3u);
-    // --test, the fixture scripts and the fixture suites (wf_gates_fixtures.c, #5992) are independent, each in a temporary
-    // directory of its own, so they run at once and are reported in this order (#5466, #5572).
+    // --test and the fixture suites (wf_gates_fixtures.c, #5992) are independent, each in a temporary directory of its own,
+    // so they run at once and are reported in this order (#5466, #5572).
     static const struct
     {
-        const char* script;
-        bool suite;
+        const char* suite;
         const char* log;
         uint32_t timeout;
         const char* pass;
     } steps[10] = {
-        { NULL, false, "self.log", 120u, NULL },
-        { "preamble", true, "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
-        { "values", false, "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
-        { "cond", true, "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
-        { "pragma", true, "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
-        { "driver", true, "self-driver.log", 300u, "driver files (depfiles, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next) PASS against clang" },
-        { "diag", true, "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
-        { "attributes", true, "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
-        { "pptok", true, "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
-        { "options", true, "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier) PASS against clang" },
+        { NULL, "self.log", 120u, NULL },
+        { "preamble", "self-preamble.log", 120u, "--test, and the preamble pool's fixtures (counts, three orders, each unit alone)" },
+        { "values", "self-values.log", 120u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
+        { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
+        { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
+        { "driver", "self-driver.log", 300u, "driver files (depfiles, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next) PASS against clang" },
+        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang 6/6 pairs at the manifest's lines; buster-wf-cc advisory) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) PASS" },
+        { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
+        { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 100 spellings in 30 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
+        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, --wf-opt as an operand, --host-tier) PASS against clang" },
     };
-    char script[PATH_MAX];
     char log[10][PATH_MAX];
     pid_t pid[10];
     // The diagnostic pairs' report, a TSV of every run (#5636).
@@ -2927,44 +2925,28 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     for (uint32_t i = 0u; i < 10u; i += 1u)
     {
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
-        char* av[8];
-        uint32_t k = 0u;
-        if (steps[i].script == NULL)
+        if (steps[i].suite == NULL)
         {
-            av[k++] = (char*)cfg->wf_bin;
-            av[k++] = "--test";
+            char* const av[] = { (char*)cfg->wf_bin, "--test", NULL };
+            pid[i] = wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
         }
-        else if (!steps[i].suite)
-        {
-            // The one script left, the values'.
-            snprintf(script, sizeof(script), "%s/tests/wavefront/%s/check.sh", cfg->repo, steps[i].script);
-            av[k++] = "/bin/sh";
-            av[k++] = script;
-            av[k++] = (char*)cfg->wf_cc_bin;
-            av[k++] = (char*)cfg->clang_bin;
-        }
-        av[k] = NULL;
-        if (steps[i].suite)
+        else
         {
             const char* extra = NULL;
-            if (strcmp(steps[i].script, "diag") == 0)
+            if (strcmp(steps[i].suite, "diag") == 0)
             {
                 extra = diag_report;
             }
-            else if (strcmp(steps[i].script, "preamble") == 0 || strcmp(steps[i].script, "options") == 0 || strcmp(steps[i].script, "driver") == 0)
+            else if (strcmp(steps[i].suite, "preamble") == 0 || strcmp(steps[i].suite, "options") == 0 || strcmp(steps[i].suite, "driver") == 0)
             {
                 extra = cfg->wf_bin;
             }
-            else if (strcmp(steps[i].script, "attributes") == 0 && !cfg->ld_clang)
+            else if (strcmp(steps[i].suite, "attributes") == 0 && !cfg->ld_clang)
             {
                 // The aligned functions are linked with buster-ld as well (#5861).
                 extra = cfg->ld_bin;
             }
-            pid[i] = wf_fx_start(cfg, steps[i].script, cfg->wf_cc_bin, extra, log[i], NULL, 0u, steps[i].timeout);
-        }
-        else
-        {
-            pid[i] = wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
+            pid[i] = wf_fx_start(cfg, steps[i].suite, cfg->wf_cc_bin, extra, log[i], NULL, 0u, steps[i].timeout);
         }
     }
     // The include, --wf-opt dispatch and #5488 TLS+label-capacity fixtures run in this process meanwhile.
@@ -2978,13 +2960,13 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         const int rc = wf_wait_proc(pid[i]);
         if (rc != 0)
         {
-            if (steps[i].script == NULL)
+            if (steps[i].suite == NULL)
             {
                 fprintf(stderr, "[self] FAIL: --test exited %d:\n", rc);
             }
             else
             {
-                fprintf(stderr, "[self] FAIL: %s %s exited %d:\n", steps[i].suite ? "wf_gates --fixture" : "check.sh of tests/wavefront's", steps[i].script, rc);
+                fprintf(stderr, "[self] FAIL: wf_gates --fixture %s exited %d:\n", steps[i].suite, rc);
             }
             wf_print_file_tail(log[i], 4096u);
             ok = false;
@@ -2992,7 +2974,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         else if (steps[i].pass != NULL)
         {
             printf("  [self] %s%s\n", steps[i].pass, strstr(steps[i].pass, "PASS") != NULL ? "" : " PASS");
-            if (strcmp(steps[i].script, "diag") == 0)
+            if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-wf-cc");
             }

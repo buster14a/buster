@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Harness for addr_const.c (#5577): prints every initializer's offset from its object, or its value, so check.sh
+// Harness for addr_const.c (#5577): prints every initializer's offset from its object, or its value, so the values suite
 // compares them with clang's.
 #include <stddef.h>
 #include <stdint.h>

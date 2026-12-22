@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Parentheses nested up to 255 levels deep (#5373): the tile stores each token's paren depth in a byte, so depth 255
-// is the deepest the engine compiles; check.sh's refusal cases cover 256 and beyond. Every result must match clang's.
+// is the deepest the engine compiles; the values suite's refusal cases cover 256 and beyond. Every result must match clang's.
 #define PD1(x) (x + 1)
 #define PD2(x) PD1(PD1(x))
 #define PD4(x) PD2(PD2(x))

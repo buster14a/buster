@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Stray bytes (#5450): '@', '`', a '\' that splices nothing and non-ASCII bytes begin no C token, and the engine
-// refuses them in active code (check.sh's stray refusal rows). They stay legal where clang accepts them: in string
+// refuses them in active code (the values suite's stray refusal rows). They stay legal where clang accepts them: in string
 // literals, character constants, comments, skipped groups, #pragma lines, macro bodies that are never expanded and
 // the discarded arguments of a macro invocation; a '\' followed by blanks and a newline is a splice to clang.
 // stray_main.c prints each value.

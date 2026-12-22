@@ -5,7 +5,7 @@
 // compound assignment, ++/--, conditionals, file-scope, static and local initializers (scalars, arrays, struct
 // members, constant expressions folded in binary128), _Generic, pointers and arrays, calls with binary128 arguments
 // and results in XMM registers and on the stack, struct { __float128 } by value, and variadic arguments read with
-// va_arg. float128_main.c prints every value's bits; check.sh compares them with clang -O0.
+// va_arg. float128_main.c prints every value's bits; the values suite compares them with clang -O0.
 
 #include <stdarg.h>
 

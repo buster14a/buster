@@ -3,7 +3,7 @@
 // Backslash-newline splices that fall inside a token, a comment opener or a directive name (C17 5.1.1.2 phase 2,
 // #5312, #5308), and comments or horizontal whitespace between '#' and a directive name (phase 3). Each one must
 // join what it cuts, as clang does, and __LINE__ must read clang's line on and after the spliced line. Splices
-// between tokens and inside string literals keep their meaning. check.sh also builds a CRLF copy of this file and
+// between tokens and inside string literals keep their meaning. The values suite also builds a CRLF copy of this file and
 // compares both with clang at every tile target from 16 to 80.
 // splice_token_main.c prints every function's value. #5293's splices in skipped groups are splice_skip.c's.
 
