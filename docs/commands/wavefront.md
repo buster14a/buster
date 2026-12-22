@@ -348,13 +348,17 @@ about 2,100 cycles.
   `buster-wf-cc: error: this build has no x86-64-v3 version yet ...` and exit status 1, and anything older a line
   that names what buster needs; neither reaches the engine's code or SIGILL. `--host-tier=zen5` or `--host-tier=v3`
   **as the first argument** forces a version (refused where the CPU doesn't run it or the build doesn't hold it) and
-  is dropped before the driver reads its options; anywhere else it is an unsupported option. `buster-ld`'s `main`
-  does the same. `wf_gates`' build gate disassembles each static driver's `.text.buster_host_start` and `main`, and
-  the linked `buster-ld`'s `main` and `host_tier.h` functions, and fails on a vector or mask register, a
+  is dropped before the driver reads its options; anywhere else it is an unsupported option. Static `buster-ld` enters
+  at `buster_ld_entry`, which does the same before glibc starts (an amd64v3 libc's startup would itself need
+  instructions an older CPU lacks); a link without that entry checks in `main`. `wf_gates`' build gate disassembles
+  each static driver's `.text.buster_host_start` and `main`, and the linked `buster-ld`'s entry, `main` and
+  `host_tier.h` functions, and fails on a vector or mask register, a
   general-register instruction newer than baseline, or a call of the unit's AVX-512 `memcpy` family. Where
   `qemu-x86_64` is installed it then runs the three linked executables under `-cpu Haswell` and `-cpu Nehalem`,
   which have no AVX-512 and where QEMU raises SIGILL at any AVX-512 instruction: each must print its case's refusal
-  and exit 1 (without QEMU the gate prints a note that it didn't). `buster-wf --test` checks the selection over
+  and exit 1 (without QEMU the gate prints a note that it didn't, unless `--require-qemu` makes the missing emulator
+  a failure). The hosted `w1` item passes `--require-qemu`; the 9700X jobs run the Zen 5 version natively and don't
+  need QEMU. `buster-wf --test` checks the selection over
   CPUID values frozen from the 9700X and a cloud container with each needed bit cleared in turn, and this CPU's
   against the compiler runtime's CPU model; the `driver` fixtures check the option.
   - **The engine's code doesn't move for it.** The check's code is in its own section after the unit's, `main`
@@ -490,8 +494,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
   `skip`, `san` (or `all`), `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--rad`,
-  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--tmp`, `--keep-tmp`. An
-  unknown option or gate name fails (#5466).
+  `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--require-qemu`, `--tmp`,
+  `--keep-tmp`. An unknown option or gate name fails (#5466).
 
   <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `m1`
   and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
@@ -541,7 +545,9 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   before, 108.8 s before that); the `skip` gate adds four trace-census runs of about 0.2 s together.
   **Linking** ([#5398](https://github.com/buster14a/buster/issues/5398)): the wavefront executables link with
   `buster-ld`, which the `build` gate compiles from the same tree beside `buster-wf` (`--linker built`, the default;
-  `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). Its
+  `--linker PATH` takes a prebuilt one, `--linker clang` links everything with `clang -no-pie` as before). It is
+  linked statically with `-Wl,-e,buster_ld_entry`, as the Release build is, so its CPU check runs before glibc
+  starts. Its
   command line is clang's own: `clang -### -no-pie` prints the GNU ld command once per link shape, and later links
   of that shape (c-testsuite's 220, Lua's orders) substitute their inputs and output, so clang's driver runs once
   for them. The clang -O0 reference executables (SQLite, Lua, musl's run set, RAD) and Lua's first link order still

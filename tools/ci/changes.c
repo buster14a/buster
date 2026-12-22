@@ -4173,6 +4173,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     static const char* const wavefront_run[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront'\n",
         "\n          \"$RUNNER_TEMP/wf_gates\" --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
     };
     // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
@@ -4387,6 +4388,7 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "settings=(BUSTER_HOST_ARCH=vector BUSTER_HOSTED_LLVM_LIBRARIES=0)", "settings=(BUSTER_HOST_ARCH=native BUSTER_HOSTED_LLVM_LIBRARIES=0)", "the wavefront gates on the native target" },
         { 0, "--arch vector --inputs", "--inputs", "the wavefront gates for the 9700X's znver5 target" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only build,self --arch vector", "the wavefront gates run in part" },
+        { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
         { 0, "      - name: Read the wavefront corpora from the offline bundle\n", "      - name: Read nothing\n", "the wavefront gates without their corpora" },
         { 0, "          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n", "", "the wavefront row without its offline bundle" },
         { 0, "            /dev/shm/wf_gates\n", "", "a failed wavefront run's reproducers dropped" },

@@ -261,25 +261,72 @@ static int buster_ld_main(int argc, char** argv)
     return result;
 }
 
-// Baseline x86-64 until the CPU is known to run this build's version of the linker (#5672, host_tier.h): a CPU or OS
-// without its AVX-512 gets a line on standard error and exit status 1, not SIGILL. glibc's own start-up, which ran
-// before this, selects its code by CPU itself.
+// Baseline x86-64 before glibc starts until the CPU is known to run this build's version of the linker (#5672,
+// host_tier.h): a CPU or OS without its AVX-512 gets a line on standard error and exit status 1, not SIGILL. Static
+// executables enter at buster_ld_entry, because amd64v3 glibc's own startup would raise SIGILL on an older CPU
+// before main could refuse; on the Zen 5 version it jumps to crt1's _start with the original frame, dropping a
+// leading --host-tier=NAME. A link without that entry checks at main instead.
+static bool buster_ld_tier_checked;
+
+BUSTER_HOST_BASELINE __attribute__((used, noinline)) static uintptr_t* buster_ld_start_c(uintptr_t* entry_sp)
+{
+    bool forced = false;
+    const HostTier tier = host_tier_start("buster-ld", (int)entry_sp[0], (char**)(entry_sp + 1), &forced);
+    if (tier != HOST_TIER_ZEN5)
+    {
+        if (tier == HOST_TIER_V3)
+        {
+            host_tier_unbuilt("buster-ld");
+        }
+        host_tier_exit(1);
+    }
+    if (forced)
+    {
+        const uintptr_t program = entry_sp[1];
+        entry_sp[1] = entry_sp[0] - 1u;
+        entry_sp[2] = program;
+        entry_sp += 1;
+    }
+    buster_ld_tier_checked = true;
+    return entry_sp;
+}
+
+__attribute__((section(".text.buster_host_start"), naked, noreturn, used)) void buster_ld_entry(void);
+void buster_ld_entry(void)
+{
+    __asm__("movq %rsp, %rdi\n"
+            "call buster_ld_start_c\n"
+            "movq %rax, %rsp\n"
+            "xorl %ebp, %ebp\n"
+            "xorl %edx, %edx\n"
+            "jmp _start\n");
+}
+
+// The fallback for a link without -Wl,-e,buster_ld_entry: baseline until the CPU is known to run this build's
+// version, with glibc's start-up already done.
 BUSTER_HOST_BASELINE int main(int argc, char** argv)
 {
     int result = 1;
-    bool forced = false;
-    const HostTier tier = host_tier_start("buster-ld", argc, argv, &forced);
-    if (tier == HOST_TIER_ZEN5)
+    if (buster_ld_tier_checked)
     {
-        if (forced)
-        {
-            argv[1] = argv[0];
-        }
-        result = buster_ld_main(forced ? argc - 1 : argc, forced ? argv + 1 : argv);
+        result = buster_ld_main(argc, argv);
     }
-    else if (tier == HOST_TIER_V3)
+    else
     {
-        host_tier_unbuilt("buster-ld");
+        bool forced = false;
+        const HostTier tier = host_tier_start("buster-ld", argc, argv, &forced);
+        if (tier == HOST_TIER_ZEN5)
+        {
+            if (forced)
+            {
+                argv[1] = argv[0];
+            }
+            result = buster_ld_main(forced ? argc - 1 : argc, forced ? argv + 1 : argv);
+        }
+        else if (tier == HOST_TIER_V3)
+        {
+            host_tier_unbuilt("buster-ld");
+        }
     }
     return result;
 }

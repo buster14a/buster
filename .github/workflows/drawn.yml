@@ -470,7 +470,7 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/wf_gates" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
-            --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
+            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       # The sanitizer items (#5467), m1 and t1, on the runs that run the sanitizer rows: each runs its one gate under the
       # fatal policy that tools/ci/sanitizers.c sets for the whole job (its reports in files, exit 86), after the

@@ -66,6 +66,7 @@ struct WfGateCfg
     char* rad_inc[24];
     uint32_t rad_inc_count;
     bool rad_system_headers;
+    bool require_qemu;
     const char* only;
     bool keep_tmp;
 };
@@ -897,14 +898,15 @@ static bool wf_host_start_baseline(const WfGateCfg* cfg, const char* name, const
     return result;
 }
 
-// A linked executable, whose sections no longer tell the start code apart: main and every host_tier.h function left
-// as a symbol, which between them must hold the CPUID that the check starts with.
+// A linked executable, whose sections no longer tell the start code apart: its entry and main (buster_ld_entry,
+// buster_ld_start_c and main for buster-ld) and every host_tier.h function left as a symbol, which between them must
+// hold the CPUID that the check starts with.
 static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
 {
     char* argv_start[] = {
         "/bin/sh", "-c",
         ": > \"$2.dis\"\n"
-        "for s in $(nm --defined-only \"$1\" | awk '$2 ~ /^[tT]$/ && ($3 == \"main\" || $3 ~ /^host_(tier|cpu)_/) { print $3 }' | sort -u); do\n"
+        "for s in $(nm --defined-only \"$1\" | awk '$2 ~ /^[tT]$/ && ($3 == \"main\" || $3 == \"buster_ld_entry\" || $3 == \"buster_ld_start_c\" || $3 ~ /^host_(tier|cpu)_/) { print $3 }' | sort -u); do\n"
         "    objdump -d --disassemble=\"$s\" \"$1\" >> \"$2.dis\" || exit 1\n"
         "done\n"
         "awk -F'\\t' 'NF >= 3 { print $3 }' \"$2.dis\" > \"$2.insn\"\n"
@@ -916,7 +918,7 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
     const bool result = wf_run_proc(argv_start, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
     if (!result)
     {
-        fprintf(stderr, "[build] FAIL: %s's start code (main and host_tier.h's functions) isn't baseline x86-64 on general registers:\n", name);
+        fprintf(stderr, "[build] FAIL: %s's start code (buster-ld entry and main and host_tier.h's functions) isn't baseline x86-64 on general registers:\n", name);
         wf_print_file_tail(report, 4096u);
     }
     return result;
@@ -925,7 +927,7 @@ static bool wf_host_start_linked(const WfGateCfg* cfg, const char* name, const c
 // The executable itself on CPUs that lack its instructions: QEMU's Haswell (x86-64-v3 with AES-NI) and Nehalem
 // (x86-64-v2) have no AVX-512, and its emulation raises SIGILL at any AVX-512 instruction, so each run must end in
 // the refusal that names its case and exit status 1. Where qemu-x86_64 isn't installed the run is skipped, and says
-// so once.
+// so once, unless --require-qemu makes its absence a failure.
 static bool wf_host_start_skip_noted;
 
 static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const char* exe, const char* report, const char* log)
@@ -946,14 +948,18 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
         "sh", (char*)exe, (char*)report, NULL,
     };
     const int status = wf_run_proc(argv_run, cfg->repo, NULL, log, log, NULL, 0u, 120u);
-    const bool result = status == 0 || status == 77;
+    const bool result = status == 0 || (status == 77 && !cfg->require_qemu);
     if (status == 0)
     {
         printf("  [build] %s on CPUs without AVX-512 (qemu-x86_64 -cpu Haswell, -cpu Nehalem): each refused by name, exit status 1 PASS\n", name);
     }
     else if (status == 77)
     {
-        if (!wf_host_start_skip_noted)
+        if (cfg->require_qemu)
+        {
+            fprintf(stderr, "[build] FAIL: %s wasn't run on a CPU without AVX-512: qemu-x86_64 isn't installed and --require-qemu was given\n", name);
+        }
+        else if (!wf_host_start_skip_noted)
         {
             printf("  [build] note: qemu-x86_64 isn't installed, so no executable's start was run on a CPU without AVX-512\n");
             wf_host_start_skip_noted = true;
@@ -1034,8 +1040,8 @@ static bool wf_build_wait(const WfGateCfg* cfg, uint32_t i)
         }
         else if (i == 3u)
         {
-            // buster-ld checks the CPU in its main (#5672): the executable's start code is baseline, and it refuses
-            // a CPU without AVX-512 by name.
+            // buster-ld's entry checks the CPU before glibc starts (#5672): the executable's start code is baseline,
+            // and it refuses a CPU without AVX-512 by name.
             char log[PATH_MAX + 32];
             char report[PATH_MAX + 32];
             snprintf(log, sizeof(log), "%s/buster_ld_start.log", cfg->tmp_dir);
@@ -1149,6 +1155,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[3][k++] = (char*)cfg->clang_bin;
     av[3][k++] = "-O3";
     k = wf_host_args(cfg, av[3], k);
+    av[3][k++] = "-static";
+    av[3][k++] = "-Wl,-e,buster_ld_entry";
     av[3][k++] = "-fwrapv";
     av[3][k++] = "-funsigned-char";
     av[3][k++] = "-fno-strict-aliasing";
@@ -5109,6 +5117,10 @@ int main(int argc, char** argv)
         {
             linker = argv[++i];
         }
+        else if (strcmp(argv[i], "--require-qemu") == 0)
+        {
+            cfg.require_qemu = true;
+        }
         else if (strcmp(argv[i], "--keep-tmp") == 0)
         {
             cfg.keep_tmp = true;
@@ -5158,7 +5170,7 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "usage: wf_gates [--only GATE[,GATE...]] [--inputs DIR] [--corpus DIR] [--ctest DIR] [--lua DIR] "
                         "[--lua-scripts DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] "
-                        "[--linker built|clang|PATH] [--repo DIR] [--tmp DIR] [--keep-tmp]\n");
+                        "[--linker built|clang|PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n");
         result = 2;
     }
     else if (!wf_mkdir_p(cfg.tmp_dir))
