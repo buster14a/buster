@@ -165,6 +165,12 @@ static const char* const wf_ir_op_names[WF_IR_OP_COUNT] = {
 #undef BUSTER_WF_IR_OP
 };
 
+static const char* const wf_ir_x86_names[WF_X86_COUNT] = {
+#define BUSTER_WF_X86(name, text) [WF_X86_##name] = text,
+    BUSTER_WF_X86_LIST(BUSTER_WF_X86)
+#undef BUSTER_WF_X86
+};
+
 static const uint32_t wf_ir_op_traits[WF_IR_OP_COUNT] = {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint32_t)(traits),
     BUSTER_WF_IR_OP_LIST
@@ -1603,7 +1609,7 @@ static void wf_opt_ssa_destroy(WfOptSsaBuilder* b)
     memset(b, 0, sizeof(*b));
 }
 
-// Non-zero for ops requiring wf_opt_ssa_note_special_cold (PARAM, CALL*, INLINE_ASM, INDIRECT_BR, BLOCKADDR).
+// Non-zero for ops requiring wf_opt_ssa_note_special_cold (PARAM, CALL*, INDIRECT_BR, BLOCKADDR).
 static const uint8_t wf_ir_op_special_tbl[WF_IR_OP_COUNT] = {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) \
     [WF_IR_OP_##name] = (((uint32_t)(traits) & WF_IR_TR_SPECIAL) != 0u ? 1u : 0u),
@@ -2157,6 +2163,34 @@ static inline uint32_t wf_opt_ssa_emit_direct_phi2(WfOptSsaBuilder* b, uint8_t t
     return id;
 }
 
+// AT, a multiple of 16 with ALIGN - 16 bytes to spare behind it, moved up to the next multiple of ALIGN, in block BB.
+static uint32_t wf_opt_ssa_round_up(WfOptSsaBuilder* b, uint32_t bb, uint32_t at, uint32_t align)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    if (align > 16u && at != none)
+    {
+        const uint32_t from = wf_opt_ssa_emit_in_bb(b, bb, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, 0u, at, none, none, 0u, 0u, 0u);
+        const uint32_t room = wf_opt_ssa_emit_in_bb(b, bb, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u, none, none, none, align - 16u, 0u, 0u);
+        const uint32_t end = wf_opt_ssa_emit_in_bb(b, bb, WF_IR_OP_ADD, WF_IR_TY_I64, 0u, from, room, none, 0u, 0u, 0u);
+        const uint32_t mask = wf_opt_ssa_emit_in_bb(b, bb, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u, none, none, none, ~(uint64_t)(align - 1u), 0u, 0u);
+        const uint32_t to = wf_opt_ssa_emit_in_bb(b, bb, WF_IR_OP_AND, WF_IR_TY_I64, 0u, end, mask, none, 0u, 0u, 0u);
+        at = wf_opt_ssa_emit_in_bb(b, bb, WF_IR_OP_INTTOPTR, WF_IR_TY_PTR, 0u, to, none, none, 0u, 0u, 0u);
+    }
+    return at;
+}
+
+// SIZE bytes of the frame for the whole call, at a multiple of ALIGN. Returns their address, or VAL_NONE. The frame is aligned
+// to 16 bytes, so an object that asks for more gets room to move up in, and an address that is rounded once, on entry.
+static uint32_t wf_opt_ssa_emit_stack(WfOptSsaBuilder* b, uint32_t size, uint16_t align)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint32_t slack = align > 16u ? align - 16u : 0u;
+    const uint16_t al = align > 16u ? 16u : align;
+    const uint32_t at = wf_opt_ssa_emit_in_bb(b, 0u, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, none, none, none,
+                                              wf_ir_aux_pack(size + slack, (uint32_t)al), 0u, wf_ir_meta_pack(al, 0u));
+    return wf_opt_ssa_round_up(b, 0u, at, align);
+}
+
 // 2-tier local declaration: non-addr-taken non-volatile scalar -> Tier 1 SSA; addr-taken/volatile/agg -> Tier 2 ALLOCA.
 static uint32_t wf_opt_ssa_decl_local(WfOptSsaBuilder* b, uint8_t ir_ty, bool is_addr_taken, bool is_volatile_or_atomic,
                                       uint32_t size_bytes, uint16_t align)
@@ -2171,9 +2205,7 @@ static uint32_t wf_opt_ssa_decl_local(WfOptSsaBuilder* b, uint8_t ir_ty, bool is
         bool ok = true;
         if (stack_homed)
         {
-            alloca_id = wf_opt_ssa_emit_in_bb(b, 0u, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u,
-                                              BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                              wf_ir_aux_pack(sz, (uint32_t)al), 0u, wf_ir_meta_pack(al, 0u));
+            alloca_id = wf_opt_ssa_emit_stack(b, sz, al);
             ok = (alloca_id != BUSTER_WF_IR_VAL_NONE);
         }
         if (ok)

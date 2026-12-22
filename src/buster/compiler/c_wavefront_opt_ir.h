@@ -212,7 +212,7 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(CALL, "call", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
     BUSTER_WF_IR_OP(CALL_IND, "call.ind", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
     BUSTER_WF_IR_OP(CALL_HELPER, "call.helper", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_SPECIAL_USES) \
-    BUSTER_WF_IR_OP(INLINE_ASM, "inline_asm", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_SPECIAL | WF_IR_TR_NONLEAF_CALL | WF_IR_TR_VOLATILE | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
+    BUSTER_WF_IR_OP(INLINE_ASM, "inline_asm", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(VA_START, "va_start", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
     BUSTER_WF_IR_OP(VA_ARG, "va_arg", 1u, WF_IR_RT_NONVOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(VA_COPY, "va_copy", 2u, WF_IR_RT_VOID, BUSTER_WF_IR_OT2(WF_IR_OT_PTR, WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
@@ -223,9 +223,12 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(INDIRECT_BR, "indirect_br", 1u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_TERMINATOR | WF_IR_TR_SPECIAL | WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_INDIRECT_BR | WF_IR_TR_B2_ROOT) \
     BUSTER_WF_IR_OP(RET, "ret", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_TERMINATOR | WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_B2_ROOT | WF_IR_TR_B2_USE0_EXTRA) \
     BUSTER_WF_IR_OP(UNREACHABLE, "unreachable", 0u, WF_IR_RT_VOID, BUSTER_WF_IR_OT0, WF_IR_TR_TERMINATOR | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
-    BUSTER_WF_IR_OP(SSA_READ, "ssa.read", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_NONE)
+    BUSTER_WF_IR_OP(SSA_READ, "ssa.read", 0u, WF_IR_RT_NONE, BUSTER_WF_IR_OT0, WF_IR_TR_NONE) \
+    BUSTER_WF_IR_OP(X86_UN, "x86.un", 1u, WF_IR_RT_INT, BUSTER_WF_IR_OT1(WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(X86_BIN, "x86.bin", 2u, WF_IR_RT_INT, BUSTER_WF_IR_OT2(WF_IR_OT_SAME_RESULT, WF_IR_OT_SAME_RESULT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(X86_SYS, "x86.sys", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_PTR), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT)
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..81 (#5679).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..84 (#5679).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -233,8 +236,40 @@ enum WfOptIrOp
 #undef BUSTER_WF_IR_OP
     WF_IR_OP_COUNT,
 };
-_Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_COUNT == 82,
-               "WFIRBIN1 opcode numbering is append-only; keep the 82 row values (#5679)");
+_Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_COUNT == 85,
+               "WFIRBIN1 opcode numbering is append-only; keep the 85 row values (#5679)");
+
+// The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
+// x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys. An instruction outside baseline x86-64 is there only when
+// the source names it or the target has it. bsf and bsr leave a zero's result undefined.
+#define BUSTER_WF_X86_LIST(X) \
+    X(BSF, "bsf") \
+    X(BSR, "bsr") \
+    X(TZCNT, "tzcnt") \
+    X(LZCNT, "lzcnt") \
+    X(POPCNT, "popcnt") \
+    X(BSWAP, "bswap") \
+    X(BZHI, "bzhi") /* op0's bits below op1's low byte */ \
+    X(CPUID, "cpuid") /* eax and ecx from the first and third of the four words at op0; then all four registers to them */ \
+    X(XGETBV, "xgetbv") /* ecx from the word at op0; then eax and edx to the two words there */ \
+    X(CMPXCHG16B, "cmpxchg16b") /* on the object that the word at op0 + 32 points to: it gets the 16 bytes at op0 + 16 if it has \
+                                   those at op0, which get what it had */ \
+    X(PREFETCHNTA, "prefetchnta") /* the line of op0, as the next three */ \
+    X(PREFETCHT2, "prefetcht2") \
+    X(PREFETCHT1, "prefetcht1") \
+    X(PREFETCHT0, "prefetcht0") \
+    X(KEEP, "keep") /* no instruction: a statement whose template is empty has op0, and may use the memory it leads to */
+
+enum WfOptX86
+{
+#define BUSTER_WF_X86(name, text) WF_X86_##name,
+    BUSTER_WF_X86_LIST(BUSTER_WF_X86)
+#undef BUSTER_WF_X86
+    WF_X86_COUNT,
+    WF_X86_LAST_UN = WF_X86_BSWAP,
+    WF_X86_LAST_BIN = WF_X86_BZHI,
+    WF_X86_LAST_FIXED = WF_X86_CMPXCHG16B, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
+};
 
 enum WfOptIcmpPred
 {

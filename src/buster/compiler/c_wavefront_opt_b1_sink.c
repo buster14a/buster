@@ -297,6 +297,148 @@ static uint32_t wf_sink_handle_return(WfB1SinkCtx* sink, uint32_t p, uint32_t bo
 // 3. Expression Sink Callbacks (called by c_wavefront_lower.c's wf_eval_expr)
 // ---------------------------------------------------------------------------
 
+// Evaluates the arguments in the parentheses at *P_IO, in order, and leaves *P_IO behind them. ARGS gets the first CAP.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_args_cold(WfB1SinkCtx* sink, uint32_t* p_io, WfB1Val* args, uint32_t cap)
+{
+    const uint8_t* const kinds = wf_sink_fc(sink)->eng->tok_kind;
+    const uint32_t limit = sink->body_limit;
+    uint32_t p = *p_io;
+    uint32_t n = 0u;
+    bool more = p < limit && kinds[p] == WF_TOK_LPAREN;
+    while (more && p + 1u < limit && kinds[p + 1u] != WF_TOK_RPAREN && wf_b1_ok(wf_sink_fc(sink)))
+    {
+        const WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
+        if (n < cap)
+        {
+            args[n] = v;
+        }
+        n += 1u;
+        more = p < limit && kinds[p] == WF_TOK_COMMA;
+    }
+    *p_io = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    return n;
+}
+
+// What wf_sink_named_builtin does with a builtin's words.
+enum WfSinkBuiltin
+{
+    WF_SINK_BI_X86,      // INSN's result is a word
+    WF_SINK_BI_COUNT,    // __builtin_popcount
+    WF_SINK_BI_SAME,     // the word itself: the mask registers' moves
+    WF_SINK_BI_NONE_SET, // whether both words are 0
+    WF_SINK_BI_ROTATE,   // the first word, rotated left by the second
+    WF_SINK_BI_UNROTATE, // and right
+    WF_SINK_BI_XGETBV,
+    WF_SINK_BI_PREFETCH,
+    WF_SINK_BI_NOTHING, // its argument isn't evaluated
+};
+
+// The call of __builtin_NAME, LEN bytes long, whose parenthesis is at *P_IO, for a builtin that has no keyword. The ones that
+// name an instruction ask for it, whatever the target has.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_named_builtin(WfB1SinkCtx* sink, const char* name, uint32_t len, uint32_t* p_io, WfB1Val* out)
+{
+    typedef struct WfSinkBuiltinRow WfSinkBuiltinRow;
+    struct WfSinkBuiltinRow
+    {
+        const char* name;
+        uint8_t what; // enum WfSinkBuiltin
+        uint8_t args; // the ones it needs
+        bool is64;    // its words have 64 bits, not 32
+        uint8_t insn;
+    };
+    static const WfSinkBuiltinRow rows[] = {
+        { "popcount", WF_SINK_BI_COUNT, 1u, false, 0u },
+        { "popcountl", WF_SINK_BI_COUNT, 1u, true, 0u },
+        { "popcountll", WF_SINK_BI_COUNT, 1u, true, 0u },
+        { "prefetch", WF_SINK_BI_PREFETCH, 1u, false, 0u },
+        { "assume", WF_SINK_BI_NOTHING, 0u, false, 0u },
+        { "rotateleft32", WF_SINK_BI_ROTATE, 2u, false, 0u },
+        { "rotateleft64", WF_SINK_BI_ROTATE, 2u, true, 0u },
+        { "rotateright32", WF_SINK_BI_UNROTATE, 2u, false, 0u },
+        { "rotateright64", WF_SINK_BI_UNROTATE, 2u, true, 0u },
+        { "ia32_tzcnt_u32", WF_SINK_BI_X86, 1u, false, WF_X86_TZCNT },
+        { "ia32_tzcnt_u64", WF_SINK_BI_X86, 1u, true, WF_X86_TZCNT },
+        { "ia32_bzhi_si", WF_SINK_BI_X86, 2u, false, WF_X86_BZHI },
+        { "ia32_bzhi_di", WF_SINK_BI_X86, 2u, true, WF_X86_BZHI },
+        { "ia32_kmovq", WF_SINK_BI_SAME, 1u, true, 0u },
+        { "ia32_kortestzdi", WF_SINK_BI_NONE_SET, 2u, true, 0u },
+        { "ia32_xgetbv", WF_SINK_BI_XGETBV, 1u, false, 0u },
+    };
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const WfSinkBuiltinRow* row = NULL;
+    for (uint32_t i = 0u; i < sizeof(rows) / sizeof(rows[0]) && row == NULL; i += 1u)
+    {
+        row = strlen(rows[i].name) == len && memcmp(rows[i].name, name, len) == 0 ? &rows[i] : NULL;
+    }
+    WfB1Val args[3] = { wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none() };
+    uint32_t n = 0u;
+    if (row != NULL && row->what == WF_SINK_BI_NOTHING)
+    {
+        *p_io = wf_b1d_skip_balanced(fc->eng->tok_kind, *p_io, sink->body_limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    }
+    else if (row != NULL)
+    {
+        n = wf_sink_args_cold(sink, p_io, args, 3u);
+    }
+    if (row != NULL && n >= row->args && wf_b1_ok(fc))
+    {
+        const uint8_t ty = row->is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+        const bool words = row->what <= WF_SINK_BI_UNROTATE;
+        const uint32_t a = words ? wf_b1_word(fc, args[0], row->is64) : BUSTER_WF_IR_VAL_NONE;
+        const uint32_t b = words && row->args == 2u ? wf_b1_word(fc, args[1], row->is64) : BUSTER_WF_IR_VAL_NONE;
+        const uint32_t word_ty = wf_ty_scalar(row->is64 ? 3u : 2u, true);
+        switch ((enum WfSinkBuiltin)row->what)
+        {
+            case WF_SINK_BI_X86:
+                *out = wf_b1_make_rval(wf_b1_emit_x86(fc, row->insn, a, b), word_ty, 0u);
+                break;
+            case WF_SINK_BI_COUNT:
+                *out = wf_b1_emit_popcount(fc, a, row->is64);
+                break;
+            case WF_SINK_BI_SAME:
+                *out = wf_b1_make_rval(a, word_ty, 0u);
+                break;
+            case WF_SINK_BI_NONE_SET:
+                *out = wf_b1_make_cmp_i1(wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, a, b), wf_b1_emit_iconst(fc, ty, 0u)));
+                break;
+            case WF_SINK_BI_ROTATE:
+            case WF_SINK_BI_UNROTATE:
+            {
+                const uint32_t mask = wf_b1_emit_iconst(fc, ty, row->is64 ? 63u : 31u);
+                const uint32_t by = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, b, mask);
+                const uint32_t rest = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, wf_b1_emit_op1(fc, WF_IR_OP_NEG, ty, b), mask);
+                const bool left = row->what == WF_SINK_BI_ROTATE;
+                const uint32_t up = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, a, left ? by : rest);
+                *out = wf_b1_make_rval(wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, up, wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, a, left ? rest : by)), word_ty, 0u);
+                break;
+            }
+            case WF_SINK_BI_XGETBV:
+            {
+                const uint32_t block = wf_opt_ssa_emit_stack(fc->ssa, 8u, 8u);
+                (void)wf_b1_emit_store(fc, 0u, block, wf_b1_word(fc, args[0], false), 0u, wf_ir_meta_pack(4u, 0u));
+                wf_b1_emit_x86_sys(fc, WF_X86_XGETBV, block);
+                *out = wf_b1_make_rval(wf_b1_word_at(fc, block, 0u), wf_ty_scalar(3u, true), 0u);
+                break;
+            }
+            case WF_SINK_BI_PREFETCH:
+            {
+                // The second argument says whether a write follows. No baseline instruction does, so a read's hint stands for both.
+                const int64_t locality = n > 2u && wf_b1_v_kind(args[2]) == WF_B1_V_IMM_I ? wf_b1_v_imm(args[2]) : 3;
+                const uint32_t at = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, args[0]), args[0].wf_ty, wf_ty_ptr(wf_ty_void(), 0u));
+                wf_b1_emit_x86_sys(fc, WF_X86_PREFETCHNTA + (uint32_t)(locality & 3), at);
+                *out = wf_b1_make_imm_i(0, wf_ty_void());
+                break;
+            }
+            case WF_SINK_BI_NOTHING:
+                *out = wf_b1_make_imm_i(0, wf_ty_void());
+                break;
+        }
+    }
+    return row != NULL && n >= row->args;
+}
+
 static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io, bool is_call_site)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
@@ -369,9 +511,9 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
                                                    wf_ir_aux_pack(0u, 16u), 0u, wf_ir_meta_pack(16u, 0u));
             iv = wf_b1_make_rval(ap, wf_ty_ptr(wf_ty_void(), 0u), 0u);
         }
-        else
+        else if (!is_call_site || !wf_sink_named_builtin(sink, nm + 10, nl - 10u, &p, &iv))
         {
-            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_BUILTIN, "unsupported __builtin_* in B1");
+            wf_b1_refuse_named(fc, WF_B1_REFUSE_UNSUPPORTED_BUILTIN, "a builtin B1 doesn't know,", id);
         }
     }
     else if (wf_func_name_is_ident(eng, id))
@@ -1770,6 +1912,300 @@ static uint64_t wf_sink_close_single(WfB1SinkCtx* sink, uint32_t p, uint32_t bod
     return wf_sink_close_brace(sink, p, body_end, ctrl_st, 255u);
 }
 
+// ---------------------------------------------------------------------------
+// Inline assembly: the empty template, cpuid and xgetbv
+// ---------------------------------------------------------------------------
+
+// Reads the `asm` statement in the parentheses from P to END: its template into TMPL, with one space for any white space, and
+// its operands into OPS, 16 at most, of which the first *N_OUTS are outputs. Returns how many. -O0's lowering has read it
+// before and refused what is no such statement.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, char tmpl[256], WfAsmOp* ops, uint32_t* n_outs)
+{
+    WfEngine* const eng = wf_sink_fc(sink)->eng;
+    const uint8_t* const kinds = eng->tok_kind;
+    uint8_t raw[256];
+    uint32_t q = p + 1u;
+    const uint32_t len = wf_unescape_adj_str_cold(eng, &q, end, raw, sizeof(raw) - 1u);
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < len; i += 1u)
+    {
+        const bool space = raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r';
+        if (!space || (n != 0u && tmpl[n - 1u] != ' '))
+        {
+            tmpl[n] = space ? ' ' : (char)raw[i];
+            n += 1u;
+        }
+    }
+    n -= n != 0u && tmpl[n - 1u] == ' ' ? 1u : 0u;
+    tmpl[n] = 0;
+    uint32_t section = 0u;
+    uint32_t count = 0u;
+    *n_outs = 0u;
+    while (q + 1u < end)
+    {
+        const bool named = kinds[q] == WF_TOK_LBRACKET;
+        if ((section == 1u || section == 2u) && count < 16u && (named || kinds[q] == WF_TOK_STR))
+        {
+            WfAsmOp* const op = &ops[count];
+            memset(op, 0, sizeof(*op));
+            op->name_id = named ? eng->tok_data[q + 1u] : 0u;
+            q += named ? 3u : 0u;
+            op->constr[wf_unescape_adj_str_cold(eng, &q, end, (uint8_t*)op->constr, sizeof(op->constr) - 1u)] = 0;
+            op->is_out = section == 1u;
+            op->is_rw = op->is_out && op->constr[0] == '+';
+            op->expr_s = q + 1u;
+            q = wf_b1d_skip_balanced(kinds, q, end, WF_TOK_LPAREN, WF_TOK_RPAREN);
+            op->expr_e = q - 1u;
+            count += 1u;
+            *n_outs += section == 1u ? 1u : 0u;
+        }
+        else
+        {
+            section += kinds[q] == WF_TOK_COLON ? 1u : 0u;
+            q += 1u;
+        }
+    }
+    return count;
+}
+
+// OP's expression, unread when it is an object.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_sink_asm_expr_cold(WfB1SinkCtx* sink, const WfAsmOp* op)
+{
+    const uint32_t limit = sink->body_limit;
+    sink->body_limit = op->expr_e;
+    const WfB1Val v = wf_sink_eval_expr_val(sink, op->expr_s, 0x40u, NULL);
+    sink->body_limit = limit;
+    return v;
+}
+
+// Whether a register holds a value of V's type for an empty template, and that type without a bit-field's or _Atomic's mark.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_asm_scalar_cold(const WfB1FnCtx* fc, WfB1Val v, uint32_t* ty)
+{
+    *ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v.wf_ty));
+    return (*ty & BUSTER_WF_TY_ARRAY) == 0u && !wf_b1_wfty_is_agg_val(fc->eng, *ty);
+}
+
+// V as a register gives it to an object of type TY: an integer or pointer is truncated or zero-extended, whatever its sign.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_sink_asm_moved_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t ty)
+{
+    uint32_t id = wf_b1_materialize_rval(fc, v);
+    if (wf_b1_ok(fc))
+    {
+        const uint8_t to = wf_b1_ir_ty_from_wfty(fc->eng, ty);
+        uint8_t from = wf_opt_ssa_val_ty(fc->ssa, id);
+        if (from != to && (from == WF_IR_TY_I128 || from == WF_IR_TY_PTR))
+        {
+            id = wf_b1_emit_op1(fc, from == WF_IR_TY_PTR ? WF_IR_OP_PTRTOINT : WF_IR_OP_TRUNC, WF_IR_TY_I64, id);
+            from = WF_IR_TY_I64;
+        }
+        if (from != to)
+        {
+            const uint8_t wide = to == WF_IR_TY_PTR ? WF_IR_TY_I64 : to;
+            const uint32_t bits = wf_ir_type_bits(wide);
+            id = wf_ir_type_bits(from) != bits ? wf_b1_emit_op1(fc, wf_ir_type_bits(from) < bits ? WF_IR_OP_ZEXT : WF_IR_OP_TRUNC, wide, id) : id;
+            id = to == WF_IR_TY_PTR ? wf_b1_emit_op1(fc, WF_IR_OP_INTTOPTR, to, id) : id;
+        }
+    }
+    return wf_b1_make_rval(id, ty, 0u);
+}
+
+// The address that says what the statement has of V: the object's, or the value itself.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_asm_keep_cold(WfB1FnCtx* fc, WfB1Val v, bool in_memory)
+{
+    const uint8_t kind = wf_b1_v_kind(v);
+    const bool in_ssa = kind == WF_B1_V_VAR && fc->ssa->vars[wf_b1_v_id(v)].is_stack_homed == 0u;
+    const bool object = !in_ssa && (kind == WF_B1_V_VAR || kind == WF_B1_V_ADDR || kind == WF_B1_V_SYM || kind == WF_B1_V_FN_SYM);
+    uint32_t ty = 0u;
+    uint32_t at = BUSTER_WF_IR_VAL_NONE;
+    if (object && (in_memory || !wf_sink_asm_scalar_cold(fc, v, &ty)))
+    {
+        at = wf_b1_addr_of(fc, v);
+    }
+    else if (wf_sink_asm_scalar_cold(fc, v, &ty))
+    {
+        at = wf_b1_materialize_rval(fc, v);
+        const uint8_t ir_ty = wf_b1_ok(fc) ? wf_opt_ssa_val_ty(fc->ssa, at) : WF_IR_TY_VOID;
+        if (wf_ir_type_is_vec(ir_ty))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a vector operand of an empty template");
+        }
+        if (ir_ty == WF_IR_TY_F32 || ir_ty == WF_IR_TY_F64)
+        {
+            at = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, ir_ty == WF_IR_TY_F32 ? WF_IR_TY_I32 : WF_IR_TY_I64, at);
+        }
+        at = ir_ty == WF_IR_TY_F80 ? BUSTER_WF_IR_VAL_NONE : at;
+        if (at != BUSTER_WF_IR_VAL_NONE && ir_ty != WF_IR_TY_PTR)
+        {
+            at = wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, wf_b1_make_rval(at, 0u, 0u), wf_ty_ptr(wf_ty_void(), 0u)));
+        }
+    }
+    if (at != BUSTER_WF_IR_VAL_NONE && wf_b1_ok(fc))
+    {
+        wf_b1_emit_x86_sys(fc, WF_X86_KEEP, at);
+    }
+}
+
+// The empty template (#5856), as -O0's lowering takes it: the outputs' objects, then the inputs, each once and in order, then
+// the stores, so that crossed ties read both objects first. An output without a tie keeps its value, one of those that C leaves
+// open. The optimizer may not look through the statement: it has every input, and everything that memory holds.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_empty_asm_cold(WfB1SinkCtx* sink, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEmptyAsmOp c[16];
+    WfB1Val v[16];
+    WfB1Val stored[16];
+    uint32_t ty[16] = { 0u };
+    bool has[16] = { false };
+    bool read = true;
+    for (uint32_t i = 0u; i < n_ops; i += 1u)
+    {
+        c[i] = (WfEmptyAsmOp){ .tie = BUSTER_WF_ASM_NO_TIE };
+        read = read && wf_empty_asm_constraint_cold(fc->eng, ops, n_outs, &ops[i], &c[i]);
+    }
+    for (uint32_t i = n_outs; i < n_ops && read; i += 1u)
+    {
+        // `"=a"(x) : "a"(y)` ties by the register that both name.
+        for (uint32_t k = 0u; k < n_outs && c[i].tie == BUSTER_WF_ASM_NO_TIE; k += 1u)
+        {
+            c[i].tie = c[i].fixed != 0 && c[k].fixed == c[i].fixed ? k : BUSTER_WF_ASM_NO_TIE;
+        }
+    }
+    if (!read)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an operand of an empty template");
+    }
+    for (uint32_t i = 0u; i < n_outs && wf_b1_ok(fc); i += 1u)
+    {
+        v[i] = wf_sink_asm_expr_cold(sink, &ops[i]);
+        const bool scalar = wf_sink_asm_scalar_cold(fc, v[i], &ty[i]);
+        if (ops[i].is_rw && scalar && c[i].set != BUSTER_WF_ASM_SET_MEM)
+        {
+            stored[i] = wf_sink_asm_moved_cold(fc, v[i], ty[i]);
+            has[i] = true;
+        }
+    }
+    for (uint32_t i = n_outs; i < n_ops && wf_b1_ok(fc); i += 1u)
+    {
+        const uint32_t k = c[i].tie;
+        const bool constant = k == BUSTER_WF_ASM_NO_TIE && c[i].set == BUSTER_WF_ASM_SET_IMM;
+        v[i] = constant ? wf_b1_v_none() : wf_sink_asm_expr_cold(sink, &ops[i]);
+        if (k != BUSTER_WF_ASM_NO_TIE && c[k].set != BUSTER_WF_ASM_SET_MEM && wf_b1_ok(fc))
+        {
+            uint32_t from = 0u;
+            const bool scalar = wf_sink_asm_scalar_cold(fc, v[k], &ty[k]);
+            if (scalar)
+            {
+                stored[k] = wf_sink_asm_moved_cold(fc, v[i], ty[k]);
+            }
+            else if (!wf_sink_asm_scalar_cold(fc, v[i], &from))
+            {
+                const uint32_t size = wf_type_byte_size(fc->eng, ty[k]);
+                const uint32_t copy = wf_opt_ssa_emit_stack(fc->ssa, size, 16u);
+                stored[k] = wf_b1_v_make_addr(WF_B1_V_ADDR, copy, 0, ty[k], 0u, 0u);
+                (void)wf_b1_store_to_lval(fc, stored[k], v[i]);
+            }
+            v[i] = stored[k];
+            has[k] = true;
+        }
+        else if (!constant && wf_b1_ok(fc) && c[i].set != BUSTER_WF_ASM_SET_MEM && wf_sink_asm_scalar_cold(fc, v[i], &ty[i]))
+        {
+            v[i] = wf_sink_asm_moved_cold(fc, v[i], ty[i]); // read here, in the operands' order
+        }
+    }
+    (void)wf_b1_emit_checked(fc, WF_IR_OP_INLINE_ASM, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE,
+                             BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+    for (uint32_t i = 0u; i < n_ops && wf_b1_ok(fc); i += 1u)
+    {
+        // What the statement has: an output's value going in, an output that may be in memory, and every input.
+        const bool in_memory = i < n_outs ? !has[i] && (c[i].set & BUSTER_WF_ASM_SET_MEM) != 0u
+                                          : c[i].tie == BUSTER_WF_ASM_NO_TIE && c[i].set == BUSTER_WF_ASM_SET_MEM;
+        if (in_memory || (i < n_outs ? has[i] : wf_b1_v_kind(v[i]) != WF_B1_V_NONE))
+        {
+            wf_sink_asm_keep_cold(fc, i < n_outs && has[i] ? stored[i] : v[i], in_memory);
+        }
+    }
+    for (uint32_t i = 0u; i < n_outs && wf_b1_ok(fc); i += 1u)
+    {
+        if (has[i])
+        {
+            (void)wf_b1_store_to_lval(fc, v[i], stored[i]);
+        }
+    }
+}
+
+// cpuid, whose outputs are eax to edx in order, or xgetbv, with eax and edx. -O0's lowering has checked their operands.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_asked_asm_cold(WfB1SinkCtx* sink, uint32_t insn, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfB1Val v[8];
+    const uint32_t word = wf_ty_scalar(2u, true);
+    const uint32_t zero = wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u);
+    uint32_t in[2] = { zero, zero }; // cpuid's leaf, in eax, and subleaf, in ecx; or xgetbv's register, in ecx
+    uint32_t given = 0u;
+    for (uint32_t i = 0u; i < n_ops && wf_b1_ok(fc); i += 1u)
+    {
+        v[i] = wf_sink_asm_expr_cold(sink, &ops[i]);
+        if (i >= n_outs || ops[i].is_rw)
+        {
+            // A subleaf that is an in-out comes before the leaf's input in the operands.
+            const bool second = given != 0u || (i < n_outs && i == 2u);
+            in[second ? 1u : 0u] = wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, v[i], word));
+            given += second ? 0u : 1u;
+        }
+    }
+    const uint32_t block = wf_opt_ssa_emit_stack(fc->ssa, 16u, 16u);
+    (void)wf_b1_emit_store(fc, 0u, block, in[0], 0u, wf_ir_meta_pack(4u, 0u));
+    if (insn == WF_X86_CPUID)
+    {
+        (void)wf_b1_emit_store(fc, 0u, wf_b1_emit_ptradd_const(fc, block, 8), in[1], 0u, wf_ir_meta_pack(4u, 0u));
+    }
+    wf_b1_emit_x86_sys(fc, insn, block);
+    for (uint32_t i = 0u; i < n_outs && wf_b1_ok(fc); i += 1u)
+    {
+        const uint32_t r = wf_b1_emit_load(fc, WF_IR_TY_I32, 0u, wf_b1_emit_ptradd_const(fc, block, 4 * (int64_t)i), 0u, wf_ir_meta_pack(4u, 0u));
+        (void)wf_b1_store_to_lval(fc, v[i], wf_b1_make_rval(r, word, 0u));
+    }
+}
+
+// The `asm` statement whose keyword is before P. Returns the place after it.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const uint8_t* const kinds = fc->eng->tok_kind;
+    WfAsmOp ops[16];
+    char tmpl[256];
+    uint32_t n_outs = 0u;
+    while (p < body_end && kinds[p] != WF_TOK_LPAREN)
+    {
+        p += 1u;
+    }
+    const uint32_t end = wf_b1d_skip_balanced(kinds, p, body_end, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    const uint32_t n_ops = wf_sink_asm_read_cold(sink, p, end, tmpl, ops, &n_outs);
+    const bool cpuid = strcmp(tmpl, "cpuid") == 0 || strcmp(tmpl, "xchg{q|} {%%|}rbx,%q1 cpuid xchg{q|} {%%|}rbx,%q1") == 0 ||
+                       strcmp(tmpl, "xchgq %%rbx,%q1 cpuid xchgq %%rbx,%q1") == 0;
+    if (tmpl[0] == 0)
+    {
+        wf_sink_empty_asm_cold(sink, ops, n_outs, n_ops);
+    }
+    else if (cpuid || strcmp(tmpl, "xgetbv") == 0)
+    {
+        wf_sink_asked_asm_cold(sink, cpuid ? WF_X86_CPUID : WF_X86_XGETBV, ops, n_outs, n_ops);
+    }
+    else
+    {
+        wf_b1_refuse_text(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "inline assembly,", tmpl);
+    }
+    return end < body_end && kinds[end] == WF_TOK_SEMI ? end + 1u : end;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
 {
@@ -2138,21 +2574,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
     else if (k == WF_TOK_KW_ASM)
     {
         wf_b1_ensure_open_bb(fc);
-        p += 1u;
-        while (p < body_end && (kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_INLINE || kinds[p] == WF_TOK_KW_GOTO))
-        {
-            p += 1u;
-        }
-        if (p < body_end && kinds[p] == WF_TOK_LPAREN)
-        {
-            p = wf_b1d_skip_balanced(kinds, p, body_end, WF_TOK_LPAREN, WF_TOK_RPAREN);
-        }
-        if (p < body_end && kinds[p] == WF_TOK_SEMI)
-        {
-            p += 1u;
-        }
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_INLINE_ASM, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE,
-                                 BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        p = wf_sink_asm_cold(sink, p + 1u, body_end);
         finished_stmt = true;
     }
     else if (wf_b1d_is_decl_spec_kw(k))
@@ -2629,7 +3051,9 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t* const datas = eng->tok_data;
+    fc->decl_align = 0u;
     const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end, &sink->structured);
+    const uint32_t spec_align = fc->decl_align;
 
     if (ds.seen && wf_b1_ok(fc))
     {
@@ -2641,8 +3065,15 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         {
             while (p < body_end && kinds[p] != WF_TOK_SEMI && wf_b1_ok(fc))
             {
+                fc->decl_align = spec_align;
                 const WfB1dDeclarator d =
                     wf_b1d_parse_declarator(fc, kinds, datas, ds.wf_ty, ds.opt_ty, ds.ex, &p, body_end, &sink->structured);
+                const uint32_t td_align = (d.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u ? ds.td_align : 0u;
+                const uint32_t req_align = fc->decl_align > td_align ? fc->decl_align : td_align;
+                if (p < body_end && kinds[p] == WF_TOK_KW_ASM)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local with an assembler name");
+                }
                 if (!wf_b1_ok(fc))
                 {
                     break;
@@ -2666,7 +3097,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     {
                         const uint32_t ty = d.is_fn_proto ? wf_ty_fn_type_of_fnptr(d.fnptr_ty) : v_wty;
                         const WfTyEx ex = d.is_fn_proto ? wf_tyex_deref(d.ex) : d.ex;
-                        wf_b1_loc_push(fc, v_id, wf_bind_typedef_cold(eng, ty, 0u), ex, UINT32_MAX, UINT32_MAX, ty, d.is_fn_proto ? 0u : v_oty,
+                        wf_b1_loc_push(fc, v_id, wf_bind_typedef_cold(eng, ty, req_align), ex, UINT32_MAX, UINT32_MAX, ty, d.is_fn_proto ? 0u : v_oty,
                                        BUSTER_WF_B1_LOC_TYPEDEF);
                     }
                 }
@@ -2735,7 +3166,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                             wf_b1d_ensure_structured(eng, &sink->structured);
                         }
                         const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty,
-                                                                            has_init, init_s, init_e);
+                                                                            has_init, init_s, init_e, req_align);
                         if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
                         {
                             if (ds.is_thread_local)
@@ -2758,9 +3189,16 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                         const uint32_t sc = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)esz);
                         bytes_id = wf_b1_emit_op2(fc, WF_IR_OP_MUL, WF_IR_TY_I64, cnt64, sc);
                     }
-                    const uint32_t aptr = wf_b1_emit_checked(fc, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, bytes_id,
-                                                             BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                                             wf_ir_aux_pack(0u, 16u), 0u, wf_ir_meta_pack(16u, 0u));
+                    const uint32_t elem_align = wf_b1_pow2_align(wf_type_align(eng, wf_ty_deref_ext(eng, v_wty)));
+                    const uint32_t align = req_align > elem_align ? req_align : elem_align;
+                    if (align > 16u)
+                    {
+                        bytes_id = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I64, bytes_id, wf_b1_emit_iconst(fc, WF_IR_TY_I64, align - 16u));
+                    }
+                    uint32_t aptr = wf_b1_emit_checked(fc, WF_IR_OP_ALLOCA, WF_IR_TY_PTR, 0u, bytes_id,
+                                                       BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                                       wf_ir_aux_pack(0u, 16u), 0u, wf_ir_meta_pack(16u, 0u));
+                    aptr = wf_opt_ssa_round_up(fc->ssa, fc->ssa->cur_bb, aptr, align);
                     const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, WF_IR_TY_PTR, false, false, 8u, 8u);
                     if (vid != UINT32_MAX && wf_opt_ssa_write_var(fc->ssa, vid, aptr, 0u, 0u) && v_id != 0u)
                     {
@@ -2770,10 +3208,6 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 else
                 {
                     // Automatic local variable!
-                    if (ds.over_aligned && (v_wty & BUSTER_WF_TY_PTR_MASK) == 0u)
-                    {
-                        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local of an over-aligned typedef");
-                    }
                     if (d.is_unsized_arr && has_init)
                     {
                         const uint32_t ety = wf_ty_deref_ext(eng, v_wty);
@@ -2795,7 +3229,8 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     const bool at = is_agg || (v_id != 0u && wf_is_addr_taken_fast(eng, v_id));
                     const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u;
                     const uint32_t sz = wf_type_byte_size(eng, v_wty);
-                    const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, v_wty));
+                    const uint32_t own_align = wf_b1_pow2_align(wf_type_align(eng, v_wty));
+                    const uint16_t al = (uint16_t)(req_align > own_align ? req_align : own_align);
                     const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, ir_ty, at, vol_at, sz == 0u ? 1u : sz, al);
                     if (vid == UINT32_MAX)
                     {
