@@ -1201,6 +1201,7 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     snprintf(known, sizeof(known), "%s/known", dir);
     snprintf(out, sizeof(out), "%s/check.out", dir);
     snprintf(generator, sizeof(generator), "%s/yarpgen", dir);
+    // The command runs in DIR, so that the generator's path is a relative one.
     snprintf(command, sizeof(command), "'%s' \"$OBJECT\" -o \"$OBJECT.exe\" && \"$OBJECT.exe\" > \"$OBJECT.out\" && cmp -s \"$OBJECT.out\" '%s'", cfg->clang, expect);
     bool ok = mkdir(dir, 0755) == 0;
     argv[n++] = (char*)cfg->self;
@@ -1246,7 +1247,7 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
         snprintf(stale, sizeof(stale), "%s/0-7/func.c", dir);
         ok = ok && diff_write(stale, BUSTER_DIFF_FUNC, sizeof(BUSTER_DIFF_FUNC) - 1u);
         argv[n++] = "--yarpgen";
-        argv[n++] = generator;
+        argv[n++] = "./yarpgen";
         argv[n++] = "--seeds";
         argv[n++] = "7";
     }
@@ -1257,7 +1258,7 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     }
     argv[n] = NULL;
     size_t bytes = 0u;
-    const int status = ok ? diff_exec(argv, NULL, out, NULL, 300u) : -1;
+    const int status = ok ? diff_exec(argv, yarpgen ? dir : NULL, out, NULL, 300u) : -1;
     char* const text = diff_read(out, &bytes);
     uint32_t steps = 0u;
     const char* const in = text != NULL ? strstr(text, "', in ") : NULL;
@@ -1355,6 +1356,13 @@ static uint32_t diff_cpus(void)
     return count < BUSTER_DIFF_MAX_JOBS ? count : BUSTER_DIFF_MAX_JOBS;
 }
 
+// The tool BIN for a run in another directory: a path is made absolute, and a name without a `/` is left for the PATH.
+static const char* diff_tool_path(const char* bin)
+{
+    char* const path = strchr(bin, '/') != NULL ? realpath(bin, NULL) : NULL;
+    return path != NULL ? path : bin;
+}
+
 // Reads the options from ARGV[AT] on. The index of the first argument that isn't one, or -1 for a bad option.
 static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
 {
@@ -1381,7 +1389,7 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
         }
         else if (strcmp(a, "--wf-opt") == 0)
         {
-            cfg->wf_opt[0] = value;
+            cfg->wf_opt[0] = diff_tool_path(value);
         }
         else if (strcmp(a, "--wf-cc") == 0)
         {
@@ -1393,11 +1401,11 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
         }
         else if (strcmp(a, "--clang") == 0)
         {
-            cfg->clang = value;
+            cfg->clang = diff_tool_path(value);
         }
         else if (strcmp(a, "--csmith") == 0)
         {
-            cfg->csmith = value;
+            cfg->csmith = diff_tool_path(value);
         }
         else if (strcmp(a, "--csmith-include") == 0)
         {
@@ -1405,7 +1413,7 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
         }
         else if (strcmp(a, "--yarpgen") == 0)
         {
-            cfg->yarpgen = value;
+            cfg->yarpgen = diff_tool_path(value);
         }
         else if (strcmp(a, "--known") == 0)
         {
