@@ -669,14 +669,12 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
     return cli->error_count == 0u;
 }
 
-// Copies the options into an initialised engine, after the driver has set hdr_cache_enabled.
+// Copies the options into an initialised engine.
 BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->dep_track = cli->dep_write;
-    // The disk header cache's variants record no paths of the headers they nest, so a depfile can't list them.
-    eng->hdr_cache_enabled = eng->hdr_cache_enabled && !cli->dep_write;
     uint32_t dir_count = 0u;
     for (uint32_t kind = 0u; kind < BUSTER_WF_CLI_DIR_KINDS; kind += 1u)
     {

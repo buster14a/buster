@@ -123,9 +123,7 @@ replays. A conditional header applied or skipped whole is noted too. Each entry 
 holds itself and the entry that included it (`dep_local`, `dep_parent`), so a recording keeps flags relative to its
 own includer (`wf_hdr_rec_rel_sys`) and a replay adds its includer's (#5368); a compositional replay's continuation
 frame names its header in `inc_cont`. With replay on, `-MD` costs 1.12x on Lua's batch and 1.31x on musl's, most of
-musl's in the kernel writing 1,337 depfiles (9700X, #5368). The disk cache (`--hdr-cache`) stays off under `-MD`: its files record
-`dev`/`ino`/size/mtime only for the files the recording created, and the files a variant keeps would need records of
-their own. Objects are the same with and without a depfile.
+musl's in the kernel writing 1,337 depfiles (9700X, #5368). Objects are the same with and without a depfile.
 
 ### Batch manifest (#5307)
 
@@ -1902,7 +1900,8 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
     its `#if` levels restored, and the lexer goes on with the header's text.
   - On musl's 1,336-unit batch this is 20% faster in the given order and 15% shuffled, and Lua's and c-testsuite's
     batches are 3% faster. `--no-hdr-compose` (`buster-wf-cc`) records flat variants as before.
-  - The opt-in `--hdr-cache` keeps flat recordings, since it saves variants to disk.
+  - Variants live in one process. `--hdr-cache`, which saved them to disk for later processes, is gone: it replayed
+    changed headers and was slower on real projects (#5825). #5254 is its replacement.
 - **`--bench-restore ROUNDS [--reps N] [flags] -- units...`** (`buster-wf`) checks and times the pool:
   - plain and pooled batches in given, reverse and shuffled order against a plain reference, with
     the plain batches showing what order dependence the engine has without the pool;
@@ -2295,9 +2294,9 @@ conditional it opened (`unterminated conditional directive`). Before, such units
 - **Fixtures**: `tests/wavefront/cond/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: 26 malformed
   units (each kind above, active, skipped and nested; the repeated `#else` 63, 64, 69 and 99 levels into a skip, at
   and past the 64-bit word; per header: only `#endif`, `#else` or `#elif`, a header left open with an active or a
-  skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also over
-  `--hdr-cache` in two processes, and `#else` after `#else` in a guarded header, also with its guard predefined) must
-  fail under clang and under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
+  skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also in a
+  batch, and `#else` after `#else` in a guarded header, also with its guard predefined) must fail under clang and
+  under `buster-wf-cc`, naming the error with no object; a batch stops at its malformed unit;
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's, as
   do `good_skip.c`'s 832 skipped groups, with LF and with CR LF line ends: comments that hold directives, `"/*"`,
