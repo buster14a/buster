@@ -1597,11 +1597,12 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   - **What the IR still tells it,** because the operation doesn't say: the types and classes of a call's arguments and of
     the parameters, a conversion's source type, a switch's cases and which accesses are volatile. A fault in those is the
     checker's to find.
-  - **`--exec`** generates about 4,700 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
-    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, all 14 floating predicates with NaN and
-    both zeros, 21 sizes and classes of aggregates passed, returned and read by `va_arg` with registers left and without,
-    `__int128` and `long double`, calls through a spilled pointer, and 200 random functions with more live values than
-    registers. Each runs over up to 1,000 combinations of boundary values. Every one must match, and B2's checker must
+  - **`--exec`** generates about 5,000 functions as IR text (`tools/wavefront/wf_opt_b2_exec_cases.c`): each selection
+    pattern by type and address form, each instruction of `x86.un` and `x86.bin`, each operation of `vec.un` and `vec.bin`
+    with operands that end there and that live on, all 14 floating predicates with NaN and both zeros, 21 sizes and classes of
+    aggregates and 16-byte vectors passed, returned and read by `va_arg` with registers left and without, `__int128` and
+    `long double`, calls through a spilled pointer, and 200 random functions with more live values than registers and 60 with
+    more live vectors. Each runs over up to 1,000 combinations of boundary values. Every one must match, and B2's checker must
     accept it. Seven kinds of fault are then seeded one at a time, and some input must show each.
   - **Controls:** a wrong register, an unknown operation and a missing output are planted in every random function, and none
     may match.
@@ -1838,10 +1839,12 @@ code. The driver says so only when asked:
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
 
-**What falls back:** vector, complex and binary128 values, inline assembly but for the forms below, atomic updates that need
-a compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels,
-and builtins that B1 doesn't know, which are vector ones but for `__builtin_signbit`. The report names the builtin or the
-assembly's template. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these, and RAD has vector ones alone (#5994).
+**What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
+16 (vectors are not), inline assembly but for the forms below, atomic updates that need a
+compare-exchange loop, `sizeof` of a variable length array, tables of label differences and thread-local ones of labels, and
+builtins that B1 doesn't know, which are vector ones but for `__builtin_signbit`. The report names the builtin or the
+assembly's template. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these, and RAD has vector builtins alone
+(#5994).
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
@@ -1860,7 +1863,10 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   spill slots, and the outgoing arguments at `%rsp`.
 - **Layout:** blocks in B2's order, without jumps to the next one. An edge's moves go into its only predecessor or successor,
   on the branch's fall-through path, or into a stub after the function.
-- **Calls and parameters** are parallel copies by the System V classes that the IR has for each aggregate.
+- **Calls and parameters** are parallel copies by the System V classes that the IR has for each aggregate. The classes of
+  memory say what the argument's place is a multiple of, 8, 16, 32 or 64. A function that passes one aligned to more than 16
+  rounds `%rsp` down once, in its prologue and after each `alloca`, since the frame is addressed from `%rbp`. One aligned to
+  more than 64 falls back.
 - **`switch` (#5828):** `-O0`'s rule. From 48 cases, over a span of at most 10 times the values they cover and 4,096 entries,
   a table of 32-bit offsets follows the `jmp`; smaller and sparser ones are compared case by case.
 - **Thread-local objects (#5994):** B2 names one as `[symbol + offset]`, like any other, and a pass over the finished stream
@@ -1874,6 +1880,20 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   results in 16 to 40 bytes of the frame, change what a call may change, and put `%rbx` back (`WF_MOP2_X86_SYS`).
   `__builtin_ctz` is `bsf` with the prefix that makes it `tzcnt` where the processor has that: they differ for 0 alone, which
   is undefined. `popcnt` and `lzcnt` need a `-march` that has them; without it a count is sums over pairs, fours and eights.
+- **Vectors (#5994, `c_wavefront_opt_b1_vec.c`):** one of 16 bytes is a value in a vector register, the IR's `v128`. One of any
+  other size is an aggregate in memory, passed as `-O0` passes it, and an operator computes it in pieces of 16, 8, 4, 2 or 1
+  bytes. The operations are two of the IR's, `vec.un` and `vec.bin`, whose `enum WfOptVec` says which instruction, and one
+  machine operation (`WF_MOP2_VEC`). They are all baseline x86-64 (SSE2), whatever `-march` says, and what that lacks B1 makes
+  of several, as the [table below](#instructions-outside-baseline-x86-64-5981) has it and for bytes too: products, shifts by
+  one count and unsigned comparisons. Division, remainder and a shift by a count for each lane go lane by lane in general
+  registers. Signed lanes wrap.
+  - A list's lanes are put together in registers, not stored one by one and then loaded as a whole. Constant lanes are one
+    constant.
+  - A subscript with a constant reads a lane from the register. A variable whose lanes the function assigns to by subscript has
+    an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
+    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
+  - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
+  - Nothing is inlined, so each of `<immintrin.h>`'s functions is still a call.
 - **Inline assembly:** the empty template, `cpuid` and `xgetbv`, in the operands' forms that `-O0`'s lowering accepts
   (`wf_sink_asm_cold`). An empty template evaluates its operands in order, ties outputs to inputs and emits no instruction.
   `keep` operations say that it has their values and may use memory, so that nothing is moved across it or left out.
@@ -1889,15 +1909,18 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `-O1`, `-O2` and `-O3`. `-O1` has no strict aliasing and so code of its own. `-O3`'s objects are `-O2`'s today, and objects
   that are another level's byte for byte aren't run again.
 - RAD's five programs on the eight official tests, whose files must be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. 612 of their functions take `-O0`'s code, mostly for inline
+- musl's 1,336 units, and its run set against clang's build. 606 of their functions take `-O0`'s code, mostly for inline
   assembly, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `tests/wavefront/opt_exec/verified.c`: valid functions that a verifier once rejected.
+- `tests/wavefront/opt_exec/vectors.c`: vectors of 4 to 64 bytes with every type of lane, at `-march=x86-64`, `-v3` and `-v4`:
+  each operator on values at the ends of a lane's range, lists, subscripts, casts, choices, calls, and more vectors than there
+  are registers. The value fixtures `vector_*.c` have the operators on values in range.
 - A function whose IR needs more room than its tokens suggest.
 - Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
   and how many each has, so a change either way is a change of that table.
 - `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,
   give the object that `--bisect-fn` gives when it keeps them from being optimized.
-- `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
+- `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
 - `tests/wavefront/opt_exec/wide_local.c`: 32- and 64-byte vectors, and aggregates that hold them, by value within a unit
   against clang, at `-O0` and `-O2` for `x86-64-v3` and `x86-64-v4` ([below](#vectors-wider-than-16-bytes-with-an-avx-target-5849)).

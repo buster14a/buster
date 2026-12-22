@@ -259,31 +259,25 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "attr_cleanup", 17u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "auto_type", 3u, "", 0u },
-    { "baseline_isa", 13u, "", 0u },
     { "builtins", 5u, "", 0u },
     { "callee_save", 0u, "cmpxchg16b 1", 1u },
     { "case_range", 1u, "", 0u },
     { "complex", 93u, "", 0u },
     { "dense", 1u, "", 0u },
     { "elide", 1u, "", 0u },
-    { "empty_asm", 5u, "", 0u },
+    { "empty_asm", 2u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
     { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 13u, "", 0u },
-    { "index_first", 2u, "", 0u },
+    { "index_first", 1u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "paren_str", 1u, "", 0u },
-    { "pointee_addr", 1u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
-    { "vector_arith", 53u, "", 0u },
-    { "vector_div", 14u, "", 0u },
-    { "vector_divmod", 46u, "", 0u },
-    { "vector_mul", 22u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
 
@@ -514,7 +508,7 @@ static bool wf_opt_abi(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] System V calls between compilers (#5829: 19 aggregates, narrow integers, __int128, long double, va_arg, no prototype): "
+        printf("  [self] System V calls between compilers (#5829: 21 aggregates, 11 vectors, narrow integers, __int128, long double, va_arg, no prototype): "
                "%u pairings of clang -O0 and -O2, buster-wf-cc and buster-wf-opt -O2 PASS\n", pairs);
     }
     return ok;
@@ -586,7 +580,8 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const char* function;
         const char* reason;
     } cases[] = {
-        { "typedef int V __attribute__((vector_size(16)));\nint fine(int x) { return x + 1; }\nint f(V* v) { V w = *v; return w[1]; }\n", "'f'", "GNU vector" },
+        { "typedef int V __attribute__((vector_size(16)));\nint fine(int x) { return x + 1; }\nV f(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n", "'f'",
+          "a builtin B1 doesn't know, __builtin_shufflevector" },
         { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"mfence\"); return x; }\n", "'g'", "inline assembly, mfence" },
         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
@@ -914,30 +909,37 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
             wf_print_file_tail(log, 1024u);
         }
     }
-    // Valid functions that a checker once rejected: each is optimized and verified, and does what clang's code does.
+    // Valid functions that a checker once rejected, and vectors (#5994), at each level of the architecture: each function is
+    // optimized and verified, and does what clang's code does.
+    static const char* const programs[] = { "verified", "vectors", "vectors", "vectors" };
+    static char* const arch[] = { "-march=x86-64", "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4" };
     char program[PATH_MAX], exe[2][PATH_MAX], out[2][PATH_MAX];
-    snprintf(program, sizeof(program), "%s/tests/wavefront/opt_exec/verified.c", cfg->repo);
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
         snprintf(exe[i], sizeof(exe[i]), "%s/opt_verified_%u", cfg->tmp_dir, i);
         snprintf(out[i], sizeof(out[i]), "%s/opt_verified_%u.out", cfg->tmp_dir, i);
     }
-    char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", "-c", program, "-o", obj, NULL };
-    char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", "-w", program, "-o", exe[1], NULL };
-    char* ld[] = { obj, "-o", exe[0], NULL };
-    const bool right = ok && wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_run_proc(cc_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
-                       wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_opt_run_to(exe[1], cfg->tmp_dir, out[1]) == 0 &&
-                       wf_files_equal(out[0], out[1]);
-    if (ok && !right)
+    for (uint32_t p = 0u; p < sizeof(programs) / sizeof(programs[0]) && ok; p += 1u)
     {
-        fprintf(stderr, "[self] FAIL: opt_exec/verified.c with --opt-strict --opt-verify:\n");
-        wf_print_file_tail(log, 1024u);
+        snprintf(program, sizeof(program), "%s/tests/wavefront/opt_exec/%s.c", cfg->repo, programs[p]);
+        char* cc_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", arch[p], "--opt-strict", "--opt-verify", "-c", program, "-o", obj, NULL };
+        char* cc_ref[] = { (char*)cfg->clang_bin, "-O0", "-w", program, "-o", exe[1], NULL };
+        char* ld[] = { obj, "-o", exe[0], NULL };
+        ok = (p > 1u || (wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_run_to(exe[1], cfg->tmp_dir, out[1]) == 0)) &&
+             wf_run_proc(cc_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+             wf_opt_run_to(exe[0], cfg->tmp_dir, out[0]) == 0 && wf_files_equal(out[0], out[1]);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: opt_exec/%s.c with --opt-strict --opt-verify %s:\n", programs[p], arch[p]);
+            wf_print_file_tail(log, 1024u);
+        }
     }
-    if (right)
+    if (ok)
     {
-        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c, which prints what clang's code does PASS\n");
+        printf("  [self] --opt-verify (#5524): its checkers run on each optimized function, and accept opt_exec/verified.c and vectors.c (#5994, at x86-64, -v3 and -v4), "
+               "which print what clang's code does PASS\n");
     }
-    return right;
+    return ok;
 }
 
 // Vectors wider than 16 bytes by value within a unit, which an AVX -march accepts although it refuses them between objects
