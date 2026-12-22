@@ -1169,6 +1169,8 @@ struct DaemonLinkEntry
     Foreign foreign;
     ForeignLink converted;
     ForeignDriver driver;
+    // --merge-strings' merge, in the link's arena: all zero without it.
+    ForeignLiterals literals;
     Arena arena;
     Arena names;
     ExecutableCapture capture;
@@ -3482,6 +3484,8 @@ struct DaemonAtomJob
     uint64_t new_size;
     uint64_t span;
     uint32_t vaddr;
+    // Where the job's bytes start in the atom, by whose start its fixups' offsets are: 0 but for a run of a pooled frame.
+    uint32_t from;
     const uint8_t* raw_bytes;
     uint32_t fixup_begin;
     uint32_t fixup_count;
@@ -3569,7 +3573,8 @@ static void daemon_patch_atoms_lane(void* argument)
             ap.addends = job->addends;
             ap.kinds = job->kinds;
             ap.wide_addends = job->wide_addends;
-            const FixupId bad = executable_patch_range(&ap, base_ptr, job->vaddr, sl.fixup_begin, sl.fixup_end);
+            uint8_t* atom_start = (uint8_t*)((uintptr_t)base_ptr - job->from);
+            const FixupId bad = executable_patch_range(&ap, atom_start, job->vaddr - job->from, sl.fixup_begin, sl.fixup_end);
             slice_ok = bad == 0;
         }
         if (!slice_ok || (!sl.shared && !daemon_pwrite_exact(task->fd, write_ptr, slice_len, job->foff + sl.byte_begin)))
@@ -3808,7 +3813,13 @@ static bool daemon_eh_frame_records_match(const uint8_t* old_bytes, const uint8_
     return match && off == size;
 }
 
-static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture* cap, const ImportSymbols* old_syms, const ImportObject* imp_obj,
+// The merged section of string literals that atom `atom` was, plus 1, or 0.
+static uint32_t daemon_literal_section(const ForeignLiterals* literals, AtomId atom)
+{
+    return literals->sections_of != 0 ? literals->sections_of[atom] : 0;
+}
+
+static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture* cap, const ForeignLiterals* literals, const ImportSymbols* old_syms, const ImportObject* imp_obj,
                                        const DaemonPatchObjectPlan* plan, uint32_t si, bool strtab_equal, const uint64_t* slot_sizes,
                                        DaemonSymDelta** deltas, uint32_t* delta_count, uint32_t* delta_cap,
                                        DaemonIdMap* delta_map, DaemonIdSet* shifted_set, Arena* tmp)
@@ -3833,7 +3844,9 @@ static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture
         const SymbolId lsym = si < imp_obj->symbol_count ? imp_obj->symbols[si] : 0;
         const AtomId satom = nsec < imp_obj->section_count ? imp_obj->section_atoms[nsec] : 0;
         const bool owned_by_this_sec = lsym != 0 && satom != 0 && lsym < link->symbols.count && link->symbols.atom[lsym] == satom;
-        if (osec == SHN_COMMON)
+        // A symbol of a merged string is in the pool, by a map of the section's bytes, and a pooled frame is written by its records.
+        const bool merged = satom != 0 && (daemon_literal_section(literals, satom) != 0 || (cap->atom_kept_sizes != 0 && link->atoms.class[satom] == BUSTER_LINK_CLASS_EH_FRAME));
+        if (osec == SHN_COMMON || merged)
         {
             valid = false;
         }
@@ -4098,7 +4111,11 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
     // A map lists the sections' sizes, which a patch doesn't write again: with one, a size that changes relinks.
     const bool incremental = entry->driver.incremental && entry->driver.map_path == 0 && !entry->driver.print_map;
     const uint64_t* slot_sizes = incremental ? entry->slot_sizes : 0;
-    bool valid = cap->captured && !entry->driver.gc && !entry->driver.dedup_unwind && !entry->driver.merge_strings &&
+    // Whether the link pooled its CIEs (--dedup-unwind), and its literals' merge (--merge-strings), by which an edit of what
+    // they merged is patched or not (buster_ld_merged.c).
+    const bool pooled = cap->atom_kept_sizes != 0;
+    const ForeignLiterals* literals = &entry->literals;
+    bool valid = cap->captured && !entry->driver.gc &&
                  changed_count >= 1 && changed_count <= BUSTER_LD_MAX_PATCH_OBJECTS &&
                  entry->atom_object != 0 && entry->rev_begin != 0;
     if (valid && entry->driver.strip_all == false && cap->section_offsets[EXECUTABLE_SECTION_SYMTAB] != 0 && cap->symbol_symtab_index == 0)
@@ -4452,6 +4469,8 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
     uint32_t delta_cap = 0;
     DaemonIdMap delta_map = { 0 };
     DaemonIdSet shifted_set = { 0 };
+    DaemonString strings[BUSTER_LD_MAX_PATCH_STRINGS];
+    uint32_t string_count = 0;
 
     if (valid)
     {
@@ -4770,7 +4789,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
             else
             {
                 const AtomId atom = s < imp_obj->section_count ? imp_obj->section_atoms[s] : 0;
-                if (atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0)
+                if (atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && (cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 || pooled))
                 {
                     const Elf64_Shdr ohdr = daemon_cur_shdr(plan, cin, old_obj, s);
                     const String8 nb = daemon_plan_new_sec_bytes(plan, s, &nhdr);
@@ -4818,7 +4837,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     if (si > last_si && si < plan->new_syms.count)
                     {
                         last_si = si;
-                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, slot_sizes,
+                        valid = daemon_validate_one_symbol(link, cap, literals, old_syms, imp_obj, plan, si, true, slot_sizes,
                                                            &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
                     }
                 }
@@ -4840,7 +4859,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     if (si > last_si && si < plan->new_syms.count)
                     {
                         last_si = si;
-                        valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, true, slot_sizes,
+                        valid = daemon_validate_one_symbol(link, cap, literals, old_syms, imp_obj, plan, si, true, slot_sizes,
                                                            &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
                     }
                 }
@@ -4850,7 +4869,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
         {
             for (uint32_t si = 1; valid && si < plan->new_syms.count; si += 1)
             {
-                valid = daemon_validate_one_symbol(link, cap, old_syms, imp_obj, plan, si, strtab_equal, slot_sizes,
+                valid = daemon_validate_one_symbol(link, cap, literals, old_syms, imp_obj, plan, si, strtab_equal, slot_sizes,
                                                    &deltas, &delta_count, &delta_cap, &delta_map, &shifted_set, tmp);
             }
         }
@@ -4873,7 +4892,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
             for (uint32_t e = entry->rev_begin[s]; valid && e < entry->rev_begin[s + 1]; e += 1)
             {
                 const AtomId ra = entry->rev_atoms[e];
-                if (link->atoms.class[ra] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0)
+                if (link->atoms.class[ra] == BUSTER_LINK_CLASS_EH_FRAME && (cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 || pooled))
                 {
                     valid = false;
                 }
@@ -4943,6 +4962,14 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
             }
             if (atom_unchanged)
             {
+                continue;
+            }
+            const uint32_t literal = daemon_literal_section(literals, atom);
+            if (literal != 0)
+            {
+                // The atom isn't the section's: the pool has its strings, and the changed ones are written there.
+                const uint8_t* before = rela_unchanged ? daemon_cur_sec_ptr(plan, cin, old_obj, s, &ohdr, tmp) : 0;
+                valid = before != 0 && daemon_changed_strings(literals, literal - 1, before, (const uint8_t*)nbytes.pointer, strings, &string_count);
                 continue;
             }
             if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
@@ -5092,6 +5119,24 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                                         valid = false;
                                     }
                                 }
+                                // The pool's choice of the atoms that keep their CIEs is by the references to them.
+                                valid = valid && !(pooled && link->atoms.class[link->symbols.atom[target]] == BUSTER_LINK_CLASS_EH_FRAME);
+                                if (valid && literals->sections_of != 0 && (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_SECTION &&
+                                    foreign_literals_linear(kind))
+                                {
+                                    // A merged section's own symbol is at its first string now, and the addend is from there.
+                                    const Elf64_Sym own = import_symbol(&plan->new_syms, (uint32_t)sym_idx);
+                                    uint32_t place = 0;
+                                    valid = import_symbol_section(&plan->new_syms, (uint32_t)sym_idx, &own, &place);
+                                    const uint32_t merged = valid && place < imp_obj->section_count ? daemon_literal_section(literals, imp_obj->section_atoms[place]) : 0;
+                                    if (merged != 0)
+                                    {
+                                        const Elf64_Shdr shdr = daemon_plan_new_shdr(plan, place);
+                                        int32_t addend = 0;
+                                        valid = foreign_literals_addend(literals, merged - 1, (const uint8_t*)daemon_plan_new_sec_bytes(plan, place, &shdr).pointer, (uint64_t)rel.r_addend, &addend);
+                                        rel.r_addend = addend;
+                                    }
+                                }
                                 if (valid)
                                 {
                                     uint8_t stored_kind = kind;
@@ -5129,6 +5174,33 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                         }
                     }
                 }
+            }
+
+            if (valid && pooled)
+            {
+                // A fresh link pools the same CIEs if the unit's stay as they were, and what keeps an atom's isn't changed.
+                const bool frame = link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
+                const DaemonFixups old = {
+                    .offsets = old_offsets,
+                    .targets = old_targets,
+                    .addends = old_addends,
+                    .kinds = old_kinds,
+                    .wide_addends = old_wide,
+                    .begin = old_fb,
+                    .count = old_rcount,
+                };
+                const DaemonFixups new = {
+                    .offsets = offsets,
+                    .targets = targets,
+                    .addends = addends,
+                    .kinds = kinds,
+                    .wide_addends = reused ? old_wide : wide_addends,
+                    .begin = fbegin,
+                    .count = rcount,
+                };
+                const uint8_t* before = frame && !sec_bytes_eq ? daemon_cur_sec_ptr(plan, cin, old_obj, s, &ohdr, tmp) : (const uint8_t*)nbytes.pointer;
+                valid = (reused || daemon_references_no_frame(link, &old)) &&
+                        (!frame || nhdr.sh_size == 0 || (before != 0 && daemon_frame_keeps_cies(before, (const uint8_t*)nbytes.pointer, nhdr.sh_size, &old, &new)));
             }
 
             if (valid)
@@ -5261,6 +5333,7 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
         plan->atom_end = patch_atom_count;
         plan->debug_end = patch_debug_count;
     }
+    valid = valid && daemon_strings_stay(literals, strings, string_count);
 
     uint64_t new_file_size = cap->file_size;
     uint64_t reloc_sec_new_offset[BUSTER_EXECUTABLE_DEBUG_KINDS] = { 0 };
@@ -5433,6 +5506,10 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
 
                 // Phase 1 & 2: Collect unique changed + reverse-ref atom jobs.
                 uint32_t max_jobs = patch_atom_count;
+                for (uint32_t ai = 0; cap->cie_begin != 0 && ai < patch_atom_count; ai += 1)
+                {
+                    max_jobs += cap->cie_begin[patch_atoms[ai].atom + 1] - cap->cie_begin[patch_atoms[ai].atom];
+                }
                 if (shifted_set.count != 0)
                 {
                     for (uint32_t di = 0; di < delta_count; di += 1)
@@ -5466,28 +5543,63 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                     const uint64_t foff = cap->atom_file_offsets[pa->atom];
                     if (patch_ok && ins && foff != UINT64_MAX)
                     {
-                        const uint64_t span = pa->new_size > pa->old_size ? pa->new_size : pa->old_size;
                         const bool is_eh_hdr = link->atoms.class[pa->atom] == BUSTER_LINK_CLASS_EH_FRAME && cap->section_sizes[EXECUTABLE_SECTION_EH_FRAME_HDR] >= 12;
-                        DaemonAtomJob* jb = &atom_jobs[job_count++];
-                        *jb = (DaemonAtomJob){
-                            .atom = pa->atom,
-                            .foff = foff,
-                            .new_size = pa->new_size,
-                            .span = span,
-                            .vaddr = (uint32_t)cap->atom_addresses[pa->atom],
-                            .raw_bytes = pa->raw_bytes,
-                            .fixup_begin = pa->fixup_begin,
-                            .fixup_count = pa->fixup_count,
-                            .offsets = pa->offsets,
-                            .targets = pa->targets,
-                            .addends = pa->addends,
-                            .kinds = pa->kinds,
-                            .wide_addends = pa->wide_addends,
-                            .is_eh_hdr = is_eh_hdr,
-                        };
-                        if (is_eh_hdr && pa->new_size != 0)
+                        // A frame that lost a CIE is the runs of its records that the output has, its FDEs pointed to their
+                        // CIEs' places; any other atom is one run of all its bytes.
+                        const uint32_t cie_first = cap->cie_begin != 0 ? cap->cie_begin[pa->atom] : 0;
+                        const uint32_t cie_count = cap->cie_begin != 0 ? cap->cie_begin[pa->atom + 1] - cie_first : 0;
+                        const uint8_t* raw_bytes = pa->raw_bytes;
+                        DaemonFrameRun whole = { .from = 0, .size = (uint32_t)pa->new_size };
+                        DaemonFrameRun* runs = &whole;
+                        uint32_t run_count = 1;
+                        uint64_t span = pa->new_size > pa->old_size ? pa->new_size : pa->old_size;
+                        if (cie_count != 0)
                         {
-                            frames[frame_count] = (DaemonFrameBytes){ .offset = foff, .address = cap->image_base + cap->atom_addresses[pa->atom], .size = pa->new_size };
+                            uint8_t* pointed = daemon_alloc_copy(tmp, pa->raw_bytes, pa->new_size);
+                            runs = BUSTER_ARENA_PUSH_ARRAY(tmp, DaemonFrameRun, (uint64_t)cie_count + 1);
+                            run_count = pointed != 0 && runs != 0 ? daemon_frame_runs(cap->cies + cie_first, cie_count, (uint32_t)cap->atom_addresses[pa->atom], pointed, pa->new_size, runs) : 0;
+                            raw_bytes = pointed;
+                            span = cap->atom_kept_sizes[pa->atom];
+                        }
+                        uint64_t written = 0;
+                        uint32_t fixup = pa->fixup_begin;
+                        const uint32_t fixup_end = pa->fixup_begin + pa->fixup_count;
+                        for (uint32_t r = 0; r < run_count; r += 1)
+                        {
+                            const uint64_t end = (uint64_t)runs[r].from + runs[r].size;
+                            while (cie_count != 0 && fixup < fixup_end && pa->offsets[fixup] < runs[r].from)
+                            {
+                                fixup += 1;
+                            }
+                            uint32_t last = cie_count != 0 ? fixup : fixup_end;
+                            while (last < fixup_end && pa->offsets[last] < end)
+                            {
+                                last += 1;
+                            }
+                            atom_jobs[job_count++] = (DaemonAtomJob){
+                                .atom = pa->atom,
+                                .foff = foff + written,
+                                .new_size = runs[r].size,
+                                .span = cie_count != 0 ? runs[r].size : span,
+                                .vaddr = (uint32_t)(cap->atom_addresses[pa->atom] + written),
+                                .from = runs[r].from,
+                                .raw_bytes = raw_bytes + runs[r].from,
+                                .fixup_begin = fixup,
+                                .fixup_count = last - fixup,
+                                .offsets = pa->offsets,
+                                .targets = pa->targets,
+                                .addends = pa->addends,
+                                .kinds = pa->kinds,
+                                .wide_addends = pa->wide_addends,
+                                .is_eh_hdr = is_eh_hdr || cie_count != 0,
+                            };
+                            written += runs[r].size;
+                            fixup = last;
+                        }
+                        patch_ok = cie_count == 0 || (run_count != 0 && written == span);
+                        if (is_eh_hdr && span != 0)
+                        {
+                            frames[frame_count] = (DaemonFrameBytes){ .offset = foff, .address = cap->image_base + cap->atom_addresses[pa->atom], .size = span };
                             frame_count += 1;
                         }
                         total_fixups += pa->fixup_count;
@@ -5753,6 +5865,14 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                             patch_ok = daemon_pwrite_exact(fd, shared_buf, hb->span, hb->foff);
                         }
                     }
+                }
+
+                // The changed string literals, each in its old one's place in its pool.
+                for (uint32_t i = 0; patch_ok && i < string_count; i += 1)
+                {
+                    const uint64_t place = cap->atom_file_offsets[literals->homes[strings[i].section]] + strings[i].place;
+                    patch_ok = daemon_pwrite_exact(fd, strings[i].bytes, strings[i].length, place);
+                    daemon_mark_chunks_dirty(cap, dirty_chunks, dirty_list, &dirty_count, place, strings[i].length);
                 }
 
                 // Update .eh_frame_hdr where .eh_frame atoms changed.
@@ -6101,6 +6221,11 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
                         entry->capture.shstrtab_offset = new_shstrtab_off;
                         entry->capture.section_headers_offset = new_shoff;
                         entry->capture.file_size = new_file_size;
+                    }
+                    for (uint32_t i = 0; i < string_count; i += 1)
+                    {
+                        // The next edit's search for its strings.
+                        memcpy(literals->pools[daemon_literal_pool(literals, strings[i].section)]->merged + strings[i].place, strings[i].bytes, strings[i].length);
                     }
                     for (uint32_t ai = 0; ai < patch_atom_count; ai += 1)
                     {
@@ -6702,6 +6827,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                         .foreign = run.out_foreign,
                         .converted = run.out_converted,
                         .driver = run.out_driver,
+                        .literals = run.out_literals,
                         .arena = run.out_arena,
                         .names = run.out_names,
                         .capture = new_capture,

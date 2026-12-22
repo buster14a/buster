@@ -685,8 +685,8 @@ static void daemon_test_resize_run(const DaemonTest* test, const char* name, boo
 }
 
 // The edits of a size of their own as one kind of output with one option: `flavor` names the edited unit's objects.
-// --incremental with another option (after a comma) still reserves slack, but the daemon relinks a new size, and writes
-// the map again where the link has one (resize.map).
+// --incremental with --gc-sections or -Map (after a comma) still reserves slack, but the daemon relinks a new size, and
+// writes the map again where the link has one (resize.map).
 static void daemon_test_resize_case(DaemonTest* test, const char* kind, const char* option, const char* flavor)
 {
     // The first growth follows an edit of the seed that kept its size: a relink would hide that a slot has no room.
@@ -696,8 +696,8 @@ static void daemon_test_resize_case(DaemonTest* test, const char* kind, const ch
     };
     static const char* const names[DAEMON_TEST_EDITS] = { "base", "equal", "grown", "shrunk", "outgrown" };
     const bool incremental = option != NULL && strncmp(option, "--incremental", 13) == 0;
-    const bool patches = incremental && option[13] == 0;
     const bool mapped = option != NULL && strstr(option, "-Map=") != NULL;
+    const bool patches = incremental && !mapped && strstr(option, "--gc-sections") == NULL;
     const bool shared = strcmp(kind, "-shared") == 0;
     const uint32_t steps = patches ? sizeof(incremental_steps) / sizeof(incremental_steps[0]) : 4;
     char object[DAEMON_TEST_PATH_BYTES + 64];
@@ -963,16 +963,30 @@ static void daemon_test_unwind(DaemonTest* test)
     }
 }
 
-// A unit of the edits of one or two units before a relink (daemon_test_pair), as assembly: what an edit gives it.
+// A unit of the edits of one or two units before a relink (daemon_test_pairs): what an edit gives it. A null string is the
+// unit's own, the same in every edit.
 typedef struct DaemonTestUnit DaemonTestUnit;
 struct DaemonTestUnit
 {
     // The no-ops in its two functions, the first of which an exception passes through.
     uint32_t nops[2];
+    // What the second function's unwind records say: its frame's bytes, and a directive for its CIE.
+    uint32_t cfa;
+    const char* cie;
+    // Its string literals, the one that a distance in .rodata is to, by the section's symbol, and the one that a pointer in
+    // .data is to; and their section's alignment, 1 if 0.
+    const char* texts[3];
+    uint32_t picked;
+    uint32_t pointed;
+    uint32_t alignment;
+    // More assembly, at the end.
+    const char* more;
+    // Compiled from C with debug information, whose literals and addresses these are, rather than assembled.
+    bool compiled;
 };
 
 // An edit of `count` of two units of a program before one relink: `kind` is clang's -pie, -no-pie or -shared, `option` the
-// linker's, and `patched` whether the daemon patches it rather than link in full.
+// linker's, and `patched` whether the daemon patches it, and the edit back, rather than link in full.
 typedef struct DaemonTestPair DaemonTestPair;
 struct DaemonTestPair
 {
@@ -985,21 +999,72 @@ struct DaemonTestPair
     DaemonTestUnit after[2];
 };
 
+#define DAEMON_TEST_MERGE "--merge-strings"
+#define DAEMON_TEST_POOL "--dedup-unwind"
+#define DAEMON_TEST_BOTH "--merge-strings,--dedup-unwind"
+#define DAEMON_TEST_LONG "a string of more than sixty-four bytes, whose last letters are past a vector's: "
+
 static const DaemonTestPair daemon_test_pairs[] = {
-    // A function moves in its section, so its unit's entries in .eh_frame_hdr change: the last unit's, or both units'.
-    { "a moved function", "-pie", "--incremental", 1, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } } } },
-    { "a moved function in both units", "-pie", "--incremental", 2, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } }, { { 40, 40 } } } },
-    { "a moved function in both units", "-no-pie", "--incremental", 2, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } }, { { 40, 40 } } } },
-    { "a moved function in both units", "-shared", "--incremental", 2, true, { { { 16, 64 } }, { { 16, 64 } } }, { { { 48, 32 } }, { { 40, 40 } } } },
+    // A function moves in its section, so its unit's entries in .eh_frame_hdr change: one unit's, or both units' (#5873).
+    { "a moved function", "-pie", "--incremental", 1, true, { { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } } } },
+    { "a moved function in both units", "-pie", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    { "a moved function in both units", "-no-pie", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    { "a moved function in both units", "-shared", "--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    // A pooled frame's records: the first unit keeps its CIEs, and the second has none in the output.
+    { "both units' unwind records", "-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "both units' unwind records", "-no-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "both units' unwind records", "-shared", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "unwind records without a header", "-pie", DAEMON_TEST_POOL ",--no-eh-frame-hdr", 2, true, { { .cfa = 16 }, { .cfa = 16 } }, { { .cfa = 24 }, { .cfa = 32 } } },
+    { "the records of two CIEs", "-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" }, { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" } },
+      { { .cfa = 24, .cie = ".cfi_personality 0x1b, person_one" }, { .cfa = 32, .cie = ".cfi_personality 0x1b, person_one" } } },
+    { "the records of a frame that a symbol is in", "-pie", DAEMON_TEST_POOL, 2, true, { { .cfa = 16 }, { .cfa = 16, .more = ".section .eh_frame,\"a\",@unwind\nmark:\n" } },
+      { { .cfa = 24 }, { .cfa = 32, .more = ".section .eh_frame,\"a\",@unwind\nmark:\n" } } },
+    { "a moved function in pooled frames", "-pie", DAEMON_TEST_POOL ",--incremental", 2, true, { { .nops = { 16, 64 } }, { .nops = { 16, 64 } } }, { { .nops = { 48, 32 } }, { .nops = { 40, 40 } } } },
+    { "a CIE's bytes", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_return_column 17" }, { .cfa = 16, .cie = ".cfi_return_column 17" } }, { { .cfa = 24, .cie = ".cfi_return_column 18" } } },
+    { "a CIE's personality", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .cie = ".cfi_personality 0x1b, person_one" }, { .cie = ".cfi_personality 0x1b, person_one" } },
+      { { .cfa = 24, .cie = ".cfi_personality 0x1b, person_two" } } },
+    { "a new reference to a frame", "-pie", DAEMON_TEST_POOL, 1, false, { { .cfa = 16, .more = ".section .rodata\n.long person_one - .\n" } }, { { .cfa = 24, .more = ".section .rodata\n.long .eh_frame - .\n" } } },
+    // A string that only one unit has keeps its place in the pool.
+    { "a string's letter", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
+    { "a string's letter", "-no-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
+    { "a string's letter", "-shared", DAEMON_TEST_MERGE, 1, true, { { .texts = { "one letter" } } }, { { .texts = { "one better" } } } },
+    { "both units' strings", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "x", "", DAEMON_TEST_LONG "z" } }, { .texts = { DAEMON_TEST_LONG "?-", "yy", "" } } },
+      { { .texts = { "w", "", "A" DAEMON_TEST_LONG } }, { .texts = { DAEMON_TEST_LONG "!+", "vv", "" } } } },
+    { "aligned strings", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "aligned", "at", "eight" }, .alignment = 8 }, { .texts = { "the other", "too", "yes" }, .alignment = 8 } },
+      { { .texts = { "alinged", "it", "fight" }, .alignment = 8 }, { .texts = { "the ether", "two", "yet" }, .alignment = 8 } } },
+    { "a string that a pool of another alignment has", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "here" } }, { .texts = { "there", "too" }, .alignment = 8 } }, { { .texts = { "too?" } } } },
+    { "a reference to another string", "-pie", DAEMON_TEST_MERGE, 1, true, { { .texts = { "first", "second", "third" }, .picked = 0 } }, { { .texts = { "first", "second", "third" }, .picked = 2 } } },
+    { "a reference to another string, and its letters", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "first", "second", "third" }, .picked = 1 }, { .texts = { "4th", "5th", "6th" }, .pointed = 2 } },
+      { { .texts = { "first", "second", "thorn" }, .picked = 2 }, { .texts = { "4th", "fth", "6th" }, .pointed = 1 } } },
+    { "a pointer that the loader relocates", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "third" }, .pointed = 0 } }, { { .texts = { "first", "second", "third" }, .pointed = 2 } } },
+    // Edits after which a fresh link's pool has other places.
+    { "a string that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "shared" } }, { .texts = { "shared" } } }, { { .texts = { "shaded" } } } },
+    { "a string to one that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "tea" } }, { .texts = { "ten" } } }, { { .texts = { "ten" } } } },
+    { "both units' strings to one", "-pie", DAEMON_TEST_MERGE, 2, false, { { .texts = { "red" } }, { .texts = { "rod" } } }, { { .texts = { "rid" } }, { .texts = { "rid" } } } },
+    { "two strings that change places", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "wing", "left" } } } },
+    { "two strings of a unit to one", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "left", "wing" } } }, { { .texts = { "ring", "ring" } } } },
+    { "a string's end that moves", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "ab", "cdef" } } }, { { .texts = { "abc", "def" } } } },
+    { "a string of a section kept whole", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "one letter" }, .more = ".globl wide\n.type wide, @object\n.set wide, .La0\n.size wide, 20\n" } },
+      { { .texts = { "one better" }, .more = ".globl wide\n.type wide, @object\n.set wide, .La0\n.size wide, 20\n" } } },
+    // Both options, and what a compiler makes: the literals' addresses are in the debug information.
+    { "strings and unwind records", "-pie", DAEMON_TEST_BOTH, 2, true, { { .cfa = 16, .texts = { "here" } }, { .cfa = 16, .texts = { "gone" } } }, { { .cfa = 24, .texts = { "hire" } }, { .cfa = 32, .texts = { "gene" } } } },
+    { "strings and moved functions", "-pie", DAEMON_TEST_BOTH ",--incremental", 2, true, { { .nops = { 16, 64 }, .texts = { "here" } }, { .nops = { 16, 64 }, .texts = { "gone" } } },
+      { { .nops = { 48, 32 }, .texts = { "hire" } }, { .nops = { 40, 40 }, .texts = { "gene" } } } },
+    { "a compiled unit's strings", "-pie", DAEMON_TEST_BOTH, 2, true, { { .texts = { "here" }, .compiled = true }, { .texts = { "gone" }, .compiled = true } },
+      { { .texts = { "hire" }, .compiled = true }, { .texts = { "gene" }, .compiled = true } } },
+    { "a compiled unit's strings", "-no-pie", DAEMON_TEST_BOTH, 2, true, { { .texts = { "here" }, .compiled = true }, { .texts = { "gone" }, .compiled = true } },
+      { { .texts = { "hire" }, .compiled = true }, { .texts = { "gene" }, .compiled = true } } },
 };
 
 #define DAEMON_TEST_PAIRS (sizeof(daemon_test_pairs) / sizeof(daemon_test_pairs[0]))
 
-// The program that the units are in: whether an exception passes through each one's first function.
+// The program that the units are in: whether an exception passes through each one's first function, and what its strings are.
 static const char daemon_test_pair_source[] =
     "extern \"C\" int printf(const char*, ...);\n"
     "#pragma GCC visibility push(hidden)\n"
-    "extern \"C\" { void a_first(void); void b_first(void); int a_second(void); int b_second(void); void thrower(void) { throw 1; } }\n"
+    "extern \"C\" { void a_first(void); void b_first(void); int a_second(void); int b_second(void); void thrower(void) { throw 1; }\n"
+    "const char* a_text(int); const char* b_text(int); const char* a_picked(void); const char* b_picked(void); extern const char *a_pointer, *b_pointer;\n"
+    "void person_one(void) {} void person_two(void) { thrower(); } }\n"
     "#pragma GCC visibility pop\n"
     "extern \"C\" int entry(void)\n"
     "{\n"
@@ -1007,28 +1072,59 @@ static const char daemon_test_pair_source[] =
     "    try { a_first(); } catch (int) { caught += 1; }\n"
     "    try { b_first(); } catch (int) { caught += 2; }\n"
     "    printf(\"caught %d, %d %d\\n\", caught, a_second(), b_second());\n"
+    "    for (int i = 0; i < 3; i += 1) printf(\"%s|%s\\n\", a_text(i), b_text(i));\n"
+    "    printf(\"%s|%s|%s|%s\\n\", a_picked(), b_picked(), a_pointer, b_pointer);\n"
     "    return caught != 3;\n"
     "}\n"
     "int main(void) { return entry(); }\n";
 
-// Writes unit `u` ("a" or "b") as an edit has it and assembles it to pair-a.o or pair-b.o.
+// Writes unit `u` ("a" or "b") as an edit has it and makes pair-a.o or pair-b.o of it.
 static bool daemon_test_pair_unit(const DaemonTest* test, uint32_t u, const DaemonTestUnit* unit)
 {
-    static const char* const options[] = { "-c", NULL };
+    static const char* const assembled[] = { "-c", NULL };
+    static const char* const compiled[] = { "-O1", "-g", "-fPIC", "-c", NULL };
+    static const char* const own[2][3] = { { "a's first", "a's second", "a's third" }, { "b's first", "b's second", "b's third" } };
     const char name = u == 0 ? 'a' : 'b';
-    char source[DAEMON_TEST_OUTPUT_BYTES];
+    const char* texts[3];
+    char source[2 * DAEMON_TEST_OUTPUT_BYTES];
     char path[DAEMON_TEST_PATH_BYTES + 64];
     char object[32];
-    const int length = snprintf(source, sizeof(source),
-                                ".text\n"
-                                ".globl %c_first\n%c_first: .cfi_startproc\n push %%rbx\n .cfi_adjust_cfa_offset 8\n .fill %u, 1, 0x90\n call thrower@PLT\n"
-                                " pop %%rbx\n .cfi_adjust_cfa_offset -8\n ret\n .cfi_endproc\n"
-                                ".globl %c_second\n%c_second: .cfi_startproc\n .fill %u, 1, 0x90\n mov $%u, %%eax\n ret\n .cfi_endproc\n"
-                                ".section .note.GNU-stack,\"\",@progbits\n",
-                                name, name, unit->nops[0], name, name, unit->nops[1], unit->nops[0]);
-    snprintf(path, sizeof(path), "%s/pair-%c.s", test->directory, name);
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        texts[i] = unit->texts[i] != NULL ? unit->texts[i] : own[u][i];
+    }
+    const uint32_t alignment = unit->alignment != 0 ? unit->alignment : 1;
+    int length = 0;
+    if (unit->compiled)
+    {
+        length = snprintf(source, sizeof(source),
+                          "#pragma GCC visibility push(hidden)\nvoid thrower(void);\nvoid %c_first(void) { thrower(); __asm__ volatile(\"\"); }\nint %c_second(void) { return %u; }\n"
+                          "const char* %c_text(int i) { const char* r = \"%s\"; if (i == 1) r = \"%s\"; if (i == 2) r = \"%s\"; return r; }\n"
+                          "const char* %c_picked(void) { return \"%s\"; }\nconst char* %c_pointer = \"%s\";\n",
+                          name, name, unit->nops[0], name, texts[0], texts[1], texts[2], name, texts[unit->picked], name, texts[unit->pointed]);
+    }
+    else
+    {
+        length = snprintf(source, sizeof(source),
+                          ".text\n"
+                          ".globl %c_first\n%c_first: .cfi_startproc\n push %%rbx\n .cfi_adjust_cfa_offset 8\n .fill %u, 1, 0x90\n call thrower@PLT\n"
+                          " pop %%rbx\n .cfi_adjust_cfa_offset -8\n ret\n .cfi_endproc\n"
+                          ".globl %c_second\n%c_second: .cfi_startproc\n %s\n nop\n .cfi_def_cfa_offset %u\n .fill %u, 1, 0x90\n mov $%u, %%eax\n ret\n .cfi_endproc\n"
+                          ".globl %c_text\n%c_text: .cfi_startproc\n lea .L%c0(%%rip), %%rax\n sub $1, %%edi\n js 1f\n lea .L%c1(%%rip), %%rax\n sub $1, %%edi\n js 1f\n"
+                          " lea .L%c2(%%rip), %%rax\n1: ret\n .cfi_endproc\n"
+                          ".globl %c_picked\n%c_picked: .cfi_startproc\n lea distance(%%rip), %%rcx\n movslq (%%rcx), %%rax\n add %%rcx, %%rax\n ret\n .cfi_endproc\n"
+                          ".section .rodata,\"a\"\n.balign 4\ndistance: .long .L%c%u - .\n"
+                          ".data\n.balign 8\n.globl %c_pointer\n%c_pointer: .quad .L%c%u\n"
+                          ".section .rodata.str1.%u,\"aMS\",@progbits,1\n.balign %u\n.L%c0: .asciz \"%s\"\n.balign %u\n.L%c1: .asciz \"%s\"\n.balign %u\n.L%c2: .asciz \"%s\"\n"
+                          ".section .note.GNU-stack,\"\",@progbits\n%s",
+                          name, name, unit->nops[0], name, name, unit->cie != NULL ? unit->cie : "", unit->cfa != 0 ? unit->cfa : 16, unit->nops[1], unit->nops[0] + unit->cfa,
+                          name, name, name, name, name, name, name, name, unit->picked, name, name, name, unit->pointed, alignment, alignment, name, texts[0], alignment, name,
+                          texts[1], alignment, name, texts[2], unit->more != NULL ? unit->more : "");
+    }
+    snprintf(path, sizeof(path), "%s/pair-%c.%s", test->directory, name, unit->compiled ? "c" : "s");
     snprintf(object, sizeof(object), "pair-%c.o", name);
-    return length > 0 && (size_t)length < sizeof(source) && daemon_test_write(path, source, (uint64_t)length) && daemon_test_build(test, path, object, options);
+    return length > 0 && (size_t)length < sizeof(source) && daemon_test_write(path, source, (uint64_t)length) &&
+           daemon_test_build(test, path, object, unit->compiled ? compiled : assembled);
 }
 
 // Links the program of the pairs into `output`, with --time, whose lines only a full link prints: `full` says whether it
@@ -1055,7 +1151,8 @@ static bool daemon_test_pair_link(DaemonTest* test, const DaemonTestPair* pair, 
 }
 
 // Each edit of the pairs: the program linked by the daemon, edited, and linked by it again. The output must be a fresh
-// link's bytes and run as it does, and the daemon must have patched it, or linked in full, as the edit asks.
+// link's bytes and run as it does, and the daemon must have patched it, or linked in full, as the edit asks. Then the edit
+// back, by the state that the first left, which must give the first output's bytes the same way.
 static void daemon_test_edits(DaemonTest* test)
 {
     static const char* const options[] = { "-O1", "-fPIC", "-c", NULL };
@@ -1078,6 +1175,8 @@ static void daemon_test_edits(DaemonTest* test)
         bool full = false;
         bool linked = daemon_test_pair_unit(test, 0, &pair->before[0]) && daemon_test_pair_unit(test, 1, &pair->before[1]) && daemon_test_pair_link(test, pair, true, output, &full);
         daemon_test_expect(test, linked && full, "the pair links through the daemon in full", what);
+        uint64_t seed_length = 0;
+        char* seed = daemon_test_read(patched, &seed_length);
         DaemonTestRun before = { 0 };
         daemon_test_resize_run(test, output, shared, &before);
         for (uint32_t u = 0; linked && u < pair->count; u += 1)
@@ -1096,9 +1195,22 @@ static void daemon_test_edits(DaemonTest* test)
             daemon_test_resize_run(test, output, shared, &after);
             daemon_test_resize_run(test, "pair-fresh", shared, &reference);
             daemon_test_expect(test, daemon_test_same_bytes(patched, fresh), "the edited pair's output is the fresh link's bytes", what);
-            daemon_test_expect(test, reference.status == 0 && daemon_test_same_run(&after, &reference), "the edited pair's output runs as the fresh link's", what);
-            daemon_test_expect(test, !daemon_test_same_run(&before, &after), "the pair's edit shows in the run", what);
+            // No exception is caught without a header, by any link's output.
+            const bool runs = strstr(pair->option, "--no-eh-frame-hdr") == NULL;
+            daemon_test_expect(test, (reference.status == 0) == runs && daemon_test_same_run(&after, &reference), "the edited pair's output runs as the fresh link's", what);
+            daemon_test_expect(test, !runs || !daemon_test_same_run(&before, &after), "the pair's edit shows in the run", what);
+            for (uint32_t u = 0; linked && u < pair->count; u += 1)
+            {
+                linked = daemon_test_pair_unit(test, u, &pair->before[u]);
+            }
+            linked = linked && daemon_test_pair_link(test, pair, true, output, &full);
+            daemon_test_expect(test, linked && full != pair->patched, pair->patched ? "the daemon patches the edit back" : "the daemon links the edit back in full", what);
+            uint64_t length = 0;
+            char* bytes = daemon_test_read(patched, &length);
+            daemon_test_expect(test, bytes != NULL && seed != NULL && length == seed_length && memcmp(bytes, seed, length) == 0, "the edit back gives the first link's bytes", what);
+            free(bytes);
         }
+        free(seed);
     }
 }
 
@@ -1233,7 +1345,8 @@ int main(int argc, char** argv)
         {
             daemon_test_resize_case(&test, resize_kinds[i % 3], resize_options[i / 3], i % 3 == 1 ? "sections" : "whole");
         }
-        // --incremental beside the options the daemon doesn't patch: each on one kind of output, then all on another.
+        // --incremental beside the options that merge, which the daemon patches as well, and beside those with which it
+        // doesn't patch a new size: each on one kind of output, then all on another.
         static const char* const resize_combined[] = {
             "--incremental,--dedup-unwind", "--incremental,--merge-strings", "--incremental,-Map=resize.map",
             "--incremental,--gc-sections,--dedup-unwind,--merge-strings,-Map=resize.map",
