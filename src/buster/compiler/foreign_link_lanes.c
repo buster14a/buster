@@ -212,12 +212,7 @@ static void foreign_link_names_lanes(ForeignLinkLanes* state)
             {
                 first = state->failed_at[other];
                 build->result.error = state->failure[other];
-                const uint32_t name = (uint32_t)names->order[first];
-                build->result.name = name + 1;
-                build->result.object = state->decisions[first].object;
-                build->result.definition = state->decisions[first].definition;
-                build->result.definition_section = state->decisions[first].definition_section;
-                build->result.tls_definition = state->decisions[first].tls_definition;
+                foreign_link_name_failure(&build->result, build->foreign, (uint32_t)names->order[first], &state->decisions[first]);
             }
             state->name_base[other] = name_at;
             state->symbol_base[other] = symbol_at;
@@ -813,7 +808,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             {
                 build->result.error = FOREIGN_LINK_ERROR_CAPACITY;
             }
-            else if (!link_reserve_fixups(&output->link, build->arena, (uint32_t)total_fixups, (uint32_t)total_wide))
+            else if (!link_reserve_fixups(&output->link, build->arena, (uint32_t)total_fixups, (uint32_t)total_wide, build->options.relink || build->options.emit_relocs))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
             }
