@@ -1009,6 +1009,10 @@ struct DaemonTestPair
 // has those of one address in the order of their records.
 #define DAEMON_TEST_TIE(first, second) \
     ".section .text.tie,\"ax\",@progbits\n.subsection 1\n.cfi_startproc\n.fill " second ", 1, 0x90\n.cfi_endproc\n.subsection 0\n.cfi_startproc\n.fill " first ", 1, 0x90\n.cfi_endproc\n"
+// Two constants of 8 bytes, a pointer to a place among them, and a string of 4-byte characters.
+#define DAEMON_TEST_CONSTANTS(first, second, place, letter) \
+    ".section .rodata.cst8,\"aM\",@progbits,8\n.balign 8\n.quad " first ", " second "\n.data\n.balign 8\n.quad .rodata.cst8+" place "\n" \
+    ".section .rodata.str4.4,\"aMS\",@progbits,4\n.balign 4\n.long 'w', '" letter "', 0\n"
 #define DAEMON_TEST_LONG "a string of more than sixty-four bytes, whose last letters are past a vector's: "
 
 static const DaemonTestPair daemon_test_pairs[] = {
@@ -1055,7 +1059,15 @@ static const DaemonTestPair daemon_test_pairs[] = {
     { "both units' strings to one in pools of two alignments", "-pie", DAEMON_TEST_MERGE, 2, true, { { .texts = { "red" } }, { .texts = { "rod", "at" }, .alignment = 8, .picked = 1 } },
       { { .texts = { "rid" } }, { .texts = { "rid", "it" }, .alignment = 8, .picked = 1 } } },
     { "a pointer that the loader relocates", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "first", "second", "third" }, .pointed = 0 } }, { { .texts = { "first", "second", "third" }, .pointed = 2 } } },
+    { "code beside merged constants", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .nops = { 1, 1 }, .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .nops = { 1, 1 }, .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .nops = { 2, 0 }, .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .nops = { 0, 2 }, .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } } },
+    { "references to other constants", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .more = DAEMON_TEST_CONSTANTS("5", "7", "0", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "12", "a") } } },
     // Edits after which a fresh link's pool has other places.
+    { "a constant", "-no-pie", DAEMON_TEST_MERGE, 1, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .more = DAEMON_TEST_CONSTANTS("5", "8", "8", "a") } } },
+    { "a letter of 4 bytes", "-no-pie", DAEMON_TEST_MERGE, 2, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "b") } },
+      { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "c") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "d") } } },
     { "a string that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "shared" } }, { .texts = { "shared" } } }, { { .texts = { "shaded" } } } },
     { "a string to one that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "tea" } }, { .texts = { "ten" } } }, { { .texts = { "ten" } } } },
     { "both units' strings to one", "-pie", DAEMON_TEST_MERGE, 2, false, { { .texts = { "red" } }, { .texts = { "rod" } } }, { { .texts = { "rid" } }, { .texts = { "rid" } } } },

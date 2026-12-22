@@ -218,8 +218,16 @@ BUSTER_INLINE uint64_t foreign_constants_keep(ForeignDebugStringPool* pool, uint
             const uint64_t taken = (size + pool->align_mask) & ~pool->align_mask;
             if (copy)
             {
-                memcpy(pool->merged + at, section->bytes + start, size);
-                memset(pool->merged + at + size, 0, taken - size);
+                if (taken <= 64)
+                {
+                    const __m512i entry_bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)size), section->bytes + start);
+                    _mm512_mask_storeu_epi8(pool->merged + at, _bzhi_u64(~0ull, (uint32_t)taken), entry_bytes);
+                }
+                else
+                {
+                    memcpy(pool->merged + at, section->bytes + start, size);
+                    memset(pool->merged + at + size, 0, taken - size);
+                }
                 pool->slot_places[section->compact_strings[entry] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK] = (uint32_t)at;
                 end = at + size;
             }
@@ -250,6 +258,7 @@ typedef enum ForeignConstantsPass
     FOREIGN_CONSTANTS_FIND,
     FOREIGN_CONSTANTS_COUNT,
     FOREIGN_CONSTANTS_COPY,
+    FOREIGN_CONSTANTS_PLACES,
 } ForeignConstantsPass;
 
 // A pass over section `index` of a pool, of constants of 1 << `size_log2` bytes, or, with `strings`, of strings of such
@@ -258,13 +267,18 @@ static bool foreign_constants_section(ForeignDebugStringPool* pool, uint32_t ind
 {
     const ForeignDebugStringSection* section = &pool->sections[index];
     const uint64_t mark = arena->length;
-    uint32_t* starts = strings ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)section->count + 1) : 0;
-    const bool result = !strings || starts != 0;
-    if (result && strings)
+    const bool scanned = strings && pass != FOREIGN_CONSTANTS_PLACES;
+    uint32_t* starts = scanned ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)section->count + 1) : 0;
+    const bool result = !scanned || starts != 0;
+    if (result && scanned)
     {
         foreign_constants_starts(section->bytes, section->size, size_log2, starts);
     }
-    if (result && pass == FOREIGN_CONSTANTS_FIND)
+    if (pass == FOREIGN_CONSTANTS_PLACES)
+    {
+        foreign_constants_places(pool, section);
+    }
+    else if (result && pass == FOREIGN_CONSTANTS_FIND)
     {
         foreign_constants_find(pool, index, starts, size_log2);
     }
