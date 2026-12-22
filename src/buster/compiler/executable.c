@@ -821,8 +821,9 @@ struct ExecutableOptions
     // as fit, of ExecutableResult.chunks + 1).
     uint64_t* boundaries;
     uint64_t boundary_capacity;
-    // Incremental daemon: optional per-atom padded byte sizes (indexed by AtomId) overriding natural-alignment
-    // padding on PROGBITS/NOBITS atoms, and optional capture destination for the emitted layout, hashes, and patch state.
+    // Incremental daemon: optional per-atom slot sizes (indexed by AtomId; 0, or less than the atom's size, for none),
+    // the bytes the layout reserves for an atom that may grow in place, in a link-order run or out of one (#5843), and
+    // optional capture destination for the emitted layout, hashes, and patch state.
     // The sizes are a column of the link's atoms: when the write reorders the atoms (executable_bound_sections), it
     // reorders them too, in place, so that each stays its atom's (#5397).
     uint64_t* slot_sizes;

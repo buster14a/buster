@@ -124,7 +124,8 @@ struct ForeignDriver
     // --image-base's value (#5034): the writer's image base, page-aligned down in the layout.
     uint64_t image_base;
     bool has_image_base;
-    // Pad plain TEXT/RODATA/DATA/BSS atoms with slack slots so incremental updates grow in place.
+    // Pad the plain .text, .rodata, .data and .bss sections with slack, so that the daemon patches one that grew in
+    // place (foreign_driver_slot_sizes).
     bool incremental;
     // -Map/--Map's file (0 for none), --print-map (to stdout) and --cref (#5034): after a successful
     // write the driver emits GNU ld's map (memory configuration, output sections with their inputs,
@@ -2889,6 +2890,56 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
     }
 }
 
+// The largest section --incremental gives a slot (foreign_driver_slot_sizes): a larger one's edits relink in full.
+#define BUSTER_FOREIGN_DRIVER_MAX_SLOT_BYTES (1ull << 28)
+
+// Whether --incremental gives a section of `class` a slot (#5843): a plain one, whose class alone doesn't tell. The
+// import keeps no name that starts with a dot, so a custom section (.mytab, a table its begin and end markers bracket)
+// has .data's class or .rodata's and no name in the link, and slack between its parts would be entries of the table.
+static bool foreign_driver_section_grows(uint8_t class, String8 name)
+{
+    const char* const base = class == BUSTER_LINK_CLASS_TEXT ? ".text" : class == BUSTER_LINK_CLASS_RODATA ? ".rodata" : class == BUSTER_LINK_CLASS_DATA ? ".data" : ".bss";
+    const bool plain = class == BUSTER_LINK_CLASS_TEXT || class == BUSTER_LINK_CLASS_RODATA || class == BUSTER_LINK_CLASS_DATA || class == BUSTER_LINK_CLASS_BSS;
+    return plain && import_section_family(name, base);
+}
+
+// --incremental's slot sizes, a column of the link's atoms (ExecutableOptions.slot_sizes): the size and slack of the
+// sections that may grow in place, 0 for every other atom, or null without room. Only an object of the command line's
+// own has slots: the daemon relinks for a changed archive.
+static uint64_t* foreign_driver_slot_sizes(const Foreign* foreign, const ForeignLink* converted, Arena* arena)
+{
+    const LinkAtoms* atoms = &converted->link.atoms;
+    uint64_t* result = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, atoms->count);
+    if (result != 0)
+    {
+        memset(result, 0, (uint64_t)atoms->count * sizeof(*result));
+        for (uint32_t unit = 1; unit < foreign->object_count; unit += 1)
+        {
+            const ForeignObject* input = &foreign->objects[unit];
+            const ImportObject* object = &converted->objects[unit];
+            const uint32_t sections = input->member == 0 && input->library == 0 && object->section_atoms != 0 ? object->section_count : 0;
+            for (uint32_t section = 1; section < sections; section += 1)
+            {
+                const AtomId atom = object->section_atoms[section];
+                const uint64_t size = atom < atoms->count ? atoms->size[atom] : 0;
+                String8 name = { 0 };
+                if (atom != 0 && size != 0 && size <= BUSTER_FOREIGN_DRIVER_MAX_SLOT_BYTES)
+                {
+                    const Elf64_Shdr header = import_section_header(&input->elf, section);
+                    if (import_section_name(&input->elf, &header, &name) && foreign_driver_section_grows(atoms->class[atom], name))
+                    {
+                        const uint64_t least = atoms->class[atom] == BUSTER_LINK_CLASS_TEXT ? 256 : 64;
+                        const uint64_t quarter = size / 4;
+                        const uint64_t slack = quarter < least ? least : quarter > 65536 ? 65536 : quarter;
+                        result[atom] = size + slack;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // The objects' section maps after a write that reordered the link's atoms (ExecutableOptions.atom_places): each
 // section's atom by its new id, as the link's columns, the slot sizes and the capture's addresses now are (#5397).
 static void foreign_driver_follow_places(const Foreign* foreign, ForeignLink* converted, const AtomId* places)
@@ -3356,34 +3407,9 @@ static int foreign_driver_link(ForeignDriverRun* run)
         entry_symbol = foreign_driver_entry(&driver, &foreign, &converted);
         if (driver.incremental && converted.link.atoms.count > 1)
         {
-            slot_sizes = BUSTER_ARENA_PUSH_ARRAY(&arena, uint64_t, converted.link.atoms.count);
+            slot_sizes = foreign_driver_slot_sizes(&foreign, &converted, &arena);
             succeeded = slot_sizes != 0;
-            if (succeeded)
-            {
-                slot_sizes[0] = 0;
-                for (uint32_t a = 1; a < converted.link.atoms.count; a += 1)
-                {
-                    const uint8_t cls = converted.link.atoms.class[a];
-                    const uint64_t sz = converted.link.atoms.size[a];
-                    const String8 sec = converted.link.atoms.section[a];
-                    const bool plain_sec = sec.length == 0 || (sec.pointer[0] == '.' && !(sec.length >= 5 && memcmp(sec.pointer, ".note", 5) == 0));
-                    const bool paddable = plain_sec && sz > 0 && sz <= (1ull << 28) &&
-                                          (cls == BUSTER_LINK_CLASS_TEXT || cls == BUSTER_LINK_CLASS_RODATA ||
-                                           cls == BUSTER_LINK_CLASS_DATA || cls == BUSTER_LINK_CLASS_BSS);
-                    if (paddable)
-                    {
-                        const uint64_t min_slack = cls == BUSTER_LINK_CLASS_TEXT ? 256ull : 64ull;
-                        const uint64_t raw_slack = sz / 4;
-                        const uint64_t slack = raw_slack < min_slack ? min_slack : raw_slack > 65536ull ? 65536ull : raw_slack;
-                        slot_sizes[a] = sz + slack;
-                    }
-                    else
-                    {
-                        slot_sizes[a] = 0;
-                    }
-                }
-            }
-            else
+            if (!succeeded)
             {
                 fprintf(stderr, "link-foreign: out of memory\n");
             }
