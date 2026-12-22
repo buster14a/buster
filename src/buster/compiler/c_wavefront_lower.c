@@ -1814,6 +1814,36 @@ static inline __attribute__((always_inline)) uint32_t wf_obj_offset(WfEngine* en
     return (uint32_t)(((uint64_t)used + al - 1u) & ~(uint64_t)(al - 1u));
 }
 
+// Whether static initializers now write to .tdata: a thread-local object's is being evaluated, outside the compound
+// literals it names.
+static inline __attribute__((always_inline)) bool wf_tls_init_active(const WfEngine* eng)
+{
+    return eng->data_sec == eng->tdata;
+}
+
+// Points data_sec and data_relocs, where static initializers write, at .tdata, or back at .data (#5850).
+BUSTER_WF_COLD
+static void wf_tls_init_swap_cold(WfEngine* eng)
+{
+    const WfInitSection next = eng->init_other;
+    eng->init_other = (WfInitSection){
+        .sec = eng->data_sec,
+        .relocs = eng->data_relocs,
+        .used = eng->data_used,
+        .cap = eng->data_cap,
+        .reloc_count = eng->data_reloc_count,
+        .reloc_cap = eng->data_reloc_cap,
+        .reloc_max_off = eng->data_reloc_max_off,
+    };
+    eng->data_sec = next.sec;
+    eng->data_relocs = next.relocs;
+    eng->data_used = next.used;
+    eng->data_cap = next.cap;
+    eng->data_reloc_count = next.reloc_count;
+    eng->data_reloc_cap = next.reloc_cap;
+    eng->data_reloc_max_off = next.reloc_max_off;
+}
+
 // Moves the frame's next slot, just taken for a local that needs alignment al, down to a multiple of al when al is
 // above the 16 the frame keeps anyway, and has the function realign its frame to al (#5571).
 static inline __attribute__((always_inline)) void wf_local_align_slot(WfEngine* eng, uint32_t al)
@@ -21239,6 +21269,11 @@ static WfAcVal wf_ac_ident_cold(WfEngine* eng, WfAcCtx* c, uint32_t id)
         r.is_fn = bk < WF_SYM_GLOBAL_DATA || bk > WF_SYM_GLOBAL_BSS;
         r.ty = r.is_fn ? 0u : wf_val_type(b);
     }
+    else if (bk == WF_SYM_TLS)
+    {
+        c->saw_addr = true;
+        wf_ac_bad_cold(c, "initializer element is not a compile-time constant: it names a thread-local object");
+    }
     else
     {
         wf_ac_bad_cold(c, "initializer element is not a compile-time constant: it names an automatic object");
@@ -21881,7 +21916,7 @@ static void wf_store_label_value_cold(WfEngine* eng, uint32_t data_off, uint32_t
         .label_b = (uint16_t)(is_diff ? r.sub : r.sym),
         .width = is_diff ? (uint8_t)(1u << size) : 8u,
         .is_unsigned = (ty & BUSTER_WF_TY_UNSIGNED) != 0u,
-        .is_tls = eng->data_sec == eng->tdata,
+        .is_tls = wf_tls_init_active(eng),
     };
     if (is_diff && (!is_int || size < 2u))
     {
@@ -22082,6 +22117,11 @@ static void wf_reserve_global_lit_cold(
         cty = wf_make_array_type_cold(eng, eng->arr_info[wf_ty_arr_id(cty)].elem_type, cnt);
     }
     const uint32_t asz = wf_type_byte_size(eng, cty);
+    const bool in_tls = wf_tls_init_active(eng);
+    if (BUSTER_UNLIKELY(in_tls))
+    {
+        wf_tls_init_swap_cold(eng); // back in wf_eval_global_lit_finish_cold
+    }
     const uint32_t aoff = wf_obj_offset(eng, eng->data_used, cty, 0u, &eng->data_align);
     if (aoff + asz <= eng->data_cap)
     {
@@ -22102,6 +22142,7 @@ static void wf_reserve_global_lit_cold(
         .target_ty = target_ty,
         .expr_p = saved_p,
         .lbrace = lbrace,
+        .in_tls = in_tls,
     };
 }
 
@@ -22359,6 +22400,10 @@ static void wf_eval_global_lit_finish_cold(WfEngine* eng, const WfGlobalLit* lit
     if (lit->aoff + wr > eng->data_used)
     {
         eng->data_used = lit->aoff + wr;
+    }
+    if (BUSTER_UNLIKELY(lit->in_tls))
+    {
+        wf_tls_init_swap_cold(eng);
     }
     uint32_t p = lit->expr_p;
     const bool handled = wf_eval_global_addr_cold(eng, lit->ptr_off, lit->target_ty, lit->expr_p, limit, &p, lit, after);
@@ -22668,6 +22713,26 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
         }
     }
     return result;
+}
+
+// Evaluates the initializer of the thread-local object at toff in .tdata, already zeroed and size bytes long before an
+// open array's elements are counted. Its address constants are relocations against .tdata, and the compound literals
+// it names, which have static storage duration, go to .data (#5850). Returns the bytes written; *has_reloc says
+// whether the object has a relocation, and so belongs in .tdata although its bytes are all zero.
+BUSTER_WF_COLD
+static uint32_t wf_init_tls_mem_cold(WfEngine* eng, uint32_t toff, uint32_t size, uint32_t ty, uint32_t* pos_io, uint32_t limit,
+                                     bool* has_reloc)
+{
+    const uint32_t relocs_before = eng->init_other.reloc_count;
+    eng->init_other.used = toff + size;
+    wf_tls_init_swap_cold(eng);
+    const uint32_t written = wf_init_global_mem_cold(eng, toff, ty, pos_io, limit);
+    if (wf_tls_init_active(eng)) // a failed compile may have stopped inside a compound literal
+    {
+        wf_tls_init_swap_cold(eng);
+    }
+    *has_reloc = eng->init_other.reloc_count != relocs_before;
+    return written;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_push_init_frame_inline(
@@ -26840,12 +26905,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         p += 1u;
                         if (is_tls)
                         {
-                            uint8_t* const saved_ds = eng->data_sec;
-                            const uint32_t saved_dc = eng->data_cap;
-                            const uint32_t saved_du = eng->data_used;
                             const uint32_t toff = wf_obj_offset(eng, eng->tdata_used, var_ty, obj_req, &eng->tdata_align);
-                            eng->data_sec = eng->tdata;
-                            eng->data_cap = eng->tdata_cap;
                             if (toff + bsz <= eng->tdata_cap)
                             {
                                 if (bsz > 0u)
@@ -26857,11 +26917,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             {
                                 wf_fail_cold(eng, "tdata section capacity exceeded");
                             }
-                            eng->data_used = toff + bsz;
-                            const uint32_t wr = wf_init_global_mem_cold(eng, toff, var_ty, &p, stmt_semi);
-                            eng->data_sec = saved_ds;
-                            eng->data_cap = saved_dc;
-                            eng->data_used = saved_du;
+                            bool has_reloc = false;
+                            const uint32_t wr = wf_init_tls_mem_cold(eng, toff, bsz, var_ty, &p, stmt_semi, &has_reloc);
                             if (unsized_static_brace)
                             {
                                 const uint32_t esz = wf_type_byte_size(eng, elem_ty);
@@ -26881,8 +26938,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                                 }
                             }
                             const uint32_t fsz = wr > bsz ? wr : bsz;
-                            bool all_zero = true;
-                            for (uint32_t zi = 0u; zi < fsz && toff + zi < eng->tdata_cap; zi += 1u)
+                            bool all_zero = !has_reloc;
+                            for (uint32_t zi = 0u; all_zero && zi < fsz && toff + zi < eng->tdata_cap; zi += 1u)
                             {
                                 if (eng->tdata[toff + zi] != 0u)
                                 {
@@ -30702,12 +30759,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             }
             if (is_tls)
             {
-                uint8_t* const saved_ds = eng->data_sec;
-                const uint32_t saved_dc = eng->data_cap;
-                const uint32_t saved_du = eng->data_used;
                 const uint32_t toff = wf_obj_offset(eng, eng->tdata_used, gty, obj_req, &eng->tdata_align);
-                eng->data_sec = eng->tdata;
-                eng->data_cap = eng->tdata_cap;
                 if (toff + min_sz <= eng->tdata_cap)
                 {
                     if (min_sz > 0u)
@@ -30719,11 +30771,8 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 {
                     wf_fail_cold(eng, "tdata section capacity exceeded");
                 }
-                eng->data_used = toff + min_sz;
-                written = wf_init_global_mem_cold(eng, toff, gty, &p, count);
-                eng->data_sec = saved_ds;
-                eng->data_cap = saved_dc;
-                eng->data_used = saved_du;
+                bool has_reloc = false;
+                written = wf_init_tls_mem_cold(eng, toff, min_sz, gty, &p, count, &has_reloc);
                 if (unsized_brace)
                 {
                     const uint32_t esz = wf_type_byte_size(eng, elem_ty);
@@ -30746,8 +30795,8 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 {
                     written = min_sz;
                 }
-                bool all_zero = true;
-                for (uint32_t zi = 0u; zi < written && toff + zi < eng->tdata_cap; zi += 1u)
+                bool all_zero = !has_reloc;
+                for (uint32_t zi = 0u; all_zero && zi < written && toff + zi < eng->tdata_cap; zi += 1u)
                 {
                     if (eng->tdata[toff + zi] != 0u)
                     {
