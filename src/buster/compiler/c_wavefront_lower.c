@@ -2259,39 +2259,58 @@ static inline bool wf_init_value_ends(const uint8_t* kinds, uint32_t q, uint32_t
     return q >= limit || kinds[q] == WF_TOK_COMMA || kinds[q] == WF_TOK_RBRACE || kinds[q] == WF_TOK_SEMI;
 }
 
+// Whether the string literal whose adjacent pieces start at token s initializes an array of ety (C17 6.7.9p14 and p15):
+// character elements for a narrow or u8 literal, unsigned short for u, unsigned int for U and int for L.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_str_fits_cold(const WfEngine* eng, uint32_t s, uint32_t limit, uint32_t ety)
+{
+    uint8_t prefix = 0u;
+    for (uint32_t q = s; q < limit && eng->tile->kind[q] == WF_TOK_STR; q += 1u)
+    {
+        const uint8_t piece = wf_str_lit_prefix(eng, eng->tile->data[q]);
+        prefix = piece != 0u ? piece : prefix;
+    }
+    const uint32_t ty = ety & BUSTER_WF_TY_MASK;
+    bool result = ty == wf_ty_scalar(0u, false) || ty == wf_ty_scalar(0u, true);
+    if (prefix == 'u')
+    {
+        result = ty == wf_ty_scalar(1u, true);
+    }
+    else if (prefix == 'U' || prefix == 'L')
+    {
+        result = ty == wf_ty_scalar(2u, prefix == 'U');
+    }
+    return result;
+}
+
 // wf_init_str_pos for an initializer that starts with `(`.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_init_paren_str_cold(const WfEngine* eng, uint32_t p, uint32_t limit)
+static uint32_t wf_init_paren_str_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t ety, bool direct)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t s = wf_kind_run_end(kinds, p, limit, WF_TOK_LPAREN);
     const uint32_t e = wf_kind_run_end(kinds, s, limit, WF_TOK_STR);
     const uint32_t close = e + (s - p);
     const bool closed = e > s && close <= limit && wf_kind_run_end(kinds, e, close, WF_TOK_RPAREN) == close;
-    return closed && wf_init_value_ends(kinds, close, limit) ? s : p;
+    const bool whole = closed && wf_init_value_ends(kinds, close, limit);
+    const bool fits = whole && wf_init_str_fits_cold(eng, s, limit, ety);
+    if (whole && !fits && direct)
+    {
+        wf_fail_cold(eng, "array initialized from a string literal of another element type");
+    }
+    return fits ? s : p;
 }
 
-// The first piece of the string literal that is the whole initializer at token p of a character array, in
-// parentheses or not, else p. C17 6.7.9p14 names only the bare literal, but clang and gcc take `("ab" "cd")` and
-// `(("ab"))` as the literal, and macros such as `#define NAME ("x")` produce them (#5892). Every `)` follows the last
-// piece at once, so a caller that has read the pieces passes them by adding the result's distance from p. Parentheses
-// that are only part of the value (`("ab")[0]`) are left to the expression.
-static inline uint32_t wf_init_str_pos(const WfEngine* eng, uint32_t p, uint32_t limit)
+// The first piece of the string literal that is the whole initializer at token p of an array of ety, in parentheses or
+// not, else p. C17 6.7.9p14 names only the bare literal, but clang and gcc take `("ab" "cd")` and `(("ab"))` as the
+// literal, and macros such as `#define NAME ("x")` produce them (#5892). Every `)` follows the last piece at once, so a
+// caller that has read the pieces passes them by adding the result's distance from p. Parentheses that are only part of
+// the value (`("ab")[0]`) are left to the expression, and so is a literal that doesn't fit ety, which may be a pointer's
+// value or a row's string. `direct` is an array's initializer outside braces, where a literal that doesn't fit is an
+// error.
+static inline uint32_t wf_init_str_pos(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t ety, bool direct)
 {
-    return p < limit && BUSTER_UNLIKELY(eng->tile->kind[p] == WF_TOK_LPAREN) ? wf_init_paren_str_cold(eng, p, limit) : p;
-}
-
-// Whether a string literal, in parentheses or not, is the whole value at token p of a character array inside a braced
-// initializer; *str_s_out is then its first piece, as wf_init_str_pos gives it. A value that only starts with a
-// literal (`"abc"[2]`) is a character: brace elision gives it to the array's first element (#5939).
-BUSTER_WF_PRESERVE_COLD
-static bool wf_init_whole_str_cold(const WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* str_s_out)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t s = wf_init_str_pos(eng, p, limit);
-    *str_s_out = s;
-    return s < limit && kinds[s] == WF_TOK_STR &&
-           (s != p || wf_init_value_ends(kinds, wf_kind_run_end(kinds, s, limit, WF_TOK_STR), limit));
+    return p < limit && BUSTER_UNLIKELY(eng->tile->kind[p] == WF_TOK_LPAREN) ? wf_init_paren_str_cold(eng, p, limit, ety, direct) : p;
 }
 
 // A subscript of a string literal by an integer constant, `"7"[0]` or `L"ab"[1]` (#5343): C17 6.6 does not make it an
@@ -3812,6 +3831,30 @@ static void wf_note_object_alias_cold(WfEngine* eng, uint32_t name_id, uint8_t b
             .vis = wf_decl_vis(eng),
             .kind = kind,
         };
+    }
+}
+
+// Records that a declaration of the function asks for alignment want with `aligned` (#5861). The functions queued
+// before it are lowered first, so that what they see of the name does not depend on the tile.
+BUSTER_WF_COLD
+static void wf_note_fn_align_cold(WfEngine* eng, uint32_t name_id, uint32_t want)
+{
+    if (name_id != 0u && want > wf_fn_align_of_cold(eng, name_id))
+    {
+        if (eng->qfn_count != 0u)
+        {
+            wf_flush_queued_fns(eng);
+        }
+        if (eng->fn_align_count < BUSTER_WF_MAX_FN_ALIGNS)
+        {
+            eng->fn_align_ids[eng->fn_align_count] = name_id;
+            eng->fn_align_vals[eng->fn_align_count] = want;
+            eng->fn_align_count += 1u;
+        }
+        else
+        {
+            wf_fail_cold(eng, "more than 1024 functions with the aligned attribute in one unit");
+        }
     }
 }
 
@@ -8039,6 +8082,26 @@ static WfVal wf_emit_post_incdec_cold(WfEngine* eng, WfVal lhs, bool is_inc, uin
     return result;
 }
 
+// `__alignof__` of an expression, the tokens [s, e): of a function's name, in parentheses or not, the alignment its
+// declarations asked for with `aligned` (#5861), else type_align.
+BUSTER_WF_COLD
+static uint32_t wf_expr_fn_align_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e,
+                                      uint32_t type_align)
+{
+    uint32_t result = type_align;
+    while (s + 2u < e && kinds[s] == WF_TOK_LPAREN && kinds[e - 1u] == WF_TOK_RPAREN)
+    {
+        s += 1u;
+        e -= 1u;
+    }
+    if (s + 1u == e && kinds[s] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[s]]) == WF_SYM_FUNC)
+    {
+        const uint32_t asked = wf_fn_align_of_cold(eng, datas[s]);
+        result = asked != 0u ? asked : type_align;
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end, bool is_align, uint32_t* out_next)
 {
@@ -8243,6 +8306,10 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
                 uint32_t str_sz = 0u;
                 const uint32_t ety = wf_infer_expr_type_cold(eng, uend == q ? p + 1u : p, uend == q ? rp : uend, &str_sz, NULL);
                 sz = is_align ? (str_sz != 0u ? 1u : wf_type_align(eng, ety)) : (str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety));
+                if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
+                {
+                    sz = wf_expr_fn_align_cold(eng, kinds, datas, p, uend, sz);
+                }
                 p = uend;
             }
         }
@@ -8360,6 +8427,10 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             uint32_t str_sz = 0u;
             const uint32_t ety = wf_infer_expr_type_cold(eng, u0, uend, &str_sz, NULL);
             sz = is_align ? (str_sz != 0u ? 1u : wf_type_align(eng, ety)) : (str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety));
+            if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
+            {
+                sz = wf_expr_fn_align_cold(eng, kinds, datas, u0, uend, sz);
+            }
             p = uend;
         }
         if (out_next != NULL)
@@ -15634,7 +15705,7 @@ static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t l
         (elem_ty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == 0u)
     {
         const uint32_t esz = wf_type_byte_size(eng, elem_ty);
-        const uint32_t str_s = wf_init_str_pos(eng, lbrace_pos + 1u, limit);
+        const uint32_t str_s = wf_init_str_pos(eng, lbrace_pos + 1u, limit, elem_ty, false);
         uint32_t q = str_s;
         if (q < limit && kinds[q] == WF_TOK_STR && (esz == 1u || esz == 2u || esz == 4u) &&
             wf_str_adj_width(eng, q, limit) == esz)
@@ -17418,7 +17489,8 @@ static uint32_t wf_auto_type_infer_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                         if (nd > 0u)
                         {
                             uint32_t count = dims[0];
-                            const uint32_t str_s = wf_init_str_pos(eng, dp + 1u, stmt_end);
+                            const bool has_init = dp < stmt_end && kinds[dp] == WF_TOK_ASSIGN;
+                            const uint32_t str_s = has_init ? wf_init_str_pos(eng, dp + 1u, stmt_end, elem_ty, true) : dp + 1u;
                             if (count == 0u && dp + 1u < stmt_end && kinds[dp] == WF_TOK_ASSIGN && kinds[dp + 1u] == WF_TOK_LBRACE)
                             {
                                 count = wf_count_unsized_elems_cold(eng, elem_ty, dp + 1u, stmt_end);
@@ -18413,6 +18485,19 @@ static inline uint32_t wf_init_str_elem_size(WfEngine* eng, uint32_t arr_ty)
     return esz == 1u || esz == 2u || esz == 4u ? esz : 0u;
 }
 
+// Whether a string literal, in parentheses or not, is the whole value at token p of the character array arr_ty inside a
+// braced initializer; *str_s_out is then its first piece, as wf_init_str_pos gives it. A value that only starts with a
+// literal (`"abc"[2]`) is a character: brace elision gives it to the array's first element (#5939).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_whole_str_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t arr_ty, uint32_t* str_s_out)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t s = wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, arr_ty), false);
+    *str_s_out = s;
+    return s < limit && kinds[s] == WF_TOK_STR &&
+           (s != p || wf_init_value_ends(kinds, wf_kind_run_end(kinds, s, limit, WF_TOK_STR), limit));
+}
+
 // Element count of an unsized array whose elements are aggregates, from the brace-enclosed initializer at
 // `lbrace_pos` (#5376). Brace elision gives an element as many values as it has scalar members, so the count follows
 // the element type as the initializer walk does (C17 6.7.9p20): a dry run of the walk's frames that emits nothing.
@@ -18566,7 +18651,7 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
                 p += 1u;
             }
             else if (sub_agg && kinds[p] != WF_TOK_LBRACE &&
-                     !(sub_arr && wf_init_str_elem_size(eng, target_ty) != 0u && wf_init_whole_str_cold(eng, p, limit, &str_s)) &&
+                     !(sub_arr && wf_init_str_elem_size(eng, target_ty) != 0u && wf_init_whole_str_cold(eng, p, limit, target_ty, &str_s)) &&
                      !(sub_st && wf_init_is_matching_struct_expr_cold(eng, p, limit, target_ty, &pe)))
             {
                 // Brace elision: the member's own members take this value and the ones after it.
@@ -18624,7 +18709,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
         if (kinds[p] != WF_TOK_LBRACE)
         {
             // Direct non-brace char/wchar_t array string init `char s[N] = "hello";` or `wchar_t s[] = L"...";`
-            const uint32_t str_s = wf_init_str_pos(eng, p, limit);
+            const uint32_t str_s = wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), false);
             if ((ty & BUSTER_WF_TY_ARRAY) != 0u && kinds[str_s] == WF_TOK_STR)
             {
                 const uint32_t esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
@@ -18648,7 +18733,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
             // Fast path 1 (#5275): `{}` or `{ 0 }` / `{ 0L }` / `{ 0u }` / `{ '\0' }` / `{ 0.0 }` / `{ NULL }`
             // on a freshly zeroed stack slot skips WfInitFrame setup, descent, and redundant zero store completely.
             const uint32_t p0 = p + 1u;
-            const uint32_t str_s = wf_init_str_pos(eng, p0, limit);
+            const uint32_t str_s = wf_init_str_pos(eng, p0, limit, wf_ty_deref_ext(eng, ty), false);
             uint32_t zero_end = 0u;
             if (p0 < limit && kinds[p0] == WF_TOK_RBRACE)
             {
@@ -19110,7 +19195,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         const bool wrapped = (kinds[p] == WF_TOK_LBRACE);
                         const uint32_t str_p = p + (wrapped ? 1u : 0u);
                         uint32_t str_s = str_p;
-                        if (str_esz != 0u && wf_init_whole_str_cold(eng, str_p, limit, &str_s))
+                        if (str_esz != 0u && wf_init_whole_str_cold(eng, str_p, limit, target_ty, &str_s))
                         {
                             p = str_s;
                             // A wide literal's elements come as their code units' bytes (#5345).
@@ -22507,7 +22592,7 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
                 {
                     braced_str = true;
                     p += 1u; // consume outer `{`
-                    const uint32_t parens = wf_init_str_pos(eng, p, limit) - p;
+                    const uint32_t parens = wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), false) - p;
                     p += parens;
                     const uint32_t cap = eng->data_cap > data_off ? eng->data_cap - data_off : 0u;
                     const uint32_t total = wf_type_byte_size(eng, ty);
@@ -22615,7 +22700,8 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
         {
             uint32_t cl_lbrace = 0u;
             uint8_t cl_outer_p = 0u;
-            const uint32_t str_s = wf_init_str_pos(eng, p, limit);
+            const bool is_arr = (ty & BUSTER_WF_TY_ARRAY) != 0u;
+            const uint32_t str_s = is_arr ? wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), true) : p;
             if (kinds[p] == WF_TOK_LPAREN &&
                 ((ty & BUSTER_WF_TY_ARRAY) != 0u || ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)) &&
                 wf_match_compound_lit_cold(eng, p, limit, &cl_lbrace, &cl_outer_p, NULL))
@@ -26162,7 +26248,7 @@ static uint32_t wf_init_global_step_cold(
         {
             const uint32_t gstr_esz = wf_init_str_elem_size(eng, target_ty);
             uint32_t str_s = str_p;
-            if (gstr_esz != 0u && wf_init_whole_str_cold(eng, str_p, limit, &str_s))
+            if (gstr_esz != 0u && wf_init_whole_str_cold(eng, str_p, limit, target_ty, &str_s))
             {
                 p = str_s;
                 const uint32_t total = wf_type_byte_size_fast(eng, target_ty);
@@ -26713,6 +26799,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 if (!is_fp && p < stmt_semi && kinds[p] == WF_TOK_LPAREN)
                 {
                     const WfBind prev_fb = eng->binds[vid];
+                    const uint32_t lead_req = eng->decl_req_align;
                     if (wf_bind_sym_kind(prev_fb) != WF_SYM_FUNC)
                     {
                         const WfBind fb = wf_bind_block_proto_cold(eng, vid, dty, p, stmt_semi);
@@ -26741,9 +26828,14 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         p += 1u;
                     }
                     wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
+                    eng->decl_req_align = lead_req;
                     if (p < stmt_semi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
                     {
                         wf_skip_attr_cold(eng, &p, stmt_semi, NULL);
+                    }
+                    if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
+                    {
+                        wf_note_fn_align_cold(eng, vid, eng->decl_req_align);
                     }
                     if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                     {
@@ -26794,7 +26886,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 bool unsized_str = false;
                 if (unsized_init)
                 {
-                    const uint32_t str_s = wf_init_str_pos(eng, p + 1u, stmt_semi);
+                    const uint32_t str_ety = nd > 1u ? BUSTER_WF_TY_ARRAY : (pre_unsized ? eng->arr_info[wf_ty_arr_id(dty)].elem_type : dty);
+                    const uint32_t str_s = wf_init_str_pos(eng, p + 1u, stmt_semi, str_ety, true);
                     unsized_str = kinds[str_s] == WF_TOK_STR;
                     if (unsized_str)
                     {
@@ -27050,7 +27143,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     const uint32_t arr_esz = is_arr ? wf_type_byte_size(eng, wf_ty_deref_ext(eng, var_ty)) : 0u;
                     if (p < stmt_semi && (kinds[p] == WF_TOK_LBRACE ||
                                           (is_arr && (arr_esz == 1u || arr_esz == 2u || arr_esz == 4u) &&
-                                           kinds[wf_init_str_pos(eng, p, stmt_semi)] == WF_TOK_STR)))
+                                           kinds[wf_init_str_pos(eng, p, stmt_semi, wf_ty_deref_ext(eng, var_ty), true)] == WF_TOK_STR)))
                     {
                         if (!eng->failed)
                         {
@@ -27169,6 +27262,9 @@ static uint32_t wf_lower_local_fn_typedef_decls_cold(
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     const uint32_t body_end = eng->fn_body_end;
+    // An aligned typedef of a function type aligns what it declares, as clang has it (#5861).
+    const uint32_t td_align = wf_bind_td_align(fn_td);
+    const uint32_t req = td_align > eng->decl_req_align ? td_align : eng->decl_req_align;
     uint32_t stmt_semi = wf_next_bit(tile->semi_mask, p, body_end);
     while (stmt_semi < body_end && tile->brace_depth[stmt_semi] != decl_bd)
     {
@@ -27193,6 +27289,10 @@ static uint32_t wf_lower_local_fn_typedef_decls_cold(
                 {
                     wf_set_bind(eng, vid, fb);
                 }
+            }
+            if (BUSTER_UNLIKELY(req != 0u))
+            {
+                wf_note_fn_align_cold(eng, vid, req);
             }
             p += 2u;
             done = eng->failed;
@@ -30664,7 +30764,8 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         const bool unsized_init = ((unsized_arr && nd > 0u && dims[0] == 0u) || pre_unsized) && p + 1u < count &&
                                   kinds[p] == WF_TOK_ASSIGN;
         const bool unsized_brace = unsized_init && kinds[p + 1u] == WF_TOK_LBRACE;
-        const uint32_t str_s = unsized_init ? wf_init_str_pos(eng, p + 1u, count) : p + 1u;
+        const uint32_t str_ety = nd > 1u ? BUSTER_WF_TY_ARRAY : (pre_unsized ? eng->arr_info[wf_ty_arr_id(cur_ty)].elem_type : cur_ty);
+        const uint32_t str_s = unsized_init ? wf_init_str_pos(eng, p + 1u, count, str_ety, true) : p + 1u;
         const bool unsized_str = unsized_init && kinds[str_s] == WF_TOK_STR;
         if (unsized_str)
         {
@@ -32081,6 +32182,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
     if (BUSTER_UNLIKELY(has_trailing_meta))
     {
         uint32_t mp = meta_start;
+        eng->decl_req_align = 0u;
         while (mp < body_start)
         {
             if (kinds[mp] == WF_TOK_KW_ATTRIBUTE)
@@ -32091,6 +32193,10 @@ static uint32_t wf_try_defer_inline_lazy_cold(
             {
                 mp += 1u;
             }
+        }
+        if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
+        {
+            wf_note_fn_align_cold(eng, name_id, eng->decl_req_align);
         }
     }
     if (c99_only && eng->decl_is_gnu_inline)
@@ -33573,6 +33679,10 @@ static void wf_flush_queued_fns(WfEngine* eng)
             eng->cur_param_kr_float_mask = job.kr_float_mask;
             eng->fn_is_variadic = (job.is_variadic != 0u);
             eng->decl_is_weak = (job.is_weak != 0u);
+            if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
+            {
+                wf_place_aligned_fn_cold(eng, job.name_id);
+            }
             wf_lower_function(eng, job.name_id, job.ret_ty, job.fn_flags, job.body_start, job.body_end);
         }
         wf_perf_pop(eng, prev_stg);
@@ -33732,10 +33842,14 @@ static void wf_register_sym_alias_cold(WfEngine* eng, uint32_t name_id, uint32_t
     eng->decl_alias_target_id = 0u;
 }
 
+// The attributes and asm label after a function declarator. `aligned` there is this function's alone, so the request
+// of the declaration's specifiers, which its other declarators share, is kept apart and restored (#5861).
 BUSTER_WF_COLD_OZ
 static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t name_id)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t lead_req = eng->decl_req_align;
+    eng->decl_req_align = 0u;
     while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION))
     {
         if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -33759,6 +33873,11 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
         }
     }
     wf_note_decl_link(eng, name_id);
+    if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
+    {
+        wf_note_fn_align_cold(eng, name_id, eng->decl_req_align);
+    }
+    eng->decl_req_align = lead_req;
     return p;
 }
 
@@ -33771,6 +33890,10 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     const uint32_t ret_ty = item->ty;
     wf_note_ident_vis(eng, name, wf_decl_vis(eng));
     wf_set_ty_extra(eng, name, item->decl_ex);
+    if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
+    {
+        wf_note_fn_align_cold(eng, name, eng->decl_req_align);
+    }
     p = wf_apply_trailing_meta_cold(eng, p, count, name);
     if (eng->qfn_count != 0u)
     {
@@ -33972,6 +34095,9 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
+    // An aligned typedef of a function type aligns what it declares, as clang has it (#5861).
+    const uint32_t td_align = wf_bind_td_align(td);
+    const uint32_t req = td_align > eng->decl_req_align ? td_align : eng->decl_req_align;
     bool done = false;
     while (!done)
     {
@@ -34001,6 +34127,10 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
                     wf_flush_queued_fns(eng);
                 }
                 (void)wf_apply_trailing_meta_cold(eng, p + 1u, peek, name_id);
+            }
+            if (BUSTER_UNLIKELY(req != 0u))
+            {
+                wf_note_fn_align_cold(eng, name_id, req);
             }
             wf_bind_fn_typedef_decl_cold(eng, name_id, td, decl_flags, decl_ex);
             p = peek + 1u;
@@ -34652,6 +34782,11 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                 }
             }
         }
+    }
+    // `aligned` before a function's name (#5861); wf_apply_trailing_meta_cold records what follows its parameters.
+    if (BUSTER_UNLIKELY(eng->decl_req_align != 0u) && proceed && kinds[p] == WF_TOK_LPAREN)
+    {
+        wf_note_fn_align_cold(eng, io->name_id, eng->decl_req_align);
     }
     io->p = p;
     return proceed;
@@ -35904,6 +36039,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 const uint8_t unit_pack = eng->pragma_pack;
                 eng->pragma_pack = d->pack;
                 eng->cur_param_kr_float_mask = 0u;
+                if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
+                {
+                    wf_place_aligned_fn_cold(eng, d->name_id);
+                }
                 wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u);
                 eng->pragma_pack = unit_pack;
                 eng->fn_is_variadic = false;

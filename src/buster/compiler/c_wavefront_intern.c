@@ -2479,7 +2479,7 @@ static void wf_register_define_prehashed(
     if (BUSTER_LIKELY(id >= 1u && id < BUSTER_WF_MAX_IDENTS))
     {
         const uint32_t mid_hwm = eng->snap_mac_hwm > eng->pre_hwm_macro ? eng->snap_mac_hwm : eng->pre_hwm_macro;
-        wf_def_commit_macro(eng, id, hash, name, name_len, dkind, va, vb, mid_hwm, eng->batch_mode || eng->hdr_cache_enabled);
+        wf_def_commit_macro(eng, id, hash, name, name_len, dkind, va, vb, mid_hwm, eng->batch_mode);
         eng->has_macros = true;
         eng->has_defines = true;
         if (!persist && !t1_tagged)
