@@ -24,8 +24,10 @@
 // ceil(log2(functions)) programs. It first runs the two ends. Right with nothing optimized and wrong with everything, function
 // K's optimized code is wrong; the other way round its code from -O0 is. When both ends are wrong, no function is named.
 //
-// --known has `CASE TAB COMPILER TAB ISSUE` for each failure that is known, COMPILER being O0, O1, O2 or O3. A failure that
-// it doesn't list fails the run, and so does a listed one that is right, so a fix removes its lines.
+// --known has `CASE TAB COMPILER TAB RESULT TAB ISSUE` for each failure that is known, COMPILER being O0, O1, O2 or O3 and RESULT
+// how the report's text for it begins: `wrong: it prints something else`. A failure that it doesn't list fails the run, and so
+// does a listed one that is right, that fails in another way, or whose case the run leaves out or doesn't have. So a fix
+// removes its lines, and a fault of another kind in the same program isn't taken for the known one.
 //
 // Layout: processes and files; programs (diff_compile, diff_link, diff_answers); the search (DiffTarget, diff_probe,
 // diff_bisect); one case (diff_judge); many (diff_run_cases, diff_report); the faulty compiler and the self-test; main.
@@ -468,7 +470,7 @@ static void diff_last_line(const char* log, char* out, size_t cap)
     }
 }
 
-// The first line of LOG, without the path before its first ": ", for a report.
+// The first line of LOG, without the path before its first ": " and the word FAIL, for a report.
 static void diff_first_line(const char* log, char* out, size_t cap)
 {
     char line[512] = "";
@@ -476,7 +478,8 @@ static void diff_first_line(const char* log, char* out, size_t cap)
     const bool read = file != NULL && fgets(line, sizeof(line), file) != NULL;
     line[strcspn(line, "\n")] = '\0';
     const char* const message = strstr(line, ": ");
-    snprintf(out, cap, "%.150s", !read ? "the object checker says nothing" : message != NULL ? message + 2 : line);
+    const char* const text = !read ? "the object checker says nothing" : message != NULL ? message + 2 : line;
+    snprintf(out, cap, "%.150s", strncmp(text, "FAIL ", 5u) == 0 ? text + 5 : text);
     if (file != NULL)
     {
         (void)fclose(file);
@@ -749,9 +752,10 @@ struct DiffKnown
 {
     char name[BUSTER_DIFF_NAME_BYTES];
     char compiler[8];
+    char result[160];
     char issue[32];
-    bool seen;  // one of this run's cases
-    bool wrong; // and it fails
+    bool failed;   // as listed
+    char now[200]; // what happened instead, if anything did
 };
 
 // Reads the known failures into KNOWN. Their count, or UINT32_MAX when the file can't be read or has another line.
@@ -767,11 +771,11 @@ static uint32_t diff_read_known(const char* path, DiffKnown* known)
         {
             DiffKnown* const k = &known[count];
             memset(k, 0, sizeof(*k));
-            ok = count + 1u < BUSTER_DIFF_MAX_KNOWN && sscanf(line, "%127[^\t]\t%7[^\t]\t%31[^\t\n]", k->name, k->compiler, k->issue) == 3 && k->issue[0] == '#';
+            ok = count + 1u < BUSTER_DIFF_MAX_KNOWN && sscanf(line, "%127[^\t]\t%7[^\t]\t%159[^\t]\t%31[^\t\n]", k->name, k->compiler, k->result, k->issue) == 4 && k->issue[0] == '#';
             count += 1u;
             if (!ok)
             {
-                fprintf(stderr, "%s: no `CASE TAB COMPILER TAB ISSUE`: %s", path, line);
+                fprintf(stderr, "%s: no `CASE TAB COMPILER TAB RESULT TAB ISSUE`: %s", path, line);
             }
         }
     }
@@ -802,9 +806,11 @@ struct DiffTotals
     uint32_t refused[DIFF_COMPILERS];
     uint32_t malformed[DIFF_COMPILERS];
     uint32_t known;
-    uint32_t failures; // that nothing allows
-    uint32_t stale;    // known failures that are right
+    uint32_t failures; // that aren't listed
+    uint32_t stale;    // listed ones that didn't happen as listed
 };
+
+static const char* const diff_left_out_names[DIFF_LEFT_OUT_KINDS] = { "", "no program", "no end in time", "clang's levels disagree", "undefined" };
 
 // Prints what is wrong with the case NAME and adds it to TOTALS.
 static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, DiffKnown* known, uint32_t known_count, DiffTotals* totals)
@@ -812,28 +818,32 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
     char name[BUSTER_DIFF_NAME_BYTES];
     diff_case_name(cfg, i, name, sizeof(name));
     totals->left_out[c->left_out] += 1u;
-    for (uint32_t k = 0u; k < DIFF_COMPILERS && c->left_out == DIFF_USED; k += 1u)
+    for (uint32_t k = 0u; k < DIFF_COMPILERS; k += 1u)
     {
-        const DiffVerdict v = c->verdict[k];
+        static const char* const kinds[] = { [DIFF_RIGHT] = "right", [DIFF_WRONG] = "wrong", [DIFF_REFUSED] = "refused", [DIFF_MALFORMED] = "malformed", [DIFF_NOT_RUN] = "not run" };
+        const DiffVerdict v = c->left_out == DIFF_USED ? c->verdict[k] : DIFF_NOT_RUN;
         DiffKnown* const entry = diff_find_known(known, known_count, name, diff_compiler_names[k]);
         const bool bad = v == DIFF_WRONG || v == DIFF_MALFORMED || (v == DIFF_REFUSED && !cfg->allow_refusals);
+        char result[200];
+        snprintf(result, sizeof(result), "%s: %s", kinds[v], c->left_out != DIFF_USED ? diff_left_out_names[c->left_out] : c->reason[k]);
         totals->right[k] += v == DIFF_RIGHT ? 1u : 0u;
         totals->wrong[k] += v == DIFF_WRONG ? 1u : 0u;
         totals->refused[k] += v == DIFF_REFUSED ? 1u : 0u;
         totals->malformed[k] += v == DIFF_MALFORMED ? 1u : 0u;
-        if (entry != NULL && v != DIFF_NOT_RUN)
+        const bool as_listed = bad && entry != NULL && strncmp(result, entry->result, strlen(entry->result)) == 0;
+        if (entry != NULL)
         {
-            entry->seen = true;
-            entry->wrong = bad;
+            entry->failed = as_listed;
+            snprintf(entry->now, sizeof(entry->now), "%s", v == DIFF_RIGHT ? "right" : result);
         }
-        if (bad && entry != NULL)
+        if (as_listed)
         {
             totals->known += 1u;
         }
-        else if (bad)
+        else if (bad && entry == NULL)
         {
             totals->failures += 1u;
-            printf("  FAIL %s: %s is %s: %s\n", name, diff_compiler_names[k], v == DIFF_WRONG ? "wrong" : v == DIFF_REFUSED ? "refused" : "malformed", c->reason[k]);
+            printf("  FAIL %s: %s is %s\n", name, diff_compiler_names[k], result);
         }
     }
     if (c->left_out == DIFF_USED && (c->culprit.found || c->culprit.why[0] != '\0'))
@@ -846,7 +856,6 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
 // Prints the run's totals. Whether everything is as it must be.
 static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* known, uint32_t known_count)
 {
-    static const char* const left_out[DIFF_LEFT_OUT_KINDS] = { "", "no program", "no end in time", "clang's levels disagree", "undefined" };
     const uint32_t count = diff_case_count(cfg);
     DiffTotals totals = { 0 };
     uint32_t lost = 0u;
@@ -860,10 +869,11 @@ static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* 
     }
     for (uint32_t i = 0u; i < known_count; i += 1u)
     {
-        if (known[i].seen && !known[i].wrong)
+        if (!known[i].failed)
         {
             totals.stale += 1u;
-            printf("  FAIL %s: %s is right, and %s lists it for %s\n", known[i].name, known[i].compiler, cfg->known, known[i].issue);
+            printf("  FAIL %s: %s is %s, and %s lists it for %s as %s\n", known[i].name, known[i].compiler, known[i].now[0] != '\0' ? known[i].now : "not in this run", cfg->known,
+                   known[i].issue, known[i].result);
         }
     }
     printf("%u programs, %u compared with clang's answers", count, totals.left_out[DIFF_USED]);
@@ -871,7 +881,7 @@ static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* 
     {
         if (totals.left_out[k] != 0u)
         {
-            printf(", %u left out: %s", totals.left_out[k], left_out[k]);
+            printf(", %u left out: %s", totals.left_out[k], diff_left_out_names[k]);
         }
     }
     printf("\n");
@@ -884,7 +894,7 @@ static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* 
         }
         printf("\n");
     }
-    printf("  %u known failures, %u new, %u listed that are right%s\n", totals.known, totals.failures, totals.stale, lost != 0u ? ", and some programs were never judged" : "");
+    printf("  %u known failures, %u new, %u listed that didn't happen%s\n", totals.known, totals.failures, totals.stale, lost != 0u ? ", and some programs were never judged" : "");
     // A run in which the optimizer, or clang, answers for few programs says nothing.
     return lost == 0u && totals.failures == 0u && totals.stale == 0u && totals.right[DIFF_O2] != 0u && totals.left_out[DIFF_USED] * 2u >= count;
 }
@@ -1077,6 +1087,11 @@ struct DiffCheck
 #define BUSTER_DIFF_PRELUDE "int printf(const char* format, ...);\nint f0(int x) { return x * 3 + 0x5a5a0000; }\n"
 #define BUSTER_DIFF_PLAIN BUSTER_DIFF_PRELUDE "int main(void)\n{\n    printf(\"%d\\n\", f0(1));\n    return 0;\n}\n"
 
+#define BUSTER_DIFF_ENDLESS "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n"
+// B1 lowers no inline assembly, so `g` takes -O0's code.
+#define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"\" : \"+r\"(x)); return x; }\nint main(void) { return g(0); }\n"
+#define BUSTER_DIFF_LISTED(result) "unit.c\tO1\t" result "\t#1\nunit.c\tO2\t" result "\t#1\nunit.c\tO3\t" result "\t#1\n"
+
 static const DiffCheck diff_checks[] = {
     { "a fault in the only function", "main", "0", 1u, NULL, NULL, 0, "function 0 of 1, 'main', in 0 steps; wrong alone too" },
     { "a fault in the first of 2", "f0", "0", 2u, NULL, NULL, 0, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
@@ -1096,17 +1111,23 @@ static const DiffCheck diff_checks[] = {
     { "a fault in -O0's code of the 41st of 64", "f40", "40-", 64u, NULL, NULL, 0, "-O0's code of function 40 of 64, 'f40', in 6 steps; right when it alone is optimized" },
     { "a right program", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, NULL, 0, "O2: 1 right, 0 wrong, 0 refused" },
     { "a wrong program", "f0", "0", 0u, BUSTER_DIFF_PLAIN, NULL, 1, "function 0 of 2, 'f0', in 1 steps; wrong alone too" },
-    { "a wrong program that is known", "f0", "0", 0u, BUSTER_DIFF_PLAIN "int second(void) { return 1; }\n",
-      "unit.c\tO1\t#1\nunit.c\tO2\t#1\nunit.c\tO3\t#1\n", 1, "3 known failures, 0 new, 0 listed that are right" },
-    { "a known failure that is right", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "unit.c\tO2\t#1\n", 1, "0 known failures, 0 new, 1 listed that are right" },
-    { "a list with a line that names no issue", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "unit.c\tO2\n", 1, "no `CASE TAB COMPILER TAB ISSUE`" },
-    { "a function that takes -O0's code", NULL, NULL, 0u,
-      "_Thread_local int t;\nint g(void) { return t; }\nint main(void) { return g(); }\n", NULL, 1, "O2 is refused: --opt-strict: 'g' can't be optimized: a thread-local object" },
-    { "a program that doesn't end", NULL, NULL, 0u, "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n", NULL, 1,
+    { "a wrong program that is known", "f0", "0", 0u, BUSTER_DIFF_PLAIN, BUSTER_DIFF_LISTED("wrong: it prints something else"), 1, "3 known failures, 0 new, 0 listed that didn't happen" },
+    { "a known failure that is right", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "unit.c\tO2\twrong: it prints\t#1\n", 1, "0 known failures, 0 new, 1 listed that didn't happen" },
+    { "a known wrong answer that is another one now", "f0", "0", 0u, BUSTER_DIFF_PLAIN, BUSTER_DIFF_LISTED("wrong: it ends with 139"), 1,
+      "O2 is wrong: it prints something else, and " },
+    { "a known wrong answer that is a refusal now", NULL, NULL, 0u, BUSTER_DIFF_REFUSED, BUSTER_DIFF_LISTED("wrong: it prints something else"), 1,
+      "0 known failures, 0 new, 3 listed that didn't happen" },
+    { "a known failure in a program that is left out", NULL, NULL, 0u, BUSTER_DIFF_ENDLESS, "unit.c\tO2\twrong: it prints\t#1\n", 1, "O2 is not run: no end in time, and " },
+    { "a known failure of a program that the run doesn't have", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "gone.c\tO2\twrong: it prints\t#1\n", 1, "FAIL gone.c: O2 is not in this run, and " },
+    { "a list with a line that names no issue", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, "unit.c\tO2\twrong\n", 1, "no `CASE TAB COMPILER TAB RESULT TAB ISSUE`" },
+    { "a function that takes -O0's code", NULL, NULL, 0u, BUSTER_DIFF_REFUSED, NULL, 1, "O2 is refused: --opt-strict: 'g' can't be optimized: inline assembly" },
+    { "a program that doesn't end", NULL, NULL, 0u, BUSTER_DIFF_ENDLESS, NULL, 1,
       "1 programs, 0 compared with clang's answers, 1 left out: no end in time" },
     { "an object that the checker rejects", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, NULL, 3, "O2: 0 right, 0 wrong, 0 refused, 1 malformed" },
-    { "a rejected object that is known", NULL, NULL, 0u, BUSTER_DIFF_PLAIN "int second(void) { return 1; }\n", "unit.c\tO1\t#1\nunit.c\tO2\t#1\nunit.c\tO3\t#1\n", 3,
-      "3 known failures, 0 new, 0 listed that are right" },
+    { "a rejected object that is known", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, BUSTER_DIFF_LISTED("malformed: the object checker says nothing"), 3,
+      "3 known failures, 0 new, 0 listed that didn't happen" },
+    { "a known wrong answer whose object is rejected now", NULL, NULL, 0u, BUSTER_DIFF_PLAIN, BUSTER_DIFF_LISTED("wrong: it prints something else"), 3,
+      "O2 is malformed: the object checker says nothing, and " },
     { "a program that isn't C", NULL, NULL, 0u, "int main(void) { return x; }\n", NULL, 1, "1 left out: no program" },
     { "a wrong program that is undefined", "f0", "0", 0u,
       BUSTER_DIFF_PRELUDE "int main(int argc, char** argv)\n{\n    int big = 2147483647;\n    volatile int sum = big + argc;\n    (void)argv;\n"

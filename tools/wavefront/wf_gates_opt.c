@@ -668,7 +668,7 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
     snprintf(src, sizeof(src), "%s/opt_verified.c", cfg->tmp_dir);
     snprintf(obj, sizeof(obj), "%s/opt_verified.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_verified.log", cfg->tmp_dir);
-    bool ok = wf_write_text(src, "_Thread_local int t;\nint kept(void) { return t; }\nint made(int x) { return x * 3 + 1; }\n");
+    bool ok = wf_write_text(src, "int kept(int x) { __asm__(\"\" : \"+r\"(x)); return x; }\nint made(int x) { return x * 3 + 1; }\n");
     for (uint32_t i = 0u; i < 2u && ok; i += 1u)
     {
         char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-list", "-c", src, "-o", obj, i != 0u ? "--opt-verify" : NULL, NULL };
