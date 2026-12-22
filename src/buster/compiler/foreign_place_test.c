@@ -93,6 +93,96 @@ static bool foreign_place_test_in(String8 bytes, const char* name, const char* s
            symbol.st_value - header.sh_addr <= header.sh_size;
 }
 
+// An input description's file patterns (#5848): each one, `@` the directory, and the functions of the inserted section that
+// takes `.text.pick` of the files it matches: pick_a's and pick_b's of an object each, pick_c's of an archive's member.
+// With --cross-check lld must take the same ones.
+static void foreign_place_test_files(const char* directory, Arena* arena, ForeignTestTally* tally, bool cross_check)
+{
+    static const char start[] = ".globl _start\n_start: mov $42,%edi\nmov $60,%eax\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n";
+    static const struct
+    {
+        const char* input;
+        const char* taken;
+    } cases[] = {
+        { "*(.text.pick)", "pick_a pick_b pick_c" },
+        { "@/fpick_a.o(.text.pick)", "pick_a" },
+        { "\"@/fpick_a.o\" (.text.pick)", "pick_a" },
+        { "fpick_a.o(.text.pick)", "" },
+        { "*fpick_a.o(.text.pick)", "pick_a" },
+        { "@/fpick_?.o(.text.pick)", "pick_a pick_b" },
+        { "@/fpick_[b-z].o(.text.pick)", "pick_b" },
+        { "@/fpick_[!b].o(.text.pick)", "pick_a" },
+        { "@/fpick_[^b].o(.text.pick)", "pick_a" },
+        { "@/*.o(.text.pick)", "pick_a pick_b pick_c" },
+        { "KEEP(@/fpick_b.o(.text.pick))", "pick_b" },
+        { "@/libfpick.a:fpick_c.o(.text.pick)", "pick_c" },
+        { "@/libfpick.a:(.text.pick)", "pick_c" },
+        { ":@/*(.text.pick)", "pick_a pick_b" },
+        { "@/fpick_b.o(.text.other) @/fpick_a.o(.text.other .text.p*)", "pick_a" },
+    };
+    ForeignTestPath objects[4];
+    ForeignTestPath archive;
+    ForeignTestPath output;
+    ForeignTestPath errors;
+    snprintf(archive, sizeof(archive), "%s/libfpick.a", directory);
+    snprintf(output, sizeof(output), "%s/fpick.out", directory);
+    snprintf(errors, sizeof(errors), "%s/fpick.err", directory);
+    unlink(archive);
+    bool ready = true;
+    for (uint32_t i = 0; ready && i < 4; i += 1)
+    {
+        ForeignTestPath source;
+        char text[256];
+        const char letter = (char)('a' + i);
+        snprintf(source, sizeof(source), "%s/fpick_%c.S", directory, letter);
+        snprintf(objects[i], sizeof(objects[i]), "%s/fpick_%c%s", directory, letter, i == 3 ? ".start" : ".o");
+        snprintf(text, sizeof(text), ".section .text.pick,\"ax\",@progbits\n.globl pick_%c\npick_%c: ret\n.section .note.GNU-stack,\"\",@progbits\n", letter, letter);
+        ready = foreign_driver_test_compile_c(tally, "compile the file patterns' inputs", source, objects[i], i == 3 ? start : text, 0, 0);
+    }
+    char* make[] = { (char*)"ar", (char*)"rcs", archive, objects[2], 0 };
+    ready = ready && test_run(make, output, errors) == 0;
+    foreign_test_expect(tally, ready, "write the file patterns' inputs", archive);
+    for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        ForeignTestPath script;
+        char text[4 * BUSTER_FOREIGN_TEST_PATH_BYTES];
+        uint64_t length = (uint64_t)snprintf(text, sizeof(text), "SECTIONS { .text.picked : { ");
+        for (const char* at = cases[c].input; *at != 0 && length < sizeof(text); at += 1)
+        {
+            length += *at == '@' ? (uint64_t)snprintf(text + length, sizeof(text) - length, "%s", directory) : (uint64_t)snprintf(text + length, sizeof(text) - length, "%c", *at);
+        }
+        length += length < sizeof(text) ? (uint64_t)snprintf(text + length, sizeof(text) - length, " } } INSERT BEFORE .text;\n") : 0;
+        snprintf(script, sizeof(script), "%s/fpick.ld", directory);
+        foreign_test_expect(tally, length < sizeof(text) && foreign_test_write(script, text, length), "write a file pattern's script", cases[c].input);
+        char* arguments[] = { (char*)"-T", script, objects[3], objects[0], objects[1], (char*)"--whole-archive", archive };
+        for (uint32_t reference = 0; reference < (cross_check ? 2u : 1u); reference += 1)
+        {
+            String8 linked = { 0 };
+            if (reference == 0)
+            {
+                linked = foreign_driver_test_invoke(tally, directory, "place_files", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+            }
+            else
+            {
+                ForeignTestPath executable;
+                snprintf(executable, sizeof(executable), "%s/fpick.lld", directory);
+                char* command[BUSTER_ARRAY_LENGTH(arguments) + 4] = { (char*)"ld.lld", (char*)"-o", executable };
+                memcpy(command + 3, arguments, sizeof(arguments));
+                linked = test_run(command, output, errors) == 0 ? foreign_test_read(arena, executable) : (String8){ 0 };
+            }
+            char taken[64] = { 0 };
+            uint64_t used = 0;
+            static const char* const names[] = { "pick_a", "pick_b", "pick_c" };
+            for (uint32_t i = 0; linked.length != 0 && i < BUSTER_ARRAY_LENGTH(names); i += 1)
+            {
+                used += foreign_place_test_in(linked, names[i], ".text.picked") ? (uint64_t)snprintf(taken + used, sizeof(taken) - used, "%s%s", used != 0 ? " " : "", names[i]) : 0;
+            }
+            foreign_test_expect(tally, linked.length != 0 && strcmp(taken, cases[c].taken) == 0,
+                                reference == 0 ? "a file pattern takes its files' sections" : "lld takes the same files' sections", cases[c].input);
+        }
+    }
+}
+
 #define BUSTER_FOREIGN_PLACE_TEST_FUNCTIONS "place_begin hot_a hot_b _start first second third"
 #define BUSTER_FOREIGN_PLACE_TEST_DATA "data_one data_two placed_data big placed_bss"
 
@@ -203,6 +293,7 @@ static bool foreign_place_test(const char* directory, Arena* arena, bool cross_c
     }
     if (ready)
     {
+        foreign_place_test_files(directory, arena, &tally, cross_check);
         // A name no symbol has is warned of, unless that is turned off.
         for (uint32_t quiet = 0; quiet < 2; quiet += 1)
         {
@@ -241,6 +332,9 @@ static bool foreign_place_test(const char* directory, Arena* arena, bool cross_c
             { "SECTIONS { ASSERT(ADDR(.text) > 1, \"q\") } INSERT AFTER .data;", "unsupported ASSERT in an INSERT script" },
             { "SECTIONS { .q : { *(.q) } } INSERT AFTER .data; q = 1;", "an INSERT script can hold nothing but" },
             { "SECTIONS { .q : { */a.o(.q) } }", "files other than * is taken only in an INSERT script" },
+            { "SECTIONS { .q : { dir/a.o(.q) } }", "files other than * is taken only in an INSERT script" },
+            { "SECTIONS { .q : { EXCLUDE_FILE(a.o) *(.q) } } INSERT AFTER .data;", "syntax error in linker script" },
+            { "SECTIONS { .q : { \"a.o(.q) } } INSERT AFTER .data;", "syntax error in linker script" },
         };
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(refused); i += 1)
         {

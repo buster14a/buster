@@ -65,8 +65,12 @@ An `INSERT` script takes:
   writable data beside `.data` and zero-filled data after `.bss`; GNU ld and
   lld take any mix and may write a segment that is writable and executable.
 - input descriptions `FILE(SECTION ...)`, with `*`, `?` and `[...]` in both.
-  `FILE` is matched with an object's path, or with `ARCHIVE:MEMBER` for an
-  archive's member. The first description in script order that matches a section
+  `FILE` is matched with an object's path as the line gives it, or with
+  `ARCHIVE:MEMBER` for an archive's member: `main.o` takes no `dir/main.o`,
+  which `*main.o` does. As in lld, `ARCHIVE:` takes all of an archive's members
+  and `:FILE` only objects of no archive. A `FILE` of capitals and `_` alone is
+  a command's name, unless it is in quotes, in which wildcards work as in GNU
+  ld (lld takes them as text). The first description in script order that matches a section
   takes it, and one description's sections keep the link order. `SORT` and,
   with `--gc-sections`, `KEEP` are refused.
 - `NAME = .;`, which defines `NAME` there, and `. += NUMBER;`, a gap filled

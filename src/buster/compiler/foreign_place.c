@@ -457,6 +457,18 @@ static uint32_t foreign_place_statement(const ForeignPlacing* place, const uint6
     return result != UINT32_MAX ? result : 0;
 }
 
+// Whether a file pattern takes the object of `name` (foreign_place_object_name's), whose first `archive` bytes are its
+// archive's path, or 0 for one of no archive: as in lld, `ARCHIVE:` takes every member of the archives it matches, and
+// `:FILE` only objects of no archive.
+static bool foreign_place_takes(String8 pattern, String8 name, uint64_t archive)
+{
+    const bool members = pattern.length != 0 && pattern.pointer[pattern.length - 1] == ':';
+    const bool plain = !members && pattern.length != 0 && pattern.pointer[0] == ':';
+    const String8 text = { .pointer = pattern.pointer + (plain ? 1 : 0), .length = pattern.length - (members || plain ? 1 : 0) };
+    const String8 against = { .pointer = name.pointer, .length = members ? archive : name.length };
+    return (!members || archive != 0) && (!plain || archive == 0) && linker_script_glob(text, against);
+}
+
 // An object's name as a script's file patterns match it: its path, or ARCHIVE:MEMBER for an archive's member.
 static String8 foreign_place_object_name(ForeignPlacing* place, const ForeignObject* object, Arena* scratch)
 {
@@ -505,10 +517,12 @@ static void foreign_place_inputs(ForeignPlacing* place)
         if (object->library == 0 && object->elf.section_count > 1)
         {
             const String8 name = foreign_place_object_name(place, object, place->scratch);
+            const uint64_t path = foreign->inputs[object->input].path.length;
+            const uint64_t archive = name.length != path ? path : 0;
             memset(matched, 0, words * sizeof(*matched));
             for (uint32_t f = 0; f < place->file_count; f += 1)
             {
-                matched[f / 64] |= (uint64_t)linker_script_glob(place->files[f], name) << (f % 64);
+                matched[f / 64] |= (uint64_t)foreign_place_takes(place->files[f], name, archive) << (f % 64);
                 any |= matched[f / 64];
             }
         }

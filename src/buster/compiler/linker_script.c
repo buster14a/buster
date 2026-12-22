@@ -1068,20 +1068,66 @@ static bool linker_script_parse_patterns(LinkerScriptParser* parser, LinkerScrip
     return result && linker_script_expect(parser, ')');
 }
 
+// The characters that end an input description's file pattern, beside blanks.
+#define BUSTER_LINKER_SCRIPT_FILE_STOPS "(){};="
+
+// The file pattern at the lexer's place, whose quotes, which may have blanks between them, are left out. Empty for none,
+// and for quotes without an end.
+static String8 linker_script_file_name(LinkerScriptLexer* lexer)
+{
+    (void)linker_script_peek(lexer);
+    linker_script_unread(lexer);
+    const uint64_t begin = lexer->at + 1;
+    String8 result = { 0 };
+    if (lexer->at < lexer->content.length && lexer->content.pointer[lexer->at] == '"')
+    {
+        const char* const text = (const char*)lexer->content.pointer;
+        const char* const end = memchr(text + begin, '"', lexer->content.length - begin);
+        if (end != 0)
+        {
+            result = (String8){ .pointer = (char*)text + begin, .length = (uint64_t)(end - text) - begin };
+            lexer->at = (uint64_t)(end - text) + 1;
+        }
+    }
+    else
+    {
+        result = linker_script_raw_name(lexer, BUSTER_LINKER_SCRIPT_FILE_STOPS);
+    }
+    return result;
+}
+
+// Whether the content at the lexer's place is an input description by its file pattern: a name and then `(`. The lexer
+// stays there. A name of capitals and `_` alone is a command's (KEEP, SORT, EXCLUDE_FILE), a file's only in quotes.
+static bool linker_script_at_file(const LinkerScriptParser* parser)
+{
+    LinkerScriptLexer lexer = parser->lexer;
+    const String8 name = linker_script_file_name(&lexer);
+    bool command = name.length == 0 || name.pointer[-1] != '"';
+    for (uint64_t i = 0; i < name.length; i += 1)
+    {
+        command = command && ((name.pointer[i] >= 'A' && name.pointer[i] <= 'Z') || name.pointer[i] == '_');
+    }
+    return name.length != 0 && !command && linker_script_peek(&lexer) == '(';
+}
+
+// An input description, FILE(SECTION ...), into `content`: the file pattern may be any name, with `*`, `?` and `[...]`.
+static bool linker_script_parse_input(LinkerScriptParser* parser, LinkerScriptContent* content)
+{
+    const String8 file = linker_script_file_name(&parser->lexer);
+    content->kind = BUSTER_LINKER_SCRIPT_CONTENT_INPUT;
+    content->file = linker_script_name_is(file, "*") ? (String8){ 0 } : file;
+    return linker_script_expect(parser, '(') && linker_script_parse_patterns(parser, content);
+}
+
 // One statement inside a section command's braces, appended to `section`.
 static bool linker_script_parse_content(LinkerScriptParser* parser, LinkerScriptSection* section)
 {
     LinkerScriptContent content = { 0 };
     bool result = false;
     const uint32_t token = linker_script_peek(&parser->lexer);
-    if (token == '*')
+    if (token == '*' || linker_script_at_file(parser))
     {
-        // The whole file pattern, which goes on past the '*' in */main.o(...).
-        linker_script_unread(&parser->lexer);
-        const String8 file = linker_script_raw_name(&parser->lexer, "(){};");
-        content.kind = BUSTER_LINKER_SCRIPT_CONTENT_INPUT;
-        content.file = file.length == 1 ? (String8){ 0 } : file;
-        result = linker_script_expect(parser, '(') && linker_script_parse_patterns(parser, &content);
+        result = linker_script_parse_input(parser, &content);
     }
     else if (token == BUSTER_LINKER_SCRIPT_TOKEN_IDENT)
     {
@@ -1089,10 +1135,9 @@ static bool linker_script_parse_content(LinkerScriptParser* parser, LinkerScript
         if (linker_script_name_is(word, "KEEP"))
         {
             (void)linker_script_take(&parser->lexer);
-            content.kind = BUSTER_LINKER_SCRIPT_CONTENT_INPUT;
             content.keep = true;
-            result = linker_script_expect(parser, '(') && linker_script_accept(parser, '*') && linker_script_expect(parser, '(') &&
-                     linker_script_parse_patterns(parser, &content) && linker_script_expect(parser, ')');
+            result = linker_script_expect(parser, '(') && (linker_script_peek(&parser->lexer) == '*' || linker_script_at_file(parser)) &&
+                     linker_script_parse_input(parser, &content) && linker_script_expect(parser, ')');
         }
         else if (linker_script_name_is(word, "CONSTRUCTORS"))
         {
@@ -1746,7 +1791,7 @@ static bool linker_script_class_match(const char* pattern, uint64_t length, uint
 {
     bool result = false;
     uint64_t i = *at + 1;
-    const bool negate = i < length && pattern[i] == '!';
+    const bool negate = i < length && (pattern[i] == '!' || pattern[i] == '^');
     i += negate ? 1 : 0;
     uint64_t probe = i;
     bool closed = false;
