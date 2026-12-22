@@ -1323,7 +1323,7 @@ static bool wf_b2v_param_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, u
     want.aux = wf_ir_aux_lo(c->fn->aux[i].imm_u64);
     want.flags = copied ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u;
     want.disp = object;
-    return n == (copied ? 2u : 1u) && wf_b2v_same(c, m, want) &&
+    return n == (copied ? 2u : 1u) && wf_b2v_same(c, m, want) && (ins->ty != WF_IR_TY_AGG || cls != WF_IR_ABI_NONE) &&
            (!copied || (wf_b2v_same(c, &m[1], wf_b2v_object_address(i, object)) && wf_b2v_frame_object(c, object, 16u)));
 }
 
@@ -1363,7 +1363,7 @@ static bool wf_b2v_va_arg_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     want.flags = agg ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u;
     want.disp = agg ? m->disp : 0;
     want.aux = wf_ir_aux_lo(c->fn->aux[i].imm_u64);
-    return wf_b2v_same(c, m, want) && (!agg || wf_b2v_frame_object(c, m->disp, 16u));
+    return wf_b2v_same(c, m, want) && (!agg || (cls != WF_IR_ABI_NONE && wf_b2v_frame_object(c, m->disp, 16u)));
 }
 
 // A row whose operands map one to one onto its operation's.
@@ -1482,7 +1482,9 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     }
     else if (op == WF_IR_OP_RET)
     {
-        ok = wf_b2v_same(c, m, wf_b2v_return(c, i));
+        const bool described = ins->op0 >= c->fn->inst_count || c->fn->insts[ins->op0].ty != WF_IR_TY_AGG ||
+                               (c->fn->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT) != WF_IR_ABI_NONE;
+        ok = described && wf_b2v_same(c, m, wf_b2v_return(c, i));
     }
     else if (op == WF_IR_OP_VA_ARG)
     {

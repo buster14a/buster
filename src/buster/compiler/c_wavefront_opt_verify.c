@@ -186,6 +186,13 @@ static bool wf_verify_sym_has_signature(const WfOptSymbol* sym)
     return known;
 }
 
+// The function that symbol SID names, when the module defines it.
+static const WfOptFunc* wf_verify_defined(const WfOptModule* mod, uint32_t sid)
+{
+    const bool defined = sid < mod->sym_count && mod->syms[sid].kind == WF_IR_SYM_FUNC_DEF && mod->syms[sid].func_idx < mod->func_count;
+    return defined ? &mod->funcs[mod->syms[sid].func_idx] : NULL;
+}
+
 static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc* fn, uint32_t vid)
 {
     uint32_t result = UINT32_MAX;
@@ -211,12 +218,8 @@ static uint32_t wf_verify_value_agg_size(const WfOptModule* mod, const WfOptFunc
         }
         else if (inst->op == WF_IR_OP_CALL || inst->op == WF_IR_OP_CALL_HELPER)
         {
-            const uint32_t sid = fn->aux[cur].alias_id;
-            if (sid < mod->sym_count && mod->syms[sid].kind == WF_IR_SYM_FUNC_DEF &&
-                mod->syms[sid].func_idx < mod->func_count)
-            {
-                result = mod->funcs[mod->syms[sid].func_idx].ret_agg_size;
-            }
+            const WfOptFunc* const callee = wf_verify_defined(mod, fn->aux[cur].alias_id);
+            result = callee != NULL ? callee->ret_agg_size : UINT32_MAX;
             done = true;
         }
         else if (inst->op == WF_IR_OP_PHI2)
@@ -326,8 +329,24 @@ static const char* wf_verify_narrow_op(const WfOptFunc* fn, const WfOptInst* ins
     return why;
 }
 
+// The class of the aggregate that FN takes as parameter NTH, which its entry block reads; WF_IR_ABI_NONE when it reads none.
+static uint32_t wf_verify_param_class(const WfOptFunc* fn, uint32_t nth)
+{
+    const uint32_t first = fn->block_count != 0u ? fn->blocks[0].inst_off : fn->inst_count;
+    const uint32_t rest = first < fn->inst_count ? fn->inst_count - first : 0u;
+    const uint32_t count = rest != 0u && fn->blocks[0].inst_count < rest ? fn->blocks[0].inst_count : rest;
+    uint32_t cls = WF_IR_ABI_NONE;
+    for (uint32_t i = first; i < first + count && cls == WF_IR_ABI_NONE; i += 1u)
+    {
+        const bool reads = fn->insts[i].op == WF_IR_OP_PARAM && wf_ir_aux_lo(fn->aux[i].imm_u64) == nth;
+        cls = reads ? fn->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT : cls;
+    }
+    return cls;
+}
+
 // A call's descriptors (BUSTER_WF_IR_CALL_ABI_SHIFT) are the aggregate it returns and those it passes, in order, by size and
-// class; without any the IR may be interpreted but not compiled.
+// class. A callee that the module defines has the same sizes and classes, so that both sides use the same registers.
+// Classes are optional here: IR without them is valid and can be interpreted, but B2's checker refuses it (#5829).
 static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* mod, const WfOptFunc* fn, uint32_t fi, uint32_t bb,
                                      uint32_t iid)
 {
@@ -341,22 +360,37 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
     }
     else if (first != 0u)
     {
+        const WfOptFunc* const callee = inst->op == WF_IR_OP_CALL_IND ? NULL : wf_verify_defined(mod, aux->alias_id);
         const WfOptConst128* next = &fn->const_pool[first - 1u];
-        bool ok = next->hi != WF_IR_ABI_NONE && next->hi < WF_IR_ABI_COUNT;
-        next += inst->ty == WF_IR_TY_AGG ? 1u : 0u;
+        bool classes = next->hi != WF_IR_ABI_NONE && next->hi < WF_IR_ABI_COUNT;
+        bool sizes = true;
+        bool agree = true;
+        if (inst->ty == WF_IR_TY_AGG)
+        {
+            const bool memory = next->hi == WF_IR_ABI_MEMORY || next->hi == WF_IR_ABI_MEMORY16;
+            sizes = callee == NULL || next->lo == callee->ret_agg_size;
+            agree = callee == NULL || memory == ((callee->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u);
+            next += 1u;
+        }
         for (uint32_t k = 0u; k < wf_ir_aux_hi(aux->imm_u64); k += 1u)
         {
             const uint32_t arg = fn->call_args[wf_ir_aux_lo(aux->imm_u64) + k];
             if (fn->insts[arg].ty == WF_IR_TY_AGG)
             {
                 const uint32_t size = wf_verify_value_agg_size(mod, fn, arg);
-                ok = ok && next->hi != WF_IR_ABI_NONE && next->hi < WF_IR_ABI_COUNT && (size == UINT32_MAX || next->lo == size);
+                const uint32_t takes = callee != NULL ? wf_verify_param_class(callee, k) : WF_IR_ABI_NONE;
+                classes = classes && next->hi != WF_IR_ABI_NONE && next->hi < WF_IR_ABI_COUNT;
+                sizes = sizes && (size == UINT32_MAX || next->lo == size);
+                agree = agree && (takes == WF_IR_ABI_NONE || next->hi == takes);
                 next += 1u;
             }
         }
-        if (!ok)
+        if (!classes || !sizes || !agree)
         {
-            wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "call describes an aggregate wrongly");
+            wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid,
+                           !classes ? "call describes an aggregate by no class it can have"
+                           : !sizes ? "call describes an aggregate of another size"
+                                    : "call and callee pass or return an aggregate differently");
         }
     }
 }

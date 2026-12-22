@@ -858,6 +858,46 @@ static bool test_verifier_negative_suite(void)
                        passed[i].row);
         ok = wf_test_expect_verify_err(passed[i].name, ir, passed[i].err) && ok;
     }
+    // The same against callees that the module defines, which say how they return and take each aggregate. Without any
+    // class, the last row's call is valid IR: it can be interpreted.
+    static const struct
+    {
+        const char* name;
+        bool accepted;
+        const char* pair;
+        const char* triple;
+        const char* take;
+    } called[] = {
+        { "abi_callees_agree", true, " abi 16:5", " abi 24:2", " abi 16:8, 24:2" },
+        { "abi_returns_other_size", false, " abi 24:5", " abi 24:2", " abi 16:8, 24:2" },
+        { "abi_returns_other_size_in_memory", false, " abi 16:5", " abi 40:2", " abi 16:8, 24:2" },
+        { "abi_returns_in_memory", false, " abi 16:2", " abi 24:2", " abi 16:8, 24:2" },
+        { "abi_returns_in_aligned_memory", false, " abi 16:13", " abi 24:2", " abi 16:8, 24:2" },
+        { "abi_returns_in_registers", false, " abi 16:5", " abi 24:5", " abi 16:8, 24:2" },
+        { "abi_takes_other_size", false, " abi 16:5", " abi 24:2", " abi 16:8, 16:2" },
+        { "abi_takes_other_registers", false, " abi 16:5", " abi 24:2", " abi 16:5, 24:2" },
+        { "abi_takes_in_registers", false, " abi 16:5", " abi 24:2", " abi 16:2, 24:2" },
+        { "abi_takes_in_memory", false, " abi 16:5", " abi 24:2", " abi 16:8, 24:5" },
+        { "abi_takes_in_aligned_memory", false, " abi 16:5", " abi 24:2", " abi 16:8, 24:13" },
+        { "abi_not_said", true, "", "", "" },
+    };
+    for (uint32_t i = 0u; i < sizeof(called) / sizeof(called[0]); i += 1u)
+    {
+        char ir[1024];
+        (void)snprintf(ir, sizeof(ir),
+                       "fn @pair(ptr) -> agg 16 [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = agg.load %%0 size 16 align 8 alias 0\n"
+                       "  ret %%1 abi 5\n}\n"
+                       "fn @triple(ptr) -> agg 24 in_memory [auto] {\nbb0:\n  %%0:ptr = param 0\n"
+                       "  %%1:agg = agg.load %%0 size 24 align 8 alias 0\n  ret %%1 abi 2\n}\n"
+                       "fn @take(ptr, agg 16, agg 24) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = param 1 size 16 abi 8\n"
+                       "  %%2:agg = param 2 size 24 abi 2\n  ret\n}\n"
+                       "fn @f(ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = call @pair(%%0)%s\n"
+                       "  %%2:agg = call @triple(%%0)%s\n  call @take(%%0, %%1, %%2)%s\n  ret\n}\n",
+                       called[i].pair, called[i].triple, called[i].take);
+        ok = (called[i].accepted ? wf_test_parse_verify_and_run(ir, NULL, NULL, 0u, NULL, true)
+                                 : wf_test_expect_verify_err(called[i].name, ir, WF_VERIFY_ERR_CALL_SIGNATURE)) &&
+             ok;
+    }
     ok = wf_test_expect_verify_err("abi_ret_in_memory",
         "fn @f(ptr) -> agg 24 [auto] {\nbb0:\n  %0:ptr = param 0\n  %1:agg = agg.load %0 size 24 align 8 alias 0\n  ret %1 abi 2\n}\n",
         WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
@@ -875,6 +915,10 @@ static bool test_verifier_negative_suite(void)
         { "sitofp_i16", "i16", "f64", "sitofp %0" },       { "uitofp_i8", "i8", "f32", "uitofp %0" },
         { "sitofp_i1", "i1", "f64", "sitofp %0" },         { "sext_i1", "i1", "i32", "sext %0" },
         { "trunc_i1", "i32", "i1", "trunc %0" },           { "not_i1", "i1", "i1", "not %0" },
+        { "sdiv_i16", "i16", "i16", "sdiv %0, %1" },       { "udiv_i8", "i8", "i8", "udiv %0, %1" },
+        { "srem_i8", "i8", "i8", "srem %0, %1" },          { "urem_i16", "i16", "i16", "urem %0, %1" },
+        { "lshr_i16_by_var", "i16", "i16", "lshr %0, %1" }, { "ashr_i8_by_var", "i8", "i8", "ashr %0, %1" },
+        { "sitofp_i8", "i8", "f32", "sitofp %0" },         { "uitofp_i16", "i16", "f64", "uitofp %0" },
         { "add_i1", "i1", "i1", "add %0, %1" },            { "ptradd_i32", "i32", "ptr", "ptradd %2, %0" },
     };
     for (uint32_t i = 0u; i < sizeof(narrow) / sizeof(narrow[0]); i += 1u)
@@ -939,7 +983,7 @@ static bool test_verifier_negative_suite(void)
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (47/47 negative cases caught with exact error codes)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (65/65 negative cases caught with exact error codes, 2 valid neighbours accepted)\n");
     }
     return ok;
 }

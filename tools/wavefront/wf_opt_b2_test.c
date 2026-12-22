@@ -590,6 +590,59 @@ static bool b2_cc_after_ucomisd(uint8_t cc, double a, double b)
 
 // K-Match's condition for each floating-point predicate, and the ones the checker accepts, against the processor's flags
 // and C's operators, over less, equal, greater and a NaN on either side (#5832).
+// IR without classes for its aggregates is valid and can be interpreted, but B2 can't place them, so the checker accepts a
+// function only when each aggregate that it takes, returns, passes, gets back or reads with va_arg has one (#5829).
+static bool b2_run_described(bool quiet)
+{
+    static const struct
+    {
+        const char* what;
+        const char* row; // with one %s where the class goes
+        const char* cls;
+    } rows[] = {
+        { "parameter", "fn @f(ptr, agg 16) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = param 1 size 16%s\n"
+                       "  agg.store %%0, %%1 size 16 align 8 alias 0\n  ret\n}\n", " abi 5" },
+        { "return value", "fn @f(ptr) -> agg 16 [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = agg.load %%0 size 16 align 8 alias 0\n"
+                          "  ret %%1%s\n}\n", " abi 5" },
+        { "argument", "extern fn @g(agg 16) -> void\nfn @f(ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n"
+                      "  %%1:agg = agg.load %%0 size 16 align 8 alias 0\n  call @g(%%1)%s\n  ret\n}\n", " abi 16:5" },
+        { "result", "extern fn @g() -> agg\nfn @f(ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:agg = call @g()%s\n"
+                    "  agg.store %%0, %%1 size 16 align 8 alias 0\n  ret\n}\n", " abi 16:5" },
+        { "variable argument", "fn @f(ptr, ptr) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:ptr = param 1\n"
+                               "  %%2:agg = va_arg %%1 size 16%s\n  agg.store %%0, %%2 size 16 align 8 alias 0\n  ret\n}\n", " abi 5" },
+    };
+    const uint32_t count = sizeof(rows) / sizeof(rows[0]);
+    bool ok = true;
+    for (uint32_t i = 0u; i < 2u * count; i += 1u)
+    {
+        const bool described = i % 2u == 0u;
+        char ir[1024];
+        char why[256] = "out of memory";
+        (void)snprintf(ir, sizeof(ir), rows[i / 2u].row, described ? rows[i / 2u].cls : "");
+        B2xSuite s;
+        WfOptB2VerifyErr err;
+        memset(&s, 0, sizeof(s));
+        const bool opened = wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+                            wf_opt_parse_ir(ir, strlen(ir), &s.mod, why, sizeof(why)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+        const bool accepted = opened && b2x_compile(&s.code, &s.mod) && b2x_accepted(&s, 0u, &err);
+        if (!opened || accepted != described)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [classes]: B2 or its checker %s an aggregate %s %s a class%s%s\n",
+                    !opened ? "never saw" : accepted ? "accepts" : "refuses", rows[i / 2u].what, described ? "with" : "without",
+                    opened ? "" : ": ", opened ? "" : why);
+            ok = false;
+        }
+        b2x_free(&s.code);
+        wf_opt_ir_arena_destroy(&s.scratch);
+        wf_opt_mod_destroy(&s.mod);
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: %u uses of an aggregate, accepted with its class and refused without\n", count);
+    }
+    return ok;
+}
+
 static bool b2_run_float_conditions(bool quiet)
 {
     static const char* const name[WF_IR_FCMP_COUNT] = {
@@ -1051,7 +1104,7 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet)) ? 0 : 1;
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet) && b2_run_described(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
