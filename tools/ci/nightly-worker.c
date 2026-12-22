@@ -985,8 +985,8 @@ static bool fetch_record(const char* run, const char* attempt, const char* desti
             }
             else
             {
-                (void)extract_member_limit(zip_path, "record.tsv", destination, 65536);
-                result = true;
+                // A published record that can't be read stays there, empty: the harvest tells it from none (#5838).
+                result = extract_member_limit(zip_path, "record.tsv", destination, 65536) || write_data(destination, "", 0, false);
             }
         }
     }

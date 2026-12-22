@@ -3949,6 +3949,30 @@ int main(void)
             }
         }
     }
+    // The same admitted run whose published record can't be read, or whose artifact holds none: an invalid row, which
+    // counts toward its state's attempts, not a run without a record (#5838).
+    // Without a readable protocol the glue asks for the latest attempt's jobs alone, as the API's `filter=latest` gives.
+    jq_transform(".jobs |= (group_by(.name) | map(max_by(.run_attempt))) | .total_count=(.jobs|length)", campaign_jobs, jobs_9901);
+    const char* unreadable[] = { "record.tsv", "other.tsv" };
+    for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); i += 1)
+    {
+        write_file(format_alloc("%s/campaign-record/%s", work, unreadable[i]), "not a record\n");
+        if (run("rm -f '%s' && cd '%s/campaign-record' && zip -q '%s' '%s'", artifact_99011, work, artifact_99011, unreadable[i]) != 0)
+        {
+            fail("cannot publish an unreadable record");
+        }
+        char unreadable_dir[PATH_MAX];
+        format_text(unreadable_dir, sizeof(unreadable_dir), "%s/unreadable-%zu", work, i);
+        char* now_1000 = madrid("2026-11-04 10:00");
+        env_clear();
+        env_add("GITHUB_RUN_ID", "9900");
+        env_add("NIGHTLY_NOW", now_1000);
+        free(now_1000);
+        run_coordinator(unreadable_dir, "prepare", "dry-run");
+        char unreadable_ledger[PATH_MAX];
+        format_text(unreadable_ledger, sizeof(unreadable_ledger), "%s/ledger.tsv", unreadable_dir);
+        expect_match(unreadable_ledger, "^run\t9901\t2\t.*\tsnapshot\t.*\tadmit\tnone\tinvalid\t", "a published record that can't be read makes an admitted run's row invalid");
+    }
     printf("nightly glue: evidence, merge-queue coverage and stale candidates, records, first-parent states, the ledger, worker windows, the window step, dry and real coordination, overrides, failed polls, refilled preparations, refused, failed and raced branches, pending compaction, the prepare-to-window handoff and a pin that main moved past checked\n");
     (void)run("rm -rf -- '%s'", work);
     return 0;

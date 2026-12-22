@@ -1413,6 +1413,8 @@ that state's own. Its run name, `Nightly PURPOSE (admit|defer) of SHA
    that disagrees with the API's job conclusions is `invalid`, and so is a
    candidate's pass that its aggregate job didn't make. An `invalid` row covers
    nothing, but an admitted nightly run's counts toward its state's attempts.
+   An admitted run whose record is there but can't be read is `invalid` too,
+   whatever its jobs did; one with no record keeps the API's facts alone.
    Its purpose is its event's and run name's, not the record's.
 2. **Pin.** The cycle (the night ahead, from noon) pins main's head as its
    snapshot once, from 22:00 Europe/Madrid the evening before the window, in
@@ -1527,6 +1529,15 @@ was blocked before then, and a run already in flight still completes its state.
 Only a snapshot's pair, a comprehensive run of the coordinator's, sets the
 boundary; a person's manual comprehensive run paired with an earlier state
 covers its span but ends no backlog.
+
+The code states before `e3964a7a9`, main's first without the C compile path
+(#5160 merged #5156's deletion on 2026-12-15), are `legacy` too, the owner's
+decision on #5838, since most of what they would measure is gone. They are
+neither prepared, measured nor probed again, even inside an unresolved span,
+whose probes are the states after the deletion; a culprit range may still
+include them. What a run already measured, covered or attributed stays, and a
+run in flight still completes its state. The report counts them on a line of
+their own.
 
 **Bisection on a move (#4428).** The paired measures it bisected (the paired
 SQLite checker, c077's paired count and generated-program quality) went with
