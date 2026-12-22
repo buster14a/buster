@@ -237,6 +237,8 @@
 # typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
 # is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
 # target too.
+# sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
+# functions and constant expressions; at every tile target too.
 # index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
 # index, pointer and element; at every tile target too.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
@@ -275,6 +277,9 @@
 # 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
 # comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
 # range, nonzero divisors, shift counts below the lane width).
+# baseline_isa.c covers what baseline x86-64 has no instruction for (#5981): 32-bit lane multiplication, 64-bit lane
+# comparisons over every pair of 64 edge values, population counts beside live registers, and floor and ceil of edge
+# values in every rounding mode, which its harness sets, so the units link with -lm.
 # float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
 # NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
 # compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
@@ -336,6 +341,7 @@ attr_init
 atomic_layout
 atomic_rmw
 auto_type
+baseline_isa
 bitfield_promote
 bool_conversion
 builtins
@@ -419,6 +425,7 @@ paren_declarators
 request_align
 return_expressions
 scalar_excess
+sizeof_operand
 spell_batch
 splice_skip
 splice_skip_crlf
@@ -468,6 +475,7 @@ attr_cleanup
 attr_init
 atomic_layout
 auto_type
+baseline_isa
 bitfield_promote
 brace_depth
 call_abi
@@ -532,6 +540,7 @@ pointee_addr
 pp_tmpl
 pragma_op
 scalar_excess
+sizeof_operand
 spell_batch
 splice_skip
 splice_skip_crlf
@@ -589,10 +598,10 @@ value_unit()
     {
         "$clang" -w $oracle_flags -c "$(src "$unit")" -o "$out/$unit-clang.o" &&
             "$clang" -w -c "$here/${unit%_crlf}_main.c" -o "$out/$unit-main.o" &&
-            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang" &&
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-clang.o" -lm -o "$out/$unit-clang" &&
             "$out/$unit-clang" > "$out/$unit-clang.txt" &&
             "$cc" -c -w "$(src "$unit")" -o "$out/$unit-wf.o" &&
-            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -o "$out/$unit-wf"
+            "$clang" -pthread "$out/$unit-main.o" "$out/$unit-wf.o" -lm -o "$out/$unit-wf"
     } > "$out/$unit.msg" 2>&1 || { echo "$unit: a build or the clang run failed" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; }
     if ! "$out/$unit-wf" > "$out/$unit-wf.txt"; then echo "$unit: the wavefront build exited non-zero" >> "$out/$unit.msg"; echo 1 > "$out/$unit.bad"; return 0; fi
     if ! cmp -s "$out/$unit-clang.txt" "$out/$unit-wf.txt"; then

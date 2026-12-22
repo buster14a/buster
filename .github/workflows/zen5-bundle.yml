@@ -13,6 +13,8 @@ on:
       - 'tools/ci/measurement-bundle.c'
       - 'tools/ci/zen5-capabilities.c'
       - 'tools/ci/build-benchmarks.c'
+      - 'tools/wavefront/drivers.flags'
+      - 'tools/wavefront/wf_driver_flags.h'
       - 'tools/ci/hosted-tools.lock'
       - 'tools/ci/install-hosted-tools.c'
       - 'tests/ci/measurement-bundle.c'
