@@ -2238,9 +2238,12 @@ struct ForeignDriverWarning
 };
 
 // Sets in `marked` the bit of each symbol whose name is a tied warning's (`count` of them), 16 symbols at a time: a gather
-// of their names' lengths against the warnings', then the bytes of the few that are as long.
-static void foreign_driver_warned_symbols(const Link* link, const ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked)
+// of their names' lengths against the warnings', then the bytes of the few that are as long. The first and the last marked
+// go in *lowest and *highest, or 0, which is no symbol.
+static void foreign_driver_warned_symbols(const Link* link, const ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked, SymbolId* lowest, SymbolId* highest)
 {
+    *lowest = 0;
+    *highest = 0;
     const uint32_t symbol_count = link->symbols.count;
     memset(marked, 0, ((uint64_t)symbol_count + 31) / 32 * sizeof(*marked));
     for (SymbolId first = 0; first < symbol_count; first += 16)
@@ -2258,23 +2261,33 @@ static void foreign_driver_warned_symbols(const Link* link, const ForeignDriverW
                 const SymbolId symbol = first + (SymbolId)__builtin_ctz(same);
                 const bool equal = memcmp(warnings[w].symbol, link->names.bytes[link->symbols.name[symbol]], length) == 0;
                 marked[symbol / 32] |= (uint32_t)equal << (symbol % 32);
+                *lowest = equal && *lowest == 0 ? symbol : *lowest;
+                *highest = equal && symbol > *highest ? symbol : *highest;
             }
         }
     }
 }
 
-// The first fixup at or after `fixup` whose target is marked, or the fixups' count: 16 targets at a time.
-static FixupId foreign_driver_next_warned(const LinkFixups* fixups, const uint32_t* marked, FixupId fixup)
+// The first fixup at or after `fixup` whose target is marked, or the fixups' count: 16 targets at a time against the
+// marked symbols' range, from `lowest` to `highest`, and a target in it against the marks. Most links with a warning have
+// one marked symbol, and a gather for every 16 fixups cost a link of buster's own objects 2.3 ms of 25 (#5991).
+static FixupId foreign_driver_next_warned(const LinkFixups* fixups, const uint32_t* marked, SymbolId lowest, SymbolId highest, FixupId fixup)
 {
+    const __m512i low = _mm512_set1_epi32((int)lowest);
+    const __m512i span = _mm512_set1_epi32((int)(highest - lowest));
     uint32_t hits = 0;
     FixupId first = fixup;
     while (hits == 0 && first < fixups->count)
     {
         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, fixups->count - first < 16 ? fixups->count - first : 16);
         const __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first);
-        const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, _mm512_srli_epi32(targets, 5), (const void*)marked, sizeof(uint32_t));
-        const __m512i bits = _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)));
-        hits = _mm512_mask_test_epi32_mask(lanes, words, bits);
+        const __mmask16 near = _mm512_mask_cmple_epu32_mask(lanes, _mm512_sub_epi32(targets, low), span);
+        if (near != 0)
+        {
+            const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), near, _mm512_srli_epi32(targets, 5), (const void*)marked, sizeof(uint32_t));
+            const __m512i bits = _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)));
+            hits = _mm512_mask_test_epi32_mask(near, words, bits);
+        }
         first += hits != 0 ? (uint32_t)__builtin_ctz(hits) : 16;
     }
     return first < fixups->count ? first : fixups->count;
@@ -2346,12 +2359,14 @@ static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* c
         // Only a reference to a tied warning's symbol prints: glibc's static dlopen has one, in a link of a million fixups.
         uint32_t* const marked = at != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, ((uint64_t)link->symbols.count + 31) / 32) : 0;
         fits = fits && marked != 0;
+        SymbolId lowest = 0;
+        SymbolId highest = 0;
         if (marked != 0)
         {
-            foreign_driver_warned_symbols(link, warnings, at, marked);
+            foreign_driver_warned_symbols(link, warnings, at, marked, &lowest, &highest);
         }
-        for (FixupId fixup = marked != 0 ? foreign_driver_next_warned(&link->fixups, marked, 0) : link->fixups.count; fixup < link->fixups.count;
-             fixup = foreign_driver_next_warned(&link->fixups, marked, fixup + 1))
+        for (FixupId fixup = highest != 0 ? foreign_driver_next_warned(&link->fixups, marked, lowest, highest, 0) : link->fixups.count; fixup < link->fixups.count;
+             fixup = foreign_driver_next_warned(&link->fixups, marked, lowest, highest, fixup + 1))
         {
             const SymbolId target = link->fixups.target[fixup];
             const NameId name_id = target != 0 ? link->symbols.name[target] : 0;
