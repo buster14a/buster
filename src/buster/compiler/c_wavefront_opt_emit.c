@@ -1035,18 +1035,25 @@ static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m)
     wf_ke_call(e, BUSTER_WF_EMIT_SYM_HELPER + (uint32_t)(m.op - WF_MOP2_MEMCPY));
 }
 
-// OPCODE [BASE], REG with a lock prefix (xchg locks by itself), WIDTH bytes wide; the opcode's bytes in order from the low one.
-static void wf_ke_locked(WfEmit* e, uint32_t opcode, uint32_t opcode_bytes, uint8_t reg, uint8_t base, uint8_t width)
+// OPCODE [BASE], REG after PREFIX, or none when that is 0, WIDTH bytes wide; the opcode's bytes in order from the low one.
+static void wf_ke_on_memory(WfEmit* e, uint8_t prefix, uint32_t opcode, uint32_t opcode_bytes, uint8_t reg, uint8_t base, uint8_t width)
 {
     uint8_t b[16] = { 0u };
     uint64_t bytes = 0u;
     uint32_t n = 0u;
-    b[n++] = 0xF0u;
+    if (prefix != 0u)
+    {
+        b[n++] = prefix;
+    }
     if (width == 2u)
     {
         b[n++] = 0x66u;
     }
-    b[n++] = (uint8_t)(0x40u | (width == 8u ? 8u : 0u) | ((reg >> 3) << 2) | (base >> 3));
+    const uint8_t rex = (uint8_t)(0x40u | (width == 8u ? 8u : 0u) | ((reg >> 3) << 2) | (base >> 3));
+    if (rex != 0x40u || width == 1u)
+    {
+        b[n++] = rex;
+    }
     for (uint32_t i = 0u; i < opcode_bytes; i += 1u)
     {
         b[n++] = (uint8_t)(opcode >> (8u * i));
@@ -1065,6 +1072,131 @@ static void wf_ke_locked(WfEmit* e, uint32_t opcode, uint32_t opcode_bytes, uint
     memcpy(&bytes, b, 8u);
     e->raw_regs |= (UINT32_C(1) << reg) | (UINT32_C(1) << base);
     wf_ke_raw(e, bytes, (uint8_t)n);
+}
+
+// The same with a lock prefix (xchg locks by itself).
+static void wf_ke_locked(WfEmit* e, uint32_t opcode, uint32_t opcode_bytes, uint8_t reg, uint8_t base, uint8_t width)
+{
+    wf_ke_on_memory(e, 0xF0u, opcode, opcode_bytes, reg, base, width);
+}
+
+// PREFIX, or none when that is 0, then 0F OPCODE REG, RM between general registers.
+static void wf_ke_between(WfEmit* e, uint8_t prefix, uint8_t opcode, uint8_t width, uint8_t reg, uint8_t rm)
+{
+    const uint32_t rex = 0x40u | (width == 8u ? 8u : 0u) | ((uint32_t)(reg >> 3) << 2) | (uint32_t)(rm >> 3);
+    const uint32_t modrm = 0xC0u | ((uint32_t)(reg & 7u) << 3) | (uint32_t)(rm & 7u);
+    uint64_t bytes = 0x0Fu | ((uint32_t)opcode << 8) | (modrm << 16);
+    uint8_t n = 3u;
+    if (rex != 0x40u)
+    {
+        bytes = rex | (bytes << 8);
+        n += 1u;
+    }
+    if (prefix != 0u)
+    {
+        bytes = prefix | (bytes << 8);
+        n += 1u;
+    }
+    e->raw_regs |= (UINT32_C(1) << reg) | (UINT32_C(1) << rm);
+    wf_ke_raw(e, bytes, n);
+}
+
+// DST = SRC's bits below COUNT's low byte.
+static void wf_ke_bzhi(WfEmit* e, uint8_t width, uint8_t dst, uint8_t src, uint8_t count)
+{
+    const uint64_t first = (dst < 8u ? 0x80u : 0u) | 0x40u | (src < 8u ? 0x20u : 0u) | 2u;
+    const uint64_t second = (width == 8u ? 0x80u : 0u) | ((uint32_t)(~count & 15u) << 3);
+    const uint64_t modrm = 0xC0u | ((uint32_t)(dst & 7u) << 3) | (uint32_t)(src & 7u);
+    e->raw_regs |= (UINT32_C(1) << dst) | (UINT32_C(1) << src) | (UINT32_C(1) << count);
+    wf_ke_raw(e, 0xC4u | (first << 8) | (second << 16) | (UINT64_C(0xF5) << 24) | (modrm << 32), 5u);
+}
+
+// An instruction that C has no operator for.
+static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
+{
+    const uint8_t w = m.width;
+    switch ((enum WfOptX86)m.imm32)
+    {
+        // With the prefix, a processor that has tzcnt runs that, and an older one bsf: they agree but for zero.
+        case WF_X86_BSF:
+        case WF_X86_TZCNT:
+            wf_ke_between(e, 0xF3u, 0xBCu, w, m.dst_reg, m.src0_reg);
+            break;
+        case WF_X86_BSR:
+            wf_ke_between(e, 0u, 0xBDu, w, m.dst_reg, m.src0_reg);
+            break;
+        case WF_X86_LZCNT:
+            wf_ke_between(e, 0xF3u, 0xBDu, w, m.dst_reg, m.src0_reg);
+            break;
+        case WF_X86_POPCNT:
+            wf_ke_between(e, 0xF3u, 0xB8u, w, m.dst_reg, m.src0_reg);
+            break;
+        case WF_X86_BSWAP:
+            wf_ke_move(e, m.dst_reg, m.src0_reg, w);
+            e->raw_regs |= UINT32_C(1) << m.dst_reg;
+            wf_ke_raw(e, 0x40u | (w == 8u ? 8u : 0u) | (uint32_t)(m.dst_reg >> 3) | (0x0Fu << 8) | ((0xC8u | (uint32_t)(m.dst_reg & 7u)) << 16), 3u);
+            break;
+        case WF_X86_BZHI:
+            wf_ke_bzhi(e, w, m.dst_reg, m.src0_reg, m.src1_reg);
+            break;
+        case WF_X86_PREFETCHNTA:
+        case WF_X86_PREFETCHT0:
+        case WF_X86_PREFETCHT1:
+        case WF_X86_PREFETCHT2:
+        {
+            const uint8_t level = m.imm32 == WF_X86_PREFETCHNTA ? 0u : (uint8_t)(1 + WF_X86_PREFETCHT0 - m.imm32);
+            wf_ke_on_memory(e, 0u, 0x180Fu, 2u, level, m.src0_reg, 4u);
+            break;
+        }
+        case WF_X86_KEEP:
+            break;
+        case WF_X86_CPUID:
+        case WF_X86_XGETBV:
+        case WF_X86_CMPXCHG16B:
+        case WF_X86_COUNT:
+            wf_ke_refuse(e, "an instruction that the scalar path doesn't have");
+            break;
+    }
+}
+
+// An instruction whose registers are fixed. K-RA treats it as a call, so every register a call may change is free, and rbx is put
+// back.
+static void wf_ke_x86_sys(WfEmit* e, WfOptPhysMop m)
+{
+    const uint8_t at = BUSTER_WF_B2_GPR_R8;
+    const uint8_t kept = BUSTER_WF_B2_GPR_R9;
+    wf_ke_move(e, at, m.src0_reg, 8u);
+    if (m.imm32 == WF_X86_CPUID)
+    {
+        wf_ke_load(e, 4u, BUSTER_WF_EMIT_RAX, at, 0);
+        wf_ke_load(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
+        wf_ke_move(e, kept, BUSTER_WF_B2_GPR_RBX, 8u);
+        wf_ke_raw(e, 0xA20Fu, 2u);
+        wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RBX, at, 4);
+        wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 8);
+        wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RDX, at, 12);
+        wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+    }
+    else if (m.imm32 == WF_X86_CMPXCHG16B)
+    {
+        const uint8_t object = BUSTER_WF_B2_GPR_R10;
+        wf_ke_load(e, 8u, BUSTER_WF_EMIT_RAX, at, 0);
+        wf_ke_load(e, 8u, BUSTER_WF_B2_GPR_RDX, at, 8);
+        wf_ke_load(e, 8u, BUSTER_WF_B2_GPR_RCX, at, 24);
+        wf_ke_load(e, 8u, object, at, 32);
+        wf_ke_move(e, kept, BUSTER_WF_B2_GPR_RBX, 8u);
+        wf_ke_load(e, 8u, BUSTER_WF_B2_GPR_RBX, at, 16);
+        wf_ke_locked(e, 0xC70Fu, 2u, 1u, object, 8u);
+        wf_ke_store(e, 8u, BUSTER_WF_B2_GPR_RDX, at, 8);
+        wf_ke_move(e, BUSTER_WF_B2_GPR_RBX, kept, 8u);
+    }
+    else
+    {
+        wf_ke_load(e, 4u, BUSTER_WF_B2_GPR_RCX, at, 0);
+        wf_ke_raw(e, 0xD0010Fu, 3u);
+        wf_ke_store(e, 4u, BUSTER_WF_B2_GPR_RDX, at, 4);
+    }
+    wf_ke_store(e, m.imm32 == WF_X86_CMPXCHG16B ? 8u : 4u, BUSTER_WF_EMIT_RAX, at, 0);
 }
 
 // The byte form of an operation has the opcode before the wider forms'.
@@ -2081,6 +2213,7 @@ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
     [WF_MOP2_RET] = BUSTER_WF_EMIT_X,          [WF_MOP2_LEA_BLOCK] = BUSTER_WF_EMIT_X,
     [WF_MOP2_COPY] = BUSTER_WF_EMIT_X,         [WF_MOP2_FILL] = BUSTER_WF_EMIT_X,
     [WF_MOP2_WIDE] = BUSTER_WF_EMIT_X,         [WF_MOP2_RESULT] = BUSTER_WF_EMIT_X,
+    [WF_MOP2_X86] = BUSTER_WF_EMIT_X,          [WF_MOP2_X86_SYS] = BUSTER_WF_EMIT_X,
 };
 
 // Expands op I of the COUNT at M. Returns the op after what it took.
@@ -2093,6 +2226,7 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
         case WF_MOP2_NOP:
         case WF_MOP2_MOV_UNDEF:
         case WF_MOP2_VA_END:
+        case WF_MOP2_INLINE_ASM: // the empty template
             break;
         case WF_MOP2_MOV_RI32:
         case WF_MOP2_MOV_RI64:
@@ -2200,6 +2334,12 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             break;
         case WF_MOP2_WIDE:
             wf_ke_wide(e, m);
+            break;
+        case WF_MOP2_X86:
+            wf_ke_x86(e, m);
+            break;
+        case WF_MOP2_X86_SYS:
+            wf_ke_x86_sys(e, m);
             break;
         case WF_MOP2_I128_MAKE:
             wf_ke_join(e, m.dst_reg, m.src0_reg, m.src1_reg, -(int32_t)e->scratch);
@@ -2577,10 +2717,6 @@ static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn
         if (ins->ty >= WF_IR_TY_V128 && ins->ty <= WF_IR_TY_K64)
         {
             why = "a vector value";
-        }
-        else if (ins->op == WF_IR_OP_INLINE_ASM)
-        {
-            why = "inline assembly";
         }
         else if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
         {

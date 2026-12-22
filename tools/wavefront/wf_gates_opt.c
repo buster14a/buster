@@ -10,7 +10,8 @@
 // ---------------------------------------------------------------------------
 
 // Every mnemonic that the path and -O0's lowering have for the default target. Each is in baseline x86-64 (SSE2 and x87
-// included), and an instruction that isn't here fails the gate until someone has checked that and added it.
+// included), and an instruction that isn't here fails the gate until someone has checked that and added it. tzcnt is how
+// objdump prints bsf with a prefix that a processor without tzcnt ignores: __builtin_ctz, whose zero is undefined.
 static const char* const wf_opt_baseline[] = {
     "adc",       "add",       "addl",      "addpd",     "addps",     "addq",      "addsd",     "addss",     "addw",
     "and",       "andb",      "andl",      "andps",     "andq",      "andw",      "bsf",       "bsr",       "bswap",
@@ -31,13 +32,13 @@ static const char* const wf_opt_baseline[] = {
     "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "not",       "or",        "orb",       "orl",
     "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",
     "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmullw",    "pmuludq",   "pop",
-    "por",       "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
+    "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
     "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
     "sets",      "shl",       "shld",      "shr",       "shrd",      "sqrtsd",    "sqrtss",    "stos",      "sub",
     "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "test",
-    "testb",     "testl",     "testq",     "testw",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
+    "testb",     "testl",     "testq",     "testw",     "tzcnt",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
     "xchg",      "xor",       "xorb",      "xorl",      "xorpd",     "xorps",     "xorq",      "xorw",
 };
 
@@ -140,8 +141,9 @@ static bool wf_opt_isa_scan(const char* object, const char* report, WfOptIsaScan
 }
 
 // Whether OBJECT, from code for the default target, is baseline x86-64 but for the KNOWN instructions, "mnemonic count" each.
-// In an OPTIMIZED object they have to be in functions that REPORT says take -O0's code. Adds what it checked to *CHECKED.
-static bool wf_opt_is_baseline(const char* gate, const char* object, bool optimized, const char* report, const char* known, uint64_t* checked)
+// ASKED of them have to be in optimized functions, which REPORT doesn't have; UINT32_MAX for an object that has no such
+// functions. Adds what it checked to *CHECKED.
+static bool wf_opt_is_baseline(const char* gate, const char* object, uint32_t asked, const char* report, const char* known, uint64_t* checked)
 {
     WfOptIsaScan scan;
     const bool read = wf_opt_isa_scan(object, report, &scan);
@@ -151,11 +153,11 @@ static bool wf_opt_is_baseline(const char* gate, const char* object, bool optimi
         const size_t used = strlen(found);
         snprintf(found + used, sizeof(found) - used, "%s%s %u", k != 0u ? " " : "", scan.mnemonics[k], scan.counts[k]);
     }
-    const bool ok = read && (!optimized || scan.optimized == 0u) && strcmp(found, known) == 0;
+    const bool ok = read && (asked == UINT32_MAX || scan.optimized == asked) && strcmp(found, known) == 0;
     if (!ok)
     {
         fprintf(stderr, "[%s] FAIL: %s: %s: \"%s\" and not \"%s\", %" PRIu64 " of them in optimized functions, first %s\n", gate, object,
-                read ? "outside baseline x86-64" : "objdump can't read it", found, known, optimized ? scan.optimized : 0u, scan.first);
+                read ? "outside baseline x86-64" : "objdump can't read it", found, known, asked != UINT32_MAX ? scan.optimized : 0u, scan.first);
     }
     (void)__atomic_fetch_add(checked, scan.checked, __ATOMIC_RELAXED);
     return ok;
@@ -240,53 +242,52 @@ static void wf_opt_pool_close(WfOptPool* pool)
 // ---------------------------------------------------------------------------
 
 // The fixtures of tests/wavefront/values that have functions B1 can't lower, and how many. The rest have none. A change of
-// either kind is a change of this table. OUTSIDE has the instructions of those functions that are not baseline x86-64, in the
-// order they come, for buster-wf-cc's object too: only what the source itself asks for, as callee_save.c does with its
-// cmpxchg16b (#5981).
+// either kind is a change of this table. OUTSIDE has the fixture's instructions that are not baseline x86-64, in the order they
+// come, for buster-wf-cc's object too: only what the source itself asks for, as callee_save.c does with its cmpxchg16b
+// (#5981). ASKED of them are in optimized functions, and the rest in those that take -O0's code.
 typedef struct WfOptFallback WfOptFallback;
 struct WfOptFallback
 {
     const char* name;
     uint32_t functions;
     const char* outside;
+    uint32_t asked;
 };
 
 static const WfOptFallback wf_opt_fallbacks[] = {
-    { "asm_ident", 1u, "" },
-    { "atomic_rmw", 4u, "" },
-    { "attr_cleanup", 17u, "" },
-    { "attr_init", 2u, "" },
-    { "auto_type", 3u, "" },
-    { "baseline_isa", 19u, "" },
-    { "builtins", 13u, "" },
-    { "callee_save", 2u, "cmpxchg16b 1" },
-    { "case_range", 1u, "" },
-    { "complex", 93u, "" },
-    { "dense", 1u, "" },
-    { "elide", 1u, "" },
-    { "empty_asm", 117u, "" },
-    { "expr_types", 1u, "" },
-    { "float128", 63u, "" },
-    { "fn_typedef_decl", 4u, "" },
-    { "gnu_asm", 21u, "" },
-    { "index_first", 2u, "" },
-    { "label_diff", 11u, "" },
-    { "paren_str", 1u, "" },
-    { "pointee_addr", 1u, "" },
-    { "prefetch", 7u, "" },
-    { "request_align", 5u, "" },
-    { "tls_addr", 1u, "" },
-    { "tls_label", 3u, "" },
-    { "type_quals", 1u, "" },
-    { "vector_arith", 53u, "" },
-    { "vector_div", 14u, "" },
-    { "vector_divmod", 46u, "" },
-    { "vector_mul", 22u, "" },
+    { "atomic_rmw", 4u, "", 0u },
+    { "attr_cleanup", 17u, "", 0u },
+    { "attr_init", 2u, "", 0u },
+    { "auto_type", 3u, "", 0u },
+    { "baseline_isa", 13u, "", 0u },
+    { "builtins", 5u, "", 0u },
+    { "callee_save", 0u, "cmpxchg16b 1", 1u },
+    { "case_range", 1u, "", 0u },
+    { "complex", 93u, "", 0u },
+    { "dense", 1u, "", 0u },
+    { "elide", 1u, "", 0u },
+    { "empty_asm", 5u, "", 0u },
+    { "expr_types", 1u, "", 0u },
+    { "float128", 63u, "", 0u },
+    { "fn_typedef_decl", 4u, "", 0u },
+    { "gnu_asm", 13u, "", 0u },
+    { "index_first", 2u, "", 0u },
+    { "label_diff", 11u, "", 0u },
+    { "paren_str", 1u, "", 0u },
+    { "pointee_addr", 1u, "", 0u },
+    { "tls_addr", 1u, "", 0u },
+    { "tls_label", 3u, "", 0u },
+    { "type_quals", 1u, "", 0u },
+    { "vector_arith", 53u, "", 0u },
+    { "vector_div", 14u, "", 0u },
+    { "vector_divmod", 46u, "", 0u },
+    { "vector_mul", 22u, "", 0u },
+    { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
 
 static WfOptFallback wf_opt_expected_fallbacks(const char* name)
 {
-    WfOptFallback expected = { name, 0u, "" };
+    WfOptFallback expected = { name, 0u, "", 0u };
     for (uint32_t i = 0u; i < sizeof(wf_opt_fallbacks) / sizeof(wf_opt_fallbacks[0]); i += 1u)
     {
         expected = strcmp(wf_opt_fallbacks[i].name, name) == 0 ? wf_opt_fallbacks[i] : expected;
@@ -394,8 +395,8 @@ static bool wf_opt_value_item(const WfOptPool* pool, uint32_t item)
         wf_print_file_tail(path[REPORT], 1024u);
     }
     return failed == NULL && reported == expected.functions &&
-           wf_opt_is_baseline("self", path[OPT], true, path[REPORT], expected.outside, pool->checked) &&
-           wf_opt_is_baseline("self", path[PLAIN], false, NULL, expected.outside, pool->checked);
+           wf_opt_is_baseline("self", path[OPT], expected.asked, path[REPORT], expected.outside, pool->checked) &&
+           wf_opt_is_baseline("self", path[PLAIN], UINT32_MAX, NULL, expected.outside, pool->checked);
 }
 
 static bool wf_opt_values(const WfGateCfg* cfg)
@@ -428,10 +429,11 @@ static bool wf_opt_values(const WfGateCfg* cfg)
     if (ok)
     {
         uint32_t functions = 0u;
-        const uint32_t fixtures = sizeof(wf_opt_fallbacks) / sizeof(wf_opt_fallbacks[0]);
-        for (uint32_t i = 0u; i < fixtures; i += 1u)
+        uint32_t fixtures = 0u;
+        for (uint32_t i = 0u; i < sizeof(wf_opt_fallbacks) / sizeof(wf_opt_fallbacks[0]); i += 1u)
         {
             functions += wf_opt_fallbacks[i].functions;
+            fixtures += wf_opt_fallbacks[i].functions != 0u ? 1u : 0u;
         }
         printf("  [self] buster-wf-opt -O2 (#5829): %u value fixtures print what clang's code does; %u functions in %u of them take -O0's code, "
                "as listed; %" PRIu64 " instructions, buster-wf-cc's of the same fixtures with them, are baseline x86-64 but for the ones "
@@ -583,7 +585,7 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
         const char* reason;
     } cases[] = {
         { "typedef int V __attribute__((vector_size(16)));\nint fine(int x) { return x + 1; }\nint f(V* v) { V w = *v; return w[1]; }\n", "'f'", "GNU vector" },
-        { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"\" : \"+r\"(x)); return x; }\n", "'g'", "inline assembly" },
+        { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"mfence\"); return x; }\n", "'g'", "inline assembly, mfence" },
         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
     };
@@ -678,6 +680,39 @@ static bool wf_opt_diagnostics(const WfGateCfg* cfg)
     return ok;
 }
 
+// What a program's output can't show, or only by luck, is read back from the object: a prefetch's four hints and the lock of
+// the 16-byte compare-exchange, whose threads may never meet.
+static bool wf_opt_unseen(const WfGateCfg* cfg)
+{
+    static const char* const lines[] = { "prefetchnta (", "prefetcht2 (", "prefetcht1 (", "prefetcht0 (", "lock cmpxchg16b (" };
+    const uint32_t count = sizeof(lines) / sizeof(lines[0]);
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_unseen.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_unseen.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_unseen.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -d --no-show-raw-insn '%s'", obj);
+    char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
+    uint32_t seen = 0u;
+    if (wf_write_text(src, "void f(const char* p) { __builtin_prefetch(p, 0, 0); __builtin_prefetch(p, 0, 1); __builtin_prefetch(p, 0, 2); __builtin_prefetch(p); }\n"
+                           "_Bool g(__int128* p, __int128* e, __int128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }\n") &&
+        wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+    {
+        FILE* const fp = popen(cmd, "r");
+        while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+        {
+            seen += seen < count && strstr(line, lines[seen]) != NULL ? 1u : 0u;
+        }
+        seen = fp != NULL && pclose(fp) == 0 ? seen : 0u;
+    }
+    if (seen != count)
+    {
+        fprintf(stderr, "[self] FAIL: buster-wf-opt -O2 must make __builtin_prefetch's four localities and a 16-byte compare-exchange \"%s\" and so on, in that order; missing \"%s\":\n",
+                lines[0], lines[seen]);
+        wf_print_file_tail(log, 2048u);
+    }
+    return seen == count;
+}
+
 // The scan has to see an instruction outside the baseline: a variable shift is shlx for x86-64-v3 and shl by %cl for x86-64.
 // And it has to say whose it is: the popcnt that -O0's lowering has for x86-64-v3 is known only in a function that the
 // report has.
@@ -705,7 +740,7 @@ static bool wf_opt_isa_control(const WfGateCfg* cfg)
         WfOptIsaScan told;
         WfOptIsaScan silent;
         char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-report", "-march=x86-64-v3", "-c", src, "-o", obj, NULL };
-        ok = wf_write_text(src, "int count(unsigned x) { return __builtin_popcount(x); }\nint one(void) { return 1; }\n") &&
+        ok = wf_write_text(src, "int count(unsigned x) { __asm__(\"mfence\"); return __builtin_popcount(x); }\nint one(void) { return 1; }\n") &&
              wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_isa_scan(obj, log, &told) && wf_opt_isa_scan(obj, NULL, &silent) &&
              told.outside == 1u && told.optimized == 0u && silent.outside == 1u && silent.optimized == 1u;
         if (!ok)
@@ -725,7 +760,7 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
     snprintf(src, sizeof(src), "%s/opt_verified.c", cfg->tmp_dir);
     snprintf(obj, sizeof(obj), "%s/opt_verified.o", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/opt_verified.log", cfg->tmp_dir);
-    bool ok = wf_write_text(src, "int kept(int x) { __asm__(\"\" : \"+r\"(x)); return x; }\nint made(int x) { return x * 3 + 1; }\n");
+    bool ok = wf_write_text(src, "int kept(int x) { __asm__(\"mfence\"); return x; }\nint made(int x) { return x * 3 + 1; }\n");
     for (uint32_t i = 0u; i < 2u && ok; i += 1u)
     {
         char* av[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-list", "-c", src, "-o", obj, i != 0u ? "--opt-verify" : NULL, NULL };
@@ -849,11 +884,12 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool refusals = wf_opt_refusals(cfg);
     const bool late = wf_opt_late_refusals(cfg);
     const bool isa = wf_opt_isa_control(cfg);
+    const bool unseen = wf_opt_unseen(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg);
     const bool diagnostics = wf_opt_diagnostics(cfg);
     const bool values = wf_opt_values(cfg);
-    return verifies && room && diff && refusals && late && isa && abi && thread_local_objects && diagnostics && values;
+    return verifies && room && diff && refusals && late && isa && unseen && abi && thread_local_objects && diagnostics && values;
 }
 
 // ---------------------------------------------------------------------------
@@ -962,7 +998,7 @@ static bool wf_opt_sqlite(const WfGateCfg* cfg, const char* tag, char* const* fl
             fprintf(stderr, "[sqlite] FAIL: buster-wf-opt %s --opt-strict --opt-verify (%s) doesn't build a shell that prints what clang's does:\n", wf_opt_levels[l], tag);
             wf_print_file_tail(log, 2048u);
         }
-        ok = ok && wf_opt_is_baseline("sqlite", obj[l][0], true, NULL, "", &checked) && wf_opt_is_baseline("sqlite", obj[l][1], true, NULL, "", &checked);
+        ok = ok && wf_opt_is_baseline("sqlite", obj[l][0], 0u, NULL, "", &checked) && wf_opt_is_baseline("sqlite", obj[l][1], 0u, NULL, "", &checked);
     }
     if (ok)
     {
@@ -1156,7 +1192,7 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
 
 // musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 612u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 606u
 
 // musl's units, checked by --opt-verify, and its run set: RUN_UNITS' objects with the gate's program DRIVER, whose clang build
 // printed REFERENCE. OPTIONS are the gate's compile options.

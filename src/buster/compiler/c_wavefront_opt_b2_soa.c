@@ -2051,6 +2051,13 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         {
             mop = WF_MOP2_INLINE_ASM;
         }
+        else if (op >= WF_IR_OP_X86_UN && op <= WF_IR_OP_X86_SYS)
+        {
+            ma = wf_ir_aux_lo(sf->imm_u64[i]);
+            mop = ma > WF_X86_LAST_BIN && ma <= WF_X86_LAST_FIXED ? WF_MOP2_X86_SYS : WF_MOP2_X86;
+            s0 = sf->op0[i];
+            s1 = op == WF_IR_OP_X86_BIN ? sf->op1[i] : ni;
+        }
         else if (op >= WF_IR_OP_VA_START && op <= WF_IR_OP_VA_END)
         {
             mop = op == WF_IR_OP_VA_START ? WF_MOP2_VA_START
@@ -3126,6 +3133,7 @@ static const WfB2SoaMopInfo wf_b2_soa_mop_info[WF_MOP2_OP_COUNT] __attribute__((
     [WF_MOP2_VA_ARG] = { UINT32_C(0x00000004), UINT32_C(1) },
     [WF_MOP2_VA_COPY] = { UINT32_C(0x00000004), UINT32_C(1) },
     [WF_MOP2_WIDE] = { UINT32_C(0x00000004), UINT32_C(1) },
+    [WF_MOP2_X86_SYS] = { UINT32_C(0x00000004), UINT32_C(1) },
     [WF_MOP2_RESULT] = { 0u, 0u }, // right after its call, which has the hazard
     // K-RA gives these scratch registers.
     [WF_MOP2_COPY] = { UINT32_C(0x80000001), 0u },
@@ -3166,6 +3174,7 @@ static const uint8_t wf_b2_soa_mop_scan_tag[WF_MOP2_OP_COUNT] __attribute__((ali
     [WF_MOP2_VA_ARG] = 2u,
     [WF_MOP2_VA_COPY] = 2u,
     [WF_MOP2_WIDE] = 2u,
+    [WF_MOP2_X86_SYS] = 2u,
     [WF_MOP2_RET] = 3u,
     [WF_MOP2_MOV_UNDEF] = 4u,
 };

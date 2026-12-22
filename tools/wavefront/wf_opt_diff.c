@@ -1089,7 +1089,7 @@ struct DiffCheck
 
 #define BUSTER_DIFF_ENDLESS "int main(void)\n{\n    volatile int x = 1;\n    while (x)\n    {\n    }\n    return 0;\n}\n"
 // B1 lowers no inline assembly, so `g` takes -O0's code.
-#define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"\" : \"+r\"(x)); return x; }\nint main(void) { return g(0); }\n"
+#define BUSTER_DIFF_REFUSED "int g(int x) { __asm__(\"mfence\"); return x; }\nint main(void) { return g(0); }\n"
 #define BUSTER_DIFF_LISTED(result) "unit.c\tO1\t" result "\t#1\nunit.c\tO2\t" result "\t#1\nunit.c\tO3\t" result "\t#1\n"
 
 static const DiffCheck diff_checks[] = {

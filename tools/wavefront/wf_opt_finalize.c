@@ -55,12 +55,13 @@ enum WfFinHelper
     WF_FIN_VA_ARG,
     WF_FIN_VA_COPY,
     WF_FIN_I128,   // __int128 arithmetic, which B2 leaves as one op on a vector register
+    WF_FIN_X86,    // an instruction with fixed registers, which takes several around it
     WF_FIN_FCONST, // the unit's floating-point constants, 16 bytes each
     WF_FIN_HELPER_COUNT,
 };
 
 static const char* const wf_fin_helpers[WF_FIN_HELPER_COUNT] = {
-    "memcpy", "memmove", "memset", "wf_va_start", "wf_va_arg", "wf_va_copy", "wf_i128", "wf_fconst",
+    "memcpy", "memmove", "memset", "wf_va_start", "wf_va_arg", "wf_va_copy", "wf_i128", "wf_x86", "wf_fconst",
 };
 
 static void wf_fin_fail(WfFin* f, const char* what, uint32_t op)
@@ -790,6 +791,35 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 }
                 break;
             }
+            case WF_MOP2_X86:
+                if (imm == WF_X86_BSWAP)
+                {
+                    wf_fin_copy(f, dst, s0, w);
+                    (void)wf_fin_put(f, WF_ENC_BSWAP, w, BUSTER_WF_CORPUS_REG_NONE, dst);
+                }
+                else if (imm <= WF_X86_LAST_BIN)
+                {
+                    static const uint8_t insns[WF_X86_LAST_BIN + 1] = {
+                        [WF_X86_BSF] = WF_ENC_TZCNT,
+                        [WF_X86_BSR] = WF_ENC_BSR,
+                        [WF_X86_TZCNT] = WF_ENC_TZCNT,
+                        [WF_X86_LZCNT] = WF_ENC_LZCNT,
+                        [WF_X86_POPCNT] = WF_ENC_POPCNT,
+                        [WF_X86_BZHI] = WF_ENC_BZHI,
+                    };
+                    in = wf_fin_put(f, insns[imm], w, dst, s0);
+                    in->vvvv = imm == WF_X86_BZHI ? s1 : in->vvvv;
+                }
+                else if (imm != WF_X86_KEEP)
+                {
+                    const WfOptPhysMop at = { .op = pm->op };
+                    in = wf_fin_put(f, (uint8_t)(WF_ENC_PREFETCHNTA + (imm - WF_X86_PREFETCHNTA)), 0u, BUSTER_WF_CORPUS_REG_NONE, 0u);
+                    wf_fin_mem(f, in, &at, s0, BUSTER_WF_CORPUS_REG_NONE, 0u);
+                }
+                break;
+            case WF_MOP2_X86_SYS:
+                wf_fin_put_call(f, f->helper_sym + WF_FIN_X86);
+                break;
             case WF_MOP2_FENCE:
                 (void)wf_fin_put(f, WF_ENC_MFENCE, 0u, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
                 break;

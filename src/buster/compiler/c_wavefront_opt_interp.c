@@ -2322,6 +2322,39 @@ static void wf_interp_shadow_binop(WfInterpVal* dst, uint8_t op, uint8_t ty, con
     }
 }
 
+// What the x86-64 instruction INSN makes of A and B, integers of BITS bits. *DEFINED: whether the architecture says so.
+static uint64_t wf_interp_x86(uint32_t insn, uint32_t bits, uint64_t a, uint64_t b, bool* defined)
+{
+    uint64_t r = 0u;
+    *defined = a != 0u || (insn != WF_X86_BSF && insn != WF_X86_BSR);
+    switch (insn)
+    {
+        case WF_X86_BSF:
+        case WF_X86_TZCNT:
+            r = a != 0u ? (uint64_t)__builtin_ctzll(a) : bits;
+            break;
+        case WF_X86_BSR:
+            r = a != 0u ? 63u - (uint64_t)__builtin_clzll(a) : 0u;
+            break;
+        case WF_X86_LZCNT:
+            r = a != 0u ? (uint64_t)__builtin_clzll(a) - (64u - bits) : bits;
+            break;
+        case WF_X86_POPCNT:
+            r = (uint64_t)__builtin_popcountll(a);
+            break;
+        case WF_X86_BSWAP:
+            r = __builtin_bswap64(a) >> (64u - bits);
+            break;
+        case WF_X86_BZHI:
+            r = (b & 0xFFu) < bits ? a & ((UINT64_C(1) << (b & 0xFFu)) - 1u) : a;
+            break;
+        default:
+            *defined = false;
+            break;
+    }
+    return r;
+}
+
 // Shadow of a pure instruction's result DST from its operands' (#5568), once the value is computed. Instructions
 // that move bytes (loads, stores, copies, lanes, bitcasts, phis, calls) carry their shadow where they run.
 static void wf_interp_shadow_result(WfInterpState* st, const WfOptInst* inst, const WfInterpVal* vals, WfInterpVal* dst)
@@ -3070,6 +3103,28 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
+            case WF_IR_OP_X86_UN:
+            case WF_IR_OP_X86_BIN:
+            {
+                const bool two = op == WF_IR_OP_X86_BIN;
+                const uint64_t a = wf_interp_mask_u64(ty, vals[inst->op0].v.u64);
+                const uint64_t b = two ? wf_interp_mask_u64(ty, vals[inst->op1].v.u64) : 0u;
+                bool defined = false;
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                dst->v.u64 = wf_interp_x86(wf_ir_aux_lo(aux->imm_u64), wf_ir_type_bits(ty), a, b, &defined);
+                if (!defined || wf_interp_val_undef(&st, &vals[inst->op0]) || (two && wf_interp_val_undef(&st, &vals[inst->op1])))
+                {
+                    wf_interp_set_sh_all(&st, dst);
+                }
+                break;
+            }
+            case WF_IR_OP_X86_SYS:
+                if (wf_ir_aux_lo(aux->imm_u64) <= WF_X86_LAST_FIXED)
+                {
+                    wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "an instruction with fixed registers");
+                }
+                break;
             case WF_IR_OP_I128_MAKE:
                 memset(dst, 0, sizeof(*dst));
                 dst->ty = WF_IR_TY_I128;
@@ -3822,8 +3877,7 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
-            case WF_IR_OP_INLINE_ASM:
-                wf_interp_fail(&st, WF_INTERP_ERR_UNALLOWED_EXTERN, "inline_asm cannot be executed in scalar IR interpreter");
+            case WF_IR_OP_INLINE_ASM: // B1 makes it for an empty template alone
                 break;
             case WF_IR_OP_VA_START:
             {
