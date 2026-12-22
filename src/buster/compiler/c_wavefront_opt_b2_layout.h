@@ -314,7 +314,10 @@ enum WfOptMopOp
                             // for a prefetch or pause
     WF_MOP2_X86_SYS = 126,  // an instruction with fixed registers, in imm32, with its operands at [src0]; clobbers what a call does
 
-    WF_MOP2_OP_COUNT = 127,
+    WF_MOP2_VEC = 127,      // dst = the vector operation imm32 (wf_ir_vec_pack) of src0 and, for vec.bin, src1; cc_scale is a
+                            // vec.un's operand's width
+
+    WF_MOP2_OP_COUNT = 128,
 };
 
 // Virtual WfOptMop flags (uint8_t) — low 4 bits match BUSTER_WF_PMOP_F_* 1:1 so pm.flags = (mfl & 0x0Fu)!

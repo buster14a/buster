@@ -503,6 +503,43 @@ static void wf_fin_param(WfFin* f, const WfOptPhysMop* pm)
     }
 }
 
+_Static_assert(WF_ENC_VPSRAD - WF_ENC_VPAND == WF_VEC_PSRAD - WF_VEC_PAND && WF_ENC_VCMPPS - WF_ENC_VPAND == WF_VEC_CMPPS - WF_VEC_PAND,
+               "vec.bin's instructions are in the order of enum WfOptVec");
+
+// A vector operation: a move between a vector register and another, or one instruction.
+static void wf_fin_vec(WfFin* f, const WfOptPhysMop* pm)
+{
+    const uint32_t what = wf_ir_vec_what((uint32_t)pm->imm32);
+    const uint8_t dst = pm->dst_reg;
+    const uint8_t s0 = pm->src0_reg;
+    if (what == WF_VEC_FROM_INT)
+    {
+        (void)wf_fin_put(f, pm->cc_scale == 8u ? WF_ENC_VMOVQ : WF_ENC_VMOVD, 16u, wf_fin_lane(dst), s0);
+    }
+    else if (what == WF_VEC_TO_INT)
+    {
+        wf_fin_put(f, pm->width == 8u ? WF_ENC_VMOVQ : WF_ENC_VMOVD, 16u, wf_fin_lane(s0), dst)->flags = BUSTER_WF_CORPUS_ENC_F_STORE;
+    }
+    else if (what == WF_VEC_FROM_FP || what == WF_VEC_TO_FP)
+    {
+        wf_fin_copy(f, dst, s0, 16u);
+    }
+    else if (what == WF_VEC_PSHUFD)
+    {
+        wf_fin_put(f, WF_ENC_VPSHUFD, 16u, wf_fin_lane(dst), wf_fin_lane(s0))->imm = (int32_t)wf_ir_vec_imm((uint32_t)pm->imm32);
+    }
+    else if (what < WF_VEC_COUNT)
+    {
+        WfCorpusEncInsn* const in = wf_fin_put(f, (uint8_t)(WF_ENC_VPAND + (what - WF_VEC_PAND)), 16u, wf_fin_lane(dst), wf_fin_lane(pm->src1_reg));
+        in->vvvv = wf_fin_lane(s0);
+        in->imm = (int32_t)wf_ir_vec_imm((uint32_t)pm->imm32);
+    }
+    else
+    {
+        wf_fin_fail(f, "an unknown vector operation", pm->op);
+    }
+}
+
 static void wf_fin_epilogue(WfFin* f)
 {
     (void)wf_fin_put(f, WF_ENC_LEAVE, 0u, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
@@ -577,14 +614,17 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 }
                 break;
             case WF_MOP2_MOV_FCONST:
-                in = wf_fin_put(f, (pm->disp | pm->imm32) == 0 ? WF_ENC_VXORPS : wf_fin_mov_op(dst, w),
-                                (pm->disp | pm->imm32) == 0 ? 16u : w, wf_fin_lane(dst), wf_fin_lane(dst));
+            {
+                const WfOptConst128 c = w == 16u ? fn->const_pool[(uint32_t)pm->disp] : (WfOptConst128){ .lo = (uint32_t)(pm->disp | pm->imm32) };
+                const bool zero = c.lo == 0u && c.hi == 0u;
+                in = wf_fin_put(f, zero ? WF_ENC_VXORPS : wf_fin_mov_op(dst, w), zero ? 16u : w, wf_fin_lane(dst), wf_fin_lane(dst));
                 in->vvvv = in->op == WF_ENC_VXORPS ? in->reg : in->vvvv;
                 if (in->op != WF_ENC_VXORPS)
                 {
                     wf_fin_fconst(f, in);
                 }
                 break;
+            }
             case WF_MOP2_LEA_RIP:
                 wf_fin_mem(f, wf_fin_put(f, WF_ENC_LEA, 8u, dst, 0u), pm, 0u, 0u, imm);
                 break;
@@ -820,6 +860,9 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
             case WF_MOP2_X86_SYS:
                 wf_fin_put_call(f, f->helper_sym + WF_FIN_X86);
                 break;
+            case WF_MOP2_VEC:
+                wf_fin_vec(f, pm);
+                break;
             case WF_MOP2_FENCE:
                 (void)wf_fin_put(f, WF_ENC_MFENCE, 0u, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
                 break;
@@ -840,7 +883,7 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
             case WF_MOP2_RET:
                 if (s0 != BUSTER_WF_B2_REG_NONE && src0_ty != WF_IR_TY_AGG)
                 {
-                    wf_fin_copy(f, s0 < BUSTER_WF_B2_XMM_BASE ? (uint8_t)BUSTER_WF_B2_GPR_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE, s0, 8u);
+                    wf_fin_copy(f, s0 < BUSTER_WF_B2_XMM_BASE ? (uint8_t)BUSTER_WF_B2_GPR_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE, s0, w == 16u ? 16u : 8u);
                 }
                 wf_fin_epilogue(f);
                 break;

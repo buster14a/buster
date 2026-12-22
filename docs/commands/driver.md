@@ -92,7 +92,29 @@ the edit also ([#5884](https://github.com/buster14a/buster/issues/5884)):
 - moves a symbol that has a GOT slot or is in `.dynsym`.
 
 A link with `-Map` or `--print-map` is relinked for every change of a size, and
-one with `--gc-sections`, `--dedup-unwind` or `--merge-strings` for every edit.
+one with `--gc-sections` for every edit.
+
+**A link that merges** (`--dedup-unwind`, `--merge-strings`) is patched where a
+fresh link would merge the same (`buster_ld_merged.c`,
+[#5900](https://github.com/buster14a/buster/issues/5900)). The daemon keeps what
+the merges left: the CIEs of each `.eh_frame` section that lost one, with where
+its FDEs point (`ExecutableCapture.cies`), and the literals' maps and pools
+(`ForeignLiterals`), 0.2 to 2.8 MB for the five large inputs of
+[#4273](https://github.com/buster14a/buster/issues/4273). It relinks in full when:
+
+- an edit changes a CIE of the object, its bytes or its personality, or adds or
+  removes a reference to an `.eh_frame` section;
+- a changed string has another length, was also in another section or twice in
+  its own, or is one that the pool already has; or an edit changes two strings
+  to the same one, or more than 64;
+- a symbol moves within a merged section, or changes its size there;
+- a string changes in a link that keeps a section whole after its pool
+  ([foreign string merging](../foreign-string-merging.md)), or whose pool has
+  32 MB or more.
+
+A reference to another string of the object is patched. Every changed
+`.eh_frame` section's entries in `.eh_frame_hdr` are rewritten, for one object or
+several (#5873), unless their order changes, which relinks.
 
 ## Response files
 
