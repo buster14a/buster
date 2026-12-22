@@ -4107,15 +4107,16 @@ static bool wf_opt_capture_fn_cold(
 // 8. Unit Finalization: Fallback Compatibility Contract & In-Place Replay (Opt-1.2/1.4)
 // ---------------------------------------------------------------------------
 
-// Record deduplicated referenced symbols from relocs[r0..r1) and data_relocs[dr0..dr1) for a fallback function
+// Record deduplicated referenced symbols from relocs[r0..r1), data_relocs[dr0..dr1) and .tdata's [tr0..tr1) for a fallback function
 // in O(N) via a generation stamp, so M3 dead-internal elimination retains every internal function referenced.
-static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t r0, uint32_t r1, uint32_t dr0, uint32_t dr1)
+static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t r0, uint32_t r1, uint32_t dr0, uint32_t dr1,
+                                        uint32_t tr0, uint32_t tr1)
 {
     WfOptCtx* const opt = eng->opt;
     WfOptUnitStore* const s = &opt->store;
     const uint32_t off = s->fallback_ref_used;
     uint32_t cnt = 0u;
-    if (r0 < r1 || dr0 < dr1)
+    if (r0 < r1 || dr0 < dr1 || tr0 < tr1)
     {
         opt->sym_seen_cur += 1u;
         if (BUSTER_UNLIKELY(opt->sym_seen_cur == 0u))
@@ -4139,6 +4140,16 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
         for (uint32_t di = dr0; di < dr1; di += 1u)
         {
             const uint32_t sym = eng->data_relocs[di].sym_idx;
+            if (sym != 0u && sym < scap && sgen[sym] != gen && off + cnt < s->fallback_ref_cap)
+            {
+                sgen[sym] = gen;
+                s->fallback_refs[off + cnt] = sym;
+                cnt += 1u;
+            }
+        }
+        for (uint32_t ti = tr0; ti < tr1; ti += 1u)
+        {
+            const uint32_t sym = eng->init_other.relocs[ti].sym_idx;
             if (sym != 0u && sym < scap && sgen[sym] != gen && off + cnt < s->fallback_ref_cap)
             {
                 sgen[sym] = gen;
@@ -4261,6 +4272,7 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         }
         const uint32_t r0 = eng->reloc_count;
         const uint32_t dr0 = eng->data_reloc_count;
+        const uint32_t tr0 = eng->init_other.reloc_count;
         const uint8_t saved_pack = eng->pragma_pack;
         eng->pragma_pack = fn->pragma_pack;
         eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
@@ -4277,7 +4289,8 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         eng->fn_is_variadic = false;
         eng->decl_is_weak = false;
         tile->dyn_line_count = 0u;
-        wf_opt_record_fallback_refs(eng, fn, r0, eng->reloc_count, dr0, eng->data_reloc_count);
+        wf_opt_record_fallback_refs(eng, fn, r0, eng->reloc_count, dr0, eng->data_reloc_count, tr0,
+                                    eng->init_other.reloc_count);
     }
 }
 

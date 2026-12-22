@@ -682,6 +682,20 @@ static bool b1_run_op_families(bool dump_ir)
             0,
             "ok=1\n",
         },
+        {
+            // Relocations of .tdata objects belong to them, not to the .data objects at the same offsets (#5850).
+            "tls_addr",
+            "#include <stdio.h>\n"
+            "int first = 1234;\n"
+            "int g = 5;\n"
+            "int *shared = &first;\n"
+            "_Thread_local int *tp = &g;\n"
+            "_Thread_local struct { const char *s; int *p; } r[2] = { { \"ab\", &first }, { \"cd\", &(int){ 7 } } };\n"
+            "int main(void) { printf(\"%d %d %d %d %s %d %s %d\\n\", first, g, *shared, *tp, r[0].s, *r[0].p, r[1].s,\n"
+            "                        *r[1].p); return 0; }\n",
+            0,
+            "1234 5 1234 5 ab 1234 cd 7\n",
+        },
     };
 
     bool ok = true;
