@@ -436,7 +436,9 @@ static bool b1_run_op_families(bool dump_ir)
         },
         {
             // Old-style char, short and _Bool parameters arrive as the promoted int (#5926): arguments out of the declared
-            // type's range, address taken, unnamed by the body, beside other types, and past the sixth integer argument.
+            // type's range, address taken, unnamed by the body, beside other types, and past the sixth integer argument;
+            // called directly, before the definition and through pointers. A _Bool parameter is converted, not truncated:
+            // 2 and 256 are 1 (C17 6.9.1p10), where clang and gcc keep the low bits.
             "kr_narrow_params",
             "#include <stdio.h>\n"
             "int sc(c) signed char c; { return c; }\n"
@@ -451,6 +453,7 @@ static bool b1_run_op_families(bool dump_ir)
             "int many(a, b, c, d, e, f, g, h) signed char a, b, c, d, e, f, g; short h;\n"
             "{ return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8; }\n"
             "int proto(int);\n"
+            "int later();\n"
             "int main(void) {\n"
             "    signed char c = -3;\n"
             "    short s = -300;\n"
@@ -458,12 +461,18 @@ static bool b1_run_op_families(bool dump_ir)
             "    printf(\"%d %d %d %d %d\\n\", sc(3), sc(c), sc(0x1ff), uc(-1), uc(c));\n"
             "    printf(\"%d %d %d %d %d\\n\", ss(s), ss(0x18000), us(-1), us(s), ss(c));\n"
             "    printf(\"%d %d %d\\n\", bo(0), bo(1), proto(300));\n"
+            "    int (*old)() = sc;\n"
+            "    int (*typed)(int) = proto;\n"
+            "    int (*flag)() = bo;\n"
+            "    printf(\"%d %d %d %d\\n\", bo(2), bo(256), flag(256), flag(0));\n"
+            "    printf(\"%d %d %d %d %d\\n\", old(3), old(c), typed(300), typed(c), later(s));\n"
             "    printf(\"%d %d %d %d\\n\", addr(4, 7), skip(c, 5), mix(c, x, s, 2.5, \"A\", 9L), many(1, 2, 3, c, 5, 6, 7, s));\n"
             "    return 0;\n"
             "}\n"
-            "int proto(c) char c; { return c; }\n",
+            "int proto(c) char c; { return c; }\n"
+            "int later(s) unsigned short s; { return s; }\n",
             0,
-            "3 -3 -1 255 253\n-300 -32768 65535 65236 -3\n0 1 44\n5006 5 -223 -2288\n",
+            "3 -3 -1 255 253\n-300 -32768 65535 65236 -3\n0 1 44\n1 1 1 0\n3 -3 44 -3 65236\n5006 5 -223 -2288\n",
         },
         {
             "atomics_full",
