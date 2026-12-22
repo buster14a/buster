@@ -1417,7 +1417,13 @@ BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 // name with a backslash in it). A splice that joins gets its logical line rewritten in place (wf_splice_rewrite_cold):
 // every splice inside a token moves to that token's end. The line keeps its length and its newlines, so later lines
 // keep their numbers and a token after the joined one keeps the physical line clang gives it. A file without such a
-// splice is never written; the lexer's core loop and wf_warp_directive_line are unchanged.
+// splice is never written; the lexer's core loop is unchanged.
+//
+// A splice inside a string literal stays, since the literal's readers skip a backslash-newline, unless it cuts an escape
+// (`"a\\` LF `b"` is `"a\b"`, #5775): a reader that pairs raw bytes takes `\\` for an escaped backslash.
+// wf_consume_special_rare has a literal with a newline in it checked and rewritten (wf_splice_string_cold);
+// wf_warp_directive_line, at a newline behind an escaped backslash, and the include-guard scan read it again through
+// its splices (wf_spl_literal).
 
 #define BUSTER_WF_SPL_WORD 1u
 #define BUSTER_WF_SPL_DIGIT 2u
@@ -1509,6 +1515,52 @@ static void wf_spl_reverse(uint8_t* src, uint64_t a, uint64_t b)
         a += 1u;
         b -= 1u;
     }
+}
+
+// A literal read through its splices: end is the position after its closing quote and any splices there, or the
+// newline that ends its line while it is open; last is its last byte. cut: a splice stands inside an escape (#5775),
+// between its backslash and the character it escapes (`\\` LF `n`), where a reader that pairs raw bytes takes the
+// splice's backslash for that character, or before one of its digits (`\1\` LF `2`).
+typedef struct
+{
+    uint64_t end;
+    uint64_t last;
+    bool cut;
+    bool open;
+} WfSplLiteral;
+
+// Reads the character constant or string literal whose quote is at p.
+BUSTER_WF_PRESERVE_FE_COLD
+static WfSplLiteral wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len)
+{
+    const uint8_t quote = src[p];
+    WfSplLiteral lit = { .end = wf_spl_skip(src, p + 1u, len), .last = p, .cut = false, .open = true };
+    // The digits the last escape may still take, and whether they are octal.
+    uint32_t digits = 0u;
+    bool octal = false;
+    while (lit.open && lit.end < len && src[lit.end] != '\n')
+    {
+        const uint8_t ch = src[lit.end];
+        const bool digit = digits != 0u && (octal ? (ch >= '0' && ch <= '7') : wf_hex_lut[ch] != 0u);
+        lit.cut = lit.cut || (digit && lit.end != lit.last + 1u);
+        digits = digit ? digits - 1u : 0u;
+        lit.last = lit.end;
+        lit.end = wf_spl_skip(src, lit.end + 1u, len);
+        if (ch == '\\' && lit.end < len && src[lit.end] != '\n')
+        {
+            lit.cut = lit.cut || lit.end != lit.last + 1u;
+            lit.last = lit.end;
+            const uint8_t e = src[lit.last];
+            octal = e >= '0' && e <= '7';
+            digits = octal ? 2u : (e == 'x' ? UINT32_MAX : (e == 'u' ? 4u : (e == 'U' ? 8u : 0u)));
+            lit.end = wf_spl_skip(src, lit.end + 1u, len);
+        }
+        else if (ch == quote)
+        {
+            lit.open = false;
+        }
+    }
+    return lit;
 }
 
 static inline __attribute__((always_inline)) uint64_t wf_escaped_mask_fast(uint64_t bs, uint64_t* io_prev_esc)
@@ -1715,30 +1767,8 @@ static uint64_t wf_warp_directive_line(const uint8_t* src, uint64_t pos, uint64_
                 const uint64_t qcr = (uint64_t)_mm512_cmpeq_epi8_mask(qv, vcr);
                 if (BUSTER_UNLIKELY(qcr != 0u && qbs != 0u))
                 {
-                    if (prev_esc != 0u && q < len)
-                    {
-                        q += (src[q] == '\r' && q + 1u < len && src[q + 1u] == '\n') ? 2u : 1u;
-                    }
-                    // Rare CRLF line splice inside directive string: exact scalar fallback.
-                    while (q < len)
-                    {
-                        const uint8_t qc = src[q];
-                        if (qc == '\\' && q + 1u < len)
-                        {
-                            q += (src[q + 1u] == '\r' && q + 2u < len && src[q + 2u] == '\n') ? 3u : 2u;
-                            continue;
-                        }
-                        if (qc == c)
-                        {
-                            q += 1u;
-                            break;
-                        }
-                        if (qc == '\n')
-                        {
-                            break;
-                        }
-                        q += 1u;
-                    }
+                    // Rare CRLF line splice inside directive string: read it again through its splices.
+                    q = wf_spl_literal(src, p, len).end;
                     break;
                 }
                 uint64_t stop;
@@ -1761,6 +1791,11 @@ static uint64_t wf_warp_directive_line(const uint8_t* src, uint64_t pos, uint64_
                         break;
                     }
                     q = (src[sp] == c) ? (sp + 1u) : sp;
+                    if (BUSTER_UNLIKELY(src[sp] != c && wf_newline_escaped(src, 0u, sp + 1u)))
+                    {
+                        // An escape's backslash stands before the splice (#5775): `\\` LF doesn't end the line.
+                        q = wf_spl_literal(src, p, len).end;
+                    }
                     break;
                 }
                 q += 64u;
@@ -2019,33 +2054,6 @@ static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, 
     return found != 0u;
 }
 
-// Scans a character constant or string literal whose quote is at p, reading through splices; returns the position
-// after its closing quote (or of the line's end) and sets *out_last to its last byte.
-static uint64_t wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len, uint64_t* out_last)
-{
-    const uint8_t quote = src[p];
-    uint64_t last = p;
-    uint64_t q = wf_spl_skip(src, p + 1u, len);
-    bool open = true;
-    while (open && q < len && src[q] != '\n')
-    {
-        const uint8_t ch = src[q];
-        last = q;
-        q = wf_spl_skip(src, q + 1u, len);
-        if (ch == '\\' && q < len && src[q] != '\n')
-        {
-            last = q;
-            q = wf_spl_skip(src, q + 1u, len);
-        }
-        else if (ch == quote)
-        {
-            open = false;
-        }
-    }
-    *out_last = last;
-    return q;
-}
-
 // Skips what phases 2 and 3 leave between a directive's '#' and its name: horizontal whitespace (including form feed
 // and vertical tab), splices and block comments (whose newlines phase 3 replaces with a space). Stops at a name, a
 // line comment's '/', a newline or the end; *out_unclosed says whether it stopped at EOF inside a block comment.
@@ -2124,10 +2132,13 @@ static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t l
 // Rewrites the logical line from `start` so that no splice is left inside a token: each moves to the end of the token
 // it cuts. `start` is a token boundary in text the lexer reads as code, or a directive's '#' when `directive`: a
 // splice between the '#' and the name's end then moves in front of the '#', which stays first on its logical line and
-// leaves every directive handler an unbroken `#name`, and an #include's header name is one token. A splice inside a string
-// literal stays (wf_scan_string deletes it), but a prefixed literal is one token with its prefix: its splices move
-// past its closing quote, so that the lexer reads the prefix and a short literal in one 64-byte block. A splice that ends a // comment's line or sits in a comment stays; one inside `//`, `/*` or `*/` moves past
-// it. Returns whether any splice moved. Scalar: it runs only on a line where a splice joins, and no corpus has one.
+// leaves every directive handler an unbroken `#name`, and an #include's header name is one token. A splice inside a
+// string literal stays (wf_unescape_str_cold deletes it) unless one of the literal's splices cuts an escape (#5775),
+// which the literal's readers would decode wrong: then all of them move past its closing quote. A prefixed literal here
+// is one token with its prefix: its splices always move past its closing quote, so that the lexer reads the prefix and a
+// short literal in one 64-byte block. A splice that ends a // comment's line or sits in a comment stays; one inside
+// `//`, `/*` or `*/` moves past it. Returns whether any splice moved. Scalar: it runs only on a line where a splice
+// joins or cuts an escape, and no corpus has one.
 BUSTER_WF_PRESERVE_FE_COLD
 static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive)
 {
@@ -2255,7 +2266,9 @@ static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive
             const bool prefix = (n == 1u && (c0 == 'L' || c0 == 'u' || c0 == 'U')) || (n == 2u && c0 == 'u' && c1 == '8');
             if (prefix && p < len && (src[p] == '\'' || src[p] == '"'))
             {
-                p = wf_spl_literal(src, p, len, &last);
+                const WfSplLiteral lit = wf_spl_literal(src, p, len);
+                p = lit.end;
+                last = lit.last;
             }
             else if (p < len && src[p] == '(')
             {
@@ -2266,12 +2279,20 @@ static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive
         }
         else if (c == '\'')
         {
-            p = wf_spl_literal(src, p, len, &last);
-            pe = last + 1u;
+            const WfSplLiteral lit = wf_spl_literal(src, p, len);
+            p = lit.end;
+            pe = lit.last + 1u;
         }
         else if (c == '"')
         {
-            p = wf_spl_literal(src, p, len, &last);
+            const WfSplLiteral lit = wf_spl_literal(src, p, len);
+            p = lit.end;
+            pe = lit.cut ? lit.last + 1u : 0u;
+            if (lit.open && !directive)
+            {
+                // `"p\\` LF `\"q"` closes at the quote after its second backslash and opens another at the last (#5775).
+                wf_fail_cold(eng, "missing terminating '\"' character");
+            }
         }
         else
         {
@@ -5056,37 +5077,48 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     return pos;
 }
 
-static inline uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t len)
+// The offset past the closing quote of the string literal whose opening quote is at src[pos], or len. For source whose
+// splices are still in it, *out_nl says whether a newline stands before that quote: a splice, which may cut an escape
+// (#5775, wf_splice_string_cold), or a string left open.
+static inline uint64_t wf_scan_string_src(const uint8_t* src, uint64_t pos, uint64_t len, bool* out_nl)
 {
     const __m512i vq = _mm512_set1_epi8('"');
     const __m512i vbs = _mm512_set1_epi8('\\');
+    const __m512i vnl = _mm512_set1_epi8('\n');
     uint64_t p = pos + 1u;
     uint64_t prev_esc = 0u;
+    uint64_t newlines = 0u;
     uint64_t result = len;
-    while (p < len)
+    bool open = true;
+    while (open && p < len)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(src + p));
-        const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, vq);
         const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, vbs);
-        uint64_t unesc_q;
-        if (BUSTER_LIKELY((bm | prev_esc) == 0u))
-        {
-            unesc_q = qm;
-        }
-        else
+        uint64_t quotes = (uint64_t)_mm512_cmpeq_epi8_mask(v, vq);
+        uint64_t nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, vnl);
+        if ((bm | prev_esc) != 0u)
         {
             const uint64_t esc = wf_escaped_mask_fast(bm, &prev_esc);
-            unesc_q = qm & ~esc;
+            quotes &= ~esc;
         }
-        if (unesc_q != 0u)
+        if (quotes != 0u)
         {
-            const uint64_t end = p + (uint64_t)__builtin_ctzll(unesc_q) + 1u;
+            const uint64_t end = p + (uint64_t)_tzcnt_u64(quotes) + 1u;
             result = end < len ? end : len;
-            break;
+            nl &= _blsi_u64(quotes) - 1u;
+            open = false;
         }
+        newlines |= nl;
         p += 64u;
     }
+    *out_nl = newlines != 0u;
     return result;
+}
+
+static inline uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t len)
+{
+    bool newline = false;
+    return wf_scan_string_src(src, pos, len, &newline);
 }
 
 static inline uint32_t wf_punct_tok_len(uint8_t k)
@@ -5571,6 +5603,15 @@ static bool wf_splice_char_cold(WfEngine* eng, uint64_t pos, uint64_t end)
     return memchr(eng->src + pos, '\n', end - pos) != NULL && wf_splice_rewrite_cold(eng, pos, false);
 }
 
+// A string literal at pos with a newline in it (wf_scan_string_src): whether a splice cut one of its escapes (#5775) and
+// the rewrite moved its splices past its closing quote, so that every later stage, which reads the literal's text from
+// the source, decodes its escapes as phase 5 does.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_splice_string_cold(WfEngine* eng, uint64_t pos)
+{
+    return wf_spl_literal(eng->src, pos, (uint64_t)eng->cur_src_end).cut && wf_splice_rewrite_cold(eng, pos, false);
+}
+
 // The character constant just emitted as the tile's last token, of a negative value ('\377', #5419): a plain one
 // becomes an int WF_TOK_INT64, since an INT token's value is below 2^31.
 BUSTER_WF_PRESERVE_FE_COLD
@@ -5737,7 +5778,12 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
     }
     else if (c0 == '"')
     {
-        const uint64_t end = wf_scan_string(src, pos, len);
+        bool newline = false;
+        uint64_t end = wf_scan_string_src(src, pos, len, &newline);
+        if (BUSTER_UNLIKELY(newline) && wf_splice_string_cold(eng, pos))
+        {
+            end = wf_scan_string(src, pos, len);
+        }
         const uint32_t idx = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
         tile->kind[idx] = WF_TOK_STR;
         const uint64_t slen = end - pos;

@@ -2,7 +2,7 @@
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
-# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_token.c (LF and CRLF), t1l_pp.c and
+# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_token.c (LF and CRLF), t1l_pp.c and
 # hide_chain.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
 # functions nothing names are left out, and its two `used` functions must be in the object. elide.c is checked at
 # every tile target too, and each case of elide_refuse.c must be refused within 10 seconds with clang's diagnostic, as
@@ -134,6 +134,8 @@
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
 # array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
 # out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
+# splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
+# bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
 # The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
 # exit status and global symbols with clang's and gcc's, LF and CRLF.
 # lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
@@ -358,6 +360,8 @@ scalar_excess
 spell_batch
 splice_skip
 splice_skip_crlf
+splice_escape
+splice_escape_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -452,6 +456,8 @@ scalar_excess
 spell_batch
 splice_skip
 splice_skip_crlf
+splice_escape
+splice_escape_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -782,6 +788,17 @@ if command -v gcc > /dev/null 2>&1 && command -v nm > /dev/null 2>&1; then
     splice_check negative_unterminated_comment 'int good;\n#/* unterminated\n'
     splice_check negative_unterminated_comment_eof 'int good;\n#/* unterminated'
     splice_check negative_unterminated_comment_splice 'int good;\n#\\\n/* unterminated\n'
+    # #5775: a splice right after an escape's backslash. The macro body lost the rest of its file with exit 0. The
+    # escaped backslash and quote in the refusals close the string early, so that its last quote opens another.
+    splice_check escape_define '#define S "a\\\\\nb"\nint before = 1;\nint main(void) { return 0; }\nint after = 2;\n'
+    splice_check escape_define_quote '#define S "p\\\\\n"q" /* " */\nint before = 1;\nint after = 2;\n'
+    splice_check escape_define_char "#define C '\\\\\\\\\\nn'\\nint before = C;\\nint after = 2;\\n"
+    splice_check escape_line '#line 7 "a\\\\\nb"\nint after = 2;\n'
+    splice_check escape_skipped '#if 0\n"a\\\\\n#endif\n#define S "p\\\\\n"q"\n#endif\nint after;\n'
+    splice_check escape_refused 'const char s[] = "p\\\\\n\\"q";\nint after = 2;\n'
+    splice_check escape_refused_later 'const char s[] = "p\\\\\n\\"q"; const char t[] = "x";\nint after = 2;\n'
+    splice_check escape_refused_wide 'const int s[] = L"p\\\\\n\\"q";\nint after = 2;\n'
+    splice_check escape_refused_open 'const char s[] = "p\\\\\nq;\nconst char t[] = "x";\n'
 fi
 if command -v nm > /dev/null 2>&1; then
     for kept in un_b_kept un_b_kept_decl un_b_inh_live un_b_inh_ext_live; do

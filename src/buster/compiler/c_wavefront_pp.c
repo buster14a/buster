@@ -11631,7 +11631,10 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         }
                                         if (lc == '"')
                                         {
-                                            p = (uint32_t)wf_scan_string(src, (uint64_t)hpos, (uint64_t)end);
+                                            bool newline = false;
+                                            p = (uint32_t)wf_scan_string_src(src, (uint64_t)hpos, (uint64_t)end, &newline);
+                                            // A splice may cut one of its escapes (#5775): read it through its splices.
+                                            p = BUSTER_UNLIKELY(newline) ? (uint32_t)wf_spl_literal(src, (uint64_t)hpos, (uint64_t)end).end : p;
                                             jumped = true;
                                             break;
                                         }
@@ -11640,26 +11643,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             remaining = UINT64_MAX << (b + 3u);
                                             continue;
                                         }
-                                        uint32_t qp = hpos + 1u;
-                                        while (qp < end)
-                                        {
-                                            if (src[qp] == '\\' && qp + 1u < end)
-                                            {
-                                                qp += 2u;
-                                                continue;
-                                            }
-                                            if (src[qp] == '\'')
-                                            {
-                                                qp += 1u;
-                                                break;
-                                            }
-                                            if (src[qp] == '\n')
-                                            {
-                                                break;
-                                            }
-                                            qp += 1u;
-                                        }
-                                        p = qp;
+                                        p = (uint32_t)wf_spl_literal(src, (uint64_t)hpos, (uint64_t)end).end;
                                         jumped = true;
                                         break;
                                     }
@@ -11765,26 +11749,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     }
                                     if (c == '"' || c == '\'')
                                     {
-                                        const uint8_t q = c;
-                                        p += 1u;
-                                        while (p < end)
-                                        {
-                                            if (src[p] == '\\' && p + 1u < end)
-                                            {
-                                                p += 2u;
-                                                continue;
-                                            }
-                                            if (src[p] == q)
-                                            {
-                                                p += 1u;
-                                                break;
-                                            }
-                                            if (src[p] == '\n')
-                                            {
-                                                break;
-                                            }
-                                            p += 1u;
-                                        }
+                                        p = (uint32_t)wf_spl_literal(src, (uint64_t)p, (uint64_t)end).end;
                                         continue;
                                     }
                                     if (c == '%' && p + 1u < end && src[p + 1u] == ':')
@@ -17159,7 +17124,8 @@ static inline uint8_t wf_pp_space_flag_at(
     }
     else if (pk == WF_TOK_STR && prev_pos >= eng->cur_src_start && prev_pos < eng->cur_src_end)
     {
-        prev_len = (uint32_t)(wf_scan_string(eng->src, prev_pos, eng->cur_src_end) - prev_pos);
+        // Past the splices behind the literal, which join it to what follows them and may have moved there (#5775).
+        prev_len = (uint32_t)(wf_spl_skip(eng->src, wf_scan_string(eng->src, prev_pos, eng->cur_src_end), eng->cur_src_end) - prev_pos);
         prev_off = prev_len != 0u && prev_pos + prev_len < eng->cur_src_end;
     }
     uint8_t res = BUSTER_WF_PP_SPACE;
@@ -17212,7 +17178,7 @@ static uint8_t wf_pp_str_space_flag_cold(const WfEngine* eng, const uint8_t* kin
         }
         else if (pk == WF_TOK_STR && datas[ti - 1u] >= eng->cur_src_start && datas[ti - 1u] < eng->cur_src_end)
         {
-            prev_len = (uint32_t)(wf_scan_string(eng->src, datas[ti - 1u], eng->cur_src_end) - datas[ti - 1u]);
+            prev_len = (uint32_t)(wf_spl_skip(eng->src, wf_scan_string(eng->src, datas[ti - 1u], eng->cur_src_end), eng->cur_src_end) - datas[ti - 1u]);
             prev_off = prev_len != 0u && datas[ti - 1u] + prev_len < eng->cur_src_end;
         }
         if (cur_off && prev_off)
