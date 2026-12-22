@@ -2242,7 +2242,8 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
   definitions or a variadic call's missing fixed arguments on its own path.
 - **Statements and types**: an expression statement or a local initializer whose expression ends before its `;`
   (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
-  `_Alignof` of one (`wf_sizeof_incomplete_check_cold`).
+  `_Alignof` of one (`wf_sizeof_incomplete_check_cold`); a function definition at block scope, prototype or old-style
+  (`wf_local_fn_def_check_cold`, #5858): GNU C's nested functions aren't supported.
 
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
