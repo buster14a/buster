@@ -276,6 +276,8 @@ struct WfVlUnit
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
 // `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
+// label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
 // stmt_expr_goto.c jumps out of statement expressions with values live around them (#6051), in loops, and prints how far the
 // stack pointer has moved; at every tile target too. The computed gotos that the engine cannot tell apart are refused below.
 // stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
@@ -404,6 +406,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "call_abi", true },
     { "call_conversion", true },
     { "callee_save", true },
+    { "case_conditional", true },
     { "case_range", false },
     { "complex", true },
     { "const_fold", true },

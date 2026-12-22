@@ -3185,6 +3185,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
 
         uint32_t push_op = 0u;
         bool is_tern_colon = false;
+        bool is_elvis = false;
         // `2["abc"]` is `"abc"[2]` (C17 6.5.2.1p2): the subscript takes the value of the primary expression before it.
         uint32_t idx_str_s = 0u;
         uint32_t idx_str_e = 0u;
@@ -3201,8 +3202,10 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
             }
             else if (nk == WF_TOK_QUESTION)
             {
-                push_op = (depth << 20) | (3u << 16) | UINT32_C(0x8000) | ((uint32_t)WF_TOK_QUESTION << 9);
-                p += 1u;
+                // GNU C's `c ?: b` is `c ? c : b`: c is pushed twice, and the operator is the one its `:` would be.
+                is_elvis = p + 1u < limit && kinds[p + 1u] == WF_TOK_COLON;
+                push_op = (depth << 20) | (3u << 16) | UINT32_C(0x8000) | ((uint32_t)(is_elvis ? WF_TOK_COLON : WF_TOK_QUESTION) << 9);
+                p += is_elvis ? 2u : 1u;
             }
             else if (nk == WF_TOK_COLON)
             {
@@ -3441,7 +3444,7 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
             }
             continue;
         }
-        if (vsp < 32u)
+        for (uint32_t copies = is_elvis ? 2u : 1u; copies > 0u && vsp < 32u; copies -= 1u)
         {
             tstack[vsp] = (uint8_t)vty;
             vstack[vsp++] = vtop;

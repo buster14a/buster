@@ -2386,33 +2386,18 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         int64_t clast = 0;
         if (k == WF_TOK_KW_CASE)
         {
-            uint32_t col = p;
-            uint32_t pd = 0u;
-            while (col < body_end && !(kinds[col] == WF_TOK_COLON && pd == 0u))
-            {
-                if (kinds[col] == WF_TOK_LPAREN)
-                {
-                    pd += 1u;
-                }
-                else if (kinds[col] == WF_TOK_RPAREN && pd > 0u)
-                {
-                    pd -= 1u;
-                }
-                col += 1u;
-            }
-            uint32_t ep = p;
-            cval = wf_eval_const_expr_cold(eng, p, col, &ep);
+            // The value ends at the label's `:`, which only its reader can tell from one of a `?:` in it (#6079).
+            cval = wf_eval_const_expr_cold(eng, p, body_end, &p);
             clast = cval;
-            if (ep + 3u < col && kinds[ep] == WF_TOK_DOT && kinds[ep + 1u] == WF_TOK_DOT && kinds[ep + 2u] == WF_TOK_DOT)
+            if (p + 3u < body_end && kinds[p] == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT)
             {
                 // GNU C's `case 1 ... 4:`, one case for each value; an empty range has none.
-                clast = wf_eval_const_expr_cold(eng, ep + 3u, col, &ep);
+                clast = wf_eval_const_expr_cold(eng, p + 3u, body_end, &p);
             }
-            if (ep != col)
+            if (p >= body_end || kinds[p] != WF_TOK_COLON)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a case label B1 can't read");
             }
-            p = col;
         }
         if (p < body_end && kinds[p] == WF_TOK_COLON)
         {
