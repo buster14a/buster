@@ -2540,6 +2540,68 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
     }
 }
 
+// The symbol an `alias` object names (#5855), through other aliases if its target is one. 0, with the compile failed,
+// where clang refuses the alias or an access through it would address the wrong thing: a target this unit does not
+// define, a cycle, a function, a thread-local target of an ordinary object or the reverse, a target renamed by an asm
+// label (the attribute gives the assembler name), and a name that has a definition of its own.
+BUSTER_WF_COLD
+static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
+{
+    const uint32_t asym = eng->ident_sym_idx[al->alias_id];
+    uint32_t target_id = al->target_id;
+    uint32_t tsym = 0u;
+    bool renamed = false;
+    // Each step follows one alias, so a chain longer than the table is a cycle.
+    for (uint32_t step = 0u; step <= eng->sym_alias_count && tsym == 0u && target_id != 0u; step += 1u)
+    {
+        const uint32_t aoff = eng->ident_asm_off[target_id];
+        if (aoff != 0u)
+        {
+            const char* const label = (const char*)eng->str_pool + aoff;
+            const uint32_t len = eng->ident_str_len[target_id];
+            renamed = renamed || strlen(label) != len || memcmp(label, wf_ident_ptr(eng, target_id), len) != 0;
+        }
+        const uint32_t si = eng->ident_sym_idx[target_id];
+        if (si != 0u && si < eng->sym_count && eng->syms[si].shndx != SHN_UNDEF)
+        {
+            tsym = si;
+        }
+        else
+        {
+            uint32_t next_id = 0u;
+            for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
+            {
+                next_id = eng->sym_aliases[i].alias_id == target_id ? eng->sym_aliases[i].target_id : next_id;
+            }
+            target_id = next_id;
+        }
+    }
+    const uint8_t type = tsym != 0u ? wf_sym_type(&eng->syms[tsym]) : (uint8_t)STT_NOTYPE;
+    const char* why = NULL;
+    if (asym != 0u && asym < eng->sym_count && eng->syms[asym].shndx != SHN_UNDEF)
+    {
+        why = " has the alias attribute and a definition";
+    }
+    else if (tsym == 0u || renamed)
+    {
+        why = " has the alias attribute, whose target is not defined in this unit under that name";
+    }
+    else if (type != STT_OBJECT && type != STT_TLS)
+    {
+        why = " is an object whose alias attribute names a function";
+    }
+    else if ((type == STT_TLS) != (al->kind == BUSTER_WF_ALIAS_TLS))
+    {
+        why = " and the target of its alias attribute are not both thread-local";
+    }
+    if (why != NULL)
+    {
+        wf_fail_ident_cold(eng, al->alias_id, why);
+        tsym = 0u;
+    }
+    return tsym;
+}
+
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
@@ -2572,7 +2634,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             const WfSymAlias al = eng->sym_aliases[ai];
             osabi = al.is_ifunc != 0u ? (uint8_t)ELFOSABI_GNU : osabi;
-            const uint32_t tsym = eng->ident_sym_idx[al.target_id];
+            const uint32_t tsym = al.kind != BUSTER_WF_ALIAS_FUNC ? wf_object_alias_target_cold(eng, &al)
+                                                                : eng->ident_sym_idx[al.target_id];
             if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF)
             {
                 if (BUSTER_UNLIKELY(al.is_ifunc != 0u))
