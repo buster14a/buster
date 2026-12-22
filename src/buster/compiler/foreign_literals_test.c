@@ -669,6 +669,17 @@ static uint32_t foreign_literals_test_entries_count(String8 file, const Elf64_Sh
     return count;
 }
 
+// Whether the bytes of a section of entries every `stride` bytes are zero from `length` bytes into each.
+static bool foreign_literals_test_entries_gaps(String8 file, const Elf64_Shdr* section, uint32_t length, uint32_t stride)
+{
+    bool valid = section != 0;
+    for (uint64_t at = 0; valid && at < section->sh_size; at += 1)
+    {
+        valid = at % stride < length || file.pointer[section->sh_offset + at] == 0;
+    }
+    return valid;
+}
+
 // Whether each address in .debug_info is entry 1, and all of them one address.
 static bool foreign_literals_test_entries_debug(String8 file, const ExecutableTestImage* image, const ForeignLiteralsTestEntries* row)
 {
@@ -763,6 +774,7 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
                 const uint64_t distinct = 4504 + (stride > length ? 1 : 0);
                 const uint64_t bytes = ((distinct - 1) * stride + length + row->alignment - 1) / row->alignment * row->alignment;
                 foreign_test_expect(tally, kept || (data != 0 && all != 0 && all->sh_size > data->sh_size && data->sh_size == bytes), "the pool has each entry once", name);
+                foreign_test_expect(tally, kept || foreign_literals_test_entries_gaps(merged, data, length, stride), "zeros fill the pool from an entry to the next", name);
                 const Elf64_Shdr* named = executable_test_section(&before, "tagged");
                 const Elf64_Shdr* still_named = executable_test_section(&image, "tagged");
                 foreign_test_expect(tally, !kept || collected || (named != 0 && still_named != 0 && named->sh_size == still_named->sh_size), "a section with a name of its own is whole", name);
