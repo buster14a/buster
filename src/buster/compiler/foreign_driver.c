@@ -2239,34 +2239,26 @@ struct ForeignDriverWarning
     bool printed;
 };
 
-// Sets in `marked` the bit of each symbol whose name is a tied warning's (`count` of them), 16 symbols at a time: a gather
-// of their names' lengths against the warnings', then the bytes of the few that are as long. The first and the last marked
-// go in *lowest and *highest, or 0, which is no symbol.
-static void foreign_driver_warned_symbols(const Link* link, ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked, SymbolId* lowest, SymbolId* highest)
+// Sets in `marked` the bit of the symbol that each tied warning (`count` of them) names, which the resolution's table has:
+// a warning is a global name's, as GNU ld's is. The first and the last marked go in *lowest and *highest, or 0, which is
+// no symbol.
+static void foreign_driver_warned_symbols(const Foreign* foreign, const ForeignLink* converted, ForeignDriverWarning* warnings, uint32_t count, uint32_t* marked, SymbolId* lowest,
+                                          SymbolId* highest)
 {
     *lowest = 0;
     *highest = 0;
-    const uint32_t symbol_count = link->symbols.count;
-    memset(marked, 0, ((uint64_t)symbol_count + 31) / 32 * sizeof(*marked));
-    for (SymbolId first = 0; first < symbol_count; first += 16)
+    memset(marked, 0, ((uint64_t)converted->link.symbols.count + 31) / 32 * sizeof(*marked));
+    for (uint32_t w = 0; w < count; w += 1)
     {
-        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, symbol_count - first < 16 ? symbol_count - first : 16);
-        const __m512i names = _mm512_maskz_loadu_epi32(lanes, link->symbols.name + first);
-        const __mmask16 named = _mm512_test_epi32_mask(names, names);
-        const __m512i lengths = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), named, names, (const void*)link->names.length, sizeof(uint32_t));
-        for (uint32_t w = 0; w < count; w += 1)
+        const uint32_t length = warnings[w].symbol_length;
+        const uint32_t name = length != 0 ? foreign_find_name(foreign, warnings[w].symbol, length, link_hash(warnings[w].symbol, length)) : 0;
+        const SymbolId symbol = name != 0 ? converted->names[name - 1] : 0;
+        if (symbol != 0)
         {
-            const uint32_t length = warnings[w].symbol_length;
-            uint32_t same = length != 0 ? _mm512_mask_cmpeq_epi32_mask(named, lengths, _mm512_set1_epi32((int)length)) : 0;
-            for (; same != 0; same &= same - 1)
-            {
-                const SymbolId symbol = first + (SymbolId)__builtin_ctz(same);
-                const bool equal = memcmp(warnings[w].symbol, link->names.bytes[link->symbols.name[symbol]], length) == 0;
-                marked[symbol / 32] |= (uint32_t)equal << (symbol % 32);
-                warnings[w].found = warnings[w].found || equal;
-                *lowest = equal && *lowest == 0 ? symbol : *lowest;
-                *highest = equal && symbol > *highest ? symbol : *highest;
-            }
+            warnings[w].found = true;
+            marked[symbol / 32] |= 1u << (symbol % 32);
+            *lowest = *lowest == 0 || symbol < *lowest ? symbol : *lowest;
+            *highest = symbol > *highest ? symbol : *highest;
         }
     }
 }
@@ -2366,7 +2358,7 @@ static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* c
         SymbolId highest = 0;
         if (marked != 0)
         {
-            foreign_driver_warned_symbols(link, warnings, at, marked, &lowest, &highest);
+            foreign_driver_warned_symbols(foreign, converted, warnings, at, marked, &lowest, &highest);
         }
         // The search ends with the last warning that a reference can print, not with the last fixup.
         uint32_t waiting = 0;
