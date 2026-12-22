@@ -4593,6 +4593,7 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
             }
             if (kinds[p] == WF_TOK_IDENT && (cur_ty & BUSTER_WF_TY_STRUCT) != 0u)
             {
+                wf_expect(eng, kinds[p - 1u] == WF_TOK_COMMA || kinds[p - 1u] == WF_TOK_DOT, p);
                 const uint32_t sid = (cur_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 const WfVal mf = wf_member_lookup(eng, sid, datas[p++]);
                 total_off += (int64_t)wf_val_disp(mf);
@@ -4612,6 +4613,7 @@ static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, 
                 cur_ty = elem_ty;
                 continue;
             }
+            wf_expect(eng, false, p);
             p += 1u;
         }
         p = end_p < limit ? end_p + 1u : limit;

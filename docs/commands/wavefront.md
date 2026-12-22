@@ -11,7 +11,8 @@ evaluation and lowering, and proves which three dependences stay ordered. It is 
 
 [A correctness architecture](../correctness-architecture.md) classifies every transformation of the compiler and the
 linker as checked while compiling (by a certificate) or qualified offline (enumerated tables, differential, generated
-and metamorphic tests, self-hosting), with the price of each inline check. It is a design; nothing in it is built.
+and metamorphic tests, self-hosting), with the price of each inline check. It is a design; its refusal of skipped tokens
+is built ([below](#tokens-that-no-reader-consumes-5836)).
 
 [A data-parallel preprocessor](../preprocessor-digest-spine.md) splits directive processing into file digests with no
 order and one ordered step per directive event, with the exact rules for macro semantics, locations and diagnostics
@@ -2925,6 +2926,56 @@ outside initializers, and argument counts of `f()`/`f(void)` declarations.
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+
+## Tokens that no reader consumes (#5836)
+
+The lowerer has many readers, and one that met a token it did not expect used to step over it: `return 0 1;`,
+`int a[2] = { 1 2 };`, `int float x;` and `if (a;)` compiled, and so did valid code that a reader could not read, with a
+part missing. Counting the arms that step (the C3 census) can't finish, because each new reader can add one. Three checks
+hold whichever reader it is. Each fails the compile with a message such as `line 3: unexpected '1' after '0'`: the line
+is the unit's own, and is left out where the token comes from a header or a macro's body.
+
+- **Pairs** (`c_wavefront_token_pairs.c`). `wf_structure_tile` reads every token of the unit, 64 at a time, before any
+  reader does. There it refuses two neighbours that no C program holds (a constant after a constant, a `;` after a `*`,
+  `float` after `int`), and `name name` after a token that starts no declaration (`int a b`). A token has one of 32
+  classes as the left neighbour and one of 27 as the right; `BUSTER_WF_PAIR_LEFTS` lists, by left class, the right ones
+  that never follow, and one `vpermi2b` looks the two up together. So the body of a function that is never emitted is
+  held to them too. The table must accept every valid program, GNU extensions included. A pair that is valid anywhere
+  is not in it, except for an attribute's list, whose empty items `wf_pair_loose_cold` lets pass.
+- **Ends.** Each reader's end is checked by the one that called it: an expression slice is read to its end, an operand
+  exists, a statement ends at its `;`, an item of a declarator, member or enumerator list starts after a `,`
+  (`wf_expect_item`), an initializer's element after a `,`, a `{` or its designator (`wf_expect_init_item`), and a
+  file-scope declaration after the last one's `;` or `}`. C3's 16 `refuse` arms now fail.
+- **Bodies.** A function's body is read to its `}`, every block closes at its own `}` (`wf_expect_block_end`), and after
+  the readers outside the body's loop the next statement must be able to start (`wf_stmt_can_start`). The trace build asks
+  that before every statement. `buster-wf --test` plants a silent `p += 1` there, before each statement and `}` of a unit
+  in turn, and each of the 45 compiles must fail (`wf_test_seed_skip`).
+
+Refusing what a reader could not read showed valid programs that had been compiled wrongly. They now compile:
+parenthesized declarators of members, locals and typedefs ([#5835](https://github.com/buster14a/buster/issues/5835):
+musl's `typedef ssize_t (cookie_read_function_t)(void *, char *, size_t);` made `size_t` signed), a typedef of an array of
+function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vectors clang's `<emmintrin.h>` names, are
+bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported
+([#6028](https://github.com/buster14a/buster/issues/6028)).
+
+What is never read is held to the pairs alone: the body of a struct that nothing lays out, the parameter list of a
+`static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select.
+Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
+are read only for the attributes that change the object.
+
+- **Fixtures:** `tests/wavefront/diag/tokens-bad.txt` has 275 invalid one-line units, each refused by clang and gcc, and
+  `tokens-ok.txt` 106 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the declarators'
+  values with clang's.
+- **Cost** on the 9700X against `47ced26bf`: 0.49% more user instructions on `sqlite3.c`, 0.39% on `shell.c`, 0.53% on
+  Lua, 0.61% on musl and 0.09% on a hello. Mispredicts are level, but for 0.7% more on Lua. Wall time by `wf_bench
+  --pair --copies 4` over the standard eight pads averages 1.003 on `sqlite3.c` and `shell.c` and 1.004 on Lua and
+  musl; at the shipping layout it is 1.007, 1.003, 1.003 and 1.002. One cell of the 32 is over 1%, musl's at pad 1056:
+  1.011, and 1.014 to 1.015 with three times the rounds. Base is 0.65% faster there than its own mean, and head is at
+  its own
+  ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5836-skipped-tokens-2026-12-22)).
+- **Kept out of the hot functions.** `wf_eval_expr` has no refusal of its own: a call there, which valid code never
+  makes, costs 0.08-0.25% in register allocation, so a token that starts no operand goes to the rare atom's reader.
+  Asking before every statement in the production build would cost another 0.28% of `sqlite3.c`'s instructions.
 
 ## Where a `#` starts a directive (#5912)
 

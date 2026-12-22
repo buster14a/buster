@@ -1386,8 +1386,8 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "too_few_sig", "too few arguments to function call", "int f(double, int);\nint main(void) { return f(1.0); }" },
     { "too_few_stack", "too few arguments to function call", "int f(int, int, int, int, int, int, int, int);\nint main(void) { return f(1, 2, 3, 4, 5, 6, 7); }" },
     { "call_count_ok", NULL, "int printf(const char *, ...);\nint f(int, int);\nint g();\nint main(void) { return printf(\"%d\", 1) + f(1, 2) + g(1, 2); }" },
-    { "missing_semi", "expected ';' after an expression", "int main(void) { int x = 1 return x; }" },
-    { "missing_semi_stmt", "expected ';' after an expression", "int g(int);\nint main(void) { int x = 0; x = 1 g(2); return x; }" },
+    { "missing_semi", "unexpected 'return' after '1'", "int main(void) { int x = 1 return x; }" },
+    { "missing_semi_stmt", "expected ';' after an expression", "int g(int);\nint main(void) { int x = 0; x = g(1) g(2); return x; }" },
     { "nested_cast_ok", NULL, "void *s(void *h, const char *z) { return h ? (void *)z : 0; }\nvoid (*get(void *p, const char *z))(void) { void (*(*x)(void *, const char *))(void); x = (void (*(*)(void *, const char *))(void))s; return (*x)(p, z); }" },
     { "addr_bitfield", "the address of a bit-field cannot be taken", "struct s { int a : 3; };\nint main(void) { struct s v = { 1 }; int *p = &v.a; return p != 0; }" },
     { "incomplete_obj", "a variable has an incomplete struct or union type", "struct t;\nint main(void) { struct t v; return 0; }" },
@@ -1452,6 +1452,110 @@ static void wf_fx_required(WfFx* fx, const char* level)
            BUSTER_WF_FX_COUNT(wf_fx_diagnostics) - refused);
 }
 
+// Tokens that a reader could step over (#5836): each unit of tests/wavefront/diag/tokens-bad.txt, a line of NAME|UNIT with \n
+// for a newline, must be refused with exit 1, a message and no object, and each of tokens-ok.txt, its valid neighbours, must
+// compile. clang must judge each the same way. One process a CPU takes every CPU-th unit.
+static uint32_t wf_fx_tokens_worker(WfFx* fx, char* text, bool valid, uint32_t worker, uint32_t workers)
+{
+    uint32_t units = 0u;
+    char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, fx->log, "tokens-%u.txt", worker);
+    wf_fx_out(fx, src, "tokens-%u.c", worker);
+    wf_fx_out(fx, obj, "tokens-%u.o", worker);
+    char* rest = NULL;
+    for (char* line = strtok_r(text, "\n", &rest); line != NULL; line = strtok_r(NULL, "\n", &rest))
+    {
+        char* const unit = line[0] != '#' ? strchr(line, '|') : NULL;
+        if (unit != NULL && units++ % workers == worker)
+        {
+            size_t n = 0u;
+            for (const char* c = unit + 1; *c != '\0'; c += 1)
+            {
+                const bool newline = c[0] == '\\' && c[1] == 'n';
+                unit[n++] = newline ? '\n' : *c;
+                c += newline ? 1 : 0;
+            }
+            unit[n] = '\n';
+            unit[n + 1u] = '\0'; // the bar's byte is the newline's room
+            (void)unlink(obj);
+            wf_fx_need(fx, wf_write_text(src, unit) ? 0 : 1, "writing a unit");
+            const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", obj);
+            if (valid ? rc != 0 : (rc != 1 || wf_path_exists(obj) || !wf_fx_log_line(fx, "failed (", "): ")))
+            {
+                wf_fx_fail(fx, "tokens: %s (exit %d): %s", valid ? "a valid unit does not compile" : "not refused with a message and no object", rc, unit);
+                wf_fx_print_file(fx->log);
+            }
+            const int clang_rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-fsyntax-only", src);
+            if (valid ? clang_rc != 0 : !wf_fx_exited_refusing(clang_rc))
+            {
+                wf_fx_fail(fx, "tokens: clang %s the %s unit (exit %d): %s", valid ? "refuses" : "doesn't refuse", valid ? "valid" : "invalid", clang_rc, unit);
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+    return units;
+}
+
+static uint32_t wf_fx_tokens_file(WfFx* fx, const char* name, bool valid)
+{
+    char path[BUSTER_WF_FX_PATH];
+    uint32_t units = 0u;
+    wf_fx_in(fx, path, name);
+    FILE* const fp = fopen(path, "rb");
+    // Each worker rewrites its units in place, in the copy that fork gives it.
+    static char text[1u << 20];
+    const size_t n = fp != NULL ? fread(text, 1u, sizeof(text) - 1u, fp) : 0u;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    text[n] = '\0';
+    if (n == 0u || n == sizeof(text) - 1u)
+    {
+        wf_fx_fail(fx, "%s: no units, or too many", path);
+    }
+    else
+    {
+        for (const char* line = text; line != NULL; line = strchr(line, '\n') != NULL ? strchr(line, '\n') + 1 : NULL)
+        {
+            units += line[0] != '#' && line[0] != '\0' ? 1u : 0u;
+        }
+        const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        const uint32_t workers = cpus > 0 && cpus < 64 ? (uint32_t)cpus : 64u;
+        pid_t pids[64];
+        fflush(stdout);
+        for (uint32_t w = 0u; w < workers; w += 1u)
+        {
+            pids[w] = fork();
+            if (pids[w] == 0)
+            {
+                WfFx own = *fx;
+                own.bad = 0u;
+                const uint32_t read = wf_fx_tokens_worker(&own, text, valid, w, workers);
+                fflush(stdout);
+                _exit(own.bad == 0u && read == units ? 0 : 1);
+            }
+        }
+        for (uint32_t w = 0u; w < workers; w += 1u)
+        {
+            int status = 1;
+            if (pids[w] < 0 || waitpid(pids[w], &status, 0) != pids[w] || status != 0)
+            {
+                wf_fx_fail(fx, "%s: worker %u of %u found failures", name, w + 1u, workers);
+            }
+        }
+    }
+    return units;
+}
+
+static void wf_fx_tokens(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    const uint32_t refused = wf_fx_tokens_file(fx, "diag/tokens-bad.txt", false);
+    const uint32_t compiled = wf_fx_tokens_file(fx, "diag/tokens-ok.txt", true);
+    printf("tokens: %u failures over %u invalid units, refused with a message, and %u valid ones, compiled\n", fx->bad - before, refused, compiled);
+}
+
 // Builds a checker of its own from the repository's SRC, as the file EXE.
 static bool wf_fx_build_checker(WfFx* fx, const char* source, const char* exe)
 {
@@ -1476,7 +1580,7 @@ static void wf_fx_checker(WfFx* fx, const char* what, const char* const* argv)
 // clang -std=c17 -pedantic-errors and with buster-wf-cc -std=c17, and judges the diagnostic, the driver's refusal or compile
 // and the location separately. The shard's digests, clang passing every pair at the manifest's lines and the checker's
 // self-test are required; buster-wf-cc's results are advisory (printed, and in EXTRA, a TSV of every run) until every pair
-// passes. The required diagnostics follow.
+// passes. The required diagnostics and the tokens that no reader may step over follow.
 static void wf_fx_diag(WfFx* fx)
 {
     char exe[BUSTER_WF_FX_PATH], shard[BUSTER_WF_FX_PATH], work[BUSTER_WF_FX_PATH];
@@ -1491,6 +1595,7 @@ static void wf_fx_diag(WfFx* fx)
         wf_fx_checker(fx, "check_pairs", (const char* const[]){ exe, shard, work, fx->clang, fx->cc, fx->extra[0] != '\0' ? fx->extra : NULL, NULL });
     }
     wf_fx_required(fx, "");
+    wf_fx_tokens(fx);
 }
 
 // ---------------------------------------------------------------------------

@@ -323,6 +323,8 @@ struct WfVlUnit
 // Its support boundary is pinned too: each refusal (a request above 4096 or not a power of two, an over-aligned local
 // in a variadic function or beside over 96 bytes of stack arguments) fails with its diagnostic and no object, and
 // the largest supported cases run as clang's.
+// paren_declarators.c (#5835, #5836): parenthesized declarators of members, locals and typedefs, and sizeof of a
+// compound literal.
 // complex.c (#5562) covers float, double and long double _Complex: SysV argument and return classes (long double
 // _Complex returns in st(0) and st(1)), imaginary constants, GNU __real__/__imag__ (parts as lvalues and rvalues,
 // real operands and their +0 imaginary parts, static folding and integer constant expressions), + - * / with complex
@@ -444,6 +446,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "predefines", false },
     { "prefetch", false },
     { "builtin_args", false },
+    { "paren_declarators", false },
     { "request_align", false },
     { "return_expressions", false },
     { "scalar_excess", true },
@@ -1053,12 +1056,8 @@ static const WfVlRow wf_vl_address[] = {
     { "double x = ({ 3; });", NULL, false },
     { "int x = ({ 3; });", NULL, false },
     { "int g(int); int x = g(3);", NULL, false },
-    { "int x = + +;", NULL, false },
-    { "int x = 3 *;", NULL, false },
     { "double g(void); double x = 1 ? 1 : g();", NULL, false },
     { "long x = 1 ? 1 : arr[1] * 0.5;", NULL, false },
-    { "double x = + +;", NULL, false },
-    { "double x = 3 *;", NULL, false },
     { "_Thread_local int t; _Thread_local int* p = &t;", NULL, false },
     { "_Thread_local int t[2]; _Thread_local int* p = t;", NULL, false },
     { "_Thread_local int t[2]; int* p = t + 1;", NULL, false },
@@ -1092,8 +1091,8 @@ static const WfVlRow wf_vl_label_diff[] = {
     { "static const int t[] = { &&a }", "narrower than a pointer", false },
     { "static const int t[] = { (int)&&a }", "narrower than a pointer", false },
     { "static const short t[] = { &&a + 1 }", "narrower than a pointer", false },
-    { "static const void *const t[] = { &&a 5 }", "unexpected token", false },
-    { "static const int t[] = { &&a - &&b 5 }", "unexpected token", false },
+    { "static const void *const t[] = { &&a 5 }", "unexpected '5' after 'a'", false },
+    { "static const int t[] = { &&a - &&b 5 }", "unexpected '5' after 'b'", false },
     { "static const long t[] = { &&a + &&b }", "unsupported operation", false },
     { "static const long t[] = { &&a - &&b - &&c }", "unsupported operation", false },
     { "static const long t[] = { 1 - (&&a - &&b) }", "unsupported operation", false },
@@ -1376,10 +1375,10 @@ static const WfVlRow wf_vl_implicit_int[] = {
 static const WfVlRow wf_vl_old_style[] = {
     { "int (*a)(int), b;", NULL, true },
     { "int a[3]; int b;", NULL, true },
-    { "int a b; int b;", "malformed parameter declaration", false },
+    { "int a b; int b;", "unexpected 'b' after 'a'", false },
     { "int a = 3; int b;", "malformed parameter declaration", false },
-    { "int *; int a, b;", "malformed parameter declaration", false },
-    { "int a, ; int b;", "malformed parameter declaration", false },
+    { "int *; int a, b;", "unexpected ';' after '*'", false },
+    { "int a, ; int b;", "unexpected ';' after ','", false },
     { "int (*a)[3] b;", "malformed parameter declaration", false },
     { "int a[3; int b;", "array parameter has no closing ']'", false },
 };
@@ -1389,10 +1388,10 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int g(T), int (k)) { return g(k); }", NULL, true },
     { "int f(a, b) int a, b; { return a + b; }", NULL, true },
     { "int f(int (*(*(*g)(int (*)(int (int))))[2])(int), int k) { return (*g(0))[1](k); }", NULL, true },
-    { "int f(int k k2) { return k; }", "malformed parameter declaration", false },
+    { "int f(int k k2) { return k; }", "unexpected 'k2' after 'k'", false },
     { "int f(int (*g)(int) k) { return 1; }", "malformed parameter declaration", false },
     { "int f(int k = 3) { return k; }", "malformed parameter declaration", false },
-    { "int f(int 3) { return 1; }", "malformed parameter declaration", false },
+    { "int f(int 3) { return 1; }", "unexpected '3' after 'int'", false },
     { "int f(int k; int j) { return k; }", "malformed parameter declaration", false },
     { "int f(int (g[3])(int), int k) { return k; }", "malformed parameter declaration", false },
     { "int f(int g(int)(int), int k) { return k; }", "malformed parameter declaration", false },
@@ -1401,17 +1400,17 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(F g[3], int k) { return k; }", "malformed parameter declaration", false },
     { "int f(F g(int), int k) { return k; }", "malformed parameter declaration", false },
     { "int f(A g(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int g(int (*)(int 3)), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int g(int (*)(int 3)), int k) { return k; }", "unexpected '3' after 'int'", false },
     { "int f(int g[3, int k) { return k; }", "array parameter has no closing ']'", false },
     { "int f(unknown *p, int k) { return k; }", "parameter has no known type", false },
     { "int f(unknown p, int k) { return k; }", "parameter has no known type", false },
     { "int f(int k, unknown) { return k; }", "parameter has no known type", false },
     { "int f(unknown, int k) { return k; }", "parameter has no known type", false },
-    { "int f(, int k) { return k; }", "parameter has no known type", false },
+    { "int f(, int k) { return k; }", "unexpected ',' after '('", false },
     { "int f(int (*g)(unknown *), int k) { return k; }", "parameter has no known type", false },
-    { "int f(int k,) { return k; }", "parameter list ends in a comma", false },
-    { "int f(int k, ..., int j) { return k; }", "'...' does not end", false },
-    { "int f(int k) + { return k; }", "expected a function body", false },
+    { "int f(int k,) { return k; }", "unexpected ')' after ','", false },
+    { "int f(int k, ..., int j) { return k; }", "unexpected ',' after '.'", false },
+    { "int f(int k) + { return k; }", "unexpected '{' after '+'", false },
 };
 
 static const WfVlRow wf_vl_align[] = {
@@ -2195,14 +2194,16 @@ static void wf_vl_depths(WfFx* fx)
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
     wf_vl_refuse(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, NULL, "not followed by a macro parameter", NULL, 0u);
-    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375).
+    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The last names a type that no header
+    // declares.
     for (uint32_t i = 1u; i <= 9u; i += 1u)
     {
         char option[32];
         snprintf(option, sizeof(option), "-DCASE=%u", i);
         snprintf(label, sizeof(label), "elide_refuse.c case %u", i);
         wf_vl_clang(fx, label, BUSTER_WF_VL_SOURCE(fx, "elide_refuse.c"), option, false);
-        wf_vl_refuse(fx, label, BUSTER_WF_VL_SOURCE(fx, "elide_refuse.c"), option, NULL, "initializer for aggregate with no elements requires explicit braces", NULL, 10u);
+        wf_vl_refuse(fx, label, BUSTER_WF_VL_SOURCE(fx, "elide_refuse.c"), option, NULL,
+                     i == 9u ? "unknown type name 'uint8_t'" : "initializer for aggregate with no elements requires explicit braces", NULL, 10u);
     }
 }
 
