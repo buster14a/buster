@@ -86,12 +86,13 @@ struct LinkerOptions
     // 2 a non-executable one (the option overrides any input's request) (#5031).
     uint32_t executable_stack;
     // --build-id's style (#5044), last of them: 0 the writer's own hash (bare --build-id too), 1 sha1, 2 md5,
-    // 3 uuid, 4 the 0xHEX bytes decoded into build_id. An unrecognized style warns (build_id_warn) and resets to 0.
+    // 3 uuid, 4 the 0xHEX bytes decoded into build_id, BUSTER_EXECUTABLE_BUILD_ID_NONE for no note. An unrecognized style warns (build_id_warn)
+    // and resets to 0.
     uint32_t build_id_style;
     uint8_t build_id[1024];
     uint32_t build_id_length;
     bool build_id_warn;
-    // Any --build-id given: a final link writes its note anyway, -r only when asked (#5200).
+    // Any --build-id given but =none, last of them: a final link writes its note anyway, -r only when asked (#5200).
     bool build_id_given;
     // -z defs / --no-undefined and -z undefs undoing it, last of them: the link's own (regular object)
     // references must resolve, in -shared too (#5043). Separate from the needed-libraries check above.
@@ -108,14 +109,14 @@ struct LinkerOptions
 // the drivers take; the single-dash spelling is rewritten into `buffer` (or the argument returned unchanged
 // when it is no such spelling, or would not fit).
 static const char* const linker_options_long_names[] = {
-    "allow-shlib-undefined", "as-needed", "build-id", "dedup-unwind", "disable-new-dtags", "discard-none",
-    "dynamic-linker", "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "entry", "export-dynamic", "export-dynamic-symbol",
+    "allow-shlib-undefined", "as-needed", "build-id", "color-diagnostics", "dedup-unwind", "disable-new-dtags", "discard-none",
+    "dynamic-linker", "dynamic-list", "eh-frame-hdr", "enable-new-dtags", "end-group", "end-lib", "entry", "export-dynamic", "export-dynamic-symbol",
     "export-dynamic-symbol-list", "fatal-warnings",
     "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
-    "no-allow-shlib-undefined", "no-as-needed", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
+    "no-allow-shlib-undefined", "no-as-needed", "no-color-diagnostics", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
     "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments",
     "no-whole-archive", "plugin", "plugin-opt", "pop-state", "push-state", "scalar", "script", "soname",
-    "start-group", "startup-applies-irelative", "strip-all", "strip-debug", "sysroot", "time", "undefined",
+    "start-group", "start-lib", "startup-applies-irelative", "strip-all", "strip-debug", "sysroot", "threads", "time", "undefined",
     "version-script", "whole-archive",
 };
 
@@ -425,13 +426,14 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
     else if (strncmp(argument, "--build-id=", 11) == 0)
     {
         // --build-id=STYLE (#5044): sha1/md5/uuid by name, 0xHEX the exact bytes (a ':' or '-' between digit pairs
-        // ignored, as GNU ld ignores them), =none refused as it promises no note. An unrecognized style (an odd
-        // or invalid 0x... among them) warns and keeps the writer's own hash, as GNU ld warns and ignores it.
+        // ignored, as GNU ld ignores them), none for no note (#5848). An unrecognized style (an odd or invalid 0x...
+        // among them) warns and keeps the writer's own hash, as GNU ld warns and ignores it.
         const char* const style = argument + 11;
-        options->build_id_given = true;
-        if (strcmp(style, "none") == 0)
+        options->build_id_given = strcmp(style, "none") != 0;
+        if (!options->build_id_given)
         {
-            options->error = argument;
+            options->build_id_style = BUSTER_EXECUTABLE_BUILD_ID_NONE;
+            options->build_id_length = 0;
         }
         else if (strcmp(style, "sha1") == 0 || strcmp(style, "md5") == 0 || strcmp(style, "uuid") == 0)
         {
@@ -519,6 +521,13 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         {
             options->error = argument;
         }
+    }
+    else if (strcmp(argument, "--color-diagnostics") == 0 || strcmp(argument, "--no-color-diagnostics") == 0 ||
+             strcmp(argument, "--color-diagnostics=auto") == 0 || strcmp(argument, "--color-diagnostics=always") == 0 ||
+             strcmp(argument, "--color-diagnostics=never") == 0)
+    {
+        // lld's, which CMake and Ninja builds pass (#5848): whether its messages are colored. These messages have no
+        // color, so there is none to turn on or off. Another value is refused by name, as lld refuses it.
     }
     else if (strcmp(argument, "--eh-frame-hdr") == 0 || strcmp(argument, "--no-eh-frame-hdr") == 0)
     {

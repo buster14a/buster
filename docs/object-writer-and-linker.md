@@ -977,7 +977,15 @@ conversion merges the inputs' property notes as GNU ld does
 properties and the generic OR range ORed — the used ones only when the AND or
 ISA-needed survives — `STACK_SIZE` the largest), empties the inputs' property
 atoms, and the writer emits the one note as its own 8-aligned section after
-the build ID's, inside the R segment's first `PT_NOTE`.
+the build ID's, with a `PT_NOTE` of its own.
+
+A reader steps through a `PT_NOTE` by the segment's alignment, so each run of
+note sections of one alignment has one, as in GNU ld's and lld's outputs, and a
+gap that a larger alignment makes is never inside. The notes are the ABI note,
+the build ID's (none with `--build-id=none`), `-dT`'s inserted sections, the
+property note and the other note sections by falling alignment, in that order;
+without any there is no `PT_NOTE` (#5848). Until #5848 an inserted section was
+in no `PT_NOTE`, and was aligned to 8 whatever its inputs asked for.
 
 Each loaded segment's file offset equals its virtual address relative to the
 image base. Its address continues at the next page plus its offset within a

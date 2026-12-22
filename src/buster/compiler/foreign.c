@@ -179,6 +179,9 @@ typedef enum ForeignKind
 // -b binary's: the input file is embedded as a synthetic object (foreign_open_input), symbols
 // _binary_<mangled name>_start/_end/_size, as GNU ld's binary target makes it (#5034).
 #define BUSTER_FOREIGN_INPUT_BINARY 0x10
+// --start-lib's, until --end-lib (#5848): an object file is loaded as an archive's member is, only for a name it
+// defines that something needs, as if it were an archive of its own with an index (ForeignInput.lone).
+#define BUSTER_FOREIGN_INPUT_LIB 0x20
 
 // How a global name is resolved: to a strong, common or weak definition in a loaded object, to a shared library's
 // export, to nothing for a name only weak references refer to (0 in the link), or to nothing for one a strong reference
@@ -311,6 +314,8 @@ struct ForeignInput
     // Whether `bytes` are the caller's, or borrowed from a daemon file cache, which foreign_release leaves alone.
     bool given;
     bool borrowed;
+    // An object file between --start-lib and --end-lib: its kind is FOREIGN_KIND_ARCHIVE, its one member the file.
+    bool lone;
     ForeignKind kind;
     uint8_t flags;
     uint32_t item;
@@ -337,6 +342,10 @@ struct ForeignArchive
     uint32_t input;
     bool whole;
     bool thin;
+    // Its input's `lone`: members[0] is the whole file, whose header no read finds.
+    bool lone;
+    // `whole` or `lone`: the members' bytes are known before any is loaded, so no read looks for a header.
+    bool direct;
     ImportArchiveIndex index;
     ImportMember* members;
     uint32_t member_count;
@@ -765,7 +774,8 @@ struct ForeignFailure
     int system_error;
     uint32_t argument;
     // What FOREIGN_ERROR_PLUGIN is about: the section's name or "LLVM bitcode", copied so that it outlives the input's
-    // mapping (which foreign_release unmaps), detail_length bytes. Empty otherwise.
+    // mapping (which foreign_release unmaps), detail_length bytes; or for FOREIGN_ERROR_ARGUMENTS, why a --start-lib or
+    // --end-lib is refused. Empty otherwise.
     char detail[BUSTER_FOREIGN_FAILURE_DETAIL_BYTES];
     uint8_t detail_length;
     // What FOREIGN_ERROR_LIBRARY_UNDEFINED and FOREIGN_ERROR_LIBRARY_VERSION are about: the library, its reference or
@@ -915,9 +925,10 @@ typedef enum ForeignFlowRound
 
 // Reads a command line's inputs and the options this linker takes: paths; -l NAME and -lNAME (-l:FILE for a file by
 // name); -L DIR and -LDIR; -u NAME, --undefined NAME and --undefined=NAME; --whole-archive and --no-whole-archive;
-// --as-needed and --no-as-needed; -Bstatic, -Bdynamic, -static, -dn and -dy; and --start-group, --end-group, -( and -),
-// which the frontier walk makes moot (see "Archive members"). Arrays from `arena`. Returns the failure, with the index
-// of the argument it is about.
+// --as-needed and --no-as-needed; -Bstatic, -Bdynamic, -static, -dn and -dy; --start-lib and --end-lib; and
+// --start-group, --end-group, -( and -), which the frontier walk makes moot (see "Archive members"). Arrays from
+// `arena`. Returns the failure, with the index of the argument it is about, and for --start-lib and --end-lib what is
+// wrong with their pairing.
 static BUSTER_MAYBE_UNUSED ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char** argv, Arena* arena);
 // Resolves `command` on a group of `lanes` lanes (pinned to `cpus`, if given), by `path`: fills `foreign`, whose arena
 // it reserves. Returns the first failure by position (also foreign->failure); release `foreign` either way. It is
@@ -1089,6 +1100,17 @@ static String8 foreign_string(const char* text)
     return result;
 }
 
+// A failure of argument `argument`, a --start-lib or --end-lib, for `detail`.
+static ForeignFailure foreign_lib_failure(uint64_t argument, const char* detail)
+{
+    ForeignFailure result = foreign_failure(FOREIGN_ERROR_ARGUMENTS, 0, 0, 0);
+    result.argument = (uint32_t)argument;
+    const uint64_t length = strlen(detail);
+    result.detail_length = (uint8_t)(length < sizeof(result.detail) ? length : sizeof(result.detail) - 1);
+    memcpy(result.detail, detail, result.detail_length);
+    return result;
+}
+
 static ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char** argv, Arena* arena)
 {
     ForeignFailure result = { 0 };
@@ -1103,6 +1125,9 @@ static ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char*
         result = foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0);
     }
     uint8_t flags = 0;
+    // --start-lib's flag, which --push-state doesn't save, and its argument.
+    uint8_t lib = 0;
+    uint64_t lib_start = 0;
     uint8_t* states = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count + 1);
     uint64_t state_count = 0;
     if (states == 0)
@@ -1133,7 +1158,7 @@ static ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char*
         {
             command->arguments[command->argument_count] = (ForeignArgument){
                 .name = foreign_string(value),
-                .flags = (uint8_t)(flags | BUSTER_FOREIGN_INPUT_LIBRARY),
+                .flags = (uint8_t)(flags | lib | BUSTER_FOREIGN_INPUT_LIBRARY),
             };
             command->argument_count += 1;
         }
@@ -1215,6 +1240,16 @@ static ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char*
         {
             // Every archive's definitions are in reach of every reference (see "Archive members").
         }
+        else if (strcmp(argument, "--start-lib") == 0 || strcmp(argument, "--end-lib") == 0)
+        {
+            const bool begin = strcmp(argument, "--start-lib") == 0;
+            if (begin == (lib != 0))
+            {
+                result = foreign_lib_failure(i, begin ? "it is inside another --start-lib" : "no --start-lib is before it");
+            }
+            lib = begin ? BUSTER_FOREIGN_INPUT_LIB : 0;
+            lib_start = i;
+        }
         else if (argument[0] == '-' && argument[1] != 0)
         {
             result = foreign_failure(FOREIGN_ERROR_ARGUMENTS, 0, 0, 0);
@@ -1224,10 +1259,16 @@ static ForeignFailure foreign_arguments(ForeignCommand* command, int argc, char*
         {
             command->arguments[command->argument_count] = (ForeignArgument){
                 .name = foreign_string(argument),
-                .flags = flags,
+                .flags = (uint8_t)(flags | lib),
             };
             command->argument_count += 1;
         }
+    }
+    if (result.error == FOREIGN_ERROR_NONE && lib != 0)
+    {
+        // gold refuses it; lld takes it, and the driver's crtend.o and crtn.o, which define nothing that is needed, are
+        // then left out of the program.
+        result = foreign_lib_failure(lib_start, "no --end-lib is after it");
     }
     return result;
 }
@@ -1745,6 +1786,11 @@ static void foreign_open_bytes(const Foreign* foreign, ForeignLane* lane, Foreig
         {
             foreign_fail(lane, foreign_failure(FOREIGN_ERROR_STATIC, position, index, 0));
         }
+        else if (input->kind == FOREIGN_KIND_OBJECT && (input->flags & BUSTER_FOREIGN_INPUT_LIB) != 0 && (input->flags & BUSTER_FOREIGN_INPUT_BINARY) == 0)
+        {
+            input->kind = FOREIGN_KIND_ARCHIVE;
+            input->lone = true;
+        }
     }
 }
 
@@ -1975,7 +2021,7 @@ static uint32_t foreign_expand_scripts(Foreign* foreign, ForeignLane* lane)
             for (uint32_t k = 0; expand && k < scripts[i].input_count; k += 1)
             {
                 const ImportScriptInput* named = &scripts[i].inputs[k];
-                const uint8_t inherited = input.flags & (BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE | BUSTER_FOREIGN_INPUT_AS_NEEDED | BUSTER_FOREIGN_INPUT_STATIC);
+                const uint8_t inherited = input.flags & (BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE | BUSTER_FOREIGN_INPUT_AS_NEEDED | BUSTER_FOREIGN_INPUT_STATIC | BUSTER_FOREIGN_INPUT_LIB);
                 inputs[at] = (ForeignInput){
                     .name = named->name,
                     .flags = (uint8_t)(inherited | (named->library ? BUSTER_FOREIGN_INPUT_LIBRARY : 0) | (named->as_needed ? BUSTER_FOREIGN_INPUT_AS_NEEDED : 0)),
@@ -2109,7 +2155,9 @@ static bool foreign_list_inputs(Foreign* foreign, ForeignLane* lane)
             input->item = foreign->archive_count;
             foreign->archives[foreign->archive_count] = (ForeignArchive){
                 .input = i,
-                .whole = (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0,
+                .whole = (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0 && !input->lone,
+                .lone = input->lone,
+                .direct = input->lone || (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0,
             };
             foreign->archive_count += 1;
         }
@@ -2148,12 +2196,15 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
 // (import_archive), then each member's defined global/weak symbols are indexed by rank, their names copied
 // into the lane's arena (a thin member's file is unmapped again once read, as in foreign_member_defines_data).
 // A member that cannot be read fails the lane as its load would; a member that is no readable object defines
-// nothing. On success the archive's members, offsets and synthesized index are in place.
-static bool foreign_synthesize_index(ForeignArchive* archive, const ForeignInput* input, ForeignLane* lane)
+// nothing. On success the archive's members, offsets and synthesized index are in place. A lone object's (#5848) is
+// made the same way, its one member the file. Out of line: few links run it, and inside foreign_lane_main it made the
+// rounds' symbols, exchange and resolution 10 to 17% slower on 8 lanes (#5848).
+static __attribute__((noinline)) bool foreign_synthesize_index(ForeignArchive* archive, const ForeignInput* input, ForeignLane* lane)
 {
     bool result = false;
-    ImportArchive whole;
-    const ImportResult read = import_archive(&whole, input->bytes, &lane->arena);
+    ImportMember file = { .bytes = input->bytes };
+    ImportArchive whole = { .members = &file, .member_count = 1 };
+    const ImportResult read = archive->lone ? (ImportResult){ 0 } : import_archive(&whole, input->bytes, &lane->arena);
     ImportArchiveSymbol* symbols = 0;
     uint32_t count = 0;
     uint32_t capacity = 0;
@@ -2269,7 +2320,14 @@ static void foreign_read_archive(Foreign* foreign, uint32_t a, ForeignLane* lane
     }
     else
     {
-        read = import_archive_lazy(&archive->index, input->bytes, &lane->arena);
+        if (archive->lone)
+        {
+            archive->index = (ImportArchiveIndex){ .members = true };
+        }
+        else
+        {
+            read = import_archive_lazy(&archive->index, input->bytes, &lane->arena);
+        }
         archive->thin = archive->index.thin;
         if (read.error == IMPORT_ERROR_NONE && !archive->index.indexed && archive->index.members)
         {
@@ -2900,7 +2958,7 @@ static bool foreign_member_bytes(const ForeignArchive* archive, const ForeignInp
     ImportResult read = { 0 };
     bool result = true;
     *mapping = (String8){ 0 };
-    if (!archive->whole)
+    if (!archive->direct)
     {
         read = import_archive_member(&archive->members[member], input->bytes, &archive->index, member);
         result = read.error == IMPORT_ERROR_NONE;
@@ -5914,7 +5972,7 @@ __attribute__((cold, noinline)) static bool foreign_member_defines_data(const Fo
 {
     const ForeignInput* input = &foreign->inputs[archive->input];
     ImportMember header = archive->members[member];
-    int error = archive->whole ? 0 : import_archive_member(&header, input->bytes, &archive->index, member).error == IMPORT_ERROR_NONE ? 0 : EINVAL;
+    int error = archive->direct ? 0 : import_archive_member(&header, input->bytes, &archive->index, member).error == IMPORT_ERROR_NONE ? 0 : EINVAL;
     String8 bytes = header.bytes;
     String8 mapping = { 0 };
     if (error == 0 && archive->thin)
@@ -8710,7 +8768,7 @@ static uint64_t foreign_open_first(Foreign* foreign, uint64_t enough)
         {
             foreign_open_input(foreign, i, lane);
         }
-        const bool whole = input->kind == FOREIGN_KIND_ARCHIVE && (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0;
+        const bool whole = input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && (input->flags & BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE) != 0;
         bytes += input->kind == FOREIGN_KIND_OBJECT || whole ? input->bytes.length : 0;
         going = lane->failed_at == UINT32_MAX;
         opened = i + 1;

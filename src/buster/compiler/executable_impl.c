@@ -982,7 +982,6 @@ static const uint64_t executable_linker_alignment[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_INTERP] = 1,
     [EXECUTABLE_SECTION_ABI_NOTE] = 4,
     [EXECUTABLE_SECTION_BUILD_ID] = 4,
-    [EXECUTABLE_SECTION_INSERTED_NOTE ... EXECUTABLE_SECTION_GNU_PROPERTY - 1] = 8,
     [EXECUTABLE_SECTION_GNU_PROPERTY] = 8,
     [EXECUTABLE_SECTION_DYNSYM] = 8,
     [EXECUTABLE_SECTION_VERSYM] = 2,
@@ -1415,9 +1414,9 @@ static uint32_t executable_bucket_alignment(uint32_t bucket)
     else if (bucket >= BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS &&
              bucket < BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_INSERTED_BUCKETS)
     {
-        // An inserted note section's bucket alignment: notes are 8-aligned (a member's own larger alignment
-        // is its run's padding, which the bound pass counts per atom).
-        alignment = 3;
+        // An inserted note section's bucket: one section's run, which the layout aligns to the section's own
+        // alignment (ExecutableSectionGroups.inserted_note_log2), so the bucket needs no tail.
+        alignment = 0;
     }
     else if (bucket == BUSTER_EXECUTABLE_NONALLOC_BUCKET)
     {
@@ -1855,9 +1854,11 @@ struct ExecutableSegmentLayout
 };
 
 // Program headers: PT_PHDR, a dynamic PIE's PT_INTERP, a PT_LOAD per segment with bytes, PT_TLS with TLS, a PIE's
-// PT_DYNAMIC, PT_GNU_RELRO with a RELRO segment, PT_GNU_EH_FRAME with .eh_frame_hdr, PT_GNU_STACK and PT_NOTE, and a
-// PT_NOTE per note bucket with bytes but the one that continues the build ID's (executable_write_headers).
-#define BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS (12 + BUSTER_EXECUTABLE_ALIGNMENTS)
+// PT_DYNAMIC, PT_GNU_RELRO with a RELRO segment, PT_GNU_EH_FRAME with .eh_frame_hdr, PT_GNU_STACK, PT_GNU_PROPERTY and at
+// most a PT_NOTE per note section (ExecutableLayout.note_starts, executable_write_headers).
+#define BUSTER_EXECUTABLE_NOTE_SECTIONS (EXECUTABLE_SECTION_DYNSYM - EXECUTABLE_SECTION_ABI_NOTE)
+_Static_assert(BUSTER_EXECUTABLE_NOTE_SECTIONS <= 32, "ExecutableLayout.note_starts has a bit per note section");
+#define BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS (12 + BUSTER_EXECUTABLE_NOTE_SECTIONS)
 // Section headers: the null one, the sections with bytes or memory, and .shstrtab.
 // The kinds, the null and .shstrtab, and identifier-named runs' headers (#5069, at most this many).
 #define BUSTER_EXECUTABLE_MAX_SECTION_HEADERS (EXECUTABLE_SECTION_COUNT + 2 + 256)
@@ -1890,6 +1891,8 @@ struct ExecutableSectionGroups
     String8* names;
     ExecutableSectionGroup* groups;
     uint32_t count;
+    // The alignment of each -dT inserted note section (#5033), by slot from EXECUTABLE_SECTION_INSERTED_NOTE.
+    uint8_t inserted_note_log2[BUSTER_EXECUTABLE_INSERTED_NOTES];
 };
 
 // The names the linker defines (executable_linker_names).
@@ -1922,6 +1925,8 @@ struct ExecutableLayout
     bool has_segment[EXECUTABLE_SEGMENTS];
     uint32_t program_headers;
     uint64_t header_bytes;
+    // The note sections, by section from EXECUTABLE_SECTION_ABI_NOTE, at which a PT_NOTE starts.
+    uint32_t note_starts;
     // The TLS segment: its alignment, its memory size, and the thread pointer's offset from its start (the end of the
     // TLS block).
     uint64_t tls_alignment;
@@ -2017,6 +2022,25 @@ struct ExecutableCounts
     uint64_t prioritized_pieces[2];
 };
 
+// The build ID's descriptor bytes by its style (ExecutableOptions.build_id_style), 0 for no note.
+static uint32_t executable_build_id_bytes(const ExecutableOptions* options)
+{
+    uint32_t result = BUSTER_EXECUTABLE_BUILD_ID_BYTES;
+    if (options->build_id_style == BUSTER_EXECUTABLE_BUILD_ID_NONE)
+    {
+        result = 0;
+    }
+    else if (options->build_id_style == 1)
+    {
+        result = 20;
+    }
+    else if (options->build_id_style == 4 && options->build_id_length != 0)
+    {
+        result = options->build_id_length;
+    }
+    return result;
+}
+
 // Places the sections, from every lane's counts, the GOT's slots and the sizes of the linker's other sections
 // (`linker_bytes`, by section, or 0 for none: a static executable's without the C runtime): the buckets one after
 // another within their sections, each section at its alignment, the oversized .bss buckets last, and the segments
@@ -2078,7 +2102,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         section_bytes[section] = linker_bytes != 0 ? linker_bytes[section] : 0;
         section_alignment[section] = section_bytes[section] != 0 && executable_linker_alignment[section] != 0 ? executable_linker_alignment[section] : 1;
     }
-    section_bytes[EXECUTABLE_SECTION_BUILD_ID] = sizeof(Elf64_Nhdr) + 4 + build_id_bytes;
+    section_bytes[EXECUTABLE_SECTION_BUILD_ID] = build_id_bytes != 0 ? sizeof(Elf64_Nhdr) + 4 + build_id_bytes : 0;
     section_alignment[EXECUTABLE_SECTION_BUILD_ID] = 4;
     section_bytes[EXECUTABLE_SECTION_GOT] = got_slots != 0 ? 8 * (got_slots + 1) : 0;
     section_alignment[EXECUTABLE_SECTION_GOT] = 8;
@@ -2139,27 +2163,32 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         }
     }
     section_alignment[EXECUTABLE_SECTION_TEXT] = section_alignment[EXECUTABLE_SECTION_TEXT] < 16 ? 16 : section_alignment[EXECUTABLE_SECTION_TEXT];
-    // The note sections, each its bucket's bytes at its alignment. Each has a PT_NOTE but the one of 4 that follows the
-    // build ID's note directly (with no note section of a larger alignment), which shares the build ID's
-    // (executable_write_headers).
-    uint32_t note_headers = 0;
-    bool note_before = false;
+    // The note sections, each its bucket's bytes at its alignment.
     for (uint32_t log2 = BUSTER_EXECUTABLE_PAGE_LOG2 + 1; log2-- > 0;)
     {
         const uint32_t section = executable_note_section(log2);
         section_bytes[section] = bytes[executable_note_bucket(log2)];
         section_alignment[section] = section_bytes[section] != 0 ? 1ull << log2 : 1;
-        note_headers += section_bytes[section] != 0 && (note_before || log2 != 2 || section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0) ? 1 : 0;
-        note_before = note_before || section_bytes[section] != 0;
     }
-    // -dT's inserted note sections (#5033), each its bucket's bytes: they sit inside the first PT_NOTE's span
-    // (after the build ID's note, before the property note), so they need no program header of their own.
+    // -dT's inserted note sections (#5033), each its bucket's bytes at its input sections' largest alignment, after the
+    // build ID's note and before the property note.
     for (uint32_t slot = 0; slot < BUSTER_EXECUTABLE_INSERTED_NOTES; slot += 1)
     {
         const uint32_t section = EXECUTABLE_SECTION_INSERTED_NOTE + slot;
         const uint32_t bucket = BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + slot;
         section_bytes[section] = inserted_names[slot].length != 0 ? bytes[bucket] : 0;
-        section_alignment[section] = section_bytes[section] != 0 ? 1ull << executable_bucket_alignment(bucket) : 1;
+        section_alignment[section] = section_bytes[section] != 0 ? 1ull << bound_sections->inserted_note_log2[slot] : 1;
+    }
+    // Each run of note sections of one alignment has a PT_NOTE, as GNU ld and lld give it: a reader steps from note to
+    // note by the segment's alignment, so a gap a larger one makes can't be inside. The property note has its own.
+    uint64_t note_alignment = 0;
+    for (uint32_t section = EXECUTABLE_SECTION_ABI_NOTE; section < EXECUTABLE_SECTION_DYNSYM; section += 1)
+    {
+        const bool property = section == EXECUTABLE_SECTION_GNU_PROPERTY;
+        const bool present = section_bytes[section] != 0;
+        const bool starts = present && (property || section_alignment[section] != note_alignment);
+        layout->note_starts |= starts ? 1u << (section - EXECUTABLE_SECTION_ABI_NOTE) : 0;
+        note_alignment = !present ? note_alignment : property ? 0 : section_alignment[section];
     }
     // The TLS segment starts at its whole alignment, so that offsets in it are offsets in the TLS block, whose start the
     // program aligns to it: its p_vaddr is a multiple of p_align, and the block's distance below the thread pointer,
@@ -2180,9 +2209,9 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
                              section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] != 0;
     layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = !no_relro && relro_bytes;
     layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0 || (no_relro && relro_bytes);
-    layout->program_headers = 4 + note_headers + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
+    layout->program_headers = 3 + (uint32_t)__builtin_popcount(layout->note_starts) + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
                               (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0) +
-                              (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 2 : 0);
+                              (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 1 : 0);
     for (uint32_t segment = EXECUTABLE_SEGMENT_RX; segment < EXECUTABLE_SEGMENTS; segment += 1)
     {
         layout->program_headers += layout->has_segment[segment] ? 1 : 0;
@@ -2687,43 +2716,26 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
         .p_memsz = layout->stack_size,
     };
     count += 1;
-    // The ABI note, when there is one, ends where the build ID's begins: both are 4-aligned and their sizes multiples of 4.
-    // So does the note section of 4 when no note section of a larger alignment is before it, which the same PT_NOTE
-    // then covers, as lld's covers a run of note sections of one alignment; every other note section with bytes has a
-    // PT_NOTE of its own alignment (executable_lay_out counted them).
-    const ExecutableSectionLayout* abi_note = &layout->sections[EXECUTABLE_SECTION_ABI_NOTE];
-    const ExecutableSectionLayout* note = &layout->sections[EXECUTABLE_SECTION_BUILD_ID];
-    const ExecutableSectionLayout* first_note = abi_note->size != 0 ? abi_note : note;
-    bool note_before = false;
-    for (uint32_t section = EXECUTABLE_SECTION_NOTE; section < executable_note_section(2); section += 1)
+    // A PT_NOTE per run of note sections of one alignment (executable_lay_out), from the run's first section to its last,
+    // and after the merged property note's (#5024) the PT_GNU_PROPERTY over the same bytes.
+    for (uint32_t starts = layout->note_starts; starts != 0; starts &= starts - 1)
     {
-        note_before = note_before || layout->sections[section].size != 0;
-    }
-    const ExecutableSectionLayout* gnu_property = &layout->sections[EXECUTABLE_SECTION_GNU_PROPERTY];
-    const ExecutableSectionLayout* words = &layout->sections[executable_note_section(2)];
-    // Joined only with nothing between the build ID's note and it: the property section (8-aligned) sits there.
-    const bool joined = words->size != 0 && !note_before && gnu_property->size == 0;
-    const ExecutableSectionLayout* last_note = joined ? words : note;
-    const uint64_t note_bytes = last_note->offset + last_note->size - first_note->offset;
-    program[count] = executable_program_header(layout, PT_NOTE, PF_R, first_note->offset, first_note->address, note_bytes, note_bytes, 4);
-    count += 1;
-    // The merged property note (#5024) is 8-aligned after the build ID's: its own PT_NOTE of 8, as GNU ld's,
-    // and the PT_GNU_PROPERTY over the same bytes. Extending the 4-aligned PT_NOTE above over it would span
-    // the alignment gap before it, which a segment note walk cannot cross.
-    if (gnu_property->size != 0)
-    {
-        program[count] = executable_program_header(layout, PT_NOTE, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size, gnu_property->size, 8);
-        count += 1;
-        program[count] = executable_program_header(layout, PT_GNU_PROPERTY, PF_R, gnu_property->offset, gnu_property->address, gnu_property->size,
-                                                   gnu_property->size, 8);
-        count += 1;
-    }
-    for (uint32_t section = EXECUTABLE_SECTION_NOTE; section < EXECUTABLE_SECTION_DYNSYM; section += 1)
-    {
-        const ExecutableSectionLayout* placed = &layout->sections[section];
-        if (placed->size != 0 && !(joined && placed == words))
+        const uint32_t first = EXECUTABLE_SECTION_ABI_NOTE + (uint32_t)__builtin_ctz(starts);
+        const uint32_t rest = starts & (starts - 1);
+        const uint32_t next = rest != 0 ? EXECUTABLE_SECTION_ABI_NOTE + (uint32_t)__builtin_ctz(rest) : EXECUTABLE_SECTION_DYNSYM;
+        const ExecutableSectionLayout* placed = &layout->sections[first];
+        uint64_t end = placed->offset;
+        for (uint32_t section = first; section < next; section += 1)
         {
-            program[count] = executable_program_header(layout, PT_NOTE, PF_R, placed->offset, placed->address, placed->size, placed->size, placed->alignment);
+            const ExecutableSectionLayout* member = &layout->sections[section];
+            end = member->size != 0 ? member->offset + member->size : end;
+        }
+        const uint64_t size = end - placed->offset;
+        program[count] = executable_program_header(layout, PT_NOTE, PF_R, placed->offset, placed->address, size, size, placed->alignment);
+        count += 1;
+        if (first == EXECUTABLE_SECTION_GNU_PROPERTY)
+        {
+            program[count] = executable_program_header(layout, PT_GNU_PROPERTY, PF_R, placed->offset, placed->address, size, size, placed->alignment);
             count += 1;
         }
     }
@@ -4657,6 +4669,10 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 const uint32_t note = is_note && inserted_slot == BUSTER_EXECUTABLE_INSERTED_NOTES
                                           ? executable_note_section(group.alignment) - EXECUTABLE_SECTION_NOTE
                                           : BUSTER_EXECUTABLE_ALIGNMENTS;
+                if (inserted_slot < BUSTER_EXECUTABLE_INSERTED_NOTES)
+                {
+                    sections->inserted_note_log2[inserted_slot] = group.alignment;
+                }
                 if (note < BUSTER_EXECUTABLE_ALIGNMENTS && shared->note_names[note].length == 0)
                 {
                     shared->note_names[note] = sections->names[g];
@@ -12140,7 +12156,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                 const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
                                                        shared->note_names, shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
-                                                       options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                                                       executable_build_id_bytes(options),
                                                        options->image_base, options->has_image_base, options->text_base, options->has_text_base, &link->atoms, &shared->bound_sections);
                 for (uint32_t section = 0; probed && section < EXECUTABLE_SECTION_RELA_RODATA; section += 1)
                 {
@@ -12162,7 +12178,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
                                  shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
-                                 options->build_id_style == 1 ? 20 : options->build_id_style == 4 && options->build_id_length != 0 ? options->build_id_length : BUSTER_EXECUTABLE_BUILD_ID_BYTES,
+                                 executable_build_id_bytes(options),
                                  options->image_base, options->has_image_base, options->text_base, options->has_text_base, &link->atoms, &shared->bound_sections);
     if (laid_out)
     {
@@ -12511,8 +12527,12 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         if (written)
         {
             uint8_t* build_id = shared->headers.note + sizeof(Elf64_Nhdr) + 4;
-            const uint64_t descriptor_bytes = layout->sections[EXECUTABLE_SECTION_BUILD_ID].size - sizeof(Elf64_Nhdr) - 4;
-            if (options->build_id_style == 1 || options->build_id_style == 2)
+            const uint64_t descriptor_bytes = executable_build_id_bytes(options);
+            if (descriptor_bytes == 0)
+            {
+                // --build-id=none: no note to fill.
+            }
+            else if (options->build_id_style == 1 || options->build_id_style == 2)
             {
                 const uint64_t descriptor = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4;
                 const uint64_t descriptor_end = descriptor + descriptor_bytes;
@@ -12570,7 +12590,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                     .iov_base = build_id,
                     .iov_len = descriptor_bytes,
                 };
-                const int error = executable_write_all(file->descriptor, &piece, 1, build_id_offset, false);
+                const int error = descriptor_bytes != 0 ? executable_write_all(file->descriptor, &piece, 1, build_id_offset, false) : 0;
                 written = error == 0;
                 if (!written)
                 {
@@ -12584,8 +12604,9 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
                     .iov_len = descriptor_bytes,
                 };
                 // An output written in order gets every chunk now, the note's hash in place; another, the hash alone.
-                const int error = sequential ? executable_write_in_order(file->descriptor, layout, shared)
-                                             : executable_write_all(file->descriptor, &piece, 1, build_id_offset, false);
+                const int error = sequential              ? executable_write_in_order(file->descriptor, layout, shared)
+                                  : descriptor_bytes != 0 ? executable_write_all(file->descriptor, &piece, 1, build_id_offset, false)
+                                                          : 0;
                 written = error == 0;
                 if (!written)
                 {
@@ -15978,7 +15999,8 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
     bool result = !layout->failed;
     const uint64_t note_size = sizeof(Elf64_Nhdr) + 4 + BUSTER_EXECUTABLE_BUILD_ID_BYTES;
     const LinkerScriptPhdr* note_phdr = NULL;
-    for (uint32_t i = 0; note_phdr == NULL && i < script->phdr_count; i += 1)
+    const bool noted = layout->options->build_id_style != BUSTER_EXECUTABLE_BUILD_ID_NONE;
+    for (uint32_t i = 0; noted && note_phdr == NULL && i < script->phdr_count; i += 1)
     {
         note_phdr = script->phdrs[i].type == PT_NOTE ? &script->phdrs[i] : NULL;
     }
