@@ -111,6 +111,7 @@ struct WfB1ModuleCtx
     uint32_t sym_bss_anon;
     uint32_t anon_str_seq;
     uint32_t static_loc_seq;
+    const char* last_refusal; // why the last function was refused, or NULL
     bool log_refusals;
     bool skip_finalize;
     WfB1Stats stats;
@@ -1121,14 +1122,26 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     return ok;
 }
 
+// Refuses a value of a type that the IR doesn't have: binary128 (#5600) or a complex number (#5956). The function takes -O0's
+// code.
+static bool wf_b1_refuse_type(WfB1FnCtx* fc, uint32_t wf_ty)
+{
+    const bool binary128 = wf_ty_is_float128(wf_ty);
+    const bool complex = !binary128 && wf_ty_is_complex(fc->eng, wf_ty);
+    if (BUSTER_UNLIKELY(binary128 || complex))
+    {
+        wf_b1_refuse(fc, binary128 ? WF_B1_REFUSE_UNSUPPORTED_EXPR : WF_B1_REFUSE_COMPLEX_TYPE, binary128 ? "a binary128 value" : "a complex value");
+    }
+    return binary128 || complex;
+}
+
+// Declares a local. The engine's own evaluators and parsers, which constant expressions, typeof and local types go through,
+// find it in binds, where only its type counts; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
 static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
                                   uint32_t wf_ty, uint32_t opt_ty, uint8_t flags)
 {
     WfB1ModuleCtx* const mc = fc->mc;
-    if (BUSTER_UNLIKELY(wf_ty_is_float128(wf_ty)))
-    {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
-    }
+    (void)wf_b1_refuse_type(fc, wf_ty);
     if (ident_id != 0u && ident_id < mc->ident_cap)
     {
         if ((mc->loc_flags[ident_id] & 4u) == 0u && fc->loc_dirty_count < fc->loc_dirty_cap)
@@ -1146,6 +1159,11 @@ static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var
                 .prev_flags = (uint8_t)(mc->loc_flags[ident_id] & ~4u),
             };
         }
+        else
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
+        }
+        wf_bind_push(mc->eng, ident_id, wf_bind_local_stack(0, wf_ty));
         mc->loc_var[ident_id] = var_id;
         mc->loc_wf_ty[ident_id] = wf_ty;
         mc->loc_opt_ty[ident_id] = opt_ty;
@@ -1672,12 +1690,7 @@ BUSTER_WF_OPT_B1_OS
 static uint32_t wf_b1_convert_id_slow(WfB1FnCtx* fc, uint32_t val_id, uint32_t src_wty, uint32_t dst_wty)
 {
     uint32_t out = val_id;
-    if (BUSTER_UNLIKELY(wf_ty_is_float128(src_wty) || wf_ty_is_float128(dst_wty)))
-    {
-        // The IR has no binary128 type; the base lowering compiles it through libgcc (#5600).
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 conversion refused in B1");
-    }
-    else if (BUSTER_LIKELY(wf_b1_ok(fc) && val_id != BUSTER_WF_IR_VAL_NONE))
+    if (!wf_b1_refuse_type(fc, src_wty) && !wf_b1_refuse_type(fc, dst_wty) && BUSTER_LIKELY(wf_b1_ok(fc) && val_id != BUSTER_WF_IR_VAL_NONE))
     {
     const uint8_t sty = wf_opt_ssa_val_ty(fc->ssa, val_id);
     const uint8_t dty = wf_b1_ir_ty_from_wfty(fc->eng, dst_wty);
@@ -1909,9 +1922,9 @@ static uint32_t wf_b1_materialize_rval_slow(WfB1FnCtx* fc, WfB1Val v)
     const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(fc->eng, wty);
     const uint16_t mfl = wf_b1_v_mfl(v);
     const uint32_t alias_id = wf_b1_v_alias(fc, v);
-    if (BUSTER_UNLIKELY(wf_ty_is_float128(wty)))
+    if (wf_b1_refuse_type(fc, wty))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
+        // Nothing to load.
     }
     else if (vk == WF_B1_V_IMM_I)
     {
@@ -2216,6 +2229,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uint32_t lty, uint16_t lmfl, uint32_t lalias)
 {
     WfB1Val res = rhs;
+    (void)(wf_b1_refuse_type(fc, lty) || wf_b1_refuse_type(fc, rhs.wf_ty)); // two complex types convert, and the copy wouldn't
     const uint32_t dptr = wf_b1_addr_of(fc, lhs);
     const uint32_t sz = wf_type_byte_size(fc->eng, lty);
     const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(fc->eng, lty));
@@ -2441,10 +2455,10 @@ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1
         const bool l_is_ptr = (lty & BUSTER_WF_TY_PTR_MASK) != 0u;
         const bool r_is_ptr = (rty & BUSTER_WF_TY_PTR_MASK) != 0u;
 
-        // 0. binary128 operands: the IR has no binary128 type; the base lowering compiles them through libgcc (#5600).
-        if (BUSTER_UNLIKELY(wf_ty_is_float128(lty) || wf_ty_is_float128(rty)))
+        // 0. Operands of a type that the IR doesn't have.
+        if (wf_b1_refuse_type(fc, lty) || wf_b1_refuse_type(fc, rty))
         {
-            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 operation refused in B1");
+            // -O0's lowering calls libgcc for these.
         }
         // 1. Pointer +/- integer or Pointer - Pointer
         else if ((tok_op == WF_TOK_PLUS && (l_is_ptr != r_is_ptr)) || (tok_op == WF_TOK_MINUS && (l_is_ptr || r_is_ptr)))
@@ -3262,18 +3276,16 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         }
 
         // WfType collapses a void-returning function pointer with a char-returning one; the canonical opt signature
-        // (or a local declarator's return opt type) still distinguishes them (#5568), so recover void here.
-        if (fc->opt != NULL &&
+        // (or a local declarator's return opt type) still distinguishes them (#5568), so recover void here. A pointer that
+        // the callee returns, as in void (*(*x)(int))(void), is one in WfType too, and the void is its own.
+        if (fc->opt != NULL && (ret_wty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT)) == 0u &&
             (fnptr_void_opt || (opt_sig != NULL && ret_opt_ty != 0u && ret_opt_ty < fc->opt->type_count &&
                                 fc->opt->types[ret_opt_ty].kind == WF_OPT_TY_VOID)))
         {
             ret_wty = wf_ty_void();
         }
 
-        if (BUSTER_UNLIKELY(wf_ty_is_float128(ret_wty)))
-        {
-            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
-        }
+        (void)wf_b1_refuse_type(fc, ret_wty);
 
         // Materialize & coerce arguments (including C17 default argument promotions for variadic / unprototyped args!).
         uint32_t mat_args[64];
@@ -3308,10 +3320,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 uint32_t aid = wf_b1_materialize_rval(fc, av);
                 const uint32_t aty = wf_ty_strip_bitfield(av.wf_ty);
                 uint32_t passed_ty = aty;
-                if (BUSTER_UNLIKELY(wf_ty_is_float128(aty)))
-                {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
-                }
+                (void)wf_b1_refuse_type(fc, aty);
                 if (wf_sig != NULL && i < wf_sig->nparams)
                 {
                     const uint32_t pty = wf_fn_sig_param_type(fc->eng, wf_sig, i);
@@ -3321,8 +3330,9 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         passed_ty = pty;
                     }
                 }
-                else if ((is_variadic && i >= fixed_params) || (wf_sig == NULL && opt_sig == NULL))
+                else if (i >= fixed_params)
                 {
+                    // Past the parameters of a variadic function's prototype, or without a prototype, `float f();` included.
                     const uint32_t pty = wf_b1_default_arg_wty(aty);
                     if (pty != aty)
                     {

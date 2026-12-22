@@ -140,6 +140,7 @@ struct WfOptCfg
     bool pie;
     bool debug_info;
     bool opt_strict;
+    bool opt_report; // name each function that takes -O0's code, and why
     bool opt_verify;
     bool bisect_active;
     bool capture_stats;
@@ -519,6 +520,7 @@ struct WfOptCtx
     bool capture_active;
     bool unit_finished;
     bool emitting_fallback;
+    bool checking; // -O0's lowering runs for its checks alone, and B1 knows builtins that it doesn't
     char fallback_diag[160];
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     void* b1_sink;

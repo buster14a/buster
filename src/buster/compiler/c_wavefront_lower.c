@@ -2022,10 +2022,6 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_complex_spec_type_cold(WfEngine* eng, uint32_t ty)
 {
     uint32_t result = ty;
-#if BUSTER_WF_OPT
-    // The optimizing path keeps refusing complex types and defines __STDC_NO_COMPLEX__ (c_wavefront_opt.c).
-    wf_fail_cold(eng, "_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)");
-#endif
     if (wf_ty_is_float128(ty))
     {
         // gcc has no _Complex __float128 spelling, and the complex paths would compute its parts as long double (#5600).
@@ -2156,7 +2152,12 @@ BUSTER_WF_PRESERVE_COLD static bool wf_braced_str_elems_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id)
 {
-    if (BUSTER_UNLIKELY(!eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
+#if BUSTER_WF_OPT
+    const bool known_later = eng->opt != NULL && eng->opt->checking; // B1 has some that this lowering doesn't
+#else
+    const bool known_later = false;
+#endif
+    if (BUSTER_UNLIKELY(!known_later && !eng->failed && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u))
     {
         const uint32_t flen = eng->ident_str_len[id];
         if (BUSTER_UNLIKELY(flen >= 10u))
@@ -9989,9 +9990,7 @@ struct WfExprOut
 
 // Single-pass op-cache-locked Pratt expression evaluator (#5098):
 //   dst_live_flags = (outer_live << 8) | (allow_comma << 4) | dst_reg.
-#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-__attribute__((section(".text.wf_opt_b1")))
-#else
+#if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
 BUSTER_WF_HOT_BE_PM
 #endif
 static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp);
@@ -10047,7 +10046,7 @@ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t fid)
 {
 #if BUSTER_WF_OPT
     if (eng->opt != NULL && eng->opt->cfg.opt_active &&
-        (eng->opt->emitting_fallback || eng->opt->cfg.opt_level == WF_OPT_O0) &&
+        ((eng->opt->emitting_fallback && !eng->opt->checking) || eng->opt->cfg.opt_level == WF_OPT_O0) &&
         !eng->failed && fid != 0u && fid <= eng->ident_count)
     {
         const uint32_t flen = eng->ident_str_len[fid];
@@ -12187,9 +12186,7 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
 }
 
 // Shared iterative cold expression evaluator supporting casts, compound literals, indirect calls, builtins, _Generic, short-circuit &&/||/?:/comma, sizeof, and ++/--!
-#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-__attribute__((section(".text.wf_opt_b1")))
-#else
+#if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
 BUSTER_WF_HOT_BE
 #endif
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
@@ -13917,12 +13914,8 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
 // tile->kind[expr_end] is guaranteed WF_TOK_RBRACE or WF_TOK_EOF -> ZERO `end` param, ZERO bounds branches!
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 __attribute__((section(".text.wf_opt_b1")))
-#else
-BUSTER_WF_HOT_BE_PM
-#endif
-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 {
-#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     const uint8_t* const restrict kinds = eng->tok_kind;
     const uint32_t* const restrict datas = eng->tok_data;
     WfB1SinkCtx* const sink = (WfB1SinkCtx*)eng->opt->b1_sink;
@@ -14229,7 +14222,15 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         result = (WfExprOut){ .v = 0u, .next_p = p, .cc = 0u };
     }
     return result;
-#else
+}
+#endif
+
+#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+#define wf_eval_expr wf_eval_expr_base
+#endif
+BUSTER_WF_HOT_BE_PM
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+{
     const uint8_t* const restrict kinds = eng->tok_kind;
     WfExprOut result;
 
@@ -14703,8 +14704,15 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         result = (WfExprOut){ .v = vtop, .next_p = p, .cc = (d_osp >> 12) & 15u };
     }
     return result;
-#endif
 }
+
+#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+#undef wf_eval_expr
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+{
+    return eng->opt != NULL && eng->opt->b1_sink != NULL ? wf_sink_walk_expr(eng, p, d_osp) : wf_eval_expr_base(eng, p, d_osp);
+}
+#endif
 
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_widen_i64_cold(WfEngine* eng, uint32_t ty, uint8_t dst_reg, uint8_t src_reg)
@@ -29247,13 +29255,11 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     return result;
 }
 
-// Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
-static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
-    WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
-{
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-    BUSTER_UNUSED(check_flush);
-    BUSTER_UNUSED(trace_on);
+// The body's way into the IR while the B1 sink is attached (#5523), and into -O0's code otherwise (#5829).
+__attribute__((section(".text.wf_opt_b1")))
+static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+{
     const uint8_t* const restrict kinds = tile->kind;
     const uint8_t* const restrict bdepths = tile->brace_depth;
     const uint32_t* const restrict datas = tile->data;
@@ -29447,7 +29453,13 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         const uint64_t cr = wf_sink_close_brace(sink, body_end, body_end, ctrl_st, 0u);
         ctrl_st = (uint32_t)(cr >> 32);
     }
-#else
+}
+#endif
+
+// Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
+static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+    WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+{
     BUSTER_UNUSED(trace_on);
     const uint8_t* const restrict kinds = tile->kind;
     const uint8_t* const restrict bdepths = tile->brace_depth;
@@ -29796,18 +29808,31 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             }
         }
     }
-#endif
 }
 
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
-__attribute__((section(".text.wf_opt_b1")))
-#else
-BUSTER_WF_HOT_BE
+#define wf_lower_function_body_fast wf_lower_function_body_base
 #endif
+BUSTER_WF_HOT_BE
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 {
     wf_lower_function_body_impl(eng, tile, p, body_end, true, false);
 }
+
+#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+#undef wf_lower_function_body_fast
+static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+{
+    if (eng->opt != NULL && eng->opt->b1_sink != NULL)
+    {
+        wf_sink_walk_body(eng, tile, p, body_end);
+    }
+    else
+    {
+        wf_lower_function_body_base(eng, tile, p, body_end);
+    }
+}
+#endif
 
 #if BUSTER_WF_ENABLE_TRACE
 BUSTER_WF_COLD

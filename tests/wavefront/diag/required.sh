@@ -1,12 +1,13 @@
 #!/usr/bin/env sh
-# usage: tests/wavefront/diag/required.sh BUSTER_WF_CC [CLANG] (run by check.sh after the pairs)
+# usage: tests/wavefront/diag/required.sh BUSTER_WF_CC [CLANG [LEVEL]] (run by check.sh after the pairs, and by wf_gates with
+# buster-wf-opt and -O2)
 # Required diagnostics (#5564, C17 5.1.1.3): each `bad` unit violates one syntax rule or constraint; clang must refuse
 # it, and buster-wf-cc must exit nonzero, print the given message and write no object. Each `ok` unit is a valid
 # neighbour of a bad one; both compilers must compile it. A unit is one line of printf format (\n is a newline).
 # case_wide_ok and dup_case_wide are unordered unsigned 64-bit switches spanning the sign bit: too wide for the bitset,
 # they reach wf_switch_dup_check_cold's pairwise AVX-512 comparison, the repeat landing in the masked last group.
 set -eu
-cc="$1"; clang="${2:-clang}"
+cc="$1"; clang="${2:-clang}"; level="${3:-}"
 cc="$(cd "$(dirname "$cc")" && pwd)/$(basename "$cc")"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
@@ -110,7 +111,7 @@ printf '%s\n' "$cases" | while IFS='|' read -r kind name msg unit; do
         fi
         status=0
         rm -f "$out/$name.o"
-        "$cc" -std=c17 -c "$out/$name.c" -o "$out/$name.o" > "$out/$name.txt" 2>&1 || status=$?
+        "$cc" ${level:+"$level"} -std=c17 -c "$out/$name.c" -o "$out/$name.o" > "$out/$name.txt" 2>&1 || status=$?
         if [ "$status" -eq 0 ] || [ -e "$out/$name.o" ] || ! grep -qF -- "$msg" "$out/$name.txt"; then
             echo "FAIL: $name: not refused with \"$msg\" (exit $status)"
             cat "$out/$name.txt"
@@ -120,7 +121,7 @@ printf '%s\n' "$cases" | while IFS='|' read -r kind name msg unit; do
             echo "FAIL: $name: clang refuses the valid unit"
             cat "$out/$name-clang.txt"
         fi
-        if ! "$cc" -std=c17 -c "$out/$name.c" -o "$out/$name.o" > "$out/$name.txt" 2>&1; then
+        if ! "$cc" ${level:+"$level"} -std=c17 -c "$out/$name.c" -o "$out/$name.o" > "$out/$name.txt" 2>&1; then
             echo "FAIL: $name: the valid unit does not compile"
             cat "$out/$name.txt"
         fi

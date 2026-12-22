@@ -114,6 +114,8 @@
 # fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
 # function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
 # function, at every tile target too.
+# fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
+# every tile target too.
 # fn_typedef.c checks that a function typedef names a function type (#5598): `*p` on an `F*` (tables, members,
 # `**p`) calls the function, and a parameter declared `F f` is adjusted to the pointer; at every tile target too.
 # va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
@@ -121,6 +123,8 @@
 # later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 # taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 # either end, '#' before a non-parameter) are refused with clang's diagnostics.
+# local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
+# designators, bit-field widths and the types a body declares (#5958); at every tile target too.
 # enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
 # own scope, so a body declaration can shadow the loop variable (#5596). tag_scope.c checks scoped struct, union and
 # enum tags, including lazy file-scope layouts and pointers declared before a shadowing local definition (#5597).
@@ -360,6 +364,7 @@ float128
 float_init
 fn_designator
 fn_typedef
+fnptr_result
 fn_typedef_decl
 fold64
 fold_reloc
@@ -382,6 +387,7 @@ line_marker
 lit_prefix
 literals
 local_init
+local_sizeof
 long_double
 long_double_conv
 long_string
@@ -482,6 +488,7 @@ float128
 float_init
 fn_designator
 fn_typedef
+fnptr_result
 fn_typedef_decl
 fold64
 fold_reloc
@@ -500,6 +507,7 @@ line
 line_marker
 lit_prefix
 local_init
+local_sizeof
 long_double
 long_double_conv
 macro_nest

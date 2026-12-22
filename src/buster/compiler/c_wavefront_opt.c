@@ -7,6 +7,11 @@
 // Compiled ONLY when BUSTER_WF_OPT == 1. Zero recursion, single return per function, zero extra glibc symbols.
 #pragma once
 
+// Whether the driver has the stages after B1 (c_wavefront_opt_codegen.c), and so optimizes functions at all (#5829).
+#ifndef BUSTER_WF_OPT_CODEGEN
+#define BUSTER_WF_OPT_CODEGEN 0
+#endif
+
 #include <cpuid.h>
 
 // ---------------------------------------------------------------------------
@@ -420,10 +425,6 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             wf_pp_undef_id(eng, k8s_id);
             wf_pp_undef_id(eng, k8_id);
         }
-
-        // The -O0 engine compiles complex types (#5562); the optimizing path still refuses _Complex and imaginary
-        // constants, so it keeps C17 6.10.8.3's feature macro and <complex.h> users take their fallback.
-        wf_pp_define_cstr_line_cold(eng, "__STDC_NO_COMPLEX__ 1");
 
         typedef struct WfOptIsaMacro WfOptIsaMacro;
         struct WfOptIsaMacro
@@ -2624,8 +2625,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
         }
         else if (k == WF_TOK_KW_COMPLEX)
         {
-            wf_fail_cold(eng, "_Complex types are not supported (__STDC_NO_COMPLEX__ is defined)");
-            is_complex = true;
+            is_complex = true; // B1 refuses a function that has a complex value, which takes -O0's code (#5956)
             res.seen = true;
             p += 1u;
         }
@@ -4164,18 +4164,156 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
     opt->stats.fallback_refs_total += cnt;
 }
 
-static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+#if BUSTER_WF_OPT_CODEGEN
+typedef struct WfOptCodegen WfOptCodegen;
+static WfOptCodegen wf_opt_cg;
+static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
+static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+static void wf_opt_codegen_end(WfOptCodegen* cg);
+#endif
+
+// -O0's lowering of FN, which the capture store holds, to the end of the object.
+static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
 {
     WfOptCtx* const opt = eng->opt;
     WfOptUnitStore* const s = &opt->store;
     WfTile* const tile = eng->tile;
+    uint32_t fn_flags = fn->wf_fn_flags;
+    if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
+    {
+        const uint32_t plen = fn->nparams;
+        const uint32_t bpos = 2u + plen;
+        tile->kind = own_kind;
+        tile->data = own_data;
+        own_kind[0] = WF_TOK_LPAREN;
+        own_data[0] = 0u;
+        memcpy(own_kind + 1u, eng->lazy_tok_k + fn->param_off, plen);
+        memcpy(own_data + 1u, eng->lazy_tok_d + fn->param_off, (size_t)plen * sizeof(uint32_t));
+        own_kind[1u + plen] = WF_TOK_RPAREN;
+        own_data[1u + plen] = 0u;
+        memset(own_kind + bpos, 0, BUSTER_WF_TILE_PAD);
+        tile->count = bpos;
+        eng->carry_brace = 0u;
+        eng->carry_paren = 0u;
+        wf_structure_tile(eng);
+        WfFnParamRes pr = {
+            .dst_pids = eng->param_ids_ext,
+            .dst_ptys = eng->param_types_ext,
+        };
+        (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
+        if (eng->fn_proto_idx[fn->name_id] != 0u)
+        {
+            const WfBind pb = eng->binds[fn->name_id];
+            const bool pb_is_fn = (wf_bind_sym_kind(pb) == WF_SYM_FUNC);
+            const uint64_t pb_linkage = pb_is_fn ? (pb & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
+            wf_set_fn_proto_idx(eng, fn->name_id, 0u);
+            if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
+            {
+                wf_bind_func_sig_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext, pr.nparams, pr.is_variadic, pb_linkage);
+            }
+            else if (pr.nparams != 0u || (pb_is_fn && wf_bind_fn_sig(pb) != 0u))
+            {
+                if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext,
+                                                                  pr.nparams, pr.p64_mask, pb_linkage)))
+                {
+                    wf_bind_func_plain_slow_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext, pr.nparams,
+                                                 pr.p64_mask, pb_linkage);
+                }
+            }
+            else
+            {
+                wf_set_bind(eng, fn->name_id, wf_bind_func(fn->wf_ret_ty, 0u, false, pr.p64_mask) | pb_linkage);
+            }
+        }
+        fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) |
+                   ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ? 0u : 1u);
+        eng->cur_param_ids = eng->param_ids_ext;
+        eng->cur_param_types = eng->param_types_ext;
+        eng->fn_is_variadic = pr.is_variadic;
+    }
+    else
+    {
+        eng->cur_param_ids = s->param_ids + fn->param_off;
+        eng->cur_param_types = s->param_wf_tys + fn->param_off;
+        eng->fn_is_variadic = (fn->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
+    }
+
+    // Zero-copy in-place lowering directly out of WfOptUnitStore's 64B-aligned packed arena!
+    tile->kind = s->tok_kind + fn->tok_off;
+    tile->data = s->tok_data + fn->data_off;
+    tile->count = fn->tok_count;
+    tile->dyn_line_count = 0u;
+    for (uint32_t li = 0u; li < fn->line_span_count && li < BUSTER_WF_MAX_DYN_LINE; li += 1u)
+    {
+        const WfOptLineSpan sp = s->line_spans[fn->line_span_off + li];
+        tile->dyn_line_idx[li] = sp.rel_tok;
+        tile->dyn_line_off[li] = sp.src_off;
+        tile->dyn_line_count = li + 1u;
+    }
+    eng->carry_brace = 0u;
+    eng->carry_paren = 0u;
+    wf_structure_tile(eng);
+
+    if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
+    {
+        wf_place_aligned_fn_cold(eng, fn->name_id);
+    }
+    const uint8_t saved_pack = eng->pragma_pack;
+    eng->pragma_pack = fn->pragma_pack;
+    eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
+    opt->emitting_fallback = true;
+    eng->cur_param_kr_float_mask = fn->kr_float_mask;
+    wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
+    eng->cur_param_kr_float_mask = 0u;
+    opt->emitting_fallback = false;
+    if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
+    {
+        wf_flush_and_patch_tile(eng);
+    }
+    eng->pragma_pack = saved_pack;
+    eng->fn_is_variadic = false;
+    eng->decl_is_weak = false;
+    tile->dyn_line_count = 0u;
+}
+
+// Compiles FN with the optimizing path where it can, and else with -O0's lowering, or fails when that may not be used.
+static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+{
+    WfOptCtx* const opt = eng->opt;
     const bool strict = opt->cfg.opt_strict && ((fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u);
     const char* incompat_reason = NULL;
     const bool compat = wf_opt_check_fallback_compat(&opt->cfg, &incompat_reason);
-
-    if (strict)
+    bool optimized = false;
+#if BUSTER_WF_OPT_CODEGEN
+    const char* why = NULL;
+    optimized = compat && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_codegen_try(&wf_opt_cg, eng, fn, own_kind, own_data, &why);
+    if (!optimized && why != NULL)
     {
-        wf_fail_cold(eng, "--opt-strict forbids -O0 fallback (no optimizing backend for function yet)");
+        const char* const name = (const char*)wf_ident_ptr(eng, fn->name_id);
+        const int length = (int)(eng->ident_str_len[fn->name_id] < 64u ? eng->ident_str_len[fn->name_id] : 64u);
+        if (opt->cfg.opt_report)
+        {
+            fprintf(stderr, "buster-wf-opt: '%.*s' takes -O0's code: %s\n", length, name, why);
+        }
+        if (strict)
+        {
+            snprintf(opt->fallback_diag, sizeof(opt->fallback_diag), "--opt-strict: '%.*s' can't be optimized: %.80s", length, name, why);
+        }
+    }
+#endif
+
+    if (optimized)
+    {
+        fn->flags |= BUSTER_WF_OPT_FN_EMITTED;
+    }
+    else if (eng->failed)
+    {
+        // -O0's lowering, which goes first and checks the function, found an error in it.
+    }
+    else if (strict)
+    {
+        wf_fail_cold(eng, opt->fallback_diag[0] != '\0' ? opt->fallback_diag
+                                                        : "--opt-strict forbids -O0 fallback (no optimizing backend for function yet)");
     }
     else if (!compat)
     {
@@ -4190,105 +4328,10 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
         fn->flags |= BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_FELL_BACK_O0;
         opt->stats.fallback_fns += 1u;
 
-        uint32_t fn_flags = fn->wf_fn_flags;
-        if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
-        {
-            const uint32_t plen = fn->nparams;
-            const uint32_t bpos = 2u + plen;
-            tile->kind = own_kind;
-            tile->data = own_data;
-            own_kind[0] = WF_TOK_LPAREN;
-            own_data[0] = 0u;
-            memcpy(own_kind + 1u, eng->lazy_tok_k + fn->param_off, plen);
-            memcpy(own_data + 1u, eng->lazy_tok_d + fn->param_off, (size_t)plen * sizeof(uint32_t));
-            own_kind[1u + plen] = WF_TOK_RPAREN;
-            own_data[1u + plen] = 0u;
-            memset(own_kind + bpos, 0, BUSTER_WF_TILE_PAD);
-            tile->count = bpos;
-            eng->carry_brace = 0u;
-            eng->carry_paren = 0u;
-            wf_structure_tile(eng);
-            WfFnParamRes pr = {
-                .dst_pids = eng->param_ids_ext,
-                .dst_ptys = eng->param_types_ext,
-            };
-            (void)wf_parse_fn_params_cold(eng, 1u, bpos, fn->wf_ret_ty, &pr);
-            if (eng->fn_proto_idx[fn->name_id] != 0u)
-            {
-                const WfBind pb = eng->binds[fn->name_id];
-                const bool pb_is_fn = (wf_bind_sym_kind(pb) == WF_SYM_FUNC);
-                const uint64_t pb_linkage = pb_is_fn ? (pb & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
-                wf_set_fn_proto_idx(eng, fn->name_id, 0u);
-                if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
-                {
-                    wf_bind_func_sig_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext, pr.nparams, pr.is_variadic, pb_linkage);
-                }
-                else if (pr.nparams != 0u || (pb_is_fn && wf_bind_fn_sig(pb) != 0u))
-                {
-                    if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext,
-                                                                      pr.nparams, pr.p64_mask, pb_linkage)))
-                    {
-                        wf_bind_func_plain_slow_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext, pr.nparams,
-                                                     pr.p64_mask, pb_linkage);
-                    }
-                }
-                else
-                {
-                    wf_set_bind(eng, fn->name_id, wf_bind_func(fn->wf_ret_ty, 0u, false, pr.p64_mask) | pb_linkage);
-                }
-            }
-            fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) |
-                       ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ? 0u : 1u);
-            eng->cur_param_ids = eng->param_ids_ext;
-            eng->cur_param_types = eng->param_types_ext;
-            eng->fn_is_variadic = pr.is_variadic;
-        }
-        else
-        {
-            eng->cur_param_ids = s->param_ids + fn->param_off;
-            eng->cur_param_types = s->param_wf_tys + fn->param_off;
-            eng->fn_is_variadic = (fn->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
-        }
-
-        // Zero-copy in-place lowering directly out of WfOptUnitStore's 64B-aligned packed arena!
-        tile->kind = s->tok_kind + fn->tok_off;
-        tile->data = s->tok_data + fn->data_off;
-        tile->count = fn->tok_count;
-        tile->dyn_line_count = 0u;
-        for (uint32_t li = 0u; li < fn->line_span_count && li < BUSTER_WF_MAX_DYN_LINE; li += 1u)
-        {
-            const WfOptLineSpan sp = s->line_spans[fn->line_span_off + li];
-            tile->dyn_line_idx[li] = sp.rel_tok;
-            tile->dyn_line_off[li] = sp.src_off;
-            tile->dyn_line_count = li + 1u;
-        }
-        eng->carry_brace = 0u;
-        eng->carry_paren = 0u;
-        wf_structure_tile(eng);
-
-        if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
-        {
-            wf_place_aligned_fn_cold(eng, fn->name_id);
-        }
         const uint32_t r0 = eng->reloc_count;
         const uint32_t dr0 = eng->data_reloc_count;
         const uint32_t tr0 = eng->init_other.reloc_count;
-        const uint8_t saved_pack = eng->pragma_pack;
-        eng->pragma_pack = fn->pragma_pack;
-        eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
-        opt->emitting_fallback = true;
-        eng->cur_param_kr_float_mask = fn->kr_float_mask;
-        wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u);
-        eng->cur_param_kr_float_mask = 0u;
-        opt->emitting_fallback = false;
-        if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
-        {
-            wf_flush_and_patch_tile(eng);
-        }
-        eng->pragma_pack = saved_pack;
-        eng->fn_is_variadic = false;
-        eng->decl_is_weak = false;
-        tile->dyn_line_count = 0u;
+        wf_opt_lower_base_cold(eng, fn, own_kind, own_data);
         wf_opt_record_fallback_refs(eng, fn, r0, eng->reloc_count, dr0, eng->data_reloc_count, tr0,
                                     eng->init_other.reloc_count);
     }
@@ -4407,11 +4450,20 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                         progress = true;
                         wf_opt_lower_captured_fallback_fn(eng, fn, own_kind, own_data);
                     }
+#if BUSTER_WF_OPT_CODEGEN
+                    else if (sid == 0u && wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data))
+                    {
+                        progress = true;
+                    }
+#endif
                 }
             }
             eng->emitting_deferred = false;
             tile->kind = own_kind;
             tile->data = own_data;
+#if BUSTER_WF_OPT_CODEGEN
+            wf_opt_codegen_end(&wf_opt_cg);
+#endif
         }
 
         // Finalize capture telemetry stats (Opt-1.2).

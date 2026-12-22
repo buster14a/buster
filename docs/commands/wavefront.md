@@ -1604,8 +1604,8 @@ wf_opt_corpus_test --compare sqlite3-ref.o candidate.o
 none is left, then one compress per four ops. `c_wavefront_opt_enc.h` has the operand rules of every op, the job
 interface and the memory contract. Give a job several small functions, so that batches are full. An op the encoder
 can't express exactly (a pseudo-op, a register of the wrong class, a missing operand, an untied two-address op, a width
-without a form) is refused with its index; nothing falls back or is guessed. Nothing calls it yet but its test: the
-expansion of B2's pseudo-ops comes next (#5829).
+without a form) is refused with its index; nothing falls back or is guessed. K-Emit makes its jobs
+([below](#optimized-code-buster-wf-opt--o1-and-up-5829)).
 
 ```sh
 clang -std=c17 -O3 "${zen5[@]}" -fno-stack-protector -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function -Isrc \
@@ -1624,6 +1624,57 @@ ops of B2's stream that aren't one instruction and says how many.
 
 On the 9700X the 189,082 encodable ops of `sqlite3.wfir` take 1.61 M `cycles:u` with relaxation, 8.5 an op, warm; #5520's
 budget for the whole stream is 2.80 M.
+
+## Optimized code (`buster-wf-opt -O1` and up, #5829)
+
+`c_wavefront_opt_codegen.c` takes one captured function through B1, B2, K-Emit and the encoder, and appends it to the
+engine's object, where the unit's other functions and data are too. A function that the path can't compile takes `-O0`'s
+code. The driver says so only when asked:
+
+- **`--opt-strict`** fails the unit at the first function that the path can't compile, with its name and the reason, and
+  leaves no object.
+- **`--opt-report`** prints the same for each such function, and the unit compiles.
+
+A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
+thread-local object say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
+
+**What falls back:** thread-local objects, inline assembly, vector, complex and binary128 values, atomic updates that need
+a compare-exchange loop, `sizeof` of a variable length array, tables of label differences, and builtins that B1 doesn't
+know. c-testsuite, `sqlite3.c`, `shell.c` and Lua have none of these. `-g`, `-fPIC` and `-ffast-math` still refuse the unit.
+
+**Checks come first.** `-O0`'s lowering has the constraint checks (#5564), and they are off while it builds the IR. So each
+function is lowered by `-O0` first. An error is the unit's, with `buster-wf-cc`'s message. Otherwise the object goes back to
+where it was (`wf_opt_codegen_rewind`), and the function is optimized. A static or inline function that only `-O0`'s code
+called is checked at the end.
+
+**K-Emit** (`c_wavefront_opt_emit.c`) turns B2's allocated operations into the encoder's, one instruction each:
+
+- **Frame:** `-O0`'s prologue with `%rbp`, which `.eh_frame` describes, then pushes for `callee_saved_mask`, B2's locals and
+  spill slots, and the outgoing arguments at `%rsp`.
+- **Layout:** blocks in B2's order, without jumps to the next one. An edge's moves go into its only predecessor or successor,
+  on the branch's fall-through path, or into a stub after the function.
+- **Calls and parameters** are parallel copies by the System V classes that the IR has for each aggregate.
+- **`switch` (#5828):** `-O0`'s rule. From 48 cases, over a span of at most 10 times the values they cover and 4,096 entries,
+  a table of 32-bit offsets follows the `jmp`; smaller and sparser ones are compared case by case.
+- **Target:** K-Match has the driver's `isa_mask`. For baseline x86-64 a variable shift takes its count in `%cl`, and there is
+  no BMI instruction.
+
+**Gates** (`tools/wavefront/wf_gates_opt.c`, in `wf_gates`' `self`, `ctest`, `sqlite`, `lua` and `rad`), all at `-O2`:
+
+- c-testsuite's 220 programs, SQLite with its shell in both configurations and Lua's five scripts, with `--opt-strict`.
+- RAD's five programs on the eight official tests, whose files must be those of clang's build.
+- Every fixture of `tests/wavefront/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall back
+  and how many each has, so a change either way is a change of that table.
+- `tests/wavefront/opt_exec/late_refusal.c`: functions refused in the last step, before and after functions that aren't,
+  give the object that `--bisect-fn` gives when it keeps them from being optimized.
+- `tests/wavefront/opt_exec/abi.c`: 19 aggregates, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
+  prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+- The required diagnostics (#5564) from `buster-wf-opt`, as from `buster-wf-cc`.
+- No instruction outside baseline x86-64 for the default target: `wf_opt_baseline` has every mnemonic that may appear, and a
+  build for x86-64-v3 must fail the same check. A new mnemonic is added there once it is known to be in the baseline.
+  Objects with functions that fall back are checked too. `-O0`'s lowering has some instructions outside it
+  ([#5981](https://github.com/buster14a/buster/issues/5981)): `wf_opt_fallbacks` has each fixture's by mnemonic and count, and
+  one in a function that `--opt-report` doesn't name fails.
 
 ## Switch dispatch: jump tables (#5744)
 
@@ -1717,8 +1768,7 @@ Copies stay out of `xmm15`: the engine writes most aggregates field by field wit
 ## Complex types (#5562)
 
 The `-O0` engine compiles `float`, `double` and `long double _Complex` and leaves C17 6.10.8.3's
-`__STDC_NO_COMPLEX__` undefined (the `--wf-opt` path still refuses `_Complex` and defines it, so `<complex.h>`
-users there take their fallback). A complex type is a synthetic struct with no fields (`wf_make_complex_type_cold`):
+`__STDC_NO_COMPLEX__` undefined. With `--wf-opt` a function that has a complex value takes this code (#5956). A complex type is a synthetic struct with no fields (`wf_make_complex_type_cold`):
 two elements' size and alignment, `vec_elem_ty` its element type and `is_vector` false, so it keeps the baked
 24-byte `WfStructInfo`. Its values live in memory like other aggregates, and every operation
 (`wf_emit_cx_binop_cold`, `wf_emit_cx_unary_cold`, `wf_emit_cx_part_cold`, `wf_cx_convert_cold`,
