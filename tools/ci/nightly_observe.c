@@ -38,6 +38,8 @@ struct NightlyObserverAttempt
     int64_t published;
     uint32_t worker_start;
     uint32_t worker_end;
+    // The campaign blocks its commit's own nightly.c declares, or empty: unknown, so no campaign of it completes.
+    char worker_blocks[BUSTER_NIGHTLY_BLOCKS_TEXT];
 };
 
 typedef struct NightlyObserverInput NightlyObserverInput;
@@ -556,7 +558,7 @@ static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* in
             input->ledger_present = valid && strcmp(fields[2], "present") == 0;
             ledger = true;
         }
-        else if (valid && count == 12 && strcmp(fields[0], "attempt") == 0 && input->attempt_count < BUSTER_NIGHTLY_RUNS)
+        else if (valid && (count == 12 || count == 13) && strcmp(fields[0], "attempt") == 0 && input->attempt_count < BUSTER_NIGHTLY_RUNS)
         {
             NightlyObserverAttempt attempt = { 0 };
             uint64_t values[8] = { 0 };
@@ -570,6 +572,9 @@ static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* in
             valid = valid && values[0] > 0 && values[0] <= 1000 && values[6] <= 23 && values[7] <= 23 &&
                     record < BUSTER_NIGHTLY_COUNT(nightly_observer_record_names) &&
                     (strcmp(fields[7], "complete") == 0 || strcmp(fields[7], "unavailable") == 0);
+            // A capture from before the blocks (#5838) has no such field: unknown, as `-` is.
+            const bool declared = count == 13 && strcmp(fields[12], "-") != 0;
+            valid = valid && (!declared || nightly_blocks_count(fields[12], NULL, 0, NULL) != 0);
             attempt.run.attempt = (uint32_t)values[0];
             for (uint32_t i = 0; valid && i < input->attempt_count; i += 1)
             {
@@ -586,6 +591,7 @@ static bool nightly_observer_manifest(NightlyText text, NightlyObserverInput* in
                 attempt.published = (int64_t)values[5];
                 attempt.worker_start = (uint32_t)values[6];
                 attempt.worker_end = (uint32_t)values[7];
+                nightly_copy(attempt.worker_blocks, sizeof(attempt.worker_blocks), declared ? fields[12] : "");
                 attempt.hardware_conclusion = NIGHTLY_CONCLUSION_NONE;
                 attempts[input->attempt_count] = attempt;
                 input->attempt_count += 1;
@@ -663,7 +669,7 @@ static void nightly_observer_load_attempt(NightlyObserverAttempt* attempt, const
         // jobs, and a campaign with no record cannot be mistaken for a historical monolithic worker.
         if (attempt->hardware_conclusion == NIGHTLY_CONCLUSION_SUCCESS && (campaign || campaign_present))
         {
-            attempt->hardware_completed = attempt->hardware_completed && campaign && nightly_campaign_complete(facts, run);
+            attempt->hardware_completed = attempt->hardware_completed && campaign && nightly_campaign_complete(facts, run, attempt->worker_blocks);
         }
     }
 }
