@@ -20,8 +20,8 @@
 // /tmp by default):
 //   - The objects: each unit's, as -c writes them, by object_prepare and object_write_units on the same lanes, over the
 //     files of the run before, with their bytes, symbols and relocations.
-//   - Each linker of --linkers (ld.bfd, ld.lld, mold, wild and link-foreign by default) links the objects with the appendix's
-//     command, the clang driver's with the matched options: --hash-style=gnu --build-id --eh-frame-hdr -m elf_x86_64
+//   - Each linker of --linkers (by default ld.bfd, ld.lld, mold, wild, link-foreign, and link-foreign with the merging
+//     that the others do by default) links the objects with the appendix's command, the clang driver's with the matched options: --hash-style=gnu --build-id --eh-frame-hdr -m elf_x86_64
 //     -z now --no-gc-sections, -pie and the loader, Scrt1.o, crti.o and crtbeginS.o, -L for GCC's directory and
 //     libc.so's, the objects, -lgcc --as-needed -lgcc_s --no-as-needed -lc -lgcc --as-needed -lgcc_s --no-as-needed,
 //     then crtendS.o and crtn.o. A static executable's is the driver's -static one: -static, crt1.o, crti.o and
@@ -156,6 +156,8 @@ struct LinkBenchmarkLinker
     // Whether it also links on one thread on every CPU this process may use, as its threads' runs place it: link-foreign,
     // whose default runs one lane below the bytes that pay for more, wherever the scheduler puts it.
     bool one_unpinned;
+    // Whether it is link-foreign with --merge-strings and --dedup-unwind.
+    bool merging;
 };
 
 // The ways a linker links the objects: with its own threads, as it takes them by default; with the most it takes by
@@ -207,6 +209,14 @@ static const LinkBenchmarkLinker link_benchmark_linkers[] = {
         .most_threads = "--lanes=8",
         .most_name = "8 lanes",
         .one_unpinned = true,
+    },
+    // The same with the options that do what the others do by default: each string literal and each CIE once.
+    {
+        .name = "link-foreign-merging",
+        .one_thread = "--lanes=1",
+        .no_fork = 0,
+        .slow = false,
+        .merging = true,
     },
 };
 
@@ -401,7 +411,7 @@ static LinkProgramOptions link_benchmark_options(LinkBenchmarkProgram program, u
 // with `one_thread` and `no_fork` (each 0 for none) after the matched options; `search` holds the two -L options.
 // `arguments` has room for BUSTER_LINK_BENCHMARK_ARGUMENTS and the objects. Returns how many, without the null that ends
 // them.
-static uint32_t link_benchmark_arguments(char** arguments, const char* linker, const char* one_thread, const char* no_fork, const Runtime* runtime, char* const* search,
+static uint32_t link_benchmark_arguments(char** arguments, const LinkBenchmarkLinker* linker, const char* one_thread, const char* no_fork, const Runtime* runtime, char* const* search,
                                          const char* const* objects, uint32_t object_count, const char* output)
 {
     // The clang driver's group for -static and -static-pie, which links libc.a without libatomic.a: the programs need
@@ -444,11 +454,16 @@ static uint32_t link_benchmark_arguments(char** arguments, const char* linker, c
         "--no-as-needed",
     };
     uint32_t count = 0;
-    const bool ours = strcmp(linker, "link-foreign") == 0;
-    arguments[count++] = ours ? (char*)"/proc/self/exe" : (char*)linker;
+    const bool ours = linker->merging || strcmp(linker->name, "link-foreign") == 0;
+    arguments[count++] = ours ? (char*)"/proc/self/exe" : (char*)linker->name;
     if (ours)
     {
         arguments[count++] = (char*)"link-foreign";
+    }
+    if (linker->merging)
+    {
+        arguments[count++] = (char*)"--merge-strings";
+        arguments[count++] = (char*)"--dedup-unwind";
     }
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(matched); i += 1)
     {
@@ -588,7 +603,7 @@ static bool link_benchmark_linker(const LinkBenchmarkSettings* settings, const R
     const char* thread_option = one_thread ? linker->one_thread : way == LINK_BENCHMARK_WAY_MOST ? linker->most_threads : 0;
     char** command = arguments + BUSTER_LINK_BENCHMARK_HELPER_ARGUMENTS;
     const char* no_fork = settings->no_linker_fork ? linker->no_fork : 0;
-    link_benchmark_arguments(command, linker->name, thread_option, no_fork, runtime, search, objects, object_count, output);
+    link_benchmark_arguments(command, linker, thread_option, no_fork, runtime, search, objects, object_count, output);
     int status = -1;
     link_benchmark_spawn(command, settings->output_path, settings->error_path, &status, 0);
     if (result && status != 0)
@@ -611,7 +626,7 @@ static bool link_benchmark_linker(const LinkBenchmarkSettings* settings, const R
         }
     }
     // The counts' run, through the helper.
-    link_benchmark_arguments(command, linker->name, thread_option, linker->no_fork, runtime, search, objects, object_count, output);
+    link_benchmark_arguments(command, linker, thread_option, linker->no_fork, runtime, search, objects, object_count, output);
     if (result)
     {
         link_benchmark_sleep(pause);
@@ -1123,7 +1138,7 @@ int run_link_benchmark(int argc, char** argv)
     }
     for (uint32_t l = 0; made && result && l < BUSTER_LINK_BENCHMARK_LINKERS; l += 1)
     {
-        if ((settings.linkers >> l & 1) != 0 && strcmp(link_benchmark_linkers[l].name, "link-foreign") != 0)
+        if ((settings.linkers >> l & 1) != 0 && !link_benchmark_linkers[l].merging && strcmp(link_benchmark_linkers[l].name, "link-foreign") != 0)
         {
             result = link_benchmark_version(&settings, &link_benchmark_linkers[l]);
         }

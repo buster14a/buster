@@ -6558,10 +6558,6 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
         done = daemon_try_fast_entry(daemon, hit, &exit_code);
     }
     const bool done_fast = hit != 0 && done;
-    if (done_fast)
-    {
-        foreign_driver_strings_note(&hit->driver);
-    }
     // No kept link has such a line, so only a miss looks for one, before it takes a slot.
     for (uint32_t i = 0; !done && hit == 0 && i < key_argc; i += 1)
     {
@@ -6916,6 +6912,7 @@ static void daemon_session_entry(void* argument)
                 {
                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                    case FOREIGN_FLOW_LITERALS: foreign_literals_lane(operation); break;
                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
                     case BUSTER_DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;
                     case BUSTER_DAEMON_FLOW_READ_CMP: daemon_read_cmp_lane(operation); break;

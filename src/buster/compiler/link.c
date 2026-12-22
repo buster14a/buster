@@ -157,6 +157,9 @@ typedef uint32_t FixupId;
 #define BUSTER_LINK_SYMBOL_NOTYPE 0x00
 #define BUSTER_LINK_SYMBOL_OBJECT 0x01
 #define BUSTER_LINK_SYMBOL_FUNCTION 0x02
+// A section's own symbol: an unnamed local at its atom's start. A reference through it is to the place that it and the
+// addend make together, where one through another symbol is to that symbol's place, and the addend past it.
+#define BUSTER_LINK_SYMBOL_SECTION 0x03
 // STT_COMMON's number: a tentative definition of GNU's common attribute (#147), an object defined in its zero-filled BSS
 // atom, which a relocatable object writes as SHN_COMMON (st_value its atom's alignment), the units' merge keeps the
 // largest of (and gives a strong definition's place to), and an executable writes as an object (link_symbol_elf_info).
@@ -1578,7 +1581,8 @@ static bool link_symbol_flags_are_valid(uint8_t flags)
 {
     const uint8_t type = flags & BUSTER_LINK_SYMBOL_TYPE;
     return type == BUSTER_LINK_SYMBOL_NOTYPE || type == BUSTER_LINK_SYMBOL_OBJECT || type == BUSTER_LINK_SYMBOL_FUNCTION || type == BUSTER_LINK_SYMBOL_TLS ||
-           type == BUSTER_LINK_SYMBOL_IFUNC || type == BUSTER_LINK_SYMBOL_COMMON;
+           type == BUSTER_LINK_SYMBOL_IFUNC || type == BUSTER_LINK_SYMBOL_COMMON ||
+           (type == BUSTER_LINK_SYMBOL_SECTION && (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL);
 }
 
 // An Elf64_Sym's st_info for symbol flags: their type and binding, BUSTER_LINK_SYMBOL_UNIQUE's STB_GNU_UNIQUE (10), and

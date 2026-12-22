@@ -2268,36 +2268,32 @@ static String8 foreign_driver_test_link_errors(ForeignTestTally* tally, const ch
     return foreign_test_read(arena, errors);
 }
 
-// The interim report of #5845: a link whose literals --merge-strings can't merge succeeds with one note that names the
-// reason, under --fatal-warnings too, and a link that merges, or wasn't asked to, says nothing.
-static void foreign_driver_test_strings_note(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
+// --merge-strings merges in every kind of output (#5845), and no link says anything about it, under --fatal-warnings too.
+static void foreign_driver_test_strings_kinds(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
 {
-    static const char note[] = "link-foreign: note: --merge-strings left the string literals unmerged: "
-                               "a PC-relative reference reaches one, as in position-independent code\n";
     static const struct
     {
         const char* name;
         const char* kind;
         const char* option;
         uint32_t object;
-        bool noted;
         bool merged;
     } cases[] = {
         {
-            .name = "strings_note_pie",
+            .name = "strings_pie",
             .kind = "-pie",
             .option = "--merge-strings",
             .object = FOREIGN_DRIVER_TEST_STRINGS_PC,
-            .noted = true,
+            .merged = true,
         },
         {
-            .name = "strings_note_pie_unasked",
+            .name = "strings_pie_unasked",
             .kind = "-pie",
             .option = "--no-merge-strings",
             .object = FOREIGN_DRIVER_TEST_STRINGS_PC,
         },
         {
-            .name = "strings_note_no_pie",
+            .name = "strings_no_pie",
             .kind = "-no-pie",
             .option = "--merge-strings",
             .object = FOREIGN_DRIVER_TEST_STRINGS,
@@ -2321,9 +2317,7 @@ static void foreign_driver_test_strings_note(ForeignTestTally* tally, const char
         const bool repeated = first != 0 && memmem(bytes.pointer + past, bytes.length - past, text, sizeof(text)) != 0;
         foreign_test_expect(tally, first != 0 && repeated == !cases[c].merged, "the shared literal is kept once where the link merges and twice where it doesn't", cases[c].name);
         const String8 errors = foreign_driver_test_link_errors(tally, directory, cases[c].name, arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
-        const uint64_t wanted = cases[c].noted ? sizeof(note) - 1 : 0;
-        foreign_test_expect(tally, errors.pointer != 0 && errors.length == wanted && memcmp(errors.pointer, note, wanted) == 0,
-                            "a refused --merge-strings prints exactly one note with its reason, and no other link prints any", cases[c].name);
+        foreign_test_expect(tally, errors.pointer != 0 && errors.length == 0, "a link says nothing of its literals", cases[c].name);
     }
 }
 
@@ -2356,24 +2350,19 @@ static void foreign_driver_test_strings(ForeignTestTally* tally, const char* dir
         foreign_test_expect(tally, named, "driver emits both relocated string addresses", name);
         foreign_test_expect(tally, named && ((first == second) == (mode == 1 || mode >= 3)), "last string option controls pooling, initially disabled", name);
     }
-    // A named PC-relative relocation does not preserve enough field-bias information for string pooling. The
-    // successful fallback must keep the complete original layout, including both literal addresses and fixups.
-    char* baseline_arguments[] = {
-        files->objects[FOREIGN_DRIVER_TEST_STRINGS_PC],
-        (char*)"--no-merge-strings",
-    };
-    const String8 baseline = foreign_driver_test_invoke(tally, directory, "strings_pc_baseline", "-o", baseline_arguments, BUSTER_ARRAY_LENGTH(baseline_arguments), true, 42, arena);
-    uint64_t first = 0;
-    uint64_t second = 0;
-    const bool distinct = foreign_driver_test_string_values(baseline, &first, &second) && first != second;
-    foreign_test_expect(tally, distinct, "named PC-relative fallback baseline keeps distinct literal addresses", 0);
+    // Instructions' PC-relative references, by the strings' own symbols, move with them.
+    for (uint32_t merged = 0; merged < 2; merged += 1)
     {
         char* arguments[] = {
             files->objects[FOREIGN_DRIVER_TEST_STRINGS_PC],
-            (char*)"--merge-strings",
+            (char*)(merged != 0 ? "--merge-strings" : "--no-merge-strings"),
         };
-        const String8 bytes = foreign_driver_test_invoke(tally, directory, "strings_pc_fallback_vector", "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
-        foreign_test_expect(tally, foreign_driver_test_same(baseline, bytes), "named PC-relative string merge fallback preserves complete output", "strings_pc_fallback_vector");
+        const char* name = merged != 0 ? "strings_pc_merged" : "strings_pc_plain";
+        const String8 bytes = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, BUSTER_ARRAY_LENGTH(arguments), true, 42, arena);
+        uint64_t first = 0;
+        uint64_t second = 0;
+        const bool named = foreign_driver_test_string_values(bytes, &first, &second);
+        foreign_test_expect(tally, named && (first == second) == (merged != 0), "PC-relative references don't keep their literals from merging", name);
     }
 }
 
@@ -9340,7 +9329,7 @@ static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_
         foreign_driver_test_threads(&tally, directory, &files, arena, runtime.loader_path, large);
         foreign_driver_test_exit(&tally, directory, &files, arena);
         foreign_driver_test_strings(&tally, directory, &files, arena);
-        foreign_driver_test_strings_note(&tally, directory, &files, arena, runtime.loader_path);
+        foreign_driver_test_strings_kinds(&tally, directory, &files, arena, runtime.loader_path);
         foreign_driver_test_dynamic(&tally, directory, &files, arena, system, runtime.loader_path);
         foreign_driver_test_preinit(&tally, directory, &files, arena);
         foreign_driver_test_shared_ifunc(&tally, directory, &files, arena);

@@ -9754,6 +9754,12 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
                     uint64_t place = 0;
                     result = map < debug->string_count && executable_debug_string_place(&debug->strings[map], place_at, &place);
                     place += own ? (uint64_t)relocation.r_addend : 0;
+                    if (result && debug->strings[map].symbol != 0)
+                    {
+                        uint64_t address = 0;
+                        result = executable_debug_symbol_value(link, layout, debug->strings[map].symbol, BUSTER_EXECUTABLE_DEBUG_ABS64, field_section, 0, &address);
+                        place += address - debug->strings[map].symbol_place;
+                    }
                     out_index = section_index_of[field_section];
                     addend = (int64_t)place;
                 }
@@ -10053,6 +10059,13 @@ static bool executable_debug_string_place(const ExecutableDebugStrings* strings,
     return result;
 }
 
+// What a place of `strings` lacks to be a reference's value: nothing for a debug section's strings, and for a loaded
+// section's literals the address of place 0, by their symbol's among `addresses` (ExecutableShared.debug_addresses).
+static inline uint64_t executable_debug_string_base(const ExecutableDebugStrings* strings, const uint64_t* addresses)
+{
+    return strings->symbol != 0 ? addresses[strings->symbol] - strings->symbol_place : 0;
+}
+
 // The value a debug section's relocation of kind `kind` (BUSTER_EXECUTABLE_DEBUG_ABS64 and the others) in `section` gets for
 // the link's symbol `symbol` and `addend` (see ExecutableDebugSections), or false if it can't have one: a symbol the
 // link hasn't, a name of the linker's own that it doesn't know, an ABS32 whose value doesn't fit 32 unsigned bits or a
@@ -10204,6 +10217,7 @@ static bool executable_debug_exact(const ExecutableDebugPatch* patch, const Exec
         valid = (kind == BUSTER_EXECUTABLE_DEBUG_ABS64 || kind == BUSTER_EXECUTABLE_DEBUG_ABS32) && map < patch->debug->string_count &&
                 executable_debug_string_place(&patch->debug->strings[map], at, &value);
         value += own ? (uint64_t)relocation.r_addend : 0;
+        value += valid ? executable_debug_string_base(&patch->debug->strings[map], patch->addresses) : 0;
         valid = valid && (width == 8 || value <= UINT32_MAX);
     }
     else if (valid)
@@ -10486,6 +10500,7 @@ BUSTER_INLINE void executable_debug_finish_batch(const ExecutableDebugPatch* pat
     if (b->inside != 0)
     {
         const ExecutableDebugStrings* strings = b->strings_map;
+        const uint64_t base = executable_debug_string_base(strings, patch->addresses);
         if (strings->compact_strings != 0)
         {
             const uint32_t* compact = strings->compact_strings;
@@ -10502,7 +10517,7 @@ BUSTER_INLINE void executable_debug_finish_batch(const ExecutableDebugPatch* pat
                 {
                     const uint64_t place = compact[first_entry + (uint32_t)__builtin_ctz(eq)] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK;
                     const uint64_t val =
-                        place + (((b->own >> lane) & 1u) != 0 ? executable_read_u64(b->at + (uint64_t)lane * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_addend)) : 0);
+                        base + place + (((b->own >> lane) & 1u) != 0 ? executable_read_u64(b->at + (uint64_t)lane * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_addend)) : 0);
                     b->val_lanes[lane] = val;
                     started |= (__mmask8)(1u << lane);
                     if (((b->absolute32 >> lane) & 1u) != 0 && val > 0xffffffffull)
@@ -10545,7 +10560,7 @@ BUSTER_INLINE void executable_debug_finish_batch(const ExecutableDebugPatch* pat
                 if (matched)
                 {
                     const uint64_t val =
-                        place + (((b->own >> lane) & 1u) != 0 ? executable_read_u64(b->at + (uint64_t)lane * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_addend)) : 0);
+                        base + place + (((b->own >> lane) & 1u) != 0 ? executable_read_u64(b->at + (uint64_t)lane * sizeof(Elf64_Rela) + offsetof(Elf64_Rela, r_addend)) : 0);
                     b->val_lanes[lane] = val;
                     started |= (__mmask8)(1u << lane);
                     if (((b->absolute32 >> lane) & 1u) != 0 && val > 0xffffffffull)
@@ -10619,7 +10634,7 @@ static uint64_t executable_debug_apply_compact_str_run(const ExecutableDebugPatc
         const uint64_t m_held = meaning & BUSTER_EXECUTABLE_DEBUG_VALUE_MASK;
         const uint64_t map_idx = m_held >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
         if (m_class == BUSTER_EXECUTABLE_DEBUG_STRING && (m_held & BUSTER_EXECUTABLE_DEBUG_STRING_OWN) == 0 && map_idx < patch->debug->string_count &&
-            patch->debug->strings[map_idx].compact_strings != 0)
+            patch->debug->strings[map_idx].compact_strings != 0 && patch->debug->strings[map_idx].symbol == 0)
         {
             const ExecutableDebugStrings* strings = &patch->debug->strings[map_idx];
             const uint32_t* str_index = strings->index;
@@ -14772,7 +14787,7 @@ static bool executable_script_dedup_strings(ExecutableScriptLayout* layout)
                             const int64_t addend = (link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0
                                                        ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
                                                        : (int64_t)link->fixups.addend[fixup];
-                            skip_group = !(addend >= 0 && (uint64_t)addend <= link->atoms.size[maps[sym_map[target]].atom]);
+                            skip_group = skip_group || !(addend >= 0 && (uint64_t)addend <= link->atoms.size[maps[sym_map[target]].atom]);
                         }
                     }
                 }

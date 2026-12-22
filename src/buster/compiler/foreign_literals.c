@@ -1,0 +1,659 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// --merge-strings: the loaded sections of string literals (SHF_MERGE | SHF_STRINGS of one-byte characters, the atoms of
+// BUSTER_LINK_CLASS_STRINGS) merged, by every lane of the link's group, between the conversion, or section GC, and the
+// write. Each distinct string is in the output once for each alignment that its sections have, as LLD without -O2 and
+// mold write them: no string shares another's end (#3044's suffix sharing, worth 0 and 16 bytes on #4273's programs).
+//
+// The strings are merged by the debug strings' kernel (foreign_debug_strings_merge, #4444), a pool for each alignment:
+// it leaves the pool's bytes, and each section's map from a place in it to one in the pool (ExecutableDebugStrings).
+// The pool's bytes become its first section's atom's, and the other sections' atoms are empty. Then what refers to a
+// string moves with it, by ELF's rule for a section to merge:
+//   - A symbol of its own is to its string: the symbol moves, and no reference to it changes, whatever its kind.
+//   - A reference through the section's own symbol (BUSTER_LINK_SYMBOL_SECTION) is to the place that the symbol and the
+//     addend make together: the symbol moves to where the section's first string went, and each such reference's addend
+//     becomes the distance from there to its own string.
+//   - A debug section's reference through the section's symbol reads the map as the writer applies it: the symbol's
+//     meaning (ExecutableDebugPart.meanings) becomes a place in the section's map. One to another symbol needs nothing.
+// No assembler writes a PC-relative reference through a section's symbol with the instruction's bias in its addend: of
+// 132,306 references through one in 22,058 objects of GCC, GNU as, rustc and clang, every one is to a string's start
+// (#5846).
+//
+// A section stays as it is if it has relocations, if its last byte isn't a NUL, or if it is aligned past a page; and one
+// whose name is a C identifier, which a __start_ and __stop_ group is made of, is never of the class. What a map can't say
+// keeps the section's own bytes, in its order, after its pool's strings: a symbol whose size passes its string's end, or
+// that is at the section's end; and a reference through the section's symbol to a place outside it, or to one inside a
+// string where 4 bytes on is a string's start, which may be one with an instruction's bias. Only those symbols and
+// references are to the copy.
+//
+// With a SECTIONS script the writer's scripted layout merges the strings itself (executable_script_dedup_strings), and
+// this pass doesn't run.
+//
+// Include after foreign_link.c, foreign_debug.c and executable.c.
+#include <buster/base.h>
+
+// The pools: one for each alignment to a page's.
+#define BUSTER_FOREIGN_LITERAL_POOLS 13
+// A pool's bytes are reached by 32-bit signed addends.
+#define BUSTER_FOREIGN_LITERAL_LIMIT ((uint64_t)INT32_MAX - (1ull << BUSTER_FOREIGN_LITERAL_POOLS))
+
+typedef struct ForeignLiteralLane ForeignLiteralLane;
+struct ForeignLiteralLane
+{
+    // The lane's part of the sections, of the sections' own symbols, and of the symbols and references that a map can't say:
+    // each a list in the lane's own arena.
+    AtomId* atoms;
+    SymbolId* sections;
+    SymbolId* odd_symbols;
+    FixupId* odd_fixups;
+    uint32_t atom_count;
+    uint32_t section_count;
+    uint32_t odd_symbol_count;
+    uint32_t odd_fixup_count;
+    bool failed;
+    // The strings of its sections, by pool.
+    uint64_t strings[BUSTER_FOREIGN_LITERAL_POOLS];
+};
+
+typedef struct ForeignLiterals ForeignLiterals;
+struct ForeignLiterals
+{
+    ForeignLink* converted;
+    const Foreign* foreign;
+    // Lane 0's between syncs.
+    Arena* arena;
+    ForeignLiteralLane* lanes;
+    // Each atom's section among `sections`, plus 1: the sections by pool, and in a pool in link order.
+    uint32_t* sections_of;
+    ForeignDebugStringSection* sections;
+    ExecutableDebugStrings* maps;
+    // Each section's atom, its pool's (its first section's), and its first string's place in the pool.
+    AtomId* atoms;
+    AtomId* homes;
+    uint32_t* firsts;
+    uint32_t section_count;
+    ForeignDebugStringPool* pools[BUSTER_FOREIGN_LITERAL_POOLS];
+    uint32_t pool_begin[BUSTER_FOREIGN_LITERAL_POOLS + 1];
+    // A bit for each symbol: a merged section's own.
+    uint64_t* own_symbols;
+    // By object, its debug relocations' symbols' meanings, or null; and where the sections' maps start among the debug
+    // strings'.
+    uint64_t** meanings;
+    uint32_t first_map;
+    // What the merge did, for a test: the sections' bytes, the pools', and the sections whose bytes are copied after a pool.
+    uint64_t input_bytes;
+    uint64_t merged_bytes;
+    uint32_t whole_count;
+    ForeignLinkError error;
+};
+
+// The state of a merge of `converted`'s literals by `lanes` lanes, before their round (foreign_literals_lane). Returns
+// false if the arena can't hold it.
+static bool foreign_literals_begin(ForeignLiterals* literals, ForeignLink* converted, const Foreign* foreign, uint32_t lanes, Arena* arena)
+{
+    const Link* link = &converted->link;
+    *literals = (ForeignLiterals){ .converted = converted, .foreign = foreign, .arena = arena };
+    literals->lanes = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLiteralLane, lanes);
+    literals->sections_of = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)link->atoms.count + 1);
+    literals->own_symbols = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, ((uint64_t)link->symbols.count + 63) / 64 + 1);
+    const bool result = literals->lanes != 0 && literals->sections_of != 0 && literals->own_symbols != 0;
+    literals->error = result ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    if (result)
+    {
+        memset(literals->lanes, 0, lanes * sizeof(ForeignLiteralLane));
+    }
+    return result;
+}
+
+// Adds `id` to a lane's list: `list`, of `count` ids so far, the last thing in `arena`.
+static bool foreign_literals_note(Arena* arena, uint32_t** list, uint32_t* count, uint32_t id)
+{
+    uint32_t* room = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, 1);
+    if (room != 0)
+    {
+        *list = *count == 0 ? room : *list;
+        *room = id;
+        *count += 1;
+    }
+    return room != 0;
+}
+
+// Whether every lane goes on: none has failed, nor lane 0 the merge.
+static bool foreign_literals_proceed(ForeignLiterals* literals)
+{
+    lane_sync();
+    // Lane 0's to say: the others don't read the error while it may write it.
+    bool more = false;
+    if (lane_index() == 0)
+    {
+        for (uint32_t lane = 0; lane < lane_count(); lane += 1)
+        {
+            literals->error = literals->lanes[lane].failed && literals->error == FOREIGN_LINK_ERROR_NONE ? FOREIGN_LINK_ERROR_MEMORY : literals->error;
+        }
+        more = literals->error == FOREIGN_LINK_ERROR_NONE;
+    }
+    return lane_broadcast(more ? 1 : 0, 0) != 0;
+}
+
+// How many strings a section has: its NULs, 64 bytes a compare.
+static uint64_t foreign_literals_count(const uint8_t* bytes, uint64_t size)
+{
+    uint64_t result = 0;
+    for (uint64_t at = 0; at < size; at += 64)
+    {
+        const __mmask64 loaded = _bzhi_u64(~0ull, size - at < 64 ? (uint32_t)(size - at) : 64);
+        const __m512i block = _mm512_maskz_loadu_epi8(loaded, bytes + at);
+        result += (uint64_t)__builtin_popcountll(_mm512_mask_testn_epi8_mask(loaded, block, block));
+    }
+    return result;
+}
+
+// This lane's part of the sections to merge, in link order, 64 atoms' classes a compare, with their strings counted; and
+// its part of sections_of cleared.
+static void foreign_literals_select(ForeignLiterals* literals, ForeignLiteralLane* mine, Arena* arena)
+{
+    const LinkAtoms* atoms = &literals->converted->link.atoms;
+    const Range64 range = lane_range(atoms->count);
+    const __m512i strings = _mm512_set1_epi8(BUSTER_LINK_CLASS_STRINGS);
+    memset(literals->sections_of + range.begin, 0, (range.end - range.begin) * sizeof(uint32_t));
+    for (uint64_t first = range.begin; first < range.end; first += 64)
+    {
+        const uint64_t left = range.end - first;
+        const __mmask64 lanes = _bzhi_u64(~0ull, left < 64 ? (uint32_t)left : 64);
+        for (uint64_t hits = _mm512_mask_cmpeq_epi8_mask(lanes, _mm512_maskz_loadu_epi8(lanes, atoms->class + first), strings); hits != 0; hits &= hits - 1)
+        {
+            const AtomId atom = (AtomId)(first + (uint64_t)__builtin_ctzll(hits));
+            const uint64_t size = atoms->size[atom];
+            const bool taken = atom != 0 && size != 0 && size < BUSTER_FOREIGN_LITERAL_LIMIT && atoms->unit[atom] != BUSTER_LINK_UNIT_SHARED &&
+                               atoms->alignment_log2[atom] < BUSTER_FOREIGN_LITERAL_POOLS && atoms->fixup_count[atom] == 0 && atoms->bytes[atom] != 0 && atoms->bytes[atom][size - 1] == 0;
+            if (taken)
+            {
+                mine->failed = !foreign_literals_note(arena, &mine->atoms, &mine->atom_count, atom) || mine->failed;
+                mine->strings[atoms->alignment_log2[atom]] += foreign_literals_count(atoms->bytes[atom], size);
+            }
+        }
+    }
+}
+
+// Lane 0, once every lane has its sections: the pools, each with its sections in link order and room for their maps.
+static void foreign_literals_plan(ForeignLiterals* literals)
+{
+    const LinkAtoms* atoms = &literals->converted->link.atoms;
+    Arena* arena = literals->arena;
+    uint32_t counts[BUSTER_FOREIGN_LITERAL_POOLS] = { 0 };
+    uint64_t strings_of[BUSTER_FOREIGN_LITERAL_POOLS] = { 0 };
+    uint64_t buckets = 0;
+    for (uint32_t lane = 0; lane < lane_count(); lane += 1)
+    {
+        const ForeignLiteralLane* theirs = &literals->lanes[lane];
+        for (uint32_t pool = 0; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+        {
+            strings_of[pool] += theirs->strings[pool];
+        }
+        for (uint32_t i = 0; i < theirs->atom_count; i += 1)
+        {
+            const AtomId atom = theirs->atoms[i];
+            // A pool takes as many sections as a slot of the kernel's can name, and the rest stay as they are.
+            uint32_t* count = &counts[atoms->alignment_log2[atom]];
+            *count += *count < BUSTER_FOREIGN_DEBUG_STRING_SECTIONS ? 1 : 0;
+            buckets += (atoms->size[atom] + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
+        }
+    }
+    uint32_t next[BUSTER_FOREIGN_LITERAL_POOLS];
+    for (uint32_t pool = 0; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+    {
+        next[pool] = literals->pool_begin[pool];
+        literals->pool_begin[pool + 1] = literals->pool_begin[pool] + counts[pool];
+    }
+    const uint32_t count = literals->pool_begin[BUSTER_FOREIGN_LITERAL_POOLS];
+    literals->section_count = count;
+    if (count != 0)
+    {
+        literals->sections = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDebugStringSection, count);
+        literals->maps = BUSTER_ARENA_PUSH_ARRAY(arena, ExecutableDebugStrings, count);
+        literals->atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, count);
+        literals->homes = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, count);
+        literals->firsts = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
+        uint64_t* costs = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count);
+        uint32_t* index = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, buckets);
+        bool held = literals->sections != 0 && literals->maps != 0 && literals->atoms != 0 && literals->homes != 0 && literals->firsts != 0 && costs != 0 && index != 0;
+        for (uint32_t lane = 0; held && lane < lane_count(); lane += 1)
+        {
+            const ForeignLiteralLane* theirs = &literals->lanes[lane];
+            for (uint32_t i = 0; i < theirs->atom_count; i += 1)
+            {
+                const AtomId atom = theirs->atoms[i];
+                const uint32_t pool = atoms->alignment_log2[atom];
+                const uint32_t section = next[pool];
+                if (section < literals->pool_begin[pool + 1])
+                {
+                    const uint64_t size = atoms->size[atom];
+                    literals->sections[section] = (ForeignDebugStringSection){ .section = atom, .bytes = atoms->bytes[atom], .size = size, .index = index };
+                    literals->atoms[section] = atom;
+                    literals->homes[section] = literals->atoms[literals->pool_begin[pool]];
+                    literals->sections_of[atom] = section + 1;
+                    costs[section] = size + (section != literals->pool_begin[pool] ? costs[section - 1] : 0);
+                    literals->input_bytes += size;
+                    index += (size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
+                    next[pool] += 1;
+                }
+            }
+        }
+        for (uint32_t pool = 0; held && pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+        {
+            if (counts[pool] != 0)
+            {
+                ForeignDebugStringPool* strings = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignDebugStringPool, 1);
+                held = strings != 0;
+                if (held)
+                {
+                    *strings = (ForeignDebugStringPool){
+                        .sections = literals->sections + literals->pool_begin[pool],
+                        .count = counts[pool],
+                        .costs = costs + literals->pool_begin[pool],
+                        .limit = BUSTER_FOREIGN_LITERAL_LIMIT,
+                        .align_mask = (1ull << pool) - 1,
+                        .arena = arena,
+                        .allow_compact = true,
+                        .strings = strings_of[pool],
+                    };
+                    literals->pools[pool] = strings;
+                }
+            }
+        }
+        literals->error = held ? literals->error : FOREIGN_LINK_ERROR_MEMORY;
+    }
+}
+
+// Lane 0, once the strings are merged: the sections' maps, and those of the objects' debug relocations.
+static void foreign_literals_map(ForeignLiterals* literals)
+{
+    ExecutableDebugSections* debug = &literals->converted->debug;
+    for (uint32_t pool = 0; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+    {
+        const ForeignDebugStringPool* strings = literals->pools[pool];
+        if (strings != 0)
+        {
+            literals->error = literals->error == FOREIGN_LINK_ERROR_NONE ? strings->result.error : literals->error;
+            literals->merged_bytes += strings->merged_bytes;
+        }
+    }
+    for (uint32_t s = 0; literals->error == FOREIGN_LINK_ERROR_NONE && s < literals->section_count; s += 1)
+    {
+        const ForeignDebugStringSection* section = &literals->sections[s];
+        literals->maps[s] = (ExecutableDebugStrings){ .index = section->index, .strings = section->strings, .compact_strings = section->compact_strings, .size = section->size };
+        literals->firsts[s] = section->compact_strings != 0 ? section->compact_strings[0] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK : (uint32_t)section->strings[0];
+    }
+    const uint32_t parts = debug->part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS];
+    if (literals->error == FOREIGN_LINK_ERROR_NONE && parts != 0)
+    {
+        literals->first_map = debug->string_count;
+        literals->meanings = BUSTER_ARENA_PUSH_ARRAY(literals->arena, uint64_t*, literals->foreign->object_count);
+        literals->error = literals->meanings != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+        if (literals->meanings != 0)
+        {
+            memset(literals->meanings, 0, (uint64_t)literals->foreign->object_count * sizeof(*literals->meanings));
+        }
+        // An object's parts share its table, which the conversion, or section GC, made in the link's arena.
+        for (uint32_t p = 0; literals->meanings != 0 && p < parts; p += 1)
+        {
+            if (debug->parts[p].meanings != 0)
+            {
+                literals->meanings[debug->parts[p].owner] = (uint64_t*)debug->parts[p].meanings;
+            }
+        }
+    }
+}
+
+// Where the pool has place `at` of section `s`, below its size: a compiler's reference is to a string's start, which is
+// found by a compare of its bucket's first 16. `started` says whether it is one.
+static uint32_t foreign_literals_place(const ForeignLiterals* literals, uint32_t s, uint32_t at, bool* started)
+{
+    const ExecutableDebugStrings* map = &literals->maps[s];
+    uint64_t place = 0;
+    __mmask16 same = 0;
+    if (map->compact_strings != 0)
+    {
+        const uint32_t bucket = at / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET;
+        const uint32_t first = map->index[bucket];
+        const uint32_t count = map->index[bucket + 1] - first;
+        const __m512i strings = _mm512_loadu_si512(map->compact_strings + first);
+        same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffff, count < 16 ? count : 16), _mm512_srli_epi32(strings, 25),
+                                            _mm512_set1_epi32((int)(at % BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET)));
+        place = same != 0 ? map->compact_strings[first + (uint32_t)__builtin_ctz(same)] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK : 0;
+    }
+    if (same == 0)
+    {
+        executable_debug_string_place(map, at, &place);
+    }
+    *started = same != 0 || at == 0 || literals->sections[s].bytes[at - 1] == 0;
+    return (uint32_t)place;
+}
+
+// This lane's symbols in merged sections, 16 atoms a gather: one of its own moves with its string, and a section's own is
+// noted, with its bit. The lanes share the symbols by whole words of the bits.
+static void foreign_literals_symbols(ForeignLiterals* literals, ForeignLiteralLane* mine, Arena* sections, Arena* odd)
+{
+    LinkSymbols* symbols = &literals->converted->link.symbols;
+    const Range64 range = lane_range(((uint64_t)symbols->count + 63) / 64);
+    for (uint64_t word = range.begin; word < range.end; word += 1)
+    {
+        const uint64_t begin = 64 * word;
+        const uint64_t end = symbols->count - begin < 64 ? symbols->count : begin + 64;
+        uint64_t own = 0;
+        for (uint64_t first = begin; first < end; first += 16)
+        {
+            const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, end - first < 16 ? (uint32_t)(end - first) : 16);
+            const __m512i atoms = _mm512_maskz_loadu_epi32(lanes, symbols->atom + first);
+            const __m512i found = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, atoms, literals->sections_of, sizeof(uint32_t));
+            for (uint32_t hits = _mm512_test_epi32_mask(found, found); hits != 0; hits &= hits - 1)
+            {
+                const SymbolId symbol = (SymbolId)(first + (uint64_t)__builtin_ctz(hits));
+                const uint32_t s = literals->sections_of[symbols->atom[symbol]] - 1;
+                const ForeignDebugStringSection* section = &literals->sections[s];
+                const uint64_t value = symbols->value[symbol];
+                const uint64_t size = symbols->size[symbol];
+                if ((symbols->flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_SECTION)
+                {
+                    own |= 1ull << (symbol - begin);
+                    mine->failed = !foreign_literals_note(sections, &mine->sections, &mine->section_count, symbol) || mine->failed;
+                }
+                else if (value >= section->size || (size > 1 && (size > section->size - value || memchr(section->bytes + value, 0, size - 1) != 0)))
+                {
+                    mine->failed = !foreign_literals_note(odd, &mine->odd_symbols, &mine->odd_symbol_count, symbol) || mine->failed;
+                }
+                else
+                {
+                    bool started = false;
+                    symbols->value[symbol] = foreign_literals_place(literals, s, (uint32_t)value, &started);
+                    symbols->atom[symbol] = literals->homes[s];
+                }
+            }
+        }
+        literals->own_symbols[word] = own;
+    }
+}
+
+// Whether a reference's value is its symbol's address and its addend, less what doesn't depend on either: then the
+// addend can say which string. Another, through the GOT or of a size, is the symbol's alone.
+static bool foreign_literals_linear(uint8_t kind)
+{
+    const uint32_t linear = 1u << BUSTER_LINK_FIXUP_CALL | 1u << BUSTER_LINK_FIXUP_PC32 | 1u << BUSTER_LINK_FIXUP_ABS64 | 1u << BUSTER_LINK_FIXUP_PC64 |
+                            1u << BUSTER_LINK_FIXUP_ABS32 | 1u << BUSTER_LINK_FIXUP_ABS32S | 1u << BUSTER_LINK_FIXUP_GOTOFF64 | 1u << BUSTER_LINK_FIXUP_ABS8 |
+                            1u << BUSTER_LINK_FIXUP_ABS16 | 1u << BUSTER_LINK_FIXUP_PC8 | 1u << BUSTER_LINK_FIXUP_PC16 | 1u << BUSTER_LINK_FIXUP_GOTOFF32;
+    return (linear >> kind & 1) != 0;
+}
+
+// This lane's references through merged sections' own symbols, 16 targets a gather of their bits: each one's addend
+// becomes its string's distance from the section's first.
+static void foreign_literals_fixups(ForeignLiterals* literals, ForeignLiteralLane* mine, Arena* odd)
+{
+    const Link* link = &literals->converted->link;
+    const LinkFixups* fixups = &link->fixups;
+    const Range64 range = lane_range(fixups->count);
+    for (uint64_t first = range.begin; first < range.end; first += 16)
+    {
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, range.end - first < 16 ? (uint32_t)(range.end - first) : 16);
+        const __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first);
+        const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), lanes, _mm512_srli_epi32(targets, 5), literals->own_symbols, sizeof(uint32_t));
+        const __m512i bits = _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)));
+        for (uint32_t hits = _mm512_mask_test_epi32_mask(lanes, words, bits); hits != 0; hits &= hits - 1)
+        {
+            const FixupId fixup = (FixupId)(first + (uint64_t)__builtin_ctz(hits));
+            const uint8_t kind = fixups->kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+            if (foreign_literals_linear(kind))
+            {
+                const uint32_t s = literals->sections_of[link->symbols.atom[fixups->target[fixup]]] - 1;
+                const ForeignDebugStringSection* section = &literals->sections[s];
+                const uint64_t at = (uint64_t)link_fixup_addend(link, fixup);
+                bool started = false;
+                const uint32_t place = at < section->size ? foreign_literals_place(literals, s, (uint32_t)at, &started) : 0;
+                if (started || (at < section->size && !(section->size - at > 4 && section->bytes[at + 3] == 0)))
+                {
+                    // A place below the section's size fits the field: the addend isn't a wide one.
+                    fixups->addend[fixup] = (int32_t)(place - literals->firsts[s]);
+                }
+                else
+                {
+                    mine->failed = !foreign_literals_note(odd, &mine->odd_fixups, &mine->odd_fixup_count, fixup) || mine->failed;
+                }
+            }
+        }
+    }
+}
+
+// This lane's objects' debug relocations: a merged section's own symbol among their meanings then means a place in the
+// section's map.
+static void foreign_literals_meanings(const ForeignLiterals* literals)
+{
+    const Link* link = &literals->converted->link;
+    const uint32_t objects = literals->foreign->object_count;
+    const __m512i low = _mm512_set1_epi64(UINT32_MAX);
+    for (uint64_t id = lane_take(objects); id < objects; id = lane_take(objects))
+    {
+        uint64_t* meanings = literals->meanings[id];
+        const uint32_t count = literals->foreign->objects[id].first_global;
+        for (uint32_t first = 0; meanings != 0 && first < count; first += 8)
+        {
+            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - first < 8 ? count - first : 8);
+            const __m512i found = _mm512_maskz_loadu_epi64(lanes, meanings + first);
+            const __mmask8 linked = _mm512_mask_cmpeq_epi64_mask(lanes, _mm512_srli_epi64(found, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT), _mm512_set1_epi64(BUSTER_EXECUTABLE_DEBUG_SYMBOL));
+            const __m512i symbols = _mm512_and_si512(found, low);
+            const __m512i words = _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), linked, _mm512_srli_epi64(symbols, 6), literals->own_symbols, sizeof(uint64_t));
+            const __m512i bits = _mm512_sllv_epi64(_mm512_set1_epi64(1), _mm512_and_si512(symbols, _mm512_set1_epi64(63)));
+            for (uint32_t hits = _mm512_mask_test_epi64_mask(linked, words, bits); hits != 0; hits &= hits - 1)
+            {
+                uint64_t* meaning = &meanings[first + (uint32_t)__builtin_ctz(hits)];
+                const uint64_t map = literals->first_map + literals->sections_of[link->symbols.atom[(uint32_t)*meaning]] - 1;
+                *meaning = BUSTER_EXECUTABLE_DEBUG_STRING << BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT | map << BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT;
+            }
+        }
+    }
+}
+
+// Lane 0, for the symbols and references that a map can't say: each one's section's bytes after its pool's strings, and
+// the symbol, or the reference's addend, to its place there.
+static void foreign_literals_whole(ForeignLiterals* literals)
+{
+    Link* link = &literals->converted->link;
+    uint64_t* bases = BUSTER_ARENA_PUSH_ARRAY(literals->arena, uint64_t, literals->section_count);
+    literals->error = bases != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    if (bases != 0)
+    {
+        memset(bases, 0xff, literals->section_count * sizeof(*bases));
+    }
+    for (uint32_t lane = 0; bases != 0 && lane < lane_count(); lane += 1)
+    {
+        const ForeignLiteralLane* theirs = &literals->lanes[lane];
+        for (uint32_t i = 0; i < theirs->odd_symbol_count; i += 1)
+        {
+            bases[literals->sections_of[link->symbols.atom[theirs->odd_symbols[i]]] - 1] = 0;
+        }
+        for (uint32_t i = 0; i < theirs->odd_fixup_count; i += 1)
+        {
+            bases[literals->sections_of[link->symbols.atom[link->fixups.target[theirs->odd_fixups[i]]]] - 1] = 0;
+        }
+    }
+    for (uint32_t pool = 0; literals->error == FOREIGN_LINK_ERROR_NONE && pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+    {
+        ForeignDebugStringPool* strings = literals->pools[pool];
+        const uint64_t mask = (1ull << pool) - 1;
+        const uint32_t begin = literals->pool_begin[pool];
+        const uint32_t end = literals->pool_begin[pool + 1];
+        uint64_t bytes = strings != 0 ? strings->merged_bytes : 0;
+        for (uint32_t s = begin; s < end; s += 1)
+        {
+            if (bases[s] == 0)
+            {
+                bases[s] = (bytes + mask) & ~mask;
+                bytes = bases[s] + literals->sections[s].size;
+                literals->whole_count += 1;
+            }
+        }
+        if (strings != 0 && bytes != strings->merged_bytes)
+        {
+            uint8_t* grown = bytes < BUSTER_FOREIGN_LITERAL_LIMIT ? arena_push(literals->arena, bytes, 1) : 0;
+            literals->error = grown != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+            if (grown != 0)
+            {
+                memset(grown, 0, bytes);
+                memcpy(grown, strings->merged, strings->merged_bytes);
+                for (uint32_t s = begin; s < end; s += 1)
+                {
+                    if (bases[s] != UINT64_MAX)
+                    {
+                        memcpy(grown + bases[s], literals->sections[s].bytes, literals->sections[s].size);
+                    }
+                }
+                literals->merged_bytes += bytes - strings->merged_bytes;
+                strings->merged = grown;
+                strings->merged_bytes = bytes;
+            }
+        }
+    }
+    for (uint32_t lane = 0; literals->error == FOREIGN_LINK_ERROR_NONE && lane < lane_count(); lane += 1)
+    {
+        const ForeignLiteralLane* theirs = &literals->lanes[lane];
+        for (uint32_t i = 0; i < theirs->odd_symbol_count; i += 1)
+        {
+            const SymbolId symbol = theirs->odd_symbols[i];
+            const uint32_t s = literals->sections_of[link->symbols.atom[symbol]] - 1;
+            link->symbols.value[symbol] += bases[s];
+            link->symbols.atom[symbol] = literals->homes[s];
+        }
+        for (uint32_t i = 0; literals->error == FOREIGN_LINK_ERROR_NONE && i < theirs->odd_fixup_count; i += 1)
+        {
+            const FixupId fixup = theirs->odd_fixups[i];
+            const uint32_t s = literals->sections_of[link->symbols.atom[link->fixups.target[fixup]]] - 1;
+            const int64_t addend = link_fixup_addend(link, fixup) + (int64_t)bases[s] - (int64_t)literals->firsts[s];
+            if (addend == (int32_t)addend)
+            {
+                link->fixups.addend[fixup] = (int32_t)addend;
+                link->fixups.kind[fixup] &= BUSTER_LINK_FIXUP_KIND;
+            }
+            else if ((link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0)
+            {
+                link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]] = addend;
+            }
+            else
+            {
+                literals->error = FOREIGN_LINK_ERROR_CAPACITY;
+            }
+        }
+    }
+}
+
+// Lane 0, last: the pools' bytes in their first sections' atoms and the others empty, the sections' own symbols at their
+// first strings, and the maps after the debug sections' own.
+static void foreign_literals_commit(ForeignLiterals* literals)
+{
+    Link* link = &literals->converted->link;
+    ExecutableDebugSections* debug = &literals->converted->debug;
+    for (uint32_t lane = 0; lane < lane_count(); lane += 1)
+    {
+        const ForeignLiteralLane* theirs = &literals->lanes[lane];
+        for (uint32_t i = 0; i < theirs->section_count; i += 1)
+        {
+            const SymbolId symbol = theirs->sections[i];
+            const uint32_t s = literals->sections_of[link->symbols.atom[symbol]] - 1;
+            link->symbols.atom[symbol] = literals->homes[s];
+            link->symbols.value[symbol] = literals->firsts[s];
+            literals->maps[s].symbol = symbol;
+            literals->maps[s].symbol_place = literals->firsts[s];
+        }
+    }
+    for (uint32_t pool = 0; pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+    {
+        for (uint32_t s = literals->pool_begin[pool]; s < literals->pool_begin[pool + 1]; s += 1)
+        {
+            const AtomId atom = literals->atoms[s];
+            const bool home = s == literals->pool_begin[pool];
+            link->atoms.size[atom] = home ? literals->pools[pool]->merged_bytes : 0;
+            link->atoms.bytes[atom] = home ? literals->pools[pool]->merged : 0;
+            link->atoms.alignment_log2[atom] = home ? (uint8_t)pool : 0;
+            // The pool is no unit's own: link_check takes another unit's reference to one.
+            link->atoms.unit[atom] = 0;
+        }
+    }
+    if (literals->meanings != 0)
+    {
+        const uint32_t count = literals->first_map + literals->section_count;
+        ExecutableDebugStrings* maps = BUSTER_ARENA_PUSH_ARRAY(literals->arena, ExecutableDebugStrings, count);
+        literals->error = maps != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+        if (maps != 0)
+        {
+            if (literals->first_map != 0)
+            {
+                memcpy(maps, debug->strings, literals->first_map * sizeof(*maps));
+            }
+            memcpy(maps + literals->first_map, literals->maps, literals->section_count * sizeof(*maps));
+            debug->strings = maps;
+            debug->string_count = count;
+        }
+    }
+}
+
+// A lane's part of the merge (see the file's comment). On a failure, which lane 0 reads in literals->error after the
+// round, the link can't be written.
+static void foreign_literals_lane(ForeignLiterals* literals)
+{
+    const uint32_t lane = lane_index();
+    ForeignLiteralLane* mine = &literals->lanes[lane];
+    // The lane's lists of a phase in arenas of its own, one a list.
+    Scratch first = scratch_begin(literals->arena);
+    foreign_literals_select(literals, mine, first.arena);
+    bool more = foreign_literals_proceed(literals);
+    if (more && lane == 0)
+    {
+        foreign_literals_plan(literals);
+    }
+    more = more && foreign_literals_proceed(literals) && lane_broadcast(literals->section_count, 0) != 0;
+    // The kernel takes both of a thread's arenas.
+    scratch_end(first);
+    for (uint32_t pool = 0; more && pool < BUSTER_FOREIGN_LITERAL_POOLS; pool += 1)
+    {
+        if (literals->pools[pool] != 0)
+        {
+            foreign_debug_strings_merge(literals->pools[pool]);
+            more = foreign_debug_string_proceed(literals->pools[pool]);
+        }
+    }
+    if (lane == 0 && literals->section_count != 0 && literals->error == FOREIGN_LINK_ERROR_NONE)
+    {
+        foreign_literals_map(literals);
+    }
+    more = more && foreign_literals_proceed(literals);
+    if (more)
+    {
+        Scratch sections = scratch_begin(literals->arena);
+        Scratch odd = scratch_begin(sections.arena);
+        foreign_literals_symbols(literals, mine, sections.arena, odd.arena);
+        lane_sync();
+        // A lane's odd symbols are a list, and its odd references another after it.
+        foreign_literals_fixups(literals, mine, odd.arena);
+        if (literals->meanings != 0)
+        {
+            foreign_literals_meanings(literals);
+        }
+        if (foreign_literals_proceed(literals) && lane == 0)
+        {
+            uint32_t odd_count = 0;
+            for (uint32_t other = 0; other < lane_count(); other += 1)
+            {
+                odd_count += literals->lanes[other].odd_symbol_count + literals->lanes[other].odd_fixup_count;
+            }
+            if (odd_count != 0)
+            {
+                foreign_literals_whole(literals);
+            }
+            if (literals->error == FOREIGN_LINK_ERROR_NONE)
+            {
+                foreign_literals_commit(literals);
+            }
+        }
+        lane_sync();
+        scratch_end(odd);
+        scratch_end(sections);
+    }
+}

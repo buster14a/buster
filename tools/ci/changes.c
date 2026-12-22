@@ -351,12 +351,6 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .unit = "foreign_benchmark.c",
     },
     {
-        .name = "foreign-strings",
-        .sources = "foreign[a-z0-9_]*|dynamic[a-z0-9_]*|executable[a-z0-9_]*|import[a-z0-9_]*|"
-                   "link[a-z0-9_]*|runtime|lane|test_process|"
-                   "inflate|zstd_decompress",
-    },
-    {
         .name = "import",
         .unit = "import_benchmark.c",
     },
@@ -367,6 +361,8 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "link",
         .unit = "link_benchmark.c",
+        // It runs link-foreign, whose conversion and debug sections its unit doesn't include.
+        .paths = "src/buster/compiler/(foreign[a-z0-9_]*|runtime|inflate|zstd_decompress)\\.c",
     },
     {
         .name = "wavefront",
@@ -1691,11 +1687,11 @@ static const ChangesFixture changes_fixtures[] = {
     },
     {
         .name = "compiler sources the glue fixtures don't read skip them",
-        .files = "src/buster/compiler/foreign_strings.c src/buster/compiler/c_wavefront.c tests/foreign/0001.c",
+        .files = "src/buster/compiler/foreign_literals.c src/buster/compiler/c_wavefront.c tests/foreign/0001.c",
         .outputs_true = "code",
         .outputs_false = "glue performance",
-        .measured = "wavefront",
-        .unmeasured = "link lanes",
+        .measured = "link wavefront",
+        .unmeasured = "lanes",
     },
     {
         .name = "a Wavefront source change selects the Wavefront benchmark alone",
@@ -1703,7 +1699,7 @@ static const ChangesFixture changes_fixtures[] = {
         .outputs_true = "code",
         .outputs_false = "glue performance baselines foreign",
         .measured = "wavefront",
-        .unmeasured = "executable foreign foreign-strings import lanes link",
+        .unmeasured = "executable foreign import lanes link",
     },
     {
         .name = "a change to the Wavefront drivers' flags selects their benchmark",
@@ -1738,13 +1734,13 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/compiler/link_program.c",
         .outputs_true = "code",
         .outputs_false = "baselines foreign",
-        .measured = "foreign-strings",
+        .measured = "foreign",
     },
     {
         .name = "the executable implementation keeps writer and transitive consumer measurements",
         .files = "src/buster/compiler/executable_impl.c",
         .outputs_true = "code",
-        .measured = "executable foreign-strings",
+        .measured = "executable",
         .unmeasured = "lanes",
     },
     {
@@ -1776,13 +1772,13 @@ static const ChangesFixture changes_fixtures[] = {
     {
         .name = "zlib, which foreign debug sections are read through",
         .files = "src/buster/compiler/inflate.c",
-        .measured = "foreign-strings",
+        .measured = "link",
         .unmeasured = "lanes",
     },
     {
         .name = "zstd, which foreign debug sections are read through",
         .files = "src/buster/compiler/zstd_decompress.c",
-        .measured = "foreign-strings",
+        .measured = "link",
         .unmeasured = "lanes",
     },
 };
@@ -1893,7 +1889,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     ChangesInput targeted_strings = {
         .push = true,
         .targeted = true,
-        .files = changes_words("src/buster/compiler/foreign_strings.c"),
+        .files = changes_words("src/buster/compiler/foreign_literals.c"),
         .base_workflow = workflow,
         .head_workflow = workflow,
         .root = root,
@@ -1903,7 +1899,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     pull_strings.targeted = false;
     result = changes_decide(&targeted_strings);
     ChangesResult pull = changes_decide(&pull_strings);
-    changes_expect(test, result.code && changes_measures(&result, "foreign-strings") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
+    changes_expect(test, result.code && changes_measures(&result, "link") && !result.all, "a targeted push measures its change's benchmarks", (Text){ 0 });
     changes_expect(test, strcmp(changes_measure(&result), changes_measure(&pull)) == 0 && memcmp(result.fixed, pull.fixed, sizeof(result.fixed)) == 0, "a targeted push selects what its pull request would", (Text){ 0 });
 
     // Both measurement modes must test every main revision, including empty and documentation-only changes (#1271).
@@ -1911,7 +1907,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
         "",
         "README.md AGENTS.md",
         "docs/ci.md docs/notes.txt",
-        "src/buster/compiler/foreign_strings.c",
+        "src/buster/compiler/foreign_literals.c",
         "src/buster/compiler/link_test.c",
         "build.sh CMakeLists.txt cmake/BusterSettings.cmake",
         ".github/workflows/9700x.yml",
@@ -1937,7 +1933,7 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     // A merge-queue candidate (#1430) runs the full integration contract whatever it changes, documentation alone and
     // nothing at all included: code, every plain benchmark, the CI glue fixtures and the performance readers' job,
     // and no gate of the 9700X job's steps, which a candidate never runs.
-    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/foreign_strings.c", "tools/ci/qualification.c" };
+    const char* candidate_files[] = { "", "README.md docs/ci.md", "src/buster/compiler/foreign_literals.c", "tools/ci/qualification.c" };
     for (uint32_t i = 0; i < sizeof(candidate_files) / sizeof(candidate_files[0]); i += 1)
     {
         ChangesInput candidate = {
@@ -3082,7 +3078,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
         assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
     }
     // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
-    valid = valid && cases == 10 && assigned == cases && groups.count == 4;
+    valid = valid && cases == 9 && assigned == cases && groups.count == 4;
     return valid;
 }
 
