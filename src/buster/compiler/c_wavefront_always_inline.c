@@ -19,6 +19,8 @@
 #define BUSTER_WF_AI_MAX_TAG_EXPANSIONS 512u
 // Nested calls multiply. One outermost call expands this many body tokens at most, then calls.
 #define BUSTER_WF_AI_MAX_CALL_TOKENS 16384u
+// One function's text expands this many, so that its labels stay well inside the 32,768 of a flush.
+#define BUSTER_WF_AI_MAX_FN_TOKENS 65536u
 
 // What a body holds, one bit a property.
 enum WfAlwaysInlineFlags
@@ -57,6 +59,8 @@ struct WfAlwaysInline
     uint32_t param_used;
     uint32_t tag_expansions;
     uint32_t call_tokens;
+    uint32_t fn_name; // the function being lowered, and the tokens expanded in it
+    uint32_t fn_tokens;
     uint32_t depth;
     uint32_t active[BUSTER_WF_AI_MAX_DEPTH];
     WfAlwaysInlineFn fns[BUSTER_WF_AI_MAX_FNS];
@@ -457,7 +461,8 @@ static bool wf_ai_expands(const WfEngine* eng, const WfAlwaysInline* st, uint32_
     // An inline definition without an external one has nothing to call.
     const bool must = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
     bool result = (flags & WF_AI_REFUSE) == 0u && st->depth < BUSTER_WF_AI_MAX_DEPTH && wf_ai_room(eng, d->tok_count) &&
-                  (st->depth == 0u || st->call_tokens + d->tok_count <= BUSTER_WF_AI_MAX_CALL_TOKENS);
+                  (st->depth == 0u || st->call_tokens + d->tok_count <= BUSTER_WF_AI_MAX_CALL_TOKENS) &&
+                  (st->fn_name != eng->cur_fn_name_id || st->fn_tokens + d->tok_count <= BUSTER_WF_AI_MAX_FN_TOKENS);
     result = result && (must || ((flags & (WF_AI_EARLY | WF_AI_LOOP)) == 0u && d->tok_count <= BUSTER_WF_AI_MAX_TOKENS));
     result = result && ((flags & WF_AI_NEW_TAGS) == 0u || st->tag_expansions < BUSTER_WF_AI_MAX_TAG_EXPANSIONS);
     // These functions' frames can't be realigned (#5571), which a local or an addressed parameter may ask for.
@@ -787,6 +792,8 @@ static WfVal wf_ai_expand_cold(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, u
     }
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;
+    st->fn_tokens = st->fn_name == eng->cur_fn_name_id ? st->fn_tokens + d->tok_count : d->tok_count;
+    st->fn_name = eng->cur_fn_name_id;
     st->depth += 1u;
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
     const uint32_t base = wf_ai_place_body_cold(eng, d);

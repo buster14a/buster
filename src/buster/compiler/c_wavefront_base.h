@@ -236,6 +236,8 @@ __asm__(
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
 #define BUSTER_WF_MAX_F64_POOL 32768u
 #define BUSTER_WF_MAX_LABELS 32768u
+// Free labels a function of up to 4,096 tokens starts with. The always_inline bodies in it have labels too (#5830).
+#define BUSTER_WF_FN_LABEL_ROOM 16384u
 #define BUSTER_WF_MAX_RAW_RELOCS 512u
 #define BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_MAX_LABELS
 #define BUSTER_WF_LABEL_OFF_CAP (BUSTER_WF_MAX_LABELS + BUSTER_WF_MAX_RAW_RELOCS)

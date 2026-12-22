@@ -30987,7 +30987,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     const uint32_t body_len = body_end - body_start;
 
     if (BUSTER_UNLIKELY(body_len > 4096u ||
-                         eng->label_count + 256u >= BUSTER_WF_MAX_LABELS ||
+                         eng->label_count + BUSTER_WF_FN_LABEL_ROOM >= BUSTER_WF_MAX_LABELS ||
                          eng->patch_count + 512u >= BUSTER_WF_MAX_PATCHES ||
                          eng->fn_fixup_count >= BUSTER_WF_MAX_FN_FIXUPS ||
                          eng->label_data_fixup_count != 0u))
