@@ -2,8 +2,8 @@
 # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
 # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
 # with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
-# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_stringize.c and
-# splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
+# unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_stringize.c, hash_line.c
+# and splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
 # target's object. unity.c links only if the functions nothing names are left out, and its two `used` functions must
 # be in the object. elide.c is checked at every tile target too, and each case of elide_refuse.c must be refused
 # within 10 seconds with clang's diagnostic, as clang refuses it (#5375). if_depth.c nests #if conditions past the
@@ -65,9 +65,9 @@
 # lists (#5448).
 # stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them, including discarded, stringized and
 # expanded macro arguments and a '\' in a replacement list; each stray refusal row (printf %b, so \\n ends a line) puts
-# one in active code, a used macro's body, a macro argument that survives, or a #if line, clang refuses it, and the
-# engine must fail with its stray diagnostic; a non-ASCII byte in an identifier or a used macro argument must fail with
-# the engine's own (#5450).
+# one, or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument that
+# survives, or a #if line, clang refuses it, and the engine must fail with its stray diagnostic; a non-ASCII byte in an
+# identifier or a used macro argument must fail with the engine's own (#5450).
 # addr_const.c initializes static objects from address constants that are cast, offset, subtracted, compared or
 # tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
 # engine's not-a-compile-time-constant diagnostic and leave no object (#5577). It also takes the address of string
@@ -152,6 +152,8 @@
 # array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
 # array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
 # out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
+# hash_line.c (LF and CRLF, #5912) puts a '#' behind white space, comments and splices, where it starts a directive, and
+# behind tokens, in macro arguments and in object-like bodies, where it is a punctuator that `#` spells.
 # splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
 # bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
 # splice_stringize.c (LF and CRLF, #5893) puts splices in the operand of #: inside plain and prefixed strings, and
@@ -224,6 +226,10 @@
 # literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
 # file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
 # included.
+# string_value.c completes arrays of unknown size from a string literal in the later declarators of a list and through
+# typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
+# is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
+# target too.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -406,6 +412,8 @@ splice_escape
 splice_escape_crlf
 splice_stringize
 splice_stringize_crlf
+hash_line
+hash_line_crlf
 splice_token
 splice_token_crlf
 static_linkage
@@ -417,6 +425,7 @@ str_prefix
 str_subscript
 stray
 stream_depth
+string_value
 switch_table
 t1l_pp
 tag_scope
@@ -512,11 +521,14 @@ splice_escape
 splice_escape_crlf
 splice_stringize
 splice_stringize_crlf
+hash_line
+hash_line_crlf
 splice_token
 splice_token_crlf
 static_linkage
 static_lit
 stream_depth
+string_value
 switch_table
 t1l_pp
 tag_scope
@@ -2011,7 +2023,7 @@ while IFS= read -r body; do
     fi
     status=0
     "$cc" -c -w "$out/stray.c" -o "$out/stray.o" > "$out/stray.txt" 2>&1 || status=$?
-    if [ "$status" -eq 0 ] || ! grep -q "stray '.' in program" "$out/stray.txt"; then
+    if [ "$status" -eq 0 ] || ! grep -Eq "stray '(.|%:)' in program" "$out/stray.txt"; then
         echo "stray row $nstray: not refused with the stray diagnostic (exit $status): $body"
         stray_bad=$((stray_bad + 1))
     fi
@@ -2038,7 +2050,94 @@ int x = 1;\n\\ int y;
 #define ID(x) x\n#if ID(1 @ 2)\n#endif
 #define C(a,b) a##b\nint x = C(1, @);
 #line 1 @\nint x;
+int g(void) { return 1 # 2\n; }
+int g(void) { return 1 %: 2\n; }
+int x = 1 ## 2;
+int t = 2; #define Q 7\nint q = Q;
+int t = 2; %:define Q 7\nint q = Q;
+int t = 2; #if 0\nint q;
+int t; /* c\n */ #define Q 7\nint q = Q;
+int t; \\\n #define Q 7\nint q = Q;
+int t; \\\n /* c */ \\\n #define Q 7\nint q = Q;
+int t; \\\n#define Q 7\nint q = Q;
+int t; \\\r\n#define Q 7\nint q = Q;
+#define E\nE #define Q 7\nint q = Q;
+#define H #\nint x = H;
+#define H # ## #\nint x = H;
+#define H %:\nint f(void) { return H 1; }
+#define ID(x) x\nint x = ID(#) 1;
+#define H #\n#if H\n#endif
 UNITS
+# 60,000 directives behind comments after one token (#5912): each check goes on from the last one, not from the token.
+awk 'BEGIN { print "int hash_first = 1;"; for (i = 0; i < 60000; i++) { print "/* c */ #define HASH_MANY " i % 7 } print "int hash_last = HASH_MANY;" }' > "$out/hash_many.c"
+status=0
+timeout 10 "$cc" -c -w "$out/hash_many.c" -o "$out/hash_many.o" > "$out/hash_many.txt" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+    echo "hash_many: 60,000 directives behind comments did not compile in 10 seconds (exit $status)"
+    stray_bad=$((stray_bad + 1))
+fi
+# Units of one process (#5912): the place that one unit's last check recorded lies in a comment of the next one. Two
+# units share hash_line.h, whose text the second may take from the first. In each order every object must be the one
+# that the unit gives alone.
+printf 'int hash_a; int hash_aa;\n/* c */ #define HASH_A 1\n' > "$out/hash_a.c"
+printf '/* a comment longer than the first unit is, with words after its end */ #define HASH_B 2\nint hash_b = HASH_B;\n' > "$out/hash_b.c"
+cat > "$out/hash_c.c" <<'EOF'
+#define D(x) 1
+#define hl_header_(n) hash_c
+/* c */ #define HL_COUNT 4
+/* c */ #include "hash_line.h"
+/* c */ #define HASH_C HL_HEADER
+int hash_c_returned = HASH_C;
+EOF
+{
+    echo '/* a longer unit, whose text puts the header at another place */ #define HASH_D 5'
+    cat "$out/hash_c.c"
+    echo '/* c */ #undef HL_HEADER'
+    echo 'int hash_d = HASH_D;'
+} > "$out/hash_d.c"
+for unit in a b c d; do
+    if ! "$cc" -c -w -I"$here" "$out/hash_$unit.c" -o "$out/hash_$unit-alone.o"; then stray_bad=$((stray_bad + 1)); fi
+done
+for order in "a b c d" "d c b a" "c d c a d b"; do
+    {
+        echo '#buster-wf-manifest-v1'
+        n=0
+        for unit in $order; do
+            n=$((n + 1))
+            printf 'job %s\nsrc %s\nobj %s\ndep \ntarget \n' "$n" "$out/hash_$unit.c" "$out/hash_man-$n.o"
+        done
+    } > "$out/hash.man"
+    status=0
+    "$cc" -c -w -I"$here" "@$out/hash.man" > "$out/hash_man.txt" 2>&1 || status=$?
+    n=0
+    for unit in $order; do
+        n=$((n + 1))
+        if [ "$status" -ne 0 ] || ! cmp -s "$out/hash_man-$n.o" "$out/hash_$unit-alone.o"; then
+            echo "hash_man: unit $unit, number $n of the batch '$order', differs from the unit alone (exit $status)"
+            cat "$out/hash_man.txt"
+            stray_bad=$((stray_bad + 1))
+        fi
+    done
+done
+# After an #include, a '#' behind a number, whose token doesn't name its place, is still no directive (#5912).
+echo '1 +' > "$out/hash_one.h"
+printf 'int hash_sum =\n#include "hash_one.h"\n5 /* c */ #define HASH_AFTER 7\n;\nint hash_after = HASH_AFTER;\n' > "$out/hash_int.c"
+status=0
+"$cc" -c -w "$out/hash_int.c" -o "$out/hash_int.o" > "$out/hash_int.txt" 2>&1 || status=$?
+if [ "$status" -eq 0 ] || ! grep -q "stray '#' in program" "$out/hash_int.txt" || "$clang" -c -w "$out/hash_int.c" -o "$out/hash_int.o" 2> /dev/null; then
+    echo "hash_int: a '#' behind a number after an #include is taken for a directive (exit $status)"
+    cat "$out/hash_int.txt"
+    stray_bad=$((stray_bad + 1))
+fi
+# A lone CR ends a line to clang, so a '#' behind it starts a directive.
+printf 'int cr_first = 1;\r#define CR_VALUE 2\nint cr_last = CR_VALUE;\n' > "$out/hash_cr.c"
+for cr in "$clang" "$cc"; do
+    if ! "$cr" -c -w "$out/hash_cr.c" -o "$out/hash_cr.o" > "$out/hash_cr.txt" 2>&1; then
+        echo "hash_cr: $cr refuses a directive behind a lone CR"
+        cat "$out/hash_cr.txt"
+        stray_bad=$((stray_bad + 1))
+    fi
+done
 if [ "$stray_bad" -ne 0 ]; then bad=$((bad + 1)); fi
 printf 'int caf\303\251 = 1;\n' > "$out/stray.c"
 status=0

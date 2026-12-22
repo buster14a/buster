@@ -5870,13 +5870,13 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
     return n;
 }
 
-// Finds a WF_TOK_STRAY that survived a directive's macro expansion (#5450), fails with its byte's diagnostic, and
+// Finds a stray token (wf_tok_is_stray) that survived a directive's macro expansion (#5450), fails with its byte's diagnostic, and
 // returns whether one was found. Cold, called only after saw_stray was set.
 BUSTER_WF_COLD
 static bool wf_pp_reject_stray_tokens_cold(WfEngine* eng, const WfPpTok* toks, uint32_t n)
 {
     uint32_t i = 0u;
-    while (i < n && toks[i].kind != WF_TOK_STRAY)
+    while (i < n && !wf_tok_is_stray(toks[i].kind))
     {
         i += 1u;
     }
@@ -5884,7 +5884,7 @@ static bool wf_pp_reject_stray_tokens_cold(WfEngine* eng, const WfPpTok* toks, u
     if (found)
     {
         const uint32_t off = toks[i].data;
-        const uint8_t c = off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?';
+        const uint8_t c = toks[i].kind != WF_TOK_STRAY ? (uint8_t)'#' : (off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?');
         wf_fail_cold(eng, wf_stray_reason(c));
     }
     return found;
@@ -8436,7 +8436,7 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
             else
             {
                 ok = (sk != WF_TOK_INT64 && sk != WF_TOK_FLOAT && sk != WF_TOK_PP_NUMBER &&
-                      sk != WF_TOK_STRAY);
+                      !wf_tok_is_stray(sk));
             }
         }
         else if (m->mac_kind == WF_MAC_OBJECT || m->mac_kind == WF_MAC_FUNC)
@@ -8460,7 +8460,7 @@ static void wf_pp_batch_pmac_store_cold(WfEngine* eng, const WfMacro* m, uint64_
                     }
                     else if (k == WF_TOK_INT64 || k == WF_TOK_FLOAT || k == WF_TOK_PP_NUMBER ||
                              k == WF_TOK_OTHER || k == WF_TOK_PP_EMPTY || k == WF_TOK_PP_PLACEMARKER ||
-                             k == WF_TOK_STRAY)
+                             k == WF_TOK_STRAY || k == WF_TOK_PP_STR)
                     {
                         ok = false;
                         break;
@@ -8628,6 +8628,19 @@ static void wf_pp_body_unsplice_offsets_cold(const uint8_t* src, uint64_t p, uin
             punct = _blsr_u64(punct);
         }
     }
+}
+
+// Whether one of the n token kinds at kinds is k. Reads no byte past them.
+static inline bool wf_kinds_have(const uint8_t* kinds, uint32_t n, uint8_t k)
+{
+    const __m512i vk = _mm512_set1_epi8((char)k);
+    uint64_t found = 0u;
+    for (uint32_t i = 0u; i < n; i += 64u)
+    {
+        const __mmask64 m = n - i >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << (n - i)) - 1u);
+        found |= (uint64_t)_mm512_mask_cmpeq_epi8_mask(m, _mm512_maskz_loadu_epi8(m, (const void*)(kinds + i)), vk);
+    }
+    return found != 0u;
 }
 
 BUSTER_WF_WARM_FE
@@ -9550,16 +9563,18 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             wf_fail_cold(eng, "missing ')' after identifier");
             aborted = true;
         }
-        if (!aborted && is_func)
+        // A '#' that took no parameter. In an object-like macro it is an ordinary token: `#` may spell it and `##` join it,
+        // but the scan for stray tokens has to see that it doesn't reach the code (#5912).
+        if (!aborted && BUSTER_UNLIKELY(wf_kinds_have(tk + tstart, tw - tstart, WF_TOK_PP_STR)))
         {
-            for (uint32_t i = tstart; i < tw; i += 1u)
+            if (is_func)
             {
-                if (tk[i] == WF_TOK_PP_STR)
-                {
-                    wf_fail_cold(eng, "function-like macro '#' is not followed by a macro parameter");
-                    aborted = true;
-                    break;
-                }
+                wf_fail_cold(eng, "function-like macro '#' is not followed by a macro parameter");
+                aborted = true;
+            }
+            else
+            {
+                eng->saw_stray = true;
             }
         }
 

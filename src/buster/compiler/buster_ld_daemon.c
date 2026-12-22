@@ -6636,7 +6636,7 @@ static int daemon_execute_link(DaemonState* daemon, const char* req_cwd, uint32_
                 foreign_driver_usage();
             }
             const uint32_t cpus = foreign_driver_cpus();
-            const uint32_t asked = run.driver.lanes != 0 ? run.driver.lanes : BUSTER_FOREIGN_DRIVER_LANES;
+            const uint32_t asked = foreign_driver_asked_lanes(&run.driver);
             run.most = asked < cpus ? asked : cpus;
             if (daemon->lane_count < run.most)
             {
