@@ -566,6 +566,79 @@ static bool b2_run_tie_fixture(bool quiet)
     return ok;
 }
 
+// Whether condition CC holds after a real `ucomisd %b, %a`.
+static bool b2_cc_after_ucomisd(uint8_t cc, double a, double b)
+{
+    uint32_t ax = 0u;
+    __asm__ volatile("ucomisd %[b], %[a]\n\tlahf" : "=a"(ax) : [a] "x"(a), [b] "x"(b) : "cc");
+    const bool cf = (ax & 0x100u) != 0u;
+    const bool pf = (ax & 0x400u) != 0u;
+    const bool zf = (ax & 0x4000u) != 0u;
+    bool holds = false;
+    switch (cc)
+    {
+        case BUSTER_WF_B2_CC_OEQ: holds = zf && !pf; break;
+        case BUSTER_WF_B2_CC_UNE: holds = !zf || pf; break;
+        case 2u: case 3u: holds = cf == (cc == 2u); break;
+        case 4u: case 5u: holds = zf == (cc == 4u); break;
+        case 6u: case 7u: holds = (cf || zf) == (cc == 6u); break;
+        case 10u: case 11u: holds = pf == (cc == 10u); break;
+        default: break;
+    }
+    return holds;
+}
+
+// K-Match's condition for each floating-point predicate, and the ones the checker accepts, against the processor's flags
+// and C's operators, over less, equal, greater and a NaN on either side (#5832).
+static bool b2_run_float_conditions(bool quiet)
+{
+    static const char* const name[WF_IR_FCMP_COUNT] = {
+        [WF_IR_FCMP_OEQ] = "oeq", [WF_IR_FCMP_ONE] = "one", [WF_IR_FCMP_OLT] = "olt", [WF_IR_FCMP_OLE] = "ole", [WF_IR_FCMP_OGT] = "ogt",
+        [WF_IR_FCMP_OGE] = "oge", [WF_IR_FCMP_ORD] = "ord", [WF_IR_FCMP_UNO] = "uno", [WF_IR_FCMP_UEQ] = "ueq", [WF_IR_FCMP_UNE] = "une",
+        [WF_IR_FCMP_ULT] = "ult", [WF_IR_FCMP_ULE] = "ule", [WF_IR_FCMP_UGT] = "ugt", [WF_IR_FCMP_UGE] = "uge",
+    };
+    const double nan = __builtin_nan("");
+    const double pairs[][2] = {
+        { 1.0, 2.0 }, { 2.0, 2.0 }, { -0.0, 0.0 }, { 3.0, 2.0 }, { nan, 2.0 }, { 2.0, nan }, { nan, nan }, { __builtin_inf(), nan },
+    };
+    bool ok = true;
+    for (uint32_t p = 0u; p < WF_IR_FCMP_COUNT; p += 1u)
+    {
+        for (uint32_t k = 0u; k < sizeof(pairs) / sizeof(pairs[0]); k += 1u)
+        {
+            const double a = pairs[k][0];
+            const double b = pairs[k][1];
+            const bool want[WF_IR_FCMP_COUNT] = {
+                [WF_IR_FCMP_OEQ] = a == b,          [WF_IR_FCMP_ONE] = a < b || a > b,       [WF_IR_FCMP_OLT] = a < b,
+                [WF_IR_FCMP_OLE] = a <= b,          [WF_IR_FCMP_OGT] = a > b,                [WF_IR_FCMP_OGE] = a >= b,
+                [WF_IR_FCMP_ORD] = a == a && b == b, [WF_IR_FCMP_UNO] = a != a || b != b,     [WF_IR_FCMP_UEQ] = !(a < b || a > b),
+                [WF_IR_FCMP_UNE] = a != b,          [WF_IR_FCMP_ULT] = !(a >= b),            [WF_IR_FCMP_ULE] = !(a > b),
+                [WF_IR_FCMP_UGT] = !(a <= b),       [WF_IR_FCMP_UGE] = !(a < b),
+            };
+            bool swap = false;
+            const uint8_t cc = wf_b2_fcmp_to_x86_cc(p, &swap);
+            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc;
+            for (uint32_t s = 0u; s < 2u; s += 1u)
+            {
+                const uint8_t accepted = wf_b2v_float_cc(p, s != 0u);
+                right = right && (accepted == BUSTER_WF_B2V_CC_BAD ||
+                                  b2_cc_after_ucomisd(accepted, s != 0u ? b : a, s != 0u ? a : b) == want[p]);
+            }
+            if (!right)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [float conditions]: %s of %g and %g\n", name[p], a, b);
+                ok = false;
+            }
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: %u floating-point predicates over %zu operand pairs, against ucomisd's flags\n",
+               (uint32_t)WF_IR_FCMP_COUNT, sizeof(pairs) / sizeof(pairs[0]));
+    }
+    return ok;
+}
+
 static bool b2_run_self_test(const char* dump_mop_path, bool quiet)
 {
     bool ok = false;
@@ -978,7 +1051,7 @@ int main(int argc, char** argv)
 
     if (arg_ok && do_self_test)
     {
-        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet)) ? 0 : 1;
+        rc = (b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_run_float_conditions(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

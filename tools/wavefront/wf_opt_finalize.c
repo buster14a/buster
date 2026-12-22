@@ -245,25 +245,6 @@ static void wf_fin_store(WfFin* f, const WfOptPhysMop* pm, uint8_t src, uint8_t 
 // Machine ops
 // ---------------------------------------------------------------------------
 
-// The symbol a folded load reads, from the load's address: symbol, or symbol plus a constant.
-static uint32_t wf_fin_folded_sym(const WfOptFunc* fn, uint32_t load)
-{
-    uint32_t sym = BUSTER_WF_IR_SYM_NONE;
-    if (load < fn->inst_count)
-    {
-        uint32_t ptr = fn->insts[load].op0;
-        if (ptr < fn->inst_count && fn->insts[ptr].op == WF_IR_OP_PTRADD)
-        {
-            ptr = fn->insts[ptr].op0;
-        }
-        if (ptr < fn->inst_count && fn->insts[ptr].op == WF_IR_OP_SYMADDR)
-        {
-            sym = wf_ir_aux_lo(fn->aux[ptr].imm_u64);
-        }
-    }
-    return sym;
-}
-
 static uint8_t wf_fin_val_ty(const WfOptFunc* fn, uint32_t val)
 {
     return val < fn->inst_count ? fn->insts[val].ty : (uint8_t)WF_IR_TY_VOID;
@@ -297,6 +278,12 @@ static const WfFinAlu wf_fin_alu[WF_MOP2_OP_COUNT] = {
     [WF_MOP2_FMUL_RR] = { WF_ENC_VMUL, 3u },   [WF_MOP2_FMUL_RM] = { WF_ENC_VMUL, 3u },
     [WF_MOP2_FDIV_RR] = { WF_ENC_VDIV, 3u },   [WF_MOP2_FDIV_RM] = { WF_ENC_VDIV, 3u },
 };
+
+// The condition of ordered equality and its inverse without their test for a NaN, any other as it is.
+static uint8_t wf_fin_cc(uint8_t cc)
+{
+    return cc == BUSTER_WF_B2_CC_OEQ ? 4u : cc == BUSTER_WF_B2_CC_UNE ? 5u : cc;
+}
 
 static void wf_fin_alu_op(WfFin* f, const WfOptPhysMop* pm)
 {
@@ -334,12 +321,12 @@ static void wf_fin_alu_op(WfFin* f, const WfOptPhysMop* pm)
         in->flags = BUSTER_WF_CORPUS_ENC_F_STORE;
     }
     in->vvvv = alu.shape == 3u ? s0 : in->vvvv;
-    in->cc_scale = alu.op == WF_ENC_CMOVCC ? wf_b2_unpack_cc(pm->cc_scale) : 0u;
+    in->cc_scale = alu.op == WF_ENC_CMOVCC ? wf_fin_cc(wf_b2_unpack_cc(pm->cc_scale)) : 0u;
     if (mem)
     {
         const bool rip = (pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u;
         wf_fin_mem(f, in, pm, s1, wf_fin_lane(pm->idx_reg),
-                   rip ? wf_fin_folded_sym(f->fn, (uint32_t)pm->imm32) : BUSTER_WF_IR_SYM_NONE);
+                   rip ? (uint32_t)pm->imm32 : BUSTER_WF_IR_SYM_NONE);
     }
 }
 
@@ -352,7 +339,111 @@ static void wf_fin_convert(WfFin* f, const WfOptPhysMop* pm, uint8_t op, uint8_t
     {
         const bool rip = (pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u;
         wf_fin_mem(f, in, pm, wf_fin_lane(pm->src0_reg), wf_fin_lane(pm->src1_reg),
-                   rip ? wf_fin_folded_sym(f->fn, (uint32_t)pm->imm32) : BUSTER_WF_IR_SYM_NONE);
+                   rip ? (uint32_t)pm->imm32 : BUSTER_WF_IR_SYM_NONE);
+    }
+}
+
+static void wf_fin_fconst(WfFin* f, WfCorpusEncInsn* in);
+
+static void wf_fin_block_address(WfFin* f, uint8_t dst, uint32_t block)
+{
+    WfCorpusEncInsn* const in = wf_fin_put(f, WF_ENC_LEA, 8u, dst, 0u);
+    in->flags = BUSTER_WF_CORPUS_ENC_F_MEM | BUSTER_WF_CORPUS_ENC_F_RIP | BUSTER_WF_CORPUS_ENC_F_LABEL;
+    in->rm = BUSTER_WF_CORPUS_REG_NONE;
+    in->imm = (int32_t)(f->label_base + block);
+}
+
+// A register argument where it stands in the list; K-Emit moves them all together.
+static void wf_fin_arg(WfFin* f, const WfOptPhysMop* pm)
+{
+    const uint8_t to = pm->cc_scale & 31u;
+    const uint8_t w = pm->width;
+    const uint32_t none = BUSTER_WF_CORPUS_REG_NONE;
+    const bool memory = (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u;
+    if (pm->src0_reg != BUSTER_WF_B2_REG_NONE)
+    {
+        WfOptPhysMop at = { .op = pm->op, .disp = pm->disp };
+        if (pm->imm32 == BUSTER_WF_B2_ARG_AT)
+        {
+            wf_fin_load(f, &at, to, w, pm->src0_reg, (uint8_t)none, 0u);
+        }
+        else
+        {
+            wf_fin_copy(f, to, pm->src0_reg, w);
+        }
+    }
+    else if ((pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u)
+    {
+        if (memory)
+        {
+            wf_fin_mem(f, wf_fin_put(f, WF_ENC_LEA, 8u, to, 0u), pm, 0u, 0u, (uint32_t)pm->imm32);
+        }
+        else
+        {
+            wf_fin_block_address(f, to, (uint32_t)pm->imm32);
+        }
+    }
+    else if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
+    {
+        const bool part = memory && (pm->imm32 & 0xFF) == BUSTER_WF_B2_ARG_AT;
+        if (memory)
+        {
+            wf_fin_load(f, pm, part ? (uint8_t)BUSTER_WF_B2_GPR_RAX : to, part ? 8u : w, 0u, 0u, 0u);
+        }
+        else
+        {
+            wf_fin_mem(f, wf_fin_put(f, WF_ENC_LEA, 8u, to, 0u), pm, 0u, 0u, BUSTER_WF_IR_SYM_NONE);
+        }
+        if (part)
+        {
+            WfOptPhysMop at = { .op = pm->op, .disp = pm->imm32 >> 8 };
+            wf_fin_load(f, &at, to, w, BUSTER_WF_B2_GPR_RAX, (uint8_t)none, 0u);
+        }
+    }
+    else if (to >= BUSTER_WF_B2_XMM_BASE)
+    {
+        wf_fin_fconst(f, wf_fin_put(f, wf_fin_mov_op(to, w), w, wf_fin_lane(to), 0u));
+    }
+    else
+    {
+        WfCorpusEncInsn* const in = wf_fin_put(f, w == 8u ? WF_ENC_MOVABS : WF_ENC_MOV, w == 8u ? 8u : 4u, (uint8_t)none, to);
+        in->flags = BUSTER_WF_CORPUS_ENC_F_IMM;
+        in->disp = w == 8u ? pm->disp : 0;
+        in->imm = w == 8u ? pm->imm32 : pm->disp;
+    }
+}
+
+// A copy or a fill of a few bytes: 16, 8, 4, 2 and 1 at a time.
+static void wf_fin_pieces(WfFin* f, const WfOptPhysMop* pm, bool fill)
+{
+    const bool frame = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+    const bool outgoing = pm->cc_scale == BUSTER_WF_B2_OUTGOING;
+    const uint8_t to = outgoing ? (uint8_t)BUSTER_WF_B2_GPR_RSP : pm->src0_reg;
+    uint32_t piece = !fill && pm->dst_reg >= BUSTER_WF_B2_XMM_BASE ? 16u : 8u;
+    for (uint32_t at = 0u; at < (uint32_t)pm->imm32; at += piece)
+    {
+        const uint32_t left = (uint32_t)pm->imm32 - at;
+        while (piece > left)
+        {
+            piece /= 2u;
+        }
+        const uint8_t through = piece < 4u && pm->dst_reg >= BUSTER_WF_B2_XMM_BASE ? (uint8_t)BUSTER_WF_B2_GPR_RAX : pm->dst_reg;
+        WfOptPhysMop dst = { .op = pm->op, .flags = frame ? BUSTER_WF_PMOP_F_MEM_FRAME : 0u };
+        WfOptPhysMop src = { .op = pm->op, .disp = (int32_t)at };
+        dst.disp = (fill ? 0 : pm->disp) + (int32_t)at;
+        if (fill)
+        {
+            WfCorpusEncInsn* const in = wf_fin_put(f, WF_ENC_MOV, (uint8_t)piece, BUSTER_WF_CORPUS_REG_NONE, 0u);
+            in->flags = BUSTER_WF_CORPUS_ENC_F_IMM;
+            in->imm = (int32_t)((uint32_t)pm->disp * (piece == 1u ? 1u : piece == 2u ? 0x101u : 0x1010101u));
+            in->imm = piece == 1u ? (int8_t)in->imm : piece == 2u ? (int16_t)in->imm : in->imm;
+            wf_fin_mem(f, in, &dst, to, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_IR_SYM_NONE);
+        }
+        else
+        {
+            wf_fin_load(f, &src, through, (uint8_t)piece, pm->src1_reg, BUSTER_WF_CORPUS_REG_NONE, 0u);
+            wf_fin_store(f, &dst, through, (uint8_t)piece, to, BUSTER_WF_CORPUS_REG_NONE, 0u);
+        }
     }
 }
 
@@ -366,8 +457,9 @@ static void wf_fin_fconst(WfFin* f, WfCorpusEncInsn* in)
     f->fconst_count += 1u;
 }
 
-// Parameter K's SysV place, moved to PM's register, or to SLOT when the allocator spilled it.
-static void wf_fin_param(WfFin* f, const WfOptPhysMop* pm, uint16_t slot)
+// Parameter K's SysV place, moved to PM's register, or to its slot when the allocator spilled it. An aggregate counts as
+// one integer here.
+static void wf_fin_param(WfFin* f, const WfOptPhysMop* pm)
 {
     const WfOptFunc* const fn = f->fn;
     const uint32_t k = (uint32_t)pm->imm32;
@@ -403,9 +495,9 @@ static void wf_fin_param(WfFin* f, const WfOptPhysMop* pm, uint16_t slot)
     {
         wf_fin_copy(f, pm->dst_reg, from, pm->width);
     }
-    else if (slot != BUSTER_WF_B2_SLOT_NONE)
+    else if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
     {
-        at.disp = wf_b2_slot_disp(slot, f->out->static_alloca_bytes);
+        at.disp = pm->disp;
         wf_fin_store(f, &at, from, pm->width, 0u, 0u, 0u);
     }
 }
@@ -435,11 +527,8 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
     // The operation K-Match selected, whose values say what the registers hold; NULL for one the allocator added.
     const WfOptMop* const m = cert->vmop != BUSTER_WF_B2_VMOP_NONE ? &f->out->vmops[cert->vmop] : NULL;
     const uint8_t src0_ty = m != NULL ? wf_fin_val_ty(fn, m->v_src0) : (uint8_t)WF_IR_TY_VOID;
-    const uint32_t made = m != NULL ? m->v_dst : cert->val;
     const bool rip = (pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u;
     const bool src_f32 = src0_ty == WF_IR_TY_F32;
-    // K-Match leaves a 32-bit constant in disp, and rematerializing one leaves it in imm32.
-    const int32_t constant = m == NULL ? pm->imm32 : pm->disp;
     WfCorpusEncInsn* in;
     if (w == 16u && ((pm->op >= WF_MOP2_ADD_RR && pm->op <= WF_MOP2_TEST_RI) || pm->op == WF_MOP2_SEXT_RR || pm->op == WF_MOP2_SEXT_RM))
     {
@@ -469,10 +558,10 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 wf_fin_copy(f, dst, s0, w);
                 break;
             case WF_MOP2_ARG_MOV:
-                wf_fin_copy(f, (uint8_t)imm, s0, w);
+                wf_fin_arg(f, pm);
                 break;
             case WF_MOP2_MOV_RI32:
-                wf_fin_put_imm(f, WF_ENC_MOV, w32, dst, constant);
+                wf_fin_put_imm(f, WF_ENC_MOV, w32, dst, pm->disp);
                 break;
             case WF_MOP2_MOV_RI64:
                 if (w == 8u)
@@ -496,17 +585,10 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 }
                 break;
             case WF_MOP2_LEA_RIP:
-                in = wf_fin_put(f, WF_ENC_LEA, 8u, dst, 0u);
-                if (made < fn->inst_count && fn->insts[made].op == WF_IR_OP_BLOCKADDR)
-                {
-                    in->flags = BUSTER_WF_CORPUS_ENC_F_MEM | BUSTER_WF_CORPUS_ENC_F_RIP | BUSTER_WF_CORPUS_ENC_F_LABEL;
-                    in->rm = BUSTER_WF_CORPUS_REG_NONE;
-                    in->imm = (int32_t)(f->label_base + imm);
-                }
-                else
-                {
-                    wf_fin_mem(f, in, pm, 0u, 0u, imm);
-                }
+                wf_fin_mem(f, wf_fin_put(f, WF_ENC_LEA, 8u, dst, 0u), pm, 0u, 0u, imm);
+                break;
+            case WF_MOP2_LEA_BLOCK:
+                wf_fin_block_address(f, dst, imm);
                 break;
             case WF_MOP2_LEA_FRAME:
             case WF_MOP2_LEA_SIB:
@@ -562,7 +644,7 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 break;
             }
             case WF_MOP2_PARAM_IN:
-                wf_fin_param(f, pm, cert->slot);
+                wf_fin_param(f, pm);
                 break;
             case WF_MOP2_ALL_DYN:
                 in = wf_fin_put(f, WF_ENC_SUB, 8u, s0, BUSTER_WF_B2_GPR_RSP);
@@ -604,7 +686,7 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 (void)wf_fin_put(f, WF_ENC_DIV, w32, BUSTER_WF_CORPUS_REG_NONE, s1);
                 break;
             case WF_MOP2_SETCC:
-                wf_fin_put(f, WF_ENC_SETCC, 1u, BUSTER_WF_CORPUS_REG_NONE, dst)->cc_scale = src_width;
+                wf_fin_put(f, WF_ENC_SETCC, 1u, BUSTER_WF_CORPUS_REG_NONE, dst)->cc_scale = wf_fin_cc(src_width);
                 break;
             case WF_MOP2_ZEXT_RR:
             case WF_MOP2_ZEXT_RM:
@@ -668,28 +750,17 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
             case WF_MOP2_VA_COPY:
                 wf_fin_put_call(f, f->helper_sym + WF_FIN_VA_START + (pm->op - WF_MOP2_VA_START));
                 break;
-            case WF_MOP2_AGG_LOAD:
-            case WF_MOP2_AGG_STORE:
+            case WF_MOP2_COPY:
+            case WF_MOP2_FILL:
+                wf_fin_pieces(f, pm, pm->op == WF_MOP2_FILL);
+                break;
+            case WF_MOP2_WIDE:
+                wf_fin_put_call(f, f->helper_sym + WF_FIN_I128);
+                break;
+            case WF_MOP2_RESULT:
             {
-                // An aggregate the size of a register travels in one; a larger one is its address.
-                const bool fits = imm == 1u || imm == 2u || imm == 4u || imm == 8u;
-                WfOptPhysMop at = { .op = pm->op };
-                if (pm->op == WF_MOP2_AGG_LOAD && fits)
-                {
-                    wf_fin_load(f, &at, dst, (uint8_t)imm, s0, BUSTER_WF_CORPUS_REG_NONE, 0u);
-                }
-                else if (pm->op == WF_MOP2_AGG_LOAD)
-                {
-                    wf_fin_copy(f, dst, s0, 8u);
-                }
-                else if (fits)
-                {
-                    wf_fin_store(f, &at, s1, (uint8_t)imm, s0, BUSTER_WF_CORPUS_REG_NONE, 0u);
-                }
-                else
-                {
-                    wf_fin_put_call(f, f->helper_sym + WF_FIN_MEMCPY);
-                }
+                const uint8_t first = wf_ir_abi_part(pm->cc_scale, 0u) > 1u ? (uint8_t)BUSTER_WF_B2_XMM_BASE : (uint8_t)BUSTER_WF_B2_GPR_RAX;
+                wf_fin_store(f, pm, first, 8u, 0u, 0u, 0u);
                 break;
             }
             case WF_MOP2_ATOMIC_STORE:
@@ -701,17 +772,16 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 const bool cas = pm->op == WF_MOP2_ATOMIC_CAS;
                 const bool add = !cas && (kind == WF_IR_RMW_ADD || kind == WF_IR_RMW_SUB);
                 const uint8_t value = cas ? s2 : s1;
-                const uint8_t width = pm->op == WF_MOP2_ATOMIC_STORE ? wf_b2_type_width(wf_fin_val_ty(fn, m != NULL ? m->v_src1 : BUSTER_WF_IR_VAL_NONE)) : w;
                 WfOptPhysMop at = { .op = pm->op };
                 if (!cas && kind == WF_IR_RMW_SUB)
                 {
-                    (void)wf_fin_put(f, WF_ENC_NEG, wf_fin_w32(width), BUSTER_WF_CORPUS_REG_NONE, value);
+                    (void)wf_fin_put(f, WF_ENC_NEG, w32, BUSTER_WF_CORPUS_REG_NONE, value);
                 }
                 in = wf_fin_put(f,
                                 add                                 ? (uint8_t)WF_ENC_LOCK_XADD
                                 : !cas && kind == WF_IR_RMW_XCHG ? (uint8_t)WF_ENC_XCHG
                                                                     : (uint8_t)WF_ENC_LOCK_CMPXCHG,
-                                width, value, 0u);
+                                w, value, 0u);
                 in->flags = BUSTER_WF_CORPUS_ENC_F_STORE;
                 wf_fin_mem(f, in, &at, s0, BUSTER_WF_CORPUS_REG_NONE, 0u);
                 if (pm->op == WF_MOP2_ATOMIC_RMW && dst != BUSTER_WF_B2_REG_NONE)
@@ -731,10 +801,14 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 wf_fin_put_call(f, imm);
                 break;
             case WF_MOP2_CALL_IND:
-                (void)wf_fin_put(f, WF_ENC_CALL_RM, 8u, BUSTER_WF_CORPUS_REG_NONE, s0);
+                in = wf_fin_put(f, WF_ENC_CALL_RM, 8u, BUSTER_WF_CORPUS_REG_NONE, s0);
+                if ((pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u)
+                {
+                    wf_fin_mem(f, in, pm, 0u, 0u, BUSTER_WF_IR_SYM_NONE);
+                }
                 break;
             case WF_MOP2_RET:
-                if (s0 != BUSTER_WF_B2_REG_NONE)
+                if (s0 != BUSTER_WF_B2_REG_NONE && src0_ty != WF_IR_TY_AGG)
                 {
                     wf_fin_copy(f, s0 < BUSTER_WF_B2_XMM_BASE ? (uint8_t)BUSTER_WF_B2_GPR_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE, s0, 8u);
                 }
@@ -869,9 +943,13 @@ static void wf_fin_block(WfFin* f, uint32_t b, uint32_t next_label)
         }
         else if (pm->op == WF_MOP2_JCC)
         {
-            const uint8_t cc = wf_b2_unpack_cc(pm->cc_scale);
+            const uint8_t cc = wf_fin_cc(wf_b2_unpack_cc(pm->cc_scale));
             const uint32_t taken = wf_fin_edge_label(f, blk->succ_off);
             const uint32_t other = wf_fin_edge_label(f, blk->succ_off + 1u);
+            if (cc != wf_b2_unpack_cc(pm->cc_scale))
+            {
+                wf_fin_put_label(f, WF_ENC_JCC, cc == 4u ? other : taken, 10u); // p: a NaN is unequal to anything
+            }
             wf_fin_put_label(f, WF_ENC_JCC, taken == next_label ? other : taken, taken == next_label ? cc ^ 1u : cc);
             if (taken != next_label && other != next_label)
             {
@@ -880,7 +958,12 @@ static void wf_fin_block(WfFin* f, uint32_t b, uint32_t next_label)
         }
         else if (pm->op == WF_MOP2_JMP_TABLE)
         {
-            wf_fin_switch(f, blk, pm->src0_reg);
+            const bool spilled = pm->src0_reg == BUSTER_WF_B2_REG_NONE;
+            if (spilled)
+            {
+                wf_fin_load(f, pm, BUSTER_WF_B2_GPR_RAX, 8u, 0u, 0u, 0u);
+            }
+            wf_fin_switch(f, blk, spilled ? (uint8_t)BUSTER_WF_B2_GPR_RAX : pm->src0_reg);
         }
         else if (pm->op == WF_MOP2_JMP_IND)
         {
@@ -892,7 +975,11 @@ static void wf_fin_block(WfFin* f, uint32_t b, uint32_t next_label)
                     wf_fin_edge_moves(f, e);
                 }
             }
-            (void)wf_fin_put(f, WF_ENC_JMP_RM, 8u, BUSTER_WF_CORPUS_REG_NONE, pm->src0_reg);
+            WfCorpusEncInsn* const in = wf_fin_put(f, WF_ENC_JMP_RM, 8u, BUSTER_WF_CORPUS_REG_NONE, pm->src0_reg);
+            if (pm->src0_reg == BUSTER_WF_B2_REG_NONE)
+            {
+                wf_fin_mem(f, in, pm, 0u, 0u, BUSTER_WF_IR_SYM_NONE);
+            }
         }
         else
         {

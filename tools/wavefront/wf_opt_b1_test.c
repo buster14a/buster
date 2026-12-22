@@ -227,16 +227,10 @@ struct B1B2Refusal
     const char* why;
 };
 
-#define BUSTER_B1_ABI_REFUSAL "call passes or returns a type that B2 does not pass as the ABI does"
 #define BUSTER_B1_TLS_REFUSAL "RIP-relative address of a thread-local object"
-#define BUSTER_B1_SHORT_REFUSAL "no conversion from an 8- or 16-bit integer to floating point"
 static const B1B2Refusal b1_b2_refusals[] = {
-    { "00204.c", BUSTER_B1_ABI_REFUSAL },                         // long double (#5829)
-    { "static_inline_proto_narrow_args", BUSTER_B1_ABI_REFUSAL }, // __int128 (#5829)
-    { "i128_helpers_not_leaf", BUSTER_B1_ABI_REFUSAL },           // __int128 (#5829)
     { "static_tls_initializers", BUSTER_B1_TLS_REFUSAL },         // #5829
     { "tls_addr", BUSTER_B1_TLS_REFUSAL },                        // #5829
-    { "function_pointer_calls", BUSTER_B1_SHORT_REFUSAL },        // #5947
 };
 
 typedef struct B1B2Tally B1B2Tally;
@@ -1084,6 +1078,41 @@ static bool b1_run_op_families(bool dump_ir)
             "int main(void) { int r = f(3); printf(\"%d %d\\n\", r, calls); return 0; }\n",
             0,
             "3 1\n",
+        },
+        {
+            // A function passed where no prototype says its type is a pointer, not a value of its return type.
+            "function_designator_args",
+            "int printf(const char* format, ...);\n"
+            "float half(float x) { return x / 2; }\n"
+            "signed char low(int n) { return (signed char)n; }\n"
+            "_Bool some(int n) { return n; }\n"
+            "double twice(double x) { return x * 2; }\n"
+            "struct wide { long a, b, c; };\n"
+            "struct wide three(int n) { struct wide w = { n, n + 1, n + 2 }; return w; }\n"
+            "int old(f, c, b, d, w) float (*f)(float); signed char (*c)(int); _Bool (*b)(int); double (*d)(double); struct wide (*w)(int);\n"
+            "{\n"
+            "    return (int)(f(9) * 2) + c(300) * 10 + b(7) * 1000 + (int)d(2.5) * 10000 + (int)w(5).c * 100000;\n"
+            "}\n"
+            "int many(int n, ...)\n"
+            "{\n"
+            "    __builtin_va_list ap;\n"
+            "    __builtin_va_start(ap, n);\n"
+            "    float (*f)(float) = __builtin_va_arg(ap, float (*)(float));\n"
+            "    signed char (*c)(int) = __builtin_va_arg(ap, signed char (*)(int));\n"
+            "    _Bool (*b)(int) = __builtin_va_arg(ap, _Bool (*)(int));\n"
+            "    double (*d)(double) = __builtin_va_arg(ap, double (*)(double));\n"
+            "    __builtin_va_end(ap);\n"
+            "    return (int)(f((float)n) * 2) + c(300) * 10 + b(n) * 1000 + (int)d(n) * 10000;\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    printf(\"%d %d\\n\", old(half, low, some, twice, three), many(3, half, low, some, twice));\n"
+            "    printf(\"%d %d\\n\", old(&half, *low, **some, &twice, three), many(4, &half, *low, some, 1 ? twice : 0));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "751449 61443\n"
+            "751449 81444\n",
         },
     };
 

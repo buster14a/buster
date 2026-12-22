@@ -157,6 +157,26 @@ static bool test_ir_roundtrip_and_binary(void)
         "  ret %2\n"
         "}\n"
         "\n"
+        "extern fn @make(agg 16, i8, ...) -> agg\n"
+        "\n"
+        "fn @aggregates(agg 16, i16, ptr) -> agg 24 in_memory [auto] {\n"
+        "bb0:\n"
+        "  %0:agg = param 0 size 16 abi 8\n"
+        "  %1:i16 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i8 = trunc %1\n"
+        "  %4:agg = va_arg %2 size 12 abi 9\n"
+        "  %5:agg = call @make(%0, %3, %4) variadic signed 1 abi 24:2, 16:8, 12:9\n"
+        "  %6:i16 = call.ind %2(%1, %5) signed 1 abi 24:2\n"
+        "  ret %5 abi 2\n"
+        "}\n"
+        "\n"
+        "fn @narrow(i16) -> i16 [auto] {\n"
+        "bb0:\n"
+        "  %0:i16 = param 0\n"
+        "  ret %0 signed\n"
+        "}\n"
+        "\n"
         "fn @all_types(i32, agg 16) -> f64 [auto] {\n"
         "bb0:\n"
         "  %0:i32 = param 0\n"
@@ -225,6 +245,12 @@ static bool test_ir_roundtrip_and_binary(void)
                      !wf_opt_print_ir(&m1, text2, 65536u, &l2))
             {
                 fprintf(stderr, "FAIL [roundtrip]: text roundtrip failed: %s\n", perr);
+            }
+            else if (strstr(text1, "variadic signed 1 abi 24:2, 16:8, 12:9\n") == NULL || strstr(text1, " signed 1 abi 24:2\n") == NULL ||
+                     strstr(text1, " size 12 abi 9\n") == NULL || strstr(text1, " size 16 abi 8\n") == NULL ||
+                     strstr(text1, "ret %5 abi 2\n") == NULL || strstr(text1, "-> agg 24 in_memory [") == NULL || strstr(text1, "ret %0 signed\n") == NULL)
+            {
+                fprintf(stderr, "FAIL [roundtrip]: a call, a parameter or a return lost how it is passed\n");
             }
             else if (strstr(text1, "@e_tls tls\n") == NULL || strstr(text1, "@g_tls bss align 4 size 4 static tls\n") == NULL)
             {
@@ -808,6 +834,58 @@ static bool test_verifier_negative_suite(void)
         "fn @f() -> i64 [auto] {\n"
         "bb0:\n  %0:i64 = iconst 5\n  %1:i64 = call @g(%0)\n  ret %1\n}\n",
         WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // How a call, a parameter or a return value is passed (#5829).
+    static const struct
+    {
+        const char* name;
+        uint32_t err;
+        const char* row;
+    } passed[] = {
+        { "abi_too_few", WF_VERIFY_ERR_OPERAND_RANGE, "call @g(%0, %0) abi 16:5" },
+        { "abi_none_to_describe", WF_VERIFY_ERR_OPERAND_RANGE, "call @h(%1) abi 16:5" },
+        { "abi_wrong_size", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 24:2" },
+        { "abi_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 16:14" },
+        { "abi_no_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:0, 16:5" },
+        { "abi_of_an_integer", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:i32 = va_arg %1 abi 4" },
+        { "abi_va_arg_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:agg = va_arg %1 size 16 abi 14" },
+    };
+    for (uint32_t i = 0u; i < sizeof(passed) / sizeof(passed[0]); i += 1u)
+    {
+        char ir[512];
+        (void)snprintf(ir, sizeof(ir),
+                       "extern fn @g(agg 16, agg 16) -> void\nextern fn @h(ptr) -> void\nfn @f(agg 16, ptr) -> void [auto] {\nbb0:\n"
+                       "  %%0:agg = param 0 size 16 abi 5\n  %%1:ptr = param 1\n  %s\n  ret\n}\n",
+                       passed[i].row);
+        ok = wf_test_expect_verify_err(passed[i].name, ir, passed[i].err) && ok;
+    }
+    ok = wf_test_expect_verify_err("abi_ret_in_memory",
+        "fn @f(ptr) -> agg 24 [auto] {\nbb0:\n  %0:ptr = param 0\n  %1:agg = agg.load %0 size 24 align 8 alias 0\n  ret %1 abi 2\n}\n",
+        WF_VERIFY_ERR_CALL_SIGNATURE) && ok;
+    // Operations that x86-64 has no instruction for, or that would read the undefined bits above a narrow value (#5947).
+    static const struct
+    {
+        const char* name;
+        const char* ty;
+        const char* result;
+        const char* row;
+    } narrow[] = {
+        { "sdiv_i8", "i8", "i8", "sdiv %0, %1" },          { "udiv_i16", "i16", "i16", "udiv %0, %1" },
+        { "srem_i16", "i16", "i16", "srem %0, %1" },       { "urem_i8", "i8", "i8", "urem %0, %1" },
+        { "lshr_i8_by_var", "i8", "i8", "lshr %0, %1" },   { "ashr_i16_by_var", "i16", "i16", "ashr %0, %1" },
+        { "sitofp_i16", "i16", "f64", "sitofp %0" },       { "uitofp_i8", "i8", "f32", "uitofp %0" },
+        { "sitofp_i1", "i1", "f64", "sitofp %0" },         { "sext_i1", "i1", "i32", "sext %0" },
+        { "trunc_i1", "i32", "i1", "trunc %0" },           { "not_i1", "i1", "i1", "not %0" },
+        { "add_i1", "i1", "i1", "add %0, %1" },            { "ptradd_i32", "i32", "ptr", "ptradd %2, %0" },
+    };
+    for (uint32_t i = 0u; i < sizeof(narrow) / sizeof(narrow[0]); i += 1u)
+    {
+        char ir[256];
+        (void)snprintf(ir, sizeof(ir),
+                       "fn @f(%s, %s, ptr) -> %s [auto] {\nbb0:\n  %%0:%s = param 0\n  %%1:%s = param 1\n  %%2:ptr = param 2\n"
+                       "  %%3:%s = %s\n  ret %%3\n}\n",
+                       narrow[i].ty, narrow[i].ty, narrow[i].result, narrow[i].ty, narrow[i].ty, narrow[i].result, narrow[i].row);
+        ok = wf_test_expect_verify_err(narrow[i].name, ir, WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    }
     // 20. Direct call with extra trailing arguments (#5568)
     ok = wf_test_expect_verify_err("call_extra_args",
         "fn @g(i64) -> i64 [auto] {\n"
@@ -861,7 +939,7 @@ static bool test_verifier_negative_suite(void)
 
     if (ok)
     {
-        printf("  [opt3_1_verifier_negative_suite] PASS (25/25 negative cases caught with exact error codes)\n");
+        printf("  [opt3_1_verifier_negative_suite] PASS (47/47 negative cases caught with exact error codes)\n");
     }
     return ok;
 }
@@ -1536,7 +1614,7 @@ static bool test_interp_fp_f32_f64_f80(void)
         "  %10:f64 = fconst 0x7ff8000000000001\n"
         "  %11:i1 = fcmp uno %10, %0\n"
         "  %12:i1 = fcmp oeq %10, %10\n"
-        "  %13:i1 = not %12\n"
+        "  %13:i1 = icmp ne %12, %11\n"
         "  %14:f80 = fconst 0x8000000000000000 0x0000000000003fff\n"
         "  %15:f80 = fadd %14, %14\n"
         "  %16:i64 = fptosi %15\n"

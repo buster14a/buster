@@ -13,13 +13,13 @@
 // a right output fail, never a wrong output pass.
 //
 // What an opcode does is not checked here, only that it is the one the row asks for (#5833 executes them). K-RA leaves
-// four moves to the encoder, and the checker assumes that it makes them and that every inserted move keeps the flags (one
+// four moves to K-Emit, and the checker assumes that it makes them and that every inserted move keeps the flags (one
 // may stand between a comparison and the operation that reads it, so xor cannot make a zero there):
-//   - RET's value from src0 to rax or xmm0: K-RA only prefers those registers.
-//   - A call's arguments: each ARG_MOV reads its register where it stands in the list, and its ABI register takes the
-//     value at the call. Run in the order listed, one can overwrite the source of a later one or of CALL_IND.
-//   - The parameters: the entry's PARAM_INs read their ABI registers together. The physical operation has no field for
-//     the parameter's number, nor for the slot of a spilled one.
+//   - RET's value from src0 to the registers its type is returned in: K-RA only prefers those registers.
+//   - A call's register arguments, which only the call follows: the ARG_MOVs read their registers and slots together, and
+//     each ABI register, or a part of an aggregate read through one, takes its value at the call.
+//   - The parameters: the entry's PARAM_INs read where the ABI passes them together, and so do the addresses of
+//     aggregates' copies among them, which K-Emit makes last.
 //   - ATOMIC_CAS's expected value from src1 into rax, and its result from there to dst.
 // Zero recursion, single return per function, zero goto.
 #pragma once
@@ -58,7 +58,9 @@ struct WfB2vCtx
     uint8_t* reach;       // 1 iff block b is reachable from block 0
     uint32_t* inst_bb;    // the block of row i
     uint32_t* alloca_off; // live static alloca i's distance below rbp
-    uint32_t static_bytes;
+    uint32_t static_bytes; // the live allocas' own
+    uint8_t* frame_units;  // K-Match: 1 iff one of its objects holds the 8 bytes at rbp - 8 (k + 1)
+    uint32_t frame_unit_count;
     uint32_t* use_cnt;    // K-Match: live uses of row i
     uint32_t* mem_epoch;  // K-Match: memory barriers before row i in its block
 };
@@ -195,11 +197,13 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
     c->reach = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, nb, 64u);
     c->inst_bb = (uint32_t*)wf_opt_ir_arena_alloc(scratch, rows * sizeof(uint32_t), 64u);
     c->alloca_off = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
+    c->frame_unit_count = out->static_alloca_bytes / 8u;
+    c->frame_units = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)c->frame_unit_count + 1u, 64u);
     c->use_cnt = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
     c->mem_epoch = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
     uint32_t* const wl = (uint32_t*)wf_opt_ir_arena_alloc(scratch, nb * sizeof(uint32_t), 64u);
     const bool ok = c->reach != NULL && c->inst_bb != NULL && c->alloca_off != NULL && c->use_cnt != NULL &&
-                    c->mem_epoch != NULL && wl != NULL && fn->block_count != 0u;
+                    c->frame_units != NULL && c->mem_epoch != NULL && wl != NULL && fn->block_count != 0u;
     if (!ok)
     {
         wf_b2v_error(c, 0u, 0u, "verifier scratch OOM or a function without blocks");
@@ -466,52 +470,46 @@ struct WfB2vForm
     uint8_t mop;
     uint8_t operands;
     uint8_t takes_aux; // the row's low aux word is the operation's: a size, an order, a lane
+    uint8_t takes_from; // cc_scale's low half carries the source's width
 };
 
 static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
-    [WF_IR_OP_SDIV] = { WF_MOP2_IDIV, 2u, 0u },
-    [WF_IR_OP_UDIV] = { WF_MOP2_UDIV, 2u, 0u },
-    [WF_IR_OP_SREM] = { WF_MOP2_IREM, 2u, 0u },
-    [WF_IR_OP_UREM] = { WF_MOP2_UREM, 2u, 0u },
-    [WF_IR_OP_SHL] = { WF_MOP2_SHLX, 2u, 0u },
-    [WF_IR_OP_LSHR] = { WF_MOP2_SHRX, 2u, 0u },
-    [WF_IR_OP_ASHR] = { WF_MOP2_SARX, 2u, 0u },
-    [WF_IR_OP_NEG] = { WF_MOP2_NEG, 1u, 0u },
-    [WF_IR_OP_NOT] = { WF_MOP2_NOT, 1u, 0u },
-    [WF_IR_OP_I128_MAKE] = { WF_MOP2_I128_MAKE, 2u, 0u },
-    [WF_IR_OP_I128_LO] = { WF_MOP2_I128_LO, 1u, 0u },
-    [WF_IR_OP_I128_HI] = { WF_MOP2_I128_HI, 1u, 0u },
-    [WF_IR_OP_FNEG] = { WF_MOP2_FNEG, 1u, 0u },
-    [WF_IR_OP_FMA] = { WF_MOP2_FMA, 3u, 0u },
-    [WF_IR_OP_TRUNC] = { WF_MOP2_TRUNC, 1u, 0u },
-    [WF_IR_OP_PTRTOINT] = { WF_MOP2_BITCAST, 1u, 0u },
-    [WF_IR_OP_INTTOPTR] = { WF_MOP2_BITCAST, 1u, 0u },
-    [WF_IR_OP_BITCAST] = { WF_MOP2_BITCAST, 1u, 0u },
-    [WF_IR_OP_FPTRUNC] = { WF_MOP2_FPTRUNC, 1u, 0u },
-    [WF_IR_OP_UITOFP] = { WF_MOP2_UITOFP, 1u, 0u },
-    [WF_IR_OP_FPTOSI] = { WF_MOP2_FPTOSI, 1u, 0u },
-    [WF_IR_OP_FPTOUI] = { WF_MOP2_FPTOUI, 1u, 0u },
-    [WF_IR_OP_MEMCPY] = { WF_MOP2_MEMCPY, 3u, 0u },
-    [WF_IR_OP_MEMMOVE] = { WF_MOP2_MEMMOVE, 3u, 0u },
-    [WF_IR_OP_MEMSET] = { WF_MOP2_MEMSET, 3u, 0u },
-    [WF_IR_OP_AGG_LOAD] = { WF_MOP2_AGG_LOAD, 1u, 1u },
-    [WF_IR_OP_AGG_STORE] = { WF_MOP2_AGG_STORE, 2u, 1u },
-    [WF_IR_OP_ATOMIC_LOAD] = { WF_MOP2_ATOMIC_LOAD, 1u, 1u },
-    [WF_IR_OP_ATOMIC_STORE] = { WF_MOP2_ATOMIC_STORE, 2u, 1u },
-    [WF_IR_OP_ATOMIC_RMW] = { WF_MOP2_ATOMIC_RMW, 2u, 1u },
-    [WF_IR_OP_ATOMIC_CAS] = { WF_MOP2_ATOMIC_CAS, 3u, 1u },
-    [WF_IR_OP_FENCE] = { WF_MOP2_FENCE, 0u, 0u },
-    [WF_IR_OP_LOAD_ALIGNED_PAGE] = { WF_MOP2_VLOAD_PAGE, 3u, 0u },
-    [WF_IR_OP_VBROADCAST] = { WF_MOP2_VBROADCAST, 1u, 1u },
-    [WF_IR_OP_VEXTRACT_LANE] = { WF_MOP2_VEXTRACT, 1u, 1u },
-    [WF_IR_OP_VINSERT_LANE] = { WF_MOP2_VINSERT, 2u, 1u },
-    [WF_IR_OP_INLINE_ASM] = { WF_MOP2_INLINE_ASM, 0u, 0u },
-    [WF_IR_OP_VA_START] = { WF_MOP2_VA_START, 1u, 0u },
-    [WF_IR_OP_VA_ARG] = { WF_MOP2_VA_ARG, 1u, 0u },
-    [WF_IR_OP_VA_COPY] = { WF_MOP2_VA_COPY, 2u, 0u },
-    [WF_IR_OP_VA_END] = { WF_MOP2_VA_END, 1u, 0u },
-    [WF_IR_OP_RET] = { WF_MOP2_RET, 1u, 0u },
-    [WF_IR_OP_UNREACHABLE] = { WF_MOP2_UD2, 0u, 0u },
+    [WF_IR_OP_SDIV] = { WF_MOP2_IDIV, 2u, 0u, 0u },
+    [WF_IR_OP_UDIV] = { WF_MOP2_UDIV, 2u, 0u, 0u },
+    [WF_IR_OP_SREM] = { WF_MOP2_IREM, 2u, 0u, 0u },
+    [WF_IR_OP_UREM] = { WF_MOP2_UREM, 2u, 0u, 0u },
+    [WF_IR_OP_SHL] = { WF_MOP2_SHLX, 2u, 0u, 0u },
+    [WF_IR_OP_LSHR] = { WF_MOP2_SHRX, 2u, 0u, 0u },
+    [WF_IR_OP_ASHR] = { WF_MOP2_SARX, 2u, 0u, 0u },
+    [WF_IR_OP_NEG] = { WF_MOP2_NEG, 1u, 0u, 0u },
+    [WF_IR_OP_NOT] = { WF_MOP2_NOT, 1u, 0u, 0u },
+    [WF_IR_OP_I128_MAKE] = { WF_MOP2_I128_MAKE, 2u, 0u, 0u },
+    [WF_IR_OP_I128_LO] = { WF_MOP2_I128_LO, 1u, 0u, 0u },
+    [WF_IR_OP_I128_HI] = { WF_MOP2_I128_HI, 1u, 0u, 0u },
+    [WF_IR_OP_FNEG] = { WF_MOP2_FNEG, 1u, 0u, 0u },
+    [WF_IR_OP_FMA] = { WF_MOP2_FMA, 3u, 0u, 0u },
+    [WF_IR_OP_TRUNC] = { WF_MOP2_TRUNC, 1u, 0u, 0u },
+    [WF_IR_OP_PTRTOINT] = { WF_MOP2_BITCAST, 1u, 0u, 0u },
+    [WF_IR_OP_INTTOPTR] = { WF_MOP2_BITCAST, 1u, 0u, 0u },
+    [WF_IR_OP_BITCAST] = { WF_MOP2_BITCAST, 1u, 0u, 0u },
+    [WF_IR_OP_FPTRUNC] = { WF_MOP2_FPTRUNC, 1u, 0u, 1u },
+    [WF_IR_OP_UITOFP] = { WF_MOP2_UITOFP, 1u, 0u, 1u },
+    [WF_IR_OP_FPTOSI] = { WF_MOP2_FPTOSI, 1u, 0u, 1u },
+    [WF_IR_OP_FPTOUI] = { WF_MOP2_FPTOUI, 1u, 0u, 1u },
+    [WF_IR_OP_ATOMIC_LOAD] = { WF_MOP2_ATOMIC_LOAD, 1u, 1u, 0u },
+    [WF_IR_OP_ATOMIC_STORE] = { WF_MOP2_ATOMIC_STORE, 2u, 1u, 0u },
+    [WF_IR_OP_ATOMIC_RMW] = { WF_MOP2_ATOMIC_RMW, 2u, 1u, 0u },
+    [WF_IR_OP_ATOMIC_CAS] = { WF_MOP2_ATOMIC_CAS, 3u, 1u, 0u },
+    [WF_IR_OP_FENCE] = { WF_MOP2_FENCE, 0u, 0u, 0u },
+    [WF_IR_OP_LOAD_ALIGNED_PAGE] = { WF_MOP2_VLOAD_PAGE, 3u, 0u, 0u },
+    [WF_IR_OP_VBROADCAST] = { WF_MOP2_VBROADCAST, 1u, 1u, 0u },
+    [WF_IR_OP_VEXTRACT_LANE] = { WF_MOP2_VEXTRACT, 1u, 1u, 0u },
+    [WF_IR_OP_VINSERT_LANE] = { WF_MOP2_VINSERT, 2u, 1u, 0u },
+    [WF_IR_OP_INLINE_ASM] = { WF_MOP2_INLINE_ASM, 0u, 0u, 0u },
+    [WF_IR_OP_VA_START] = { WF_MOP2_VA_START, 1u, 0u, 0u },
+    [WF_IR_OP_VA_COPY] = { WF_MOP2_VA_COPY, 2u, 0u, 0u },
+    [WF_IR_OP_VA_END] = { WF_MOP2_VA_END, 1u, 0u, 0u },
+    [WF_IR_OP_UNREACHABLE] = { WF_MOP2_UD2, 0u, 0u, 0u },
 };
 
 // A two-operand arithmetic row's forms: both operands in registers, the second an immediate, one of them a folded load,
@@ -561,46 +559,100 @@ static uint8_t wf_b2v_int_cc(uint32_t pred, bool swapped)
     return pred < WF_IR_ICMP_COUNT ? cc[pred][swapped ? 1u : 0u] : 0u;
 }
 
-// The condition for ordered operands. OEQ and UNE want a parity test beside it, and OLT, OLE, UGT and UGE want their
-// operands swapped, before the answer for a NaN is right as well; that is #5832's to add, here and in K-Match.
+// ucomis sets ZF, PF and CF for a NaN, CF alone for less and ZF alone for equal (Intel SDM vol. 2, UCOMISD), so B, BE, E
+// and P hold for a NaN and A, AE, NE and NP don't. A predicate that is false for a NaN needs one of the latter, and one
+// that is true one of the former, which fixes the order of the operands; no single condition tells equal from both.
+#define BUSTER_WF_B2V_CC_BAD 0xFFu
+
 static uint8_t wf_b2v_float_cc(uint32_t pred, bool swapped)
 {
     static const uint8_t cc[WF_IR_FCMP_COUNT][2] = {
-        [WF_IR_FCMP_OEQ] = { 4u, 4u },   [WF_IR_FCMP_ONE] = { 5u, 5u },   [WF_IR_FCMP_OLT] = { 2u, 7u },
-        [WF_IR_FCMP_OLE] = { 6u, 3u },   [WF_IR_FCMP_OGT] = { 7u, 2u },   [WF_IR_FCMP_OGE] = { 3u, 6u },
-        [WF_IR_FCMP_ORD] = { 11u, 11u }, [WF_IR_FCMP_UNO] = { 10u, 10u }, [WF_IR_FCMP_UEQ] = { 4u, 4u },
-        [WF_IR_FCMP_UNE] = { 5u, 5u },   [WF_IR_FCMP_ULT] = { 2u, 7u },   [WF_IR_FCMP_ULE] = { 6u, 3u },
-        [WF_IR_FCMP_UGT] = { 7u, 2u },   [WF_IR_FCMP_UGE] = { 3u, 6u },
+        [WF_IR_FCMP_OEQ] = { BUSTER_WF_B2_CC_OEQ, BUSTER_WF_B2_CC_OEQ },
+        [WF_IR_FCMP_UNE] = { BUSTER_WF_B2_CC_UNE, BUSTER_WF_B2_CC_UNE },
+        [WF_IR_FCMP_OGT] = { 7u, BUSTER_WF_B2V_CC_BAD },
+        [WF_IR_FCMP_OGE] = { 3u, BUSTER_WF_B2V_CC_BAD },
+        [WF_IR_FCMP_OLT] = { BUSTER_WF_B2V_CC_BAD, 7u },
+        [WF_IR_FCMP_OLE] = { BUSTER_WF_B2V_CC_BAD, 3u },
+        [WF_IR_FCMP_ULT] = { 2u, BUSTER_WF_B2V_CC_BAD },
+        [WF_IR_FCMP_ULE] = { 6u, BUSTER_WF_B2V_CC_BAD },
+        [WF_IR_FCMP_UGT] = { BUSTER_WF_B2V_CC_BAD, 2u },
+        [WF_IR_FCMP_UGE] = { BUSTER_WF_B2V_CC_BAD, 6u },
+        [WF_IR_FCMP_ONE] = { 5u, 5u },
+        [WF_IR_FCMP_UEQ] = { 4u, 4u },
+        [WF_IR_FCMP_ORD] = { 11u, 11u },
+        [WF_IR_FCMP_UNO] = { 10u, 10u },
     };
-    return pred < WF_IR_FCMP_COUNT ? cc[pred][swapped ? 1u : 0u] : 0u;
+    return pred < WF_IR_FCMP_COUNT ? cc[pred][swapped ? 1u : 0u] : BUSTER_WF_B2V_CC_BAD;
 }
 
-// Whether B2 passes and returns type TY in the class System V x86-64 psABI 3.2.3 gives it: one INTEGER register for an
-// integer or a pointer, one SSE register for float, double and vectors. B2 also passes an aggregate as one INTEGER
-// value, its address, and has no classification of its members yet. It keeps __int128, long double and masks in SSE and
-// mask registers, where the ABI has a pair of INTEGER registers, memory and an INTEGER register.
-static bool wf_b2v_abi_type(uint8_t ty)
+// Whether the row computes on __int128 or long double, for which x86-64 has no one instruction: K-Emit expands it.
+static bool wf_b2v_is_wide_row(const WfOptFunc* fn, uint32_t i)
 {
-    return ty != WF_IR_TY_I128 && ty != WF_IR_TY_F80 && !(ty >= WF_IR_TY_K8 && ty <= WF_IR_TY_K64);
+    const WfOptInst* const ins = &fn->insts[i];
+    const uint8_t op = ins->op;
+    const bool halves = op == WF_IR_OP_I128_MAKE || op == WF_IR_OP_I128_LO || op == WF_IR_OP_I128_HI;
+    const bool computes = !halves && ((op >= WF_IR_OP_ADD && op <= WF_IR_OP_FCMP) || (op >= WF_IR_OP_TRUNC && op <= WF_IR_OP_BITCAST));
+    const uint8_t from = computes ? fn->insts[ins->op0].ty : 0u;
+    return computes && (ins->ty == WF_IR_TY_I128 || ins->ty == WF_IR_TY_F80 || from == WF_IR_TY_I128 || from == WF_IR_TY_F80);
 }
 
-// The next argument's register, REG_NONE once its class's are used up: rdi, rsi, rdx, rcx, r8 and r9, or xmm0..7.
-static uint8_t wf_b2v_next_arg_reg(uint8_t rclass, uint32_t* gprs, uint32_t* xmms)
+// The registers left for a call's arguments (System V x86-64 psABI 3.2.3): rdi, rsi, rdx, rcx, r8 and r9, and xmm0..7.
+typedef struct WfB2vAbi WfB2vAbi;
+struct WfB2vAbi
 {
-    static const uint8_t regs[6] = { BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
-                                     BUSTER_WF_B2_GPR_RCX, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9 };
-    uint8_t reg = BUSTER_WF_B2_REG_NONE;
-    if (rclass == WF_B2_RC_XMM)
+    uint32_t gprs;
+    uint32_t xmms;
+    uint32_t stack; // bytes
+};
+
+// Where the parts of a value of class CLS and SIZE bytes go: registers REG[0] and REG[1], REG_NONE for a part without one,
+// or, all of it, *STACK bytes into the arguments on the stack. ALIGNED: at a multiple of 16 there. An aggregate goes to
+// registers whole or not at all.
+static bool wf_b2v_abi_place(WfB2vAbi* abi, uint8_t cls, uint32_t size, bool aligned, uint8_t reg[2], uint32_t* stack)
+{
+    static const uint8_t gpr[6] = { BUSTER_WF_B2_GPR_RDI, BUSTER_WF_B2_GPR_RSI, BUSTER_WF_B2_GPR_RDX,
+                                    BUSTER_WF_B2_GPR_RCX, BUSTER_WF_B2_GPR_R8,  BUSTER_WF_B2_GPR_R9 };
+    uint32_t g = abi->gprs;
+    uint32_t x = abi->xmms;
+    bool fits = true;
+    bool any = false;
+    for (uint32_t part = 0u; part < 2u; part += 1u)
     {
-        reg = *xmms < 8u ? (uint8_t)(BUSTER_WF_B2_XMM_BASE + *xmms) : reg;
-        *xmms += 1u;
+        const uint8_t kind = wf_ir_abi_part(cls, part);
+        const bool integer = kind == 1u;
+        reg[part] = BUSTER_WF_B2_REG_NONE;
+        any = any || kind != 0u;
+        fits = fits && (kind == 0u || (integer ? g < 6u : x < 8u));
+        if (fits && kind != 0u)
+        {
+            reg[part] = integer ? gpr[g] : (uint8_t)(BUSTER_WF_B2_XMM_BASE + x);
+            g += integer ? 1u : 0u;
+            x += integer ? 0u : 1u;
+        }
+    }
+    const bool in_regs = any && fits;
+    if (in_regs)
+    {
+        abi->gprs = g;
+        abi->xmms = x;
     }
     else
     {
-        reg = *gprs < 6u ? regs[*gprs] : reg;
-        *gprs += 1u;
+        abi->stack = aligned ? (abi->stack + 15u) & ~15u : abi->stack;
+        *stack = abi->stack;
+        abi->stack += (size + 7u) & ~7u;
     }
-    return reg;
+    return in_regs;
+}
+
+// The class of a value that is no aggregate: INTEGER for integers and pointers, SSE for float, double and vectors, two
+// INTEGERs for __int128, and memory for long double.
+static uint8_t wf_b2v_scalar_class(uint8_t ty)
+{
+    return ty == WF_IR_TY_I128                                ? (uint8_t)WF_IR_ABI_INT_INT
+           : ty == WF_IR_TY_F80                               ? (uint8_t)WF_IR_ABI_X87
+           : wf_b2_type_rclass(ty) == WF_B2_RC_XMM           ? (uint8_t)WF_IR_ABI_SSE
+                                                               : (uint8_t)WF_IR_ABI_INT;
 }
 
 static WfOptMop wf_b2v_want(uint8_t op, uint8_t width, uint32_t dst, uint32_t s0, uint32_t s1, uint32_t s2)
@@ -665,7 +717,7 @@ static WfOptMop wf_b2v_materialize(const WfB2vCtx* c, uint32_t v)
     }
     else if (ins->op == WF_IR_OP_SYMADDR || ins->op == WF_IR_OP_BLOCKADDR)
     {
-        m.op = WF_MOP2_LEA_RIP;
+        m.op = ins->op == WF_IR_OP_SYMADDR ? WF_MOP2_LEA_RIP : WF_MOP2_LEA_BLOCK;
         m.flags = BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_RIP;
         m.aux = wf_ir_aux_lo(imm);
     }
@@ -678,7 +730,7 @@ static WfOptMop wf_b2v_materialize(const WfB2vCtx* c, uint32_t v)
     return m;
 }
 
-// Whether the row's materialization is M. MOV_RI32 in the virtual stream holds its immediate in disp.
+// Whether the row's materialization is M.
 static bool wf_b2v_materializes(const WfB2vCtx* c, const WfOptMop* m, uint32_t v)
 {
     return wf_b2v_same(c, m, wf_b2v_materialize(c, v));
@@ -793,10 +845,8 @@ static bool wf_b2v_sum_is(const WfB2vSum* s, uint32_t base, uint32_t index, uint
     return ok;
 }
 
-// Whether M's memory operand, BASE + (INDEX << scale) + disp, is the address PTR. A symbol is compared with aux where
-// SYM_IN_AUX says the operation carries it there; one with a folded load names that load's row there, which has it.
-static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, uint32_t base, uint32_t index,
-                           bool sym_in_aux)
+// Whether M's memory operand, BASE + (INDEX << scale) + disp, or the symbol in aux, is the address PTR.
+static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, uint32_t base, uint32_t index)
 {
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     const uint8_t where = m->flags & (BUSTER_WF_VMOP_F_MEM_RIP | BUSTER_WF_VMOP_F_MEM_FRAME);
@@ -809,7 +859,7 @@ static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, u
     {
         const uint32_t sym = wf_ir_aux_lo(c->fn->aux[s.symaddr].imm_u64);
         ok = ok && s.alloca == none && s.terms == 0u && where == BUSTER_WF_VMOP_F_MEM_RIP;
-        ok = ok && (!sym_in_aux || m->aux == sym);
+        ok = ok && m->aux == sym;
     }
     else if (s.alloca != none)
     {
@@ -840,15 +890,17 @@ static uint8_t wf_b2v_mem_flags(const WfOptMop* m)
 static bool wf_b2v_is_reg_mem(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m, uint8_t op, uint8_t width,
                               uint32_t dst, uint32_t reg, uint32_t load)
 {
-    bool ok = m->aux == load && wf_b2v_absorbs_load(c, b, i, load);
+    // A RIP-relative operand names its symbol in aux, any other the load it stands for.
+    const bool rip = (m->flags & BUSTER_WF_VMOP_F_MEM_RIP) != 0u;
+    bool ok = wf_b2v_absorbs_load(c, b, i, load);
     if (ok)
     {
         WfOptMop want = wf_b2v_want(op, width, dst, reg, wf_b2v_val(c, m->v_src1), wf_b2v_val(c, m->v_src2));
         want.cc_scale = wf_b2_pack_cc_scale(0u, wf_b2_unpack_scale(m->cc_scale), false);
         want.flags = wf_b2v_mem_flags(m);
         want.disp = m->disp;
-        want.aux = load;
-        ok = wf_b2v_same(c, m, want) && wf_b2v_address(c, m, c->fn->insts[load].op0, m->v_src1, m->v_src2, false);
+        want.aux = rip ? m->aux : load;
+        ok = wf_b2v_same(c, m, want) && wf_b2v_address(c, m, c->fn->insts[load].op0, m->v_src1, m->v_src2);
     }
     return ok;
 }
@@ -945,7 +997,7 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
     const WfOptInst* const ins = &fn->insts[cond];
     bool ok = cond != i && wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_TEST_RR, 1u, none, cond, cond, none));
     *cc = BUSTER_WF_B2V_CC_NE;
-    if (!ok && (ins->op == WF_IR_OP_ICMP || ins->op == WF_IR_OP_FCMP))
+    if (!ok && (ins->op == WF_IR_OP_ICMP || ins->op == WF_IR_OP_FCMP) && !wf_b2v_is_wide_row(fn, cond))
     {
         const uint32_t pred = wf_ir_aux_lo(fn->aux[cond].imm_u64);
         const uint8_t w = wf_b2_type_width(fn->insts[ins->op0].ty);
@@ -974,6 +1026,7 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
                       wf_b2v_same(c, m, wf_b2v_want(WF_MOP2_TEST_RR, w, none, xi->op0, xi->op1, none)));
             }
             *cc = real ? wf_b2v_float_cc(pred, swap != 0u) : wf_b2v_int_cc(pred, swap != 0u);
+            ok = ok && *cc != BUSTER_WF_B2V_CC_BAD;
         }
     }
     return ok;
@@ -989,7 +1042,7 @@ static bool wf_b2v_load_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     want.flags = wf_b2v_mem_flags(m);
     want.disp = m->disp;
     want.aux = (m->flags & BUSTER_WF_VMOP_F_MEM_RIP) != 0u ? m->aux : 0u;
-    return wf_b2v_same(c, m, want) && wf_b2v_address(c, m, ins->op0, m->v_src0, m->v_src1, true);
+    return wf_b2v_same(c, m, want) && wf_b2v_address(c, m, ins->op0, m->v_src0, m->v_src1);
 }
 
 // A store of a register or an immediate, or of the arithmetic row that loads the same address first.
@@ -1032,66 +1085,285 @@ static bool wf_b2v_store_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const Wf
         }
         // The immediate and the symbol share aux, so no form has both.
         ok = ok && !(has_imm && rip) && (has_imm || m->op != WF_MOP2_STORE_MI) && wf_b2v_same(c, m, want) &&
-             wf_b2v_address(c, m, ins->op0, m->v_src0, m->v_src1, true);
+             wf_b2v_address(c, m, ins->op0, m->v_src0, m->v_src1);
     }
     return ok;
 }
 
-// Whether every argument of call row I and its result have a type that B2 passes as the ABI does.
-static bool wf_b2v_call_abi(const WfB2vCtx* c, uint32_t i)
+// Whether the COUNT bytes at rbp + DISP are a frame object of this operation's alone: at a multiple of 16, below the
+// allocas and in none of the objects before it. Its last 8 bytes may be written whole. Marks them.
+static bool wf_b2v_frame_object(const WfB2vCtx* c, int32_t disp, uint32_t count)
 {
-    const WfOptFunc* const fn = c->fn;
-    const uint32_t off = wf_ir_aux_lo(fn->aux[i].imm_u64);
-    const uint32_t args = wf_ir_aux_hi(fn->aux[i].imm_u64);
-    bool ok = wf_b2v_abi_type(fn->insts[i].ty);
-    for (uint32_t k = 0u; k < args && ok; k += 1u)
+    const int64_t size = ((int64_t)count + 7) & ~(int64_t)7;
+    const int64_t down = -(int64_t)disp;
+    bool ok = (disp & 15) == 0 && down >= (int64_t)c->static_bytes + size && down <= (int64_t)c->frame_unit_count * 8;
+    for (int64_t at = down - size; ok && at < down; at += 8)
     {
-        ok = wf_b2v_abi_type(fn->insts[fn->call_args[off + k]].ty);
+        ok = c->frame_units[at / 8] == 0u;
+        c->frame_units[at / 8] = 1u;
     }
     return ok;
 }
 
-// The N operations of a call row: one per argument, in order, each to the register or stack slot its class gives it, then
-// the call.
+// The operation that makes row I's value the address of its frame object at DISP.
+static WfOptMop wf_b2v_object_address(uint32_t i, int32_t disp)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    WfOptMop want = wf_b2v_want(WF_MOP2_LEA_FRAME, 8u, i, none, none, none);
+    want.flags = BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_FRAME;
+    want.disp = disp;
+    return want;
+}
+
+// The copy of COUNT bytes from the address in FROM to the one in TO, or to memory at DISP from what WHERE says.
+static WfOptMop wf_b2v_copy(uint32_t to, uint32_t from, uint32_t count, uint8_t flags, uint8_t where, int32_t disp)
+{
+    WfOptMop want = wf_b2v_want(count <= BUSTER_WF_B2_SMALL_COPY ? WF_MOP2_COPY : WF_MOP2_MEMCPY, 0u, BUSTER_WF_IR_VAL_NONE, to, from,
+                                BUSTER_WF_IR_VAL_NONE);
+    want.flags = (uint8_t)(BUSTER_WF_VMOP_F_HAS_IMM | flags);
+    want.cc_scale = where;
+    want.disp = disp;
+    want.aux = count;
+    return want;
+}
+
+// The N operations of a call row: the stack arguments in order, the register arguments in order, the call, and for an
+// aggregate that comes back in registers its copy to the frame, then the address of that.
 static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint32_t n)
 {
     const WfOptFunc* const fn = c->fn;
     const WfOptInst* const ins = &fn->insts[i];
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint32_t meta = fn->aux[i].meta;
     const uint32_t off = wf_ir_aux_lo(fn->aux[i].imm_u64);
     const uint32_t args = wf_ir_aux_hi(fn->aux[i].imm_u64);
     const bool indirect = ins->op == WF_IR_OP_CALL_IND;
-    bool ok = n == args + 1u;
-    uint32_t gprs = 0u;
-    uint32_t xmms = 0u;
-    int32_t stack = 0;
+    const uint32_t described = meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
+    const bool agg_result = ins->ty == WF_IR_TY_AGG;
+    uint32_t next = described - 1u;
+    bool ok = !agg_result || (described != 0u && next < fn->const_pool_count);
+    const WfOptConst128 result = agg_result && ok ? fn->const_pool[next] : (WfOptConst128){ 0 };
+    const uint8_t result_cls = (uint8_t)result.hi;
+    const bool in_memory = result_cls == WF_IR_ABI_MEMORY || result_cls == WF_IR_ABI_MEMORY16;
+    const int32_t object = m[n - 1u].disp;
+    WfB2vAbi abi = { 0 };
+    uint32_t nth_narrow = 0u;
+    uint32_t stacked = 0u;
+    uint32_t in_regs = agg_result && in_memory ? 1u : 0u;
+    next += agg_result ? 1u : 0u;
+    // The stack arguments come first, so where the register arguments start is known once all have a place.
+    WfB2vAbi count_abi = { .gprs = in_regs };
+    uint32_t count_next = next;
+    for (uint32_t k = 0u; k < args && ok; k += 1u)
+    {
+        const uint8_t ty = fn->insts[fn->call_args[off + k]].ty;
+        const bool agg = ty == WF_IR_TY_AGG;
+        ok = !agg || (described != 0u && count_next < fn->const_pool_count);
+        const WfOptConst128 d = agg && ok ? fn->const_pool[count_next] : (WfOptConst128){ 0 };
+        uint8_t reg[2];
+        uint32_t at = 0u;
+        const uint8_t cls = agg ? (uint8_t)d.hi : wf_b2v_scalar_class(ty);
+        const bool empty = cls == WF_IR_ABI_EMPTY || (agg && d.lo == 0u);
+        if (!empty)
+        {
+            const bool placed = wf_b2v_abi_place(&count_abi, cls, agg ? (uint32_t)d.lo : 8u, false, reg, &at);
+            stacked += placed ? 0u : 1u;
+        }
+        count_next += agg ? 1u : 0u;
+    }
+    uint32_t stack_at = 0u;
+    uint32_t reg_at = stacked;
+    if (ok && in_regs != 0u)
+    {
+        // The address of the caller's object is the first argument.
+        WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, 8u, none, none, none, none);
+        want.cc_scale = BUSTER_WF_B2_GPR_RDI;
+        want.flags = BUSTER_WF_VMOP_F_MEM_FRAME;
+        want.disp = object;
+        ok = reg_at < n && wf_b2v_same(c, &m[reg_at], want);
+        reg_at += 1u;
+        abi.gprs = 1u;
+    }
     for (uint32_t k = 0u; k < args && ok; k += 1u)
     {
         const uint32_t v = fn->call_args[off + k];
         const uint8_t ty = fn->insts[v].ty;
-        const uint8_t reg = wf_b2v_next_arg_reg(wf_b2_type_rclass(ty), &gprs, &xmms);
-        WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, wf_b2_type_width(ty), none, v, none, none);
-        if (reg == BUSTER_WF_B2_REG_NONE)
+        const bool agg = ty == WF_IR_TY_AGG;
+        const WfOptConst128 d = agg ? fn->const_pool[next] : (WfOptConst128){ 0 };
+        const uint8_t cls = agg ? (uint8_t)d.hi : wf_b2v_scalar_class(ty);
+        const uint8_t w = wf_b2_type_width(ty);
+        const uint32_t size = agg ? (uint32_t)d.lo : w;
+        const bool aligned = cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 || ty == WF_IR_TY_I128;
+        const bool narrow = ty == WF_IR_TY_I1 || ty == WF_IR_TY_I8 || ty == WF_IR_TY_I16;
+        const bool with_sign = narrow && nth_narrow < 6u && ((meta >> (BUSTER_WF_IR_CALL_SIGNED_SHIFT + nth_narrow)) & 1u) != 0u;
+        uint8_t reg[2] = { BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE };
+        uint32_t at = 0u;
+        nth_narrow += narrow ? 1u : 0u;
+        next += agg ? 1u : 0u;
+        if (cls == WF_IR_ABI_EMPTY || size == 0u)
         {
-            want.op = WF_MOP2_STK_ARG;
-            want.disp = stack;
-            stack += 8;
+            // Takes no room.
+        }
+        else if (wf_b2v_abi_place(&abi, cls, size, aligned, reg, &at))
+        {
+            const bool half = ty == WF_IR_TY_I128;
+            for (uint32_t part = 0u; part < 2u && ok; part += 1u)
+            {
+                if (reg[part] != BUSTER_WF_B2_REG_NONE)
+                {
+                    WfOptMop want = wf_b2v_want(WF_MOP2_ARG_MOV, cls == WF_IR_ABI_VEC16 ? 16u : agg || half ? 8u : w, none, v, none, none);
+                    want.cc_scale = (uint8_t)(reg[part] | (with_sign ? BUSTER_WF_B2_ARG_SIGNED : 0u));
+                    want.flags = agg ? BUSTER_WF_VMOP_F_HAS_MEM : 0u;
+                    want.disp = agg || half ? (int32_t)(8u * part) : 0;
+                    want.aux = agg ? BUSTER_WF_B2_ARG_AT : half ? BUSTER_WF_B2_ARG_HALF : 0u;
+                    ok = reg_at < n && wf_b2v_same(c, &m[reg_at], want);
+                    reg_at += 1u;
+                }
+            }
         }
         else
         {
-            want.aux = reg;
+            WfOptMop want = wf_b2v_want(WF_MOP2_STK_ARG, w, none, v, none, none);
+            want.disp = (int32_t)at;
+            want = agg ? wf_b2v_copy(none, v, size, 0u, BUSTER_WF_B2_OUTGOING, (int32_t)at) : want;
+            ok = stack_at < stacked && wf_b2v_same(c, &m[stack_at], want);
+            stack_at += 1u;
         }
-        ok = wf_b2v_same(c, &m[k], want);
     }
+    const bool copied = agg_result && !in_memory && result_cls != WF_IR_ABI_EMPTY;
+    ok = ok && stack_at == stacked && n == reg_at + 1u + (copied ? 1u : 0u) + (agg_result ? 1u : 0u);
     if (ok)
     {
-        const uint32_t dst = ins->ty != WF_IR_TY_VOID ? i : none;
-        WfOptMop want = wf_b2v_want(indirect ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, wf_b2_type_width(ins->ty), dst,
+        const uint32_t dst = ins->ty != WF_IR_TY_VOID && !agg_result ? i : none;
+        WfOptMop want = wf_b2v_want(indirect ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, agg_result ? 0u : wf_b2_type_width(ins->ty), dst,
                                     indirect ? ins->op0 : none, none, none);
+        // al says how many vector registers a callee that may be variadic has to save.
+        want.cc_scale = (uint8_t)(((meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u ? 1u + abi.xmms : 0u) |
+                                  (ins->ty == WF_IR_TY_F80 ? BUSTER_WF_B2_RESULT_X87 : ins->ty == WF_IR_TY_I128 ? BUSTER_WF_B2_RESULT_PAIR : 0u));
         want.aux = fn->aux[i].alias_id;
-        ok = wf_b2v_same(c, &m[args], want);
+        ok = wf_b2v_same(c, &m[reg_at], want);
+    }
+    if (ok && copied)
+    {
+        WfOptMop want = wf_b2v_want(WF_MOP2_RESULT, 0u, none, none, none, none);
+        want.cc_scale = result_cls;
+        want.flags = BUSTER_WF_VMOP_F_MEM_FRAME;
+        want.disp = object;
+        want.aux = (uint32_t)result.lo;
+        ok = wf_b2v_same(c, &m[reg_at + 1u], want);
+    }
+    if (ok && agg_result)
+    {
+        ok = wf_b2v_same(c, &m[n - 1u], wf_b2v_object_address(i, object)) && wf_b2v_frame_object(c, object, (uint32_t)result.lo);
     }
     return ok;
+}
+
+// A copy or a fill of memory. An aggregate's value is the address of a copy in the frame; a load that only a store reads,
+// with no write to memory between the two, may copy straight to where the store does.
+static bool wf_b2v_memory_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m, uint32_t n)
+{
+    const WfOptFunc* const fn = c->fn;
+    const WfOptInst* const ins = &fn->insts[i];
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    bool ok = false;
+    if (ins->op == WF_IR_OP_AGG_LOAD)
+    {
+        const uint32_t count = wf_ir_aux_lo(fn->aux[i].imm_u64);
+        const int32_t object = m[n - 1u].disp;
+        ok = n == (count != 0u ? 2u : 1u) && wf_b2v_same(c, &m[n - 1u], wf_b2v_object_address(i, object)) &&
+             (count == 0u || wf_b2v_same(c, m, wf_b2v_copy(none, ins->op0, count, BUSTER_WF_VMOP_F_MEM_FRAME, 0u, object))) &&
+             wf_b2v_frame_object(c, object, count);
+    }
+    else if (ins->op == WF_IR_OP_AGG_STORE)
+    {
+        const uint32_t count = wf_ir_aux_lo(fn->aux[i].imm_u64);
+        const uint32_t load = ins->op1;
+        const bool absorbs = fn->insts[load].op == WF_IR_OP_AGG_LOAD && !wf_b2v_is_volatile_load(&fn->insts[load]) &&
+                             c->inst_bb[load] == b && load < i && c->use_cnt[load] == 1u && c->mem_epoch[load] == c->mem_epoch[i];
+        ok = n == 1u && (wf_b2v_same(c, m, wf_b2v_copy(ins->op0, load, count, 0u, 0u, 0)) ||
+                         (absorbs && wf_b2v_same(c, m, wf_b2v_copy(ins->op0, fn->insts[load].op0, count, 0u, 0u, 0))));
+    }
+    else
+    {
+        const bool set = ins->op == WF_IR_OP_MEMSET;
+        const WfOptInst* const size = &fn->insts[ins->op2];
+        const bool sized = size->op == WF_IR_OP_ICONST && fn->aux[ins->op2].imm_u64 <= (uint64_t)INT32_MAX;
+        const uint32_t count = sized ? (uint32_t)fn->aux[ins->op2].imm_u64 : 0u;
+        const bool small = sized && count <= BUSTER_WF_B2_SMALL_COPY;
+        const uint8_t mop = set ? WF_MOP2_MEMSET : ins->op == WF_IR_OP_MEMMOVE ? WF_MOP2_MEMMOVE : WF_MOP2_MEMCPY;
+        WfOptMop want = wf_b2v_want(mop, 0u, none, ins->op0, ins->op1, sized ? none : ins->op2);
+        if (ins->op == WF_IR_OP_MEMCPY && small)
+        {
+            want.op = WF_MOP2_COPY;
+        }
+        else if (set && small && fn->insts[ins->op1].op == WF_IR_OP_ICONST)
+        {
+            want.op = WF_MOP2_FILL;
+            want.v_src1 = none;
+            want.disp = (int32_t)(fn->aux[ins->op1].imm_u64 & 0xFFu);
+        }
+        want.flags = sized ? BUSTER_WF_VMOP_F_HAS_IMM : 0u;
+        want.aux = count;
+        ok = n == 1u && wf_b2v_same(c, m, want);
+    }
+    return ok;
+}
+
+// A parameter: into a register, or for an aggregate that may come in registers the copy it is put together in, and then
+// the address of that.
+static bool wf_b2v_param_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint32_t n)
+{
+    const WfOptInst* const ins = &c->fn->insts[i];
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint8_t cls = (uint8_t)(c->fn->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT);
+    const bool copied = ins->ty == WF_IR_TY_AGG && (wf_ir_abi_part(cls, 0u) != 0u || wf_ir_abi_part(cls, 1u) != 0u);
+    const int32_t object = copied ? m[n - 1u].disp : 0;
+    WfOptMop want = wf_b2v_want(WF_MOP2_PARAM_IN, wf_b2_type_width(ins->ty), copied ? none : i, none, none, none);
+    want.aux = wf_ir_aux_lo(c->fn->aux[i].imm_u64);
+    want.flags = copied ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u;
+    want.disp = object;
+    return n == (copied ? 2u : 1u) && wf_b2v_same(c, m, want) &&
+           (!copied || (wf_b2v_same(c, &m[1], wf_b2v_object_address(i, object)) && wf_b2v_frame_object(c, object, 16u)));
+}
+
+// A return: a scalar, with its width and sign, or an aggregate, whose address the operation has, by its class.
+static WfOptMop wf_b2v_return(const WfB2vCtx* c, uint32_t i)
+{
+    const WfOptFunc* const fn = c->fn;
+    const uint32_t v = fn->insts[i].op0;
+    const uint32_t meta = fn->aux[i].meta;
+    WfOptMop want = wf_b2v_want(WF_MOP2_RET, 0u, BUSTER_WF_IR_VAL_NONE, v, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE);
+    if (v < fn->inst_count)
+    {
+        const uint8_t ty = fn->insts[v].ty;
+        const bool agg = ty == WF_IR_TY_AGG;
+        const bool wide = ty == WF_IR_TY_F80 || ty == WF_IR_TY_I128;
+        want.width = wf_b2_type_width(ty);
+        want.cc_scale = ty == WF_IR_TY_F80                                        ? BUSTER_WF_B2_RESULT_X87
+                        : ty == WF_IR_TY_I128                                     ? BUSTER_WF_B2_RESULT_PAIR
+                        : !agg && want.width < 16u && (meta & BUSTER_WF_IR_RET_SIGNED) != 0u ? BUSTER_WF_B2_ARG_SIGNED
+                                                                                  : 0u;
+        want.v_src0 = (agg || wide) && fn->insts[v].op == WF_IR_OP_UNDEF ? BUSTER_WF_IR_VAL_NONE : v;
+        want.disp = agg ? (int32_t)(meta >> BUSTER_WF_IR_ABI_SHIFT) : 0;
+        want.aux = agg ? fn->ret_agg_size : 0u;
+    }
+    return want;
+}
+
+// The next variable argument: its class, 0 for a plain one, and for an aggregate the copy its registers may go to.
+static bool wf_b2v_va_arg_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
+{
+    const WfOptInst* const ins = &c->fn->insts[i];
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const bool agg = ins->ty == WF_IR_TY_AGG;
+    const uint8_t cls = agg ? (uint8_t)(c->fn->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT) : wf_b2v_scalar_class(ins->ty);
+    WfOptMop want = wf_b2v_want(WF_MOP2_VA_ARG, wf_b2_type_width(ins->ty), i, ins->op0, none, none);
+    want.cc_scale = cls == WF_IR_ABI_INT && !agg ? 0u : cls == WF_IR_ABI_SSE && !agg ? 0u : cls;
+    want.flags = agg ? BUSTER_WF_VMOP_F_MEM_FRAME : 0u;
+    want.disp = agg ? m->disp : 0;
+    want.aux = wf_ir_aux_lo(c->fn->aux[i].imm_u64);
+    return wf_b2v_same(c, m, want) && (!agg || wf_b2v_frame_object(c, m->disp, 16u));
 }
 
 // A row whose operands map one to one onto its operation's.
@@ -1104,6 +1376,8 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     const uint32_t s1 = f.operands > 1u ? ins->op1 : none;
     const uint32_t s2 = f.operands > 2u ? ins->op2 : none;
     WfOptMop want = wf_b2v_want(f.mop, wf_b2_type_width(ins->ty), ins->ty != WF_IR_TY_VOID ? i : none, s0, s1, s2);
+    want.width = ins->op == WF_IR_OP_ATOMIC_STORE ? wf_b2_type_width(c->fn->insts[ins->op1].ty) : want.width; // it has no result
+    want.cc_scale = f.takes_from != 0u ? wf_b2_type_width(c->fn->insts[ins->op0].ty) : 0u;
     want.aux = f.takes_aux != 0u ? wf_ir_aux_lo(c->fn->aux[i].imm_u64) : 0u;
     return f.mop != WF_MOP2_NOP && wf_b2v_same(c, m, want);
 }
@@ -1124,6 +1398,23 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     if (wf_b2v_is_call(op))
     {
         ok = wf_b2v_call_row(c, i, m, n);
+    }
+    else if (op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_AGG_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE ||
+             op == WF_IR_OP_MEMSET)
+    {
+        ok = wf_b2v_memory_row(c, b, i, m, n);
+    }
+    else if (op == WF_IR_OP_PARAM)
+    {
+        ok = wf_b2v_param_row(c, i, m, n);
+    }
+    else if (wf_b2v_is_wide_row(fn, i))
+    {
+        const bool compares = op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP;
+        const bool two = wf_ir_op_operand_count_tbl[op] > 1u;
+        WfOptMop want = wf_b2v_want(WF_MOP2_WIDE, w, i, ins->op0, two ? ins->op1 : none, op == WF_IR_OP_FMA ? ins->op2 : none);
+        want.aux = wf_b2_wide_pack(op, compares ? (uint8_t)wf_ir_aux_lo(imm) : 0u, fn->insts[ins->op0].ty, ins->ty);
+        ok = n == 1u && wf_b2v_same(c, m, want);
     }
     else if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP || op == WF_IR_OP_SELECT || op == WF_IR_OP_COND_BR)
     {
@@ -1179,22 +1470,23 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
         WfOptMop want = wf_b2v_want(wf_b2v_extend[op][0], w, i, ins->op0, none, none);
         want.cc_scale = wf_b2_pack_cc_scale(from, 0u, false);
         ok = wf_b2v_same(c, m, want);
-        if (!ok && m->aux == ins->op0 && wf_b2v_absorbs_load(c, b, i, ins->op0))
+        if (!ok && wf_b2v_absorbs_load(c, b, i, ins->op0))
         {
             want = wf_b2v_want(wf_b2v_extend[op][1], w, i, wf_b2v_val(c, m->v_src0), wf_b2v_val(c, m->v_src1), none);
             want.cc_scale = wf_b2_pack_cc_scale(from, wf_b2_unpack_scale(m->cc_scale), false);
             want.flags = wf_b2v_mem_flags(m);
             want.disp = m->disp;
-            want.aux = ins->op0;
-            ok = wf_b2v_same(c, m, want) &&
-                 wf_b2v_address(c, m, fn->insts[ins->op0].op0, m->v_src0, m->v_src1, false);
+            want.aux = (m->flags & BUSTER_WF_VMOP_F_MEM_RIP) != 0u ? m->aux : ins->op0;
+            ok = wf_b2v_same(c, m, want) && wf_b2v_address(c, m, fn->insts[ins->op0].op0, m->v_src0, m->v_src1);
         }
     }
-    else if (op == WF_IR_OP_PARAM)
+    else if (op == WF_IR_OP_RET)
     {
-        WfOptMop want = wf_b2v_want(WF_MOP2_PARAM_IN, w, i, none, none, none);
-        want.aux = wf_ir_aux_lo(imm);
-        ok = wf_b2v_same(c, m, want);
+        ok = wf_b2v_same(c, m, wf_b2v_return(c, i));
+    }
+    else if (op == WF_IR_OP_VA_ARG)
+    {
+        ok = wf_b2v_va_arg_row(c, i, m);
     }
     else if (op == WF_IR_OP_ALLOCA)
     {
@@ -1317,15 +1609,16 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                         }
                     }
                     const bool root = wf_b2v_is_root(&fn->insts[i]);
-                    if (err->ok && wf_b2v_is_call(fn->insts[i].op) && !wf_b2v_call_abi(c, i))
+                    uint8_t flags = 0u;
+                    for (uint32_t q = 0u; q < n; q += 1u)
                     {
-                        wf_b2v_error(c, b, i, "call passes a type that B2 does not pass as the ABI does");
+                        flags |= m[q].flags;
                     }
-                    else if (err->ok && !wf_b2v_row(c, b, i, m, n))
+                    if (err->ok && !wf_b2v_row(c, b, i, m, n))
                     {
                         wf_b2v_error(c, b, i, "selected operations do not compute their IR row");
                     }
-                    else if (err->ok && root && (m[n - 1u].flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) == 0u)
+                    else if (err->ok && root && (flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) == 0u)
                     {
                         wf_b2v_error(c, b, i, "side-effecting IR row selected without its side-effect flag");
                     }
@@ -1342,7 +1635,10 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
             for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count && c->reach[b] != 0u && err->ok; i += 1u)
             {
                 const WfOptInst* const ins = &fn->insts[i];
-                const bool absent = emitted[i] == 0u && !wf_b2v_is_phi(ins->op) && ins->op != WF_IR_OP_NOP;
+                const uint32_t size = ins->op == WF_IR_OP_AGG_STORE ? wf_ir_aux_lo(fn->aux[i].imm_u64) : 1u;
+                const bool copies = ins->op == WF_IR_OP_MEMCPY || ins->op == WF_IR_OP_MEMMOVE || ins->op == WF_IR_OP_MEMSET;
+                const bool nothing = size == 0u || (copies && fn->insts[ins->op2].op == WF_IR_OP_ICONST && fn->aux[ins->op2].imm_u64 == 0u);
+                const bool absent = emitted[i] == 0u && !wf_b2v_is_phi(ins->op) && ins->op != WF_IR_OP_NOP && !nothing;
                 if (absent && wf_b2v_bit(out->live_bits, i))
                 {
                     if (out->folded_away[i] == 0u)
@@ -1366,7 +1662,7 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
 // ---------------------------------------------------------------------------
 
 #define BUSTER_WF_B2V_SLOT_BYTES 16u
-#define BUSTER_WF_B2V_SCRATCH_SLOTS 2u // beside the values' slots: a cycle's or an operand's, and a saved register's
+#define BUSTER_WF_B2V_SCRATCH_SLOTS 2u // beside the values' slots, at least: a cycle's or an operand's, and a saved register's
 
 // System V x86-64 psABI 3.2.1: a call keeps rbx, rsp, rbp and r12..r15 (rsp and rbp are never allocated).
 #define BUSTER_WF_B2V_KEPT_GPRS                                                                                  \
@@ -1389,11 +1685,12 @@ static bool wf_b2v_allocatable(uint8_t r)
            r != BUSTER_WF_B2_KMASK_BASE;
 }
 
-// Spill slot S is 16 bytes, below the static allocas and the slots before it, 16-byte aligned from rbp.
+// Spill slot S is 16 bytes, below the static allocas, K-Match's frame objects and the slots before it, 16-byte aligned
+// from rbp.
 static int32_t wf_b2v_slot_disp(const WfB2vCtx* c, uint32_t s)
 {
-    const uint32_t allocas = (c->static_bytes + BUSTER_WF_B2V_SLOT_BYTES - 1u) & ~(BUSTER_WF_B2V_SLOT_BYTES - 1u);
-    return -(int32_t)(allocas + (s + 1u) * BUSTER_WF_B2V_SLOT_BYTES);
+    const uint32_t objects = (c->out->static_alloca_bytes + BUSTER_WF_B2V_SLOT_BYTES - 1u) & ~(BUSTER_WF_B2V_SLOT_BYTES - 1u);
+    return -(int32_t)(objects + (s + 1u) * BUSTER_WF_B2V_SLOT_BYTES);
 }
 
 // Whether register R may hold value V.
@@ -1413,7 +1710,17 @@ static bool wf_b2v_two_address(uint8_t op)
 {
     return (op >= WF_MOP2_ADD_RR && op <= WF_MOP2_XOR_RM && op != WF_MOP2_MUL_RI) ||
            (op >= WF_MOP2_SHL_RI && op <= WF_MOP2_SAR_RI) || op == WF_MOP2_NEG || op == WF_MOP2_NOT ||
-           op == WF_MOP2_CMOVCC;
+           op == WF_MOP2_CMOVCC || op == WF_MOP2_FNEG || op == WF_MOP2_FMA || op == WF_MOP2_FADD_RR || op == WF_MOP2_FADD_RM ||
+           op == WF_MOP2_FSUB_RR || op == WF_MOP2_FSUB_RM || op == WF_MOP2_FMUL_RR || op == WF_MOP2_FMUL_RM ||
+           op == WF_MOP2_FDIV_RR || op == WF_MOP2_FDIV_RM;
+}
+
+// An operation that K-Emit makes several instructions or a library call of, which may write every register a call may.
+static bool wf_b2v_clobbers(uint8_t op)
+{
+    return op == WF_MOP2_CALL_REL || op == WF_MOP2_CALL_IND || op == WF_MOP2_MEMCPY || op == WF_MOP2_MEMMOVE ||
+           op == WF_MOP2_MEMSET || op == WF_MOP2_ATOMIC_RMW || op == WF_MOP2_VA_START || op == WF_MOP2_VA_ARG ||
+           op == WF_MOP2_VA_COPY || op == WF_MOP2_WIDE;
 }
 
 static bool wf_b2v_mop_commutes(uint8_t op)
@@ -1520,14 +1827,12 @@ static const char* wf_b2v_step_inserted(const WfB2vCtx* c, const WfOptPhysMop* p
     }
     else
     {
-        // An inserted MOV_RI32 has its immediate in imm32; a selected one keeps it in disp, as in the virtual stream.
-        const bool imm32 = pm->op == WF_MOP2_MOV_RI32;
         WfOptMop m = wf_b2v_want(pm->op, pm->width, pc->val, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                  BUSTER_WF_IR_VAL_NONE);
         m.cc_scale = pm->cc_scale;
         m.flags = pm->flags ^ edge;
-        m.disp = imm32 ? pm->imm32 : pm->disp;
-        m.aux = (uint32_t)(imm32 ? pm->disp : pm->imm32);
+        m.disp = pm->disp;
+        m.aux = (uint32_t)pm->imm32;
         if ((m.flags & ~BUSTER_WF_PMOP_F_COPY_MASK) != 0u || pm->src0_reg != none || pm->src1_reg != none ||
             pm->idx_reg != none || !wf_b2v_fits_reg(c, pm->dst_reg, pc->val) || !wf_b2v_materializes(c, &m, pc->val))
         {
@@ -1574,6 +1879,55 @@ static const char* wf_b2v_fixed_regs(const WfB2vCtx* c, const WfOptMop* m, const
     return bad;
 }
 
+// Whether PM, a register argument whose value K-RA left in a slot or makes again, names what the selected M reads: the
+// slot, or the constant or address.
+static const char* wf_b2v_arg_source(const WfB2vCtx* c, const WfOptMop* m, const WfOptPhysMop* pm, uint16_t slot, const WfB2vState* st)
+{
+    const uint32_t v = wf_b2v_val(c, m->v_src0);
+    const uint8_t mem = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME;
+    const char* bad = NULL;
+    if (v == BUSTER_WF_IR_VAL_NONE)
+    {
+        // The address of the object a call returns an aggregate in.
+        bad = pm->flags == m->flags && pm->disp == m->disp && pm->imm32 == (int32_t)m->aux ? NULL : "argument is another frame address than the selected one";
+    }
+    else if (!wf_b2v_is_remat(c->fn, v))
+    {
+        const bool part = m->aux == BUSTER_WF_B2_ARG_AT;
+        const int32_t in_slot = m->aux == BUSTER_WF_B2_ARG_HALF ? m->disp : 0;
+        const bool same = pm->flags == mem && slot < st->slots && st->slot[slot] == v && pm->disp == wf_b2v_slot_disp(c, slot) + in_slot &&
+                          pm->imm32 == (part ? (int32_t)(BUSTER_WF_B2_ARG_AT | ((uint32_t)m->disp << 8)) : 0);
+        bad = same ? NULL : "argument read from a slot that holds another value";
+    }
+    else
+    {
+        // As its materialization has it, but MEM_FRAME or MEM_RIP alone for an address, with HAS_MEM for a symbol's.
+        const WfOptMop made = wf_b2v_materialize(c, v);
+        const bool undef = made.op == WF_MOP2_MOV_UNDEF;
+        // The high half of an __int128 constant is 0.
+        const bool half = m->aux == BUSTER_WF_B2_ARG_HALF && c->fn->insts[v].op == WF_IR_OP_ICONST;
+        const bool constant = c->fn->insts[v].op == WF_IR_OP_ICONST || c->fn->insts[v].op == WF_IR_OP_FCONST;
+        const uint64_t value = constant && !(half && m->disp != 0) ? c->fn->aux[v].imm_u64 : 0u;
+        const uint8_t flags = made.op == WF_MOP2_LEA_FRAME   ? BUSTER_WF_PMOP_F_MEM_FRAME
+                              : made.op == WF_MOP2_LEA_RIP   ? (uint8_t)(BUSTER_WF_PMOP_F_MEM_RIP | BUSTER_WF_PMOP_F_HAS_MEM)
+                              : made.op == WF_MOP2_LEA_BLOCK ? BUSTER_WF_PMOP_F_MEM_RIP
+                              : undef                        ? 0u
+                                                             : BUSTER_WF_PMOP_F_HAS_IMM;
+        const bool address = made.op == WF_MOP2_LEA_FRAME || made.op == WF_MOP2_LEA_RIP || made.op == WF_MOP2_LEA_BLOCK;
+        const int32_t disp = address ? made.disp : (int32_t)wf_ir_aux_lo(value);
+        const int32_t imm = address ? (int32_t)made.aux : (int32_t)wf_ir_aux_hi(value);
+        bad = (m->aux == 0u || half) && pm->flags == flags && pm->disp == disp && pm->imm32 == imm ? NULL : "argument is another constant or address than the selected value";
+    }
+    return bad;
+}
+
+// Whether M may stand in for the address a selected operation reads from its spill slot: a call's or a jump's target or
+// a switch's index, when no register was free to reload it.
+static bool wf_b2v_reads_slot(uint8_t op)
+{
+    return op == WF_MOP2_CALL_IND || op == WF_MOP2_JMP_IND || op == WF_MOP2_JMP_TABLE;
+}
+
 // Run the allocated form of selected operation M: the same operation, each operand where the state has it, the result in
 // a register its instruction allows.
 static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, const WfOptPhysMop* pm, uint16_t slot,
@@ -1582,17 +1936,31 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     const uint32_t dst = wf_b2v_val(c, m->v_dst);
     const uint8_t fold = BUSTER_WF_PMOP_F_FOLDED_SPILL | BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME;
+    const uint8_t mem = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME;
     const bool folded = (pm->flags & BUSTER_WF_PMOP_F_FOLDED_SPILL) != 0u;
     const bool param = m->op == WF_MOP2_PARAM_IN;
-    const uint8_t regs[3] = { pm->src0_reg, pm->src1_reg, pm->idx_reg };
+    const bool moved = m->op == WF_MOP2_ARG_MOV && pm->src0_reg == BUSTER_WF_B2_REG_NONE;
+    const bool from_slot = wf_b2v_reads_slot(m->op) && pm->src0_reg == BUSTER_WF_B2_REG_NONE && wf_b2v_val(c, m->v_src0) != none;
+    const bool to_slot = param && dst != none && pm->dst_reg == BUSTER_WF_B2_REG_NONE;
+    const bool scratch = m->op == WF_MOP2_COPY || m->op == WF_MOP2_JMP_TABLE; // K-Emit's, in dst and a table's in src1 too
+    const uint8_t regs[3] = { pm->src0_reg, m->op == WF_MOP2_JMP_TABLE ? BUSTER_WF_B2_REG_NONE : pm->src1_reg, pm->idx_reg };
     uint32_t vals[3] = { wf_b2v_val(c, m->v_src0), wf_b2v_val(c, m->v_src1), wf_b2v_val(c, m->v_src2) };
     const char* bad = NULL;
-    // PARAM_IN's parameter number stays in the virtual stream: the physical one has no field for it.
-    if (pm->op != m->op || pm->width != m->width || pm->cc_scale != m->cc_scale ||
-        pm->imm32 != (param ? 0 : (int32_t)m->aux) ||
-        pm->flags != (uint8_t)((m->flags & BUSTER_WF_PMOP_F_COPY_MASK) | (folded ? fold : 0u)))
+    if (pm->op != m->op || pm->width != m->width || pm->cc_scale != m->cc_scale || (!moved && pm->imm32 != (int32_t)m->aux) ||
+        (!moved && pm->flags != (uint8_t)((m->flags & BUSTER_WF_PMOP_F_COPY_MASK) | (folded ? fold : 0u) | (from_slot || to_slot ? mem : 0u))))
     {
         bad = "allocated operation differs from the selected one";
+    }
+    else if (moved)
+    {
+        bad = wf_b2v_arg_source(c, m, pm, slot, st);
+        vals[0] = none;
+    }
+    else if (from_slot || to_slot)
+    {
+        const bool holds = to_slot || (slot < st->slots && st->slot[slot] == vals[0]);
+        bad = slot < st->slots && holds && pm->disp == wf_b2v_slot_disp(c, slot) ? NULL : "operand's slot holds another value, or lies elsewhere";
+        vals[0] = none;
     }
     else if (folded)
     {
@@ -1637,19 +2005,30 @@ static const char* wf_b2v_step_selected(const WfB2vCtx* c, const WfOptMop* m, co
     {
         for (uint32_t r = 0u; r < BUSTER_WF_B2_PHYS_REG_COUNT; r += 1u)
         {
-            const bool call = m->op == WF_MOP2_CALL_REL || m->op == WF_MOP2_CALL_IND;
+            const bool call = wf_b2v_clobbers(m->op);
+            const bool used = scratch && (r == pm->dst_reg || (m->op == WF_MOP2_JMP_TABLE && r == pm->src1_reg));
             const bool kept = r < 16u && ((BUSTER_WF_B2V_KEPT_GPRS >> r) & 1u) != 0u;
             const bool rax = r == BUSTER_WF_B2_GPR_RAX && (wf_b2v_is_div(m->op) || m->op == WF_MOP2_ATOMIC_CAS);
             const bool rdx = r == BUSTER_WF_B2_GPR_RDX && wf_b2v_is_div(m->op);
-            st->reg[r] = (call && !kept) || rax || rdx ? none : st->reg[r];
+            st->reg[r] = (call && !kept) || rax || rdx || used ? none : st->reg[r];
+            *st->written |= used ? UINT64_C(1) << r : 0u;
         }
-        if (dst != none && pm->dst_reg != BUSTER_WF_B2_REG_NONE && wf_b2v_fits_reg(c, pm->dst_reg, dst))
+        if (scratch)
+        {
+            const bool table = m->op == WF_MOP2_JMP_TABLE;
+            const uint8_t rc = !table && m->aux >= 4u ? WF_B2_RC_XMM : WF_B2_RC_GPR;
+            const bool two = !table || (pm->src1_reg < 16u && pm->src1_reg != pm->dst_reg && pm->src1_reg != pm->src0_reg && wf_b2v_allocatable(pm->src1_reg));
+            const bool none_free = table && pm->dst_reg == BUSTER_WF_B2_REG_NONE && pm->src1_reg == BUSTER_WF_B2_REG_NONE;
+            const bool good = none_free || (wf_b2v_allocatable(pm->dst_reg) && wf_b2_reg_rclass(pm->dst_reg) == rc && two &&
+                                            pm->dst_reg != pm->src0_reg && (table || pm->dst_reg != pm->src1_reg));
+            bad = good ? NULL : "scratch register missing, reserved, of another class or one of the operands'";
+        }
+        else if (dst != none && pm->dst_reg != BUSTER_WF_B2_REG_NONE && wf_b2v_fits_reg(c, pm->dst_reg, dst))
         {
             wf_b2v_write(st, pm->dst_reg, dst);
         }
-        else if (dst != none && param && pm->dst_reg == BUSTER_WF_B2_REG_NONE && slot < st->slots)
+        else if (to_slot)
         {
-            // A spilled parameter goes to its slot, which only the certificate names.
             st->slot[slot] = dst;
         }
         else if (dst != none || pm->dst_reg != BUSTER_WF_B2_REG_NONE)
@@ -1679,6 +2058,8 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
     uint32_t next = v_first;
     bool params_open = b == 0u;
     bool ended = false;
+    bool arguments = false;                          // an ARG_MOV has read its register, and the call is still to come
+    uint8_t address_reg = BUSTER_WF_B2_REG_NONE; // the register with the address of the aggregate parameter just read
     if (first > out->pmop_count || count > out->pmop_count - first || v_end < v_first || v_end > out->vmop_count)
     {
         wf_b2v_error(c, b, first, "block's operations lie outside the stream");
@@ -1690,8 +2071,13 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
         const char* bad = ended ? "operation after the block's terminator" : NULL;
         if (bad == NULL && pc->vmop == BUSTER_WF_B2_VMOP_NONE)
         {
-            params_open = false;
-            bad = wf_b2v_step_inserted(c, pm, pc, 0u, st);
+            // Among the parameters only the address of an aggregate's copy may go to its slot at once. Among a call's
+            // arguments only the callee's address may be made, in r11, which passes nothing.
+            const bool address = pm->op == WF_MOP2_SPILL_STORE && address_reg != BUSTER_WF_B2_REG_NONE && pm->src0_reg == address_reg;
+            const bool callee = pm->dst_reg == BUSTER_WF_B2_GPR_R11 && pc->val != BUSTER_WF_IR_VAL_NONE;
+            params_open = params_open && address;
+            address_reg = BUSTER_WF_B2_REG_NONE;
+            bad = arguments && !callee ? "operation between a call's arguments and the call" : wf_b2v_step_inserted(c, pm, pc, 0u, st);
         }
         else if (bad == NULL && (pc->vmop < next || pc->vmop >= v_end))
         {
@@ -1706,11 +2092,19 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
             }
             next = pc->vmop + 1u;
             // Parameters arrive together, so anything before one of them could write over its register.
-            params_open = params_open && m->op == WF_MOP2_PARAM_IN;
+            const bool copy = m->op == WF_MOP2_LEA_FRAME && pc->vmop > v_first && m[-1].op == WF_MOP2_PARAM_IN && m[-1].ir_id == m->ir_id;
+            params_open = params_open && (m->op == WF_MOP2_PARAM_IN || copy);
+            address_reg = copy ? pm->dst_reg : BUSTER_WF_B2_REG_NONE;
             if (bad == NULL && m->op == WF_MOP2_PARAM_IN && !params_open)
             {
                 bad = "parameter read after another operation";
             }
+            const bool call = m->op == WF_MOP2_CALL_REL || m->op == WF_MOP2_CALL_IND;
+            if (bad == NULL && arguments && m->op != WF_MOP2_ARG_MOV && !call)
+            {
+                bad = "operation between a call's arguments and the call";
+            }
+            arguments = m->op == WF_MOP2_ARG_MOV;
             bad = bad == NULL ? wf_b2v_step_selected(c, m, pm, pc->slot, st) : bad;
             ended = (m->op >= WF_MOP2_JMP && m->op <= WF_MOP2_UD2);
         }
@@ -1815,7 +2209,12 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
                             WfOptB2VerifyErr* err)
 {
     const size_t saved = scratch->used;
-    const uint32_t slots = out->spill_slot_count + BUSTER_WF_B2V_SCRATCH_SLOTS;
+    // The registers that an operation borrows are saved past the two scratch slots when there are more of them, as far as
+    // the frame goes.
+    const uint32_t objects = (out->static_alloca_bytes + BUSTER_WF_B2V_SLOT_BYTES - 1u) & ~(BUSTER_WF_B2V_SLOT_BYTES - 1u);
+    const uint32_t in_frame = out->frame_bytes > objects ? (out->frame_bytes - objects) / BUSTER_WF_B2V_SLOT_BYTES : 0u;
+    const uint32_t least = out->spill_slot_count + BUSTER_WF_B2V_SCRATCH_SLOTS;
+    const uint32_t slots = in_frame > least ? in_frame : least;
     uint64_t written = 0u;
     WfB2vCtx ctx;
     WfB2vCtx* const c = &ctx;
@@ -1836,7 +2235,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     {
         wf_b2v_error(c, 0u, 0u, "verifier RA scratch OOM");
     }
-    else if (out->static_alloca_bytes != c->static_bytes || out->spill_slot_count >= BUSTER_WF_B2_SLOT_NONE ||
+    else if (out->static_alloca_bytes < c->static_bytes || out->spill_slot_count >= BUSTER_WF_B2_SLOT_NONE ||
              (int64_t)out->frame_bytes < -(int64_t)wf_b2v_slot_disp(c, slots - 1u))
     {
         wf_b2v_error(c, 0u, out->frame_bytes, "frame does not hold the static allocas and the spill slots");
