@@ -416,6 +416,25 @@ static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
         {
+            // Old-style float parameters arrive as promoted doubles (#5882): in registers, address taken, unnamed by the
+            // body, beside other types, and past the eighth floating argument.
+            "kr_float_params",
+            "#include <stdio.h>\n"
+            "float half(x) float x; { return x / 2; }\n"
+            "float addr(x, c) float x; int c; { float* p = &x; *p += c; return x; }\n"
+            "int skip(x, k) float x; int k; { return k; }\n"
+            "double many(a, b, c, d, e, f, g, h, i, k, j) float a, b, c, d, e, f, g, h, i, j; int k;\n"
+            "{ return a + b + c + d + e + f + g + h + i * 2 + j * 3 + k; }\n"
+            "int main(void) {\n"
+            "    float three = 3.0, x = 1.5;\n"
+            "    printf(\"%g %g %d %g\\n\", half(three), addr(x, 2), skip(x, 7),\n"
+            "           many(x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7, x + 8, 100, three));\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "1.5 3.5 7 168\n",
+        },
+        {
             "atomics_full",
             "#include <stdio.h>\n"
             "int main(void) {\n"
