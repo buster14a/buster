@@ -17,7 +17,8 @@ runs:
       id: verify
       uses: ./.github/actions/release-inputs
       with:
-        reduced: ${{ env.BUSTER_HOSTED_LLVM_LIBRARIES == '0' }}
+        # As text: an expression coerces an unset variable and '0' alike to the number 0, so they compare equal.
+        reduced: ${{ format('libraries-{0}', env.BUSTER_HOSTED_LLVM_LIBRARIES) == 'libraries-0' }}
     # The preparation publishes this artifact only when the cache didn't verify for it (#2372). When it did, a cache
     # that fails here (a read error) finds no artifact and fails this setup step, which #2276's re-run retries once.
     - name: Restore this run's verified preparation artifact

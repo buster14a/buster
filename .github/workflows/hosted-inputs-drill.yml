@@ -204,6 +204,10 @@ jobs:
         with:
           artifact-name: ${{ needs.offline-prepare.outputs.artifact-name }}
 
+      # With the variable unset, an exact reduced hit must not be taken.
+      - name: Require the action to have chosen the full inputs
+        run: test "$BUSTER_HOSTED_RELEASES" = "$RUNNER_TEMP/hosted-release-inputs"
+
       - name: Reduce them, install both and compare the trees
         env:
           BUSTER_HOSTED_LLVM_LIBRARIES: '0'
