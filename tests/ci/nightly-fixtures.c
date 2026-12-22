@@ -459,12 +459,14 @@ static void tool_checks(const char* binary)
     format_text(unknown_output, sizeof(unknown_output), "%s-worker-unknown.tsv", binary);
     expect_line(current, "worker-window\t2\t8", "the source reader recognizes the actual current worker");
     expect_line(current, "worker-probes\t1", "and that it measures probes (#4428)");
+    expect_line(current, "worker-blocks\tmachine,object,backend,wavefront", "and its campaign's blocks (#5838)");
     if (run("printf 'unknown historical source\\n' | '%s' worker-window > '%s'", binary, unknown_output) != 0)
     {
         fail("historical window reader failed");
     }
     expect_line(unknown_output, "worker-window\t-\t-", "unrecognized historical source stays unknown");
     expect_line(unknown_output, "worker-probes\t0", "and measures no probes");
+    expect_line(unknown_output, "worker-blocks\t-", "and declares no campaign blocks");
     (void)unknown_input;
 }
 
@@ -734,7 +736,8 @@ static void git_init_history(void)
     write_file(path, "code\n");
     free(path);
     path = format_alloc("%s/tools/ci/nightly.c", history);
-    write_file(path, "#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n#define BUSTER_NIGHTLY_WORKER_PROBES 1\n");
+    write_file(path, "#define BUSTER_NIGHTLY_WINDOW_START_HOUR 2\n#define BUSTER_NIGHTLY_WINDOW_END_HOUR 8\n#define BUSTER_NIGHTLY_WORKER_PROBES 1\n"
+        "static const char* const nightly_campaign_blocks[] = {\n    \"machine\",\n    \"object\",\n    \"backend\",\n    \"wavefront\",\n};\n");
     free(path);
     run("mkdir -p '%s/.github/workflows'", history);
     path = format_alloc("%s/.github/workflows/9700x.yml", history);
@@ -2649,6 +2652,8 @@ int main(void)
     expect_line(dry_states, "worker-window\t2\t8", "later workers declare the expanded window");
     expect_line(dry_states, "worker-probes\t0", "historical workers measure no probes");
     expect_line(dry_states, "worker-probes\t1", "later workers declare that they measure probes");
+    expect_line(dry_states, "worker-blocks\t-", "workers from before the campaigns declare no blocks");
+    expect_line(dry_states, "worker-blocks\tmachine,object,backend,wavefront", "each state carries its own commit's campaign blocks");
     char windows_dir[PATH_MAX];
     format_text(windows_dir, sizeof(windows_dir), "%s/worker-windows", dry_dir);
     {
@@ -3790,7 +3795,7 @@ int main(void)
     pattern = format_alloc("^run.*%s.*targeted.deferred", epoch_hash);
     expect_match(worker_late_ledger, pattern, "skipping a closed worker does not mark its coverage complete");
     free(pattern);
-    expect_line(worker_late_ledger, "# buster-nightly-ledger 2", "a version 1 ledger is carried forward as version 2");
+    expect_line(worker_late_ledger, "# buster-nightly-ledger 3", "a version 1 ledger is carried forward as the current version");
     check_v2_ledger(worker_late_ledger);
     truncate_file(calls_log);
     char worker_cutoff[PATH_MAX];
@@ -3943,6 +3948,30 @@ int main(void)
                 }
             }
         }
+    }
+    // The same admitted run whose published record can't be read, or whose artifact holds none: an invalid row, which
+    // counts toward its state's attempts, not a run without a record (#5838).
+    // Without a readable protocol the glue asks for the latest attempt's jobs alone, as the API's `filter=latest` gives.
+    jq_transform(".jobs |= (group_by(.name) | map(max_by(.run_attempt))) | .total_count=(.jobs|length)", campaign_jobs, jobs_9901);
+    const char* unreadable[] = { "record.tsv", "other.tsv" };
+    for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); i += 1)
+    {
+        write_file(format_alloc("%s/campaign-record/%s", work, unreadable[i]), "not a record\n");
+        if (run("rm -f '%s' && cd '%s/campaign-record' && zip -q '%s' '%s'", artifact_99011, work, artifact_99011, unreadable[i]) != 0)
+        {
+            fail("cannot publish an unreadable record");
+        }
+        char unreadable_dir[PATH_MAX];
+        format_text(unreadable_dir, sizeof(unreadable_dir), "%s/unreadable-%zu", work, i);
+        char* now_1000 = madrid("2026-11-04 10:00");
+        env_clear();
+        env_add("GITHUB_RUN_ID", "9900");
+        env_add("NIGHTLY_NOW", now_1000);
+        free(now_1000);
+        run_coordinator(unreadable_dir, "prepare", "dry-run");
+        char unreadable_ledger[PATH_MAX];
+        format_text(unreadable_ledger, sizeof(unreadable_ledger), "%s/ledger.tsv", unreadable_dir);
+        expect_match(unreadable_ledger, "^run\t9901\t2\t.*\tsnapshot\t.*\tadmit\tnone\tinvalid\t", "a published record that can't be read makes an admitted run's row invalid");
     }
     printf("nightly glue: evidence, merge-queue coverage and stale candidates, records, first-parent states, the ledger, worker windows, the window step, dry and real coordination, overrides, failed polls, refilled preparations, refused, failed and raced branches, pending compaction, the prepare-to-window handoff and a pin that main moved past checked\n");
     (void)run("rm -rf -- '%s'", work);
