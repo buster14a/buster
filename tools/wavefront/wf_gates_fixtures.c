@@ -381,7 +381,30 @@ static uint64_t wf_fx_text_align(const char* object)
 // 3. Checks the suites share
 // ---------------------------------------------------------------------------
 
-// Links the harness's object with clang's and with the wavefront object, and compares the two programs' exits and output.
+// Runs the two programs, with their output to WANT and GOT. They agree where both exit 0 and print the same: two that fail
+// alike, or both run out of time, show nothing.
+static bool wf_fx_programs_agree(const char* want_exe, const char* want, int* want_rc, const char* got_exe, const char* got, int* got_rc)
+{
+    *want_rc = BUSTER_WF_FX_RUN(NULL, want, want_exe);
+    *got_rc = BUSTER_WF_FX_RUN(NULL, got, got_exe);
+    return *want_rc == 0 && *got_rc == 0 && wf_files_equal(want, got);
+}
+
+// The comparison's control: true agrees with itself, and false, which fails and prints the same as itself, does not.
+static void wf_fx_program_control(WfFx* fx)
+{
+    char want[BUSTER_WF_FX_PATH], got[BUSTER_WF_FX_PATH];
+    int want_rc;
+    int got_rc;
+    wf_fx_out(fx, want, "want.txt");
+    wf_fx_out(fx, got, "got.txt");
+    if (!wf_fx_programs_agree("true", want, &want_rc, "true", got, &got_rc) || wf_fx_programs_agree("false", want, &want_rc, "false", got, &got_rc) || want_rc != 1 || got_rc != 1)
+    {
+        wf_fx_fail(fx, "the program comparison's control: `true` must agree with itself and `false` must not");
+    }
+}
+
+// Links the harness's object with clang's and with the wavefront object, and compares the two programs.
 static void wf_fx_same_program(WfFx* fx, const char* unit, const char* main_object, const char* clang_object, const char* object)
 {
     char want[BUSTER_WF_FX_PATH], got[BUSTER_WF_FX_PATH], want_exe[BUSTER_WF_FX_PATH], got_exe[BUSTER_WF_FX_PATH];
@@ -392,11 +415,11 @@ static void wf_fx_same_program(WfFx* fx, const char* unit, const char* main_obje
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", main_object, clang_object, "-o", want_exe), "linking clang's objects") &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", main_object, object, "-o", got_exe), unit))
     {
-        const int want_rc = BUSTER_WF_FX_RUN(NULL, want, want_exe);
-        const int got_rc = BUSTER_WF_FX_RUN(NULL, got, got_exe);
-        if (want_rc != got_rc || !wf_files_equal(want, got))
+        int want_rc;
+        int got_rc;
+        if (!wf_fx_programs_agree(want_exe, want, &want_rc, got_exe, got, &got_rc))
         {
-            wf_fx_fail(fx, "%s: the program exits %d (clang's %d) and prints, clang's first:", unit, got_rc, want_rc);
+            wf_fx_fail(fx, "%s: the program exits %d and the reference %d, not both 0, or they differ; the reference prints, then the program:", unit, got_rc, want_rc);
             wf_fx_print_file(want);
             printf("---\n");
             wf_fx_print_file(got);
@@ -460,6 +483,7 @@ static const char* const wf_fx_pragma_refused[] = {
 static void wf_fx_pragma(WfFx* fx)
 {
     static const char* const units[3] = { "weak", "visibility", "visibility_negative" };
+    wf_fx_program_control(fx);
     char clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
     wf_fx_out(fx, wf_o, "wf.o");
@@ -1155,6 +1179,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_out(fx, clang_o, "clang.o");
     wf_fx_out(fx, main_o, "main.o");
     wf_fx_out(fx, wf_o, "wf.o");
+    wf_fx_program_control(fx);
     wf_fx_in(fx, src, "attributes/linkage.c");
     wf_fx_in(fx, main_c, "attributes/linkage_main.c");
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", src, "-o", clang_o), "clang's linkage.c") &&
