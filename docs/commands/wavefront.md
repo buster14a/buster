@@ -1040,6 +1040,8 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
     `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
     computed `goto` is refused when its function's labels are under different counts, which `buster-wf-opt` compiles.
+    `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. A `break` or `continue` out of
+    a statement expression to a loop or `switch` around it is refused by both drivers ("not in loop").
   - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
     its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
     the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,

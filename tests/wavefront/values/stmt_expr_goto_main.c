@@ -22,6 +22,11 @@ int sg_computed(int n);
 int sg_inside(int n);
 int sg_computed_inside(int n);
 int sg_backward(int n);
+int sg_case_name(int n);
+int sg_case_computed(int n);
+int sg_member_names(int n);
+int sg_label_places(int n);
+int sg_cleanup_names(int n);
 int sg_names(int n);
 int sg_cleanup(int n);
 int sg_returns(int n);
@@ -84,6 +89,11 @@ int main(void)
         {"sg_inside", sg_inside},
         {"sg_computed_inside", sg_computed_inside},
         {"sg_backward", sg_backward},
+        {"sg_case_name", sg_case_name},
+        {"sg_case_computed", sg_case_computed},
+        {"sg_member_names", sg_member_names},
+        {"sg_label_places", sg_label_places},
+        {"sg_cleanup_names", sg_cleanup_names},
         {"sg_names", sg_names},
         {"sg_cleanup", sg_cleanup},
         {"sg_returns", sg_returns},

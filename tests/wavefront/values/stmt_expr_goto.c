@@ -95,7 +95,109 @@ again:
     return sum;
 }
 
-// The names of labels are their own: a variable called `next`, cast before a `:`, is no label.
+// A name before a `:` is a label only where a statement starts: not as an operand of `?:`, there or in a case label, as a
+// member in an initializer, or as the type of an unnamed bit-field or of an association.
+enum { SG_ONE = 1, SG_TWO = 2 };
+typedef int SG_T;
+
+int sg_case_name(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        sum += sg_id(1) + ({ switch (i % 4) { case 1 ? SG_ONE : SG_TWO: goto SG_TWO; case 1 ? 1 ? 3 : SG_ONE : SG_TWO: goto SG_ONE; } i; });
+    SG_ONE:
+        sum += 1;
+    SG_TWO:
+        sum = sg_turn(sum % 10000);
+    }
+    return sum;
+}
+
+int sg_case_computed(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        sum += sg_id(1) + ({ void* to = &&next; switch (i % 4) { case 1 ? SG_ONE : SG_TWO: goto *to; default:; } i; });
+    next:
+        sum = sg_turn(sum % 10000);
+    }
+    return sum;
+}
+
+int sg_member_names(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        sum += sg_id(1) + ({
+                   void* to = &&a;
+                   P p = {a: i, b: 2};
+                   struct { int c; SG_T : 3; int d; } q = {i, 4};
+                   int v = _Generic(i, SG_T: 5, default: 6) + ((P){a: 1, b: i}).b;
+                   if (i % 3 == 1) goto *to;
+                   if (i % 3 == 2) goto SG_T;
+                   p.a + q.d + v;
+               });
+    a:
+        sum += 1;
+    SG_T:
+        sum = sg_turn(sum % 10000);
+    }
+    return sum;
+}
+
+// Labels after `do`, `if`, `else`, `for`, a case label, a block, an attribute and another label.
+int sg_label_places(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        int k = i % 5;
+        sum += sg_id(1) + ({
+                   do in_do: k += 1; while (k < 2);
+                   if (k == 3) goto in_do;
+                   if (k & 1) in_if: k += 1; else in_else: k += 2;
+                   if (k < 5) goto in_if;
+                   if (k < 7) goto in_else;
+                   for (int m = 0; m < 2; m += 1) in_for: k += 3;
+                   if (k < 16) goto in_for;
+                   switch (k) { case 1: in_case: default: also: k += 1; }
+                   if (k < 19) goto in_case;
+                   if (k < 21) goto also;
+                   { k += 1; } after: __attribute__((unused)); second: k += 1;
+                   if (k < 25) goto after;
+                   if (k < 27) goto second;
+                   if (i % 3 == 1) goto next;
+                   k;
+               });
+    next: __attribute__((unused));
+        sum = sg_turn(sum % 10000);
+    }
+    return sum;
+}
+
+// The cleanups that a goto runs depend on where its label is, found by the same walk.
+int sg_cleanup_names(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        int k = 0;
+        {
+            int noted __attribute__((cleanup(sg_note))) = i;
+            switch (i % 4) { case 1 ? SG_ONE : SG_TWO: goto SG_TWO; case 3: goto in_do; }
+            sum += noted;
+        }
+        do in_do: k += 1; while (k < 3);
+    SG_TWO:
+        sum = sg_turn((sum + k) % 10000);
+    }
+    return sum;
+}
+
+// A variable called `next`, cast before a `:`, is no label either.
 int sg_names(int n)
 {
     int sum = 0;

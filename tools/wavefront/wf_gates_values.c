@@ -824,6 +824,7 @@ static const WfVlRow wf_vl_computed_goto[] = {
     { "int f(int i) { return id(1) + ({ goto *(i ? &&a : &&b); a: i = 3; b: i; }); }", NULL, true },
     { "int f(int i) { int r = id(1) + ({ goto *(i ? &&a : &&b); 3; }); a: return r; b: return 9; }", NULL, true },
     { "int f(int i) { void* t[2] = {&&in, &&out}; int r = ({ goto *t[i]; in: 3; }); return r; out: return 9; }", NULL, true },
+    { "enum { A, B }; int f(int i) { void* p = &&out; int r = id(1) + ({ switch (i) { case 0 ? A : B: goto *p; } 3; }); return r; out: return 9; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_paren_str[] = {

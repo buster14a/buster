@@ -10274,27 +10274,113 @@ static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask)
     eng->push_bytes -= (nsaved + (nsaved & 1u)) * 8u;
 }
 
-// Whether token t names a label of a labeled statement: `name:` where a statement starts.
-BUSTER_WF_COLD
-static bool wf_label_starts_at_cold(const uint8_t* kinds, uint32_t t)
+// A walk over a function body's tokens that finds the labels of its labeled statements. A name before a `:` is one only
+// where a statement starts: not in `case c ? A : B:`, an initializer's `{x: 1}`, a member's `T : 3` or a _Generic's `T: 1`.
+typedef struct WfLabelScan WfLabelScan;
+struct WfLabelScan
 {
-    const bool named = t > 0u && kinds[t] == WF_TOK_IDENT && kinds[t + 1u] == WF_TOK_COLON;
-    const uint8_t prev = named ? kinds[t - 1u] : WF_TOK_EOF;
-    bool result = prev == WF_TOK_SEMI || prev == WF_TOK_LBRACE || prev == WF_TOK_RBRACE || prev == WF_TOK_COLON || prev == WF_TOK_KW_ELSE ||
-                  prev == WF_TOK_KW_DO;
-    if (prev == WF_TOK_RPAREN)
+    uint32_t next;
+    uint32_t end;
+    uint32_t brace;         // depths from where the walk began
+    uint32_t paren;
+    uint32_t case_brace;    // where the case label being walked is, and its open `?`s
+    uint32_t case_paren;
+    uint32_t case_question;
+    bool in_case;
+    bool start;             // a statement starts at the next token
+    uint64_t block[4];      // by brace depth: the braces hold statements
+    uint64_t header[4];     // by parenthesis depth: the parentheses are those of if, while, for or switch
+    uint64_t attribute[4];  // by parenthesis depth: those of an attribute where a statement starts
+};
+
+static inline bool wf_depth_bit(const uint64_t* bits, uint32_t depth)
+{
+    return ((bits[(depth >> 6u) & 3u] >> (depth & 63u)) & 1u) != 0u;
+}
+
+static inline void wf_depth_bit_set(uint64_t* bits, uint32_t depth, bool value)
+{
+    const uint64_t bit = UINT64_C(1) << (depth & 63u);
+    uint64_t* const word = &bits[(depth >> 6u) & 3u];
+    *word = value ? *word | bit : *word & ~bit;
+}
+
+// From START, the first token of a function body or its `{`, to END.
+static WfLabelScan wf_label_scan(uint32_t start, uint32_t end)
+{
+    WfLabelScan scan = { .next = start, .end = end, .start = true };
+    scan.block[0] = 1u;
+    return scan;
+}
+
+// The token of the next label's name, or the scan's end.
+BUSTER_WF_COLD
+static uint32_t wf_next_label_cold(const uint8_t* kinds, WfLabelScan* scan)
+{
+    uint32_t result = scan->end;
+    while (scan->next < scan->end && result == scan->end)
     {
-        // After `if (...)` and the like, but not after the cast of `c ? (int)name : 0`.
-        uint32_t open = t - 1u;
-        uint32_t depth = 1u;
-        while (depth > 0u && open > 0u)
+        const uint32_t t = scan->next;
+        const uint8_t k = kinds[t];
+        const uint8_t prev = t > 0u ? kinds[t - 1u] : WF_TOK_EOF;
+        const bool colon = t + 1u < scan->end && kinds[t + 1u] == WF_TOK_COLON;
+        const bool at_start = scan->start;
+        const bool in_case = scan->in_case && scan->brace == scan->case_brace && scan->paren == scan->case_paren;
+        scan->start = false;
+        scan->next = t + 1u;
+        if (at_start && colon && (k == WF_TOK_IDENT || k == WF_TOK_KW_DEFAULT))
         {
-            open -= 1u;
-            depth += kinds[open] == WF_TOK_RPAREN ? 1u : 0u;
-            depth -= kinds[open] == WF_TOK_LPAREN ? 1u : 0u;
+            result = k == WF_TOK_IDENT ? t : result;
+            scan->start = true;
+            scan->next = t + 2u;
         }
-        const uint8_t head = open > 0u ? kinds[open - 1u] : WF_TOK_EOF;
-        result = head == WF_TOK_KW_IF || head == WF_TOK_KW_WHILE || head == WF_TOK_KW_FOR || head == WF_TOK_KW_SWITCH;
+        else if (at_start && k == WF_TOK_KW_CASE)
+        {
+            scan->in_case = true;
+            scan->case_brace = scan->brace;
+            scan->case_paren = scan->paren;
+            scan->case_question = 0u;
+        }
+        else if (in_case && k == WF_TOK_QUESTION)
+        {
+            scan->case_question += 1u;
+        }
+        else if (in_case && k == WF_TOK_COLON)
+        {
+            scan->in_case = scan->case_question > 0u;
+            scan->start = !scan->in_case;
+            scan->case_question -= scan->in_case ? 1u : 0u;
+        }
+        else if (k == WF_TOK_LBRACE)
+        {
+            const bool block = at_start || prev == WF_TOK_LPAREN;
+            scan->brace += 1u;
+            wf_depth_bit_set(scan->block, scan->brace, block);
+            scan->start = block;
+        }
+        else if (k == WF_TOK_RBRACE)
+        {
+            scan->start = wf_depth_bit(scan->block, scan->brace);
+            scan->brace -= 1u;
+        }
+        else if (k == WF_TOK_LPAREN)
+        {
+            scan->paren += 1u;
+            wf_depth_bit_set(
+                scan->header, scan->paren,
+                prev == WF_TOK_KW_IF || prev == WF_TOK_KW_WHILE || prev == WF_TOK_KW_FOR || prev == WF_TOK_KW_SWITCH);
+            wf_depth_bit_set(scan->attribute, scan->paren, at_start && prev == WF_TOK_KW_ATTRIBUTE);
+        }
+        else if (k == WF_TOK_RPAREN)
+        {
+            scan->start = wf_depth_bit(scan->header, scan->paren) || wf_depth_bit(scan->attribute, scan->paren);
+            scan->paren -= 1u;
+        }
+        else
+        {
+            scan->start = (k == WF_TOK_SEMI && wf_depth_bit(scan->block, scan->brace)) || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_DO ||
+                          (at_start && k == WF_TOK_KW_ATTRIBUTE);
+        }
     }
     return result;
 }
@@ -10334,9 +10420,10 @@ static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
     const uint32_t end = outermost != NULL ? outermost->body_end : 0u;
     uint32_t depth = 0u;
     bool found = false;
-    for (uint32_t t = eng->fn_body_start; t + 1u < end; t += 1u)
+    WfLabelScan scan = wf_label_scan(eng->fn_body_start, end);
+    for (uint32_t t = wf_next_label_cold(kinds, &scan); t < end; t = wf_next_label_cold(kinds, &scan))
     {
-        if ((label_id == 0u || datas[t] == label_id) && wf_label_starts_at_cold(kinds, t))
+        if (label_id == 0u || datas[t] == label_id)
         {
             const uint32_t at = wf_push_bytes_at(eng, t);
             if (found && at != depth && !wf_only_checking(eng))
@@ -27227,13 +27314,11 @@ static void wf_cleanup_goto_cold(WfEngine* eng, uint32_t p, uint32_t label_id)
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const bdepths = tile->brace_depth;
     const uint32_t* const datas = tile->data;
-    uint32_t q = eng->cleanup_body_e;
-    for (uint32_t t = eng->cleanup_body_s + 1u; t + 1u < eng->cleanup_body_e && q == eng->cleanup_body_e; t += 1u)
+    WfLabelScan scan = wf_label_scan(eng->cleanup_body_s, eng->cleanup_body_e);
+    uint32_t q = wf_next_label_cold(kinds, &scan);
+    while (q < eng->cleanup_body_e && datas[q] != label_id)
     {
-        if (datas[t] == label_id && wf_label_starts_at_cold(kinds, t))
-        {
-            q = t;
-        }
+        q = wf_next_label_cold(kinds, &scan);
     }
     if (q < eng->cleanup_body_e)
     {
