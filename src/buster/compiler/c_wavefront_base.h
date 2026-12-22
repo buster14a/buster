@@ -1902,9 +1902,22 @@ struct WfLabelDataFixup
     uint16_t label_b;
     uint8_t width;    // the element's bytes: 4 or 8
     bool is_unsigned; // a negative difference wraps
-    bool is_tls;      // data_off is in .tdata
+    bool is_tls;      // data_off is in .tdata and data_reloc_idx in its table
 };
 _Static_assert(sizeof(WfLabelDataFixup) == 24u, "WfLabelDataFixup must be 24 bytes");
+
+// What a static initializer writes to: a section's bytes and its relocation table (#5850).
+typedef struct WfInitSection WfInitSection;
+struct WfInitSection
+{
+    uint8_t* sec;
+    WfObjReloc* relocs;
+    uint32_t used;
+    uint32_t cap;
+    uint32_t reloc_count;
+    uint32_t reloc_cap;
+    uint32_t reloc_max_off;
+};
 
 #define BUSTER_WF_MAX_SYM_ALIASES 256u
 typedef struct WfSymAlias WfSymAlias;
@@ -2097,6 +2110,7 @@ struct WfGlobalLit
     uint32_t target_ty;
     uint32_t expr_p;
     uint32_t lbrace;
+    bool in_tls; // ptr_off is in .tdata
 };
 
 // A static initializer's scalar element, possibly a GNU range of them, part way through: the next element to
@@ -2918,6 +2932,10 @@ struct WfEngine
     uint32_t text_align;
     uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
     uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
+    // The section data_sec and data_relocs do not name (#5850): .tdata, except while a thread-local object's
+    // initializer is being evaluated (wf_tls_init_swap_cold), when it is .data. Its relocation table is allocated by the
+    // first relocation. At the tail so no hot field moves.
+    WfInitSection init_other;
 };
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
@@ -3020,7 +3038,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only);
+    bool c99_inline_only, bool kr_definition, uint64_t kr_float_mask);
 #endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -4762,6 +4780,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_PARAMS_LAZY 0x02u
 #define BUSTER_WF_INL_DATA_PACKED 0x04u
 #define BUSTER_WF_INL_C99_ONLY 0x08u
+#define BUSTER_WF_INL_KR_FLOAT 0x10u // an old-style definition with float parameters, which arrive as promoted doubles (#5882)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

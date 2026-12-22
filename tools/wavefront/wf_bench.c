@@ -16,15 +16,15 @@
 //     itself (the state a build is in, the one gates use) and the median after another arm, and their
 //     ratios to the first arm. Round 0 is warm-up and not counted. Layout: wfb_pair_order (who runs when),
 //     wfb_pair_summarize (medians by state), wfb_pair_main (runs), wfb_pair_print (summary), wfb_self_test_pair.
+//     wfb_pair_split counts every arm given: more than BUSTER_WFB_MAX_VARIANTS exits 2 before any run (#5929).
 //   - --pair --copies N (#5789): the same bytes in another file time up to 1.1% apart on the 9700X (where the file's
 //     page-cache pages sit in physical memory), so each arm's executable is copied to N fresh files of equal path
 //     length (wfb_make_copies, wfb_copy_file), every copy is a unit of the rounds, and each arm is reported as the
 //     mean of its copies' medians with the copies' spread, the first arm's being the run's control
 //     (wfb_copies_summarize, wfb_self_test_copies). The copies are removed at the end (wfb_remove_copies).
-//   - --check-placements BIN1 BIN2...: reads ELF64 .symtab from each linked executable or PIE
-//     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless all hot symbols
-//     (wf_eval_expr, wf_lower_function_body_fast, wf_lex_tile_core, wf_pp_expand_raw_to_tile,
-//     wf_encode_flush) have pairwise distinct (addr & 0xfff) (#5237).
+//   - --check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]: reads ELF64 .symtab from each linked executable or PIE
+//     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless every symbol of wfb_hot_syms has pairwise
+//     distinct (addr & 0xfff) within each arm and, given two arms, equal ones between them at each pad (#5237).
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
@@ -1378,6 +1378,31 @@ static void wfb_pair_print(const WfbPairConfig* config, const char* const* label
     }
 }
 
+// Splits --pair's arguments into arms at each ":::", which becomes the NULL that ends the arm's argv. Returns how many
+// arms the arguments hold and keeps the first BUSTER_WFB_MAX_VARIANTS of them: the caller refuses a larger count (#5929).
+static int wfb_pair_split(char** groups, int ngroups_args, const char** labels, char*** argvs)
+{
+    int count = 0;
+    int i = 0;
+    while (i < ngroups_args)
+    {
+        int j = i + 1;
+        while (j < ngroups_args && strcmp(groups[j], ":::") != 0)
+        {
+            j += 1;
+        }
+        groups[j < ngroups_args ? j : ngroups_args] = NULL;
+        if (count < BUSTER_WFB_MAX_VARIANTS)
+        {
+            labels[count] = groups[i];
+            argvs[count] = groups + i + 1;
+        }
+        count += 1;
+        i = j + 1;
+    }
+    return count;
+}
+
 // --pair: variants separated by ":::" after "--", each "LABEL cmd args...". With --copies N, each arm's executable
 // is first copied to N fresh files in --copy-dir (wfb_make_copies) and every copy is a unit of its own; without it the
 // arms are the units. After one untimed run of each unit ("first"), round 0 (warm-up, printed as "warmup") and rounds
@@ -1390,25 +1415,11 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
     bool done = false;
     char** var_argv[BUSTER_WFB_MAX_VARIANTS];
     const char* var_label[BUSTER_WFB_MAX_VARIANTS];
-    int nv = 0;
-    int i = 0;
-    while (i < ngroups_args && nv < BUSTER_WFB_MAX_VARIANTS)
-    {
-        var_label[nv] = groups[i];
-        var_argv[nv] = groups + i + 1;
-        int j = i + 1;
-        while (j < ngroups_args && strcmp(groups[j], ":::") != 0)
-        {
-            j += 1;
-        }
-        groups[j < ngroups_args ? j : ngroups_args] = NULL;
-        nv += 1;
-        i = j + 1;
-    }
+    const int nv = wfb_pair_split(groups, ngroups_args, var_label, var_argv);
     const int copies = config->copies;
     const uint32_t unit_count = (uint32_t)nv * (uint32_t)(copies > 0 ? copies : 1);
-    bool arms_ok = nv >= 1;
-    for (int v = 0; v < nv; v += 1)
+    bool arms_ok = nv >= 1 && nv <= BUSTER_WFB_MAX_VARIANTS;
+    for (int v = 0; arms_ok && v < nv; v += 1)
     {
         arms_ok = arms_ok && var_argv[v][0] != NULL;
     }
@@ -1639,6 +1650,109 @@ static int wfb_self_test_pair(void)
     return result;
 }
 
+// Points stderr at /dev/null while a self-test provokes a message it expects. Returns the saved descriptor for
+// wfb_restore_stderr, or -1 when stderr was left as it is, which only leaves the message visible.
+static int wfb_silence_stderr(void)
+{
+    fflush(stderr);
+    int saved = dup(STDERR_FILENO);
+    const int null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (saved >= 0 && (null_fd < 0 || dup2(null_fd, STDERR_FILENO) < 0))
+    {
+        close(saved);
+        saved = -1;
+    }
+    if (null_fd >= 0)
+    {
+        close(null_fd);
+    }
+    return saved;
+}
+
+static void wfb_restore_stderr(int saved)
+{
+    if (saved >= 0)
+    {
+        fflush(stderr);
+        (void)dup2(saved, STDERR_FILENO);
+        close(saved);
+    }
+}
+
+// The arm limit: BUSTER_WFB_MAX_VARIANTS arms all split out with their own label and command, and one more is counted
+// rather than dropped. wfb_pair_main, given that one more, returns 2 and runs nothing: every run that starts writes a line
+// to the raw stream or fails with 1, so an empty stream and a 2 mean no arm ran (#5929).
+static int wfb_self_test_pair_arms(void)
+{
+    bool ok = true;
+    for (int arms = BUSTER_WFB_MAX_VARIANTS; arms <= BUSTER_WFB_MAX_VARIANTS + 1; arms += 1)
+    {
+        char names[BUSTER_WFB_MAX_VARIANTS + 1][16];
+        char command[] = "true";
+        char separator[] = ":::";
+        char* groups[3 * (BUSTER_WFB_MAX_VARIANTS + 1)];
+        for (int arm = 0; arm < arms; arm += 1)
+        {
+            snprintf(names[arm], sizeof(names[arm]), "arm%d", arm);
+            groups[3 * arm] = names[arm];
+            groups[3 * arm + 1] = command;
+            groups[3 * arm + 2] = separator;
+        }
+        const char* labels[BUSTER_WFB_MAX_VARIANTS];
+        char** argvs[BUSTER_WFB_MAX_VARIANTS];
+        ok = ok && wfb_pair_split(groups, 3 * arms - 1, labels, argvs) == arms;
+        for (int arm = 0; ok && arm < BUSTER_WFB_MAX_VARIANTS; arm += 1)
+        {
+            ok = labels[arm] == names[arm] && argvs[arm][0] == command && argvs[arm][1] == NULL;
+        }
+    }
+    int refused = -1;
+    long raw_bytes = -1;
+    FILE* raw = tmpfile();
+    if (raw != NULL)
+    {
+        char label[] = "arm";
+        char command[] = "/bin/true";
+        char separator[] = ":::";
+        char* groups[3 * (BUSTER_WFB_MAX_VARIANTS + 1)];
+        for (int arm = 0; arm <= BUSTER_WFB_MAX_VARIANTS; arm += 1)
+        {
+            groups[3 * arm] = label;
+            groups[3 * arm + 1] = command;
+            groups[3 * arm + 2] = separator;
+        }
+        const WfbPairConfig config = {
+            .reps = 1,
+            .repeat = 1,
+            .copies = 0,
+            .copy_dir = "/tmp",
+            .src_bytes = 0u,
+            .raw = raw,
+            .sibling = -1,
+            .sib_max = 100.0,
+        };
+        const int saved_stderr = wfb_silence_stderr();
+        refused = wfb_pair_main(groups, 3 * (BUSTER_WFB_MAX_VARIANTS + 1) - 1, &config);
+        wfb_restore_stderr(saved_stderr);
+        raw_bytes = ftell(raw);
+        fclose(raw);
+    }
+    const bool refusal_ok = refused == 2 && raw_bytes == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL self-test (--pair arm limit): %d arms or one more did not split as given\n", BUSTER_WFB_MAX_VARIANTS);
+    }
+    else if (!refusal_ok)
+    {
+        fprintf(stderr, "FAIL self-test (--pair arm limit): %d arms returned %d with %ld raw bytes (want 2 and 0)\n", BUSTER_WFB_MAX_VARIANTS + 1, refused, raw_bytes);
+    }
+    else
+    {
+        printf("wf_bench --self-test: --pair arm limit 2/2 PASS (%d arms split, one more is counted; %d arms return 2 and run nothing)\n", BUSTER_WFB_MAX_VARIANTS, BUSTER_WFB_MAX_VARIANTS + 1);
+    }
+    return (ok && refusal_ok) ? 0 : 1;
+}
+
 // --copies, three cases. (1) Two arms of two copies each, with the file bias of buster#5749's sqlite3.c record shaped:
 // main's copies read 1.000 and 1.027 ms after themselves, head's 0.995 and 1.010 ms, every run 3% slower after
 // another unit and round 0 2% slower again. The arms' means read head/main 0.9891 and main's copies spread 2.70%, while
@@ -1820,15 +1934,21 @@ static int wfb_self_test_copies(void)
 }
 
 #define BUSTER_WFB_MAX_PLACEMENTS 16u
-#define BUSTER_WFB_HOT_SYM_COUNT 5u
+#define BUSTER_WFB_MAX_PLACEMENT_ARMS 2u
+#define BUSTER_WFB_HOT_SYM_COUNT 7u
 #define BUSTER_WFB_MAX_ELF_BYTES (UINT64_C(256) << 20)
 
+// The functions whose page offsets a placement sweep must vary: five in the page-aligned hot sections, which
+// BUSTER_WF_HOT_PAD_BYTES moves, and two of the preprocessor's warm ones, which wf_pad.c's WF_PAD_BYTES moves. One
+// unpadded link of #5564 read 1.03 on sqlite3.c after only those two had moved by 16 bytes (#5237).
 static const char* const wfb_hot_syms[BUSTER_WFB_HOT_SYM_COUNT] = {
     "wf_eval_expr",
     "wf_lower_function_body_fast",
     "wf_lex_tile_core",
     "wf_pp_expand_raw_to_tile",
     "wf_encode_flush",
+    "wf_handle_directive",
+    "wf_warp_inactive_if",
 };
 
 // Reads the virtual addresses of wfb_hot_syms[] from an in-memory ELF64 little-endian image.
@@ -1944,7 +2064,7 @@ static bool wfb_parse_elf_hot_addrs(const uint8_t* buf, size_t len, uint64_t add
                     {
                         if ((found_mask & (1u << k)) == 0u)
                         {
-                            snprintf(err, err_cap, "missing required hot symbol '%s'", wfb_hot_syms[k]);
+                            snprintf(err, err_cap, "missing required symbol '%s'", wfb_hot_syms[k]);
                             break;
                         }
                     }
@@ -2017,7 +2137,7 @@ static bool wfb_read_elf_hot_addrs(const char* path, uint64_t addrs[BUSTER_WFB_H
     return ok;
 }
 
-// Verifies pairwise distinct (addr & 0xfff) for every hot symbol across `count` placement binaries.
+// Verifies pairwise distinct (addr & 0xfff) for every symbol of wfb_hot_syms across `count` placement binaries.
 static bool wfb_verify_placements(const uint64_t addrs[][BUSTER_WFB_HOT_SYM_COUNT], const char* const* paths, uint32_t count, FILE* out, FILE* err_out)
 {
     bool ok = true;
@@ -2076,38 +2196,109 @@ static bool wfb_verify_placements(const uint64_t addrs[][BUSTER_WFB_HOT_SYM_COUN
     }
     if (ok && out != NULL)
     {
-        fprintf(out, "check-placements: PASS (%u binaries, %u/%u hot symbols have %u distinct addr & 0xfff; min distinct addr & 0x3f = %u)\n",
+        fprintf(out, "check-placements: PASS (%u binaries, %u/%u symbols have %u distinct addr & 0xfff; min distinct addr & 0x3f = %u)\n",
                 count, BUSTER_WFB_HOT_SYM_COUNT, BUSTER_WFB_HOT_SYM_COUNT, count, min_line_distinct);
     }
     return ok;
 }
 
-static int wfb_check_placements_cmd(const char* const* paths, uint32_t count)
+// Verifies that base and head, built at the same `count` pads in the same order, have equal (addr & 0xfff) for every
+// symbol at each pad: a function the change moved is timed at another placement than the base's, so that pad's ratio
+// holds the layout's effect as well as the code's (#5237).
+static bool wfb_verify_placement_arms(const uint64_t base[][BUSTER_WFB_HOT_SYM_COUNT], const uint64_t head[][BUSTER_WFB_HOT_SYM_COUNT], const char* const* base_paths,
+                                      const char* const* head_paths, uint32_t count, FILE* out, FILE* err_out)
+{
+    bool ok = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+        {
+            const uint64_t base_off = base[i][k] & 0xfffu;
+            const uint64_t head_off = head[i][k] & 0xfffu;
+            if (base_off != head_off)
+            {
+                if (err_out != NULL)
+                {
+                    fprintf(err_out, "wf_bench: placement MISMATCH for %s: base [%u] %s has addr & 0xfff == 0x%03llx, head [%u] %s has 0x%03llx\n",
+                            wfb_hot_syms[k], i, base_paths[i], (unsigned long long)base_off, i, head_paths[i], (unsigned long long)head_off);
+                }
+                ok = false;
+            }
+        }
+    }
+    if (ok && out != NULL)
+    {
+        fprintf(out, "check-placements: PASS (base and head have equal addr & 0xfff for %u/%u symbols at each of %u pads)\n", BUSTER_WFB_HOT_SYM_COUNT, BUSTER_WFB_HOT_SYM_COUNT, count);
+    }
+    return ok;
+}
+
+// --check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]: one arm's placements must differ from one another; with a
+// second arm after ":::", its own must differ too, and each must match the first arm's at the same position. Every
+// check runs even when an earlier one failed, so one run names every collision and mismatch.
+static int wfb_check_placements_cmd(const char* const* args, uint32_t arg_count)
 {
     int result = 1;
-    if (count < 2u || count > BUSTER_WFB_MAX_PLACEMENTS)
+    const char* const* arm_paths[BUSTER_WFB_MAX_PLACEMENT_ARMS] = {
+        args,
+        NULL,
+    };
+    uint32_t arm_sizes[BUSTER_WFB_MAX_PLACEMENT_ARMS] = {
+        0u,
+        0u,
+    };
+    uint32_t arm_count = 1u;
+    for (uint32_t i = 0u; i < arg_count; i += 1u)
     {
-        fprintf(stderr, "wf_bench: --check-placements takes 2 to %u binaries, got %u\n", BUSTER_WFB_MAX_PLACEMENTS, count);
+        if (strcmp(args[i], ":::") != 0)
+        {
+            if (arm_count <= BUSTER_WFB_MAX_PLACEMENT_ARMS)
+            {
+                arm_sizes[arm_count - 1u] += 1u;
+            }
+        }
+        else
+        {
+            if (arm_count < BUSTER_WFB_MAX_PLACEMENT_ARMS)
+            {
+                arm_paths[arm_count] = args + i + 1u;
+            }
+            arm_count += 1u;
+        }
+    }
+    const uint32_t count = arm_sizes[0];
+    if (arm_count > BUSTER_WFB_MAX_PLACEMENT_ARMS || count < 2u || count > BUSTER_WFB_MAX_PLACEMENTS || (arm_count == 2u && arm_sizes[1] != count))
+    {
+        fprintf(stderr, "wf_bench: --check-placements takes 2 to %u binaries, or as many of the base, ::: and as many of the head at the same pads; got %u arms of %u and %u\n",
+                BUSTER_WFB_MAX_PLACEMENTS, arm_count, arm_sizes[0], arm_sizes[1]);
         result = 2;
     }
     else
     {
-        uint64_t addrs[BUSTER_WFB_MAX_PLACEMENTS][BUSTER_WFB_HOT_SYM_COUNT];
+        uint64_t addrs[BUSTER_WFB_MAX_PLACEMENT_ARMS][BUSTER_WFB_MAX_PLACEMENTS][BUSTER_WFB_HOT_SYM_COUNT];
         bool read_ok = true;
-        for (uint32_t i = 0u; i < count; i += 1u)
+        for (uint32_t arm = 0u; arm < arm_count; arm += 1u)
         {
-            char err[256];
-            if (!wfb_read_elf_hot_addrs(paths[i], addrs[i], err, sizeof(err)))
+            for (uint32_t i = 0u; read_ok && i < count; i += 1u)
             {
-                fprintf(stderr, "wf_bench: --check-placements: %s: %s\n", paths[i], err);
-                read_ok = false;
-                break;
+                char err[256];
+                if (!wfb_read_elf_hot_addrs(arm_paths[arm][i], addrs[arm][i], err, sizeof(err)))
+                {
+                    fprintf(stderr, "wf_bench: --check-placements: %s: %s\n", arm_paths[arm][i], err);
+                    read_ok = false;
+                }
             }
         }
-        if (read_ok && wfb_verify_placements(addrs, paths, count, stdout, stderr))
+        bool verified = read_ok;
+        for (uint32_t arm = 0u; read_ok && arm < arm_count; arm += 1u)
         {
-            result = 0;
+            verified = wfb_verify_placements(addrs[arm], arm_paths[arm], count, stdout, stderr) && verified;
         }
+        if (read_ok && arm_count == 2u)
+        {
+            verified = wfb_verify_placement_arms(addrs[0], addrs[1], arm_paths[0], arm_paths[1], count, stdout, stderr) && verified;
+        }
+        result = verified ? 0 : 1;
     }
     return result;
 }
@@ -2175,6 +2366,90 @@ static size_t wfb_make_test_elf(uint8_t* buf, size_t cap, uint16_t e_type, const
     return total;
 }
 
+// The command's refusals: each argument list must return 2, the usage status. The paths name no file, so a list that
+// was taken as well-formed would return 1 from the reader instead.
+static bool wfb_self_test_placement_args(void)
+{
+    static const char* const lists[][8] = {
+        {
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            ":::",
+            "/nonexistent/h0",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            "/nonexistent/h0",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            "/nonexistent/h0",
+            "/nonexistent/h1",
+            "/nonexistent/h2",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            NULL,
+        },
+        {
+            ":::",
+            "/nonexistent/h0",
+            "/nonexistent/h1",
+            NULL,
+        },
+        {
+            "/nonexistent/b0",
+            "/nonexistent/b1",
+            ":::",
+            "/nonexistent/h0",
+            "/nonexistent/h1",
+            ":::",
+            "/nonexistent/x0",
+            "/nonexistent/x1",
+        },
+    };
+    const char* const well_formed[5] = {
+        "/nonexistent/b0",
+        "/nonexistent/b1",
+        ":::",
+        "/nonexistent/h0",
+        "/nonexistent/h1",
+    };
+    const char* too_many[BUSTER_WFB_MAX_PLACEMENTS + 1u];
+    for (uint32_t i = 0u; i < BUSTER_WFB_MAX_PLACEMENTS + 1u; i += 1u)
+    {
+        too_many[i] = "/nonexistent/b";
+    }
+    const int saved_stderr = wfb_silence_stderr();
+    bool ok = wfb_check_placements_cmd(well_formed, 5u) == 1 && wfb_check_placements_cmd(too_many, BUSTER_WFB_MAX_PLACEMENTS + 1u) == 2;
+    for (uint32_t list = 0u; list < sizeof(lists) / sizeof(lists[0]); list += 1u)
+    {
+        uint32_t count = 0u;
+        while (count < 8u && lists[list][count] != NULL)
+        {
+            count += 1u;
+        }
+        ok = wfb_check_placements_cmd(lists[list], count) == 2 && ok;
+    }
+    wfb_restore_stderr(saved_stderr);
+    return ok;
+}
+
 static int wfb_self_test_placements(void)
 {
     int result = 1;
@@ -2190,6 +2465,8 @@ static int wfb_self_test_placements(void)
         0x4ce6c0u,
         0x4cd480u,
         0x4cc000u,
+        0x401270u,
+        0x401250u,
     };
     const uint64_t a1[BUSTER_WFB_HOT_SYM_COUNT] = {
         0x486290u,
@@ -2197,6 +2474,8 @@ static int wfb_self_test_placements(void)
         0x48a890u,
         0x489650u,
         0x488010u,
+        0x401660u,
+        0x401640u,
     };
     const uint64_t a2[BUSTER_WFB_HOT_SYM_COUNT] = {
         0x086690u,
@@ -2204,6 +2483,8 @@ static int wfb_self_test_placements(void)
         0x08bc90u,
         0x08aa50u,
         0x088410u,
+        0x001a60u,
+        0x001a40u,
     };
     // Exact p0 vs p2096 blind spot: +0x1000 page shift preserves all low 12 bits!
     const uint64_t a_dup[BUSTER_WFB_HOT_SYM_COUNT] = {
@@ -2212,6 +2493,8 @@ static int wfb_self_test_placements(void)
         0x4cf6c0u,
         0x4ce480u,
         0x4cd000u,
+        0x402270u,
+        0x402250u,
     };
     const size_t n0 = wfb_make_test_elf(elf0, sizeof(elf0), ET_EXEC, a0, BUSTER_WFB_HOT_SYM_COUNT);
     const size_t n1 = wfb_make_test_elf(elf1, sizeof(elf1), ET_EXEC, a1, BUSTER_WFB_HOT_SYM_COUNT);
@@ -2241,16 +2524,34 @@ static int wfb_self_test_placements(void)
     const bool ok_distinct = ok_parse && wfb_verify_placements(parsed, labels3, 3u, NULL, NULL);
     const bool ok_reject_rel = nr > 0u && !wfb_parse_elf_hot_addrs(elf_rel, nr, tmp, err, sizeof(err));
     const bool ok_reject_page_shift = ok_parse && !wfb_verify_placements(parsed_dup, labels2, 2u, NULL, NULL);
+    // Base and head at two pads: a head whose every function moved by whole pages keeps the base's page offsets and
+    // passes; one whose last warm function sits 16 bytes further at the second pad alone does not, though its own
+    // placements still differ from each other.
+    uint64_t base_arm[2][BUSTER_WFB_HOT_SYM_COUNT];
+    uint64_t head_arm[2][BUSTER_WFB_HOT_SYM_COUNT];
+    uint64_t moved_arm[2][BUSTER_WFB_HOT_SYM_COUNT];
+    for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+    {
+        base_arm[0][k] = a0[k];
+        base_arm[1][k] = a1[k];
+        head_arm[0][k] = a0[k] + 0x1000u;
+        head_arm[1][k] = a1[k] + 0x3000u;
+        moved_arm[0][k] = head_arm[0][k];
+        moved_arm[1][k] = head_arm[1][k] + (k == BUSTER_WFB_HOT_SYM_COUNT - 1u ? 16u : 0u);
+    }
+    const bool ok_arms = wfb_verify_placement_arms(base_arm, head_arm, labels2, labels2, 2u, NULL, NULL);
+    const bool ok_reject_moved = wfb_verify_placements(moved_arm, labels2, 2u, NULL, NULL) && !wfb_verify_placement_arms(base_arm, moved_arm, labels2, labels2, 2u, NULL, NULL);
+    const bool ok_reject_args = wfb_self_test_placement_args();
     const bool ok_reject_missing = !wfb_parse_elf_hot_addrs(elf_short, ns, tmp, err, sizeof(err));
     const bool ok_reject_trunc = !wfb_parse_elf_hot_addrs(elf0, 32u, tmp, err, sizeof(err));
-    if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc)
+    if (!ok_parse || !ok_distinct || !ok_reject_rel || !ok_reject_page_shift || !ok_reject_missing || !ok_reject_trunc || !ok_arms || !ok_reject_moved || !ok_reject_args)
     {
-        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d)\n",
-                (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc);
+        fprintf(stderr, "FAIL self-test placements (parse=%d distinct=%d reject_rel=%d reject_page_shift=%d reject_missing=%d reject_trunc=%d arms_match=%d reject_moved=%d reject_args=%d)\n",
+                (int)ok_parse, (int)ok_distinct, (int)ok_reject_rel, (int)ok_reject_page_shift, (int)ok_reject_missing, (int)ok_reject_trunc, (int)ok_arms, (int)ok_reject_moved, (int)ok_reject_args);
     }
     else
     {
-        printf("wf_bench --self-test: --check-placements 6/6 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, ET_REL, +0x1000 collision, missing symbol, truncated ELF REJECTED)\n");
+        printf("wf_bench --self-test: --check-placements 9/9 PASS (ET_EXEC + ET_DYN distinct low-12 + sub-line, base and head at equal offsets; ET_REL, +0x1000 collision, missing symbol, truncated ELF, head function moved 16 bytes at one pad, too few, too many, uneven, empty and third arms REJECTED)\n");
         result = 0;
     }
     return result;
@@ -2287,6 +2588,10 @@ int main(int argc, char** argv)
             if (result == 0)
             {
                 result = wfb_self_test_pair();
+            }
+            if (result == 0)
+            {
+                result = wfb_self_test_pair_arms();
             }
             if (result == 0)
             {
@@ -2516,7 +2821,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--check-placements BIN1 BIN2...] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }

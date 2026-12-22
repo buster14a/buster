@@ -2047,6 +2047,108 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
     return ok;
 }
 
+// Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882). The value fixtures run
+// buster-wf-cc alone, so each unit here is built by buster-wf-opt --wf-opt at -O0 and at -O2 too: every pairing of its
+// objects with clang's, linked with clang's harness, must print what clang's objects print.
+static bool wf_gate_self_opt_values(const WfGateCfg* cfg)
+{
+    static const char* const levels[2] = { "-O0", "-O2" };
+    static const struct
+    {
+        const char* harness;
+        const char* units[2];
+        uint32_t unit_count;
+    } sets[3] = {
+        { "kr_call_main", { "kr_call", NULL }, 1u },
+        { "kr_declarator_main", { "kr_declarator_callee", "kr_declarator_caller" }, 2u },
+        { "unity_main", { "unity", NULL }, 1u },
+    };
+    char log[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/self_opt_values.log", cfg->tmp_dir);
+    bool ok = true;
+    for (uint32_t si = 0u; si < 3u; si += 1u)
+    {
+        // Objects of column 0 are clang's; column 1 + level holds buster-wf-opt's.
+        char src[PATH_MAX];
+        char main_obj[PATH_MAX];
+        char obj[2][3][PATH_MAX];
+        char exe[PATH_MAX];
+        char ref[PATH_MAX];
+        char out[PATH_MAX];
+        const uint32_t unit_count = sets[si].unit_count;
+        snprintf(src, sizeof(src), "%s/tests/wavefront/values/%s.c", cfg->repo, sets[si].harness);
+        snprintf(main_obj, sizeof(main_obj), "%s/self_opt_%s.o", cfg->tmp_dir, sets[si].harness);
+        snprintf(exe, sizeof(exe), "%s/self_opt_%s", cfg->tmp_dir, sets[si].harness);
+        snprintf(ref, sizeof(ref), "%s/self_opt_%s.ref", cfg->tmp_dir, sets[si].harness);
+        snprintf(out, sizeof(out), "%s/self_opt_%s.txt", cfg->tmp_dir, sets[si].harness);
+        char* av_main[] = { (char*)cfg->clang_bin, "-std=c17", "-w", "-c", src, "-o", main_obj, NULL };
+        bool built = wf_run_proc(av_main, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+        for (uint32_t ui = 0u; ui < unit_count && built; ui += 1u)
+        {
+            snprintf(src, sizeof(src), "%s/tests/wavefront/values/%s.c", cfg->repo, sets[si].units[ui]);
+            for (uint32_t col = 0u; col < 3u && built; col += 1u)
+            {
+                snprintf(obj[ui][col], sizeof(obj[ui][col]), "%s/self_opt_%s_%u.o", cfg->tmp_dir, sets[si].units[ui], col);
+                char* av_clang[] = { (char*)cfg->clang_bin, "-std=c17", "-w", "-c", src, "-o", obj[ui][col], NULL };
+                char* av_opt[] = {
+                    (char*)cfg->wf_opt_cc_bin, "--wf-opt", (char*)levels[col == 2u], "-std=c17", "-w", "-c", src, "-o", obj[ui][col], NULL,
+                };
+                built = wf_run_proc(col == 0u ? av_clang : av_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+            }
+        }
+        if (!built)
+        {
+            fprintf(stderr, "[self] FAIL: %s: a clang or buster-wf-opt --wf-opt build failed:\n", sets[si].harness);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        // A pairing's bit ui says whether unit ui is buster-wf-opt's; pairing 0, all clang's, gives the reference.
+        bool ref_ok = built;
+        for (uint32_t level = 0u; level < 2u && ref_ok; level += 1u)
+        {
+            for (uint32_t pairing = level == 0u ? 0u : 1u; pairing < (1u << unit_count) && ref_ok; pairing += 1u)
+            {
+                char* av_link[8];
+                uint32_t k = 0u;
+                av_link[k++] = (char*)cfg->clang_bin;
+                av_link[k++] = main_obj;
+                for (uint32_t ui = 0u; ui < unit_count; ui += 1u)
+                {
+                    av_link[k++] = obj[ui][((pairing >> ui) & 1u) != 0u ? 1u + level : 0u];
+                }
+                av_link[k++] = "-o";
+                av_link[k++] = exe;
+                av_link[k] = NULL;
+                char* av_run[] = { exe, NULL };
+                char* const txt = pairing == 0u ? ref : out;
+                const bool ran = wf_run_proc(av_link, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+                                 wf_run_proc(av_run, cfg->tmp_dir, NULL, txt, log, NULL, 0u, 30u) == 0;
+                if (pairing == 0u)
+                {
+                    ref_ok = ran;
+                }
+                if (!ran)
+                {
+                    fprintf(stderr, "[self] FAIL: %s with buster-wf-opt --wf-opt %s units (mask %u) does not link or run:\n",
+                            sets[si].harness, levels[level], pairing);
+                    wf_print_file_tail(log, 2048u);
+                    ok = false;
+                }
+                else if (pairing != 0u && !wf_files_equal(ref, out))
+                {
+                    fprintf(stderr, "[self] FAIL: %s with buster-wf-opt --wf-opt %s units (mask %u) differs from clang; clang printed:\n",
+                            sets[si].harness, levels[level], pairing);
+                    wf_print_file_tail(ref, 2048u);
+                    fprintf(stderr, "buster-wf-opt printed:\n");
+                    wf_print_file_tail(out, 2048u);
+                    ok = false;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
 static bool wf_b2_check_wfmop_hdr(const char* path, uint32_t want_funcs)
 {
     bool ok = false;
@@ -2661,6 +2763,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     // The include, --wf-opt dispatch, B2 --dump-mop CLI, and #5488 TLS+label-capacity fixtures run in this process meanwhile.
     const bool include_ok = wf_gate_self_include(cfg);
     const bool opt_ok = wf_gate_self_opt(cfg);
+    const bool opt_values_ok = wf_gate_self_opt_values(cfg);
     const bool opt_b2_ok = opt_b1_test_built && opt_b2_test_built ? wf_gate_self_opt_b2(cfg) && wf_gate_self_b2_faults(cfg) : false;
     const bool opt_t3_ok = opt_b1_test_built ? wf_gate_self_t3(cfg) : false;
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
@@ -2732,6 +2835,10 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             printf("  [self] --wf-opt sibling dispatch & Fallback Compatibility Contract negative refusals PASS\n");
         }
+        if (i == 6u && opt_values_ok)
+        {
+            printf("  [self] old-style definition fixtures (#5882: kr_call, kr_declarator, unity) under buster-wf-opt --wf-opt -O0 and -O2, every pairing with clang's objects PASS\n");
+        }
         if (i == 8u && opt_b2_ok)
         {
             printf("  [self] M1b Opt-2.3 (#5523) B2 --dump-mop CLI validation (9 rejected cases, full+named WFMOMOP1 exports, /dev/full fclose check) PASS\n");
@@ -2746,7 +2853,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && include_ok && opt_ok && opt_b2_ok && opt_t3_ok && tls_lbl_ok;
+    return ok && include_ok && opt_ok && opt_values_ok && opt_b2_ok && opt_t3_ok && tls_lbl_ok;
 }
 
 // ---------------------------------------------------------------------------
