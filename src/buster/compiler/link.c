@@ -719,6 +719,8 @@ static BUSTER_MAYBE_UNUSED uint64_t link_capacity_bytes(LinkCapacity capacity);
 static BUSTER_MAYBE_UNUSED bool link_initialize(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity);
 static BUSTER_MAYBE_UNUSED bool link_initialize_deferred(Link* link, Arena* arena, Arena* name_arena, LinkCapacity capacity, bool defer_fixups);
 static BUSTER_MAYBE_UNUSED bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint32_t wide_addends);
+// Room for `extra` more atoms, the columns copied to longer ones from `arena` where there is less: false without memory.
+static BUSTER_MAYBE_UNUSED bool link_reserve_atoms(Link* link, Arena* arena, uint32_t extra);
 // A copy of the name, with its hash: its id, or 0 if the table or the name arena is full or the name is empty.
 static BUSTER_MAYBE_UNUSED NameId link_add_name(Link* link, const uint8_t* bytes, uint32_t length);
 // The same with the name's hash given, which the caller computed with link_hash or link_hash_names.
@@ -1273,6 +1275,52 @@ static bool link_reserve_fixups(Link* link, Arena* arena, uint32_t fixups, uint3
     if (!fits && arena != 0)
     {
         arena_pop_to(arena, saved);
+    }
+    return fits;
+}
+
+// A copy of a column's first `count` entries in one of `capacity`.
+static void* link_longer_column(Arena* arena, const void* column, uint32_t count, uint32_t capacity, uint64_t bytes, bool* fits)
+{
+    void* result = link_push_column(arena, capacity, bytes, fits);
+    if (*fits)
+    {
+        memcpy(result, column, count * bytes);
+    }
+    return result;
+}
+
+static bool link_reserve_atoms(Link* link, Arena* arena, uint32_t extra)
+{
+    LinkAtoms atoms = link->atoms;
+    const uint64_t saved = arena->length;
+    const uint64_t capacity = (uint64_t)atoms.count + extra;
+    bool fits = capacity <= UINT32_MAX;
+    if (fits && capacity > atoms.capacity)
+    {
+        const uint32_t count = atoms.count;
+        const uint32_t slots = (uint32_t)capacity;
+        atoms.class = link_longer_column(arena, atoms.class, count, slots, sizeof(*atoms.class), &fits);
+        atoms.alignment_log2 = link_longer_column(arena, atoms.alignment_log2, count, slots, sizeof(*atoms.alignment_log2), &fits);
+        atoms.unit = link_longer_column(arena, atoms.unit, count, slots, sizeof(*atoms.unit), &fits);
+        atoms.size = link_longer_column(arena, atoms.size, count, slots, sizeof(*atoms.size), &fits);
+        atoms.section = link_longer_column(arena, atoms.section, count, slots, sizeof(*atoms.section), &fits);
+        atoms.bytes = link_longer_column(arena, atoms.bytes, count, slots, sizeof(*atoms.bytes), &fits);
+        atoms.fixup_begin = link_longer_column(arena, atoms.fixup_begin, count, slots, sizeof(*atoms.fixup_begin), &fits);
+        atoms.fixup_count = link_longer_column(arena, atoms.fixup_count, count, slots, sizeof(*atoms.fixup_count), &fits);
+        atoms.address = link_longer_column(arena, atoms.address, count, slots, sizeof(*atoms.address), &fits);
+        atoms.type = link_longer_column(arena, atoms.type, count, slots, sizeof(*atoms.type), &fits);
+        atoms.entsize = link_longer_column(arena, atoms.entsize, count, slots, sizeof(*atoms.entsize), &fits);
+        atoms.flags = link_longer_column(arena, atoms.flags, count, slots, sizeof(*atoms.flags), &fits);
+        atoms.capacity = slots;
+        if (fits)
+        {
+            link->atoms = atoms;
+        }
+        else
+        {
+            arena_pop_to(arena, saved);
+        }
     }
     return fits;
 }
