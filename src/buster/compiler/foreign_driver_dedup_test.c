@@ -350,10 +350,11 @@ static const ForeignDriverDedupCase foreign_driver_dedup_cases[] = {
         .kept = 2,
     },
     {
-        // A fixup that reaches an atom's FDE through its section's symbol.
+        // A fixup that reaches an atom's FDE through its section's symbol, which 200 local symbols come before, so
+        // that its place in a bitset of the symbols is past the first words.
         .name = "referenced",
         .sources = {
-            "function referenced_a, 1\n",
+            "function referenced_a, 1\n.macro another\nreferenced_other_\\@:\n.endm\n.rept 200\nanother\n.endr\n",
             "written referenced_b, 2\n.data\n.globl referenced_frame\nreferenced_frame:\n.quad .Lfde_referenced_b\n",
             "written referenced_c, 3\n",
             ".text\n.globl _start\n_start:\nexpect referenced_a, 1\nexpect referenced_b, 2\nexpect referenced_c, 3\nmov referenced_frame(%rip),%rax\ncmpl $16,(%rax)\njne failed\nfinish\n",
