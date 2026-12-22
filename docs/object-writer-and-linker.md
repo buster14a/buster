@@ -3651,8 +3651,10 @@ steps.
   the atom's address; when it has more than 8 CIEs, as `ld -r` merges them;
   and when a CIE's length isn't a multiple of 4.
 - **A scripted, a 32-bit and an `--emit-relocs` output keep every CIE**, and
-  `-r` refuses the option. The daemon links in full on every request of such a
-  link (#5900).
+  `-r` refuses the option.
+- **For `buster-ld`'s daemon** a captured write leaves the CIEs of each atom that
+  lost one, with the places that its FDEs point to (`ExecutableCapture.cies`).
+  An edit that keeps an object's CIEs is patched by the same runs (#5900).
 - A write that patches in place, one in order or without
   `ExecutableOptions.stage`, patches a copy of `.eh_frame`: the FDEs of the
   link's own bytes still point to their atoms' CIEs, by which another write

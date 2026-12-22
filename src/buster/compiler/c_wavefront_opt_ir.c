@@ -171,6 +171,24 @@ static const char* const wf_ir_x86_names[WF_X86_COUNT] = {
 #undef BUSTER_WF_X86
 };
 
+static const char* const wf_ir_vec_names[WF_VEC_COUNT] = {
+#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = text,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+};
+
+static const uint8_t wf_ir_vec_shapes[WF_VEC_COUNT] = {
+#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = WF_VEC_SHAPE_##shape,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+};
+
+static const uint8_t wf_ir_vec_lanes[WF_VEC_COUNT] = {
+#define BUSTER_WF_VEC(name, text, shape, lane) [WF_VEC_##name] = lane,
+    BUSTER_WF_VEC_LIST(BUSTER_WF_VEC)
+#undef BUSTER_WF_VEC
+};
+
 static const uint32_t wf_ir_op_traits[WF_IR_OP_COUNT] = {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint32_t)(traits),
     BUSTER_WF_IR_OP_LIST
