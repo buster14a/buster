@@ -281,6 +281,8 @@ struct WfVlUnit
 // every tile target too.
 // stmt_expr_value.c ends statement expressions in statements that hold compound literals, `({ (int){7}; })` (#6020), of
 // every kind of type, after statements that end in a `}` and beside live values; at every tile target too.
+// generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
+// result expression is no constant, or that picks nothing, is refused.
 // sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
 // functions and constant expressions; at every tile target too.
 // index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
@@ -435,6 +437,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fold_reloc", true },
     { "for_scope", true },
     { "func_name", true },
+    { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
     { "hide_chain", true },
@@ -1050,6 +1053,31 @@ static const WfVlRow wf_vl_bit_field[] = {
     { "struct A { long a : 65; }; long f(struct A* p) { return p->a; }", NULL, false },
 };
 
+static const WfVlRow wf_vl_generic_const[] = {
+    { "_Static_assert(_Generic(x, int: 0, default: 1), \"m\");", "static assertion failed: m", false },
+    { "_Static_assert(_Generic(x, long: 1), \"m\");", "not an integer constant expression", false },
+    { "_Static_assert(_Generic(x, int: y, default: 1), \"m\");", "not an integer constant expression", false },
+    { "_Static_assert(_Generic(x, int: 1 5, default: 1), \"m\");", NULL, false },
+    { "enum { A = _Generic(x, int: y, default: 1) };", "enumerator value is not an integer constant expression", false },
+    { "enum { A = 1 + _Generic(x, int: _Generic(y, long: y, default: 1), default: 1) };", "enumerator value is not an integer constant expression", false },
+    { "enum { A = _Generic(x, long: 1) };", "enumerator value is not an integer constant expression", false },
+    { "int a[_Generic(x, int: y, default: 1)];", NULL, false },
+    { "int a[_Generic(x, long: 5)];", NULL, false },
+    { "int r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
+    { "int r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "double r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
+    { "double r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "int f(int v) { switch (v) { case _Generic(x, int: y, default: 1): return 1; } return 0; }", NULL, false },
+};
+
+static const WfVlRow wf_vl_generic_deep[] = {
+    { "_Static_assert(G17(1), \"m\");", NULL, false },
+    { "enum { A = G17(1) };", NULL, false },
+    { "int a[G17(1)];", NULL, false },
+    { "int* r = G17(&x);", NULL, false },
+    { "int r = G17(1);", NULL, false },
+};
+
 static const WfVlRow wf_vl_string[] = {
     { "int x = \"abc\"[4];", NULL, false },
     { "int x = \"abc\"[-1];", NULL, false },
@@ -1543,6 +1571,11 @@ static const WfVlGroup wf_vl_groups[] = {
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
+    // Generic selections that are no constant expression (#6052), instead of the value 0 or of the first association.
+    { "generic_const", BUSTER_WF_VL_ROWS(wf_vl_generic_const), .prefix = "int x;\nlong y;\n" },
+    // Seventeen selections in each other, one more than generic_const.c's, which clang takes.
+    { "generic_const, too deep", BUSTER_WF_VL_ROWS(wf_vl_generic_deep), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "generic selections in a constant expression nested too deeply",
+      .prefix = "int x;\n#define G(v) _Generic(x, int: v, default: 0)\n#define G4(v) G(G(G(G(v))))\n#define G17(v) G(G4(G4(G4(G4(v)))))\n" },
     { "string literal", BUSTER_WF_VL_ROWS(wf_vl_string), .clang = WF_VL_CLANG_UNASKED, .pattern = "string literal" },
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },

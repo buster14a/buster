@@ -2280,7 +2280,14 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_typeof_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfTyEx* out_ex);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count);
-BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e);
+// What wf_generic_pick_cold found.
+#define BUSTER_WF_GENERIC_NONE   0u
+#define BUSTER_WF_GENERIC_FIRST  1u // no type matches and there is no `default`: the first association
+#define BUSTER_WF_GENERIC_CHOSEN 2u
+BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, uint32_t ctrl_ty, WfTyEx ctrl_ex, uint32_t* out_s, uint32_t* out_e);
+static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end);
+static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end);
+BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_s, uint32_t* out_e, uint32_t* out_next);
 static void wf_generic_convert(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_expr_decay_value(WfEngine* eng, uint32_t* ty_io, WfTyEx* ex_io);
 BUSTER_WF_PRESERVE_COLD static int64_t wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
@@ -2884,6 +2891,18 @@ static void wf_fail_pp_numbers_range_cold(WfEngine* eng, uint32_t start, uint32_
 // *out_cls of wf_eval_const_expr_typed_cold for an expression that ends where an operand should be, as `3 *` does.
 #define BUSTER_WF_CONST_CLS_NONE UINT8_C(0xff)
 
+// A generic selection whose result expression a constant evaluator is reading, as if it stood in the selection's
+// place in parentheses: where the evaluator goes on after it.
+typedef struct WfGenericFrame
+{
+    uint32_t next;  // the token after the selection's `)`
+    uint32_t limit; // the enclosing expression's
+    uint32_t open;  // the parenthesis depth, or the operators, inside the selection
+} WfGenericFrame;
+
+// Generic selections nested in each other's result expressions; a constant expression with more is refused.
+#define BUSTER_WF_GENERIC_FRAMES 16u
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers).
 // out_cls, when non-NULL, receives the result's type class (int, unsigned int, long, unsigned long) as
 // wf_const_class() encodes it, or BUSTER_WF_CONST_CLS_NONE.
@@ -2905,6 +2924,9 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
     uint8_t vflt_kind = 0u;
     bool have_value = false;
     bool complete = true;
+    WfGenericFrame gstack[BUSTER_WF_GENERIC_FRAMES];
+    uint32_t gsp = 0u;
+    uint32_t generic_s = 0u; // the outermost selection being read
 
     for (;;)
     {
@@ -3009,6 +3031,10 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                     vty = wf_const_class(wf_val_type(b));
                     vtop = wf_const_norm((int64_t)wf_val_disp(b), vty);
                 }
+                else if (gsp > 0u)
+                {
+                    break; // a generic selection of an object is no constant, not 0
+                }
                 else
                 {
                     vtop = 0;
@@ -3038,6 +3064,30 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     break;
                 }
+            }
+            if (k == WF_TOK_KW_GENERIC)
+            {
+                uint32_t pick_s = 0u;
+                uint32_t pick_e = 0u;
+                uint32_t next = p;
+                if (gsp == BUSTER_WF_GENERIC_FRAMES)
+                {
+                    wf_fail_cold(eng, "generic selections in a constant expression nested too deeply");
+                }
+                if (eng->failed || !wf_generic_const_pick_cold(eng, p, limit, &pick_s, &pick_e, &next))
+                {
+                    break;
+                }
+                generic_s = gsp == 0u ? p : generic_s;
+                depth += 1u;
+                gstack[gsp++] = (WfGenericFrame){
+                    .next = next,
+                    .limit = limit,
+                    .open = depth,
+                };
+                p = pick_s;
+                limit = pick_e;
+                continue;
             }
             if (k == WF_TOK_KW_BUILTIN_OFFSETOF)
             {
@@ -3109,10 +3159,22 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
             break;
         }
 
-        while (p < limit && kinds[p] == WF_TOK_RPAREN && depth > 0u)
+        // The end of a selection's result expression closes the parentheses it stands in.
+        bool generic_end = gsp > 0u && p == limit && depth == gstack[gsp - 1u].open;
+        while (generic_end || (p < limit && kinds[p] == WF_TOK_RPAREN && depth > 0u))
         {
+            if (generic_end)
+            {
+                gsp -= 1u;
+                p = gstack[gsp].next;
+                limit = gstack[gsp].limit;
+            }
+            else
+            {
+                p += 1u;
+            }
             depth -= 1u;
-            p += 1u;
+            generic_end = gsp > 0u && p == limit && depth == gstack[gsp - 1u].open;
         }
 
         uint32_t push_op = 0u;
@@ -3382,6 +3444,12 @@ static int64_t wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t
         {
             ostack[osp++] = push_op & ~UINT32_C(0x8000);
         }
+    }
+    if (gsp > 0u)
+    {
+        // The result expression is no constant expression, so the selection isn't an operand of one.
+        p = generic_s;
+        complete = false;
     }
 
     if (out_next != NULL)
@@ -21109,6 +21177,21 @@ static WfFloatVal wf_float_init_cast_term_cold(WfEngine* eng, uint32_t* pos_io, 
         val = wf_float_init_group_cold(eng, p + 1u, inner_end);
         p = q;
     }
+    else if (kinds[p] == WF_TOK_KW_GENERIC)
+    {
+        uint32_t pick_s = 0u;
+        uint32_t pick_e = 0u;
+        uint32_t next = p + 1u;
+        if (wf_generic_const_pick_cold(eng, p, limit, &pick_s, &pick_e, &next))
+        {
+            val = wf_float_init_group_cold(eng, pick_s, pick_e);
+        }
+        else
+        {
+            val.bad = "initializer element is not a compile-time constant: unsupported generic selection";
+        }
+        p = next;
+    }
     else
     {
         uint32_t q = p;
@@ -21218,7 +21301,7 @@ static WfFloatVal wf_float_init_group_cold(WfEngine* eng, uint32_t p, uint32_t e
                    k == WF_TOK_KW_BUILTIN_SIGNBIT || k == WF_TOK_KW_BUILTIN_SIGNBITF ||
                    k == WF_TOK_KW_BUILTIN_SIGNBITL ||
                    k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_INFF || k == WF_TOK_KW_EXTENSION ||
-                   k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG ||
+                   k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG || k == WF_TOK_KW_GENERIC ||
                    k == WF_TOK_PP_NUMBER))
         {
             unsupported = true;
@@ -22025,6 +22108,7 @@ typedef struct WfAcStacks
 {
     WfAcVal vals[BUSTER_WF_AC_STACK];
     WfAcOp ops[BUSTER_WF_AC_STACK];
+    WfGenericFrame generics[BUSTER_WF_GENERIC_FRAMES];
     uint32_t vsp;
     uint32_t osp;
 } WfAcStacks;
@@ -22334,11 +22418,14 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
     WfAcStacks s;
     s.vsp = 0u;
     s.osp = 0u;
+    uint32_t gsp = 0u;
     bool expect = true;
     bool more = true;
     while (more && !c->bad)
     {
-        const uint8_t k = c->p < c->limit ? kinds[c->p] : WF_TOK_EOF;
+        // A generic selection's result expression ends as the group it is read as does.
+        const bool generic_end = gsp > 0u && !expect && c->p == c->limit;
+        const uint8_t k = generic_end ? WF_TOK_RPAREN : (c->p < c->limit ? kinds[c->p] : WF_TOK_EOF);
         if (expect)
         {
             uint32_t un = 0u;
@@ -22399,6 +22486,31 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
                 wf_ac_push_op_cold(c, &s, WF_AC_OP_GROUP, 0u, 0u, false);
                 c->p += 1u;
             }
+            else if (k == WF_TOK_KW_GENERIC)
+            {
+                uint32_t pick_s = 0u;
+                uint32_t pick_e = 0u;
+                uint32_t next = c->p;
+                if (gsp == BUSTER_WF_GENERIC_FRAMES)
+                {
+                    wf_fail_cold(eng, "generic selections in a constant expression nested too deeply");
+                }
+                if (!eng->failed && wf_generic_const_pick_cold(eng, c->p, c->limit, &pick_s, &pick_e, &next))
+                {
+                    wf_ac_push_op_cold(c, &s, WF_AC_OP_GROUP, 0u, 0u, false);
+                    s.generics[gsp++] = (WfGenericFrame){
+                        .next = next,
+                        .limit = c->limit,
+                        .open = s.osp,
+                    };
+                    c->p = pick_s;
+                    c->limit = pick_e;
+                }
+                else
+                {
+                    wf_ac_syntax_cold(c, "initializer element is not a compile-time constant: unsupported generic selection");
+                }
+            }
             else
             {
                 wf_ac_push_val_cold(c, &s, wf_ac_primary_cold(eng, c));
@@ -22419,7 +22531,7 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
             {
                 open -= 1u;
             }
-            if (open > 0u && s.ops[open - 1u].kind == marker)
+            if (open > 0u && s.ops[open - 1u].kind == marker && (!generic_end || open == s.generics[gsp - 1u].open))
             {
                 // `)` after `?` with no `:` reduces the `?` and fails as unbalanced.
                 while (!c->bad && s.osp > open)
@@ -22428,6 +22540,12 @@ static WfAcVal wf_ac_expr_cold(WfEngine* eng, WfAcCtx* c)
                 }
                 s.osp -= 1u;
                 c->p += 1u;
+                if (generic_end)
+                {
+                    gsp -= 1u;
+                    c->p = s.generics[gsp].next;
+                    c->limit = s.generics[gsp].limit;
+                }
                 if (marker == WF_AC_OP_BRACKET)
                 {
                     const WfAcVal idx = wf_ac_pop_val_cold(c, &s);
