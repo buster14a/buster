@@ -979,6 +979,16 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
     itself, and more than 4 KiB of that in the free tail of `.rodata`, cleared again afterwards
     (`wf_emit_local_str_init_cold`). Two 9 MiB automatic arrays, larger than the whole `.rodata` buffer, hold
     a short and a 5,000-character literal, on a 32 MiB thread stack.
+  - `paren_str.c` ([#5892](https://github.com/buster14a/buster/issues/5892)): character arrays initialized from a
+    string literal in parentheses, `("ab")` or `(("a" "b"))`, which clang and gcc take as the literal though C17
+    6.7.9p14 names only the bare one. Every place that sizes, counts or stores such an array finds the literal with
+    `wf_init_str_pos`: the first piece when the parentheses hold only the literal and are the whole initializer, else
+    the token it was given, so `("ab")[1]` stays an expression. The literal must fit the element type
+    (`wf_init_str_fits_cold`): outside braces another type is refused, and in braces the literal is left to the
+    element, whose own rules apply. A bare literal's element type is not checked yet. A member takes a literal whole
+    only if its elements are characters (`wf_init_str_elem_size`); rows of 1, 2 or 4 bytes each take one by brace
+    elision. `check.sh` also requires the same object with and without the parentheses at file scope. Function bodies
+    may differ in frame size alone, which follows the body's token count.
   - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
     `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
     literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or

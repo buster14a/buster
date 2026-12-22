@@ -216,6 +216,11 @@
 # long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
 # concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
 # shorter, at file scope, as locals and as struct members (#5606).
+# paren_str.c initializes character arrays from string literals in parentheses (#5892), directly and by macros, nested,
+# concatenated and with every prefix, at file scope, `static`, thread-local, automatic, as rows, members and compound
+# literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
+# file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
+# included.
 # init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
 # &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
 # subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
@@ -378,6 +383,7 @@ nested_regs
 numeric_literals
 packed_bitfield
 paren_depth
+paren_str
 pointee_addr
 pp_tmpl
 pragma_op
@@ -487,6 +493,7 @@ narrow_cast
 nested_regs
 numeric_literals
 paren_depth
+paren_str
 pointee_addr
 pp_tmpl
 pragma_op
@@ -583,6 +590,71 @@ if ! "$cc" -c -w "$out/predefines_absent.c" -o "$out/predefines_absent.o"; then
     echo "predefines: an unsupported compiler-capability macro is defined"
     bad=$((bad + 1))
 fi
+# A string literal in parentheses initializes a character array as the bare literal does (#5892): the same object, so
+# the same section bytes, offsets and symbol sizes.
+cat > "$out/paren_str_same.c" <<'EOF'
+char a[] = P("ab");
+char b[] = P("cd");
+static char c[] = P("ef");
+char d[4] = P("gh");
+unsigned long n = sizeof a;
+const char e[] = P(P("i" "j"));
+__WCHAR_TYPE__ w[] = P(L"kl");
+char f[] = {P("mn"),};
+char g[][4] = {P("op"), {P("q")}};
+struct { char s[4]; int n; } r[] = {P("r"), 1, {P("s"), 2}};
+_Thread_local char t[] = P("tu");
+char* p = c;
+EOF
+if ! "$cc" -c -w '-DP(s)=(s)' "$out/paren_str_same.c" -o "$out/paren_str_same_paren.o" ||
+   ! "$cc" -c -w '-DP(s)=s' "$out/paren_str_same.c" -o "$out/paren_str_same_bare.o" ||
+   ! cmp "$out/paren_str_same_paren.o" "$out/paren_str_same_bare.o"; then
+    echo "paren_str: parentheses around a string literal initializer change the object"
+    bad=$((bad + 1))
+fi
+# A literal in parentheses that doesn't fit the array's element type is refused, as clang refuses it: outside braces, and
+# in braces where its address doesn't fit the element (#5892).
+while IFS= read -r body; do
+    printf '%s\n' "$body" > "$out/paren_str_bad.c"
+    rm -f "$out/paren_str_bad.o"
+    if "$clang" -w -c "$out/paren_str_bad.c" -o "$out/paren_str_bad_clang.o" 2> /dev/null; then
+        echo "paren_str: clang compiles $body"
+        bad=$((bad + 1))
+    fi
+    if "$cc" -c -w "$out/paren_str_bad.c" -o "$out/paren_str_bad.o" > "$out/paren_str_bad.txt" 2>&1 ||
+       [ -e "$out/paren_str_bad.o" ] || ! grep -q "wavefront compile failed" "$out/paren_str_bad.txt"; then
+        echo "paren_str: not refused with a diagnostic and no object: $body"
+        bad=$((bad + 1))
+    fi
+done <<'UNITS'
+float a[] = ("ab");
+float a[3] = ("ab");
+_Bool a[3] = ("ab");
+long a[] = ("ab");
+char a[] = (L"ab");
+int a[] = ("ab");
+int a[4] = (("a" "b"));
+short a[] = (L"ab");
+int a[] = (u"ab");
+char a[2][4] = ("ab");
+char a[][4] = ("ab");
+char* a[2] = ("ab");
+struct { int s[4]; } a = {("ab")};
+int a[2][4] = {("ab")};
+struct { char s[4]; } a = {(L"ab")};
+char a[2][4] = {(L"ab")};
+struct { unsigned s[4]; } a = {(L"ab")};
+struct { int s[4]; } a = {(U"ab")};
+struct { short s[4]; } a = {(u"ab")};
+void f(void) { float a[] = ("ab"); }
+void f(void) { float a[3] = {("ab")}; }
+void f(void) { struct { float f[3]; } a = {("ab")}; }
+void f(void) { char a[] = (L"ab"); }
+void f(void) { int a[4] = ("ab"); }
+void f(void) { static float a[3] = ("ab"); }
+void f(void) { static _Thread_local char a[3] = (L"ab"); }
+void f(void) { (void)(float[]){("ab")}; }
+UNITS
 # Unknown ordinary __builtin_* names (#5565): every undeclared one is refused with its own diagnostic and no object
 # instead of compiling to an undefined call. Supported builtins stay accepted (builtins.c, prefetch.c), and an unused
 # macro body, skipped group, stringized name or explicitly declared user function named __builtin_* still compiles.
