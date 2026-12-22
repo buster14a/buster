@@ -721,10 +721,11 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             const uint32_t ap_ptr = wf_b1_materialize_rval(fc, apv);
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, vw);
-            const uint32_t sz = ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(eng, vw) : 0u;
+            uint32_t sz = 0u;
+            const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(fc, vw, &sz) : 0u;
             const uint32_t va = wf_b1_emit_checked(fc, WF_IR_OP_VA_ARG, ir_ty, 0u, ap_ptr,
                                                    BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                                   wf_ir_aux_pack(sz, 0u), 0u, 0u);
+                                                   wf_ir_aux_pack(sz, 0u), 0u, cls << BUSTER_WF_IR_ABI_SHIFT);
             out = wf_b1_make_rval(va, vw, vo);
         }
     }
@@ -2991,11 +2992,12 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             }
             const uint32_t poty = potys != NULL ? potys[pi] : 0u;
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, pwty);
-            const uint32_t agg_sz = ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(eng, pwty) : 0u;
+            uint32_t agg_sz = 0u;
             if (BUSTER_UNLIKELY(wf_ty_is_float128(pwty)))
             {
                 wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a binary128 value");
             }
+            const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(&fc, pwty, &agg_sz) : 0u;
             // An old-style definition's argument arrives after the default promotions (#5882, #5926), and is converted
             // to the parameter's type as if by assignment (C17 6.9.1p10).
             const uint32_t abi_wty = old_style ? wf_b1_default_arg_wty(pwty) : pwty;
@@ -3004,7 +3006,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             p_aggs[pi] = agg_sz;
             const uint32_t abi_v = wf_b1_emit_checked(&fc, WF_IR_OP_PARAM, abi_ty, 0u,
                                                       BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
-                                                      wf_ir_aux_pack(pi, agg_sz), 0u, 0u);
+                                                      wf_ir_aux_pack(pi, agg_sz), 0u, cls << BUSTER_WF_IR_ABI_SHIFT);
             const uint32_t pv = abi_wty != pwty ? wf_b1_convert_id(&fc, abi_v, abi_wty, pwty) : abi_v;
             if (pid != 0u && wf_b1_ok(&fc))
             {

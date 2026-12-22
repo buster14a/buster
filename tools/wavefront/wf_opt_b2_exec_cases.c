@@ -2,8 +2,9 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The generated functions that wf_opt_b2_test --exec runs as B2's machine operations and as IR (#5833): one small
 // function for each selection pattern of K-Match, operand type and address form, and random ones with more live values
-// than registers, for K-RA. They are written as IR text, whose types C cannot reach (an i8 addition, a shift of an i16),
-// and each says which inputs it takes. wf_opt_b2_exec.c includes this file.
+// than registers, for K-RA. They are written as IR text, whose types C cannot reach (an i8 addition), and each says which
+// inputs it takes. The operations that the IR's verifier refuses on narrow integers (#5947) are missing here.
+// wf_opt_b2_exec.c includes this file.
 #pragma once
 
 #include <stdarg.h>
@@ -239,13 +240,16 @@ static void b2x_gen_arith(B2xGen* g)
         b2x_def(g, B2X_ANY, "neg_$a_live", "$a", "$a", "  %1:$a = neg %0\n  %2:$a = not %0\n  %3:$a = mul %1, %2\n  %4:$a = xor %3, %0\n  ret %4\n", BUSTER_B2X_ARGS(ty));
         for (uint32_t s = 0u; s < 3u; s += 1u)
         {
-            b2x_def(g, B2X_SHIFT, "$a_$b", "$b, $b", "$b", "  %2:$b = $a %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(shifts[s], ty));
+            if (s == 0u || t >= 2u)
+            {
+                b2x_def(g, B2X_SHIFT, "$a_$b", "$b, $b", "$b", "  %2:$b = $a %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(shifts[s], ty));
+            }
             for (uint32_t c = 0u; c < 4u; c += 1u)
             {
                 b2x_def(g, B2X_ANY, "$a_$b_by_$c", "$b", "$b", "  %1:$b = iconst $c\n  %2:$b = $a %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(shifts[s], ty, by[c]));
             }
         }
-        for (uint32_t d = 0u; d < 4u; d += 1u)
+        for (uint32_t d = 0u; d < 4u && t >= 2u; d += 1u)
         {
             b2x_def(g, B2X_DIVIDE, "$a_$b", "$b, $b", "$b", "  %2:$b = $a %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(divs[d], ty));
             b2x_def(g, B2X_DIVIDE, "$a_$b_live", "$b, $b", "$b", "  %2:$b = $a %0, %1\n  %3:$b = mul %2, %1\n  %4:$b = sub %0, %3\n  ret %4\n",
@@ -356,7 +360,6 @@ static void b2x_gen_compare(B2xGen* g)
 
 static void b2x_gen_convert(B2xGen* g)
 {
-    static const char* const all[5] = { "i8", "i16", "i32", "i64", "i128" };
     static const enum B2xInputs fits[2][4] = {
         { B2X_FIT_I8, B2X_FIT_I16, B2X_FIT_I32, B2X_FIT_I64 },
         { B2X_FIT_U8, B2X_FIT_U16, B2X_FIT_U32, B2X_FIT_U64 },
@@ -365,8 +368,6 @@ static void b2x_gen_convert(B2xGen* g)
     {
         const char* const ty = b2x_ints[to];
         b2x_def(g, B2X_ANY, "zext_i1_$a", "i1", "$a", "  %1:$a = zext %0\n  ret %1\n", BUSTER_B2X_ARGS(ty));
-        b2x_def(g, B2X_ANY, "sext_i1_$a", "i1", "$a", "  %1:$a = sext %0\n  ret %1\n", BUSTER_B2X_ARGS(ty));
-        b2x_def(g, B2X_ANY, "trunc_$a_i1", "$a", "i32", "  %1:i1 = trunc %0\n  %2:i32 = zext %1\n  ret %2\n", BUSTER_B2X_ARGS(ty));
         for (uint32_t from = 0u; from < to; from += 1u)
         {
             const char* const* const args = BUSTER_B2X_ARGS(b2x_ints[from], ty);
@@ -396,9 +397,9 @@ static void b2x_gen_convert(B2xGen* g)
     for (uint32_t r = 0u; r < 2u; r += 1u)
     {
         const char* const re = b2x_reals[r];
-        for (uint32_t from = 0u; from < 4u; from += 1u)
+        for (uint32_t from = 2u; from < 4u; from += 1u)
         {
-            const char* const* const args = BUSTER_B2X_ARGS(all[from], re);
+            const char* const* const args = BUSTER_B2X_ARGS(b2x_ints[from], re);
             b2x_def(g, B2X_ANY, "sitofp_$a_$b", "$a", "$b", "  %1:$b = sitofp %0\n  ret %1\n", args);
             b2x_def(g, B2X_ANY, "uitofp_$a_$b", "$a", "$b", "  %1:$b = uitofp %0\n  ret %1\n", args);
         }
@@ -408,7 +409,8 @@ static void b2x_gen_convert(B2xGen* g)
             b2x_def(g, B2X_INDEX, "sitofp_i32_$a_rm_$b", "ptr, i64", "$a", "$c  %3:i32 = load %90 align 1 alias 0\n  %4:$a = sitofp %3\n  ret %4\n", at);
             b2x_def(g, B2X_INDEX, "sitofp_i64_$a_rm_$b", "ptr, i64", "$a", "$c  %3:i64 = load %90 align 1 alias 0\n  %4:$a = sitofp %3\n  ret %4\n", at);
         }
-        b2x_def(g, B2X_INDEX, "sitofp_i16_$a_rm", "ptr", "$a", "  %3:i16 = load %0 align 1 alias 0\n  %4:$a = sitofp %3\n  ret %4\n", BUSTER_B2X_ARGS(re));
+        // A short, as B1 converts one (#5947).
+        b2x_def(g, B2X_INDEX, "sitofp_i16_$a_rm", "ptr", "$a", "  %3:i16 = load %0 align 1 alias 0\n  %4:i32 = sext %3\n  %5:$a = sitofp %4\n  ret %5\n", BUSTER_B2X_ARGS(re));
         // __int128 with a value that has one rounding in both interpreters.
         b2x_def(g, B2X_ANY, "sitofp_i128_$a", "i32", "$a", "  %1:i128 = sext %0\n  %2:$a = sitofp %1\n  ret %2\n", BUSTER_B2X_ARGS(re));
         b2x_def(g, B2X_ANY, "uitofp_i128_$a", "i32", "$a", "  %1:i128 = zext %0\n  %2:$a = uitofp %1\n  ret %2\n", BUSTER_B2X_ARGS(re));
@@ -429,7 +431,6 @@ static void b2x_gen_convert(B2xGen* g)
     b2x_def(g, B2X_ANY, "ptrtoint_i64", "ptr", "i64", "  %1:i64 = ptrtoint %0\n  ret %1\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "ptrtoint_i32", "ptr", "i32", "  %1:i32 = ptrtoint %0\n  ret %1\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "inttoptr_i64", "i64", "ptr", "  %1:ptr = inttoptr %0\n  ret %1\n", BUSTER_B2X_ARGS(""));
-    b2x_def(g, B2X_ANY, "ptradd_i32", "ptr, i32", "ptr", "  %2:ptr = ptradd %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(""));
 }
 
 static void b2x_gen_float(B2xGen* g)
@@ -580,9 +581,9 @@ static void b2x_gen_calls(B2xGen* g)
                "  %%23:i64 = lshr %%21, %%22\n  %%24:i64 = sub %%23, %%5\n  %%25:i32 = trunc %%24\n  %%26:i32 = add %%17, %%25\n  %%27:i16 = trunc %%26\n  ret %%27\n}\n"
                "fn @h_store(ptr, i32) -> void [auto] {\nbb0:\n  %%0:ptr = param 0\n  %%1:i32 = param 1\n  store %%0, %%1 align 1 alias 0\n  ret\n}\n"
                "fn @h_none() -> void [auto] {\nbb0:\n  ret\n}\n"
-               "fn @h_swap(agg 16) -> agg 16 [auto] {\nbb0:\n  %%0:agg = param 0 size 16\n  %%1:ptr = alloca size 16 align 8\n  agg.store %%1, %%0 size 16 align 8 alias 0\n  %%2:i64 = iconst 8\n"
+               "fn @h_swap(agg 16) -> agg 16 [auto] {\nbb0:\n  %%0:agg = param 0 size 16 abi 5\n  %%1:ptr = alloca size 16 align 8\n  agg.store %%1, %%0 size 16 align 8 alias 0\n  %%2:i64 = iconst 8\n"
                "  %%3:ptr = ptradd %%1, %%2\n  %%4:i64 = load %%1 align 8 alias 0\n  %%5:i64 = load %%3 align 8 alias 0\n  store %%1, %%5 align 8 alias 0\n  store %%3, %%4 align 8 alias 0\n"
-               "  %%6:agg = agg.load %%1 size 16 align 8 alias 0\n  ret %%6\n}\n"
+               "  %%6:agg = agg.load %%1 size 16 align 8 alias 0\n  ret %%6 abi 5\n}\n"
                "fn @h_var(i32, ...) -> i64 [auto] {\nbb0:\n  %%0:i32 = param 0\n  %%1:ptr = alloca size 24 align 8\n  %%2:ptr = alloca size 24 align 8\n  va_start %%1\n  %%3:i64 = va_arg %%1\n"
                "  va_copy %%2, %%1\n  %%4:f64 = va_arg %%1\n  %%5:i32 = va_arg %%1\n  %%6:f64 = va_arg %%2\n  %%7:i32 = va_arg %%2\n  va_end %%1\n  va_end %%2\n  %%8:i64 = bitcast %%4\n"
                "  %%9:i64 = bitcast %%6\n  %%10:i64 = sub %%8, %%9\n  %%11:i64 = sext %%5\n  %%12:i64 = sext %%7\n  %%13:i64 = mul %%11, %%12\n  %%14:i64 = add %%3, %%13\n  %%15:i64 = add %%14, %%10\n"
@@ -600,18 +601,205 @@ static void b2x_gen_calls(B2xGen* g)
             "  %10:i64 = neg %0\n  %11:i64 = not %0\n  %12:i64 = mul %0, %0\n  %13:i64 = xor %12, %0\n  %14:i64 = add %12, %11\n  %8:ptr = symaddr @h_stack\n  %5:i16 = call.ind %8(%14, %13, %12, %0, %10, %11, %1, %2, %3, %4, %0)\n  %6:i32 = zext %5\n  %7:i32 = add %6, %3\n  ret %7\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_MEMORY, "call_store_indirect", "ptr, i32", "i32", "  %2:ptr = symaddr @h_store\n  call.ind %2(%0, %1)\n  %3:i32 = load %0 align 1 alias 0\n  ret %3\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_ints_indirect", "i64, i64", "i64", "  %2:ptr = symaddr @h_ints\n  %3:i64 = call.ind %2(%1, %0, %1, %0, %0, %1, %0, %1, %0)\n  ret %3\n", BUSTER_B2X_ARGS(""));
-    b2x_def(g, B2X_ANY, "call_extern_indirect", "i32, f64", "i32", "  %2:ptr = symaddr @fmt\n  %3:ptr = symaddr @printf\n  %4:i32 = call.ind %3(%2, %0, %1)\n  ret %4\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "call_extern_indirect", "i32, f64", "i32", "  %2:ptr = symaddr @fmt\n  %3:ptr = symaddr @printf\n  %4:i32 = call.ind %3(%2, %0, %1) variadic\n  ret %4\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_f32", "f32", "f32", "  %1:f32 = call @h_f32(%0)\n  %2:f32 = fsub %1, %0\n  ret %2\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_none", "i64, f64", "f64", "  call @h_none()\n  %2:f64 = sitofp %0\n  call @h_none()\n  %3:f64 = fadd %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "call_indirect", "i1, i8, i8", "i8", "  %3:ptr = symaddr @h_i8\n  %4:ptr = symaddr @h_i8b\n  %5:ptr = select %0, %3, %4\n  %6:i8 = call.ind %5(%2, %1)\n  ret %6\n", BUSTER_B2X_ARGS(""));
-    b2x_def(g, B2X_MEMORY, "call_agg", "ptr", "void", "  %1:agg = agg.load %0 size 16 align 1 alias 0\n  %2:agg = call @h_swap(%1)\n  agg.store %0, %2 size 16 align 1 alias 0\n  ret\n", BUSTER_B2X_ARGS(""));
-    b2x_def(g, B2X_ANY, "call_var", "i32, i64, f64", "i64", "  %3:i64 = call @h_var(%0, %1, %2, %0)\n  ret %3\n", BUSTER_B2X_ARGS(""));
-    b2x_def(g, B2X_ANY, "call_extern", "i32, f64", "i32", "  %2:ptr = symaddr @fmt\n  %3:i32 = call @printf(%2, %0, %1)\n  %4:ptr = symaddr @fmt\n  %5:i64 = call @strlen(%4)\n  %6:i32 = trunc %5\n  %7:i32 = mul %3, %6\n  ret %7\n",
+    b2x_def(g, B2X_MEMORY, "call_agg", "ptr", "void", "  %1:agg = agg.load %0 size 16 align 1 alias 0\n  %2:agg = call @h_swap(%1) abi 16:5, 16:5\n  agg.store %0, %2 size 16 align 1 alias 0\n  ret\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "call_var", "i32, i64, f64", "i64", "  %3:i64 = call @h_var(%0, %1, %2, %0) variadic\n  ret %3\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "call_extern", "i32, f64", "i32", "  %2:ptr = symaddr @fmt\n  %3:i32 = call @printf(%2, %0, %1) variadic\n  %4:ptr = symaddr @fmt\n  %5:i64 = call @strlen(%4)\n  %6:i32 = trunc %5\n  %7:i32 = mul %3, %6\n  ret %7\n",
             BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "ten_params", "i64, i32, i16, i8, i64, i64, i32, i64, i8, i1", "i64",
             "  %10:i64 = sext %1\n  %11:i64 = zext %2\n  %12:i64 = sext %3\n  %13:i64 = zext %6\n  %14:i64 = sext %8\n  %15:i64 = zext %9\n  %16:i64 = mul %0, %10\n  %17:i64 = sub %16, %11\n"
             "  %18:i64 = mul %17, %12\n  %19:i64 = xor %18, %4\n  %20:i64 = sub %19, %5\n  %21:i64 = mul %20, %13\n  %22:i64 = xor %21, %7\n  %23:i64 = sub %22, %14\n  %24:i64 = add %23, %15\n  ret %24\n",
             BUSTER_B2X_ARGS(""));
+}
+
+// How System V passes and returns an aggregate (#5829): a size and a class (enum WfOptAbiClass), and what each case does with
+// the bytes that arrive. A class with a padding eightbyte loses the first 8.
+typedef struct B2xAggregate B2xAggregate;
+struct B2xAggregate
+{
+    const char* name;
+    const char* size;
+    const char* cls;
+    const char* in_memory; // of a function that returns one
+    bool padded;
+};
+
+static const B2xAggregate b2x_aggregates[] = {
+    { "int3", "3", "4", "", false },          { "int4", "4", "4", "", false },         { "int8", "8", "4", "", false },
+    { "int_int12", "12", "5", "", false },    { "int_int16", "16", "5", "", false },   { "sse4", "4", "6", "", false },
+    { "sse8", "8", "6", "", false },          { "sse_sse12", "12", "7", "", false },   { "sse_sse16", "16", "7", "", false },
+    { "int_sse12", "12", "8", "", false },    { "int_sse16", "16", "8", "", false },   { "sse_int9", "9", "9", "", false },
+    { "sse_int16", "16", "9", "", false },    { "pad_int", "16", "10", "", true },     { "pad_sse", "16", "11", "", true },
+    { "vec16", "16", "12", "", false },       { "x87", "16", "3", "", false },         { "memory17", "17", "2", "in_memory ", false },
+    { "memory64", "64", "2", "in_memory ", false }, { "memory100", "100", "2", "in_memory ", false }, { "memory16", "32", "13", "in_memory ", false },
+};
+
+// Rows that put aggregate %VALUE, which arrived, in the K-th 128 bytes of @big: a padded one's second eightbyte alone, by way
+// of an alloca whose first is then written over.
+static void b2x_keep_aggregate(char* out, size_t room, const B2xAggregate* a, uint32_t value, uint32_t k)
+{
+    const uint32_t t = 200u + 10u * k;
+    const int n = snprintf(out, room, "  %%%u:ptr = symaddr @big\n  %%%u:i64 = iconst %u\n  %%%u:ptr = ptradd %%%u, %%%u\n", t, t + 1u, 128u * k, t + 2u, t, t + 1u);
+    if (a->padded)
+    {
+        snprintf(out + n, room - (size_t)n,
+                 "  %%%u:ptr = alloca size %s align 16\n  agg.store %%%u, %%%u size %s align 8 alias 0\n  %%%u:i64 = iconst 8\n  %%%u:ptr = ptradd %%%u, %%%u\n  %%%u:i64 = load %%%u align 8 alias 0\n"
+                 "  store %%%u, %%%u align 8 alias 0\n  store %%%u, %%%u align 8 alias 0\n",
+                 t + 3u, a->size, t + 3u, value, a->size, t + 4u, t + 5u, t + 3u, t + 4u, t + 6u, t + 5u, t + 3u, t + 6u, t + 2u, t + 6u);
+    }
+    else
+    {
+        snprintf(out + n, room - (size_t)n, "  agg.store %%%u, %%%u size %s align 1 alias 0\n", t + 2u, value, a->size);
+    }
+}
+
+// Calls through a pointer that is in a slot, as are most of their arguments, and with constants that are made where the call
+// is: with twelve values and the pointer live across a call, few keep a register.
+static void b2x_gen_crowded_calls(B2xGen* g)
+{
+    static const char* const results[3] = { "i64", "i32", "void" };
+    for (uint32_t r = 0u; r < 3u; r += 1u)
+    {
+        for (uint32_t which = 0u; which < 2u; which += 1u)
+        {
+            b2x_put(g, "fn @h_crowd_%s_%u(i8, i16, i32, ptr, i64, i64) -> %s [auto] {\nbb0:\n  %%0:i8 = param 0\n  %%1:i16 = param 1\n  %%2:i32 = param 2\n  %%3:ptr = param 3\n  %%4:i64 = param 4\n"
+                       "  %%5:i64 = param 5\n  %%6:i64 = %s %%0\n  %%7:i64 = %s %%1\n  %%8:i64 = sext %%2\n  %%9:i64 = iconst 3\n  %%10:i64 = mul %%6, %%9\n  %%11:i64 = sub %%10, %%7\n"
+                       "  %%12:i64 = mul %%11, %%9\n  %%13:i64 = sub %%12, %%8\n  %%14:i64 = mul %%13, %%9\n  %%15:i64 = sub %%14, %%4\n  %%16:i64 = load %%3 align 1 alias 0\n  %%17:i64 = xor %%15, %%16\n"
+                       "  %%18:i64 = mul %%17, %%9\n  %%19:i64 = sub %%18, %%5\n  %%20:ptr = symaddr @slot\n  store %%20, %%19 align 8 alias 0\n  %%21:i32 = trunc %%19\n",
+                    results[r], which, results[r], which == 0u ? "sext" : "zext", which == 0u ? "zext" : "sext");
+            b2x_put(g, r == 2u ? "  ret\n}\n" : r == 1u ? "  ret %%21\n}\n" : "  ret %%19\n}\n");
+        }
+        b2x_def(g, B2X_ANY, "call_crowded_$a", "i8, i16, i1, i64, i64, i32", "i64",
+                "  %6:ptr = symaddr @h_crowd_$a_0\n  %7:ptr = symaddr @h_crowd_$a_1\n  %8:ptr = select %2, %6, %7\n"
+                "  %40:ptr = symaddr @mid\n  %41:i32 = iconst 0x1234\n  %42:i64 = iconst 0x123456789a\n", BUSTER_B2X_ARGS(results[r]));
+        g->used -= 2u; // reopen the body
+        for (uint32_t k = 0u; k < 12u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 20u + k, k % 3u == 0u ? "mul" : k % 3u == 1u ? "sub" : "xor", k == 0u ? 3u : 19u + k, 3u + k % 2u);
+        }
+        b2x_put(g, "  %%39:ptr = symaddr @big\n  store %%39, %%40 align 8 alias 0\n  %%38:i32 = mul %%41, %%5\n  %%37:i64 = iconst 8\n  %%36:ptr = ptradd %%39, %%37\n  store %%36, %%38 align 4 alias 0\n  call @h_none()\n");
+        b2x_put(g, r == 2u ? "  call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 2\n  %%43:i64 = iconst 9\n"
+                           : "  %%43:%s = call.ind %%8(%%0, %%1, %%41, %%40, %%42, %%20) signed 1\n", results[r]);
+        b2x_put(g, r == 1u ? "  %%44:i64 = sext %%43\n" : "  %%44:i64 = add %%43, %%4\n");
+        for (uint32_t k = 0u; k < 12u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", 45u + k, k % 2u == 0u ? "sub" : "mul", 44u + k, 20u + k);
+        }
+        b2x_put(g, "  %%60:i64 = sext %%5\n  %%61:i64 = sub %%56, %%60\n  %%62:i64 = sext %%0\n  %%63:i64 = xor %%61, %%62\n  %%64:i64 = zext %%1\n  %%65:i64 = sub %%63, %%64\n  ret %%65\n}\n");
+    }
+}
+
+static void b2x_gen_aggregates(B2xGen* g)
+{
+    for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(b2x_aggregates); i += 1u)
+    {
+        const B2xAggregate* const a = &b2x_aggregates[i];
+        char keep[1024];
+        char body[2048];
+        b2x_keep_aggregate(keep, sizeof(keep), a, 60u, 0u);
+        const char* const* const args = BUSTER_B2X_ARGS(a->name, a->size, a->cls, a->in_memory);
+        // One of two aggregates, by the arguments around them; then with no register left for all of one, whose neighbour
+        // takes the last.
+        b2x_fill(g, "fn @h_pick_$a(i32, agg $b, f64, agg $b, i64) -> agg $b $d[auto] {\nbb0:\n  %0:i32 = param 0\n  %1:agg = param 1 size $b abi $c\n  %2:f64 = param 2\n"
+                    "  %3:agg = param 3 size $b abi $c\n  %4:i64 = param 4\n  %5:i64 = bitcast %2\n  %6:i64 = sext %0\n  %7:i64 = xor %5, %6\n  %8:i64 = sub %7, %4\n"
+                    "  %9:ptr = symaddr @slot\n  store %9, %8 align 8 alias 0\n  %10:i64 = iconst 0\n  %11:i1 = icmp slt %8, %10\n"
+                    "  cond_br %11, bb1, bb2\nbb1:\n  ret %1 abi $c\nbb2:\n  ret %3 abi $c\n}\n"
+                    "fn @h_late_$a(i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, agg $b, i64, f64, agg $b) -> agg $b $d[auto] {\nbb0:\n", args);
+        for (uint32_t k = 0u; k < 16u; k += 1u)
+        {
+            const bool agg = k == 12u || k == 15u;
+            b2x_put(g, agg ? "  %%%u:%s = param %u size %s abi %s\n" : "  %%%u:%s = param %u\n", k, agg ? "agg" : k < 5u || k == 13u ? "i64" : "f64", k, a->size, a->cls);
+        }
+        b2x_put(g, "  %%20:i64 = iconst 31\n  %%40:i64 = mul %%13, %%20\n");
+        for (uint32_t k = 0u; k < 5u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = add %%%u, %%%u\n  %%%u:i64 = mul %%%u, %%20\n", 21u + k, 40u + k, k, 41u + k, 21u + k);
+        }
+        for (uint32_t k = 5u; k < 12u; k += 1u)
+        {
+            b2x_put(g, "  %%%u:f64 = fdiv %%%u, %%%u\n  %%%u:f64 = fsub %%%u, %%%u\n", 45u + k, k == 5u ? 14u : 64u + k, k, 65u + k, 45u + k, k);
+        }
+        b2x_fill(g, "  %80:i64 = bitcast %76\n  %81:i64 = xor %80, %45\n  %82:ptr = symaddr @slot\n  store %82, %81 align 8 alias 0\n  %83:i64 = iconst 0\n  %84:i1 = icmp slt %81, %83\n"
+                    "  cond_br %84, bb1, bb2\nbb1:\n  ret %12 abi $c\nbb2:\n  ret %15 abi $c\n}\n"
+                    "fn @h_vararg_$a(i32, ...) -> void [auto] {\nbb0:\n  %0:i32 = param 0\n  %1:ptr = alloca size 24 align 8\n  va_start %1\n  %2:agg = va_arg %1 size $b abi $c\n"
+                    "  %3:f64 = va_arg %1\n  %4:agg = va_arg %1 size $b abi $c\n  %5:i64 = va_arg %1\n  %6:agg = va_arg %1 size $b abi $c\n  %7:agg = va_arg %1 size $b abi $c\n  %8:agg = va_arg %1 size $b abi $c\n"
+                    "  va_end %1\n  %9:i64 = bitcast %3\n  %10:i64 = xor %5, %9\n  %11:i64 = sext %0\n  %12:i64 = sub %10, %11\n  %13:ptr = symaddr @slot\n  store %13, %12 align 8 alias 0\n", args);
+        static const uint8_t arrived[5] = { 2u, 4u, 6u, 7u, 8u };
+        for (uint32_t k = 0u; k < 5u; k += 1u)
+        {
+            char rows[1024];
+            b2x_keep_aggregate(rows, sizeof(rows), a, arrived[k], k);
+            b2x_put(g, "%s", rows);
+        }
+        b2x_put(g, "  ret\n}\n");
+        const char* const three = "  %50:agg = agg.load %0 size $b align 1 alias 0\n  %51:ptr = symaddr @buf\n  %52:agg = agg.load %51 size $b align 1 alias 0\n  %53:ptr = symaddr @mid\n"
+                                  "  %54:agg = agg.load %53 size $b align 1 alias 0\n";
+        snprintf(body, sizeof(body), "%s  %%60:agg = call @h_pick_$a(%%1, %%50, %%3, %%52, %%2) abi $b:$c, $b:$c, $b:$c\n%s  ret %%2\n", three, keep);
+        b2x_def(g, B2X_MEMORY, "agg_pick_$a", "ptr, i32, i64, f64", "i64", body, args);
+        snprintf(body, sizeof(body), "%s  %%55:ptr = symaddr @h_pick_$a\n  %%60:agg = call.ind %%55(%%1, %%52, %%3, %%50, %%2) abi $b:$c, $b:$c, $b:$c\n%s  ret %%2\n", three, keep);
+        b2x_def(g, B2X_MEMORY, "agg_pick_indirect_$a", "ptr, i32, i64, f64", "i64", body, args);
+        snprintf(body, sizeof(body), "%s  %%60:agg = call @h_late_$a(%%1, %%2, %%1, %%2, %%2, %%3, %%4, %%3, %%4, %%4, %%3, %%4, %%50, %%1, %%4, %%52) abi $b:$c, $b:$c, $b:$c\n%s  ret %%2\n", three, keep);
+        b2x_def(g, B2X_MEMORY, "agg_late_$a", "ptr, i64, i64, f64, f64", "i64", body, args);
+        snprintf(body, sizeof(body), "%s  call @h_vararg_$a(%%1, %%50, %%3, %%52, %%2, %%54, %%50, %%52) variadic abi $b:$c, $b:$c, $b:$c, $b:$c, $b:$c\n  ret %%2\n", three);
+        b2x_def(g, B2X_MEMORY, "agg_vararg_$a", "ptr, i32, i64, f64", "i64", body, args);
+        // Copied out of the way of a store to where it came from.
+        snprintf(body, sizeof(body), "  %%60:agg = agg.load %%0 size $b align 1 alias 0\n  store %%0, %%1 align 1 alias 0\n%s  ret\n", keep);
+        b2x_def(g, B2X_MEMORY, "agg_kept_$a", "ptr, i64", "void", body, args);
+    }
+    // __int128 in two registers, in one and memory (which System V doesn't split), and in memory; and long double.
+    b2x_put(g, "fn @h_wide(i128, i64, i64, i64, i128, i64, i128) -> i128 [auto] {\nbb0:\n  %%0:i128 = param 0\n  %%1:i64 = param 1\n  %%2:i64 = param 2\n  %%3:i64 = param 3\n  %%4:i128 = param 4\n"
+               "  %%5:i64 = param 5\n  %%6:i128 = param 6\n  %%20:i64 = iconst 7\n  %%21:i64 = mul %%1, %%20\n  %%7:i64 = xor %%21, %%2\n  %%8:i64 = sub %%7, %%3\n  %%22:i64 = mul %%8, %%20\n  %%9:i64 = add %%22, %%5\n  %%10:i128 = zext %%9\n  %%11:i128 = sub %%0, %%4\n"
+               "  %%12:i128 = xor %%11, %%6\n  %%13:i128 = add %%12, %%10\n  ret %%13\n}\n"
+               "fn @h_long(f80, i64, f80, f64) -> f80 [auto] {\nbb0:\n  %%0:f80 = param 0\n  %%1:i64 = param 1\n  %%2:f80 = param 2\n  %%3:f64 = param 3\n  %%4:f80 = sitofp %%1\n  %%5:f80 = fpext %%3\n"
+               "  %%6:f80 = fsub %%0, %%2\n  %%7:f80 = fmul %%6, %%5\n  %%8:f80 = fadd %%7, %%4\n  ret %%8\n}\n"
+               "fn @h_var_wide(i32, ...) -> i64 [auto] {\nbb0:\n  %%0:i32 = param 0\n  %%1:ptr = alloca size 24 align 8\n  va_start %%1\n  %%2:i128 = va_arg %%1\n  %%3:f80 = va_arg %%1\n  %%4:i64 = va_arg %%1\n"
+               "  %%5:i128 = va_arg %%1\n  %%6:i128 = va_arg %%1\n  va_end %%1\n  %%7:f64 = fptrunc %%3\n  %%8:i64 = bitcast %%7\n  %%9:i64 = i128.lo %%2\n  %%10:i64 = i128.hi %%5\n  %%11:i64 = i128.lo %%6\n"
+               "  %%16:i128 = xor %%2, %%5\n  %%17:i128 = sub %%16, %%6\n  %%18:ptr = symaddr @out\n  store %%18, %%17 align 16 alias 0\n  %%19:ptr = symaddr @slot\n  store %%19, %%0 align 4 alias 0\n"
+               "  %%12:i64 = sub %%8, %%9\n  %%13:i64 = xor %%12, %%10\n  %%14:i64 = add %%13, %%4\n  %%15:i64 = sub %%14, %%11\n  ret %%15\n}\n");
+    b2x_def(g, B2X_ANY, "call_wide", "i64, i64, i64", "void", "  %10:i64 = not %0\n  %11:i64 = mul %1, %2\n  %12:i64 = sub %2, %0\n" BUSTER_B2X_WIDE("4", "0", "1") BUSTER_B2X_WIDE("5", "2", "10")
+            BUSTER_B2X_WIDE("6", "11", "2") "  %7:i128 = call @h_wide(%4, %10, %11, %12, %5, %12, %6)\n" BUSTER_B2X_WIDE_OUT("7"), BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "call_wide_const", "i64", "void", "  %1:i128 = iconst 0xffffffffffffffff\n  %2:i128 = iconst 77\n  %3:i128 = call @h_wide(%1, %0, %0, %0, %2, %0, %1)\n" BUSTER_B2X_WIDE_OUT("3"),
+            BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "call_var_wide", "i64, i64, f64", "i64", "  %10:i64 = not %0\n  %11:i64 = mul %1, %0\n" BUSTER_B2X_WIDE("4", "0", "1") BUSTER_B2X_WIDE("8", "11", "10")
+            "  %5:f80 = fpext %2\n  %6:i32 = trunc %11\n  %7:i64 = call @h_var_wide(%6, %4, %5, %10, %8, %4) variadic\n  ret %7\n",
+            BUSTER_B2X_ARGS(""));
+#define BUSTER_B2X_LONG_OUT(id) "  %99:ptr = symaddr @out\n  store %99, %" id " align 16 alias 0\n  ret\n"
+    b2x_def(g, B2X_RANDOM, "call_long", "f64, i64, f64", "void", "  %3:f80 = fpext %0\n  %4:f80 = fpext %2\n  %5:f80 = call @h_long(%3, %1, %4, %2)\n" BUSTER_B2X_LONG_OUT("5"), BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_RANDOM, "call_long_const", "i64, f64", "void",
+            "  %2:f80 = fconst 0xc000000000000000 0x0000000000004000\n  %3:f80 = fconst 0x8000000000000000 0x000000000000bfff\n  %4:f80 = call @h_long(%2, %0, %3, %1)\n" BUSTER_B2X_LONG_OUT("4"), BUSTER_B2X_ARGS(""));
+    static const char* const fops[4] = { "fadd", "fsub", "fmul", "fdiv" };
+    for (uint32_t o = 0u; o < 4u; o += 1u)
+    {
+        b2x_def(g, B2X_RANDOM, "$a_f80", "f64, f64", "void", "  %2:f80 = fpext %0\n  %3:f80 = fpext %1\n  %4:f80 = $a %2, %3\n" BUSTER_B2X_LONG_OUT("4"), BUSTER_B2X_ARGS(fops[o]));
+    }
+    b2x_def(g, B2X_ANY, "fneg_f80", "f64", "f64", "  %1:f80 = fpext %0\n  %2:f80 = fneg %1\n  %3:f64 = fptrunc %2\n  ret %3\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_RANDOM, "fma_f80", "f64, f64, f64", "void", "  %3:f80 = fpext %0\n  %4:f80 = fpext %1\n  %5:f80 = fpext %2\n  %6:f80 = fma %3, %4, %5\n" BUSTER_B2X_LONG_OUT("6"), BUSTER_B2X_ARGS(""));
+    for (uint32_t p = 0u; p < WF_IR_FCMP_COUNT; p += 1u)
+    {
+        b2x_def(g, B2X_ANY, "fcmp_$a_f80", "f64, f64", "i32", "  %2:f80 = fpext %0\n  %3:f80 = fpext %1\n  %4:i1 = fcmp $a %2, %3\n  %5:i32 = zext %4\n  ret %5\n", BUSTER_B2X_ARGS(b2x_fcmps[p]));
+        b2x_def(g, B2X_ANY, "fcmp_$a_f80_jcc", "f64, f64", "i32", "  %2:f80 = fpext %0\n  %3:f80 = fpext %1\n  %4:i1 = fcmp $a %2, %3\n  cond_br %4, bb1, bb2\n" BUSTER_B2X_ARMS,
+                BUSTER_B2X_ARGS(b2x_fcmps[p]));
+    }
+    b2x_def(g, B2X_ANY, "fpext_f32_f80", "f32", "void", "  %1:f80 = fpext %0\n" BUSTER_B2X_LONG_OUT("1"), BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "fptrunc_f80_f32", "f64", "f32", "  %1:f80 = fpext %0\n  %2:f32 = fptrunc %1\n  ret %2\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "sitofp_i32_f80", "i32", "void", "  %1:f80 = sitofp %0\n" BUSTER_B2X_LONG_OUT("1"), BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "sitofp_i64_f80", "i64", "void", "  %1:f80 = sitofp %0\n" BUSTER_B2X_LONG_OUT("1"), BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_FIT_I32, "fptosi_f80_i32", "f64", "i32", "  %1:f80 = fpext %0\n  %2:i32 = fptosi %1\n  ret %2\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_FIT_I64, "fptosi_f80_i64", "f64", "i64", "  %1:f80 = fpext %0\n  %2:i64 = fptosi %1\n  ret %2\n", BUSTER_B2X_ARGS(""));
+    // Fills of a constant byte, by stores and by a call.
+    static const char* const lens[6] = { "0", "3", "8", "31", "64", "65" };
+    static const char* const bytes[3] = { "0", "0xffffffffffffffff", "0x15a" };
+    for (uint32_t l = 0u; l < 6u; l += 1u)
+    {
+        for (uint32_t b = 0u; b < 3u; b += 1u)
+        {
+            b2x_def(g, B2X_ANY, "fill_$a_$b", "i32", "void", "  %1:ptr = symaddr @mid\n  %2:i64 = iconst $a\n  %3:i32 = iconst $b\n  memset %1, %3, %2\n  ret\n",
+                    BUSTER_B2X_ARGS(lens[l], bytes[b]));
+        }
+    }
 }
 
 static void b2x_gen_control(B2xGen* g)
@@ -916,91 +1104,6 @@ static void b2x_gen_random(B2xGen* g, uint32_t n)
 
 #define BUSTER_B2X_RANDOM_FUNCS 200u
 
-// What B2's checker (#5834) says of the operations that ran. Where it rejects them, b2x_cause tells #5946's three faults
-// from everything else.
-enum B2xCause
-{
-    B2X_ACCEPTED,
-    B2X_THIRD_BORROWED, // K-RA took a third register that was in use, had no slot to save it in, and its value is gone
-    B2X_LATE_RESTORE,   // K-RA restores a register that it borrowed after the block's terminator
-    B2X_BUFFER_FULL,    // K-RA ran out of room for operations
-    B2X_REJECTED,       // for another reason
-    B2X_CAUSES,
-};
-
-// The functions that B2 gets wrong today, by name or by the part before a *. Each entry says how many functions it covers,
-// what becomes of them and what the checker says, and all of it must hold: a function that is not listed must match and be
-// accepted, and one that is listed must fail in its own way. So neither a new fault nor a fixed one goes by unseen, and
-// the entry changes with the fix.
-//   - #5832 and #5947: K-Match selects an operation that does something else, or one that x86-64 does not have. The checker
-//     does not know what an operation does, so it accepts most of them.
-//   - #5946: K-RA loses a value where every register is live. Which random functions that hits depends on its choices, so a
-//     change to K-RA can move those entries; the suite prints the ones it finds.
-typedef struct B2xKnown B2xKnown;
-struct B2xKnown
-{
-    const char* name;
-    uint16_t issue;
-    uint8_t verdict;
-    uint8_t cause;
-    uint16_t functions;
-};
-
-static const B2xKnown b2x_known[] = {
-    { "fcmp_oeq_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
-    { "fcmp_une_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
-    { "fcmp_olt_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
-    { "fcmp_ole_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
-    { "fcmp_ugt_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
-    { "fcmp_uge_*", 5832u, B2X_MISMATCH, B2X_ACCEPTED, 8u },
-    { "shl_i128_by_64", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "shl_i128_by_100", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "lshr_i128_by_64", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "lshr_i128_by_100", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "ashr_i128_by_64", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "ashr_i128_by_100", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "add_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "sub_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "mul_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "and_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "or_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "xor_i128_ones", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "sext_i1_*", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 4u },
-    { "trunc_i8_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "trunc_i16_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "trunc_i32_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "trunc_i64_i1", 5947u, B2X_MISMATCH, B2X_ACCEPTED, 1u },
-    { "ptradd_i32", 5947u, B2X_MISMATCH, B2X_REJECTED, 1u },
-    { "lshr_i8", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
-    { "ashr_i8", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
-    { "sdiv_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "udiv_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "srem_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "urem_i8*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "sitofp_i8_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 2u },
-    { "uitofp_i8_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 2u },
-    { "lshr_i16", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
-    { "ashr_i16", 5947u, B2X_REFUSED, B2X_ACCEPTED, 1u },
-    { "sdiv_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "udiv_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "srem_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "urem_i16*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 3u },
-    { "sitofp_i16_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 4u },
-    { "uitofp_i16_*", 5947u, B2X_REFUSED, B2X_ACCEPTED, 2u },
-    { "random_7", 5946u, B2X_GIVEN_UP, B2X_BUFFER_FULL, 1u },
-    { "random_20", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
-    { "random_40", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
-    { "random_58", 5946u, B2X_MISMATCH, B2X_LATE_RESTORE, 1u },
-    { "random_67", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
-    { "random_73", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
-    { "random_76", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
-    { "random_91", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
-    { "random_99", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
-    { "random_107", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
-    { "random_163", 5946u, B2X_MISMATCH, B2X_THIRD_BORROWED, 1u },
-    { "random_170", 5946u, B2X_MATCH, B2X_LATE_RESTORE, 1u },
-};
-
 static void b2x_generate(B2xGen* g)
 {
     static const char hex[17] = "0123456789abcdef";
@@ -1020,13 +1123,15 @@ static void b2x_generate(B2xGen* g)
         }
         b2x_put(g, "\"\n");
     }
-    b2x_put(g, "global @out bss align 16 size 64\nglobal @slot bss align 8 size 8\n");
+    b2x_put(g, "global @out bss align 16 size 64\nglobal @slot bss align 8 size 8\nglobal @big bss align 16 size 640\n");
     b2x_gen_arith(g);
     b2x_gen_compare(g);
     b2x_gen_convert(g);
     b2x_gen_float(g);
     b2x_gen_memory(g);
     b2x_gen_calls(g);
+    b2x_gen_aggregates(g);
+    b2x_gen_crowded_calls(g);
     b2x_gen_control(g);
     for (uint32_t n = 0u; n < BUSTER_B2X_RANDOM_FUNCS; n += 1u)
     {
