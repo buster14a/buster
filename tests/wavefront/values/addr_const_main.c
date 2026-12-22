@@ -153,6 +153,6 @@ int main(void)
     {
         printf("u16 u32 %d %d %d %d %d\n", i, ac_u16[i][0], ac_u16[i][1], (int)ac_u32[i][0], (int)ac_u32[i][1]);
     }
-    printf("scaled %d %d %ld %ld\n", ac_wbytes[0], ac_sbytes[0], (long)(ac_str_val - ac_arr), (long)(ac_str_val2 - ac_arr));
+    printf("scaled %d %d %ld %ld\n", ac_wbytes[0], *(const char*)ac_sbytes, (long)(ac_str_val - ac_arr), (long)(ac_str_val2 - ac_arr));
     return 0;
 }
