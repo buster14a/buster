@@ -45,3 +45,10 @@ int sl_live(int x)
     }
     return (a + b * c + d + e + f) % 1000;
 }
+
+int sl_realigned(int x)
+{
+    _Alignas(64) int wide[16];
+    wide[x & 15] = x;
+    return sl_id(x) * 10 + ({ if (x > 5) return (int)((unsigned long)wide & 63) + wide[x & 15]; 3; }) * sl_id(2);
+}

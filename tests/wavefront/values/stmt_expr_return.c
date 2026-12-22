@@ -3,8 +3,9 @@
 // A return in a statement expression leaves the function wherever it stands (#6035). As the last thing before the value,
 // `({ if (r < 0) return r; r; })`, it was compiled without its jump, as the last statement of a function's body is, and
 // the value and the expression around it were computed over the returned one. The functions here return every kind of type
-// from under every kind of statement, at the end of the block and of nested ones. stmt_expr_return_main.c prints the results
-// and checks the callee-saved registers; stmt_expr_live.c has the cases with values live around the expression.
+// from under every kind of statement, at the end of the block and of nested ones, past a variable with a cleanup, from a
+// frame realigned for its variables, and from main, which is here for its implicit `return 0`. stmt_expr_return_main.c
+// prints the results and checks the callee-saved registers. stmt_expr_live.c has the returns with values live around them.
 
 typedef struct
 {
@@ -17,6 +18,8 @@ typedef struct
 } B;
 
 extern int sr_trace;
+void sr_note(int* x);
+int sr_run(int (*function)(int, char**));
 
 #define TRY(e) \
     ({ \
@@ -122,4 +125,35 @@ B sr_big(int x)
     B b = {{1, 2, 3, 4}};
     b.a[1] += ({ if (x) return b; 10; });
     return b;
+}
+
+// The cleanup runs on each way out, after the value is there.
+int sr_cleanup(int x)
+{
+    int a __attribute__((cleanup(sr_note))) = x + 1;
+    int v = ({ if (x == 1) return a * 10; 3; });
+    a += ({ if (x == 2) { return a * 20; } 4; });
+    return a + v;
+}
+
+int sr_realigned(int x)
+{
+    _Alignas(64) int wide[16];
+    wide[x & 15] = x;
+    int v = ({ if (x == 1) return (int)((unsigned long)wide & 63) + wide[1] + 40; 3; });
+    int w = ({ if (x > 20) return wide[x & 15]; v + wide[x & 15]; });
+    return w * 2;
+}
+
+int main(int argc, char** argv)
+{
+    int v = ({ if (argc > 100) return argc * 2; 1; });
+    if (argc == 60)
+    {
+        return v + 5;
+    }
+    if (argc == 1)
+    {
+        ({ if (sr_run(main) != 0) return 1; });
+    }
 }
