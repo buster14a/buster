@@ -528,8 +528,8 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/wavefront"
           mkdir -p "$out"
-          flags=(-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -Isrc)
-          clang "${flags[@]}" tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
+          flags=(-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -fno-pie -Isrc)
+          clang "${flags[@]}" -no-pie tools/wavefront/wf_driver.c -o "$out/buster-wf" -lm > "$out/buster-wf.log" 2>&1 &
           wf=$!
           wf_cc()
           {
