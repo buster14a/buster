@@ -114,10 +114,10 @@ static const char* const linker_options_long_names[] = {
     "export-dynamic-symbol-list", "fatal-warnings",
     "gc-sections", "hash-style", "help", "incremental", "lanes", "merge-debug-strings", "merge-strings",
     "no-allow-shlib-undefined", "no-as-needed", "no-color-diagnostics", "no-dedup-unwind", "no-dynamic-linker", "no-gc-sections",
-    "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments",
+    "no-incremental", "no-merge-debug-strings", "no-merge-strings", "no-undefined", "no-warn-rwx-segments", "no-warn-symbol-ordering",
     "no-whole-archive", "plugin", "plugin-opt", "pop-state", "push-state", "scalar", "script", "soname",
-    "start-group", "start-lib", "startup-applies-irelative", "strip-all", "strip-debug", "sysroot", "threads", "time", "undefined",
-    "version-script", "whole-archive",
+    "start-group", "start-lib", "startup-applies-irelative", "strip-all", "strip-debug", "symbol-ordering-file", "sysroot", "threads", "time", "undefined",
+    "version-script", "warn-symbol-ordering", "whole-archive",
 };
 
 static const char* linker_options_single_dash(const char* argument, Arena* arena)

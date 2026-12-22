@@ -229,6 +229,21 @@ nothing, since the queue tested it before it landed.
 [The merge queue](../ci.md#the-merge-queue) has the details and the ruleset's
 settings.
 
+## Buster linked by buster (#5848)
+
+The inventory's last heading, "Link the compiler and buster-ld with buster's own
+linker and run their checks", builds the `own-linker` target
+([build](build.md)) and runs every `Test ...` heading of the inventory again on
+the two executables it links, but the resources' program, which tests neither.
+It fails if the start's code order isn't in the link, or if the two `buster-ld`s
+write different bytes. It is an inventory heading rather than a step of the
+build regressions, since `build.yml` runs only where the build's files change
+and a linker change must run it. The plain rows run it; a sanitizer row, whose links
+are dynamic, and the 9700X's prebuilt bundle, which has no objects, report it
+as skipped. It took 53 s on a 4-CPU container, alone on the runner because the
+headings it repeats write the same files. A new `Test ...` heading joins it by
+itself.
+
 ## Clang Static Analyzer
 
 Pull requests and merge-queue candidates each run a separate `Clang Static Analyzer`
@@ -237,8 +252,8 @@ including documentation-only changes. The job uses the pinned CI Clang and
 the ordinary vector Release build's translation units and flags from
 `build.sh print-sources` and `build.sh print-compile-flags`, plus `buster-ld`'s
 unit (`src/buster/compiler/buster_ld.c`, the same flags) and the wavefront
-engine's drivers (`tools/wavefront/wf_cc.c` and `wf_driver.c`, with the
-[wavefront guide](wavefront.md)'s flags, #5465). It uses one
+engine's drivers (`tools/wavefront/wf_cc.c` and `wf_driver.c`, with the compile flags
+of `tools/wavefront/drivers.flags`, #5465, #5964). It uses one
 analyzer process per available CPU. Static analysis does not execute the
 compiler or need an AVX-512 runner.
 
@@ -249,8 +264,8 @@ build configuration such as libFuzzer needs its own analysis invocation.
 [Hosted timing evidence](https://github.com/buster14a/buster-performance/tree/4087a9e563960f17e9e1fc2729f7904e12343270/docs/measurements/merge-queue-clang-analyzer-2026-11-18).
 
 The same job then compiles and links the wavefront drivers (`buster-wf`,
-`buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and the flags in
-[the wavefront guide](wavefront.md#build-commands-zen-5--benchpress), even when
+`buster-wf-cc` and `wf_gates`, #4961) with the pinned Clang and `tools/wavefront/drivers.flags`
+([the wavefront guide](wavefront.md#build-commands-zen-5--benchpress)), even when
 the analysis failed. They are no `build.sh` units. It builds them with the
 Zen 5 version's flags and does not run them; the `wavefront` job runs them, built with
 the same flags, on a drawn AVX-512 runner ([CI guide](../ci.md#wavefront-gates-on-hosted-runners), #5466).
@@ -493,7 +508,9 @@ Ubuntu mirror, DNS or release-host outage can't fail a shard (#2275).
   `tools/ci/hosted-tools.lock` (`tools/ci/hosted-release.c`). They come from
   the `hosted-inputs-v1-…` cache, else the run's artifact `ARTIFACT-NAME`,
   which preparation publishes only when that cache didn't verify for it
-  (#2372). It and the offline bundle below are kept 1 day.
+  (#2372). It and the offline bundle below are kept 1 day. A job that installs
+  none of LLVM's static libraries tries the smaller `hosted-tools-v1-…` cache
+  first ([Reduced inputs](../hosted-toolchain.md#reduced-inputs-5967)).
 - **Offline inputs:** `tools/ci/hosted-offline.c`'s bundle, the run's
   companion artifact `ARTIFACT-NAME-offline`. It holds:
   - the apt closure of `setup-hosted.c`'s packages, resolved on the

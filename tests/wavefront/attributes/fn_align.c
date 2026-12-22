@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // `aligned` on functions (#5861): on the declaration, the definition or both, on static, inline, variadic, K&R and
 // function-returning ones, in declarator lists, through function typedefs and in blocks, on the first and the last
-// function of .text, with plain functions between. check.sh compares `__alignof__` and the results with clang's and
+// function of .text, with plain functions between. the suite compares `__alignof__` and the results with clang's and
 // the linked addresses with the alignments.
 #include "fn_align.h"
 

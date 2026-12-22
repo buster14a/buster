@@ -1729,7 +1729,7 @@ static void report_case(const char* name, const char* expected)
     format_text(record_temp, sizeof(record_temp), "%s/result/record.tmp", state);
     must(sh("jq -n --arg sha \"$CONTROLLER\" '{id:701,run_attempt:1,workflow_id:1701,path:\".github/workflows/bench-run.yml\",event:\"workflow_run\",\n"
         "    head_branch:\"main\",head_sha:$sha,head_repository:{id:1421805693},repository:{id:1421805693},status:\"completed\",conclusion:\"success\",display_title:\"Bench request 700\"}' > \"%s\"", worker_path), "write worker fixture");
-    write_text(timing_path, strcmp(name, "wavefront") == 0 ? wavefront_timing_fixture : timing_fixture);
+    write_text(timing_path, strncmp(name, "wavefront", 9) == 0 ? wavefront_timing_fixture : timing_fixture);
     char command[16384];
     format_text(command, sizeof(command),
         "jq -n --rawfile request \"%s/payload/request.tsv\" --arg tree \"%s\" "
@@ -1738,7 +1738,7 @@ static void report_case(const char* name, const char* expected)
         "'%s' > \"%s\"",
         state, base_tree_sha, timing_path, timing_path, record_jq_program, record_path);
     must(sh("%s", command), "write record fixture");
-    if (strcmp(name, "wavefront") == 0)
+    if (strncmp(name, "wavefront", 9) == 0)
     {
         char bench_run[4096];
         char wavefront_metric[4096];
@@ -1750,7 +1750,19 @@ static void report_case(const char* name, const char* expected)
         }
         must(sh("'%s' report --mode named --timing '%s' > '%s' && jq --slurpfile metric '%s' --arg sha \"$(sha256sum \"%s\" | cut -d' ' -f1)\" --argjson bytes \"$(stat -c %%s \"%s\")\" '.metrics = [($metric[0] + {group:\"import\", timing_path:\"import/timing.txt\", timing_sha256:$sha, timing_bytes:$bytes})]' '%s' > '%s.tmp' && mv '%s.tmp' '%s'", bench_run, timing_path, wavefront_metric, wavefront_metric, timing_path, timing_path, record_path, record_path, record_path, record_path), "write wavefront record fixture");
     }
-    if (strcmp(name, "hosted-runtime") == 0)
+    if (strcmp(name, "wavefront-fixed-flags") == 0)
+    {
+        must(sh("jq '.wavefront_flags={head:\"tree\",base:\"fixed copy\"}' \"%s\" > \"%s\"", record_path, record_temp), "mutate wavefront-fixed-flags");
+    }
+    else if (strcmp(name, "wavefront-own-flags") == 0)
+    {
+        must(sh("jq '.wavefront_flags={head:\"tree\",base:\"tree\"}' \"%s\" > \"%s\"", record_path, record_temp), "mutate wavefront-own-flags");
+    }
+    else if (strcmp(name, "wavefront-unknown-flags") == 0)
+    {
+        must(sh("jq '.wavefront_flags={head:\"tree\",base:\"<b>unsafe</b>\"}' \"%s\" > \"%s\"", record_path, record_temp), "mutate wavefront-unknown-flags");
+    }
+    else if (strcmp(name, "hosted-runtime") == 0)
     {
         must(sh("jq '.bundle_runtime_sha256=(\"d\" * 64)' \"%s\" > \"%s\"", record_path, record_temp), "mutate hosted-runtime");
     }
@@ -1853,6 +1865,15 @@ static void report_case(const char* name, const char* expected)
             fail_fixture("raw candidate Markdown reached a privileged comment");
         }
         checked();
+        // The row, and only that of a side with the fixed copy, says so (#5964).
+        const bool copied = strcmp(name, "wavefront-fixed-flags") == 0;
+        if (sh("jq -e '.body | contains(\" ms; base built with the fixed copy of the drivers'\"'\"' flags, perhaps not its own: approximate, doesn'\"'\"'t qualify a flag change |\") == %s and (contains(\"fixed copy\") == %s)' \"%s\" > /dev/null",
+            copied ? "true" : "false", copied ? "true" : "false", updated_path) != 0)
+        {
+            show_file(updated_path);
+            fail_fixture("%s: wrong note on the drivers' flags", name);
+        }
+        checked();
         if (strcmp(name, "closed") == 0 || strcmp(name, "edited") == 0 || strcmp(name, "deleted") == 0)
         {
             if (sh("jq -e '.body | contains(\"**Stale:**\")' \"%s\" > /dev/null", updated_path) != 0)
@@ -1882,6 +1903,9 @@ static void run_report_cases(void)
     report_case("complete", "completed");
     report_case("hosted-runtime", "completed");
     report_case("wavefront", "completed");
+    report_case("wavefront-own-flags", "completed");
+    report_case("wavefront-fixed-flags", "completed");
+    report_case("wavefront-unknown-flags", "failed");
     const char* failed_names[] = {
         "absent-evidence", "invalid-runtime", "wrong-head", "wrong-tree", "malformed-metric", "false-median",
         "duplicate-metric", "failed-build", "missing-timing", "changed-timing", "worker-failure"

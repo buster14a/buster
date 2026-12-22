@@ -5211,7 +5211,7 @@ static bool executable_test_bound_priorities(void)
     Scratch scratch = scratch_begin(0);
     ExecutableShared shared = { 0 };
     ExecutableResult result = { 0 };
-    const bool sorted = built && executable_bound_sections(link, false, scratch.arena, &shared, &result, false) && result.error == EXECUTABLE_ERROR_NONE &&
+    const bool sorted = built && executable_bound_sections(link, false, scratch.arena, &shared, &result, false, 0) && result.error == EXECUTABLE_ERROR_NONE &&
                         link_check(link) == LINK_ERROR_NONE && link->priorities.count == capacity.priorities + 1;
     executable_test_expect(&tally, sorted, "priority entries in new atom order", 0);
     uint32_t entry = 1;
