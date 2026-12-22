@@ -2502,7 +2502,11 @@ written back for later units with the same block (`wf_compile_unit_pooled` in `c
       capture. This only exercises the path: a header's rows read the same in every run of a batch,
       so a missed row changes no object;
     - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
-      fresh, restored or sticky preamble unit, matching the unit compiled alone.
+      fresh, restored or sticky preamble unit, matching the unit compiled alone;
+    - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names
+      different qualifiers behind more than three pointers, and each unit adds its own, so the numbers that a
+      restored preamble and a remembered phrase keep must still name the right extras (clearing `tyex_deep` and
+      `tyex_far` between units makes `u5.c` and `u6.c` wrong).
   - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
     a full store. `-include` turns the pool off.
 
