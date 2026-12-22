@@ -37,7 +37,9 @@ long enough to outlast that also reaches the artifact service. The artifact
 name is a job output from the successful preparation attempt, not a name
 reconstructed from the consumer's attempt number: rerunning a failed shard can
 still read the original preparation. The run's artifacts are kept 1 day.
-No credentials or installed executables are cached.
+No credentials are cached. The only executables cached outside an original
+release archive are the official LLVM release's own, unmodified, in the reduced
+inputs below, which the owner allowed on 2026-12-22 (#5967).
 
 The cache key includes the exact lock-file identity and the platform/schema,
 not the Buster revision, shard, sanitizer or optimization mode. Original input
@@ -53,6 +55,41 @@ and a version string or `.complete` file never authenticates an input. PRs can
 read eligible main caches but cannot publish to the trusted default-branch
 cache through this workflow. GitHub's branch and fork access restrictions still
 apply; this is not a repository-wide cross-PR filesystem.
+
+### Reduced inputs (#5967)
+
+An item that installs none of LLVM's static libraries
+(`BUSTER_HOSTED_LLVM_LIBRARIES=0`: the wavefront items, the static analyzer and
+the performance readers) used to restore, hash and decompress all of LLVM's
+1.19 GB archive for the few members it installs. It now tries a second cache
+entry first, `hosted-tools-v1-linux-x64-…`: the same original inputs, but for
+LLVM's archive, in whose place are
+
+- `llvm-tools`, a zstd archive (237 MB) of exactly the members such an install
+  extracts, with the official archive's order, modes and times;
+- `llvm-tools.record`, which names the official archive's SHA-256, the member
+  list's and `llvm-tools`' own.
+
+`hosted-release.c` owns the member list, for both archives and for
+`install-hosted-tools.c` (`extract-llvm`). Its `reduce` makes the entry only
+from inputs that verify against the lock. `verify-once` recomputes the whole
+record, so another lock, another member list or other bytes are refused, and
+it checks the other inputs against the lock as always. `verify`, `prepare` and
+`publish` take the official archive alone, and an install that asks for the
+static libraries from reduced inputs fails. The record isn't signed: as for
+the apt closure, its trust is the cache's, where only main's runs write what
+other branches read.
+
+The key hashes the lock and `hosted-release.c`, which holds the member list and
+the recipe. Only `prepare-hosted-tools.yml`'s own runs on main (its daily
+schedule, or a dispatch) make and save the entry, so no run's preparation
+waits for it. After a change to either file, until main's next such run, those
+items miss and read the full inputs exactly as before; dispatch the workflow to
+seed the entry at once. An entry that doesn't verify is dropped and the item
+falls back the same way. Delete a corrupt entry as below.
+
+`hosted-inputs-drill.yml`'s `reduced` job compares the two installed trees on a
+real runner, entry by entry, and times both.
 
 ## Failure and recovery
 

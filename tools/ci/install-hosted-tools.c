@@ -516,87 +516,15 @@ static int main_install(int argc, char** argv)
     format_text(staging_directory, sizeof(staging_directory), "%s", template);
     atexit(cleanup_staging);
     char* version = release_value("version", "llvm");
-    char archive[512];
-    format_text(archive, sizeof(archive), "LLVM-%s-Linux-X64", version);
     char llvm[PATH_MAX];
     format_text(llvm, sizeof(llvm), "%s/llvm-%s", staging_directory, version);
     if (mkdir(llvm, 0777) != 0)
     {
         exit(1);
     }
-    char member[512];
-    char member_clang[512];
-    char member_clang23[512];
-    char member_clangxx[512];
-    char member_lld[512];
-    char member_ldlld[512];
-    char member_config[512];
-    char member_dwarf[512];
-    char member_objdump[512];
-    char member_readobj[512];
-    char member_symbolizer[512];
-    char member_split[512];
-    char member_nm[512];
-    char member_objcopy[512];
-    char member_include[512];
-    char member_runtime[512];
-    char member_llvm[512];
-    char member_polly[512];
-    format_text(member, sizeof(member), "%s/bin/clang", archive);
-    format_text(member_clang, sizeof(member_clang), "%s", member);
-    format_text(member_clang23, sizeof(member_clang23), "%s/bin/clang-23", archive);
-    format_text(member_clangxx, sizeof(member_clangxx), "%s/bin/clang++", archive);
-    format_text(member_lld, sizeof(member_lld), "%s/bin/lld", archive);
-    format_text(member_ldlld, sizeof(member_ldlld), "%s/bin/ld.lld", archive);
-    format_text(member_config, sizeof(member_config), "%s/bin/llvm-config", archive);
-    format_text(member_dwarf, sizeof(member_dwarf), "%s/bin/llvm-dwarfdump", archive);
-    format_text(member_objdump, sizeof(member_objdump), "%s/bin/llvm-objdump", archive);
-    format_text(member_readobj, sizeof(member_readobj), "%s/bin/llvm-readobj", archive);
-    format_text(member_symbolizer, sizeof(member_symbolizer), "%s/bin/llvm-symbolizer", archive);
-    format_text(member_split, sizeof(member_split), "%s/bin/llvm-split", archive);
-    format_text(member_nm, sizeof(member_nm), "%s/bin/llvm-nm", archive);
-    format_text(member_objcopy, sizeof(member_objcopy), "%s/bin/llvm-objcopy", archive);
-    format_text(member_include, sizeof(member_include), "%s/include/*", archive);
-    format_text(member_runtime, sizeof(member_runtime), "%s/lib/clang/23/*", archive);
-    format_text(member_llvm, sizeof(member_llvm), "%s/lib/libLLVM*.a", archive);
-    format_text(member_polly, sizeof(member_polly), "%s/lib/libPolly*.a", archive);
-    char archive_file[PATH_MAX];
-    format_text(archive_file, sizeof(archive_file), "%s/llvm", releases);
-    char* tar_arguments[32];
-    size_t tar_count = 0;
-    tar_arguments[tar_count++] = "tar";
-    tar_arguments[tar_count++] = "-I";
-    tar_arguments[tar_count++] = "zstd -d --long=30";
-    tar_arguments[tar_count++] = "--extract";
-    tar_arguments[tar_count++] = "--file";
-    tar_arguments[tar_count++] = archive_file;
-    tar_arguments[tar_count++] = "--directory";
-    tar_arguments[tar_count++] = llvm;
-    tar_arguments[tar_count++] = "--strip-components=1";
-    tar_arguments[tar_count++] = "--no-same-owner";
-    tar_arguments[tar_count++] = "--wildcards";
-    tar_arguments[tar_count++] = member_clang;
-    tar_arguments[tar_count++] = member_clang23;
-    tar_arguments[tar_count++] = member_clangxx;
-    tar_arguments[tar_count++] = member_lld;
-    tar_arguments[tar_count++] = member_ldlld;
-    tar_arguments[tar_count++] = member_config;
-    tar_arguments[tar_count++] = member_dwarf;
-    tar_arguments[tar_count++] = member_objdump;
-    tar_arguments[tar_count++] = member_readobj;
-    tar_arguments[tar_count++] = member_symbolizer;
-    tar_arguments[tar_count++] = member_split;
-    tar_arguments[tar_count++] = member_nm;
-    tar_arguments[tar_count++] = member_objcopy;
-    tar_arguments[tar_count++] = member_include;
-    tar_arguments[tar_count++] = member_runtime;
-    if (include_llvm_libraries)
-    {
-        tar_arguments[tar_count++] = member_llvm;
-        tar_arguments[tar_count++] = member_polly;
-    }
-    tar_arguments[tar_count] = NULL;
-    status = run_command(tar_arguments, -1);
+    // hosted-release.c owns the member list, which its reduced archive shares.
+    char* extract_llvm[] = { release_tool, "extract-llvm", (char*)releases, llvm, include_llvm_libraries ? "1" : "0", NULL };
+    status = run_command(extract_llvm, -1);
     if (status != 0)
     {
         exit(status);

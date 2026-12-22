@@ -181,6 +181,75 @@ jobs:
     with:
       wavefront: true
 
+  # The reduced inputs (#5967) install the same tree as the full ones, entry by entry, and an item reads them through
+  # the hosted-tools action. On a pull request they are saved under their own key, which only that pull request's runs
+  # can read, so that its items run on what main would seed. The summary has both paths' times.
+  reduced:
+    name: The reduced inputs install the same tree
+    needs: offline-prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the triggering revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Restore the run's verified full inputs
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ${{ needs.offline-prepare.outputs.artifact-name }}
+
+      - name: Reduce them, install both and compare the trees
+        env:
+          BUSTER_HOSTED_LLVM_LIBRARIES: '0'
+        run: |
+          set -euo pipefail
+          export BUSTER_SOURCE_ROOT="$PWD" TIMEFORMAT=%R
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/install-hosted-tools.c -o "$RUNNER_TEMP/install-hosted-tools"
+          "$RUNNER_TEMP/hosted-release" reduce "$RUNNER_TEMP/hosted-release-inputs" "$RUNNER_TEMP/hosted-release-tools"
+          printf '| Inputs | Bytes | Verify (s) | Install (s) |\n| --- | ---: | ---: | ---: |\n' >> "$GITHUB_STEP_SUMMARY"
+          for form in inputs tools; do
+              releases="$RUNNER_TEMP/hosted-release-$form"
+              rm -f -- "$releases.verified"
+              verify=$({ time "$RUNNER_TEMP/hosted-release" verify-once "$releases" 2>&3; } 3>&2 2>&1)
+              install=$({ time BUSTER_HOSTED_RELEASES="$releases" "$RUNNER_TEMP/install-hosted-tools" "$RUNNER_TEMP/tree-$form" 2>&3; } 3>&2 2>&1)
+              printf '| %s | %s | %s | %s |\n' "$form" "$(du -sb "$releases" | cut -f1)" "$verify" "$install" | tee -a "$GITHUB_STEP_SUMMARY"
+              # Type, mode, path and link target of every entry, then every regular file's contents.
+              (cd "$RUNNER_TEMP/tree-$form" && find . -printf '%y %m %p %l\n' | LC_ALL=C sort && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/tree-$form.txt"
+              rm -rf -- "$RUNNER_TEMP/tree-$form"
+          done
+          test -s "$RUNNER_TEMP/tree-inputs.txt"
+          diff "$RUNNER_TEMP/tree-inputs.txt" "$RUNNER_TEMP/tree-tools.txt"
+          printf 'The full and the reduced inputs install identical trees: %s lines.\n' "$(wc -l < "$RUNNER_TEMP/tree-tools.txt")" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the reduced inputs in this pull request's own cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hosted-release-tools
+          key: hosted-tools-v1-linux-x64-${{ hashFiles('tools/ci/hosted-tools.lock', 'tools/ci/hosted-release.c') }}
+
+      - name: Set the next restore to an item without LLVM's static libraries
+        run: |
+          set -euo pipefail
+          rm -rf -- "$RUNNER_TEMP/hosted-release-tools" "$RUNNER_TEMP/hosted-release-tools.verified" "$RUNNER_TEMP/hosted-offline"
+          printf 'BUSTER_HOSTED_LLVM_LIBRARIES=0\n' >> "$GITHUB_ENV"
+
+      - name: Restore the inputs as such an item does
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ${{ needs.offline-prepare.outputs.artifact-name }}
+
+      # Off a pull request the entry is main's, which may not be seeded yet.
+      - name: Require the action to have chosen the reduced inputs
+        if: github.event_name == 'pull_request'
+        run: test "$BUSTER_HOSTED_RELEASES" = "$RUNNER_TEMP/hosted-release-tools"
+
   # A shard's setup, as hosted-correctness.yml's shards run it, reaching only GitHub's checkout, cache and artifact
   # services. Ubuntu's mirrors, packages.microsoft.com and GitHub's release, raw and package hosts go down before the
   # handoff's restore; github.com and codeload.github.com, which fetch the action's own steps, go down right after it.
