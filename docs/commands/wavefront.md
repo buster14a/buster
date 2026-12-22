@@ -2458,7 +2458,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
   function body changes the visibility of the file-scope declarations that follow it, as in clang. Preamble pool
   snapshots carry the visibility stack in `WfPreScalars`.
 - **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
-- **Fixtures:** `tests/wavefront/pragma/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate.
+- **Fixtures:** `wf_gates --fixture pragma BUSTER_WF_CC [CLANG]` ([suites](#fixture-suites-5992)), run by `wf_gates`' `self` gate.
   - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a
     macro), give clang's `readelf -s` binding, visibility and section kind, and the program linked with `-no-pie`
     prints clang's value.
@@ -2540,7 +2540,7 @@ clang's object or stop the compile with a diagnostic naming them:
   nothing on x86-64 and stay ignored, as does `scalar_storage_order`, which clang ignores; `transparent_union`
   (glibc's `__SOCKADDR_ARG` under `_GNU_SOURCE`) stays ignored too, a union of pointers being passed as one pointer
   either way.
-- **Fixtures:** `tests/wavefront/attributes/check.sh BUSTER_WF_CC [CLANG [BUSTER_LD]]`, run by `wf_gates`' `self` gate:
+- **Fixtures:** `wf_gates --fixture attributes BUSTER_WF_CC [CLANG [BUSTER_LD]]`, run by `wf_gates`' `self` gate:
   `linkage.c`'s weak, visibility and ifunc symbols equal clang's per `readelf -s`, and the program linked `-no-pie`
   with `linkage_main.c` (which overrides the weak definitions and leaves weak references undefined) prints clang's
   values; `sections.c` adds clang's sections (name, type, flags); `alias.c`'s object aliases have clang's symbols and
@@ -2551,6 +2551,16 @@ clang's object or stop the compile with a diagnostic naming them:
   and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class)
   and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.
+
+## Fixture suites (#5992)
+
+`wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
+`tests/wavefront` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`), `diag` (EXTRA: the pairs' report),
+`required` (EXTRA: the driver's level) or `pptok`. They are in C, in `tools/wavefront/wf_gates_fixtures.c`
+([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts each as a process of its own. A suite
+reads symbols and sections from the ELF files itself, takes a crash or a timeout as a failure, never as a refusal, and goes on
+after a failed step, so that one run reports every failure. A one-line unit is an entry in the suite's table there.
+`values`, `driver` and `preamble` are still `check.sh` scripts.
 
 ## C17 fuzzer (`tools/wavefront/wf_fuzz.c`)
 
@@ -2690,7 +2700,7 @@ conditional it opened (`unterminated conditional directive`). Before, such units
 - A guarded, `#pragma once`, replayed or conditional-dispatch header is skipped or replayed only after a full first
   entry, which runs these checks; a header whose guard is predefined is read by the skip, which checks it too.
 
-- **Fixtures**: `tests/wavefront/cond/check.sh BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: 26 malformed
+- **Fixtures**: `wf_gates --fixture cond BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: 26 malformed
   units (each kind above, active, skipped and nested; the repeated `#else` 63, 64, 69 and 99 levels into a skip, at
   and past the 64-bit word; per header: only `#endif`, `#else` or `#elif`, a header left open with an active or a
   skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also in a
@@ -2701,7 +2711,7 @@ conditional it opened (`unterminated conditional directive`). Before, such units
   do `good_skip.c`'s 832 skipped groups, with LF and with CR LF line ends: comments that hold directives, `"/*"`,
   `// /*`, `it's /*` and `'"' /*`, directives behind comments, `/*/` and `*/*`, spliced comment delimiters, literals,
   `//` lines and `#define`s, and a digraph, each behind 0 to 63 bytes of text. `good_long.c`'s 600,000 directives in
-  one comment and 300,000 lines `#/**/define` must compile within 10 s. `check.sh` writes the deep units, `good_skip.c`
+  one comment and 300,000 lines `#/**/define` must compile within 10 s. The suite writes the deep units, `good_skip.c`
   and `good_long.c` (`gen/`) at run time.
 
 ## Required diagnostics (#5564)
@@ -2776,9 +2786,9 @@ Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, n
 `const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
 outside initializers, and argument counts of `f()`/`f(void)` declarations.
 
-- **Fixtures**: `tests/wavefront/diag/required.sh BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' `check.sh` runs
-  after the pairs (`wf_gates`' `self` gate): each `bad` unit
-  (one per rule above) must be refused by clang and by `buster-wf-cc` with its message and no object; each `ok` unit,
+- **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG [LEVEL]]`, which the diagnostic pairs' suite runs
+  after the pairs (`wf_gates`' `self` gate; also with `buster-wf-opt` and `-O2`): each unit with a message
+  (one per rule above) must be refused by clang and by `buster-wf-cc` with that message and no object; each unit without,
   a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
   named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
   values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
@@ -2826,7 +2836,7 @@ after expansion refuses it.
 `wf_pptok` checks the rule as a matrix, 100 spellings in 30 places, so that a class of tokens or a kind of place is
 tested whole. Each cell is a unit of its own, and its answer is the refusal or the value of its `s`.
 
-- **Run:** `tests/wavefront/pptok/check.sh BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
+- **Run:** `wf_gates --fixture pptok BUSTER_WF_CC [CLANG]`, by `wf_gates`' `self` gate. It takes about a second
   on four CPUs: 3,000 compiles by `buster-wf-cc` and none by clang or gcc, whose answers are in `expected.tsv`.
 - **`known.tsv`** lists the cells that are known to be wrong, by issue, with the driver's wrong answer. An unlisted
   wrong cell fails. So does a listed one that is right, since a fix removes its lines, and one that is wrong in another
@@ -2858,7 +2868,7 @@ what each driver promises. A token is the assertion's message (6.7.10p3 requires
 the depfile anyway). `buster-wf-cc` promises `refuse-all`, which also allows no depfile. Both promise `compile` for a
 control: exit 0 with a fresh object and depfile.
 
-- **Run:** `tests/wavefront/diag/check.sh BUSTER_WF_CC [CLANG] [REPORT]`, run by `wf_gates`' `self` gate (report
+- **Run:** `wf_gates --fixture diag BUSTER_WF_CC [CLANG [REPORT]]`, run by `wf_gates`' `self` gate (report
   `self-diag.tsv` in its temporary directory, kept by `--keep-tmp`). It builds `check_pairs.c` and compiles each unit alone, compile-only,
   with `CLANG -std=c17 -pedantic-errors` and with `BUSTER_WF_CC -std=c17`, both with `-MD -MF`. The object and the
   depfile are pre-seeded with a stale marker, so leftovers and outputs that were not rewritten show. Nothing is
