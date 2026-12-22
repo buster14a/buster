@@ -257,6 +257,7 @@ enum WfSysvAbiClass
     WF_SYSV_PAD_SSE = 11,
     WF_SYSV_VEC16 = 12,
     WF_SYSV_X87_PAIR = 13, // long double _Complex: in memory as an argument, in st(0) and st(1) as a return value
+    WF_SYSV_DOUBLE1 = 14,  // a vector of one double: in memory as an argument, in xmm0 as a return value, as clang has it (#6048)
     // One ymm or zmm register, by the type's size, with buster-wf-opt and a target that has it (#5849). A variadic function's
     // unnamed argument is in memory instead.
     WF_SYSV_WIDE = 15,
@@ -339,6 +340,13 @@ static inline uint8_t wf_sysv_merge_eb(uint8_t a, uint8_t b)
     return out;
 }
 
+// A vector of one double. System V's MEMORY class for clang and gcc, unlike every other vector of 8 bytes, also as a
+// member (#6048).
+static inline bool wf_si_is_double1(const WfStructInfo* si)
+{
+    return si->is_vector && si->size == 8u && wf_ty_is_f64(si->vec_elem_ty);
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
 {
@@ -365,7 +373,7 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                     }
                     else if (si0.size == 8u)
                     {
-                        cls = WF_SYSV_SSE;
+                        cls = wf_si_is_double1(&si0) ? WF_SYSV_DOUBLE1 : WF_SYSV_SSE;
                     }
                     else if (si0.size == 0u)
                     {
@@ -537,7 +545,7 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                     else if (nsi.is_vector)
                                     {
                                         const uint32_t nat_al = nsi.size > 0u ? nsi.size : 1u;
-                                        if ((item_off & (nat_al - 1u)) != 0u)
+                                        if ((item_off & (nat_al - 1u)) != 0u || wf_si_is_double1(&nsi))
                                         {
                                             eb[0] = 6u;
                                         }
@@ -736,6 +744,13 @@ static inline __attribute__((always_inline)) uint32_t wf_sysv_struct_class(WfEng
         }
     }
     return result;
+}
+
+// The alignment of an argument in memory whose type TY has the class SCLS. A vector of one double takes the next eightbyte
+// even when its typedef asks for more, as clang and gcc place it (#6048).
+static inline uint32_t wf_sysv_stack_align(WfEngine* eng, uint32_t ty, uint32_t scls)
+{
+    return scls == WF_SYSV_DOUBLE1 ? 8u : wf_type_align(eng, ty);
 }
 
 static inline bool wf_sysv_assign_struct_regs(
@@ -4908,8 +4923,8 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
     const bool is_ld = wf_ty_is_ldouble(arg_ty);
     const bool is_st = ((arg_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) || wf_ty_is_i128(arg_ty) || is_ld;
     const uint32_t sz = wf_type_byte_size(eng, arg_ty);
-    const uint32_t al = wf_type_align(eng, arg_ty);
     const uint32_t scls = is_st ? wf_sysv_struct_class(eng, arg_ty) : 0u;
+    const uint32_t al = wf_sysv_stack_align(eng, arg_ty, scls);
     const uint8_t ap_reg = (dst_reg == WF_REG_R11) ? WF_REG_RCX : dst_reg;
 
     if (is_st)
@@ -4927,7 +4942,10 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
             const uint32_t lbl_done = eng->label_count++;
             const uint32_t ng = wf_sysv_need_gp[scls & 15u];
             const uint32_t nf = wf_sysv_need_fp[scls & 15u];
-            const bool stack_only = (scls == WF_SYSV_NONE || scls == WF_SYSV_MEMORY || scls == WF_SYSV_X87 || scls == WF_SYSV_X87_PAIR || wf_sysv_is_wide(scls));
+            bool stack_only = (scls == WF_SYSV_NONE || scls == WF_SYSV_MEMORY || scls == WF_SYSV_X87 || scls == WF_SYSV_X87_PAIR || scls == WF_SYSV_DOUBLE1);
+#if BUSTER_WF_OPT
+            stack_only = stack_only || wf_sysv_is_wide(scls);
+#endif
             wf_emit_load_lval(eng, ap_val, ap_reg);
             if (!stack_only)
             {
@@ -5274,6 +5292,7 @@ static void wf_emit_sysv_struct_ret_store_warm(WfEngine* eng, uint32_t ret_cls, 
             wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RDX, WF_REG_RBP, ret_slot + 8);
             break;
         case WF_SYSV_SSE:
+        case WF_SYSV_DOUBLE1:
             wf_emit_xmm_mem_cold(eng, true, ret_sz > 4u, 0u, WF_REG_RBP, ret_slot);
             break;
         case WF_SYSV_SSE_SSE:
@@ -7711,7 +7730,7 @@ static void wf_call_full_struct_arg_cold(
         else
         {
             const uint32_t qws = (ssz + 7u) >> 3;
-            const uint32_t al = wf_type_align(eng, aty);
+            const uint32_t al = wf_sysv_stack_align(eng, aty, scls);
             if (al >= 16u)
             {
                 *io_stack_qwords = (*io_stack_qwords + al / 8u - 1u) & ~(al / 8u - 1u);

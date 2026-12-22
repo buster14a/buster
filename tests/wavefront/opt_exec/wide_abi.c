@@ -279,6 +279,35 @@ int MINE(floats)(a, b, c, d, e, f, g, h, x, y) V32 a, b, c, d, e; float f, g, h,
     return a[0] + b[1] + c[2] + d[3] + e[4] + (int)(f + g + h) + (int)(x * 100) + y[7];
 }
 
+// A packed struct is at the next eightbyte on the stack, and not at a multiple of its vector's size: a double comes before it there.
+int THEIRS(packed)(double a, double b, double c, double d, double e, double f, double g, double h, double j, Packed32 v, double k);
+int MINE(packed)(double a, double b, double c, double d, double e, double f, double g, double h, double j, Packed32 v, double k)
+{
+    CHECK(holds(&v, 0, 32, 3));
+    return a + b + c + d + e + f + g + h == 8 && j == 9.5 && k == 7.5;
+}
+
+int THEIRS(packed_unnamed)(int count, ...);
+static void read_packed(int count, va_list list)
+{
+    double sum = 0;
+    for (int i = 0; i < count; i++)
+    {
+        sum += va_arg(list, double);
+    }
+    const Packed32 v = va_arg(list, Packed32);
+    CHECK(sum == count && holds(&v, 0, 32, 4) && va_arg(list, double) == 7.5);
+}
+
+int MINE(packed_unnamed)(int count, ...)
+{
+    va_list list;
+    va_start(list, count);
+    read_packed(count, list);
+    va_end(list);
+    return count;
+}
+
 // The function that ends k's scope runs after the value to return is in its register.
 static void close_scope(int* k)
 {
@@ -317,6 +346,8 @@ int CAT(run_, SIDE)(void)
     const V32 v = { 1, 2, 3, 4, 5, 6, 7, 8 };
     CHECK(THEIRS(decay)((Array32){ { v } }, (V16){ 20 }, (Array32){ { v } }, 5) == 25);
     CHECK(THEIRS(floats)(v, v, v, v, v, 1.0f, 2.0f, 3.0f, 0.25f, v) == 54);
+    CHECK(THEIRS(packed)(1, 1, 1, 1, 1, 1, 1, 1, 9.5, makePacked32(3), 7.5) == 1);
+    CHECK(THEIRS(packed_unnamed)(9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, makePacked32(4), 7.5) == 9);
     const V32 s = THEIRS(scoped)(v);
     CHECK(s[0] == 8 && s[7] == 15);
     const Array32 t = THEIRS(scoped_array)((Array32){ { v } });
