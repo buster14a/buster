@@ -1064,8 +1064,8 @@ static const DaemonTestPair daemon_test_pairs[] = {
     { "references to other constants", "-no-pie", DAEMON_TEST_MERGE, 2, true, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
       { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "0", "a") }, { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("7", "9", "12", "a") } } },
     // Edits after which a fresh link's pool has other places.
-    { "a constant", "-pie", DAEMON_TEST_MERGE, 1, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
-      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "8", "8", "a") } } },
+    { "a constant that no other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "a") } },
+      { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("6", "7", "8", "a") } } },
     { "a letter of 4 bytes", "-pie", DAEMON_TEST_MERGE, 2, false, { { .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "a") }, { .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "b") } },
       { { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("5", "7", "8", "c") }, { .cfa = 24, .more = DAEMON_TEST_CONSTANTS("7", "9", "0", "d") } } },
     { "a string that the other unit has", "-pie", DAEMON_TEST_MERGE, 1, false, { { .texts = { "shared" } }, { .texts = { "shared" } } }, { { .texts = { "shaded" } } } },

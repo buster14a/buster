@@ -743,6 +743,10 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
         snprintf(name, sizeof(name), "entries%s_%u_%s", row->section, row->alignment, kept ? "kept" : "merged");
         const String8 plain = ready ? foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count, true, 42, arena) : (String8){ 0 };
         String8 first = { 0 };
+        ForeignTestPath map;
+        char pool[64];
+        snprintf(map, sizeof(map), "%s/entries%s_%u.map", directory, row->section, row->alignment);
+        snprintf(pool, sizeof(pool), "\n <internal>(%s) ", row->section);
         // On each count of lanes, and last after section GC, which makes the link again.
         for (uint32_t l = 0; ready && l <= BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
         {
@@ -754,8 +758,10 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
             arguments[count] = (char*)"--merge-strings";
             arguments[count + 1] = (char*)"--lanes";
             arguments[count + 2] = lanes;
-            arguments[count + 3] = (char*)"--gc-sections";
-            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + (collected ? 4 : 3), true, 42, arena);
+            arguments[count + 3] = (char*)"-Map";
+            arguments[count + 4] = map;
+            arguments[count + 5] = (char*)"--gc-sections";
+            const String8 merged = foreign_driver_test_invoke(tally, directory, name, "-o", arguments, count + (collected ? 6 : 5), true, 42, arena);
             if (l == 0 || collected)
             {
                 first = merged;
@@ -775,6 +781,8 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
                 const uint64_t bytes = ((distinct - 1) * stride + length + row->alignment - 1) / row->alignment * row->alignment;
                 foreign_test_expect(tally, kept || (data != 0 && all != 0 && all->sh_size > data->sh_size && data->sh_size == bytes), "the pool has each entry once", name);
                 foreign_test_expect(tally, kept || foreign_literals_test_entries_gaps(merged, data, length, stride), "zeros fill the pool from an entry to the next", name);
+                const String8 listed = foreign_test_read(arena, map);
+                foreign_test_expect(tally, listed.pointer != 0 && strstr(listed.pointer, pool) != 0, "the map lists the merged entries", name);
                 const Elf64_Shdr* named = executable_test_section(&before, "tagged");
                 const Elf64_Shdr* still_named = executable_test_section(&image, "tagged");
                 foreign_test_expect(tally, !kept || collected || (named != 0 && still_named != 0 && named->sh_size == still_named->sh_size), "a section with a name of its own is whole", name);
