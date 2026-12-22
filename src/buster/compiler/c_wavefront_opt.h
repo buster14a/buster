@@ -152,6 +152,7 @@ struct WfOptCfg
     uint64_t isa_on;
     uint64_t isa_off;
     uint64_t isa_mask;
+    const char* record_path; // --opt-verify=FILE's, which the driver writes, or NULL
 };
 
 // ---------------------------------------------------------------------------
@@ -524,6 +525,8 @@ struct WfOptCtx
     bool emitting_fallback;
     bool checking; // -O0's lowering runs for its checks alone, and B1 knows builtins that it doesn't
     char fallback_diag[160];
+    // The driver's, or NULL: called for each function that takes -O0's code. WHY is NULL when --bisect-fn left it out.
+    void (*fell_back)(const char* name, uint32_t length, const char* why);
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     void* b1_sink;
 #endif
