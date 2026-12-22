@@ -98,29 +98,39 @@ static uint32_t wf_oc_split(void)
     return runs;
 }
 
-// Adds DIR's C files but asm_ident.c, those with a NAME_main.c beside them if HARNESS. Returns how many.
-static uint32_t wf_oc_add_dir(const char* dir, enum WfOcGroup group, uint32_t modes, bool harness)
+// Whether NAME, a C file of tests/wavefront/values, is not a unit for this gate: a harness, which clang compiles, a part
+// that unity.c includes, or asm_ident.c, which has a group of its own.
+static bool wf_oc_is_no_unit(const char* name)
+{
+    static const char* const parts[4] = { "unity_a.c", "unity_b.c", "unity_c.c", "asm_ident.c" };
+    const size_t n = strlen(name);
+    bool found = n > 7u && strcmp(name + n - 7u, "_main.c") == 0;
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        found = found || strcmp(name, parts[i]) == 0;
+    }
+    return found;
+}
+
+// Adds DIR's C files. Of the value fixtures' directory, those that are units.
+static void wf_oc_add_dir(const char* dir, enum WfOcGroup group, uint32_t modes)
 {
     DIR* const d = opendir(dir);
     const struct dirent* de = NULL;
-    uint32_t count = 0u;
     while (d != NULL && (de = readdir(d)) != NULL)
     {
         const size_t n = strlen(de->d_name);
-        char path[PATH_MAX + 256], other[PATH_MAX + 256];
+        char path[PATH_MAX + 256];
         snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
-        snprintf(other, sizeof(other), "%s/%.*s_main.c", dir, (int)(n > 2u ? n - 2u : 0u), de->d_name);
-        if (n > 2u && strcmp(de->d_name + n - 2u, ".c") == 0 && strcmp(de->d_name, "asm_ident.c") != 0 && (!harness || wf_path_exists(other)))
+        if (n > 2u && strcmp(de->d_name + n - 2u, ".c") == 0 && (group != WF_OC_VALUES || !wf_oc_is_no_unit(de->d_name)))
         {
             wf_oc_add(path, group, modes);
-            count += 1u;
         }
     }
     if (d != NULL)
     {
         closedir(d);
     }
-    return count;
 }
 
 static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
@@ -139,7 +149,7 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     char* av[96];
     uint32_t k = 0u;
     wf_oc_dir(pool, r->mode, u->group, dir);
-    snprintf(log, sizeof(log), "%s/objcheck.log", cfg->tmp_dir); // in the worker's own directory
+    snprintf(log, sizeof(log), "%s/objcheck.log", cfg->tmp_dir); // the worker's own: wf_opt_pool_run gives it another tmp_dir
     av[k++] = (char*)(r->mode == 0u ? cfg->wf_cc_bin : r->mode == 1u ? cfg->wf_opt_cc_bin : cfg->clang_bin);
     av[k++] = "-w";
     av[k++] = "-c";
@@ -242,33 +252,149 @@ static bool wf_oc_wait(pid_t pid, const char* what, const char* log)
     return ok;
 }
 
+// How many units of GROUP there are by the name NAME, or in all if it is NULL.
+static uint32_t wf_oc_units_of(enum WfOcGroup group, const char* name)
+{
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < wf_oc_count; i += 1u)
+    {
+        const char* const slash = strrchr(wf_oc_units[i].source, '/');
+        count += wf_oc_units[i].group == group && (name == NULL || strcmp(slash + 1, name) == 0) ? 1u : 0u;
+    }
+    return count;
+}
+
+// Whether the units are the whole inventory, each once: the pinned corpora's counts, and every value fixture that
+// tests/wavefront/values/check.sh lists in its `units`. A file of that directory that isn't a unit is one of
+// wf_oc_is_no_unit's. WHY says what is wrong.
+static bool wf_oc_reconcile(const WfGateCfg* cfg, char why[256])
+{
+    // Lua's 33 units of its link and luac.c; musl's are wf_collect_musl_files', by name.
+    static const uint32_t pinned[WF_OC_GROUPS] = {
+        [WF_OC_SHAPES] = 1u, [WF_OC_STRICT] = 1u, [WF_OC_CTEST] = 220u, [WF_OC_LUA] = 34u, [WF_OC_SQLITE] = 1u, [WF_OC_MUSL] = 1336u, [WF_OC_RAD] = 1u,
+    };
+    why[0] = '\0';
+    for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
+    {
+        const uint32_t have = wf_oc_units_of((enum WfOcGroup)g, NULL);
+        if (g != WF_OC_VALUES && have != pinned[g])
+        {
+            snprintf(why, 256u, "%s has %u units and not %u", wf_oc_groups[g], have, pinned[g]);
+        }
+    }
+    // Two units of one name would have one object.
+    for (uint32_t i = 0u; i < wf_oc_count; i += 1u)
+    {
+        const char* const name = strrchr(wf_oc_units[i].source, '/') + 1;
+        if (wf_oc_units_of(wf_oc_units[i].group, name) != 1u)
+        {
+            snprintf(why, 256u, "%s has %.100s more than once", wf_oc_groups[wf_oc_units[i].group], name);
+        }
+    }
+    char path[PATH_MAX + 64], line[256];
+    snprintf(path, sizeof(path), "%s/tests/wavefront/values/check.sh", cfg->repo);
+    FILE* const fp = fopen(path, "r");
+    bool inside = false;
+    uint32_t listed = 0u;
+    while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+    {
+        line[strcspn(line, "\n")] = '\0';
+        if (inside && line[0] != '"')
+        {
+            // NAME_crlf is NAME with other line ends, which check.sh makes.
+            const size_t n = strlen(line);
+            const size_t stem = n > 5u && strcmp(line + n - 5u, "_crlf") == 0 ? n - 5u : n;
+            char name[300];
+            snprintf(name, sizeof(name), "%.*s.c", (int)stem, line);
+            const enum WfOcGroup group = strcmp(name, "asm_ident.c") == 0 ? WF_OC_STRICT : WF_OC_VALUES;
+            listed += 1u;
+            if (wf_oc_units_of(group, name) != 1u)
+            {
+                snprintf(why, 256u, "check.sh lists the value fixture %.100s, which isn't here", name);
+            }
+        }
+        inside = strcmp(line, "units=\"") == 0 || (inside && line[0] != '"');
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    if (listed == 0u)
+    {
+        snprintf(why, 256u, "check.sh lists no value fixtures");
+    }
+    return why[0] == '\0';
+}
+
+// Whether wf_oc_reconcile misses a unit: the first one of each group is taken away in turn, for the value fixtures
+// dense.c, which check.sh lists, and a second one of a name is added.
+static bool wf_oc_reconcile_control(const WfGateCfg* cfg)
+{
+    char why[256];
+    bool ok = true;
+    for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
+    {
+        uint32_t i = 0u;
+        while (i < wf_oc_count && (wf_oc_units[i].group != (enum WfOcGroup)g || (g == WF_OC_VALUES && strstr(wf_oc_units[i].source, "/dense.c") == NULL)))
+        {
+            i += 1u;
+        }
+        const uint32_t last = wf_oc_count - 1u;
+        const WfOcUnit gone = wf_oc_units[i];
+        wf_oc_units[i] = wf_oc_units[last];
+        wf_oc_count = last;
+        if (wf_oc_reconcile(cfg, why))
+        {
+            fprintf(stderr, "[objcheck] FAIL: the inventory doesn't miss %s\n", gone.source);
+            ok = false;
+        }
+        wf_oc_count = last + 1u;
+        wf_oc_units[i] = gone;
+    }
+    const WfOcUnit twice = wf_oc_units[0];
+    wf_oc_units[0] = wf_oc_units[1];
+    if (wf_oc_reconcile(cfg, why))
+    {
+        fprintf(stderr, "[objcheck] FAIL: the inventory accepts a unit twice\n");
+        ok = false;
+    }
+    wf_oc_units[0] = twice;
+    return ok;
+}
+
 // Adds every group's units, the largest first, so that no worker ends with one of them.
 static bool wf_oc_collect(const WfGateCfg* cfg)
 {
-    char path[PATH_MAX + 64];
+    char path[PATH_MAX + 64], why[256];
     char* musl[2048];
     wf_oc_count = 0u;
     wf_oc_add("../src/raddbg/raddbg_main.c", WF_OC_RAD, 3u);
     snprintf(path, sizeof(path), "%s/sqlite/sqlite3.c", cfg->corpus);
     wf_oc_add(path, WF_OC_SQLITE, 3u);
     snprintf(path, sizeof(path), "%s/tests/wavefront/objcheck", cfg->repo);
-    bool ok = wf_oc_add_dir(path, WF_OC_SHAPES, 7u, false) == 1u;
+    wf_oc_add_dir(path, WF_OC_SHAPES, 7u);
     snprintf(path, sizeof(path), "%s/tests/wavefront/values", cfg->repo);
-    ok = wf_oc_add_dir(path, WF_OC_VALUES, 3u, true) >= 100u && ok;
+    wf_oc_add_dir(path, WF_OC_VALUES, 3u);
     snprintf(path, sizeof(path), "%s/tests/wavefront/values/asm_ident.c", cfg->repo);
     wf_oc_add(path, WF_OC_STRICT, 3u);
-    ok = wf_oc_add_dir(cfg->ctest, WF_OC_CTEST, 7u, false) >= 220u && ok;
-    ok = wf_oc_add_dir(cfg->lua_src, WF_OC_LUA, 7u, false) >= 33u && ok;
+    wf_oc_add_dir(cfg->ctest, WF_OC_CTEST, 7u);
+    wf_oc_add_dir(cfg->lua_src, WF_OC_LUA, 7u);
     const uint32_t count = wf_collect_musl_files(cfg->corpus, musl, 2048u);
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         wf_oc_add(musl[i], WF_OC_MUSL, 3u);
         free(musl[i]);
     }
-    ok = count >= 1300u && ok && wf_oc_count < BUSTER_WF_OC_UNITS;
+    bool ok = wf_oc_reconcile(cfg, why);
     if (!ok)
     {
-        fprintf(stderr, "[objcheck] FAIL: some units are missing, or there are too many: %u\n", wf_oc_count);
+        fprintf(stderr, "[objcheck] FAIL: the inventory: %s\n", why);
+    }
+    ok = ok && wf_oc_reconcile_control(cfg);
+    if (ok)
+    {
+        printf("  [objcheck] inventory: %u units, %u of them value fixtures; one missing in any group, or there twice, is rejected PASS\n", wf_oc_count,
+               wf_oc_units_of(WF_OC_VALUES, NULL) + 1u);
     }
     return ok;
 }

@@ -1671,9 +1671,11 @@ The first failure is an object's verdict. In the order they are checked:
   other rule and is counted with the reason (`fallbacks`). Functions in other sections than `.text` are too.
 
 **The gate.** `wf_gates --only objcheck` compiles SQLite, Lua, musl, c-testsuite, RAD's `raddbg_main.c` and the value
-fixtures with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,717 objects and
-12,000 functions a path. What doesn't pass must be `tests/wavefront/objcheck/expected.tsv`'s lines, each with its rule,
-function and reason: another failure fails the gate, and so does a line that no longer happens. It took 12 s in a 4-CPU
+fixtures with `buster-wf-cc` and with `buster-wf-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,736 objects and
+12,300 functions a path. The inventory is exact (`wf_oc_reconcile`): the pinned corpora's counts, and every C file of
+`tests/wavefront/values` but the harnesses and `unity.c`'s three parts, each fixture that its `check.sh` lists among them.
+The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `tests/wavefront/objcheck/expected.tsv`'s lines, each with its rule,
+function and reason: another failure fails the gate, and so does a line that no longer happens. It took 13 s in a 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
 
 **Faults.** `--faults` seeds 39 faults, at least one for each rule, at up to four places each in the bytes of an object
