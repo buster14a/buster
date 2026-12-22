@@ -692,6 +692,81 @@ static bool b1_run_op_families(bool dump_ir)
             "ok=1\n",
         },
         {
+            "float_literals",
+            "#include <stdio.h>\n"
+            "static float half(void) { return 0.5f; }\n"
+            "static double times(double a, float b) { return a * b; }\n"
+            "int main(void) {\n"
+            "    float f = 2.5f, z = 0.0f, big = 1e30f;\n"
+            "    static float s = 1.25f;\n"
+            "    f += 0.25f;\n"
+            "    printf(\"%g %g %g %g %g %g %d\\n\", f, half(), times(2.0, 1.5f), s, z, big / 1e30f, f > 2.5f);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "2.75 0.5 3 1.25 0 1 1\n",
+        },
+        {
+            "static_local_initializers",
+            "#include <stdio.h>\n"
+            "struct In { short x, y; };\n"
+            "struct P { int a; const char *s; struct In in[2]; double d; };\n"
+            "static int glob = 42;\n"
+            "int gg[4] = { 1, 2, 3, 4 };\n"
+            "static int inc(int x) { return x + 1; }\n"
+            "static int twice(int x) { return x * 2; }\n"
+            "static int row(int i) {\n"
+            "    static const unsigned char tab[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+            "    static const unsigned char log_2[64] = {\n"
+            "        0,1,2,2,3,3,3,3,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,5,\n"
+            "        6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,7\n"
+            "    };\n"
+            "    static struct P ps[] = { { 1, \"one\", { { 1, 2 }, { 3, 4 } }, 1.5 }, { .a = 2, .s = \"two\", .in[1].y = 9, .d = -2.5 } };\n"
+            "    static int (*const fs[])(int) = { inc, twice, inc };\n"
+            "    static int self = 7;\n"
+            "    static int *to_self = &self;\n"
+            "    static void *me = &me;\n"
+            "    static int *into = &gg[2], *to_glob = &glob;\n"
+            "    static const float fa[3] = { 1.5f, -0.5f, 3 };\n"
+            "    static const char str[8] = \"hey\";\n"
+            "    static char open_str[] = \"unsized\";\n"
+            "    static const char *const names[] = { \"a\", \"bb\", \"ccc\" };\n"
+            "    int loc[5];\n"
+            "    static unsigned n = sizeof(loc) / sizeof(loc[0]);\n"
+            "    static long range[6] = { [1 ... 3] = 5, 9 };\n"
+            "    static int calls;\n"
+            "    { static int inner = 3; static int *p = &inner; calls += *p; }\n"
+            "    printf(\"%d %d %d %d %d %s %d %d %g %s %d %g\\n\", tab[1][i], log_2[31], log_2[32], log_2[63], ps[0].a, ps[0].s, ps[0].in[1].x,\n"
+            "           ps[0].in[1].y, ps[0].d, ps[1].s, ps[1].in[1].y, ps[1].d);\n"
+            "    printf(\"%d %d %d %d %d %g %g %s %s %d %s %u %ld %ld %d\\n\", fs[i](10), *to_self, me == (void *)&me, *into, *to_glob, fa[1], fa[2],\n"
+            "           str, open_str, (int)sizeof open_str, names[i], n, range[3], range[4], calls);\n"
+            "    return calls;\n"
+            "}\n"
+            "int main(void) { row(0); return row(1) - 6; }\n",
+            0,
+            "4 5 6 7 1 one 3 4 1.5 two 9 -2.5\n"
+            "11 7 1 3 42 -0.5 3 hey unsized 8 a 5 5 9 3\n"
+            "5 5 6 7 1 one 3 4 1.5 two 9 -2.5\n"
+            "20 7 1 3 42 -0.5 3 hey unsized 8 bb 5 5 9 6\n",
+        },
+        {
+            // The same for objects with thread storage duration (#5922): addresses of objects and functions, with offsets.
+            "static_tls_initializers",
+            "#include <stdio.h>\n"
+            "int g = 5, gg[4] = { 1, 2, 3, 4 };\n"
+            "static int nine(void) { return 9; }\n"
+            "int main(void) {\n"
+            "    static _Thread_local int *t[4] = { 0, &g, &gg[2], gg + 3 };\n"
+            "    static _Thread_local struct { int (*fn)(void); const char *s; } r[2] = { { nine, \"ab\" }, { .s = \"cd\" + 1 } };\n"
+            "    static _Thread_local int n = 3;\n"
+            "    n += 1;\n"
+            "    printf(\"%d %d %d %d %d %s %d %s %d\\n\", t[0] == 0, t[1] == &g, *t[1], *t[2], *t[3], r[0].s, r[0].fn(), r[1].s, n);\n"
+            "    return r[1].fn != 0;\n"
+            "}\n",
+            0,
+            "1 1 5 3 4 ab 9 d 4\n",
+        },
+        {
             // Relocations of .tdata objects belong to them, not to the .data objects at the same offsets (#5850).
             "tls_addr",
             "#include <stdio.h>\n"
