@@ -690,9 +690,9 @@ static void wf_encode_flush(WfEngine* eng)
         {
             wf_census_drain_mops_cold(eng);
         }
-        if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_mop_sink != NULL))
+        if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
         {
-            eng->census->cfg_mop_sink(eng->census->cfg_mop_sink_ctx, eng->mops, total);
+            eng->census->mop_sink(eng, BUSTER_WF_MOP_SINK_BATCH, 0u, total);
         }
 #endif
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
@@ -1419,6 +1419,12 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
             eng->data_relocs[lf.data_reloc_idx].addend = (int32_t)labels[lf.label_id];
         }
     }
+#if BUSTER_WF_ENABLE_TRACE
+    if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
+    {
+        eng->census->mop_sink(eng, BUSTER_WF_MOP_SINK_TILE, 0u, 0u);
+    }
+#endif
 #if BUSTER_WF_CHECK_LABELS
     memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t));
 #endif

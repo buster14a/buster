@@ -37,7 +37,7 @@ build of the engine with its own `main`, so each runs alone, as `check-call-grap
 build replaces `wf_lower_local_decl_loop_cold` with iterative `wf_sink_local_decl` and therefore lists the
 pre-existing `#5443` floating-point initializer component separately from the `wf_eval_expr`-anchored component (the
 static compound-literal component went with #5443's explicit initializer stack), and `--no-allowlist`
-for `wf_opt_b2_test.ll` (#5523 B2 SoA Sweep 2 & 3 kernels), `wf_opt_enc_wide_test.ll` (#5525 wide-EVEX 16B-lane encoder parity fixture, zero cycles allowed), and `wf_opt_corpus_test.ll` (#5525 Opt-10.1 frozen corpus verifier, zero cycles allowed). It captures `buster-ld`'s unit,
+for `wf_opt_b2_test.ll` (#5523 B2 SoA Sweep 2 & 3 kernels), `wf_opt_enc_wide_test.ll` (#5525 wide-EVEX 16B-lane encoder parity fixture, zero cycles allowed), and `wf_opt_corpus_test.ll` (#5525 encoder corpus checker, zero cycles allowed). It captures `buster-ld`'s unit,
 `src/buster/compiler/buster_ld.c`, into `call-graph/buster-ld/` and checks it
 alone too, against the compiler's allowlist, whose cycles are all the
 linker's (#5465).

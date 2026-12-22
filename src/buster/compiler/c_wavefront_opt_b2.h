@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B2 bake-off shared formats (#5520, #5523 Opt-2.3):
 //   - Virtual Zen 5 machine op (WfOptMop, 32 B AoS & SoA columns) for K-Match.
-//   - Physical allocated machine op (WfOptPhysMop, 16 B) + WFMOP1 binary dump for #5525 B4.
+//   - Physical allocated machine op (WfOptPhysMop, 16 B) + WFMOP1 binary dump.
 //   - Cold allocation certificate side-record (WfOptPhysCert, 16 B) for independent verification.
 //   - Native SoA IR container (WfOptSoAModule / WfOptSoAFunc, 64 B padded columns) for Arm B.
 //   - Shared K-LiveDCE / K-Match / K-RA output container & loop-depth-weighted quality stats.
@@ -806,7 +806,7 @@ static inline uint32_t wf_b2_ir_std_op_count(uint8_t op)
 }
 
 // ---------------------------------------------------------------------------
-// 7. WFMOP1 Binary Dump Header for #5525 (Opt-10 / B4 Machine Encoder Bake-Off)
+// 7. WFMOP1 Binary Dump Header (the allocator's output; tools/wavefront/wf_opt_finalize.c makes #5525's encoder input)
 // ---------------------------------------------------------------------------
 
 typedef struct WfOptMopBinHdr WfOptMopBinHdr;

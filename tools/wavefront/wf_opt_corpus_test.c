@@ -1,1441 +1,792 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront optimizing path Opt-10.1 frozen replayable corpus & verification harness (#5520, #5525):
-//   - Part 1: real -O0 scalar WFO0 mop stream from frozen sqlite3.c, frozen SHA-256 and semantic object digest.
-//   - Part 2: B2 scalar-allocated WFMOP1 dumps for sqlite3.c, lvm.c and raddbg_main.c, frozen SHA-256/statistics,
-//     CRC32C/schema/block/branch-target validation and real branch-distance accounting (#5523 handoff, reused #5650).
-//   - Part 3: #5650's WFEVEX1 synthetic wide-EVEX/T1-T5 fixture and its LLVM MC parity object, read through the
-//     existing #5650 codec and checked by the independent llvm-objdump + llvm-readobj -r semantic checker.
-// Self-test synthesizes failing controls and imm8/imm32, rel8/rel32 equivalence pairs so the checker is tested
-// without external corpora; corpus modes pin the frozen digests and report counts.
+// The encoder corpus's checks (#5525 Opt-10.1), for bake-off B4's encoder arms and the wavefront gates:
+//   --verify-enc FILE.wfenc [-o REF.o]  prints a WFENC1 stream as assembly, assembles it with clang, which writes B4's
+//                                       reference object, and checks the object against the stream: each function's
+//                                       instructions, and what every branch, call, symbol and jump table entry refers to
+//   --compare REF CAND                  whether an arm's object holds the reference's code, however it is encoded; REF may
+//                                       be assembly (.s), which clang assembles first
+//   --decode FILE.o                     whether the checker reads the object, down to every reference
+//   --self-test                         pairs of functions that differ in encoding alone, or in what they do
+// wf_opt_objsem.c reads the objects, and docs/commands/wavefront.md has the whole corpus.
 #define _GNU_SOURCE
+#include "wf_opt_objsem.c"
 
-#include <dirent.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include <buster/compiler/c_wavefront_opt_corpus.h>
-#include <buster/compiler/c_wavefront_opt_corpus.c>
-#include <buster/compiler/c_wavefront_opt_b2.h>
-#include <buster/compiler/c_wavefront_opt_enc_wide.c>
-
-// ---------------------------------------------------------------------------
-// Frozen corpus manifest (pinned at base a30fafe5e, 2026-12-21)
-// ---------------------------------------------------------------------------
-
-#define BUSTER_WF_CT_SQLITE_SRC_SHA256 "0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d"
-#define BUSTER_WF_CT_PART1_WFO0_SHA256 "8c338bad2d347b6c292d4e5d392695864c2593fef7cc5a19fe54a043389455d7"
-#define BUSTER_WF_CT_PART1_OBJ_SHA256 "6db9ff945c92e94956f4004ecea408b32eddbf9aa6301cfe01005e51f289137a"
-#define BUSTER_WF_CT_PART1_SEM_DIGEST "f39a709edf3d3f50d7e1e693e348916138192c5ebe0b7c4b04371f4305c629b5"
-#define BUSTER_WF_CT_PART1_MOPS 295651u
-#define BUSTER_WF_CT_PART1_SYMS 2824u
-#define BUSTER_WF_CT_PART1_RELOCS 3983u
-#define BUSTER_WF_CT_PART1_TEXT_BYTES 1115504u
-#define BUSTER_WF_CT_PART1_OBJ_INSNS 265055u
-#define BUSTER_WF_CT_PART1_OBJ_BRANCHES 40540u
-
-#define BUSTER_WF_CT_PART3_FIXTURE_SHA256 "8868b05f4eb63a6b3261ab207f153d120101b0ca2b849c0ee00cc4851be9b6a8"
-#define BUSTER_WF_CT_PART3_TEXT_BYTES 5135u
-#define BUSTER_WF_CT_PART3_INSNS 629u
-#define BUSTER_WF_CT_PART3_RELOCS 14u
-#define BUSTER_WF_CT_PART3_SEM_DIGEST "8b23c054cea1807bf5e9fbcb03c1fc2ce27dffaf883454d1706f094dc68468a4"
-
-typedef struct WfCtPart2Expect WfCtPart2Expect;
-struct WfCtPart2Expect
+typedef struct WfCtTools WfCtTools;
+struct WfCtTools
 {
-    const char* kind;
-    const char* sha256;
-    const char* required_fn;
-    uint32_t funcs;
-    uint32_t syms;
-    uint32_t str_used;
-    uint32_t blocks;
-    uint32_t pmops;
-    uint32_t edge_mops;
-    uint32_t size;
-};
-
-static const WfCtPart2Expect wf_ct_part2_expect[] = {
-    { "sqlite3", "715bab10adf0ea0d9d27b8b9785dc1d63a0312309c0cf854ae98c0a46f93ca25", "sqlite3VdbeExec", 2544u, 4260u,
-      66241u, 42113u, 235045u, 17251u, 5361713u },
-    { "lvm", "9dd1edbdebf2589fdc97d959ceb2b2048fa00671a00940571747d90032dbe6d6", "luaV_execute", 32u, 116u, 1358u,
-      1413u, 12606u, 866u, 257578u },
-    { "raddbg", "1b46498290127aafeda78fd98eb0bd51026b39bb92714cadfe5539a4688813ee", "", 3361u, 24372u, 355277u,
-      88349u, 745314u, 33381u, 16133781u },
+    const char* clang;
+    char objdump[4096];
+    char readobj[4096];
 };
 
 // ---------------------------------------------------------------------------
-// Common helpers
+// WFENC1 as assembly
 // ---------------------------------------------------------------------------
 
-static bool wf_ct_write_text(const char* path, const char* text)
+typedef struct WfCtOpInfo WfCtOpInfo;
+struct WfCtOpInfo
 {
-    bool ok = false;
-    FILE* const fp = fopen(path, "wb");
-    if (fp != NULL)
-    {
-        const size_t len = strlen(text);
-        const bool wr = fwrite(text, 1u, len, fp) == len;
-        const bool fl = ferror(fp) == 0;
-        ok = fclose(fp) == 0 && wr && fl;
-    }
-    return ok;
-}
-
-static bool wf_ct_copy_file(const char* src, const char* dst)
-{
-    bool ok = false;
-    size_t len = 0u;
-    uint8_t* const data = wf_corpus_read_file(src, &len);
-    if (data != NULL)
-    {
-        FILE* const fp = fopen(dst, "wb");
-        if (fp != NULL)
-        {
-            const bool wr = len == 0u || fwrite(data, 1u, len, fp) == len;
-            const bool fl = ferror(fp) == 0;
-            ok = fclose(fp) == 0 && wr && fl;
-        }
-        free(data);
-    }
-    return ok;
-}
-
-static bool wf_ct_patch_byte(const char* src, const char* dst, uint64_t offset, uint8_t value)
-{
-    bool ok = false;
-    size_t len = 0u;
-    uint8_t* const data = wf_corpus_read_file(src, &len);
-    if (data != NULL && offset < len)
-    {
-        data[offset] = value;
-        FILE* const fp = fopen(dst, "wb");
-        if (fp != NULL)
-        {
-            const bool wr = fwrite(data, 1u, len, fp) == len;
-            const bool fl = ferror(fp) == 0;
-            ok = fclose(fp) == 0 && wr && fl;
-        }
-        free(data);
-    }
-    return ok;
-}
-
-static void wf_ct_cleanup_dir(const char* dir)
-{
-    DIR* const d = opendir(dir);
-    if (d != NULL)
-    {
-        struct dirent* de = NULL;
-        while ((de = readdir(d)) != NULL)
-        {
-            if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0)
-            {
-                char path[PATH_MAX];
-                snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
-                (void)unlink(path);
-            }
-        }
-        closedir(d);
-        (void)rmdir(dir);
-    }
-}
-
-static bool wf_ct_log_has(const char* log, const char* needle)
-{
-    bool found = false;
-    size_t len = 0u;
-    uint8_t* const data = wf_corpus_read_file(log, &len);
-    if (data != NULL)
-    {
-        found = strstr((const char*)data, needle) != NULL;
-        free(data);
-    }
-    return found;
-}
-
-static bool wf_ct_run(char* const argv[], const char* log, char* err, size_t err_cap)
-{
-    const int rc = wf_corpus_run_cmd(argv, log);
-    const bool ok = rc == 0;
-    if (!ok)
-    {
-        snprintf(err, err_cap, "command '%s' failed with status %d (log %.300s)", argv[0], rc, log);
-    }
-    return ok;
-}
-
-static bool wf_ct_tool_or_fail(const char* what, const char* path, char* err, size_t err_cap)
-{
-    const bool ok = path != NULL && path[0] != '\0';
-    if (!ok)
-    {
-        snprintf(err, err_cap, "required external tool %s was not found", what);
-    }
-    return ok;
-}
-
-// ---------------------------------------------------------------------------
-// Part 2: WFMOP1 schema, CRC32C, branch-target and branch-distance validation
-// ---------------------------------------------------------------------------
-
-typedef struct WfCtWfmopStats WfCtWfmopStats;
-struct WfCtWfmopStats
-{
-    uint32_t funcs;
-    uint32_t syms;
-    uint32_t str_used;
-    uint32_t blocks;
-    uint32_t pmops;
-    uint32_t edge_mops;
-    uint32_t branches;
-    uint32_t backward_branches;
-    uint32_t rel8_candidates;
-    uint32_t direct_calls;
-    uint64_t max_branch_pmops;
-    uint64_t total_branch_pmops;
+    const char* text;
+    uint8_t form;
+    char reg;
+    char rm;
 };
 
-static bool wf_ct_reg_valid(uint8_t r)
-{
-    return r == BUSTER_WF_B2_REG_NONE || r < BUSTER_WF_B2_PHYS_REG_COUNT;
-}
-
-static bool wf_ct_range(uint64_t off, uint64_t size, uint64_t total)
-{
-    return off <= total && size <= total - off;
-}
-
-static uint32_t wf_ct_rd_u32(const uint8_t* p, uint64_t index)
-{
-    uint32_t v = 0u;
-    memcpy(&v, p + index * 4u, sizeof(v));
-    return v;
-}
-
-static uint32_t wf_ct_rd_u32_raw(const uint8_t* p)
-{
-    uint32_t v = 0u;
-    memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-static bool wf_ct_verify_wfmop(const char* path, const WfCtPart2Expect* expect, WfCtWfmopStats* out, char* err,
-                               size_t err_cap)
-{
-    bool ok = false;
-    memset(out, 0, sizeof(*out));
-    size_t len = 0u;
-    uint8_t* const buf = wf_corpus_read_file(path, &len);
-    if (buf == NULL || len < sizeof(WfOptMopBinHdr))
-    {
-        snprintf(err, err_cap, "cannot read WFMOP1 '%s'", path);
-    }
-    else if (memcmp(buf, "WFMOMOP1", 8u) != 0)
-    {
-        snprintf(err, err_cap, "bad WFMOP1 magic in '%s'", path);
-    }
-    else
-    {
-        WfOptMopBinHdr hdr;
-        memcpy(&hdr, buf, sizeof(hdr));
-        if (hdr.version != BUSTER_WF_MOP_BIN_VERSION)
-        {
-            snprintf(err, err_cap, "bad WFMOP1 version %u", hdr.version);
-        }
-        else if (hdr.crc32c != wf_corpus_crc32c(buf + sizeof(hdr), len - sizeof(hdr)))
-        {
-            snprintf(err, err_cap, "WFMOP1 CRC32C mismatch in '%s' (header %08x)", path, hdr.crc32c);
-        }
-        else if (expect != NULL && (hdr.func_count != expect->funcs || hdr.sym_count != expect->syms ||
-                                    hdr.str_used != expect->str_used || hdr.total_blocks != expect->blocks ||
-                                    hdr.total_pmops != expect->pmops || hdr.total_edge_mops != expect->edge_mops))
-        {
-            snprintf(err, err_cap, "WFMOP1 header stats differ from frozen %s manifest", expect->kind);
-        }
-        else
-        {
-            const uint64_t sym_bytes = (uint64_t)hdr.sym_count * sizeof(WfOptSymbol);
-            const uint64_t str_bytes = hdr.str_used;
-            uint64_t off = sizeof(WfOptMopBinHdr) + sym_bytes + str_bytes;
-            bool schema_ok = wf_ct_range(sizeof(WfOptMopBinHdr), sym_bytes + str_bytes, len);
-            if (schema_ok)
-            {
-                const WfOptSymbol* const syms = (const WfOptSymbol*)(const void*)(buf + sizeof(WfOptMopBinHdr));
-                const char* const str = (const char*)(const void*)(buf + sizeof(WfOptMopBinHdr) + sym_bytes);
-                for (uint32_t si = 0u; si < hdr.sym_count && schema_ok; si += 1u)
-                {
-                    schema_ok = (uint64_t)syms[si].name_off + syms[si].name_len <= str_bytes;
-                }
-                bool required_seen = expect == NULL || expect->required_fn[0] == '\0';
-                uint64_t tot_blocks = 0u;
-                uint64_t tot_pmops = 0u;
-                uint64_t tot_edge = 0u;
-                for (uint32_t fi = 0u; fi < hdr.func_count && schema_ok; fi += 1u)
-                {
-                    if (!wf_ct_range(off, sizeof(WfOptMopBinFuncHdr), len))
-                    {
-                        schema_ok = false;
-                        break;
-                    }
-                    WfOptMopBinFuncHdr fh;
-                    memcpy(&fh, buf + off, sizeof(fh));
-                    off += sizeof(fh);
-                    if (fh.sym_id >= hdr.sym_count)
-                    {
-                        snprintf(err, err_cap, "WFMOP1 function %u has out-of-range sym_id", fi);
-                        schema_ok = false;
-                        break;
-                    }
-                    if (expect != NULL && expect->required_fn[0] != '\0')
-                    {
-                        const WfOptSymbol* const fs = &syms[fh.sym_id];
-                        if (fs->name_len == strlen(expect->required_fn) &&
-                            memcmp(str + fs->name_off, expect->required_fn, fs->name_len) == 0)
-                        {
-                            required_seen = true;
-                        }
-                    }
-                    const uint64_t nb = fh.block_count;
-                    const uint64_t ns = fh.succ_count;
-                    const uint64_t np = fh.pmop_count;
-                    const uint64_t ne = fh.edge_mop_count;
-                    const uint64_t bytes_arrays = (nb * 2u + ns * 3u) * 4u + (np + ne) * sizeof(WfOptPhysMop);
-                    if (nb == 0u || nb > (UINT32_MAX / 2u) || ns > UINT32_MAX / 2u || np > UINT32_MAX ||
-                        ne > UINT32_MAX || !wf_ct_range(off, bytes_arrays, len))
-                    {
-                        snprintf(err, err_cap, "WFMOP1 function %u arrays exceed file bounds", fi);
-                        schema_ok = false;
-                        break;
-                    }
-                    const uint8_t* p = buf + off;
-                    const uint8_t* const bb_off_bytes = p;
-                    p += nb * 4u;
-                    const uint8_t* const bb_cnt_bytes = p;
-                    p += nb * 4u;
-                    const uint8_t* const succs_bytes = p;
-                    p += ns * 4u;
-                    const uint8_t* const edge_off_bytes = p;
-                    p += ns * 4u;
-                    const uint8_t* const edge_cnt_bytes = p;
-                    p += ns * 4u;
-                    const uint8_t* const pmop_bytes = p;
-                    p += np * sizeof(WfOptPhysMop);
-                    const uint8_t* const edge_bytes = p;
-                    off += bytes_arrays;
-                    uint64_t bb_sum = 0u;
-                    for (uint32_t b = 0u; b < fh.block_count && schema_ok; b += 1u)
-                    {
-                        const uint32_t bo = wf_ct_rd_u32(bb_off_bytes, b);
-                        const uint32_t bc = wf_ct_rd_u32(bb_cnt_bytes, b);
-                        if (bo > fh.pmop_count || bc > fh.pmop_count - bo)
-                        {
-                            snprintf(err, err_cap, "WFMOP1 function %u block %u pmop slice out of range", fi, b);
-                            schema_ok = false;
-                        }
-                        else
-                        {
-                            bb_sum += bc;
-                        }
-                    }
-                    if (schema_ok && bb_sum != fh.pmop_count)
-                    {
-                        snprintf(err, err_cap, "WFMOP1 function %u block pmop counts sum %llu != %u", fi,
-                                 (unsigned long long)bb_sum, fh.pmop_count);
-                        schema_ok = false;
-                    }
-                    if (schema_ok)
-                    {
-                        for (uint32_t s = 0u; s < fh.succ_count && schema_ok; s += 1u)
-                        {
-                            const uint32_t sv = wf_ct_rd_u32(succs_bytes, s);
-                            if (sv >= fh.block_count)
-                            {
-                                snprintf(err, err_cap, "WFMOP1 function %u successor %u target %u out of range", fi, s,
-                                         sv);
-                                schema_ok = false;
-                            }
-                        }
-                    }
-                    uint64_t ep_sum = 0u;
-                    for (uint32_t e = 0u; e < fh.succ_count && schema_ok; e += 1u)
-                    {
-                        const uint32_t eo = wf_ct_rd_u32(edge_off_bytes, e);
-                        const uint32_t ec = wf_ct_rd_u32(edge_cnt_bytes, e);
-                        if (eo > fh.edge_mop_count || ec > fh.edge_mop_count - eo)
-                        {
-                            snprintf(err, err_cap, "WFMOP1 function %u edge %u mop slice out of range", fi, e);
-                            schema_ok = false;
-                        }
-                        else
-                        {
-                            ep_sum += ec;
-                        }
-                    }
-                    if (schema_ok && ep_sum != fh.edge_mop_count)
-                    {
-                        snprintf(err, err_cap, "WFMOP1 function %u edge mop counts sum %llu != %u", fi,
-                                 (unsigned long long)ep_sum, fh.edge_mop_count);
-                        schema_ok = false;
-                    }
-                    for (uint32_t b = 0u; b < fh.block_count && schema_ok; b += 1u)
-                    {
-                        const uint32_t bo = wf_ct_rd_u32(bb_off_bytes, b);
-                        const uint32_t bc = wf_ct_rd_u32(bb_cnt_bytes, b);
-                        for (uint32_t mi = 0u; mi < bc && schema_ok; mi += 1u)
-                        {
-                            WfOptPhysMop pm;
-                            memcpy(&pm, pmop_bytes + ((uint64_t)bo + mi) * sizeof(WfOptPhysMop), sizeof(pm));
-                            if (pm.op >= WF_MOP2_OP_COUNT || !wf_ct_reg_valid(pm.dst_reg) ||
-                                !wf_ct_reg_valid(pm.src0_reg) || !wf_ct_reg_valid(pm.src1_reg) ||
-                                !wf_ct_reg_valid(pm.idx_reg))
-                            {
-                                snprintf(err, err_cap, "WFMOP1 function %u block %u mop %u has invalid op/reg", fi, b,
-                                         mi);
-                                schema_ok = false;
-                                break;
-                            }
-                            const uint32_t pos = bo + mi;
-                            if (pm.op == WF_MOP2_JMP || pm.op == WF_MOP2_JCC)
-                            {
-                                const uint32_t t0 = (uint32_t)pm.disp;
-                                const uint32_t t1 = pm.op == WF_MOP2_JCC ? (uint32_t)pm.imm32 : t0;
-                                if (t0 >= fh.block_count || t1 >= fh.block_count)
-                                {
-                                    snprintf(err, err_cap,
-                                             "WFMOP1 function %u block %u %s target (%u,%u) >= block_count %u", fi, b,
-                                             pm.op == WF_MOP2_JMP ? "JMP" : "JCC", t0, t1, fh.block_count);
-                                    schema_ok = false;
-                                    break;
-                                }
-                                const int64_t delta = (int64_t)wf_ct_rd_u32(bb_off_bytes, t0) - (int64_t)pos;
-                                const uint64_t abs_delta = (uint64_t)(delta < 0 ? -delta : delta);
-                                out->branches += 1u;
-                                if (delta <= 0)
-                                {
-                                    out->backward_branches += 1u;
-                                }
-                                if (abs_delta <= 16u)
-                                {
-                                    out->rel8_candidates += 1u;
-                                }
-                                out->total_branch_pmops += abs_delta;
-                                if (abs_delta > out->max_branch_pmops)
-                                {
-                                    out->max_branch_pmops = abs_delta;
-                                }
-                            }
-                            else if (pm.op == WF_MOP2_CALL_REL)
-                            {
-                                out->direct_calls += 1u;
-                            }
-                        }
-                    }
-                    for (uint32_t ei = 0u; ei < fh.edge_mop_count && schema_ok; ei += 1u)
-                    {
-                        WfOptPhysMop pm;
-                        memcpy(&pm, edge_bytes + (uint64_t)ei * sizeof(WfOptPhysMop), sizeof(pm));
-                        if (pm.op >= WF_MOP2_OP_COUNT || !wf_ct_reg_valid(pm.dst_reg) ||
-                            !wf_ct_reg_valid(pm.src0_reg) || !wf_ct_reg_valid(pm.src1_reg) ||
-                            !wf_ct_reg_valid(pm.idx_reg))
-                        {
-                            snprintf(err, err_cap, "WFMOP1 function %u edge mop %u has invalid op/reg", fi, ei);
-                            schema_ok = false;
-                        }
-                    }
-                    tot_blocks += fh.block_count;
-                    tot_pmops += fh.pmop_count;
-                    tot_edge += fh.edge_mop_count;
-                    out->funcs += 1u;
-                }
-                if (schema_ok && off != len)
-                {
-                    snprintf(err, err_cap, "WFMOP1 '%s' has %llu trailing bytes", path, (unsigned long long)(len - off));
-                    schema_ok = false;
-                }
-                if (schema_ok && (tot_blocks != hdr.total_blocks || tot_pmops != hdr.total_pmops ||
-                                  tot_edge != hdr.total_edge_mops))
-                {
-                    snprintf(err, err_cap, "WFMOP1 totals do not match per-function sums");
-                    schema_ok = false;
-                }
-                if (schema_ok && !required_seen)
-                {
-                    snprintf(err, err_cap, "WFMOP1 '%s' is missing required function '%s'", path, expect->required_fn);
-                    schema_ok = false;
-                }
-                if (schema_ok)
-                {
-                    out->syms = hdr.sym_count;
-                    out->str_used = hdr.str_used;
-                    out->blocks = hdr.total_blocks;
-                    out->pmops = hdr.total_pmops;
-                    out->edge_mops = hdr.total_edge_mops;
-                    ok = true;
-                }
-            }
-            else
-            {
-                snprintf(err, err_cap, "WFMOP1 symbol/string tables exceed file bounds");
-            }
-        }
-    }
-    free(buf);
-    return ok;
-}
-
-// ---------------------------------------------------------------------------
-// Part 1: frozen -O0 sqlite3.c mop stream and decoded object
-// ---------------------------------------------------------------------------
-
-static bool wf_ct_verify_part1(const char* wf_bin, const char* corpus, const char* work, const char* objdump_bin,
-                               const char* readobj_bin, bool quiet, char* err, size_t err_cap)
-{
-    bool ok = false;
-    char stream[PATH_MAX], obj[PATH_MAX], src[PATH_MAX], inc[PATH_MAX + 16], log[PATH_MAX], semerr[512];
-    snprintf(stream, sizeof(stream), "%s/sqlite3.wfo0", work);
-    snprintf(obj, sizeof(obj), "%s/sqlite3.o", work);
-    snprintf(src, sizeof(src), "%s/sqlite/sqlite3.c", corpus);
-    snprintf(inc, sizeof(inc), "-I%s/sqlite", corpus);
-    snprintf(log, sizeof(log), "%s/part1_wf.log", work);
-    char* const av[] = { (char*)wf_bin, "--dump-mops", stream, "-c", inc, "-DSQLITE_THREADSAFE=0",
-                         "-DSQLITE_OMIT_LOAD_EXTENSION=1", "-w", src, "-o", obj, NULL };
-    if (!wf_ct_run(av, log, err, err_cap))
-    {
-    }
-    else
-    {
-        char src_hex[65], stream_hex[65], obj_hex[65], sem_text[65];
-        if (!wf_corpus_sha256_file(src, src_hex) || strcmp(src_hex, BUSTER_WF_CT_SQLITE_SRC_SHA256) != 0)
-        {
-            snprintf(err, err_cap, "frozen sqlite3.c SHA-256 mismatch (got %s)", src_hex);
-        }
-        else if (!wf_corpus_sha256_file(stream, stream_hex) || strcmp(stream_hex, BUSTER_WF_CT_PART1_WFO0_SHA256) != 0)
-        {
-            snprintf(err, err_cap, "WFO0 stream SHA-256 mismatch (got %s)", stream_hex);
-        }
-        else if (!wf_corpus_sha256_file(obj, obj_hex) || strcmp(obj_hex, BUSTER_WF_CT_PART1_OBJ_SHA256) != 0)
-        {
-            snprintf(err, err_cap, "part1 object SHA-256 mismatch (got %s)", obj_hex);
-        }
-        else
-        {
-            WfCorpusO0Hdr hdr;
-            WfCorpusO0Sym* syms = NULL;
-            uint8_t* str = NULL;
-            WfCorpusO0Reloc* relocs = NULL;
-            uint64_t* mops = NULL;
-            if (!wf_corpus_o0_read(stream, &hdr, &syms, &str, &relocs, &mops))
-            {
-                snprintf(err, err_cap, "WFO0 stream failed the container/CRC32C check");
-            }
-            else if (hdr.mop_count != BUSTER_WF_CT_PART1_MOPS || hdr.sym_count != BUSTER_WF_CT_PART1_SYMS ||
-                     hdr.reloc_count != BUSTER_WF_CT_PART1_RELOCS || hdr.text_bytes != BUSTER_WF_CT_PART1_TEXT_BYTES)
-            {
-                snprintf(err, err_cap, "WFO0 header stats differ from frozen manifest");
-            }
-            else
-            {
-                bool mops_ok = true;
-                for (uint32_t mi = 0u; mi < hdr.mop_count && mops_ok; mi += 1u)
-                {
-                    const uint32_t op = (uint32_t)(mops[mi] & 0x3fu);
-                    const uint32_t flags = (uint32_t)((mops[mi] >> 20) & 0xfu);
-                    mops_ok = op < 64u && (flags & ~15u) == 0u;
-                }
-                if (!mops_ok)
-                {
-                    snprintf(err, err_cap, "WFO0 contains an invalid packed WfMop");
-                }
-                else
-                {
-                    WfCorpusObj obj_sem;
-                    if (!wf_corpus_build_obj(obj, objdump_bin, readobj_bin, work, &obj_sem, semerr, sizeof(semerr)))
-                    {
-                        snprintf(err, err_cap, "part1 object external decode failed: %s", semerr);
-                    }
-                    else if (strcmp(obj_sem.digest, BUSTER_WF_CT_PART1_SEM_DIGEST) != 0)
-                    {
-                        snprintf(err, err_cap, "part1 object semantic digest mismatch (got %s)", obj_sem.digest);
-                    }
-                    else if (obj_sem.total_insns != BUSTER_WF_CT_PART1_OBJ_INSNS ||
-                             obj_sem.total_branches != BUSTER_WF_CT_PART1_OBJ_BRANCHES ||
-                             obj_sem.total_relocs != BUSTER_WF_CT_PART1_RELOCS || obj_sem.text_bytes != BUSTER_WF_CT_PART1_TEXT_BYTES)
-                    {
-                        snprintf(err, err_cap,
-                                 "part1 decoded stats mismatch (insns=%u branches=%u relocs=%u text=%llu)",
-                                 obj_sem.total_insns, obj_sem.total_branches, obj_sem.total_relocs,
-                                 (unsigned long long)obj_sem.text_bytes);
-                    }
-                    else
-                    {
-                        (void)snprintf(sem_text, sizeof(sem_text), "%s", obj_sem.digest);
-                        if (!quiet)
-                        {
-                            printf("[part1] PASS: sqlite3.c WFO0 mops=%u syms=%u relocs=%u text=%u B; "
-                                   "decoded insns=%u branches=%u relocs=%u sha256=%s sem-sha256=%s\n",
-                                   hdr.mop_count, hdr.sym_count, hdr.reloc_count, hdr.text_bytes,
-                                   obj_sem.total_insns, obj_sem.total_branches, obj_sem.total_relocs, stream_hex,
-                                   sem_text);
-                        }
-                        ok = true;
-                    }
-                    wf_corpus_obj_free(&obj_sem);
-                }
-            }
-            free(syms);
-            free(str);
-            free(relocs);
-            free(mops);
-        }
-    }
-    return ok;
-}
-
-// ---------------------------------------------------------------------------
-// Part 3: #5650 WFEVEX1 fixture, LLVM MC object and independent decode
-// ---------------------------------------------------------------------------
-
-static bool wf_ct_verify_part3(const char* enc_test_bin, const char* clang_bin, const char* objdump_bin,
-                               const char* readobj_bin, const char* work, bool quiet, char* err, size_t err_cap)
-{
-    bool ok = false;
-    char fixture[PATH_MAX], cand[PATH_MAX], asm_path[PATH_MAX], oracle[PATH_MAX], log[PATH_MAX];
-    snprintf(fixture, sizeof(fixture), "%s/synthetic.wfevex", work);
-    snprintf(cand, sizeof(cand), "%s/synthetic_cand.o", work);
-    snprintf(asm_path, sizeof(asm_path), "%s/synthetic.s", work);
-    snprintf(oracle, sizeof(oracle), "%s/synthetic_oracle.o", work);
-    snprintf(log, sizeof(log), "%s/part3_enc_test.log", work);
-    char* const av_enc[] = { (char*)enc_test_bin, "--clang", (char*)clang_bin, "--dump-fixture", fixture, "--dump-obj",
-                             cand, "--dump-asm", asm_path, "--quiet", NULL };
-    char* const av_asm[] = { (char*)clang_bin, "-c", "-target", "x86_64-unknown-linux-gnu", "-march=znver5", "-x",
-                             "assembler", asm_path, "-o", oracle, NULL };
-    if (!wf_ct_run(av_enc, log, err, err_cap))
-    {
-    }
-    else if (!wf_ct_run(av_asm, log, err, err_cap))
-    {
-    }
-    else
-    {
-        char fix_hex[65];
-        uint64_t isa = 0u;
-        WfWideEncInsn* insns = NULL;
-        uint32_t count = 0u;
-        char** syms = NULL;
-        uint32_t sym_count = 0u;
-        if (!wf_corpus_sha256_file(fixture, fix_hex) || strcmp(fix_hex, BUSTER_WF_CT_PART3_FIXTURE_SHA256) != 0)
-        {
-            snprintf(err, err_cap, "WFEVEX1 fixture SHA-256 mismatch (got %s)", fix_hex);
-        }
-        else if (!wf_wide_enc_fixture_read(fixture, &isa, &insns, &count, &syms, &sym_count) || count != BUSTER_WF_CT_PART3_INSNS ||
-                 isa == 0u || sym_count != 3u)
-        {
-            snprintf(err, err_cap, "WFEVEX1 fixture decode mismatch (count=%u syms=%u)", count, sym_count);
-        }
-        else
-        {
-            WfCorpusObj cobj;
-            WfCorpusObj oobj;
-            char serr[512];
-            if (!wf_corpus_build_obj(cand, objdump_bin, readobj_bin, work, &cobj, serr, sizeof(serr)))
-            {
-                snprintf(err, err_cap, "part3 candidate object decode failed: %s", serr);
-            }
-            else if (!wf_corpus_build_obj(oracle, objdump_bin, readobj_bin, work, &oobj, serr, sizeof(serr)))
-            {
-                snprintf(err, err_cap, "part3 LLVM MC oracle object decode failed: %s", serr);
-                wf_corpus_obj_free(&cobj);
-            }
-            else if (!wf_corpus_obj_compare(&oobj, &cobj, serr, sizeof(serr)))
-            {
-                snprintf(err, err_cap, "part3 semantic parity failed: %s", serr);
-                wf_corpus_obj_free(&cobj);
-                wf_corpus_obj_free(&oobj);
-            }
-            else if (strcmp(cobj.digest, BUSTER_WF_CT_PART3_SEM_DIGEST) != 0 ||
-                     cobj.text_bytes != BUSTER_WF_CT_PART3_TEXT_BYTES || cobj.total_insns != BUSTER_WF_CT_PART3_INSNS ||
-                     cobj.total_relocs != BUSTER_WF_CT_PART3_RELOCS)
-            {
-                snprintf(err, err_cap, "part3 decoded stats/digest differ from frozen manifest");
-                wf_corpus_obj_free(&cobj);
-                wf_corpus_obj_free(&oobj);
-            }
-            else
-            {
-                if (!quiet)
-                {
-                    printf("[part3] PASS: WFEVEX1 insns=%u text=%llu B relocs=%u syms=%u sha256=%s sem-sha256=%s\n", count,
-                           (unsigned long long)cobj.text_bytes, cobj.total_relocs, sym_count, fix_hex, cobj.digest);
-                }
-                ok = true;
-                wf_corpus_obj_free(&cobj);
-                wf_corpus_obj_free(&oobj);
-            }
-        }
-        free(insns);
-        if (syms != NULL)
-        {
-            for (uint32_t si = 0u; si < sym_count; si += 1u)
-            {
-                free(syms[si]);
-            }
-            free(syms);
-        }
-    }
-    return ok;
-}
-
-// ---------------------------------------------------------------------------
-// Self-test: container, WFMOP1 and external decoder failing controls
-// ---------------------------------------------------------------------------
-
-typedef struct WfCtBuf WfCtBuf;
-struct WfCtBuf
-{
-    uint8_t* data;
-    size_t len;
-    size_t cap;
-    bool ok;
+static const WfCtOpInfo wf_ct_ops[WF_ENC_OP_COUNT] = {
+#define BUSTER_WF_CORPUS_ENC_INFO(name, form, text, reg, rm) { text, WF_ENCF_##form, reg, rm },
+    BUSTER_WF_CORPUS_ENC_OPS(BUSTER_WF_CORPUS_ENC_INFO)
+#undef BUSTER_WF_CORPUS_ENC_INFO
 };
 
-static void wf_ct_buf_init(WfCtBuf* b)
+static void wf_ct_print(WfCorpusVec* out, const char* format, ...)
 {
-    memset(b, 0, sizeof(*b));
-    b->ok = true;
-}
-
-static void wf_ct_buf_append(WfCtBuf* b, const void* src, size_t len)
-{
-    if (b->ok && b->len + len > b->cap)
+    char buf[512];
+    va_list args;
+    va_start(args, format);
+    const int len = vsnprintf(buf, sizeof(buf), format, args);
+    va_end(args);
+    char* const dst = len >= 0 && (size_t)len < sizeof(buf) ? (char*)wf_corpus_vec_add(out, (uint32_t)len, 1u) : NULL;
+    if (dst != NULL)
     {
-        size_t ncap = b->cap == 0u ? 1024u : b->cap * 2u;
-        while (ncap < b->len + len)
-        {
-            ncap *= 2u;
-        }
-        uint8_t* const grown = (uint8_t*)realloc(b->data, ncap);
-        if (grown != NULL)
-        {
-            b->data = grown;
-            b->cap = ncap;
-        }
-        else
-        {
-            b->ok = false;
-            b->len = 0u;
-        }
-    }
-    if (b->ok)
-    {
-        if (len != 0u)
-        {
-            memcpy(b->data + b->len, src, len);
-        }
-        b->len += len;
-    }
-}
-
-static bool wf_ct_buf_write(WfCtBuf* b, const char* path)
-{
-    bool ok = false;
-    if (b->ok)
-    {
-        FILE* const fp = fopen(path, "wb");
-        if (fp != NULL)
-        {
-            const bool wr = b->len == 0u || fwrite(b->data, 1u, b->len, fp) == b->len;
-            const bool fl = ferror(fp) == 0;
-            ok = fclose(fp) == 0 && wr && fl;
-        }
-    }
-    return ok;
-}
-
-static void wf_ct_buf_free(WfCtBuf* b)
-{
-    free(b->data);
-    memset(b, 0, sizeof(*b));
-}
-
-static bool wf_ct_make_synthetic_wfmop(const char* path)
-{
-    bool ok = false;
-    WfCtBuf payload;
-    wf_ct_buf_init(&payload);
-    WfOptSymbol sym;
-    memset(&sym, 0, sizeof(sym));
-    sym.name_off = 0u;
-    sym.name_len = 1u;
-    sym.kind = WF_IR_SYM_FUNC_DEF;
-    wf_ct_buf_append(&payload, &sym, sizeof(sym));
-    wf_ct_buf_append(&payload, "f", 1u);
-    WfOptMopBinFuncHdr fh;
-    memset(&fh, 0, sizeof(fh));
-    fh.sym_id = 0u;
-    fh.block_count = 2u;
-    fh.succ_count = 2u;
-    fh.pmop_count = 2u;
-    fh.edge_mop_count = 0u;
-    wf_ct_buf_append(&payload, &fh, sizeof(fh));
-    const uint32_t bb_off[2] = { 0u, 1u };
-    const uint32_t bb_cnt[2] = { 1u, 1u };
-    const uint32_t succs[2] = { 1u, 0u };
-    const uint32_t edge_off[2] = { 0u, 0u };
-    const uint32_t edge_cnt[2] = { 0u, 0u };
-    wf_ct_buf_append(&payload, bb_off, sizeof(bb_off));
-    wf_ct_buf_append(&payload, bb_cnt, sizeof(bb_cnt));
-    wf_ct_buf_append(&payload, succs, sizeof(succs));
-    wf_ct_buf_append(&payload, edge_off, sizeof(edge_off));
-    wf_ct_buf_append(&payload, edge_cnt, sizeof(edge_cnt));
-    WfOptPhysMop pm0;
-    memset(&pm0, 0, sizeof(pm0));
-    pm0.op = WF_MOP2_JCC;
-    pm0.width = 1u;
-    pm0.cc_scale = wf_b2_pack_cc_scale(4u, 0u, false);
-    pm0.dst_reg = BUSTER_WF_B2_REG_NONE;
-    pm0.src0_reg = BUSTER_WF_B2_REG_NONE;
-    pm0.src1_reg = BUSTER_WF_B2_REG_NONE;
-    pm0.idx_reg = BUSTER_WF_B2_REG_NONE;
-    pm0.disp = 1;
-    pm0.imm32 = 1;
-    WfOptPhysMop pm1;
-    memset(&pm1, 0, sizeof(pm1));
-    pm1.op = WF_MOP2_JMP;
-    pm1.width = 0u;
-    pm1.dst_reg = BUSTER_WF_B2_REG_NONE;
-    pm1.src0_reg = BUSTER_WF_B2_REG_NONE;
-    pm1.src1_reg = BUSTER_WF_B2_REG_NONE;
-    pm1.idx_reg = BUSTER_WF_B2_REG_NONE;
-    pm1.disp = 0;
-    wf_ct_buf_append(&payload, &pm0, sizeof(pm0));
-    wf_ct_buf_append(&payload, &pm1, sizeof(pm1));
-    WfOptMopBinHdr hdr;
-    memset(&hdr, 0, sizeof(hdr));
-    hdr.magic0 = BUSTER_WF_MOP_BIN_MAGIC0;
-    hdr.magic1 = BUSTER_WF_MOP_BIN_MAGIC1;
-    hdr.version = BUSTER_WF_MOP_BIN_VERSION;
-    hdr.func_count = 1u;
-    hdr.sym_count = 1u;
-    hdr.str_used = 1u;
-    hdr.total_blocks = 2u;
-    hdr.total_pmops = 2u;
-    hdr.total_edge_mops = 0u;
-    hdr.crc32c = wf_corpus_crc32c(payload.data, payload.len);
-    WfCtBuf whole;
-    wf_ct_buf_init(&whole);
-    wf_ct_buf_append(&whole, &hdr, sizeof(hdr));
-    wf_ct_buf_append(&whole, payload.data, payload.len);
-    ok = whole.ok && wf_ct_buf_write(&whole, path);
-    wf_ct_buf_free(&whole);
-    wf_ct_buf_free(&payload);
-    return ok;
-}
-
-static bool wf_ct_test_object_pair(const char* work, const char* clang_bin, const char* objdump_bin,
-                                   const char* readobj_bin, const char* tag, const char* asm_a, const char* asm_b,
-                                   bool want_equal, char* err, size_t err_cap)
-{
-    bool ok = false;
-    char a_s[PATH_MAX], b_s[PATH_MAX], a_o[PATH_MAX], b_o[PATH_MAX], log[PATH_MAX];
-    snprintf(a_s, sizeof(a_s), "%s/%s_a.s", work, tag);
-    snprintf(b_s, sizeof(b_s), "%s/%s_b.s", work, tag);
-    snprintf(a_o, sizeof(a_o), "%s/%s_a.o", work, tag);
-    snprintf(b_o, sizeof(b_o), "%s/%s_b.o", work, tag);
-    snprintf(log, sizeof(log), "%s/%s_asm.log", work, tag);
-    char* const av_a[] = { (char*)clang_bin, "-c", "-x", "assembler", a_s, "-o", a_o, NULL };
-    char* const av_b[] = { (char*)clang_bin, "-c", "-x", "assembler", b_s, "-o", b_o, NULL };
-    if (wf_ct_write_text(a_s, asm_a) && wf_ct_write_text(b_s, asm_b) && wf_ct_run(av_a, log, err, err_cap) &&
-        wf_ct_run(av_b, log, err, err_cap))
-    {
-        WfCorpusObj oa;
-        WfCorpusObj ob;
-        char serr[512];
-        if (!wf_corpus_build_obj(a_o, objdump_bin, readobj_bin, work, &oa, serr, sizeof(serr)))
-        {
-            snprintf(err, err_cap, "%s object A decode failed: %s", tag, serr);
-        }
-        else if (!wf_corpus_build_obj(b_o, objdump_bin, readobj_bin, work, &ob, serr, sizeof(serr)))
-        {
-            snprintf(err, err_cap, "%s object B decode failed: %s", tag, serr);
-            wf_corpus_obj_free(&oa);
-        }
-        else
-        {
-            const bool equal = wf_corpus_obj_compare(&oa, &ob, serr, sizeof(serr));
-            if (equal != want_equal)
-            {
-                snprintf(err, err_cap, "%s semantic compare returned %d, want %d (%s)", tag, equal ? 1 : 0,
-                         want_equal ? 1 : 0, serr);
-            }
-            else
-            {
-                ok = true;
-            }
-            wf_corpus_obj_free(&oa);
-            wf_corpus_obj_free(&ob);
-        }
-    }
-    return ok;
-}
-
-static bool wf_ct_test_mutation(const char* work, const char* src_obj, const char* objdump_bin,
-                                const char* readobj_bin, uint8_t value, bool want_build_fail, char* err,
-                                size_t err_cap)
-{
-    bool ok = false;
-    WfCorpusElfInfo info;
-    if (!wf_corpus_elf_parse(src_obj, &info))
-    {
-        snprintf(err, err_cap, "mutation source ELF parse failed");
+        memcpy(dst, buf, (size_t)len);
     }
     else
     {
-        char mut[PATH_MAX], log[PATH_MAX];
-        snprintf(mut, sizeof(mut), "%s/mutated.o", work);
-        snprintf(log, sizeof(log), "%s/mutated.log", work);
-        if (wf_ct_patch_byte(src_obj, mut, info.text_offset, value))
-        {
-            WfCorpusObj a;
-            WfCorpusObj b;
-            char serr[512];
-            const bool pa = wf_corpus_build_obj(src_obj, objdump_bin, readobj_bin, work, &a, serr, sizeof(serr));
-            const bool pb = wf_corpus_build_obj(mut, objdump_bin, readobj_bin, work, &b, serr, sizeof(serr));
-            if (!pa)
-            {
-                snprintf(err, err_cap, "mutation source did not decode: %s", serr);
-            }
-            else if (!pb)
-            {
-                ok = want_build_fail;
-                if (!ok)
-                {
-                    snprintf(err, err_cap, "mutation %02x caused a decode error, expected semantic difference", value);
-                }
-            }
-            else
-            {
-                const bool eq = wf_corpus_obj_compare(&a, &b, serr, sizeof(serr));
-                ok = !want_build_fail && !eq;
-                if (!ok)
-                {
-                    snprintf(err, err_cap, "mutation %02x was %s (want_build_fail=%d)", value, eq ? "equivalent" : "different",
-                             want_build_fail ? 1 : 0);
-                }
-            }
-            if (pa)
-            {
-                wf_corpus_obj_free(&a);
-            }
-            if (pb)
-            {
-                wf_corpus_obj_free(&b);
-            }
-            if (!ok && !want_build_fail)
-            {
-                snprintf(err, err_cap, "mutated object was not rejected or unexpectedly accepted");
-            }
-        }
-        free(info.funcs);
-        free(info.text_data);
+        out->failed = true;
+    }
+}
+
+// Writes register R as KIND, one of the operand letters in BUSTER_WF_CORPUS_ENC_OPS, or nothing and false when it is none.
+static bool wf_ct_reg(char kind, uint8_t r, uint8_t width, char out[16])
+{
+    static const char low[8][3] = { "ax", "cx", "dx", "bx", "sp", "bp", "si", "di" };
+    const uint32_t bytes = kind == 'g' ? width : (uint32_t)(kind - '0');
+    bool ok = r < 16u;
+    if (kind == 'x')
+    {
+        ok = r < 32u;
+        snprintf(out, 16u, "%%%cmm%u", width == 64u ? 'z' : width == 32u ? 'y' : 'x', r);
+    }
+    else if (r >= 8u)
+    {
+        snprintf(out, 16u, "%%r%u%s", r, bytes == 1u ? "b" : bytes == 2u ? "w" : bytes == 4u ? "d" : "");
+    }
+    else if (bytes == 1u && r < 4u)
+    {
+        snprintf(out, 16u, "%%%cl", low[r][0]);
+    }
+    else if (bytes == 1u)
+    {
+        snprintf(out, 16u, "%%%sl", low[r]);
+    }
+    else
+    {
+        snprintf(out, 16u, "%%%s%s", bytes == 8u ? "r" : bytes == 4u ? "e" : "", low[r]);
     }
     return ok;
 }
 
-static bool wf_ct_self_test(const char* clang_bin, const char* objdump_bin, const char* readobj_bin, const char* work,
-                            bool quiet, char* err, size_t err_cap)
+// The name of what IN's imm refers to, for its line or, as REF, in wf_opt_objsem.c's notation.
+static void wf_ct_sym(const WfCorpusEnc* e, uint32_t sym, char out[320])
 {
+    const WfCorpusEncSym* const s = &e->syms[sym < e->hdr->sym_count ? sym : 0u];
+    snprintf(out, 320u, "%.*s", (int)(s->name_len < 300u ? s->name_len : 300u), e->str + s->name_off);
+}
+
+// Appends IN's line; false when a field means nothing for its op.
+static bool wf_ct_print_insn(const WfCorpusEnc* e, const WfCorpusEncInsn* in, WfCorpusVec* out)
+{
+    static const char cc[16][3] = { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" };
+    bool ok = in->op < WF_ENC_OP_COUNT;
+    const WfCtOpInfo info = wf_ct_ops[ok ? in->op : 0u];
+    const bool mem = (in->flags & BUSTER_WF_CORPUS_ENC_F_MEM) != 0u;
+    const bool store = (in->flags & BUSTER_WF_CORPUS_ENC_F_STORE) != 0u;
+    const bool rip = (in->flags & BUSTER_WF_CORPUS_ENC_F_RIP) != 0u;
+    const bool has_imm = (in->flags & BUSTER_WF_CORPUS_ENC_F_IMM) != 0u;
+    char mnemonic[32];
+    size_t n = 0u;
+    for (const char* t = info.text; *t != '\0' && n + 4u < sizeof(mnemonic); t += 1)
+    {
+        const char* part = "";
+        if (*t != '%')
+        {
+            mnemonic[n] = *t;
+            n += 1u;
+        }
+        else
+        {
+            t += 1;
+            part = *t == 'w' ? (in->width == 1u ? "b" : in->width == 2u ? "w" : in->width == 4u ? "l" : in->width == 8u ? "q" : NULL)
+                   : *t == 'x' ? (in->width == 4u ? "l" : in->width == 8u ? "q" : NULL)
+                   : *t == 's' ? (in->width == 4u ? "ss" : in->width == 8u ? "sd" : NULL)
+                               : cc[in->cc_scale & 15u];
+            ok = ok && part != NULL;
+            n += (size_t)snprintf(mnemonic + n, sizeof(mnemonic) - n, "%s", part != NULL ? part : "?");
+        }
+    }
+    mnemonic[n] = '\0';
+
+    char reg[16] = "";
+    char vvvv[16] = "";
+    char rm[400] = "";
+    char sym[320];
+    const uint8_t form = info.form;
+    const bool one_reg = form == WF_ENCF_UNARY || form == WF_ENCF_ABS64 || form == WF_ENCF_BLS || has_imm;
+    if (info.reg != '-' && !one_reg)
+    {
+        ok = wf_ct_reg(info.reg, in->reg, in->width, reg) && ok;
+    }
+    if (form == WF_ENCF_VVVV || form == WF_ENCF_SHIFTX || form == WF_ENCF_BLS || form == WF_ENCF_VRM_IMM)
+    {
+        ok = wf_ct_reg(info.reg, in->vvvv, in->width, vvvv) && ok;
+    }
+    if (rip && mem)
+    {
+        ok = ok && !has_imm && form != WF_ENCF_RM_IMM && form != WF_ENCF_VRM_IMM;
+        wf_ct_sym(e, (uint32_t)in->imm, sym);
+        if ((in->flags & BUSTER_WF_CORPUS_ENC_F_LABEL) != 0u)
+        {
+            ok = ok && (uint32_t)in->imm < e->hdr->label_count;
+            snprintf(rm, sizeof(rm), ".L%u+%d(%%rip)", (uint32_t)in->imm, in->disp);
+        }
+        else
+        {
+            ok = ok && (uint32_t)in->imm < e->hdr->sym_count;
+            snprintf(rm, sizeof(rm), "\"%s\"+%d(%%rip)", sym, in->disp);
+        }
+    }
+    else if (mem)
+    {
+        char base[16] = "";
+        char index[16] = "";
+        ok = (in->rm == BUSTER_WF_CORPUS_REG_NONE || wf_ct_reg('8', in->rm, 8u, base)) && ok;
+        const bool indexed = in->index != BUSTER_WF_CORPUS_REG_NONE;
+        ok = (!indexed || (in->index != 4u && wf_ct_reg('8', in->index, 8u, index))) && ok;
+        const int32_t scale = 1 << ((in->cc_scale >> 4) & 3u);
+        snprintf(rm, sizeof(rm), indexed ? "%d(%s,%s,%d)" : "%d(%s)", in->disp, base, index, scale);
+    }
+    else if (info.rm != '-')
+    {
+        ok = wf_ct_reg(info.rm, in->rm, in->width, rm) && ok;
+    }
+
+    // A constant is written at its width, as the assembler wants it.
+    const int64_t imm = in->width == 1u ? (int64_t)(int8_t)in->imm : in->width == 2u ? (int64_t)(int16_t)in->imm : in->imm;
+    if (form == WF_ENCF_LABEL)
+    {
+        wf_ct_print(out, ".L%u:\n", (uint32_t)in->imm);
+    }
+    else if (form == WF_ENCF_PLAIN)
+    {
+        wf_ct_print(out, "%s\n", mnemonic);
+    }
+    else if (form == WF_ENCF_RM && has_imm)
+    {
+        wf_ct_print(out, "%s $%lld, %s\n", mnemonic, (long long)imm, rm);
+    }
+    else if (form == WF_ENCF_RM)
+    {
+        wf_ct_print(out, "%s %s, %s\n", mnemonic, store ? reg : rm, store ? rm : reg);
+    }
+    else if (form == WF_ENCF_RM_IMM)
+    {
+        wf_ct_print(out, "%s $%d, %s, %s\n", mnemonic, in->imm, store ? reg : rm, store ? rm : reg);
+    }
+    else if (form == WF_ENCF_UNARY)
+    {
+        wf_ct_print(out, "%s%s%s\n", mnemonic, mnemonic[n - 1u] == '*' ? "" : " ", rm);
+    }
+    else if (form == WF_ENCF_VVVV)
+    {
+        wf_ct_print(out, "%s %s, %s, %s\n", mnemonic, rm, vvvv, reg);
+    }
+    else if (form == WF_ENCF_SHIFTX)
+    {
+        wf_ct_print(out, "%s %s, %s, %s\n", mnemonic, vvvv, rm, reg);
+    }
+    else if (form == WF_ENCF_BLS)
+    {
+        wf_ct_print(out, "%s %s, %s\n", mnemonic, rm, vvvv);
+    }
+    else if (form == WF_ENCF_VRM_IMM)
+    {
+        wf_ct_print(out, "%s $%d, %s, %s, %s\n", mnemonic, in->imm, rm, vvvv, reg);
+    }
+    else if (form == WF_ENCF_BRANCH)
+    {
+        ok = ok && (uint32_t)in->imm < e->hdr->label_count;
+        wf_ct_print(out, "%s .L%u\n", mnemonic, (uint32_t)in->imm);
+    }
+    else if (form == WF_ENCF_CALL)
+    {
+        ok = ok && (uint32_t)in->imm < e->hdr->sym_count;
+        wf_ct_sym(e, (uint32_t)in->imm, sym);
+        wf_ct_print(out, "%s \"%s\"\n", mnemonic, sym);
+    }
+    else if (form == WF_ENCF_TABLE)
+    {
+        ok = (uint32_t)in->imm < e->hdr->table_count && wf_ct_reg('8', in->index, 8u, reg) && ok;
+        wf_ct_print(out, "%s.T%u+%d(,%s,8)\n", mnemonic, (uint32_t)in->imm, in->disp, reg);
+    }
+    else
+    {
+        wf_ct_print(out, "%s $0x%llx, %s\n", mnemonic, (unsigned long long)(((uint64_t)(uint32_t)in->imm << 32) | (uint32_t)in->disp), rm);
+    }
+    return ok;
+}
+
+// The whole unit; NULL, and WHY, when an instruction makes no sense.
+static char* wf_ct_print_enc(const WfCorpusEnc* e, char* why, size_t cap)
+{
+    WfCorpusVec out = { 0 };
+    char name[320];
     bool ok = true;
-    // SHA-256 and CRC32C known-answer vectors.
+    const WfCorpusEncInsn* in = e->insns;
+    wf_ct_print(&out, ".text\n");
+    for (uint32_t f = 0u; f < e->hdr->func_count && ok; f += 1u)
     {
-        static const uint8_t abc[] = { 'a', 'b', 'c' };
-        WfCorpusSha256 sha;
-        wf_corpus_sha256_init(&sha);
-        wf_corpus_sha256_update(&sha, abc, 3u);
-        uint8_t dig[32];
-        char hex[65];
-        wf_corpus_sha256_final(&sha, dig);
-        wf_corpus_hex(dig, 32u, hex);
-        if (strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") != 0)
+        wf_ct_sym(e, e->funcs[f].sym_idx, name);
+        wf_ct_print(&out, "%s\"%s\"\n", e->syms[e->funcs[f].sym_idx].is_global != 0u ? ".globl " : ".local ", name);
+        wf_ct_print(&out, ".type \"%s\", @function\n\"%s\":\n", name, name);
+        for (uint32_t i = 0u; i < e->funcs[f].insn_count && ok; i += 1u)
         {
-            snprintf(err, err_cap, "self-test SHA-256(\"abc\") mismatch");
-            ok = false;
+            ok = wf_ct_print_insn(e, &in[i], &out);
+            if (!ok)
+            {
+                snprintf(why, cap, "'%s': instruction %u, op %u, is not valid", name, i, in[i].op);
+            }
         }
-        else if (wf_corpus_crc32c((const uint8_t*)"123456789", 9u) != 0xe3069283u)
+        wf_ct_print(&out, ".size \"%s\", .-\"%s\"\n", name, name);
+        in += e->funcs[f].insn_count;
+    }
+    wf_ct_print(&out, ".section .rodata, \"a\"\n.p2align 3\n");
+    for (uint32_t t = 0u; t < e->hdr->table_count && ok; t += 1u)
+    {
+        wf_ct_print(&out, ".T%u:\n", t);
+        for (uint32_t i = 0u; i < e->tables[t].entry_count; i += 1u)
         {
-            snprintf(err, err_cap, "self-test CRC32C check vector mismatch");
-            ok = false;
+            wf_ct_print(&out, ".quad .L%u\n", e->entries[e->tables[t].entry_first + i]);
         }
     }
-    // WFO0 container roundtrip and corruption controls.
-    if (ok)
+    wf_ct_print(&out, ".section .note.GNU-stack, \"\"\n");
+    if (ok && (out.failed || wf_corpus_vec_add(&out, 1u, 1u) == NULL))
     {
-        char wpath[PATH_MAX];
-        snprintf(wpath, sizeof(wpath), "%s/roundtrip.wfo0", work);
-        const uint8_t str[] = "sym";
-        WfCorpusO0Sym syms[1];
-        memset(syms, 0, sizeof(syms));
-        syms[0].name_off = 0u;
-        syms[0].name_len = 3u;
-        syms[0].shndx = 1u;
-        syms[0].bind = 1u;
-        syms[0].type = 2u;
-        const WfCorpusO0Reloc rel = { .offset = 2u, .sym_idx = 0u, .type = 2u, .addend = -4 };
-        const uint64_t mops[2] = { UINT64_C(0x00123456), UINT64_C(0x00000001) };
-        if (!wf_corpus_o0_write(wpath, mops, 2u, syms, 1u, str, 3u, &rel, 1u, 8u))
+        snprintf(why, cap, "out of memory");
+        ok = false;
+    }
+    if (!ok)
+    {
+        free(out.data);
+        out.data = NULL;
+    }
+    return (char*)out.data;
+}
+
+static bool wf_ct_assemble(const WfCtTools* tools, const char* text, const char* object)
+{
+    char* const argv[] = { (char*)tools->clang, "--target=x86_64-unknown-linux-gnu", "-c", "-x", "assembler", "-", "-o", (char*)object, NULL };
+    char* const printed = wf_obj_run(argv, text, strlen(text));
+    free(printed);
+    return printed != NULL;
+}
+
+// ---------------------------------------------------------------------------
+// The checks
+// ---------------------------------------------------------------------------
+
+static const WfObjFunc* wf_ct_find(const WfObj* o, const char* name)
+{
+    const WfObjFunc key = { .name = name };
+    const WfObjFunc* const funcs = (const WfObjFunc*)o->funcs.data;
+    uint32_t lo = 0u;
+    uint32_t hi = o->funcs.count;
+    while (lo < hi)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        lo = wf_obj_by_name(&funcs[mid], &key) < 0 ? mid + 1u : lo;
+        hi = wf_obj_by_name(&funcs[mid], &key) < 0 ? hi : mid;
+    }
+    return lo < o->funcs.count && strcmp(funcs[lo].name, name) == 0 ? &funcs[lo] : NULL;
+}
+
+// Whether O, assembled from E, has E's functions with one line for each instruction, naming what the instruction refers to.
+static bool wf_ct_check_enc(const WfCorpusEnc* e, const WfObj* o, char* why, size_t cap)
+{
+    const uint32_t labels = e->hdr->label_count;
+    // Where each label is: its function in the high half, an ordinal in the low.
+    uint64_t* const at = (uint64_t*)malloc(((size_t)labels + 1u) * sizeof(*at));
+    bool ok = at != NULL && e->hdr->func_count == o->funcs.count;
+    snprintf(why, cap, "%u functions, not the stream's %u", o->funcs.count, e->hdr->func_count);
+    if (at != NULL)
+    {
+        memset(at, 0xff, ((size_t)labels + 1u) * sizeof(*at));
+    }
+    const WfCorpusEncInsn* in = e->insns;
+    for (uint32_t f = 0u; f < e->hdr->func_count && ok; f += 1u)
+    {
+        uint32_t ordinal = 0u;
+        for (uint32_t i = 0u; i < e->funcs[f].insn_count && ok; i += 1u)
         {
-            snprintf(err, err_cap, "self-test WFO0 write failed");
+            if (in[i].op == WF_ENC_LABEL)
+            {
+                ok = (uint32_t)in[i].imm < labels && at[(uint32_t)in[i].imm] == UINT64_MAX;
+                snprintf(why, cap, "label %u is out of range or placed twice", (uint32_t)in[i].imm);
+                at[ok ? (uint32_t)in[i].imm : labels] = ((uint64_t)f << 32) | ordinal;
+            }
+            else
+            {
+                ordinal += 1u;
+            }
+        }
+        in += e->funcs[f].insn_count;
+    }
+    in = e->insns;
+    for (uint32_t f = 0u; f < e->hdr->func_count && ok; f += 1u)
+    {
+        char name[320];
+        wf_ct_sym(e, e->funcs[f].sym_idx, name);
+        const WfObjFunc* const func = wf_ct_find(o, name);
+        const char* line = func != NULL ? (const char*)o->text.data + func->text_at : "";
+        for (uint32_t i = 0u; i < e->funcs[f].insn_count && ok; i += 1u)
+        {
+            const uint8_t form = wf_ct_ops[in[i].op].form;
+            const bool rip = (in[i].flags & BUSTER_WF_CORPUS_ENC_F_RIP) != 0u;
+            const bool label = form == WF_ENCF_BRANCH || (rip && (in[i].flags & BUSTER_WF_CORPUS_ENC_F_LABEL) != 0u);
+            if (form != WF_ENCF_LABEL)
+            {
+                char want[400] = "";
+                char sym[320];
+                if (label)
+                {
+                    ok = at[(uint32_t)in[i].imm] >> 32 == f;
+                    snprintf(want, sizeof(want), "{R_X86_64_PC32 %s@%u}", name, (uint32_t)at[(uint32_t)in[i].imm]);
+                }
+                else if (form == WF_ENCF_CALL || rip)
+                {
+                    wf_ct_sym(e, (uint32_t)in[i].imm, sym);
+                    const bool here = e->syms[(uint32_t)in[i].imm].is_global == 0u && wf_ct_find(o, sym) != NULL;
+                    snprintf(want, sizeof(want), here ? "{R_X86_64_PC32 %s@0}" : form == WF_ENCF_CALL ? "{R_X86_64_PLT32 %s+0}" : "{R_X86_64_PC32 %s+%d}",
+                             sym, in[i].disp);
+                }
+                const size_t len = strcspn(line, "\n");
+                const char* const found = strstr(line, want);
+                ok = ok && len != 0u && found != NULL && found <= line + len;
+                snprintf(why, cap, "'%s', record %u: '%.*s' does not refer to %s", name, i, (int)(len < 200u ? len : 200u), line, want);
+                line += len + (line[len] == '\n' ? 1u : 0u);
+            }
+        }
+        if (ok && *line != '\0')
+        {
+            snprintf(why, cap, "'%s' has more instructions than the stream", name);
             ok = false;
         }
-        else
+        in += e->funcs[f].insn_count;
+    }
+    // The jump tables, one after the other from the start of .rodata.
+    const char* line = o->text.data != NULL ? strstr((const char*)o->text.data + o->data_text_at, ".rodata+") : NULL;
+    line = line != NULL ? line : "";
+    for (uint32_t i = 0u; i < e->hdr->entry_count && ok; i += 1u)
+    {
+        char name[320];
+        char want[400];
+        const uint64_t place = e->entries[i] < labels ? at[e->entries[i]] : UINT64_MAX;
+        ok = place != UINT64_MAX;
+        wf_ct_sym(e, e->funcs[ok ? place >> 32 : 0u].sym_idx, name);
+        snprintf(want, sizeof(want), ".rodata+%08llx {R_X86_64_64 %s@%u}\n", (unsigned long long)i * 8u, name, (uint32_t)place);
+        ok = ok && strncmp(line, want, strlen(want)) == 0;
+        snprintf(why, cap, "table entry %u: '%.*s' is not %.300s", i, (int)strcspn(line, "\n"), line, want);
+        line += strcspn(line, "\n") + 1u;
+    }
+    free(at);
+    return ok;
+}
+
+static bool wf_ct_verify_enc(const WfCtTools* tools, const char* path, const char* object, bool quiet)
+{
+    char why[1024] = "";
+    const char* reason = NULL;
+    char temp[] = "/tmp/wf_corpus_XXXXXX";
+    const int fd = object == NULL ? mkstemp(temp) : -1;
+    const char* const out = object != NULL ? object : temp;
+    WfCorpusEnc e;
+    WfObj o;
+    memset(&o, 0, sizeof(o));
+    bool ok = wf_corpus_enc_load(path, &e, &reason);
+    if (!ok)
+    {
+        snprintf(why, sizeof(why), "%s", reason);
+    }
+    else
+    {
+        char* const text = wf_ct_print_enc(&e, why, sizeof(why));
+        ok = text != NULL && wf_ct_assemble(tools, text, out);
+        if (text != NULL && !ok)
         {
-            WfCorpusO0Hdr hdr;
-            WfCorpusO0Sym* rsyms = NULL;
-            uint8_t* rstr = NULL;
-            WfCorpusO0Reloc* rrel = NULL;
-            uint64_t* rmops = NULL;
-            if (!wf_corpus_o0_read(wpath, &hdr, &rsyms, &rstr, &rrel, &rmops) || hdr.mop_count != 2u ||
-                hdr.sym_count != 1u || hdr.reloc_count != 1u || memcmp(rmops, mops, sizeof(mops)) != 0 ||
-                memcmp(rstr, str, 3u) != 0 || rrel[0].addend != -4)
-            {
-                snprintf(err, err_cap, "self-test WFO0 roundtrip mismatch");
-                ok = false;
-            }
-            free(rsyms);
-            free(rstr);
-            free(rrel);
-            free(rmops);
+            snprintf(why, sizeof(why), "clang does not assemble it");
         }
+        free(text);
         if (ok)
         {
-            WfCorpusO0Hdr hdr;
-            WfCorpusO0Sym* rsyms = NULL;
-            uint8_t* rstr = NULL;
-            WfCorpusO0Reloc* rrel = NULL;
-            uint64_t* rmops = NULL;
-            char mut[PATH_MAX];
-            snprintf(mut, sizeof(mut), "%s/roundtrip_corrupt.wfo0", work);
-            if (!wf_ct_patch_byte(wpath, mut, 20u, 0x55u) ||
-                wf_corpus_o0_read(mut, &hdr, &rsyms, &rstr, &rrel, &rmops))
+            ok = wf_obj_load(&o, out, tools->objdump, tools->readobj);
+            snprintf(why, sizeof(why), "%s", o.error);
+            ok = ok && wf_ct_check_enc(&e, &o, why, sizeof(why));
+        }
+        if (ok && !quiet)
+        {
+            uint32_t count = 0u;
+            for (uint32_t i = 0u; i < o.funcs.count; i += 1u)
             {
-                snprintf(err, err_cap, "self-test WFO0 CRC corruption was accepted");
-                ok = false;
+                count += ((const WfObjFunc*)o.funcs.data)[i].insn_count;
             }
-            free(rsyms);
-            free(rstr);
-            free(rrel);
-            free(rmops);
+            printf("%s: %u functions, %u instructions, %u branches and calls, %u relocations, %u table entries: assembled to %llu bytes "
+                   "of .text and decoded back\n",
+                   path, o.funcs.count, count, o.branches, o.text_relocs, e.hdr->entry_count,
+                   (unsigned long long)o.sections[o.text_section].sh_size);
         }
     }
-    // WFMOP1 schema/branch validator positive + corruption controls.
-    if (ok)
+    if (!ok)
     {
-        char wfpath[PATH_MAX];
-        snprintf(wfpath, sizeof(wfpath), "%s/synthetic.wfmop", work);
-        if (!wf_ct_make_synthetic_wfmop(wfpath))
-        {
-            snprintf(err, err_cap, "self-test synthetic WFMOP1 write failed");
-            ok = false;
-        }
-        else
-        {
-            WfCtWfmopStats stats;
-            char verr[512];
-            if (!wf_ct_verify_wfmop(wfpath, NULL, &stats, verr, sizeof(verr)) || stats.funcs != 1u ||
-                stats.blocks != 2u || stats.pmops != 2u || stats.branches != 2u || stats.backward_branches != 1u ||
-                stats.rel8_candidates != 2u)
-            {
-                snprintf(err, err_cap, "self-test synthetic WFMOP1 validation failed: %s", verr);
-                ok = false;
-            }
-            else
-            {
-                char mut[PATH_MAX];
-                snprintf(mut, sizeof(mut), "%s/synthetic_bad.wfmop", work);
-                WfCtWfmopStats bad;
-                if (!wf_ct_patch_byte(wfpath, mut, 20u, 0x55u) ||
-                    wf_ct_verify_wfmop(mut, NULL, &bad, verr, sizeof(verr)))
-                {
-                    snprintf(err, err_cap, "self-test WFMOP1 CRC corruption was accepted");
-                    ok = false;
-                }
-            }
-        }
+        fprintf(stderr, "wf_opt_corpus_test: --verify-enc %s: %s\n", path, why);
     }
-    // External decoder equivalence and failing-control mutations.
-    if (ok)
+    wf_obj_free(&o);
+    free(e.raw);
+    if (fd >= 0)
     {
-        // Shorter encodings compare equal only when every architectural effect (including
-        // EFLAGS) is preserved: addl $1 has imm8 (83) and imm32 (81) forms, and jmp has rel8/rel32.
-        static const char* const asm_short_a =
-            ".text\n.globl f\n.type f,@function\nf:\n  addl $1, %eax\n  jmp .L1\n.L1:\n  ret\n";
-        static const char* const asm_short_b =
-            ".text\n.globl f\n.type f,@function\nf:\n  .byte 0x81, 0xc0\n  .long 1\n  .byte 0xe9\n"
-            "  .long 0\n  ret\n";
-        // XOR writes EFLAGS while MOV $0 preserves them; a later JE observes the difference.
-        static const char* const asm_zero_xor =
-            ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %edi\n  xorl %eax, %eax\n  je .L1\n"
-            "  movl $1, %eax\n.L1:\n  ret\n";
-        static const char* const asm_zero_mov =
-            ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %edi\n  movl $0, %eax\n  je .L1\n"
-            "  movl $1, %eax\n.L1:\n  ret\n";
-        // The short/long addl before leaq shifts the relocation byte offset (6 vs 9) while keeping
-        // it on the same semantic instruction ordinal.
-        static const char* const asm_rel_a =
-            ".text\n.globl f\n.type f,@function\nf:\n  addl $1, %eax\n  leaq sym(%rip), %rax\n  ret\n";
-        static const char* const asm_rel_b =
-            ".text\n.globl f\n.type f,@function\nf:\n  .byte 0x81, 0xc0\n  .long 1\n"
-            "  leaq sym(%rip), %rax\n  ret\n";
-        static const char* const asm_rel_off =
-            ".text\n.globl f\n.type f,@function\nf:\n  addl $1, %eax\n  leaq sym+4(%rip), %rax\n  ret\n";
-        static const char* const asm_pad_a =
-            ".text\n.globl f\n.type f,@function\nf:\n  movl $1, %eax\n  ret\n";
-        static const char* const asm_pad_b =
-            ".text\n.globl f\n.type f,@function\nf:\n  movl $1, %eax\n  .fill 9,1,0x90\n  ret\n";
-        static const char* const asm_branch_a =
-            ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %eax\n  je .L2\n  movl $1, %eax\n.L2:\n  ret\n";
-        static const char* const asm_branch_b =
-            ".text\n.globl f\n.type f,@function\nf:\n  cmpl $0, %eax\n  je .L2\n.L2:\n  ret\n";
-        if (!wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "eq_short", asm_short_a, asm_short_b,
-                                    true, err, err_cap) ||
-            !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "bad_zero_flags", asm_zero_xor,
-                                    asm_zero_mov, false, err, err_cap) ||
-            !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "eq_reloc", asm_rel_a, asm_rel_b, true,
-                                    err, err_cap) ||
-            !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "bad_reloc", asm_rel_a, asm_rel_off,
-                                    false, err, err_cap) ||
-            !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "eq_pad", asm_pad_a, asm_pad_b, true,
-                                    err, err_cap) ||
-            !wf_ct_test_object_pair(work, clang_bin, objdump_bin, readobj_bin, "bad_branch", asm_branch_a, asm_branch_b,
-                                    false, err, err_cap))
+        (void)close(fd);
+        (void)unlink(temp);
+    }
+    return ok;
+}
+
+static bool wf_ct_decode(const WfCtTools* tools, const char* path, bool quiet)
+{
+    WfObj o;
+    const bool ok = wf_obj_load(&o, path, tools->objdump, tools->readobj);
+    if (!ok)
+    {
+        fprintf(stderr, "wf_opt_corpus_test: --decode %s: %s\n", path, o.error);
+    }
+    else if (!quiet)
+    {
+        uint32_t count = 0u;
+        for (uint32_t i = 0u; i < o.funcs.count; i += 1u)
         {
-            ok = false;
+            count += ((const WfObjFunc*)o.funcs.data)[i].insn_count;
         }
+        printf("%s: %u functions, %u instructions, %u branches and calls, %u relocations, %u jump tables, %u references from data\n", path,
+               o.funcs.count, count, o.branches, o.text_relocs, o.tables.count, o.data_refs);
+    }
+    wf_obj_free(&o);
+    return ok;
+}
+
+static bool wf_ct_compare(const WfCtTools* tools, const char* ref, const char* cand, bool quiet)
+{
+    char why[1024] = "";
+    char temp[] = "/tmp/wf_corpus_XXXXXX";
+    const size_t len = strlen(ref);
+    const bool assembly = len > 2u && strcmp(ref + len - 2u, ".s") == 0;
+    const int fd = assembly ? mkstemp(temp) : -1;
+    WfObj a;
+    WfObj b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    bool ok = true;
+    if (assembly)
+    {
+        uint64_t bytes = 0u;
+        char* const text = (char*)wf_corpus_read_file(ref, &bytes);
+        ok = text != NULL && wf_ct_assemble(tools, text, temp);
+        snprintf(why, sizeof(why), "clang does not assemble %s", ref);
+        free(text);
     }
     if (ok)
     {
-        char objpath[PATH_MAX], srcpath[PATH_MAX], log[PATH_MAX];
-        snprintf(srcpath, sizeof(srcpath), "%s/mutation.s", work);
-        snprintf(objpath, sizeof(objpath), "%s/mutation.o", work);
-        snprintf(log, sizeof(log), "%s/mutation_build.log", work);
-        char* const av[] = { (char*)clang_bin, "-c", "-x", "assembler", srcpath, "-o", objpath, NULL };
-        if (!wf_ct_write_text(srcpath, ".text\n.globl f\n.type f,@function\nf:\n  pushq %rbp\n  movq %rsp, %rbp\n  ret\n") ||
-            !wf_ct_run(av, log, err, err_cap) ||
-            !wf_ct_test_mutation(work, objpath, objdump_bin, readobj_bin, 0x53u, false, err, err_cap) ||
-            !wf_ct_test_mutation(work, objpath, objdump_bin, readobj_bin, 0x06u, true, err, err_cap))
-        {
-            ok = false;
-        }
+        ok = wf_obj_load(&a, assembly ? temp : ref, tools->objdump, tools->readobj);
+        snprintf(why, sizeof(why), "%s: %s", ref, a.error);
+    }
+    if (ok)
+    {
+        ok = wf_obj_load(&b, cand, tools->objdump, tools->readobj);
+        snprintf(why, sizeof(why), "%s: %s", cand, b.error);
+    }
+    if (ok)
+    {
+        ok = wf_obj_same(&a, &b, why, sizeof(why));
     }
     if (ok && !quiet)
     {
-        printf("[self-test] PASS: SHA-256/CRC32C, WFO0/WFMOP1 codecs and corruption controls, "
-               "imm8/imm32 and rel8/rel32 equivalence, xor/mov flag-semantics rejection, "
-               "relocation-offset independence, padding, wrong-target/wrong-addend "
-               "and byte-mutation controls\n");
+        printf("%s and %s hold the same %u functions, in %llu and %llu bytes of .text\n", ref, cand, a.funcs.count,
+               (unsigned long long)a.sections[a.text_section].sh_size, (unsigned long long)b.sections[b.text_section].sh_size);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "wf_opt_corpus_test: --compare: %s\n", why);
+    }
+    wf_obj_free(&a);
+    wf_obj_free(&b);
+    if (fd >= 0)
+    {
+        (void)close(fd);
+        (void)unlink(temp);
     }
     return ok;
 }
 
 // ---------------------------------------------------------------------------
-// Part 2 command and CLI
+// Self-test
 // ---------------------------------------------------------------------------
 
-static bool wf_ct_verify_part2(const char* kind, const char* path, bool quiet, char* err, size_t err_cap)
+// Two bodies of one function, and whether they are the same code. "%" is the case's number, for labels.
+typedef struct WfCtCase WfCtCase;
+struct WfCtCase
 {
-    bool ok = false;
-    const WfCtPart2Expect* expect = NULL;
-    for (size_t i = 0u; i < sizeof(wf_ct_part2_expect) / sizeof(wf_ct_part2_expect[0]); i += 1u)
+    const char* name;
+    bool same;
+    const char* a;
+    const char* b;
+};
+
+static const WfCtCase wf_ct_cases[] = {
+    { "imm8_imm32", true, "addl $1, %eax", ".byte 0x81, 0xc0, 1, 0, 0, 0" },
+    { "other_constant", false, "addl $1, %eax", "addl $2, %eax" },
+    { "disp8_disp32", true, "movl 8(%rax), %ecx", "{disp32} movl 8(%rax), %ecx" },
+    { "shift_by_one", true, ".byte 0xd1, 0x24, 0x88", ".byte 0xc1, 0x24, 0x88, 1" },
+    { "constant_to_rax", true, "movq $5, %rax\nmovabsq $-1, %r8", "movl $5, %eax\nmovq $-1, %r8" },
+    { "constant_sign", false, "movq $-1, %rax", "movl $-1, %eax" },
+    { "load_store_form", true, ".byte 0x48, 0x89, 0xc3", ".byte 0x48, 0x8b, 0xd8" },
+    { "evex_vex", true, "{evex} vmovups %xmm0, (%rax)", "vmovups %xmm0, (%rax)" },
+    { "xor_sets_flags", false, "cmpl $0, %edi\nxorl %eax, %eax\nje 1f\nnegl %eax\n1:", "cmpl $0, %edi\nmovl $0, %eax\nje 1f\nnegl %eax\n1:" },
+    { "padding", true, "je 1f\nnegl %eax\n1: retq", "{disp32} je 1f\nnegl %eax\n.p2align 5\n1: retq" },
+    { "xchg_is_no_padding", false, "negl %eax", ".byte 0x87, 0xc0\nnegl %eax" },
+    { "lock", false, "lock xaddl %eax, (%rdi)", "xaddl %eax, (%rdi)" },
+    { "branch_target", false, "je 1f\nnegl %eax\n1: negl %ecx\n2:", "je 2f\nnegl %eax\n1: negl %ecx\n2:" },
+    { "condition", false, "je 1f\nnegl %eax\n1:", "jne 1f\nnegl %eax\n1:" },
+    { "backward_branch", true, "1: addl $1, %eax\njmp 1b", "1: .byte 0x81, 0xc0, 1, 0, 0, 0\n{disp32} jmp 1b" },
+    { "reloc_moves", true, "addl $1, %eax\nleaq sym(%rip), %rax", ".byte 0x81, 0xc0, 1, 0, 0, 0\nleaq sym(%rip), %rax" },
+    { "reloc_addend", false, "leaq sym(%rip), %rax", "leaq sym+4(%rip), %rax" },
+    { "reloc_symbol", false, "movl sym(%rip), %eax", "movl sym2(%rip), %eax" },
+    { "reloc_kind", false, "movq sym@GOTPCREL(%rip), %rax", "movq sym(%rip), %rax" },
+    // The relocated field is before a constant, whose size the addend must count.
+    { "reloc_then_constant", true, "cmpl $1, sym(%rip)", ".byte 0x81, 0x3d, 0, 0, 0, 0, 1, 0, 0, 0\n.reloc .-8, R_X86_64_PC32, sym-8" },
+    { "reloc_stale_addend", false, "cmpl $1, sym(%rip)", ".byte 0x83, 0x3d, 0, 0, 0, 0, 1\n.reloc .-5, R_X86_64_PC32, sym-8" },
+    // References inside .text, resolved, or through the section's or a local function's symbol.
+    { "lea_of_label", true, "leaq 1f(%rip), %rax\naddl $1, %eax\n1:", "leaq 1f(%rip), %rax\n.byte 0x81, 0xc0, 1, 0, 0, 0\n1:" },
+    { "lea_stale", false, "leaq 6(%rip), %rax\n.byte 0x81, 0xc0, 1, 0, 0, 0\nmovl 8(%rax), %ecx\nnegl %edx",
+      "leaq 6(%rip), %rax\naddl $1, %eax\nmovl 8(%rax), %ecx\nnegl %edx" },
+    { "local_call", true, "callq local", ".byte 0xe8\n.reloc ., R_X86_64_PLT32, local-4\n.long 0" },
+    { "local_address", true, "movq $local, %rax", ".byte 0x48, 0xc7, 0xc0\n.reloc ., R_X86_64_32S, .text\n.long 0" },
+    { "text_table", true, "addl $1, %eax\n1: retq\n.section .data.t%, \"aw\"\n.quad 1b\n.text",
+      ".byte 0x81, 0xc0, 1, 0, 0, 0\n1: retq\n.section .data.t%, \"aw\"\n.quad 1b\n.text" },
+    // The -O0 lowerer's jump table, whose entries count from their own ends.
+    { "inline_table", true,
+      "cmpl $1, %eax\nja 3f\nleaq 9f+4(%rip), %r11\nleaq (%r11,%rax,4), %r11\nmovslq -4(%r11), %rax\naddq %r11, %rax\njmpq *%rax\n"
+      "9: .long 1f-(.+4), 2f-(.+4)\n1: addl $1, %eax\n2: addl $2, %eax\n3:",
+      "cmpl $1, %eax\nja 3f\nleaq 9f+4(%rip), %r11\nleaq (%r11,%rax,4), %r11\nmovslq -4(%r11), %rax\naddq %r11, %rax\njmpq *%rax\n"
+      "9: .long 1f-(.+4), 2f-(.+4)\n1: .byte 0x81, 0xc0, 1, 0, 0, 0\n2: addl $2, %eax\n3:" },
+    { "inline_table_entry", false,
+      "cmpl $1, %eax\nja 3f\nleaq 9f+4(%rip), %r11\nleaq (%r11,%rax,4), %r11\nmovslq -4(%r11), %rax\naddq %r11, %rax\njmpq *%rax\n"
+      "9: .long 1f-(.+4), 2f-(.+4)\n1: addl $1, %eax\n2: addl $2, %eax\n3:",
+      "cmpl $1, %eax\nja 3f\nleaq 9f+4(%rip), %r11\nleaq (%r11,%rax,4), %r11\nmovslq -4(%r11), %rax\naddq %r11, %rax\njmpq *%rax\n"
+      "9: .long 1f-(.+4), 1f-(.+4)\n1: addl $1, %eax\n2: addl $2, %eax\n3:" },
+};
+static const uint32_t wf_ct_case_count = (uint32_t)(sizeof(wf_ct_cases) / sizeof(wf_ct_cases[0]));
+
+// What may follow one function, two ways that must not compare equal.
+static const char* const wf_ct_data[][3] = {
+    { "a pointer to another instruction", ".data\n.quad 1b", ".data\n.quad 2b" },
+    { "a constant with another value", ".section .rodata\n.long 1", ".section .rodata\n.long 2" },
+    { "a larger zeroed object", ".bss\n.zero 8", ".bss\n.zero 16" },
+    { "a symbol at another place", ".data\n.globl g\ng: .quad 0, 0", ".data\n.globl g\n.quad 0\ng: .quad 0" },
+    { "a hidden function", "", ".hidden f" },
+};
+
+// Units that cannot be read: each must fail to load.
+static const char* const wf_ct_unreadable[][2] = {
+    { "an undecodable byte", ".byte 0x06\nretq" },
+    { "a branch into an instruction", "jmp .+3\nmovl $1, %eax\nretq" },
+    { "a reference past the function", "leaq 100(%rip), %rax\nretq" },
+};
+
+// The cases' functions, each with its A or B body and a return, after the symbols that they name.
+static char* wf_ct_unit(bool b)
+{
+    WfCorpusVec out = { 0 };
+    wf_ct_print(&out, ".text\n.local local\n.type local, @function\nlocal: retq\n.size local, .-local\n");
+    for (uint32_t i = 0u; i < wf_ct_case_count; i += 1u)
     {
-        if (strcmp(kind, wf_ct_part2_expect[i].kind) == 0)
+        const WfCtCase* const c = &wf_ct_cases[i];
+        wf_ct_print(&out, ".globl %s\n.type %s, @function\n%s:\n", c->name, c->name, c->name);
+        for (const char* p = b ? c->b : c->a; *p != '\0'; p += 1)
         {
-            expect = &wf_ct_part2_expect[i];
+            // Registers keep their "%": the case number stands where a digit or name would not follow one.
+            const bool number = *p == '%' && (p[1] == ',' || p[1] == '\n');
+            wf_ct_print(&out, number ? "%u" : "%c", number ? i : (uint32_t)(uint8_t)*p);
+        }
+        wf_ct_print(&out, "\nretq\n.size %s, .-%s\n", c->name, c->name);
+    }
+    return wf_corpus_vec_add(&out, 1u, 1u) != NULL ? (char*)out.data : NULL;
+}
+
+static bool wf_ct_self_test(const WfCtTools* tools, bool quiet)
+{
+    char temp[] = "/tmp/wf_corpus_XXXXXX";
+    const int fd = mkstemp(temp);
+    bool ok = fd >= 0 && wf_corpus_crc32c(0u, "123456789", 9u) == UINT32_C(0xe3069283);
+    WfObj o[2];
+    memset(o, 0, sizeof(o));
+    for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+    {
+        char* const text = wf_ct_unit(i == 1u);
+        ok = text != NULL && wf_ct_assemble(tools, text, temp) && wf_obj_load(&o[i], temp, tools->objdump, tools->readobj);
+        if (!ok)
+        {
+            fprintf(stderr, "wf_opt_corpus_test: self-test unit %u: %s\n", i, o[i].error);
+        }
+        free(text);
+    }
+    for (uint32_t i = 0u; i < wf_ct_case_count && ok; i += 1u)
+    {
+        const WfCtCase* const c = &wf_ct_cases[i];
+        char why[1024] = "the bodies compare equal";
+        const WfObjFunc* const a = wf_ct_find(&o[0], c->name);
+        const WfObjFunc* const b = wf_ct_find(&o[1], c->name);
+        const bool same = a != NULL && b != NULL &&
+                          wf_obj_same_text(c->name, (const char*)o[0].text.data + a->text_at, (const char*)o[1].text.data + b->text_at, why, sizeof(why));
+        if (same != c->same)
+        {
+            fprintf(stderr, "wf_opt_corpus_test: self-test %s: %s\n", c->name, why);
+            ok = false;
         }
     }
-    if (expect == NULL)
+    char why[1024] = "";
+    if (ok && !wf_obj_same_text("data and symbols", (const char*)o[0].text.data + o[0].data_text_at,
+                                (const char*)o[1].text.data + o[1].data_text_at, why, sizeof(why)))
     {
-        snprintf(err, err_cap, "unknown corpus kind '%s'", kind);
+        fprintf(stderr, "wf_opt_corpus_test: self-test: %s\n", why);
+        ok = false;
     }
-    else
+    wf_obj_free(&o[0]);
+    wf_obj_free(&o[1]);
+    // The same code over other data, and objects that cannot be read.
+    static const char head[] = ".text\n.globl f\n.type f, @function\nf: negl %eax\n1: negl %ecx\n2: retq\n.size f, .-f\n";
+    for (uint32_t c = 0u; c < sizeof(wf_ct_data) / sizeof(wf_ct_data[0]) && ok; c += 1u)
     {
-        char sha[65];
-        if (!wf_corpus_sha256_file(path, sha) || strcmp(sha, expect->sha256) != 0)
+        for (uint32_t i = 0u; i < 2u && ok; i += 1u)
         {
-            snprintf(err, err_cap, "WFMOP1 %s SHA-256 mismatch (got %s, want %s)", kind, sha, expect->sha256);
+            char text[256];
+            snprintf(text, sizeof(text), "%s%s\n", head, wf_ct_data[c][1u + i]);
+            ok = wf_ct_assemble(tools, text, temp) && wf_obj_load(&o[i], temp, tools->objdump, tools->readobj);
         }
-        else
+        if (ok && (!wf_obj_same(&o[0], &o[0], why, sizeof(why)) || wf_obj_same(&o[0], &o[1], why, sizeof(why))))
         {
-            WfCtWfmopStats stats;
-            char verr[512];
-            if (!wf_ct_verify_wfmop(path, expect, &stats, verr, sizeof(verr)))
-            {
-                snprintf(err, err_cap, "WFMOP1 %s validation failed: %s", kind, verr);
-            }
-            else
-            {
-                if (!quiet)
-                {
-                    printf("[part2] PASS: %s funcs=%u syms=%u blocks=%u pmops=%u edge_mops=%u branches=%u "
-                           "backward=%u rel8_candidates=%u max_branch_pmops=%llu sha256=%s\n",
-                           kind, stats.funcs, stats.syms, stats.blocks, stats.pmops, stats.edge_mops, stats.branches,
-                           stats.backward_branches, stats.rel8_candidates,
-                           (unsigned long long)stats.max_branch_pmops, sha);
-                }
-                ok = true;
-            }
+            fprintf(stderr, "wf_opt_corpus_test: self-test: %s compares equal\n", wf_ct_data[c][0]);
+            ok = false;
         }
+        wf_obj_free(&o[0]);
+        wf_obj_free(&o[1]);
+    }
+    for (uint32_t i = 0u; i < sizeof(wf_ct_unreadable) / sizeof(wf_ct_unreadable[0]) && ok; i += 1u)
+    {
+        char text[256];
+        snprintf(text, sizeof(text), ".text\n.globl f\n.type f, @function\nf:\n%s\n.size f, .-f\n", wf_ct_unreadable[i][1]);
+        ok = wf_ct_assemble(tools, text, temp) && !wf_obj_load(&o[0], temp, tools->objdump, tools->readobj);
+        if (!ok)
+        {
+            fprintf(stderr, "wf_opt_corpus_test: self-test: %s is accepted\n", wf_ct_unreadable[i][0]);
+        }
+        wf_obj_free(&o[0]);
+    }
+    if (fd >= 0)
+    {
+        (void)close(fd);
+        (void)unlink(temp);
+    }
+    if (ok && !quiet)
+    {
+        printf("wf_opt_corpus_test: self-test PASS (%u pairs of bodies)\n", wf_ct_case_count);
     }
     return ok;
 }
 
-static bool wf_ct_compare_objects_cmd(const char* a, const char* b, const char* objdump_bin, const char* readobj_bin,
-                                      const char* work, bool quiet, char* err, size_t err_cap)
+// ---------------------------------------------------------------------------
+// Command line
+// ---------------------------------------------------------------------------
+
+// NAME beside clang when it is there, else on the PATH.
+static void wf_ct_tool(const char* clang, const char* name, char out[4096])
 {
-    bool ok = false;
-    WfCorpusObj oa;
-    WfCorpusObj ob;
-    char serr[512];
-    if (!wf_corpus_build_obj(a, objdump_bin, readobj_bin, work, &oa, serr, sizeof(serr)))
+    const char* const slash = strrchr(clang, '/');
+    snprintf(out, 4096u, "%.*s%s", slash != NULL ? (int)(slash + 1 - clang) : 0, clang, name);
+    if (slash != NULL && access(out, X_OK) != 0)
     {
-        snprintf(err, err_cap, "object A decode failed: %s", serr);
+        snprintf(out, 4096u, "%s", name);
     }
-    else if (!wf_corpus_build_obj(b, objdump_bin, readobj_bin, work, &ob, serr, sizeof(serr)))
-    {
-        snprintf(err, err_cap, "object B decode failed: %s", serr);
-        wf_corpus_obj_free(&oa);
-    }
-    else if (!wf_corpus_obj_compare(&oa, &ob, serr, sizeof(serr)))
-    {
-        snprintf(err, err_cap, "semantic object equivalence failed: %s", serr);
-        wf_corpus_obj_free(&oa);
-        wf_corpus_obj_free(&ob);
-    }
-    else
-    {
-        if (!quiet)
-        {
-            printf("[compare] PASS: semantic equivalence across %u functions, %u instructions, %u relocations, "
-                   "%u branches (bytes %llu vs %llu, sem-sha256 %s)\n",
-                   oa.func_count, oa.total_insns, oa.total_relocs, oa.total_branches,
-                   (unsigned long long)oa.text_bytes, (unsigned long long)ob.text_bytes, oa.digest);
-        }
-        ok = true;
-        wf_corpus_obj_free(&oa);
-        wf_corpus_obj_free(&ob);
-    }
-    return ok;
 }
 
 int main(int argc, char** argv)
 {
-    int rc = 1;
-    bool arg_ok = true;
-    bool quiet = false;
     const char* mode = NULL;
-    const char* clang_arg = NULL;
-    const char* objdump_arg = NULL;
-    const char* readobj_arg = NULL;
-    const char* wf_arg = NULL;
-    const char* corpus_arg = NULL;
-    const char* work_arg = NULL;
-    const char* kind_arg = NULL;
-    const char* wfmop_arg = NULL;
-    const char* enc_test_arg = NULL;
-    const char* file_a = NULL;
-    const char* file_b = NULL;
-    for (int i = 1; i < argc && arg_ok; i += 1)
+    const char* files[2] = { NULL, NULL };
+    const char* object = NULL;
+    uint32_t file_count = 0u;
+    bool quiet = false;
+    bool usage = false;
+    WfCtTools tools = { .clang = "clang" };
+    for (int i = 1; i < argc; i += 1)
     {
-        const char* const a = argv[i];
-        if (strcmp(a, "--self-test") == 0 || strcmp(a, "--verify-part1") == 0 ||
-            strcmp(a, "--verify-part2") == 0 || strcmp(a, "--verify-part3") == 0 ||
-            strcmp(a, "--compare-objects") == 0)
+        if (strcmp(argv[i], "--clang") == 0 && i + 1 < argc)
         {
-            if (mode != NULL)
-            {
-                arg_ok = false;
-            }
-            else
-            {
-                mode = a + 2;
-            }
+            i += 1;
+            tools.clang = argv[i];
         }
-        else if (strcmp(a, "--quiet") == 0)
+        else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)
+        {
+            i += 1;
+            object = argv[i];
+        }
+        else if (strcmp(argv[i], "--quiet") == 0)
         {
             quiet = true;
         }
-        else if (strcmp(a, "--clang") == 0 && i + 1 < argc)
+        else if (argv[i][0] == '-' && mode == NULL)
         {
-            clang_arg = argv[++i];
+            mode = argv[i];
         }
-        else if (strcmp(a, "--llvm-objdump") == 0 && i + 1 < argc)
+        else if (argv[i][0] != '-' && file_count < 2u)
         {
-            objdump_arg = argv[++i];
-        }
-        else if (strcmp(a, "--llvm-readobj") == 0 && i + 1 < argc)
-        {
-            readobj_arg = argv[++i];
-        }
-        else if (strcmp(a, "--wf") == 0 && i + 1 < argc)
-        {
-            wf_arg = argv[++i];
-        }
-        else if (strcmp(a, "--corpus") == 0 && i + 1 < argc)
-        {
-            corpus_arg = argv[++i];
-        }
-        else if (strcmp(a, "--work") == 0 && i + 1 < argc)
-        {
-            work_arg = argv[++i];
-        }
-        else if (strcmp(a, "--kind") == 0 && i + 1 < argc)
-        {
-            kind_arg = argv[++i];
-        }
-        else if (strcmp(a, "--wfmop") == 0 && i + 1 < argc)
-        {
-            wfmop_arg = argv[++i];
-        }
-        else if (strcmp(a, "--enc-wide-test") == 0 && i + 1 < argc)
-        {
-            enc_test_arg = argv[++i];
-        }
-        else if (strcmp(a, "--object-a") == 0 && i + 1 < argc)
-        {
-            file_a = argv[++i];
-        }
-        else if (strcmp(a, "--object-b") == 0 && i + 1 < argc)
-        {
-            file_b = argv[++i];
+            files[file_count] = argv[i];
+            file_count += 1u;
         }
         else
         {
-            arg_ok = false;
+            usage = true;
         }
     }
-    if (arg_ok && (mode == NULL || strcmp(mode, "self-test") == 0))
+    wf_ct_tool(tools.clang, "llvm-objdump", tools.objdump);
+    wf_ct_tool(tools.clang, "llvm-readobj", tools.readobj);
+    bool ok = false;
+    if (!usage && mode != NULL && strcmp(mode, "--self-test") == 0 && file_count == 0u)
     {
-        mode = "self-test";
+        ok = wf_ct_self_test(&tools, quiet);
     }
-    if (!arg_ok || mode == NULL)
+    else if (!usage && mode != NULL && strcmp(mode, "--verify-enc") == 0 && file_count == 1u)
     {
-        fprintf(stderr,
-                "usage: wf_opt_corpus_test --self-test | --verify-part1 --wf FILE --corpus DIR | "
-                "--verify-part2 --kind K --wfmop FILE | --verify-part3 --enc-wide-test FILE | "
-                "--compare-objects --object-a A --object-b B [--clang PATH] [--llvm-objdump PATH] [--llvm-readobj PATH] "
-                "[--work DIR] [--quiet]\n");
+        ok = wf_ct_verify_enc(&tools, files[0], object, quiet);
+    }
+    else if (!usage && mode != NULL && strcmp(mode, "--decode") == 0 && file_count == 1u)
+    {
+        ok = wf_ct_decode(&tools, files[0], quiet);
+    }
+    else if (!usage && mode != NULL && strcmp(mode, "--compare") == 0 && file_count == 2u)
+    {
+        ok = wf_ct_compare(&tools, files[0], files[1], quiet);
     }
     else
     {
-        const char* const clang_bin = clang_arg != NULL ? clang_arg : "clang";
-        char objdump_bin[PATH_MAX];
-        char readobj_bin[PATH_MAX];
-        char tmp_work[PATH_MAX];
-        const char* work = work_arg;
-        bool temp_created = false;
-        if (work == NULL)
-        {
-            snprintf(tmp_work, sizeof(tmp_work), "/tmp/wf_opt_corpus_XXXXXX");
-            char* const made = mkdtemp(tmp_work);
-            if (made != NULL)
-            {
-                work = made;
-                temp_created = true;
-            }
-        }
-        else
-        {
-            (void)mkdir(work, 0755);
-        }
-        const bool needs_tools = strcmp(mode, "verify-part2") != 0;
-        if (work == NULL)
-        {
-            fprintf(stderr, "wf_opt_corpus_test: cannot create temporary work directory\n");
-        }
-        else if (needs_tools && (!wf_corpus_find_tool(objdump_arg, clang_bin, "llvm-objdump", objdump_bin,
-                                                     sizeof(objdump_bin)) ||
-                                !wf_corpus_find_tool(readobj_arg, clang_bin, "llvm-readobj", readobj_bin,
-                                                     sizeof(readobj_bin))))
-        {
-            fprintf(stderr, "wf_opt_corpus_test: llvm-objdump and llvm-readobj are required\n");
-        }
-        else
-        {
-            char err[1024];
-            err[0] = '\0';
-            bool ok = false;
-            if (strcmp(mode, "self-test") == 0)
-            {
-                ok = wf_ct_self_test(clang_bin, objdump_bin, readobj_bin, work, quiet, err, sizeof(err));
-            }
-            else if (strcmp(mode, "verify-part1") == 0)
-            {
-                if (wf_arg != NULL && corpus_arg != NULL)
-                {
-                    ok = wf_ct_verify_part1(wf_arg, corpus_arg, work, objdump_bin, readobj_bin, quiet, err,
-                                            sizeof(err));
-                }
-                else
-                {
-                    snprintf(err, sizeof(err), "--verify-part1 requires --wf and --corpus");
-                }
-            }
-            else if (strcmp(mode, "verify-part2") == 0)
-            {
-                if (kind_arg != NULL && wfmop_arg != NULL)
-                {
-                    ok = wf_ct_verify_part2(kind_arg, wfmop_arg, quiet, err, sizeof(err));
-                }
-                else
-                {
-                    snprintf(err, sizeof(err), "--verify-part2 requires --kind and --wfmop");
-                }
-            }
-            else if (strcmp(mode, "verify-part3") == 0)
-            {
-                if (enc_test_arg != NULL)
-                {
-                    ok = wf_ct_verify_part3(enc_test_arg, clang_bin, objdump_bin, readobj_bin, work, quiet, err,
-                                            sizeof(err));
-                }
-                else
-                {
-                    snprintf(err, sizeof(err), "--verify-part3 requires --enc-wide-test");
-                }
-            }
-            else if (strcmp(mode, "compare-objects") == 0)
-            {
-                if (file_a != NULL && file_b != NULL)
-                {
-                    ok = wf_ct_compare_objects_cmd(file_a, file_b, objdump_bin, readobj_bin, work, quiet, err,
-                                                   sizeof(err));
-                }
-                else
-                {
-                    snprintf(err, sizeof(err), "--compare-objects requires --object-a and --object-b");
-                }
-            }
-            if (ok)
-            {
-                rc = 0;
-            }
-            else
-            {
-                fprintf(stderr, "wf_opt_corpus_test: FAIL: %s\n", err[0] != '\0' ? err : "verification failed");
-            }
-        }
-        if (temp_created)
-        {
-            wf_ct_cleanup_dir(work);
-        }
+        fprintf(stderr, "usage: wf_opt_corpus_test --verify-enc FILE.wfenc [-o REF.o] | --compare REF.(o|s) CAND.o | --decode FILE.o | --self-test "
+                        "[--clang PATH] [--quiet]\n");
     }
-    return rc;
+    return ok ? 0 : 1;
 }
