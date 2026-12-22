@@ -259,6 +259,45 @@
 // How many -dT INSERT AFTER .note.gnu.build-id note sections the writer lays out (ExecutableOptions.inserted_notes).
 #define BUSTER_EXECUTABLE_INSERTED_NOTES 4
 
+// Where a linker script's INSERT puts output sections of its own in the fixed layout (#5848), in address order. The atoms
+// of the sections at one point are one bucket's runs (executable_bound_sections), and the point is a range of the image
+// that no section header names (EXECUTABLE_SECTION_BEFORE_TEXT and the others): each of its runs has a header.
+typedef enum ExecutableInsertPoint
+{
+    EXECUTABLE_INSERT_BEFORE_TEXT,
+    EXECUTABLE_INSERT_AFTER_TEXT,
+    EXECUTABLE_INSERT_BEFORE_DATA,
+    EXECUTABLE_INSERT_AFTER_DATA,
+    EXECUTABLE_INSERT_AFTER_BSS,
+    EXECUTABLE_INSERT_COUNT,
+} ExecutableInsertPoint;
+
+// One more than the inserted sections a link takes, and the bytes of each one's name, which the section headers' names
+// have room for.
+#define BUSTER_EXECUTABLE_INSERTED_SECTIONS 33
+#define BUSTER_EXECUTABLE_INSERTED_NAME_BYTES 64
+
+// An inserted section: its name, its point, and the least alignment its script gives it.
+typedef struct ExecutableInserted ExecutableInserted;
+struct ExecutableInserted
+{
+    String8 name;
+    uint8_t point;
+    uint8_t alignment_log2;
+};
+
+// Where some of a link's atoms go within the fixed layout (foreign_place.c), by atom id: the inserted section it is in,
+// plus 1, or 0; and its rank among its output section's atoms, 0 for none: ranked atoms come first, least rank first, and
+// atoms of one rank and those without one keep their order. `sections` are in address order.
+typedef struct ExecutablePlacement ExecutablePlacement;
+struct ExecutablePlacement
+{
+    const ExecutableInserted* sections;
+    uint32_t section_count;
+    const uint32_t* section_of;
+    const uint64_t* rank;
+};
+
 typedef enum ExecutableSection
 {
     EXECUTABLE_SECTION_INTERP,
@@ -284,7 +323,9 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_RODATA,
     EXECUTABLE_SECTION_EH_FRAME_HDR,
     EXECUTABLE_SECTION_EH_FRAME,
+    EXECUTABLE_SECTION_BEFORE_TEXT,
     EXECUTABLE_SECTION_TEXT,
+    EXECUTABLE_SECTION_AFTER_TEXT,
     EXECUTABLE_SECTION_INIT,
     EXECUTABLE_SECTION_FINI,
     EXECUTABLE_SECTION_PLT_GOT,
@@ -296,8 +337,11 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_DATA_RELRO,
     EXECUTABLE_SECTION_DYNAMIC,
     EXECUTABLE_SECTION_GOT,
+    EXECUTABLE_SECTION_BEFORE_DATA,
     EXECUTABLE_SECTION_DATA,
+    EXECUTABLE_SECTION_AFTER_DATA,
     EXECUTABLE_SECTION_BSS,
+    EXECUTABLE_SECTION_AFTER_BSS,
     EXECUTABLE_SECTION_DEBUG_INFO,
     EXECUTABLE_SECTION_DEBUG_ABBREV,
     EXECUTABLE_SECTION_DEBUG_LINE,
@@ -760,6 +804,8 @@ struct ExecutableOptions
     // Foreign links keep their input sections in link order (#5049): each named section's atoms are one
     // bound run, as a __start_ reference bounds one. The direct path keeps its alignment buckets.
     bool link_order;
+    // Inserted sections and an order of the atoms (foreign_place.c), or null.
+    const ExecutablePlacement* placement;
     // The merged .note.gnu.property note's bytes (#5024), or empty for none: link-foreign's conversion merges
     // its inputs' property notes (the inputs' own sections make no atoms there) and hands the one note here;
     // the writer emits it as its own 8-aligned section with a PT_GNU_PROPERTY segment.
@@ -2091,7 +2137,10 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RODATA] = ".rodata",
     [EXECUTABLE_SECTION_EH_FRAME_HDR] = ".eh_frame_hdr",
     [EXECUTABLE_SECTION_EH_FRAME] = ".eh_frame",
+    // Placeholders: no header names an insertion point, whose runs have their own (executable_section_is_point).
+    [EXECUTABLE_SECTION_BEFORE_TEXT] = "",
     [EXECUTABLE_SECTION_TEXT] = ".text",
+    [EXECUTABLE_SECTION_AFTER_TEXT] = "",
     [EXECUTABLE_SECTION_INIT] = ".init",
     [EXECUTABLE_SECTION_FINI] = ".fini",
     [EXECUTABLE_SECTION_PLT_GOT] = ".plt.got",
@@ -2103,8 +2152,11 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DATA_RELRO] = ".data.rel.ro",
     [EXECUTABLE_SECTION_DYNAMIC] = ".dynamic",
     [EXECUTABLE_SECTION_GOT] = ".got",
+    [EXECUTABLE_SECTION_BEFORE_DATA] = "",
     [EXECUTABLE_SECTION_DATA] = ".data",
+    [EXECUTABLE_SECTION_AFTER_DATA] = "",
     [EXECUTABLE_SECTION_BSS] = ".bss",
+    [EXECUTABLE_SECTION_AFTER_BSS] = "",
     [EXECUTABLE_SECTION_DEBUG_INFO] = ".debug_info",
     [EXECUTABLE_SECTION_DEBUG_ABBREV] = ".debug_abbrev",
     [EXECUTABLE_SECTION_DEBUG_LINE] = ".debug_line",

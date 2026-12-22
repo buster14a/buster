@@ -899,7 +899,9 @@ static const uint32_t executable_section_types[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RODATA] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_EH_FRAME_HDR] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_EH_FRAME] = SHT_PROGBITS,
+    [EXECUTABLE_SECTION_BEFORE_TEXT] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_TEXT] = SHT_PROGBITS,
+    [EXECUTABLE_SECTION_AFTER_TEXT] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_INIT] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_FINI] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_PLT_GOT] = SHT_PROGBITS,
@@ -911,8 +913,11 @@ static const uint32_t executable_section_types[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DATA_RELRO] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_DYNAMIC] = SHT_DYNAMIC,
     [EXECUTABLE_SECTION_GOT] = SHT_PROGBITS,
+    [EXECUTABLE_SECTION_BEFORE_DATA] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_DATA] = SHT_PROGBITS,
+    [EXECUTABLE_SECTION_AFTER_DATA] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_BSS] = SHT_NOBITS,
+    [EXECUTABLE_SECTION_AFTER_BSS] = SHT_NOBITS,
     [EXECUTABLE_SECTION_DEBUG_INFO] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_DEBUG_ABBREV] = SHT_PROGBITS,
     [EXECUTABLE_SECTION_DEBUG_LINE] = SHT_PROGBITS,
@@ -959,7 +964,9 @@ static const uint64_t executable_section_flags[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RODATA] = SHF_ALLOC,
     [EXECUTABLE_SECTION_EH_FRAME_HDR] = SHF_ALLOC,
     [EXECUTABLE_SECTION_EH_FRAME] = SHF_ALLOC,
+    [EXECUTABLE_SECTION_BEFORE_TEXT] = SHF_ALLOC | SHF_EXECINSTR,
     [EXECUTABLE_SECTION_TEXT] = SHF_ALLOC | SHF_EXECINSTR,
+    [EXECUTABLE_SECTION_AFTER_TEXT] = SHF_ALLOC | SHF_EXECINSTR,
     [EXECUTABLE_SECTION_INIT] = SHF_ALLOC | SHF_EXECINSTR,
     [EXECUTABLE_SECTION_FINI] = SHF_ALLOC | SHF_EXECINSTR,
     [EXECUTABLE_SECTION_PLT_GOT] = SHF_ALLOC | SHF_EXECINSTR,
@@ -971,8 +978,11 @@ static const uint64_t executable_section_flags[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DATA_RELRO] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_DYNAMIC] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_GOT] = SHF_ALLOC | SHF_WRITE,
+    [EXECUTABLE_SECTION_BEFORE_DATA] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_DATA] = SHF_ALLOC | SHF_WRITE,
+    [EXECUTABLE_SECTION_AFTER_DATA] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_BSS] = SHF_ALLOC | SHF_WRITE,
+    [EXECUTABLE_SECTION_AFTER_BSS] = SHF_ALLOC | SHF_WRITE,
     [EXECUTABLE_SECTION_RELA_RODATA ... EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBTYPES] = SHF_INFO_LINK,
 };
 
@@ -1107,7 +1117,9 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RODATA] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_EH_FRAME_HDR] = BUSTER_LINK_CLASS_EH_FRAME,
     [EXECUTABLE_SECTION_EH_FRAME] = BUSTER_LINK_CLASS_COUNT,
+    [EXECUTABLE_SECTION_BEFORE_TEXT] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_TEXT] = BUSTER_LINK_CLASS_COUNT,
+    [EXECUTABLE_SECTION_AFTER_TEXT] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_INIT] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_FINI] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_PLT_GOT] = BUSTER_LINK_CLASS_TDATA,
@@ -1119,8 +1131,11 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_DATA_RELRO] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_DYNAMIC] = BUSTER_LINK_CLASS_DATA,
     [EXECUTABLE_SECTION_GOT] = BUSTER_LINK_CLASS_DATA,
+    [EXECUTABLE_SECTION_BEFORE_DATA] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_DATA] = BUSTER_LINK_CLASS_COUNT,
+    [EXECUTABLE_SECTION_AFTER_DATA] = BUSTER_LINK_CLASS_COUNT,
     [EXECUTABLE_SECTION_BSS] = BUSTER_LINK_CLASS_COUNT,
+    [EXECUTABLE_SECTION_AFTER_BSS] = BUSTER_LINK_CLASS_COUNT,
 };
 
 #define BUSTER_EXECUTABLE_ALIGNMENTS (BUSTER_EXECUTABLE_PAGE_LOG2 + 1)
@@ -1146,7 +1161,9 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
 // after the note buckets, which the layout places after every loaded segment: in the file, under its run's own
 // section header, but at no address of the image and under no program header.
 #define BUSTER_EXECUTABLE_NONALLOC_BUCKET (BUSTER_EXECUTABLE_NOTE_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
-#define BUSTER_EXECUTABLE_BUCKETS (BUSTER_EXECUTABLE_NONALLOC_BUCKET + 1)
+// A bucket per insertion point (ExecutableInsertPoint, #5848), which the layout places at its point.
+#define BUSTER_EXECUTABLE_INSERT_BUCKETS (BUSTER_EXECUTABLE_NONALLOC_BUCKET + 1)
+#define BUSTER_EXECUTABLE_BUCKETS (BUSTER_EXECUTABLE_INSERT_BUCKETS + EXECUTABLE_INSERT_COUNT)
 _Static_assert(BUSTER_EXECUTABLE_BUCKETS <= UINT8_MAX, "a bucket plus one fits ExecutableShared.bound's byte");
 #define BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 3
 
@@ -1194,6 +1211,22 @@ static const uint8_t executable_crt_class_sections[BUSTER_LINK_CLASS_COUNT] = {
 static uint8_t executable_class_section(uint8_t class, bool crt)
 {
     return crt ? executable_crt_class_sections[class] : executable_class_sections[class];
+}
+
+// The range of the image of each insertion point.
+static const uint8_t executable_point_sections[EXECUTABLE_INSERT_COUNT] = {
+    [EXECUTABLE_INSERT_BEFORE_TEXT] = EXECUTABLE_SECTION_BEFORE_TEXT,
+    [EXECUTABLE_INSERT_AFTER_TEXT] = EXECUTABLE_SECTION_AFTER_TEXT,
+    [EXECUTABLE_INSERT_BEFORE_DATA] = EXECUTABLE_SECTION_BEFORE_DATA,
+    [EXECUTABLE_INSERT_AFTER_DATA] = EXECUTABLE_SECTION_AFTER_DATA,
+    [EXECUTABLE_INSERT_AFTER_BSS] = EXECUTABLE_SECTION_AFTER_BSS,
+};
+
+// Whether a section is an insertion point's range, which has no header of its own.
+static bool executable_section_is_point(uint32_t section)
+{
+    return section == EXECUTABLE_SECTION_BEFORE_TEXT || section == EXECUTABLE_SECTION_AFTER_TEXT || section == EXECUTABLE_SECTION_BEFORE_DATA ||
+           section == EXECUTABLE_SECTION_AFTER_DATA || section == EXECUTABLE_SECTION_AFTER_BSS;
 }
 
 static bool executable_symbol_is_local(uint8_t flags);
@@ -1418,9 +1451,9 @@ static uint32_t executable_bucket_alignment(uint32_t bucket)
         // alignment (ExecutableSectionGroups.inserted_note_log2), so the bucket needs no tail.
         alignment = 0;
     }
-    else if (bucket == BUSTER_EXECUTABLE_NONALLOC_BUCKET)
+    else if (bucket >= BUSTER_EXECUTABLE_NONALLOC_BUCKET)
     {
-        // The non-alloc runs' bucket: each run starts at its own alignment from the bucket's start, which the
+        // The non-alloc runs' bucket and the insertion points': each run starts at its own alignment from the bucket's start, which the
         // layout aligns to the largest of them, so the bucket needs no tail.
         alignment = 0;
     }
@@ -1882,6 +1915,12 @@ struct ExecutableSectionGroup
     // A non-alloc section's run (#5199, executable_atom_is_nonalloc): in BUSTER_EXECUTABLE_NONALLOC_BUCKET, after the
     // loaded segments, its header without SHF_ALLOC or an address.
     bool nonalloc;
+    // An inserted section's run (#5848), in its point's bucket: its start there and its size, from its first atom's
+    // start to its last one's end.
+    bool inserted;
+    uint8_t point;
+    uint64_t offset;
+    uint64_t extent;
 };
 
 typedef struct ExecutableSectionGroups ExecutableSectionGroups;
@@ -1891,6 +1930,8 @@ struct ExecutableSectionGroups
     String8* names;
     ExecutableSectionGroup* groups;
     uint32_t count;
+    // The inserted sections among them, the first ones, which no name finds.
+    uint32_t inserted_count;
     // The alignment of each -dT inserted note section (#5033), by slot from EXECUTABLE_SECTION_INSERTED_NOTE.
     uint8_t inserted_note_log2[BUSTER_EXECUTABLE_INSERTED_NOTES];
 };
@@ -1919,6 +1960,10 @@ struct ExecutableLayout
     // granularity segment starts and the RELRO end align to.
     uint64_t page_size;
     ExecutableSectionLayout sections[EXECUTABLE_SECTION_COUNT];
+    // The range of the file whose gaps are filled with int3: .text and the insertion points around it.
+    ExecutableSectionLayout code;
+    // Whether some symbols' sections are runs apart from their classes' sections (executable_run_section).
+    bool runs_apart;
     // Each section's index among the section headers, 0 for one without bytes or memory.
     uint32_t section_index[EXECUTABLE_SECTION_COUNT];
     ExecutableSegmentLayout segments[EXECUTABLE_SEGMENTS];
@@ -2039,6 +2084,28 @@ static uint32_t executable_build_id_bytes(const ExecutableOptions* options)
         result = options->build_id_length;
     }
     return result;
+}
+
+// The range whose gaps are int3s (ExecutableLayout.code), from the placed sections.
+static void executable_code_layout(ExecutableLayout* layout)
+{
+    const ExecutableSectionLayout* text = &layout->sections[EXECUTABLE_SECTION_TEXT];
+    const ExecutableSectionLayout* before = &layout->sections[EXECUTABLE_SECTION_BEFORE_TEXT];
+    const ExecutableSectionLayout* after = &layout->sections[EXECUTABLE_SECTION_AFTER_TEXT];
+    const uint64_t begin = before->size != 0 ? before->offset : text->offset;
+    const uint64_t end = after->size != 0 ? after->offset + after->size : text->offset + text->size;
+    layout->code = (ExecutableSectionLayout){ .offset = begin, .size = end - begin };
+}
+
+// Gives an insertion point's bucket its place in the image and its pieces theirs, from `piece` on: the next piece.
+static uint64_t executable_lay_out_point(ExecutableLayout* layout, uint32_t point, const uint64_t* pieces, uint64_t piece)
+{
+    const uint32_t bucket = BUSTER_EXECUTABLE_INSERT_BUCKETS + point;
+    const ExecutableSectionLayout* section = &layout->sections[executable_point_sections[point]];
+    layout->bucket_address[bucket] = section->address;
+    layout->bucket_piece[bucket] = piece;
+    layout->bucket_delta[bucket] = section->offset - section->address;
+    return piece + pieces[bucket];
 }
 
 // Places the sections, from every lane's counts, the GOT's slots and the sizes of the linker's other sections
@@ -2190,6 +2257,24 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         layout->note_starts |= starts ? 1u << (section - EXECUTABLE_SECTION_ABI_NOTE) : 0;
         note_alignment = !present ? note_alignment : property ? 0 : section_alignment[section];
     }
+    // The insertion points (#5848), each its bucket's bytes at its runs' largest alignment. An empty one before .text or
+    // .data has that section's, so that the segment starts where it would without the point.
+    for (uint32_t point = 0; point < EXECUTABLE_INSERT_COUNT; point += 1)
+    {
+        section_bytes[executable_point_sections[point]] = bytes[BUSTER_EXECUTABLE_INSERT_BUCKETS + point];
+    }
+    for (uint32_t g = 0; bound_sections != 0 && bound_sections->inserted_count != 0 && g < bound_sections->count; g += 1)
+    {
+        const ExecutableSectionGroup* group = &bound_sections->groups[g];
+        const uint8_t section = executable_point_sections[group->inserted ? group->point : 0];
+        const uint64_t alignment = 1ull << group->alignment;
+        section_alignment[section] = group->inserted && group->first != 0 && alignment > section_alignment[section] ? alignment : section_alignment[section];
+        layout->runs_apart = layout->runs_apart || group->inserted;
+    }
+    section_alignment[EXECUTABLE_SECTION_BEFORE_TEXT] = section_bytes[EXECUTABLE_SECTION_BEFORE_TEXT] != 0 ? section_alignment[EXECUTABLE_SECTION_BEFORE_TEXT]
+                                                                                                           : section_alignment[EXECUTABLE_SECTION_TEXT];
+    section_alignment[EXECUTABLE_SECTION_BEFORE_DATA] = section_bytes[EXECUTABLE_SECTION_BEFORE_DATA] != 0 ? section_alignment[EXECUTABLE_SECTION_BEFORE_DATA]
+                                                                                                           : section_alignment[EXECUTABLE_SECTION_DATA];
     // The TLS segment starts at its whole alignment, so that offsets in it are offsets in the TLS block, whose start the
     // program aligns to it: its p_vaddr is a multiple of p_align, and the block's distance below the thread pointer,
     // align_up(p_memsz + f, p_align) - f for p_vaddr's remainder f (docs/object-writer-and-linker.md, "Layout"), is
@@ -2202,13 +2287,17 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     const bool has_tls = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_TBSS] != 0;
     layout->has_segment[EXECUTABLE_SEGMENT_R] = true;
     layout->has_segment[EXECUTABLE_SEGMENT_RX] = section_bytes[EXECUTABLE_SECTION_TEXT] + section_bytes[EXECUTABLE_SECTION_INIT] + section_bytes[EXECUTABLE_SECTION_FINI] +
-                                                     section_bytes[EXECUTABLE_SECTION_PLT_GOT] !=
+                                                     section_bytes[EXECUTABLE_SECTION_PLT_GOT] + section_bytes[EXECUTABLE_SECTION_BEFORE_TEXT] +
+                                                     section_bytes[EXECUTABLE_SECTION_AFTER_TEXT] !=
                                                  0;
     const bool relro_bytes = section_bytes[EXECUTABLE_SECTION_TDATA] + section_bytes[EXECUTABLE_SECTION_PREINIT_ARRAY] + section_bytes[EXECUTABLE_SECTION_INIT_ARRAY] +
                              section_bytes[EXECUTABLE_SECTION_FINI_ARRAY] + section_bytes[EXECUTABLE_SECTION_DATA_RELRO] +
                              section_bytes[EXECUTABLE_SECTION_DYNAMIC] + section_bytes[EXECUTABLE_SECTION_GOT] != 0;
     layout->has_segment[EXECUTABLE_SEGMENT_RELRO] = !no_relro && relro_bytes;
-    layout->has_segment[EXECUTABLE_SEGMENT_RW] = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] != 0 || (no_relro && relro_bytes);
+    const bool rw_bytes = section_bytes[EXECUTABLE_SECTION_DATA] + section_bytes[EXECUTABLE_SECTION_BSS] + section_bytes[EXECUTABLE_SECTION_BEFORE_DATA] +
+                              section_bytes[EXECUTABLE_SECTION_AFTER_DATA] + section_bytes[EXECUTABLE_SECTION_AFTER_BSS] !=
+                          0;
+    layout->has_segment[EXECUTABLE_SEGMENT_RW] = rw_bytes || (no_relro && relro_bytes);
     layout->program_headers = 3 + (uint32_t)__builtin_popcount(layout->note_starts) + (has_tls ? 1 : 0) + (layout->has_segment[EXECUTABLE_SEGMENT_RELRO] ? 1 : 0) + (dynamic ? 1 : 0) +
                               (section_bytes[EXECUTABLE_SECTION_INTERP] != 0 ? 1 : 0) + (section_bytes[EXECUTABLE_SECTION_EH_FRAME_HDR] != 0 ? 1 : 0) +
                               (section_bytes[EXECUTABLE_SECTION_GNU_PROPERTY] != 0 ? 1 : 0);
@@ -2221,9 +2310,9 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     // The sections, each segment starting on the page after the last one's end at its offset's place in a page.
     static const uint8_t first_sections[EXECUTABLE_SEGMENTS] = {
         EXECUTABLE_SECTION_INTERP,
-        EXECUTABLE_SECTION_TEXT,
+        EXECUTABLE_SECTION_BEFORE_TEXT,
         EXECUTABLE_SECTION_TDATA,
-        EXECUTABLE_SECTION_DATA,
+        EXECUTABLE_SECTION_BEFORE_DATA,
     };
     uint64_t offset = layout->header_bytes;
     uint64_t address = layout->header_bytes;
@@ -2280,7 +2369,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             layout->segments[segment].offset = executable_align(offset, section_alignment[section]);
         }
         // A section without bits has the file offset where its bytes would start, as lld gives it, and takes none.
-        const bool no_bits = section == EXECUTABLE_SECTION_TBSS || section == EXECUTABLE_SECTION_BSS;
+        const bool no_bits = section == EXECUTABLE_SECTION_TBSS || section == EXECUTABLE_SECTION_BSS || section == EXECUTABLE_SECTION_AFTER_BSS;
         ExecutableSectionLayout* placed = &layout->sections[section];
         placed->alignment = section_alignment[section];
         placed->size = section_bytes[section];
@@ -2305,6 +2394,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     ExecutableSegmentLayout* last = &layout->segments[segment];
     last->file_size = layout->sections[EXECUTABLE_SECTION_BSS].offset - last->offset;
     last->memory_size = address - last->address;
+    executable_code_layout(layout);
     // RELRO's memory runs to its page's end, so that PT_GNU_RELRO protects all of it.
     ExecutableSegmentLayout* relro = &layout->segments[EXECUTABLE_SEGMENT_RELRO];
     relro->memory_size = executable_align(relro->address + relro->memory_size, layout->page_size) - relro->address;
@@ -2348,6 +2438,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             piece += here ? 1 : 0;
             linker += 1;
         }
+        // The insertion points' pieces, in file order around their classes' (below).
+        piece = class == BUSTER_LINK_CLASS_TEXT   ? executable_lay_out_point(layout, EXECUTABLE_INSERT_BEFORE_TEXT, pieces, piece)
+                : class == BUSTER_LINK_CLASS_DATA ? executable_lay_out_point(layout, EXECUTABLE_INSERT_BEFORE_DATA, pieces, piece)
+                                                  : piece;
         const uint8_t section = executable_class_section(class, crt);
         uint64_t cursor = section != EXECUTABLE_SECTION_COUNT ? layout->sections[section].address + class_start[class] : 0;
         const uint64_t delta = section != EXECUTABLE_SECTION_COUNT ? layout->sections[section].offset - layout->sections[section].address : 0;
@@ -2389,6 +2483,10 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             cursor += bytes[bucket];
             piece += pieces[bucket];
         }
+        piece = class == BUSTER_LINK_CLASS_TEXT   ? executable_lay_out_point(layout, EXECUTABLE_INSERT_AFTER_TEXT, pieces, piece)
+                : class == BUSTER_LINK_CLASS_DATA ? executable_lay_out_point(layout, EXECUTABLE_INSERT_AFTER_DATA, pieces, piece)
+                : class == BUSTER_LINK_CLASS_BSS  ? executable_lay_out_point(layout, EXECUTABLE_INSERT_AFTER_BSS, pieces, piece)
+                                                  : piece;
         // PREINIT_ARRAY's class is last but its section sits before .init_array (#5027), so its buckets are placed
         // with TBSS's (in file order), not at their class above: piece indices must follow file offsets. With no
         // such atoms every bucket is empty and no piece is taken, as at their class before.
@@ -2451,6 +2549,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         offset = bytes[bucket] != 0 ? executable_align(offset, alignment) : offset;
         layout->nonalloc_address = executable_align(layout->image_size, alignment);
         layout->nonalloc_size = bytes[bucket];
+        layout->runs_apart = layout->runs_apart || bytes[bucket] != 0;
         layout->bucket_address[bucket] = layout->nonalloc_address;
         layout->bucket_piece[bucket] = piece;
         layout->bucket_delta[bucket] = offset - layout->nonalloc_address;
@@ -2478,7 +2577,7 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->has_notes = false;
     for (uint32_t section = 0; section < EXECUTABLE_SECTION_COUNT; section += 1)
     {
-        const bool present = layout->sections[section].size != 0;
+        const bool present = layout->sections[section].size != 0 && !executable_section_is_point(section);
         if (present && section >= EXECUTABLE_SECTION_NOTE && section < EXECUTABLE_SECTION_DYNSYM)
         {
             layout->has_notes = true;
@@ -2498,8 +2597,8 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
             {
                 continue;
             }
-            uint64_t extent = 0;
-            for (AtomId member = group->first; member <= group->last; member += 1)
+            uint64_t extent = group->extent;
+            for (AtomId member = group->first; !group->inserted && member <= group->last; member += 1)
             {
                 extent += atoms->size[member];
             }
@@ -2544,17 +2643,31 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
 static uint64_t executable_run_extent(const LinkAtoms* atoms, const ExecutableSectionGroup* group)
 {
     uint64_t sizes = 0;
-    for (AtomId member = group->first; group->first != 0 && member <= group->last; member += 1)
+    for (AtomId member = group->first; !group->inserted && group->first != 0 && member <= group->last; member += 1)
     {
         sizes += atoms->size[member];
     }
-    return sizes != 0 ? atoms->address[group->last] + atoms->size[group->last] - atoms->address[group->first] : 0;
+    return group->inserted ? group->extent : sizes != 0 ? atoms->address[group->last] + atoms->size[group->last] - atoms->address[group->first] : 0;
 }
 
-// The section header index of the non-alloc run (#5199) that holds image offset `address`, and in `start` the run's
-// first address; SHN_UNDEF for an address outside every one. The named runs' headers follow the kinds' in group order
-// (executable_write_headers), each with bytes.
-static uint16_t executable_nonalloc_section(const ExecutableLayout* layout, const LinkAtoms* atoms, uint64_t address, uint64_t* start)
+// Whether image offset `address` is a non-alloc run's or an insertion point's, whose symbols' section is the run's.
+static bool executable_run_is_apart(const ExecutableLayout* layout, uint64_t address)
+{
+    bool result = address >= layout->nonalloc_address && address - layout->nonalloc_address < layout->nonalloc_size;
+    for (uint32_t point = 0; point < EXECUTABLE_INSERT_COUNT; point += 1)
+    {
+        // Its end too, where an atom of no bytes may be.
+        const ExecutableSectionLayout* section = &layout->sections[executable_point_sections[point]];
+        result = result || (section->size != 0 && address >= section->address && address - section->address <= section->size);
+    }
+    return result;
+}
+
+// The section header index of the non-alloc run (#5199) or inserted section (#5848) that holds `atom`, by its id, since
+// a run's atoms follow one another (an address at a run's end may be the next atom's); and in `start` what its symbols'
+// values are less: a non-alloc run's first address, 0 for a section with an address. SHN_UNDEF for an atom of neither.
+// The named runs' headers follow the kinds' in group order (executable_write_headers), each with bytes.
+static __attribute__((noinline)) uint16_t executable_run_section(const ExecutableLayout* layout, const LinkAtoms* atoms, AtomId atom, uint64_t* start)
 {
     uint16_t result = SHN_UNDEF;
     uint32_t index = layout->named_header_first;
@@ -2563,11 +2676,10 @@ static uint16_t executable_nonalloc_section(const ExecutableLayout* layout, cons
     {
         const ExecutableSectionGroup* group = &sections->groups[g];
         const uint64_t extent = group->named_run ? executable_run_extent(atoms, group) : 0;
-        const uint64_t first = extent != 0 ? atoms->address[group->first] : 0;
-        if (extent != 0 && group->nonalloc && address >= first && address - first < extent)
+        if (extent != 0 && (group->nonalloc || group->inserted) && atom >= group->first && atom <= group->last)
         {
             result = (uint16_t)index;
-            *start = first;
+            *start = group->nonalloc ? atoms->address[group->first] : 0;
         }
         index += extent != 0 ? 1 : 0;
     }
@@ -2756,7 +2868,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
     for (uint32_t section = 0; section < EXECUTABLE_SECTION_COUNT; section += 1)
     {
         const ExecutableSectionLayout* placed = &layout->sections[section];
-        if (placed->size != 0)
+        if (placed->size != 0 && !executable_section_is_point(section))
         {
             const String8 section_name = executable_section_label(layout, section);
             const uint32_t length = (uint32_t)section_name.length;
@@ -2807,7 +2919,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
             const uint32_t length = (uint32_t)group_name.length;
             memcpy(headers->shstrtab + name, group_name.pointer, length);
             headers->shstrtab[name + length] = 0;
-            const uint8_t kind = executable_class_section(group->class, layout->crt);
+            const uint8_t kind = group->inserted ? executable_point_sections[group->point] : executable_class_section(group->class, layout->crt);
             // A non-alloc run (#5199) keeps its input section's flags but those a link resolves (its group's, and
             // SHF_ALLOC, which it hasn't), at its bucket's file offset; another, its class section's flags, at the
             // file offset of its image offset there.
@@ -2820,7 +2932,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
                 .sh_type = group->nonalloc ? SHT_PROGBITS : executable_section_types[kind],
                 .sh_flags = flags,
                 .sh_addr = (flags & SHF_ALLOC) != 0 ? layout->base + first : 0,
-                .sh_offset = file_offset,
+                .sh_offset = kind == EXECUTABLE_SECTION_AFTER_BSS ? layout->sections[kind].offset : file_offset,
                 .sh_size = extent,
                 .sh_addralign = 1ull << group->alignment,
                 .sh_entsize = link->atoms.entsize[group->first],
@@ -3083,7 +3195,7 @@ static inline void executable_copy_small(void* dst, const void* src, uint64_t le
 static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout* layout, const ExecutablePatch* patch, const ExecutableFramePool* pool, const ExecutablePiece* pieces,
                                       uint64_t piece_count, uint64_t piece_start, uint64_t begin, uint64_t end, uint8_t* staged)
 {
-    const ExecutableSectionLayout* text = &layout->sections[EXECUTABLE_SECTION_TEXT];
+    const ExecutableSectionLayout* text = &layout->code;
     FixupId result = 0;
     uint64_t cursor = begin;
     for (uint64_t i = piece_start; i < piece_count && pieces[i].offset < end; i += 1)
@@ -3158,7 +3270,7 @@ static void executable_add_run(struct iovec* runs, uint64_t* count, const uint8_
 
 static void executable_add_gap(struct iovec* runs, uint64_t* count, const ExecutableLayout* layout, uint64_t offset, uint64_t size)
 {
-    const ExecutableSectionLayout* text = &layout->sections[EXECUTABLE_SECTION_TEXT];
+    const ExecutableSectionLayout* text = &layout->code;
     const bool in_text = offset >= text->offset && offset < text->offset + text->size;
     const uint8_t* fill = in_text ? executable_int3s : executable_zeros;
     for (uint64_t done = 0; done < size; done += BUSTER_EXECUTABLE_FILL_BYTES)
@@ -4328,6 +4440,41 @@ static void executable_remap_priorities(LinkPriorities* priorities, const AtomId
     }
 }
 
+static void executable_sort_ranks(uint64_t* keys, uint32_t* values, uint64_t* spare_keys, uint32_t* spare_values, uint32_t count);
+
+// The atoms from 1 in a placement's order: those with a rank by it, then the others, each set in id order where ranks
+// agree. The ranked ones are found 8 at a time and radix-sorted. Null without scratch room.
+static __attribute__((noinline)) uint32_t* executable_rank_order(const ExecutablePlacement* placement, uint32_t count, Arena* arena)
+{
+    uint32_t* result = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 8);
+    uint32_t* others = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 8);
+    uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, 2 * (uint64_t)count + 8);
+    uint32_t* spare = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, count);
+    if (result != 0 && others != 0 && keys != 0 && spare != 0)
+    {
+        const __m256i ordinals = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        uint32_t ranked = 0;
+        uint32_t unranked = 0;
+        for (uint32_t first = 1; first < count; first += 8)
+        {
+            const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - first < 8 ? count - first : 8);
+            const __m512i ranks = _mm512_maskz_loadu_epi64(lanes, placement->rank + first);
+            const __m256i atoms = _mm256_add_epi32(ordinals, _mm256_set1_epi32((int)first));
+            const __mmask8 with = _mm512_mask_test_epi64_mask(lanes, ranks, ranks);
+            const __mmask8 without = lanes & (__mmask8)~with;
+            _mm512_storeu_si512(keys + ranked, _mm512_maskz_compress_epi64(with, ranks));
+            _mm256_storeu_si256((__m256i*)(result + 1 + ranked), _mm256_maskz_compress_epi32(with, atoms));
+            _mm256_storeu_si256((__m256i*)(others + unranked), _mm256_maskz_compress_epi32(without, atoms));
+            ranked += (uint32_t)__builtin_popcount(with);
+            unranked += (uint32_t)__builtin_popcount(without);
+        }
+        executable_sort_ranks(keys, result + 1, keys + count, spare, ranked);
+        memcpy(result + 1 + ranked, others, (uint64_t)unranked * sizeof(*others));
+        result[0] = 0;
+    }
+    return result != 0 && others != 0 && keys != 0 && spare != 0 ? result : 0;
+}
+
 // SHF_LINK_ORDER's order (Link.order_links): the atoms with a linked atom, counted 16 at a time.
 static uint32_t executable_ordered_atoms(const AtomId* links, uint32_t count)
 {
@@ -4446,6 +4593,7 @@ static bool executable_link_order(const Link* link, uint32_t* order, const uint3
                 const bool note = bucket >= BUSTER_EXECUTABLE_NOTE_BUCKETS && bucket < BUSTER_EXECUTABLE_NONALLOC_BUCKET;
                 const uint32_t section = note                                         ? EXECUTABLE_SECTION_NOTE + (bucket - BUSTER_EXECUTABLE_NOTE_BUCKETS)
                                          : bucket == BUSTER_EXECUTABLE_NONALLOC_BUCKET ? EXECUTABLE_SECTION_COUNT
+                                         : bucket >= BUSTER_EXECUTABLE_INSERT_BUCKETS  ? executable_point_sections[bucket - BUSTER_EXECUTABLE_INSERT_BUCKETS]
                                                                                       : executable_class_section(atoms->class[target], crt);
                 keys[n] = (uint64_t)section << 40 | (uint64_t)bucket << 32 | place[target];
                 values[n] = n;
@@ -4517,7 +4665,10 @@ static AtomId executable_next_named(const LinkAtoms* atoms, AtomId atom)
 // shared->note_names after its first section. Sections of one largest alignment but different names share it, as no
 // fixed section table has room for every name; their notes stay whole, and a PT_NOTE covers them. A link without note
 // atoms or bound sections of more than one atom keeps its order and no marks. False without scratch room.
-static bool executable_bound_sections(Link* link, bool crt, Arena* arena, ExecutableShared* shared, ExecutableResult* result, bool link_order)
+// An ExecutablePlacement (#5848) adds runs, one per inserted section in its point's bucket, and an order: the sorts below
+// start from the atoms in rank order rather than in id order, so that every run and bucket has its ranked atoms first.
+static bool executable_bound_sections(Link* link, bool crt, Arena* arena, ExecutableShared* shared, ExecutableResult* result, bool link_order,
+                                      const ExecutablePlacement* placement)
 {
     LinkAtoms* atoms = &link->atoms;
     const uint32_t notes = executable_note_atoms(atoms);
@@ -4533,13 +4684,14 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         has_identifier = named.length != 0 && atoms->size[atom] != 0 &&
                          ((named.pointer[0] != '.' && !executable_atom_is_note(atoms, atom)) || executable_atom_is_nonalloc(atoms, atom));
     }
-    const uint64_t candidates = link_order ? atoms->count : (uint64_t)bounds + notes + (has_identifier ? atoms->count : 0);
+    const uint32_t inserted_count = placement != 0 ? placement->section_count : 0;
+    const uint64_t candidates = (link_order || placement != 0 ? atoms->count : (uint64_t)bounds + notes + (has_identifier ? atoms->count : 0)) + inserted_count;
     // The atoms SHF_LINK_ORDER orders (executable_link_order), which make the order below too.
     const uint32_t ordered = executable_ordered_atoms(link->order_links, atoms->count);
     ExecutableSectionGroups* sections = &shared->bound_sections;
     uint32_t* group_of = NULL;
     bool fits = candidates < UINT32_MAX;
-    bool runs = ordered != 0 || link_order;
+    bool runs = ordered != 0 || link_order || placement != 0;
     if (fits && (candidates != 0 || ordered != 0))
     {
         sections->names = BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates + 1);
@@ -4548,6 +4700,14 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
         group_of = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atoms->count);
         fits = sections->names != NULL && sections->groups != NULL && sections->index.slots != NULL && group_of != NULL;
     }
+    for (uint32_t i = 0; fits && i < inserted_count; i += 1)
+    {
+        const ExecutableInserted* inserted = &placement->sections[i];
+        sections->names[i] = inserted->name;
+        sections->groups[i] = (ExecutableSectionGroup){ .alignment = inserted->alignment_log2, .named_run = true, .inserted = true, .point = inserted->point };
+        sections->count = i + 1;
+        sections->inserted_count = i + 1;
+    }
     if (fits && (candidates != 0 || ordered != 0))
     {
         if (bounds != 0)
@@ -4555,8 +4715,9 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
             executable_bound_symbols(link, sections);
         }
         // An atom without a section name is in no group, unless the link keeps its input order. Anything else that groups
-        // atoms by more than their names has to visit every atom too.
-        const bool every_atom = link_order;
+        // atoms by more than their names has to visit every atom too: a placement's sections hold its scripts' gaps and
+        // labels, which have no name (#5848).
+        const bool every_atom = link_order || placement != 0;
         memset(group_of, 0, (uint64_t)atoms->count * sizeof(*group_of));
         for (AtomId atom = every_atom ? 1 : executable_next_named(atoms, 1); atom < atoms->count; atom = every_atom ? atom + 1 : executable_next_named(atoms, atom + 1))
         {
@@ -4584,7 +4745,8 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                                 atom_class != BUSTER_LINK_CLASS_INIT_ARRAY && atom_class != BUSTER_LINK_CLASS_FINI_ARRAY &&
                                 atom_class != BUSTER_LINK_CLASS_STRINGS &&
                                 !(atom_class == BUSTER_LINK_CLASS_BSS && executable_bss_oversized(atoms->size[atom]));
-            const uint32_t id = note ? executable_section_group(sections, name, 0) :
+            const uint32_t id = inserted_count != 0 && placement->section_of[atom] != 0 ? placement->section_of[atom] :
+                                note ? executable_section_group(sections, name, 0) :
                                 identifier || forced ? executable_section_group(sections, name, 0) :
                                 bounds != 0 && name.length != 0 && name.pointer[0] != '.' ? *link_section_slot(&sections->index, name) : 0;
             group_of[atom] = id;
@@ -4684,7 +4846,8 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                         inserted_slot = slot;
                     }
                 }
-                group_bucket[g] = inserted_slot < BUSTER_EXECUTABLE_INSERTED_NOTES ? BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + inserted_slot
+                group_bucket[g] = group.inserted ? BUSTER_EXECUTABLE_INSERT_BUCKETS + group.point
+                                : inserted_slot < BUSTER_EXECUTABLE_INSERTED_NOTES ? BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + inserted_slot
                                 : group.nonalloc                              ? BUSTER_EXECUTABLE_NONALLOC_BUCKET
                                 : is_note                                     ? executable_note_bucket(group.alignment)
                                                                             : executable_bucket(group.class, group.alignment);
@@ -4727,12 +4890,16 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 starts[g] = position;
                 position += count;
             }
-            for (AtomId atom = 1; atom < atoms->count; atom += 1)
+            // Which rank order comes before, with a placement.
+            const uint32_t* ranked = placement != 0 ? executable_rank_order(placement, atoms->count, arena) : 0;
+            fits = placement == 0 || ranked != 0;
+            for (AtomId i = 1; fits && i < atoms->count; i += 1)
             {
+                const AtomId atom = ranked != 0 ? ranked[i] : i;
                 by_group[starts[group_of[atom]]++] = atom;
             }
             memset(starts, 0, (uint64_t)BUSTER_EXECUTABLE_BUCKETS * sizeof(*starts));
-            for (AtomId i = 1; i < atoms->count; i += 1)
+            for (AtomId i = 1; fits && i < atoms->count; i += 1)
             {
                 starts[buckets[by_group[i]]] += 1;
             }
@@ -4743,13 +4910,13 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 starts[b] = position;
                 position += count;
             }
-            for (AtomId i = 1; i < atoms->count; i += 1)
+            for (AtomId i = 1; fits && i < atoms->count; i += 1)
             {
                 const AtomId atom = by_group[i];
                 order[starts[buckets[atom]]++] = atom;
             }
             // The SHF_LINK_ORDER atoms' places, once every other atom's is known.
-            fits = ordered == 0 || executable_link_order(link, order, buckets, group_of, group_count, crt, ordered, arena);
+            fits = fits && (ordered == 0 || executable_link_order(link, order, buckets, group_of, group_count, crt, ordered, arena));
         }
         AtomId* links = fits && ordered != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, atoms->count) : 0;
         fits = fits && (ordered == 0 || links != 0);
@@ -4806,6 +4973,10 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                     const uint64_t aligned = executable_align(group_end[b], 1ull << want);
                     bound_pad[p] = (uint32_t)(aligned - group_end[b]);
                     group_end[b] = aligned + executable_atom_extent(atoms, shared->slot_sizes, p);
+                    // An inserted section ends at its last atom's bytes, not at its slot's end.
+                    ExecutableSectionGroup* run = &sections->groups[g - 1];
+                    run->offset = last_group[b] == g ? run->offset : aligned;
+                    run->extent = run->inserted ? aligned + atoms->size[p] - run->offset : 0;
                     last_marked[b] = p;
                     last_group[b] = g;
                 }
@@ -4832,16 +5003,17 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 group->first = by_group[group->first];
                 group->last = by_group[group->last];
             }
-            // SHF_LINK_ORDER may have moved a run's first or last atom inside it: the run's ends are its places' least and
-            // greatest, the last writes of a pass down and of one up.
-            for (AtomId p = atoms->count; ordered != 0 && p-- > 1;)
+            // SHF_LINK_ORDER and a placement's ranks may have moved a run's first or last atom inside it: the run's ends are
+            // its places' least and greatest, the last writes of a pass down and of one up.
+            const bool moved = ordered != 0 || placement != 0;
+            for (AtomId p = atoms->count; moved && p-- > 1;)
             {
                 if (group_of[order[p]] != 0)
                 {
                     sections->groups[group_of[order[p]] - 1].first = p;
                 }
             }
-            for (AtomId p = 1; ordered != 0 && p < atoms->count; p += 1)
+            for (AtomId p = 1; moved && p < atoms->count; p += 1)
             {
                 if (group_of[order[p]] != 0)
                 {
@@ -8795,7 +8967,11 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
         if (atom != 0)
         {
             const uint8_t section = executable_atom_section(layout, link->atoms.class[atom], link->atoms.address[atom], true);
-            shndx = section != EXECUTABLE_SECTION_COUNT ? layout->section_index[section] : SHN_ABS;
+            uint64_t start = 0;
+            const uint16_t run = layout->runs_apart && executable_run_is_apart(layout, link->atoms.address[atom])
+                                     ? executable_run_section(layout, &link->atoms, atom, &start)
+                                     : SHN_UNDEF;
+            shndx = run != SHN_UNDEF && start == 0 ? run : section != EXECUTABLE_SECTION_COUNT ? layout->section_index[section] : SHN_ABS;
             address = link->atoms.address[atom] + symbols->value[symbol];
         }
         else if (symbols->source[symbol] == BUSTER_LINK_SOURCE_LINKER)
@@ -11011,7 +11187,7 @@ static void executable_chunk_mapped(const Link* link, ExecutableShared* shared, 
     executable_hash_begin(&hash);
     if (executable_chunk_all_unpatched(link, debug, pieces, layout->piece_count, piece_start, begin, end))
     {
-        const ExecutableSectionLayout* text = &layout->sections[EXECUTABLE_SECTION_TEXT];
+        const ExecutableSectionLayout* text = &layout->code;
         uint64_t cursor = begin;
         uint64_t next_piece = piece_start;
         for (uint64_t i = piece_start; i < layout->piece_count && pieces[i].offset < end; i += 1)
@@ -11638,14 +11814,13 @@ static void executable_symbol_sections(const Link* link, const ExecutableLayout*
             {
                 section = executable_boundary_section(layout, link->atoms.address[atom] + link->symbols.value[symbol]);
             }
-            // A non-alloc run's symbol (#5199) is its offset in its run's section, which has no address.
+            // A non-alloc run's symbol (#5199) is its offset in its run's section, which has no address, and an inserted
+            // section's (#5848) is in that section.
             const uint64_t placed = link->atoms.address[atom];
             uint64_t start = 0;
-            const uint16_t nonalloc = layout->nonalloc_size != 0 && placed >= layout->nonalloc_address && placed - layout->nonalloc_address < layout->nonalloc_size
-                                          ? executable_nonalloc_section(layout, &link->atoms, placed, &start)
-                                          : SHN_UNDEF;
-            address = nonalloc != SHN_UNDEF ? placed - start + link->symbols.value[symbol] : address;
-            section = nonalloc != SHN_UNDEF ? nonalloc : section;
+            const uint16_t run = layout->runs_apart && executable_run_is_apart(layout, placed) ? executable_run_section(layout, &link->atoms, atom, &start) : SHN_UNDEF;
+            address = run != SHN_UNDEF && start != 0 ? placed - start + link->symbols.value[symbol] : address;
+            section = run != SHN_UNDEF ? run : section;
         }
         else if (source == BUSTER_LINK_SOURCE_ABSOLUTE)
         {
@@ -11738,7 +11913,7 @@ static void executable_build_id_digest_pieces(const ExecutableLayout* layout, co
 {
     static const uint8_t zeros[4096] = { 0 };
     static const uint8_t fills[4096] = { [0 ... 4095] = BUSTER_EXECUTABLE_INT3 };
-    const ExecutableSectionLayout* text = &layout->sections[EXECUTABLE_SECTION_TEXT];
+    const ExecutableSectionLayout* text = &layout->code;
     const uint64_t descriptor = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + sizeof(Elf64_Nhdr) + 4;
     const uint64_t descriptor_end = layout->sections[EXECUTABLE_SECTION_BUILD_ID].offset + layout->sections[EXECUTABLE_SECTION_BUILD_ID].size;
     ExecutableSha1 sha1;
@@ -11898,7 +12073,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
         if (allocated != 0)
         {
-            const bool sections = (!link->has_section_names && link->order_links == 0 && !options->link_order) || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result, options->link_order);
+            const bool sections = (!link->has_section_names && link->order_links == 0 && !options->link_order && options->placement == 0) || executable_bound_sections(link, dynamic_options != 0 || options->runtime != 0, scratch.arena, allocated, result, options->link_order, options->placement);
             allocated = sections && result->error == EXECUTABLE_ERROR_NONE ? allocated : 0;
         }
         result->error = !valid                            ? EXECUTABLE_ERROR_UNSUPPORTED
@@ -13053,83 +13228,10 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
 // One binary operator on evaluated operands (logical ones short-circuit in the caller, never reaching here).
 static bool executable_script_apply(ExecutableScriptLayout* layout, uint32_t op, uint64_t left, uint64_t right, uint64_t* out)
 {
-    bool result = true;
-    *out = 0;
-    if (op == '+')
+    const bool result = linker_script_apply(op, left, right, out);
+    if (!result)
     {
-        *out = left + right;
-    }
-    else if (op == '-')
-    {
-        *out = left - right;
-    }
-    else if (op == '*')
-    {
-        *out = left * right;
-    }
-    else if (op == '/' || op == '%')
-    {
-        if (right == 0)
-        {
-            executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
-            result = false;
-        }
-        else
-        {
-            *out = op == '/' ? left / right : left % right;
-        }
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_SHL)
-    {
-        *out = right >= 64 ? 0 : left << right;
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_SHR)
-    {
-        *out = right >= 64 ? 0 : left >> right;
-    }
-    else if (op == '&')
-    {
-        *out = left & right;
-    }
-    else if (op == '|')
-    {
-        *out = left | right;
-    }
-    else if (op == '^')
-    {
-        *out = left ^ right;
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_EQ)
-    {
-        *out = left == right;
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_NE)
-    {
-        *out = left != right;
-    }
-    else if (op == '<')
-    {
-        *out = left < right;
-    }
-    else if (op == '>')
-    {
-        *out = left > right;
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LE)
-    {
-        *out = left <= right;
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_GE)
-    {
-        *out = left >= right;
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LAND)
-    {
-        *out = left != 0 && right != 0;
-    }
-    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LOR)
-    {
-        *out = left != 0 || right != 0;
+        executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
     }
     return result;
 }

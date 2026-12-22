@@ -1909,6 +1909,24 @@ static void check_configurations(void)
     }
 }
 
+// Whether the Release graph at `path` gives buster-ld's own link `option`. The own-linker target's links, which are always
+// buster-ld's, have edges of their own.
+static bool own_linker_given(const char* path, const char* option)
+{
+    static const char edge[] = "\nbuild Release/buster-ld:";
+    Text graph = read_file(path);
+    char* line = strstr(graph.data, edge);
+    char* end = line != 0 ? strstr(line, "\n\n") : 0;
+    if (end == 0)
+    {
+        fail("%s has no link of Release/buster-ld", path);
+    }
+    *end = 0;
+    const bool given = strstr(line, option) != 0;
+    free(graph.data);
+    return given;
+}
+
 // The build's own lines with buster's linker (#5848): BUSTER_LINKER names a copy of the tree's buster-ld, which relinks
 // the executable and buster-ld itself and compiles nothing, and both start. buster-ld's line needs
 // --startup-applies-irelative there, which no other linker takes, so auto's link must not have it.
@@ -1926,18 +1944,14 @@ static void check_own_linker(void)
     {
         fail("can't copy build/buster-ld to %s", linker);
     }
-    Text graph_before = read_file(graph);
-    const bool given_before = strstr(graph_before.data, option) != 0;
-    free(graph_before.data);
+    const bool given_before = own_linker_given(graph, option);
     const char* const own[] = { assignment, 0 };
     static Snapshot before;
     char names[8192];
     snapshot(&before);
     BUSTER_BUILD_ENV(own, "build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
-    Text graph_after = read_file(graph);
-    const bool given_after = strstr(graph_after.data, option) != 0;
-    free(graph_after.data);
+    const bool given_after = own_linker_given(graph, option);
     if (given_before || !given_after)
     {
         fail("%s is %s auto's link and %s buster-ld's", option, given_before ? "in" : "not in", given_after ? "in" : "not in");

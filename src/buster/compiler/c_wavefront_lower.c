@@ -8185,6 +8185,92 @@ static uint32_t wf_expr_fn_align_cold(const WfEngine* eng, const uint8_t* kinds,
     return result;
 }
 
+// The token after the balanced group that opens at token p, at most end.
+static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end)
+{
+    uint32_t depth = 0u;
+    uint32_t q = p;
+    do
+    {
+        const uint8_t k = kinds[q];
+        depth += k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE ? 1u : 0u;
+        depth -= k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE ? 1u : 0u;
+        q += 1u;
+    } while (q < end && depth > 0u);
+    return q;
+}
+
+// The end of the postfix operators at token q, which follow a primary expression.
+static uint32_t wf_postfix_end(const uint8_t* kinds, uint32_t q, uint32_t end)
+{
+    bool postfix = true;
+    while (postfix && q < end)
+    {
+        const uint8_t k = kinds[q];
+        if (k == WF_TOK_LBRACKET || k == WF_TOK_LPAREN)
+        {
+            q = wf_group_end(kinds, q, end);
+        }
+        else if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && q + 1u < end && kinds[q + 1u] == WF_TOK_IDENT)
+        {
+            q += 2u;
+        }
+        else if (k == WF_TOK_INC || k == WF_TOK_DEC)
+        {
+            q += 1u;
+        }
+        else
+        {
+            postfix = false;
+        }
+    }
+    return q;
+}
+
+// The end of the unary expression at token p, the operand of sizeof or _Alignof (C17 6.5.3): its prefix operators, the
+// casts after them, and a primary expression or compound literal with every postfix operator (#5989). A type name in
+// parentheses is an operand by itself only after sizeof or _Alignof.
+BUSTER_WF_COLD
+static uint32_t wf_unary_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    uint32_t q = p;
+    bool prefix = true;
+    bool postfix = true;
+    bool cast_ok = false; // whether a type name in parentheses here is a cast
+    while (prefix && q < end)
+    {
+        const uint8_t k = kinds[q];
+        const bool size_op = k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF;
+        const bool op = k == WF_TOK_STAR || k == WF_TOK_AMP || k == WF_TOK_PLUS || k == WF_TOK_MINUS || k == WF_TOK_BITNOT ||
+                        k == WF_TOK_LNOT || k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG;
+        if (size_op || op || k == WF_TOK_INC || k == WF_TOK_DEC || k == WF_TOK_KW_EXTENSION)
+        {
+            cast_ok = op || (cast_ok && k == WF_TOK_KW_EXTENSION);
+            q += 1u;
+        }
+        else if (k == WF_TOK_LPAREN && q + 1u < end && wf_can_start_type(eng, kinds[q + 1u], datas[q + 1u]))
+        {
+            const uint32_t close = wf_group_end(kinds, q, end);
+            uint32_t ty = 0u;
+            const bool is_type = wf_parse_type_name_cold(eng, q + 1u, close, &ty) == close;
+            const bool literal = is_type && close < end && kinds[close] == WF_TOK_LBRACE;
+            // A cast's operand follows it; a type name that is no cast ends the operand.
+            prefix = is_type && !literal && cast_ok;
+            postfix = !is_type || literal || prefix;
+            q = literal ? wf_group_end(kinds, close, end) : close;
+        }
+        else
+        {
+            prefix = false;
+            q = k == WF_TOK_LPAREN ? wf_group_end(kinds, q, end)
+                                   : (k == WF_TOK_STR ? wf_kind_run_end(kinds, q, end, WF_TOK_STR) : q + 1u);
+        }
+    }
+    return postfix ? wf_postfix_end(kinds, q, end) : q;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end, bool is_align, uint32_t* out_next)
 {
@@ -8237,6 +8323,8 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
     }
     if (!done)
     {
+        bool expr = false;
+        uint32_t primary_end = 0u; // past a parenthesized operand that is known to be an expression
         if (p < end && kinds[p] == WF_TOK_LPAREN)
         {
             uint32_t q = p + 1u;
@@ -8253,7 +8341,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
                 }
                 q += 1u;
             }
-            const uint32_t rp = q > 0u ? q - 1u : q;
+            const uint32_t rp = q - 1u;
             uint32_t ty = 0u;
             uint32_t cn = 0u;
             // An aligned typedef's own alignment answers `_Alignof` (#5571). A declaration's consumer has read the
@@ -8279,240 +8367,26 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
                 }
                 p = q;
             }
-            else if (cn == q && q < end && kinds[q] == WF_TOK_LBRACE)
-            {
-                // Compound literal `sizeof (T){...}` (plus any postfix `.f` / `[i]`)
-                uint32_t uend = q + 1u;
-                uint32_t bd = 1u;
-                while (uend < end && bd > 0u)
-                {
-                    if (kinds[uend] == WF_TOK_LBRACE)
-                    {
-                        bd += 1u;
-                    }
-                    else if (kinds[uend] == WF_TOK_RBRACE)
-                    {
-                        bd -= 1u;
-                    }
-                    uend += 1u;
-                }
-                while (uend < end)
-                {
-                    if ((kinds[uend] == WF_TOK_DOT || kinds[uend] == WF_TOK_ARROW) && uend + 1u < end && kinds[uend + 1u] == WF_TOK_IDENT)
-                    {
-                        uend += 2u;
-                    }
-                    else if (kinds[uend] == WF_TOK_LBRACKET)
-                    {
-                        uend += 1u;
-                        uint32_t b2 = 1u;
-                        while (uend < end && b2 > 0u)
-                        {
-                            if (kinds[uend] == WF_TOK_LBRACKET)
-                            {
-                                b2 += 1u;
-                            }
-                            else if (kinds[uend] == WF_TOK_RBRACKET)
-                            {
-                                b2 -= 1u;
-                            }
-                            uend += 1u;
-                        }
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-                uint32_t str_sz = 0u;
-                const uint32_t ety = wf_infer_expr_type_cold(eng, p, uend, &str_sz, NULL);
-                sz = is_align ? (str_sz != 0u ? 1u : wf_type_align(eng, ety)) : (str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety));
-                p = uend;
-            }
             else
             {
-                // Parenthesized expression `sizeof(expr)` — check if followed by postfix ops?
-                // Wait: in C grammar `sizeof (expr)` has `(`...`)` as a primary-expression, so `sizeof(a)[0]`
-                // is parsed as `sizeof((a)[0])`! Scan any postfix ops after `)` only if inside `sizeof`?
-                // No, in C17 `sizeof ( expr )` IS `sizeof unary-expression` where `unary-expression` is
-                // `postfix-expression` = `( expr ) [0]` or `( expr ) -> f`!
-                uint32_t uend = q;
-                while (uend < end)
-                {
-                    if ((kinds[uend] == WF_TOK_DOT || kinds[uend] == WF_TOK_ARROW) && uend + 1u < end && kinds[uend + 1u] == WF_TOK_IDENT)
-                    {
-                        uend += 2u;
-                    }
-                    else if (kinds[uend] == WF_TOK_LBRACKET)
-                    {
-                        uend += 1u;
-                        uint32_t b2 = 1u;
-                        while (uend < end && b2 > 0u)
-                        {
-                            if (kinds[uend] == WF_TOK_LBRACKET)
-                            {
-                                b2 += 1u;
-                            }
-                            else if (kinds[uend] == WF_TOK_RBRACKET)
-                            {
-                                b2 -= 1u;
-                            }
-                            uend += 1u;
-                        }
-                    }
-                    else if (kinds[uend] == WF_TOK_LPAREN)
-                    {
-                        uend += 1u;
-                        uint32_t p2 = 1u;
-                        while (uend < end && p2 > 0u)
-                        {
-                            if (kinds[uend] == WF_TOK_LPAREN)
-                            {
-                                p2 += 1u;
-                            }
-                            else if (kinds[uend] == WF_TOK_RPAREN)
-                            {
-                                p2 -= 1u;
-                            }
-                            uend += 1u;
-                        }
-                    }
-                    else if (kinds[uend] == WF_TOK_INC || kinds[uend] == WF_TOK_DEC)
-                    {
-                        uend += 1u;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-                uint32_t str_sz = 0u;
-                const uint32_t ety = wf_infer_expr_type_cold(eng, uend == q ? p + 1u : p, uend == q ? rp : uend, &str_sz, NULL);
-                sz = is_align ? (str_sz != 0u ? 1u : wf_type_align(eng, ety)) : (str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety));
-                if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
-                {
-                    sz = wf_expr_fn_align_cold(eng, kinds, datas, p, uend, sz);
-                }
-                p = uend;
+                expr = true;
+                primary_end = cn == q ? 0u : q;
             }
         }
         else
         {
-            // Unparenthesized `sizeof unary-expression`: `sizeof x`, `sizeof *p`, `sizeof *(p)`, `sizeof a[0]`, `sizeof "abc"`, etc.
-            const uint32_t u0 = p;
-            uint32_t uend = p;
-            while (uend < end && (kinds[uend] == WF_TOK_STAR || kinds[uend] == WF_TOK_AMP ||
-                                  kinds[uend] == WF_TOK_PLUS || kinds[uend] == WF_TOK_MINUS ||
-                                  kinds[uend] == WF_TOK_BITNOT || kinds[uend] == WF_TOK_LNOT ||
-                                  kinds[uend] == WF_TOK_INC || kinds[uend] == WF_TOK_DEC ||
-                                  kinds[uend] == WF_TOK_KW_EXTENSION ||
-                                  kinds[uend] == WF_TOK_KW_SIZEOF || kinds[uend] == WF_TOK_KW_ALIGNOF))
-            {
-                uend += 1u;
-            }
-            if (uend < end)
-            {
-                if (kinds[uend] == WF_TOK_LPAREN)
-                {
-                    uend += 1u;
-                    uint32_t d = 1u;
-                    while (uend < end && d > 0u)
-                    {
-                        if (kinds[uend] == WF_TOK_LPAREN)
-                        {
-                            d += 1u;
-                        }
-                        else if (kinds[uend] == WF_TOK_RPAREN)
-                        {
-                            d -= 1u;
-                        }
-                        uend += 1u;
-                    }
-                    if (uend < end && kinds[uend] == WF_TOK_LBRACE)
-                    {
-                        uend += 1u;
-                        uint32_t bd = 1u;
-                        while (uend < end && bd > 0u)
-                        {
-                            if (kinds[uend] == WF_TOK_LBRACE)
-                            {
-                                bd += 1u;
-                            }
-                            else if (kinds[uend] == WF_TOK_RBRACE)
-                            {
-                                bd -= 1u;
-                            }
-                            uend += 1u;
-                        }
-                    }
-                }
-                else if (kinds[uend] == WF_TOK_STR)
-                {
-                    while (uend < end && kinds[uend] == WF_TOK_STR)
-                    {
-                        uend += 1u;
-                    }
-                }
-                else
-                {
-                    uend += 1u;
-                }
-                while (uend < end)
-                {
-                    if ((kinds[uend] == WF_TOK_DOT || kinds[uend] == WF_TOK_ARROW) && uend + 1u < end && kinds[uend + 1u] == WF_TOK_IDENT)
-                    {
-                        uend += 2u;
-                    }
-                    else if (kinds[uend] == WF_TOK_LBRACKET)
-                    {
-                        uend += 1u;
-                        uint32_t bd = 1u;
-                        while (uend < end && bd > 0u)
-                        {
-                            if (kinds[uend] == WF_TOK_LBRACKET)
-                            {
-                                bd += 1u;
-                            }
-                            else if (kinds[uend] == WF_TOK_RBRACKET)
-                            {
-                                bd -= 1u;
-                            }
-                            uend += 1u;
-                        }
-                    }
-                    else if (kinds[uend] == WF_TOK_LPAREN)
-                    {
-                        uend += 1u;
-                        uint32_t pd = 1u;
-                        while (uend < end && pd > 0u)
-                        {
-                            if (kinds[uend] == WF_TOK_LPAREN)
-                            {
-                                pd += 1u;
-                            }
-                            else if (kinds[uend] == WF_TOK_RPAREN)
-                            {
-                                pd -= 1u;
-                            }
-                            uend += 1u;
-                        }
-                    }
-                    else if (kinds[uend] == WF_TOK_INC || kinds[uend] == WF_TOK_DEC)
-                    {
-                        uend += 1u;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-            }
+            expr = true;
+        }
+        if (expr)
+        {
+            // An expression: the whole unary expression, `(a)[i]` and `(T){...}.f` as much as `(a)` (C17 6.5.3p1).
+            const uint32_t uend = primary_end != 0u ? wf_postfix_end(kinds, primary_end, end) : wf_unary_expr_end_cold(eng, p, end);
             uint32_t str_sz = 0u;
-            const uint32_t ety = wf_infer_expr_type_cold(eng, u0, uend, &str_sz, NULL);
+            const uint32_t ety = wf_infer_expr_type_cold(eng, p, uend, &str_sz, NULL);
             sz = is_align ? (str_sz != 0u ? 1u : wf_type_align(eng, ety)) : (str_sz != 0u ? str_sz : wf_type_byte_size_fast(eng, ety));
             if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
             {
-                sz = wf_expr_fn_align_cold(eng, kinds, datas, u0, uend, sz);
+                sz = wf_expr_fn_align_cold(eng, kinds, datas, p, uend, sz);
             }
             p = uend;
         }
@@ -11967,11 +11841,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                         fv = wf_emit_cast_cold(eng, fv, wf_ty_float(true), dst_reg);
                                     }
                                     wf_emit_load_lval(eng, fv, dst_reg);
-                                    wf_emit_xmm_mov_gp_cold(eng, true, true, 0u, dst_reg);
-                                    // SSE4.1 `roundsd xmm0, xmm0, imm8` (1=floor, 2=ceil):
-                                    const uint8_t rnd[6] = { 0x66u, 0x0fu, 0x3au, 0x0bu, 0xc0u, kw == WF_TOK_KW_BUILTIN_FLOOR ? 0x01u : 0x02u };
-                                    wf_emit_raw_cold(eng, rnd, 6u);
-                                    wf_emit_xmm_mov_gp_cold(eng, false, true, 0u, dst_reg);
+                                    wf_emit_floor_ceil_cold(eng, kw == WF_TOK_KW_BUILTIN_FLOOR, dst_reg);
                                     result = wf_val_pack(dst_reg, 0u, wf_ty_float(true), 0);
                                 }
                                 else
@@ -12067,15 +11937,37 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         ireg = (breg == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
     }
     uint32_t bty = wf_val_type(base_v);
-    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, outer_live | (UINT32_C(1) << breg));
-    if ((bty & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(idx_v) & BUSTER_WF_TY_PTR_MASK) != 0u)
+    // A call leaves its result in rax, which the code of the second operand is free to use, a call there above all: of the
+    // caller-saved registers only breg is kept across it.
+    const bool in_scratch = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
+                            ((UINT32_C(0x0fc7) >> wf_val_reg(base_v)) & 1u) != 0u;
+    const bool is_lval = (base_v & BUSTER_WF_VAL_LVAL) != 0u;
+    if (in_scratch && (is_lval || (bty & BUSTER_WF_TY_PTR_MASK) != 0u || (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) == 0u))
     {
+        const uint64_t mop = is_lval ? wf_mop_pack(WF_MOP_LEA_DISP, 3u, breg, wf_val_reg(base_v), 0u, 0u, wf_val_disp(base_v))
+                                     : wf_mop_pack(WF_MOP_MOV_RR, 3u, breg, wf_val_reg(base_v), 0u, 0u, 0);
+        wf_emit_mop_fast(eng, mop);
+        base_v = wf_val_pack(breg, is_lval ? BUSTER_WF_VAL_LVAL : 0u, bty, 0);
+    }
+    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, outer_live | (UINT32_C(1) << breg));
+    const bool index_first = (bty & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(idx_v) & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool in_breg = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) == breg;
+    if (index_first && !in_breg)
+    {
+        // `i[p]` is `p[i]` (C17 6.5.2.1p2).
         const WfVal tmp = base_v;
         base_v = idx_v;
         idx_v = tmp;
         bty = wf_val_type(base_v);
     }
-    if (wf_ty_is_vector(eng, bty))
+    if (index_first && in_breg)
+    {
+        // The paths below load the pointer into breg first, over a computed index there (#5982). The addition `i + p`
+        // takes its operands in either order.
+        const WfVal addr = wf_emit_binop_slow(eng, WF_TOK_PLUS, base_v, idx_v, breg);
+        result = wf_val_pack(wf_val_reg(addr), BUSTER_WF_VAL_LVAL, wf_ty_deref_ext(eng, wf_val_type(idx_v)), 0);
+    }
+    else if (wf_ty_is_vector(eng, bty))
     {
         const uint8_t sbase = wf_val_is_stack(base_v) ? WF_REG_RBP : wf_val_reg(base_v);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, breg, sbase, 0u, 0u, wf_val_disp(base_v)));
@@ -12793,7 +12685,7 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
                             ty = wf_ty_ptr_warm(ty);
                             q += 1u;
                         }
-                        if (q < end && kinds[q] == WF_TOK_RPAREN)
+                        if (q < end && kinds[q] == WF_TOK_RPAREN && kinds[q + 1u] != WF_TOK_LBRACE)
                         {
                             eng->expr_io[0] = (uint64_t)(q + 1u);
                             const uint32_t tsz = wf_type_byte_size(eng, ty);
@@ -12807,7 +12699,8 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
                     }
                     if (!done)
                     {
-                        if (kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_RPAREN)
+                        // `sizeof (a)` alone: a postfix operator after it is part of the operand (#5989).
+                        if (kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_RPAREN && (wf_role_lut[kinds[p + 4u]] & BUSTER_WF_ROLE_POSTFIX) == 0u)
                         {
                             const WfBind bv = eng->binds[datas[p + 2u]];
                             const uint32_t bk = wf_bind_sym_kind(bv);
@@ -12911,13 +12804,15 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
     else
     {
         const uint32_t outer_live = (d_osp & 0x80u) != 0u ? eng->expr_outer_live : 0u;
+        // The operands to the left that wait for this one are live across a call between the brackets too (#5982).
+        const uint32_t live = wf_vstk_live_mask_warm(eng, d_osp, vsp);
         eng->expr_stk_top = (uint16_t)(sb + (vsp > osp ? vsp : osp) + 1u);
         eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
         WfVal res;
         uint32_t np;
         if (pk == WF_TOK_LBRACKET)
         {
-            const WfExprRes ir = wf_expr_index_cold(eng, vtop, p, end, (rb << 8) | vsp, outer_live);
+            const WfExprRes ir = wf_expr_index_cold(eng, vtop, p, end, (rb << 8) | vsp, live);
             res = ir.v;
             np = ir.next_p;
         }
@@ -16422,14 +16317,15 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             {
                 ty = wf_vec_elem_ty(eng, bty);
             }
-            else
+            else if ((bty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u)
             {
                 ty = bty;
                 ex = (uint8_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK) |
                                (implicit_fn_name && b != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u));
                 wf_expr_apply_deref(eng, &ty, &ex);
             }
-            fast_done = true;
+            // `i[p]` has the type p gives it, which the general path finds.
+            fast_done = wf_ty_is_vector(eng, bty) || (bty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u;
         }
     }
 
@@ -17280,7 +17176,8 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             fsp = top;
             uint32_t q = fstk[top].post_s;
             const uint32_t pe = fstk[top].post_e;
-            while (q < pe)
+            bool index_first = false;
+            while (q < pe && !index_first)
             {
                 const uint8_t k = kinds[q];
                 if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && q + 1u < pe && kinds[q + 1u] == WF_TOK_IDENT)
@@ -17312,6 +17209,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     npc = 0u;
                     uint32_t b2 = 1u;
                     q += 1u;
+                    const uint32_t idx_s = q;
                     while (q < pe && b2 > 0u)
                     {
                         if (kinds[q] == WF_TOK_LBRACKET)
@@ -17329,10 +17227,26 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                         ty = wf_vec_elem_ty(eng, ty);
                         ex = 0u;
                     }
-                    else
+                    else if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u || q <= idx_s + 1u)
                     {
                         wf_expr_apply_deref(eng, &ty, &ex);
                     }
+                    else
+                    {
+                        // `i[p]` (#5982): the pointer is between the brackets. Its type is found next, and this frame goes
+                        // on from the `]` with it.
+                        fstk[top].post_s = q - 1u;
+                        cur_s = idx_s;
+                        cur_e = q - 1u;
+                        index_first = true;
+                    }
+                }
+                else if (k == WF_TOK_RBRACKET && q == fstk[top].post_s)
+                {
+                    str_bytes = 0u;
+                    npc = 0u;
+                    wf_expr_apply_deref(eng, &ty, &ex);
+                    q += 1u;
                 }
                 else if (k == WF_TOK_LPAREN)
                 {
@@ -17368,6 +17282,12 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                 {
                     break;
                 }
+            }
+
+            if (index_first)
+            {
+                fsp = top + 1u;
+                break;
             }
 
             for (int pi = (int)fstk[top].pfx_cnt - 1; pi >= 0; pi -= 1)
