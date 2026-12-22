@@ -228,10 +228,15 @@ struct B1B2Refusal
 };
 
 #define BUSTER_B1_ABI_REFUSAL "call passes or returns a type that B2 does not pass as the ABI does"
+#define BUSTER_B1_TLS_REFUSAL "RIP-relative address of a thread-local object"
+#define BUSTER_B1_SHORT_REFUSAL "no conversion from an 8- or 16-bit integer to floating point"
 static const B1B2Refusal b1_b2_refusals[] = {
     { "00204.c", BUSTER_B1_ABI_REFUSAL },                         // long double (#5829)
     { "static_inline_proto_narrow_args", BUSTER_B1_ABI_REFUSAL }, // __int128 (#5829)
     { "i128_helpers_not_leaf", BUSTER_B1_ABI_REFUSAL },           // __int128 (#5829)
+    { "static_tls_initializers", BUSTER_B1_TLS_REFUSAL },         // #5829
+    { "tls_addr", BUSTER_B1_TLS_REFUSAL },                        // #5829
+    { "function_pointer_calls", BUSTER_B1_SHORT_REFUSAL },        // #5947
 };
 
 typedef struct B1B2Tally B1B2Tally;
