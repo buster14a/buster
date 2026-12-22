@@ -1891,11 +1891,20 @@ struct WfGotoLabel
 #define BUSTER_WF_GOTO_LABEL_PLACED UINT32_C(0x80000000)
 
 typedef struct WfLabelDataFixup WfLabelDataFixup;
+// A static initializer element that names labels (#5857), completed when its function's labels have offsets: the
+// addend of the element's relocation for `&&a + add`, or the constant `&&a - &&b + add`, which has no relocation.
 struct WfLabelDataFixup
 {
-    uint32_t data_reloc_idx;
-    uint32_t label_id;
+    int64_t add;
+    uint32_t data_off;
+    uint32_t data_reloc_idx; // the relocation of an address, or UINT32_MAX for a difference
+    uint16_t label_a;
+    uint16_t label_b;
+    uint8_t width;    // the element's bytes: 4 or 8
+    bool is_unsigned; // a negative difference wraps
+    bool is_tls;      // data_off is in .tdata
 };
+_Static_assert(sizeof(WfLabelDataFixup) == 24u, "WfLabelDataFixup must be 24 bytes");
 
 #define BUSTER_WF_MAX_SYM_ALIASES 256u
 typedef struct WfSymAlias WfSymAlias;
@@ -2261,6 +2270,7 @@ struct WfEngine
     // Cold per-function ctrl/goto/switch/variadic/sret state (the arrays are with the large ones at the end)
     uint32_t goto_label_count;
     uint32_t label_data_fixup_count;
+    uint32_t label_data_end; // past every element in label_data_fixups, while there are any
     uint32_t sym_alias_count;
     uint32_t decl_alias_target_id;
     uint32_t decl_vec_size;
@@ -2550,7 +2560,6 @@ struct WfEngine
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
-    const char* hdr_cache_dir;
     uint32_t warm_reset_count;
     uint32_t tile_target;
     bool pipe_mode;
@@ -2582,7 +2591,6 @@ struct WfEngine
     WfPhase2State pp_p2_state;
     bool hdr_rec_active;
     bool batch_mode;
-    bool hdr_cache_enabled;
     // A driver writes a depfile from hdr_cache and dep_extra, which then must hold every file the unit lists: under
     // dep_track variants keep the files their guard effects would not recreate, and replays add them (#5368).
     bool dep_track;
@@ -3972,9 +3980,8 @@ struct WfHdrInoSlot
     uint64_t ino;
     uint16_t head_var; // 0 = empty, else (index + 1)
     uint16_t var_count;
-    uint8_t disk_loaded;
     uint8_t cond_state; // 0 = untried, 255 = ineligible, 1..BUSTER_WF_CH_MAX = conds[cond_state - 1]
-    uint8_t pad[2];
+    uint8_t pad[3];
 };
 
 typedef struct WfCondItem WfCondItem;
@@ -4065,18 +4072,6 @@ struct WfHdrRecorder
     uint32_t dep_enter_base; // dep_enter_counter when the recording started (#5368)
     int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file
 };
-
-typedef struct WfHdrStatOk WfHdrStatOk;
-struct WfHdrStatOk
-{
-    uint64_t dev;
-    uint64_t ino;
-    uint64_t size;
-    uint64_t mtime_sec;
-    uint64_t mtime_nsec;
-};
-
-#define BUSTER_WF_HR_STAT_CACHE 128u
 
 typedef struct WfBatchTok WfBatchTok;
 struct WfBatchTok
@@ -4221,7 +4216,6 @@ struct WfHdrReplayPool
     uint32_t baked_val_dw_used;
     uint32_t baked_val_k1_used;
     uint32_t baked_val_sw_used;
-    WfHdrStatOk stat_ok[BUSTER_WF_HR_STAT_CACHE];
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     WfCondHeader conds[BUSTER_WF_CH_MAX];

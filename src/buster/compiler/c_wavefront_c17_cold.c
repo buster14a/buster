@@ -15,6 +15,8 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine*
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static bool wf_parse_type_flat(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
+BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
+BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
 BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
 static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t);
 static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* eng, uint32_t struct_id, uint32_t field_id);
@@ -8465,7 +8467,8 @@ struct WfAsmOp
 {
     uint32_t expr_s;
     uint32_t expr_e;
-    char constr[12];
+    uint32_t name_id; // the identifier of its `[name]`, 0 without one
+    char constr[64];  // cut off at 63 bytes, a length the empty template refuses
     bool is_out;
     bool is_rw;
 };
@@ -8738,6 +8741,512 @@ static bool wf_asm_cpuid_shape_cold(WfEngine* eng, const WfAsmOp* ops, uint32_t 
     return ok;
 }
 
+// The empty template (#5856). It has no instruction, so the statement does only what its operands ask for: every
+// operand expression is evaluated once, and an output tied to an input takes the input's value.
+
+// What a constraint lets its operand be, over all its letters and alternatives.
+#define BUSTER_WF_ASM_SET_GP 1u
+#define BUSTER_WF_ASM_SET_SSE 2u
+#define BUSTER_WF_ASM_SET_X87 4u
+#define BUSTER_WF_ASM_SET_MEM 8u
+#define BUSTER_WF_ASM_SET_IMM 16u
+#define BUSTER_WF_ASM_NO_TIE UINT32_MAX
+
+typedef struct WfEmptyAsmOp WfEmptyAsmOp;
+struct WfEmptyAsmOp
+{
+    WfVal place;     // an output's object
+    uint32_t set;    // BUSTER_WF_ASM_SET_*
+    uint32_t tie;    // the other side of a tie: an output's input or an input's output
+    uint32_t raw_ty; // its type, an array or function not yet decayed (a bit-field's declared type)
+    uint32_t ty;     // its type without an _Atomic mark, a decayed pointer for an input
+    uint32_t cls;    // wf_asm_op_class_cold's classes over TY
+    uint32_t alts;   // commas in the constraint
+    int32_t addr_slot; // where a computed address waits, 0 without one
+    int32_t val_slot;  // where the value to store waits, when HAS_VAL
+    char fixed;      // the letter of a constraint naming one register, 0 otherwise
+    bool early;      // "&"
+    bool tied;
+    bool quiet;      // a plain variable that can't be volatile, or a constant: nothing to evaluate
+    bool has_val;
+    bool reg_var;    // a local declared with an assembler name
+};
+
+// Reads OP's constraint into OUT; false for one outside the supported letters.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_constraint_cold(const WfEngine* eng, const WfAsmOp* ops, uint32_t n_outs, const WfAsmOp* op, WfEmptyAsmOp* out)
+{
+    const char* c = op->constr;
+    bool ok = strlen(c) + 1u < sizeof(op->constr) && op->expr_s < op->expr_e;
+    if (op->is_out)
+    {
+        ok = ok && (*c == '=' || *c == '+');
+        c += ok ? 1 : 0;
+        out->early = *c == '&';
+        c += out->early ? 1 : 0;
+    }
+    if (ok && !op->is_out && *c >= '0' && *c <= '9')
+    {
+        uint32_t n = 0u;
+        while (*c >= '0' && *c <= '9')
+        {
+            n = n * 10u + (uint32_t)(*c - '0');
+            c += 1;
+        }
+        ok = *c == 0 && n < n_outs;
+        out->tie = n;
+        out->tied = true;
+    }
+    else if (ok && !op->is_out && *c == '[')
+    {
+        const size_t len = strlen(c + 1);
+        ok = len > 1u && c[len] == ']';
+        uint32_t n = 0u;
+        bool found = false;
+        while (ok && !found && n < n_outs)
+        {
+            const uint8_t* const name = ops[n].name_id != 0u ? wf_ident_ptr(eng, ops[n].name_id) : NULL;
+            found = name != NULL && eng->ident_str_len[ops[n].name_id] == len - 1u && memcmp(name, c + 1, len - 1u) == 0;
+            n += found ? 0u : 1u;
+        }
+        ok = found;
+        out->tie = n;
+        out->tied = true;
+    }
+    else
+    {
+        uint32_t letters = 0u;
+        ok = ok && *c != 0;
+        while (ok && *c != 0)
+        {
+            switch (*c)
+            {
+                case 'r':
+                case 'q':
+                case 'Q':
+                case 'R': out->set |= BUSTER_WF_ASM_SET_GP; break;
+                case 'a':
+                case 'b':
+                case 'c':
+                case 'd':
+                case 'S':
+                case 'D':
+                    out->set |= BUSTER_WF_ASM_SET_GP;
+                    out->fixed = *c;
+                    break;
+                case 't':
+                    out->set |= BUSTER_WF_ASM_SET_X87;
+                    out->fixed = *c;
+                    break;
+                case 'x':
+                case 'v': out->set |= BUSTER_WF_ASM_SET_SSE; break;
+                case 'm':
+                case 'o': out->set |= BUSTER_WF_ASM_SET_MEM; break;
+                case 'i':
+                case 'n':
+                    out->set |= BUSTER_WF_ASM_SET_IMM;
+                    ok = !op->is_out;
+                    break;
+                case 'g': out->set |= BUSTER_WF_ASM_SET_GP | BUSTER_WF_ASM_SET_MEM | BUSTER_WF_ASM_SET_IMM; break;
+                case 'X':
+                    out->set |= BUSTER_WF_ASM_SET_GP | BUSTER_WF_ASM_SET_SSE | BUSTER_WF_ASM_SET_X87 | BUSTER_WF_ASM_SET_MEM |
+                                BUSTER_WF_ASM_SET_IMM;
+                    break;
+                case ',': out->alts += 1u; break;
+                default: ok = false; break;
+            }
+            letters += 1u;
+            c += 1;
+        }
+        out->fixed = letters == 1u ? out->fixed : 0;
+        ok = ok && out->set != 0u;
+    }
+    return ok;
+}
+
+// True when a register or immediate of SET holds a value of OP's type.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_in_reg_cold(WfEngine* eng, const WfEmptyAsmOp* op, uint32_t set)
+{
+    const uint32_t ty = op->ty;
+    const bool gp = (set & BUSTER_WF_ASM_SET_GP) != 0u;
+    const bool sse = (set & BUSTER_WF_ASM_SET_SSE) != 0u;
+    const bool x87 = (set & BUSTER_WF_ASM_SET_X87) != 0u;
+    const bool wide_gp = gp && op->fixed == 0; // a value of two registers or more has none of its own
+    bool ok = false;
+    if (op->cls <= 3u)
+    {
+        ok = gp || (set & BUSTER_WF_ASM_SET_IMM) != 0u || (sse && op->cls >= 2u);
+    }
+    else if (op->cls != BUSTER_WF_ASM_OTHER)
+    {
+        ok = gp || sse || x87;
+    }
+    else if (wf_ty_is_x87(ty))
+    {
+        ok = wide_gp || x87;
+    }
+    else if (wf_ty_is_i128(ty) || wf_ty_is_float128(ty))
+    {
+        ok = wide_gp || sse;
+    }
+    else if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+    {
+        // A struct, union or complex value that fills one register, in the sizes gcc and clang both take.
+        const uint32_t size = wf_type_byte_size_fast(eng, ty);
+        ok = wf_ty_is_vector(eng, ty) ? sse : ((gp && (size == 1u || size == 2u)) || ((gp || (sse && !wf_ty_is_complex(eng, ty))) && (size == 4u || size == 8u)));
+    }
+    return ok;
+}
+
+// OP's expression as one identifier, parentheses aside; 0 for any other expression.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_empty_asm_ident_cold(const WfEngine* eng, const WfAsmOp* op, uint8_t* kind)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t s = op->expr_s;
+    uint32_t e = op->expr_e;
+    while (e - s > 2u && kinds[s] == WF_TOK_LPAREN && kinds[e - 1u] == WF_TOK_RPAREN)
+    {
+        s += 1u;
+        e -= 1u;
+    }
+    *kind = e - s == 1u ? kinds[s] : WF_TOK_EOF;
+    return *kind == WF_TOK_IDENT ? eng->tile->data[s] : 0u;
+}
+
+// Fills OUT's type fields and what the plain-variable tests need; false when OP's type has no place in its constraint.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_type_cold(WfEngine* eng, const WfAsmOp* op, WfEmptyAsmOp* out)
+{
+    uint8_t ex = 0u;
+    uint8_t kind = 0u;
+    out->raw_ty = wf_infer_expr_type_cold(eng, op->expr_s, op->expr_e, NULL, &ex);
+    const uint32_t id = wf_empty_asm_ident_cold(eng, op, &kind);
+    const bool is_array = (out->raw_ty & BUSTER_WF_TY_ARRAY) != 0u;
+    const bool is_fn = (ex & BUSTER_WF_TYEX_FUNC_DESIGNATOR) != 0u;
+    uint32_t ty = wf_ty_strip_atomic(out->raw_ty);
+    if (is_array && !op->is_out)
+    {
+        ty = wf_ty_decay_array(eng, ty);
+    }
+    out->ty = ty;
+    if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
+    {
+        out->cls = BUSTER_WF_ASM_OTHER;
+    }
+    else if ((ty & BUSTER_WF_TY_PTR_MASK) != 0u)
+    {
+        out->cls = 3u;
+    }
+    else if (wf_ty_is_float(ty))
+    {
+        out->cls = wf_ty_is_f64(ty) ? BUSTER_WF_ASM_F64 : BUSTER_WF_ASM_F32;
+    }
+    else if ((ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u)
+    {
+        out->cls = ty & 3u;
+    }
+    else
+    {
+        out->cls = BUSTER_WF_ASM_OTHER;
+    }
+    out->reg_var = id != 0u && wf_bind_is_fast(eng->binds[id]) && eng->ident_asm_off[id] != 0u;
+    // A register operand reads its variable, which needs no code in a register of its own or when the variable can't
+    // be volatile (#5862's rule: static storage and parameters don't record it) or _Atomic. "m" alone reads nothing.
+    const bool read_plain = out->set == BUSTER_WF_ASM_SET_MEM || (id != 0u && wf_bind_is_local_reg(eng->binds[id])) ||
+                            (!wf_ty_is_atomic(out->raw_ty) && !wf_arg_needs_eval_cold(eng, op->expr_s, op->expr_e));
+    out->quiet = (id != 0u && eng->binds[id] != 0u && read_plain && out->set != BUSTER_WF_ASM_SET_IMM) || kind == WF_TOK_INT || kind == WF_TOK_INT64 ||
+                 kind == WF_TOK_CHAR || kind == WF_TOK_FLOAT || kind == WF_TOK_STR;
+    const bool is_void = (ty & BUSTER_WF_TY_VOID) != 0u && (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == 0u;
+    bool ok = !is_void && !(is_fn && out->set == BUSTER_WF_ASM_SET_MEM);
+    if (!out->tied)
+    {
+        // A constant or a value has no memory of its own: "m" alone takes it only as the string literal's array.
+        const bool constant = out->quiet && id == 0u && kind != WF_TOK_STR;
+        ok = ok && !(out->set == BUSTER_WF_ASM_SET_MEM && constant);
+        ok = ok && ((out->set & BUSTER_WF_ASM_SET_MEM) != 0u || wf_empty_asm_in_reg_cold(eng, out, out->set));
+    }
+    return ok;
+}
+
+// True when A and B are the same tokens.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_same_expr_cold(const WfEngine* eng, const WfAsmOp* a, const WfAsmOp* b)
+{
+    const uint32_t n = a->expr_e - a->expr_s;
+    return n == b->expr_e - b->expr_s && memcmp(eng->tile->kind + a->expr_s, eng->tile->kind + b->expr_s, n) == 0 &&
+           memcmp(eng->tile->data + a->expr_s, eng->tile->data + b->expr_s, (size_t)n * sizeof(uint32_t)) == 0;
+}
+
+// Checks the tie between input IN and output OUT, whose types and sets are known. gcc and clang agree on an integer
+// or pointer of any width (truncated or zero-extended, whatever its sign), and on a value of the output's own type;
+// they differ or refuse for the rest (an integer and a floating value, float and double, a __int128 output of a
+// narrower input, and a signed bit-field, which wf_empty_asm_eval_in_cold refuses).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_tie_ok_cold(WfEngine* eng, const WfAsmOp* in_op, const WfAsmOp* out_op, const WfEmptyAsmOp* in, const WfEmptyAsmOp* out)
+{
+    bool ok;
+    if (out->set == BUSTER_WF_ASM_SET_MEM)
+    {
+        // `"=m"(x) : "0"(x)`: one object, which stays in place.
+        ok = wf_empty_asm_same_expr_cold(eng, in_op, out_op);
+    }
+    else
+    {
+        ok = !in->reg_var && out->alts == 0u && wf_empty_asm_in_reg_cold(eng, out, out->set) &&
+             wf_empty_asm_in_reg_cold(eng, in, out->set);
+        if (out->cls <= 3u)
+        {
+            ok = ok && (in->cls <= 3u || wf_ty_is_i128(in->ty));
+        }
+        else if (out->cls != BUSTER_WF_ASM_OTHER)
+        {
+            ok = ok && in->cls == out->cls;
+        }
+        else if (wf_ty_is_i128(out->ty))
+        {
+            ok = ok && wf_ty_is_i128(in->ty);
+        }
+        else
+        {
+            ok = ok && in->ty == out->ty;
+        }
+    }
+    return ok;
+}
+
+// Classifies every operand and pairs the ties; false for a statement outside the supported set.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_check_cold(WfEngine* eng, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops, WfEmptyAsmOp* st)
+{
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < n_ops; i += 1u)
+    {
+        st[i] = (WfEmptyAsmOp){ .tie = BUSTER_WF_ASM_NO_TIE };
+        ok = wf_empty_asm_constraint_cold(eng, ops, n_outs, &ops[i], &st[i]) && wf_empty_asm_type_cold(eng, &ops[i], &st[i]);
+        ok = ok && (st[i].tied || i == 0u || st[0].alts == st[i].alts);
+    }
+    // No two outputs, and no two inputs, name one register.
+    for (uint32_t i = 0u; ok && i < n_ops; i += 1u)
+    {
+        for (uint32_t j = i + 1u; ok && st[i].fixed != 0 && j < n_ops; j += 1u)
+        {
+            ok = st[j].fixed != st[i].fixed || (i < n_outs) != (j < n_outs);
+        }
+    }
+    for (uint32_t i = n_outs; ok && i < n_ops; i += 1u)
+    {
+        if (st[i].tied)
+        {
+            WfEmptyAsmOp* const out = &st[st[i].tie];
+            ok = !ops[st[i].tie].is_rw && !out->tied && wf_empty_asm_tie_ok_cold(eng, &ops[i], &ops[st[i].tie], &st[i], out);
+            out->tie = i;
+            out->tied = true;
+        }
+    }
+    // `"=a"(x) : "a"(y)` ties by the register both name. Without such an input that output reads the register, and so
+    // does one that is a register variable; an in-out, tied or early-clobbered output shares its register with none.
+    for (uint32_t i = 0u; ok && i < n_ops; i += 1u)
+    {
+        const bool reads_reg = i < n_outs && !ops[i].is_rw && !st[i].tied && (st[i].fixed != 0 || (st[i].reg_var && st[i].set != BUSTER_WF_ASM_SET_MEM));
+        const bool input = i >= n_outs && !st[i].tied && st[i].fixed != 0;
+        if (reads_reg)
+        {
+            uint32_t k = n_outs;
+            while (k < n_ops && (st[k].tied || st[k].fixed != st[i].fixed))
+            {
+                k += 1u;
+            }
+            ok = st[i].fixed != 0 && !st[i].early && !st[i].reg_var && k < n_ops && wf_empty_asm_tie_ok_cold(eng, &ops[k], &ops[i], &st[k], &st[i]) &&
+                 (st[i].cls > 3u || (st[k].cls <= 3u && st[k].cls >= st[i].cls));
+            if (ok)
+            {
+                st[i].tie = k;
+                st[i].tied = true;
+                st[k].tie = i;
+                st[k].tied = true;
+            }
+        }
+        else if (input)
+        {
+            for (uint32_t k = 0u; ok && k < n_outs; k += 1u)
+            {
+                ok = st[k].fixed != st[i].fixed;
+            }
+        }
+    }
+    return ok;
+}
+
+// Copies V, of the wider type TY, to a temporary aligned to 16 and returns its slot.
+BUSTER_WF_PRESERVE_COLD
+static int32_t wf_empty_asm_temp_cold(WfEngine* eng, WfVal v, uint32_t ty)
+{
+    const uint32_t size = wf_type_byte_size_fast(eng, ty);
+    const int32_t slot = (wf_frame_sub(eng, ((size + 7u) & ~7u) + 8u) + 15) & ~15;
+    const WfVal temp = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
+    (void)wf_emit_assign_op(eng, WF_TOK_ASSIGN, temp, v, WF_REG_RAX);
+    return slot;
+}
+
+// Evaluates output OP's object, keeping a computed address in a slot, and reads an in-out register operand. A wider
+// value that memory may hold stays there.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_eval_out_cold(WfEngine* eng, const WfAsmOp* op, WfEmptyAsmOp* st)
+{
+    uint8_t kind = 0u;
+    const uint32_t id = wf_empty_asm_ident_cold(eng, op, &kind);
+    const WfVal lv = wf_lower_expr_slice_ex(eng, op->expr_s, op->expr_e, WF_REG_RAX, 0u);
+    const bool field_in_mem = st->set == BUSTER_WF_ASM_SET_MEM && wf_ty_is_bitfield(wf_val_type(lv));
+    // An array reached through a pointer lowers to its address, and nothing is stored in an array.
+    const bool is_array = (st->raw_ty & BUSTER_WF_TY_ARRAY) != 0u;
+    const bool ok = !field_in_mem && (wf_val_is_lval(lv) || is_array || (id != 0u && wf_bind_is_local_reg(eng->binds[id])));
+    st->place = lv;
+    if (ok && wf_val_is_lval(lv) && !wf_val_is_stack(lv))
+    {
+        st->addr_slot = wf_frame_sub(eng, 8u);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, wf_val_reg(lv), WF_REG_RBP, 0u, 0u, st->addr_slot));
+    }
+    if (ok && op->is_rw && st->set != BUSTER_WF_ASM_SET_MEM && st->cls != BUSTER_WF_ASM_OTHER)
+    {
+        wf_emit_load_lval(eng, lv, WF_REG_RAX);
+        st->val_slot = wf_frame_sub(eng, 8u);
+        st->has_val = true;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, st->val_slot));
+    }
+    else if (ok && op->is_rw && (st->set & BUSTER_WF_ASM_SET_MEM) == 0u)
+    {
+        st->val_slot = wf_empty_asm_temp_cold(eng, lv, st->ty);
+        st->has_val = true;
+    }
+    return ok;
+}
+
+// Evaluates input OP; a tied one leaves its value, converted to its output's width, in a slot of OUT's.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_empty_asm_eval_in_cold(WfEngine* eng, const WfAsmOp* op, const WfEmptyAsmOp* st, WfEmptyAsmOp* out)
+{
+    bool ok = true;
+    uint8_t kind = 0u;
+    const uint32_t id = wf_empty_asm_ident_cold(eng, op, &kind);
+    WfVal v = wf_lower_expr_slice_ex(eng, op->expr_s, op->expr_e, WF_REG_RAX, 0u);
+    const uint32_t vty = wf_val_type(v);
+    const bool is_field = wf_val_is_lval(v) && wf_ty_is_bitfield(vty);
+    const bool in_mem = st->set == BUSTER_WF_ASM_SET_MEM || (out != NULL && out->set == BUSTER_WF_ASM_SET_MEM);
+    if (is_field && (in_mem || (out != NULL && (vty & BUSTER_WF_TY_UNSIGNED) == 0u)))
+    {
+        ok = false;
+    }
+    else if (in_mem)
+    {
+        ok = wf_val_is_lval(v) || (st->raw_ty & BUSTER_WF_TY_ARRAY) != 0u || (id != 0u && wf_bind_is_local_reg(eng->binds[id]));
+    }
+    else if (out == NULL)
+    {
+        // An immediate operand is a constant or an address: no object's value.
+        const bool object = wf_val_is_lval(v) || (id != 0u && wf_bind_is_local_reg(eng->binds[id]));
+        ok = st->set != BUSTER_WF_ASM_SET_IMM || !object || (st->raw_ty & BUSTER_WF_TY_ARRAY) != 0u;
+        if (st->cls != BUSTER_WF_ASM_OTHER)
+        {
+            wf_emit_load_lval(eng, v, WF_REG_RAX);
+        }
+        else if ((st->set & BUSTER_WF_ASM_SET_MEM) == 0u)
+        {
+            (void)wf_empty_asm_temp_cold(eng, v, st->ty);
+        }
+    }
+    else if (out->cls != BUSTER_WF_ASM_OTHER)
+    {
+        uint32_t in_sz = st->cls;
+        if (wf_ty_is_i128(st->ty))
+        {
+            v = wf_emit_cast_cold(eng, v, wf_ty_scalar(3u, true), WF_REG_RAX);
+            in_sz = 3u;
+        }
+        else if (st->cls <= 3u && (st->ty & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(wf_ty_strip_bitfield(wf_val_type(v))) != in_sz)
+        {
+            v = wf_emit_cast_cold(eng, v, st->ty, WF_REG_RAX);
+        }
+        wf_emit_load_lval(eng, v, WF_REG_RAX);
+        if (out->cls <= 3u && out->cls > in_sz)
+        {
+            const uint32_t op_zx = in_sz == 0u ? WF_MOP_MOVZX8_RR : (in_sz == 1u ? WF_MOP_MOVZX16_RR : WF_MOP_MOV_RR);
+            wf_emit_mop_fast(eng, wf_mop_pack(op_zx, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+        }
+        out->val_slot = wf_frame_sub(eng, 8u);
+        out->has_val = true;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, out->val_slot));
+    }
+    else
+    {
+        out->val_slot = wf_empty_asm_temp_cold(eng, v, out->ty);
+        out->has_val = true;
+    }
+    return ok;
+}
+
+// Stores an output's value from its slot. A _Bool takes the low byte as it is, without a conversion. The address goes
+// in R8, an assignment's usual place for it: the wide copies use RAX, RCX and R11.
+BUSTER_WF_PRESERVE_COLD
+static void wf_empty_asm_store_cold(WfEngine* eng, const WfEmptyAsmOp* st)
+{
+    WfVal place = st->place;
+    uint32_t val_ty = st->ty;
+    if (st->addr_slot != 0)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R8, WF_REG_RBP, 0u, 0u, st->addr_slot));
+        place = (place & ~UINT64_C(15)) | (uint64_t)WF_REG_R8;
+    }
+    if (wf_ty_is_bool(val_ty))
+    {
+        val_ty = wf_ty_scalar(0u, true);
+        place &= ~((uint64_t)BUSTER_WF_TY_PUNSIGNED << 8);
+    }
+    const WfVal value = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, val_ty, st->val_slot);
+    (void)wf_emit_assign_op(eng, WF_TOK_ASSIGN, place, value, WF_REG_RAX);
+}
+
+// Lowers `asm("" : outputs : inputs)`: the outputs' objects, then the inputs, each once and in order, then the stores,
+// so that crossed ties (`"=r"(a), "=r"(b) : "0"(b), "1"(a)`) read both variables first. A statement whose operands
+// are all quiet, with no tie, emits nothing: every value is in memory or its variable's own register already. An output without a tie keeps its old value, one of those C leaves open.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_lower_empty_asm_cold(WfEngine* eng, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops)
+{
+    WfEmptyAsmOp st[16];
+    bool ok = wf_empty_asm_check_cold(eng, ops, n_outs, n_ops, st);
+    bool all_quiet = true;
+    for (uint32_t i = 0u; ok && i < n_ops; i += 1u)
+    {
+        all_quiet = all_quiet && st[i].quiet && !st[i].tied;
+    }
+    if (ok && !all_quiet)
+    {
+        for (uint32_t i = 0u; ok && i < n_outs; i += 1u)
+        {
+            if (ops[i].is_rw || st[i].tied || !st[i].quiet)
+            {
+                ok = wf_empty_asm_eval_out_cold(eng, &ops[i], &st[i]);
+            }
+        }
+        for (uint32_t i = n_outs; ok && i < n_ops; i += 1u)
+        {
+            if (st[i].tied || !st[i].quiet)
+            {
+                ok = wf_empty_asm_eval_in_cold(eng, &ops[i], &st[i], st[i].tied ? &st[st[i].tie] : NULL);
+            }
+        }
+        for (uint32_t i = 0u; ok && i < n_outs; i += 1u)
+        {
+            if (st[i].has_val)
+            {
+                wf_empty_asm_store_cold(eng, &st[i]);
+            }
+        }
+    }
+    return ok;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_fail_file_scope_asm_cold(WfEngine* eng, uint32_t p, uint32_t body_end)
 {
@@ -8779,12 +9288,15 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const pdepths = tile->paren_depth;
     p += 1u; // skip __asm__
+    bool bad = false; // an `asm goto`, or a statement its grammar does not allow
     while (p < body_end && (kinds[p] == WF_TOK_KW_VOLATILE || kinds[p] == WF_TOK_KW_INLINE || kinds[p] == WF_TOK_KW_GOTO))
     {
+        bad = bad || kinds[p] == WF_TOK_KW_GOTO;
         p += 1u;
     }
     if (p >= body_end || kinds[p] != WF_TOK_LPAREN)
     {
+        wf_fail_named_cold(eng, "", " unsupported inline assembly");
         p = wf_next_bit(tile->semi_mask, p, body_end);
         if (p < body_end && kinds[p] == WF_TOK_SEMI)
         {
@@ -8802,6 +9314,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                                   ? wf_unescape_adj_str_cold(eng, &q, end_p, tmpl_raw, sizeof(tmpl_raw) - 1u)
                                   : 0u;
         tmpl_raw[tlen] = 0;
+        bad = bad || q == p + 1u || tlen >= sizeof(tmpl_raw) - 1u;
 
         // Normalize whitespace in template string (collapse spaces/tabs/newlines into single spaces).
         char tmpl[512];
@@ -8843,13 +9356,16 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             if (kinds[q] == WF_TOK_COLON && pdepths[q] == pd)
             {
                 sec += 1u;
+                bad = bad || sec > 3u;
                 q += 1u;
                 continue;
             }
             if (sec == 1u || sec == 2u)
             {
+                uint32_t name_id = 0u;
                 if (kinds[q] == WF_TOK_LBRACKET)
                 {
+                    name_id = q + 2u < end_p && kinds[q + 1u] == WF_TOK_IDENT && kinds[q + 2u] == WF_TOK_RBRACKET ? tile->data[q + 1u] : 0u;
                     while (q < end_p && kinds[q] != WF_TOK_RBRACKET)
                     {
                         q += 1u;
@@ -8861,7 +9377,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                 }
                 if (q < end_p && kinds[q] == WF_TOK_STR)
                 {
-                    uint8_t cbuf[16];
+                    uint8_t cbuf[sizeof(ops[0].constr)];
                     const uint32_t clen = wf_unescape_adj_str_cold(eng, &q, end_p, cbuf, sizeof(cbuf) - 1u);
                     cbuf[clen] = 0;
                     uint32_t es = q, ee = q;
@@ -8878,11 +9394,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                         WfAsmOp* const op = &ops[n_ops++];
                         op->expr_s = es;
                         op->expr_e = ee;
+                        op->name_id = name_id;
                         op->is_out = (sec == 1u);
                         op->is_rw = (sec == 1u && clen > 0u && cbuf[0] == '+');
-                        const uint32_t cpy = clen < sizeof(op->constr) - 1u ? clen : (uint32_t)sizeof(op->constr) - 1u;
-                        memcpy(op->constr, cbuf, cpy);
-                        op->constr[cpy] = 0;
+                        memcpy(op->constr, cbuf, clen + 1u);
                         if (sec == 1u)
                         {
                             n_outs = n_ops;
@@ -8891,20 +9406,29 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                     if (q < end_p && kinds[q] == WF_TOK_COMMA)
                     {
                         q += 1u;
+                        bad = bad || q >= end_p || kinds[q] == WF_TOK_COLON;
+                    }
+                    else
+                    {
+                        bad = bad || (q < end_p && kinds[q] != WF_TOK_COLON);
                     }
                     continue;
                 }
             }
+            bad = bad || sec != 3u || (kinds[q] != WF_TOK_STR && kinds[q] != WF_TOK_COMMA);
             q += 1u;
         }
 
-        if (nlen == 0u)
-        {
-            // Compiler memory barrier `""`
-        }
-        else if (n_total > 16u)
+        if (bad || n_total > 16u)
         {
             wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
+        }
+        else if (nlen == 0u)
+        {
+            if (!wf_lower_empty_asm_cold(eng, ops, n_outs, n_ops))
+            {
+                wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
+            }
         }
         else if (strcmp(tmpl, "pause") == 0 && n_ops == 0u)
         {

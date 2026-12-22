@@ -1451,6 +1451,9 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->pre_pool->map_raw, (size_t)eng->pre_pool->map_sz);
         eng->pre_pool = NULL;
     }
+    free(eng->f128_lit_pool);
+    eng->f128_lit_pool = NULL;
+    eng->f128_lit_cap = 0u;
     if (eng->pp_sys_dirs_inited)
     {
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
@@ -4798,7 +4801,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_cache_enabled && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
@@ -4849,7 +4852,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_cache_enabled && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
