@@ -62,7 +62,7 @@ struct ForeignLiteralsTestCase
     ForeignLiteralsTestText texts[4];
     // The output's type: 0 for ET_EXEC.
     uint16_t type;
-    // Its .debug_info is addresses of the first two texts' strings.
+    // Its .debug_info is addresses of the first text's string (foreign_literals_test_addresses).
     bool debug;
     // It is linked by foreign_literals_test_script.
     bool script;
@@ -302,6 +302,27 @@ static const ForeignLiteralsTestCase foreign_literals_test_cases[] = {
         .debug = true,
     },
     {
+        // The same in a position-dependent output, by 4-byte references, enough in a row for the writer's kernel of runs.
+        .name = "debug_narrow",
+        .sources = {
+            "strings\n.asciz \"debugged\"\n.asciz \"other\"\n.section .debug_info,\"\",@progbits\n.long .rodata.str1.1,.rodata.str1.1,.rodata.str1.1+2\n"
+            "begin _start\ncall check_a\nfinish\n",
+            "strings\n.asciz \"other\"\nown_a:\n.asciz \"debugged\"\n.section .debug_info,\"\",@progbits\n.long .rodata.str1.1+6,own_a,.rodata.str1.1+8\n.rept 80\n"
+            ".long .rodata.str1.1+6\n.endr\nbegin check_a\nlea own_a(%rip),%rdi\nis \"debugged\"\nret\n",
+        },
+        .texts = {
+            {
+                .text = "debugged",
+                .count = 1,
+            },
+            {
+                .text = "other",
+                .count = 1,
+            },
+        },
+        .debug = true,
+    },
+    {
         // A SECTIONS script's layout merges by itself, with the option or without (#6001).
         .name = "scripted",
         .sources = {
@@ -449,23 +470,25 @@ static uint32_t foreign_literals_test_count(String8 file, const Elf64_Shdr* sect
     return count;
 }
 
-// Whether each address in .debug_info is one of `texts`' first two strings, or one's third byte.
+// Whether each address in .debug_info, 8 bytes in a PIE and 4 in a position-dependent output, is the first text's string,
+// but two that are its third byte.
 static bool foreign_literals_test_addresses(String8 file, const ExecutableTestImage* image, const ForeignLiteralsTestText* texts)
 {
     const Elf64_Shdr* debug = executable_test_section(image, ".debug_info");
     const Elf64_Shdr* strings = executable_test_section(image, ".rodata");
     bool valid = debug != 0 && strings != 0 && debug->sh_size != 0;
+    const uint64_t width = valid && image->header->e_type == ET_DYN ? 8 : 4;
     uint32_t starts = 0;
-    for (uint64_t at = 0; valid && at + 8 <= debug->sh_size; at += 8)
+    for (uint64_t at = 0; valid && at + width <= debug->sh_size; at += width)
     {
         uint64_t address = 0;
-        memcpy(&address, file.pointer + debug->sh_offset + at, sizeof(address));
+        memcpy(&address, file.pointer + debug->sh_offset + at, width);
         const uint64_t place = address - strings->sh_addr;
         const char* bytes = file.pointer + strings->sh_offset + place;
         valid = place < strings->sh_size && (strcmp(bytes, texts[0].text) == 0 || strcmp(bytes, texts[0].text + 2) == 0);
         starts += valid && strcmp(bytes, texts[0].text) == 0 ? 1 : 0;
     }
-    return valid && starts == debug->sh_size / 8 - 2;
+    return valid && starts == debug->sh_size / width - 2;
 }
 
 static void foreign_literals_test_rules(ForeignTestTally* tally, const char* directory, Arena* arena)
