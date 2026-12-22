@@ -1,4 +1,4 @@
-# Invalid units with a token no C program holds where it stands (#5836): name|unit, where \n is a newline. tokens.sh has
+# Invalid units with a token no C program holds where it stands (#5836): name|unit, where \n is a newline. wf_gates' diag suite has
 # buster-wf-cc refuse each; clang and gcc refuse them all.
 bitfield_width|struct S { int a : 3 4; };
 bitfield_width_u|struct S { int a : 3 4; }; struct S s; int f(void) { return s.a; }

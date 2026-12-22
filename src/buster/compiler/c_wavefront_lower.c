@@ -12229,15 +12229,37 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, 
         ireg = (breg == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
     }
     uint32_t bty = wf_val_type(base_v);
-    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, outer_live | (UINT32_C(1) << breg));
-    if ((bty & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(idx_v) & BUSTER_WF_TY_PTR_MASK) != 0u)
+    // A call leaves its result in rax, which the code of the second operand is free to use, a call there above all: of the
+    // caller-saved registers only breg is kept across it.
+    const bool in_scratch = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
+                            ((UINT32_C(0x0fc7) >> wf_val_reg(base_v)) & 1u) != 0u;
+    const bool is_lval = (base_v & BUSTER_WF_VAL_LVAL) != 0u;
+    if (in_scratch && (is_lval || (bty & BUSTER_WF_TY_PTR_MASK) != 0u || (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) == 0u))
     {
+        const uint64_t mop = is_lval ? wf_mop_pack(WF_MOP_LEA_DISP, 3u, breg, wf_val_reg(base_v), 0u, 0u, wf_val_disp(base_v))
+                                     : wf_mop_pack(WF_MOP_MOV_RR, 3u, breg, wf_val_reg(base_v), 0u, 0u, 0);
+        wf_emit_mop_fast(eng, mop);
+        base_v = wf_val_pack(breg, is_lval ? BUSTER_WF_VAL_LVAL : 0u, bty, 0);
+    }
+    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, outer_live | (UINT32_C(1) << breg));
+    const bool index_first = (bty & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(idx_v) & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool in_breg = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) == breg;
+    if (index_first && !in_breg)
+    {
+        // `i[p]` is `p[i]` (C17 6.5.2.1p2).
         const WfVal tmp = base_v;
         base_v = idx_v;
         idx_v = tmp;
         bty = wf_val_type(base_v);
     }
-    if (wf_ty_is_vector(eng, bty))
+    if (index_first && in_breg)
+    {
+        // The paths below load the pointer into breg first, over a computed index there (#5982). The addition `i + p`
+        // takes its operands in either order.
+        const WfVal addr = wf_emit_binop_slow(eng, WF_TOK_PLUS, base_v, idx_v, breg);
+        result = wf_val_pack(wf_val_reg(addr), BUSTER_WF_VAL_LVAL, wf_ty_deref_ext(eng, wf_val_type(idx_v)), 0);
+    }
+    else if (wf_ty_is_vector(eng, bty))
     {
         const uint8_t sbase = wf_val_is_stack(base_v) ? WF_REG_RBP : wf_val_reg(base_v);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, breg, sbase, 0u, 0u, wf_val_disp(base_v)));
@@ -13073,13 +13095,15 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
     else
     {
         const uint32_t outer_live = (d_osp & 0x80u) != 0u ? eng->expr_outer_live : 0u;
+        // The operands to the left that wait for this one are live across a call between the brackets too (#5982).
+        const uint32_t live = wf_vstk_live_mask_warm(eng, d_osp, vsp);
         eng->expr_stk_top = (uint16_t)(sb + (vsp > osp ? vsp : osp) + 1u);
         eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
         WfVal res;
         uint32_t np;
         if (pk == WF_TOK_LBRACKET)
         {
-            const WfExprRes ir = wf_expr_index_cold(eng, vtop, p, end, (rb << 8) | vsp, outer_live);
+            const WfExprRes ir = wf_expr_index_cold(eng, vtop, p, end, (rb << 8) | vsp, live);
             res = ir.v;
             np = ir.next_p;
         }
@@ -16600,14 +16624,15 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             {
                 ty = wf_vec_elem_ty(eng, bty);
             }
-            else
+            else if ((bty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u)
             {
                 ty = bty;
                 ex = (uint8_t)((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK) |
                                (implicit_fn_name && b != 0u ? BUSTER_WF_TYEX_TOP_CONST : 0u));
                 wf_expr_apply_deref(eng, &ty, &ex);
             }
-            fast_done = true;
+            // `i[p]` has the type p gives it, which the general path finds.
+            fast_done = wf_ty_is_vector(eng, bty) || (bty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u;
         }
     }
 
@@ -17458,7 +17483,8 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             fsp = top;
             uint32_t q = fstk[top].post_s;
             const uint32_t pe = fstk[top].post_e;
-            while (q < pe)
+            bool index_first = false;
+            while (q < pe && !index_first)
             {
                 const uint8_t k = kinds[q];
                 if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && q + 1u < pe && kinds[q + 1u] == WF_TOK_IDENT)
@@ -17490,6 +17516,7 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                     npc = 0u;
                     uint32_t b2 = 1u;
                     q += 1u;
+                    const uint32_t idx_s = q;
                     while (q < pe && b2 > 0u)
                     {
                         if (kinds[q] == WF_TOK_LBRACKET)
@@ -17507,10 +17534,26 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
                         ty = wf_vec_elem_ty(eng, ty);
                         ex = 0u;
                     }
-                    else
+                    else if ((ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u || q <= idx_s + 1u)
                     {
                         wf_expr_apply_deref(eng, &ty, &ex);
                     }
+                    else
+                    {
+                        // `i[p]` (#5982): the pointer is between the brackets. Its type is found next, and this frame goes
+                        // on from the `]` with it.
+                        fstk[top].post_s = q - 1u;
+                        cur_s = idx_s;
+                        cur_e = q - 1u;
+                        index_first = true;
+                    }
+                }
+                else if (k == WF_TOK_RBRACKET && q == fstk[top].post_s)
+                {
+                    str_bytes = 0u;
+                    npc = 0u;
+                    wf_expr_apply_deref(eng, &ty, &ex);
+                    q += 1u;
                 }
                 else if (k == WF_TOK_LPAREN)
                 {
@@ -17551,6 +17594,12 @@ static uint32_t wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, u
             // block, whose types this does not infer.
             wf_expect(eng, q >= pe || kinds[q - 1u] == WF_TOK_LBRACE || wf_can_start_type(eng, kinds[q - 1u], datas[q - 1u]) ||
                                wf_can_start_type(eng, kinds[q], datas[q]), q);
+
+            if (index_first)
+            {
+                fsp = top + 1u;
+                break;
+            }
 
             for (int pi = (int)fstk[top].pfx_cnt - 1; pi >= 0; pi -= 1)
             {

@@ -1,4 +1,4 @@
-# Valid neighbours of tokens-bad.txt's units, GNU extensions included: tokens.sh has buster-wf-cc compile each.
+# Valid neighbours of tokens-bad.txt's units, GNU extensions included: wf_gates' diag suite has buster-wf-cc compile each.
 bf_attr|struct S { unsigned a : 3 __attribute__((packed)); }; struct S s; int f(void) { return s.a; }
 bf_mix|struct S { int a : 3, : 2, b : 4; int : 0; int c; }; struct S s; int f(void) { return s.a + s.b + s.c; }
 enum_attr|enum E { A __attribute__((unused)), B __attribute__((unused)) = 4, C, }; int x = C;

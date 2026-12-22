@@ -1,5 +1,5 @@
 // Objects declared with the alias attribute (#5855): every access goes to the target. alias_main.c uses the exported
-// aliases from a second unit and overrides al_over; check.sh compares the symbols and the printed values with clang's.
+// aliases from a second unit and overrides al_over; the suite compares the symbols and the printed values with clang's.
 int printf(const char *, ...);
 
 typedef struct AlPair AlPair;
