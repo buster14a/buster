@@ -372,7 +372,7 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
     {
         const WfOptFunc* const callee = inst->op == WF_IR_OP_CALL_IND ? NULL : wf_verify_defined(mod, aux->alias_id);
         const WfOptConst128* next = &fn->const_pool[first - 1u];
-        bool classes = next->hi != WF_IR_ABI_NONE && next->hi < WF_IR_ABI_COUNT;
+        bool classes = wf_ir_abi_can_be(next->hi, next->lo);
         bool sizes = true;
         bool agree = true;
         if (inst->ty == WF_IR_TY_AGG)
@@ -388,7 +388,7 @@ static void wf_verify_check_call_abi(WfOptVerifyResult* res, const WfOptModule* 
             if (fn->insts[arg].ty == WF_IR_TY_AGG)
             {
                 const uint32_t size = wf_verify_value_agg_size(mod, fn, arg);
-                classes = classes && next->hi != WF_IR_ABI_NONE && next->hi < WF_IR_ABI_COUNT;
+                classes = classes && wf_ir_abi_can_be(next->hi, next->lo);
                 sizes = sizes && (size == UINT32_MAX || next->lo == size);
                 next += 1u;
             }
@@ -509,9 +509,14 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
     {
         const uint32_t cls = aux->meta >> BUSTER_WF_IR_ABI_SHIFT;
         const bool agg = (op == WF_IR_OP_RET ? fn->ret_ty : ty) == WF_IR_TY_AGG;
-        if (cls >= WF_IR_ABI_COUNT || (cls != 0u && !agg))
+        const uint32_t size = op == WF_IR_OP_RET ? fn->ret_agg_size : op == WF_IR_OP_PARAM ? wf_ir_aux_hi(aux->imm_u64) : wf_ir_aux_lo(aux->imm_u64);
+        if (cls != 0u && (!agg || !wf_ir_abi_can_be(cls, size)))
         {
             wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "not an aggregate, or no class one can have");
+        }
+        else if (op == WF_IR_OP_VA_ARG && (cls == WF_IR_ABI_VEC32 || cls == WF_IR_ABI_VEC64))
+        {
+            wf_verify_fail(res, WF_VERIFY_ERR_CALL_SIGNATURE, fi, bb, iid, "va_arg of a class that no unnamed argument has");
         }
         // The address that such a value goes to takes the first general register, so the parameters depend on it.
         const bool memory = wf_ir_abi_in_memory(cls);

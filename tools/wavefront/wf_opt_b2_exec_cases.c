@@ -670,6 +670,7 @@ static const B2xAggregate b2x_aggregates[] = {
     { "vec16", "16", "12", "", false },       { "x87", "16", "3", "", false },         { "memory17", "17", "2", "in_memory ", false },
     { "memory64", "64", "2", "in_memory ", false }, { "memory100", "100", "2", "in_memory ", false }, { "memory16", "32", "13", "in_memory ", false },
     { "memory32", "32", "14", "in_memory ", false }, { "memory64_at64", "64", "15", "in_memory ", false }, { "memory96_at32", "96", "14", "in_memory ", false },
+    { "vec32", "32", "16", "", false },       { "vec64", "64", "17", "", false },
 };
 
 // Rows that put aggregate %VALUE, which arrived, in the K-th 128 bytes of @big: a padded one's second eightbyte alone, by way
@@ -736,7 +737,9 @@ static void b2x_gen_aggregates(B2xGen* g)
         char keep[1024];
         char body[2048];
         b2x_keep_aggregate(keep, sizeof(keep), a, 60u, 0u);
-        const char* const* const args = BUSTER_B2X_ARGS(a->name, a->size, a->cls, a->in_memory);
+        // A ymm or zmm register never has an unnamed argument (#5849).
+        const char* const unnamed = strcmp(a->cls, "16") == 0 ? "14" : strcmp(a->cls, "17") == 0 ? "15" : a->cls;
+        const char* const* const args = BUSTER_B2X_ARGS(a->name, a->size, a->cls, a->in_memory, unnamed);
         // One of two aggregates, by the arguments around them; then with no register left for all of one, whose neighbour
         // takes the last.
         b2x_fill(g, "fn @h_pick_$a(i32, agg $b, f64, agg $b, i64) -> agg $b $d[auto] {\nbb0:\n  %0:i32 = param 0\n  %1:agg = param 1 size $b abi $c\n  %2:f64 = param 2\n"
@@ -760,8 +763,8 @@ static void b2x_gen_aggregates(B2xGen* g)
         }
         b2x_fill(g, "  %80:i64 = bitcast %76\n  %81:i64 = xor %80, %45\n  %82:ptr = symaddr @slot\n  store %82, %81 align 8 alias 0\n  %83:i64 = iconst 0\n  %84:i1 = icmp slt %81, %83\n"
                     "  cond_br %84, bb1, bb2\nbb1:\n  ret %12 abi $c\nbb2:\n  ret %15 abi $c\n}\n"
-                    "fn @h_vararg_$a(i32, ...) -> void [auto] {\nbb0:\n  %0:i32 = param 0\n  %1:ptr = alloca size 24 align 8\n  va_start %1\n  %2:agg = va_arg %1 size $b abi $c\n"
-                    "  %3:f64 = va_arg %1\n  %4:agg = va_arg %1 size $b abi $c\n  %5:i64 = va_arg %1\n  %6:agg = va_arg %1 size $b abi $c\n  %7:agg = va_arg %1 size $b abi $c\n  %8:agg = va_arg %1 size $b abi $c\n"
+                    "fn @h_vararg_$a(i32, ...) -> void [auto] {\nbb0:\n  %0:i32 = param 0\n  %1:ptr = alloca size 24 align 8\n  va_start %1\n  %2:agg = va_arg %1 size $b abi $e\n"
+                    "  %3:f64 = va_arg %1\n  %4:agg = va_arg %1 size $b abi $e\n  %5:i64 = va_arg %1\n  %6:agg = va_arg %1 size $b abi $e\n  %7:agg = va_arg %1 size $b abi $e\n  %8:agg = va_arg %1 size $b abi $e\n"
                     "  va_end %1\n  %9:i64 = bitcast %3\n  %10:i64 = xor %5, %9\n  %11:i64 = sext %0\n  %12:i64 = sub %10, %11\n  %13:ptr = symaddr @slot\n  store %13, %12 align 8 alias 0\n", args);
         static const uint8_t arrived[5] = { 2u, 4u, 6u, 7u, 8u };
         for (uint32_t k = 0u; k < 5u; k += 1u)
@@ -779,7 +782,7 @@ static void b2x_gen_aggregates(B2xGen* g)
         b2x_def(g, B2X_MEMORY, "agg_pick_indirect_$a", "ptr, i32, i64, f64", "i64", body, args);
         snprintf(body, sizeof(body), "%s  %%60:agg = call @h_late_$a(%%1, %%2, %%1, %%2, %%2, %%3, %%4, %%3, %%4, %%4, %%3, %%4, %%50, %%1, %%4, %%52) abi $b:$c, $b:$c, $b:$c\n%s  ret %%2\n", three, keep);
         b2x_def(g, B2X_MEMORY, "agg_late_$a", "ptr, i64, i64, f64, f64", "i64", body, args);
-        snprintf(body, sizeof(body), "%s  call @h_vararg_$a(%%1, %%50, %%3, %%52, %%2, %%54, %%50, %%52) variadic abi $b:$c, $b:$c, $b:$c, $b:$c, $b:$c\n  ret %%2\n", three);
+        snprintf(body, sizeof(body), "%s  call @h_vararg_$a(%%1, %%50, %%3, %%52, %%2, %%54, %%50, %%52) variadic abi $b:$e, $b:$e, $b:$e, $b:$e, $b:$e\n  ret %%2\n", three);
         b2x_def(g, B2X_MEMORY, "agg_vararg_$a", "ptr, i32, i64, f64", "i64", body, args);
         // Copied out of the way of a store to where it came from.
         snprintf(body, sizeof(body), "  %%60:agg = agg.load %%0 size $b align 1 alias 0\n  store %%0, %%1 align 1 alias 0\n%s  ret\n", keep);

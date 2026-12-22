@@ -1039,29 +1039,42 @@ static const char wavefront_setup_script[] =
     "set -euo pipefail\n"
     "work=$1\n"
     "mkdir -p \"$work/tools/ci\" \"$work/tools/performance\" \"$work/upstream\" \"$work/sources\" \"$work/corpus-tree\" \"$work/lua-tree/lua-5.4.8/src\"\n"
-    "cp tools/ci/fetch-wavefront.sh tools/ci/cached-download.c tools/ci/fetch-c-testsuite.sh tools/ci/fetch-raddebugger.sh tools/ci/fetch-pinned.c \"$work/tools/ci/\"\n"
+    "cp tools/ci/cached-download.c tools/ci/fetch-pinned.c \"$work/tools/ci/\"\n"
     "cp tools/performance/core.c \"$work/tools/performance/core.c\"\n"
-    "printf 'int x;\\n' > \"$work/corpus-tree/a.c\"\n"
-    "tar -cf \"$work/upstream/corpus.tar\" -C \"$work/corpus-tree\" .\n"
-    "corpus_digest=$(sha256sum \"$work/upstream/corpus.tar\" | cut -c 1-64)\n"
-    "printf '%s\\n' \"$corpus_digest\" > \"$work/corpus-digest\"\n"
-    "cat > \"$work/tools/ci/fetch-corpus.sh\" << SCRIPT\n"
-    "#!/usr/bin/env bash\n"
-    "set -euo pipefail\n"
-    "archive=\\$(mktemp)\n"
-    "download=\\$(mktemp)\n"
-    "trap 'rm -f -- \"\\$archive\" \"\\$download\"' EXIT\n"
-    "clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing \"\\$(dirname \"\\$0\")/cached-download.c\" -o \"\\$download\"\n"
-    "\"\\$download\" https://fixture.invalid/corpus.tar $corpus_digest \"\\$archive\"\n"
-    "mkdir -p \"\\$1\"\n"
-    "tar -xf \"\\$archive\" -C \"\\$1\"\n"
-    "test -f \"\\$1/a.c\"\n"
-    "SCRIPT\n"
+    // The corpus's layout with a file or two a directory, and its pins in the copied fetcher moved to this tree's.
+    "fetcher=\"$work/tools/ci/fetch-pinned.c\"\n"
+    "repin()\n"
+    "{\n"
+    "    local digest\n"
+    "    digest=$(sha256sum \"$2\" | cut -c 1-64)\n"
+    "    grep -qF \"$1\" \"$fetcher\"\n"
+    "    sed -i \"s|$1|$digest|\" \"$fetcher\"\n"
+    "}\n"
+    "corpus=\"$work/corpus-tree\"\n"
+    "mkdir -p \"$corpus\"/{headers/usr/include,libc/src,sqlite,musl-generated,manifests,provenance}\n"
+    "printf 'int x;\\n' | tee \"$corpus/headers/usr/include/a.h\" \"$corpus/libc/src/a.c\" \"$corpus/sqlite/a.c\" \"$corpus/musl-generated/a.h\" > /dev/null\n"
+    "printf 'int y;\\n' > \"$corpus/libc/src/with a space.c\"\n"
+    "printf '#define A 1\\n' > \"$corpus/provenance/gnu17-pinned-predefines.txt\"\n"
+    "printf 'historical paths\\n' > \"$corpus/MANIFESTS.sha256\"\n"
+    "for entry in headers/usr:headers headers:headers-bundle libc:libc sqlite:sqlite musl-generated:musl-generated; do\n"
+    "    (cd \"$corpus/${entry%:*}\" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > \"$corpus/manifests/${entry#*:}.sha256\"\n"
+    "done\n"
+    "repin 391e729af6587355050881752558e790299cfe638c7dc7803bd028a8535ebcbd \"$corpus/MANIFESTS.sha256\"\n"
+    "repin 8e6e646951cbd08c07bbc76ff46d6796a83a58e9b1c4959278b60193718cd10c \"$corpus/manifests/headers.sha256\"\n"
+    "repin e307b836448ef20e603a617a4b5023831c72ff5f307f614c50f4f8833088717c \"$corpus/manifests/headers-bundle.sha256\"\n"
+    "repin 9179b7ad7db7366d12a214b562e478ac703e7ec0376f38f4516756bcf7ee0047 \"$corpus/manifests/sqlite.sha256\"\n"
+    "repin bf593a94954f3ed9431dd12e60233ec0229f7226a1fc270a701614a20f86baeb \"$corpus/manifests/libc.sha256\"\n"
+    "repin 89dbe35f0324cf08d0cb9cf31ecf15092fc20783a9e470e80e5f41b1d48251d3 \"$corpus/manifests/musl-generated.sha256\"\n"
+    "repin a39036d8215977b5a205f7fd3c4e7dfe6576b58eaa76a7bb0b0e214a164e8d33 \"$corpus/provenance/gnu17-pinned-predefines.txt\"\n"
+    "tar -cf \"$work/upstream/corpus.tar\" -C \"$corpus\" .\n"
+    "sha256sum \"$work/upstream/corpus.tar\" | cut -c 1-64 > \"$work/corpus-digest\"\n"
+    "repin ceb39bf938cd7a7469bbb53646c3318d0cbfdac4d37b6d05b183c4fd0b9898c2 \"$work/upstream/corpus.tar\"\n"
+    "sed -i 's|https://github.com/buster14a/buster-performance/releases/download/ci-corpora-preprocessor-391e729af658/|https://fixture.invalid/|; s|preprocessor-391e729af658-ci.tar.zst|corpus.tar|' \"$fetcher\"\n"
     "printf 'int lua_fixture;\\n' > \"$work/lua-tree/lua-5.4.8/src/lua.c\"\n"
     "tar -czf \"$work/upstream/lua-5.4.8.tar.gz\" -C \"$work/lua-tree\" lua-5.4.8\n"
-    "lua_digest=$(sha256sum \"$work/upstream/lua-5.4.8.tar.gz\" | cut -c 1-64)\n"
-    "printf '%s\\n' \"$lua_digest\" > \"$work/lua-digest\"\n"
-    "sed -i \"s|https://www.lua.org/ftp/lua-5.4.8.tar.gz|https://fixture.invalid/lua-5.4.8.tar.gz|; s/4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae/$lua_digest/\" \"$work/tools/ci/fetch-wavefront.sh\"\n"
+    "sha256sum \"$work/upstream/lua-5.4.8.tar.gz\" | cut -c 1-64 > \"$work/lua-digest\"\n"
+    "repin 4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae \"$work/upstream/lua-5.4.8.tar.gz\"\n"
+    "sed -i 's|https://www.lua.org/ftp/lua-5.4.8.tar.gz|https://fixture.invalid/lua-5.4.8.tar.gz|' \"$fetcher\"\n"
     "git_upstream()\n"
     "{\n"
     "    local directory=$1 file\n"
@@ -1868,8 +1881,8 @@ int main(void)
         fail("the image changed the ci key");
     }
     free(other_ci_key);
-    if (run("cp '%s/tools/ci/fetch-wavefront.sh' '%s/fetch-wavefront.pinned'", work, work) != 0 ||
-        run("sed -i 's|https://fixture.invalid/lua-5.4.8.tar.gz|https://fixture.invalid/changed.tar.gz|' '%s/tools/ci/fetch-wavefront.sh'", work) != 0)
+    if (run("cp '%s/tools/ci/fetch-pinned.c' '%s/fetch-pinned.pinned'", work, work) != 0 ||
+        run("sed -i 's|https://fixture.invalid/lua-5.4.8.tar.gz|https://fixture.invalid/changed.tar.gz|' '%s/tools/ci/fetch-pinned.c'", work) != 0)
     {
         fail("cannot repin the wavefront fixture");
     }
@@ -1884,9 +1897,9 @@ int main(void)
     }
     free(changed_ci_key);
     free(ci_key);
-    if (run("cp '%s/fetch-wavefront.pinned' '%s/tools/ci/fetch-wavefront.sh'", work, work) != 0)
+    if (run("cp '%s/fetch-pinned.pinned' '%s/tools/ci/fetch-pinned.c'", work, work) != 0)
     {
-        fail("cannot restore the wavefront script");
+        fail("cannot restore the wavefront fetcher");
     }
     if (run_offline("BUSTER_HOSTED_SET=other", "keys", NULL, NULL) == 0)
     {
@@ -1975,12 +1988,16 @@ int main(void)
     {
         fail("a consumer rejected the wavefront handoff");
     }
-    if (run("BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 bash '%s/tools/ci/fetch-wavefront.sh' '%s' > /dev/null 2> '%s'",
+    if (run("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing '%s/tools/ci/fetch-pinned.c' -o '%s/fetch-pinned'", work, work) != 0)
+    {
+        fail("the corpora's fetcher does not build");
+    }
+    if (run("BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 '%s/fetch-pinned' wavefront '%s' > /dev/null 2> '%s'",
             work, work, read_dir, log_path_local) != 0)
     {
         fail("a consumer could not read the corpora offline");
     }
-    if (run("test -f '%s/read/corpus/a.c' && test -f '%s/read/lua/src/lua.c' && test -f '%s/read/raddebugger/src/linker/lnk.c' && test -f '%s/read/c-testsuite/tests/single-exec/00220.c'",
+    if (run("test -f '%s/read/corpus/headers/usr/include/a.h' && test -f '%s/read/lua/src/lua.c' && test -f '%s/read/raddebugger/src/linker/lnk.c' && test -f '%s/read/c-testsuite/tests/single-exec/00220.c'",
             work, work, work, work) != 0)
     {
         fail("a corpus was not read");
@@ -1989,11 +2006,58 @@ int main(void)
     {
         fail("a consumer downloaded a corpus");
     }
+    // The 9700X's staging (9700x.yml): its corpus is linked rather than extracted, the rest comes from the same pins, and
+    // a source that isn't a directory fails. No corpus archive is read: the consumer's copy is away meanwhile.
+    if (run("mv '%s/consumer/ci/downloads/%s' '%s/corpus-archive'", work, corpus_digest, work) != 0 ||
+        run("BUSTER_WAVEFRONT_CORPUS_SOURCE='%s/corpus' BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 '%s/fetch-pinned' wavefront '%s/staged' > /dev/null",
+            read_dir, work, work, work) != 0 ||
+        run("test \"$(readlink '%s/staged/corpus')\" = '%s/corpus' && test -f '%s/staged/corpus/headers/usr/include/a.h' && test -f '%s/staged/lua/src/lua.c' && "
+            "test -f '%s/staged/raddebugger/src/linker/lnk.c' && test -f '%s/staged/c-testsuite/tests/single-exec/00220.c'",
+            work, read_dir, work, work, work, work) != 0)
+    {
+        fail("the 9700X's staging did not link its corpus");
+    }
+    if (run("BUSTER_WAVEFRONT_CORPUS_SOURCE='%s/corpus-archive' BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 '%s/fetch-pinned' wavefront '%s/staged-file' 2> /dev/null",
+            work, work, work, work) == 0)
+    {
+        fail("a corpus source that is no directory was staged");
+    }
+    if (run("mv '%s/corpus-archive' '%s/consumer/ci/downloads/%s'", work, work, corpus_digest) != 0)
+    {
+        fail("cannot restore the corpus archive");
+    }
+    // The extracted corpus is checked file by file: an intact one passes, and a changed, an added and a linked file fail.
+    static const char* const corpus_changes[] = {
+        "echo \"int z;\" > \"$1/libc/src/with a space.c\"",
+        "echo \"int z;\" > \"$1/sqlite/added.c\"",
+        "ln -s a.c \"$1/sqlite/link.c\"",
+        "rm \"$1/musl-generated/a.h\"",
+        "echo changed >> \"$1/manifests/headers.sha256\"",
+    };
+    if (run("'%s/fetch-pinned' corpus --verify '%s/corpus'", work, read_dir) != 0)
+    {
+        fail("an intact corpus was refused");
+    }
+    for (size_t i = 0; i < sizeof(corpus_changes) / sizeof(corpus_changes[0]); i += 1)
+    {
+        if (run("rm -rf '%s/changed-corpus' && cp -a '%s/corpus' '%s/changed-corpus' && sh -c '%s' _ '%s/changed-corpus'", work, read_dir, work,
+                corpus_changes[i], work) == 0)
+        {
+            if (run("'%s/fetch-pinned' corpus --verify '%s/changed-corpus' 2> /dev/null", work, work) == 0)
+            {
+                fail("a changed corpus was accepted");
+            }
+        }
+        else
+        {
+            fail("cannot change the corpus");
+        }
+    }
     if (run("rm '%s/consumer/ci/downloads/%s'", work, lua_digest) != 0)
     {
         fail("cannot remove the prepared Lua archive");
     }
-    if (run("BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 bash '%s/tools/ci/fetch-wavefront.sh' '%s' > /dev/null 2> '%s'",
+    if (run("BUSTER_CI_CACHE='%s/consumer/ci' BUSTER_CI_OFFLINE=1 '%s/fetch-pinned' wavefront '%s' > /dev/null 2> '%s'",
             work, work, read_missing_dir, log_path_local) == 0)
     {
         fail("a missing Lua archive was read around");

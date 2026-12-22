@@ -847,10 +847,13 @@ static bool test_verifier_negative_suite(void)
         { "abi_too_few", WF_VERIFY_ERR_OPERAND_RANGE, "call @g(%0, %0) abi 16:5" },
         { "abi_none_to_describe", WF_VERIFY_ERR_OPERAND_RANGE, "call @h(%1) abi 16:5" },
         { "abi_wrong_size", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 24:2" },
-        { "abi_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 16:16" },
+        { "abi_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 16:18" },
+        { "abi_wide_class_of_16_bytes", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:5, 16:16" },
         { "abi_no_class", WF_VERIFY_ERR_CALL_SIGNATURE, "call @g(%0, %0) abi 16:0, 16:5" },
         { "abi_of_an_integer", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:i32 = va_arg %1 abi 4" },
-        { "abi_va_arg_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:agg = va_arg %1 size 16 abi 16" },
+        { "abi_va_arg_no_such_class", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:agg = va_arg %1 size 16 abi 18" },
+        { "abi_va_arg_in_ymm", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:agg = va_arg %1 size 32 abi 16" },
+        { "abi_va_arg_in_zmm", WF_VERIFY_ERR_CALL_SIGNATURE, "%2:agg = va_arg %1 size 64 abi 17" },
     };
     for (uint32_t i = 0u; i < sizeof(passed) / sizeof(passed[0]); i += 1u)
     {

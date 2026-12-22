@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Vectors wider than 16 bytes by value between functions of one unit (#5849): --wf-opt accepts these calls with an AVX -march
-// although its convention is its own, so what they compute has to be right. wf_gates compares the output with clang's.
+// Vectors wider than 16 bytes by value between functions of one unit with an AVX -march (#5849). wf_gates compares the output
+// with clang's, and wide_abi.c has the calls between two compilers.
 #include <immintrin.h>
 #include <stdio.h>
 

@@ -576,21 +576,43 @@ enum WfOptAbiClass
     WF_IR_ABI_MEMORY16 = 13, // memory, at a multiple of 16
     WF_IR_ABI_MEMORY32 = 14,
     WF_IR_ABI_MEMORY64 = 15,
-    WF_IR_ABI_COUNT = 16,
+    WF_IR_ABI_VEC32 = 16, // one ymm register, with an AVX target (#5849)
+    WF_IR_ABI_VEC64 = 17, // one zmm register, with an AVX-512 target
+    WF_IR_ABI_COUNT = 18,
 };
 #define BUSTER_WF_IR_ABI_SHIFT 8u
 #define BUSTER_WF_IR_CALL_ABI_SHIFT 14u
 
 // The class of each eightbyte of a class that takes registers: 0 none, 1 a general register, 2 a vector register, and 3 the
-// whole 16 bytes in one vector register.
+// whole 16, 32 or 64 bytes in one vector register.
 static inline uint8_t wf_ir_abi_part(uint8_t cls, uint32_t part)
 {
     static const uint8_t parts[WF_IR_ABI_COUNT][2] = {
         [WF_IR_ABI_INT] = { 1u, 0u },     [WF_IR_ABI_INT_INT] = { 1u, 1u }, [WF_IR_ABI_SSE] = { 2u, 0u },
         [WF_IR_ABI_SSE_SSE] = { 2u, 2u }, [WF_IR_ABI_INT_SSE] = { 1u, 2u }, [WF_IR_ABI_SSE_INT] = { 2u, 1u },
         [WF_IR_ABI_PAD_INT] = { 0u, 1u }, [WF_IR_ABI_PAD_SSE] = { 0u, 2u }, [WF_IR_ABI_VEC16] = { 3u, 0u },
+        [WF_IR_ABI_VEC32] = { 3u, 0u },   [WF_IR_ABI_VEC64] = { 3u, 0u },
     };
     return cls < WF_IR_ABI_COUNT && part < 2u ? parts[cls][part] : 0u;
+}
+
+// The bytes that each register of an aggregate of class CLS holds.
+static inline uint8_t wf_ir_abi_part_bytes(uint8_t cls)
+{
+    return cls == WF_IR_ABI_VEC64 ? 64u : cls == WF_IR_ABI_VEC32 ? 32u : cls == WF_IR_ABI_VEC16 ? 16u : 8u;
+}
+
+// The bytes of the copy that an aggregate of class CLS is put together in from its registers.
+static inline uint32_t wf_ir_abi_copy_bytes(uint8_t cls)
+{
+    const uint32_t part = wf_ir_abi_part_bytes(cls);
+    return part > 16u ? part : 16u;
+}
+
+// Whether CLS is a class that an aggregate of SIZE bytes can have: one ymm or zmm register holds just its own size.
+static inline bool wf_ir_abi_can_be(uint64_t cls, uint64_t size)
+{
+    return cls != WF_IR_ABI_NONE && cls < WF_IR_ABI_COUNT && (cls != WF_IR_ABI_VEC32 || size == 32u) && (cls != WF_IR_ABI_VEC64 || size == 64u);
 }
 
 // Whether an aggregate of class CLS is returned in the object whose address the caller passes.
@@ -602,8 +624,8 @@ static inline bool wf_ir_abi_in_memory(uint32_t cls)
 // What the offset of an argument of class CLS among those on the stack is a multiple of.
 static inline uint32_t wf_ir_abi_align(uint32_t cls)
 {
-    return cls == WF_IR_ABI_MEMORY64   ? 64u
-           : cls == WF_IR_ABI_MEMORY32 ? 32u
+    return cls == WF_IR_ABI_MEMORY64 || cls == WF_IR_ABI_VEC64   ? 64u
+           : cls == WF_IR_ABI_MEMORY32 || cls == WF_IR_ABI_VEC32 ? 32u
            : cls == WF_IR_ABI_MEMORY16 || cls == WF_IR_ABI_X87 || cls == WF_IR_ABI_VEC16 ? 16u
                                                                                            : 8u;
 }
