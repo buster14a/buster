@@ -463,7 +463,8 @@ static bool publish_wavefront_binary(const char* source, const char* name)
 }
 
 // The flags of the drivers of a tree from before drivers.flags (#5964): those the guide's recipe had when the file was
-// added. Frozen: a change to a driver's flags is made in tools/wavefront/drivers.flags alone.
+// added. Frozen: a change to a driver's flags is made in tools/wavefront/drivers.flags alone. An older tree's own recipe
+// may have had fewer (before #5821 and #5823, for example), so a comparison with one can't qualify a change to them.
 static const char fixed_driver_flags[] =
     "buster-wf compile -O3 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 "
     "-mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie\n"
@@ -665,7 +666,7 @@ static void report_driver_flags(const char* side, const char* path)
             if (files[i] != NULL)
             {
                 fprintf(files[i], "The %s's buster-wf and buster-wf-cc have the fixed copy of the drivers' flags in tools/ci/build-benchmarks.c: "
-                    "the tree has no " BUSTER_WF_DRIVER_FLAGS_PATH ".\n", side);
+                    "the tree has no " BUSTER_WF_DRIVER_FLAGS_PATH ". Its own recipe may have differed, so this comparison can't qualify a change to the flags.\n", side);
             }
         }
         if (files[1] != NULL)

@@ -246,8 +246,8 @@ The same step builds `wf_memtrace`, runs its self-test and checks `tools/wavefro
 `tools/ci/build-benchmarks.c` builds `buster-wf`, `buster-wf-cc`, `wf_gates`
 and `wf_bench` alongside the Release compiler and `buster-ld` on
 the 9700X, each tree with its own `drivers.flags` and its own `build.sh`'s host flags, so a paired run measures a flag
-change (#5964). A tree from before `drivers.flags` gets a fixed copy of the flags the file started with, and the report
-says so; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
+change (#5964). A tree from before `drivers.flags` gets a fixed copy of the flags the file started with, which may
+not be its own recipe's: the report says so, and such a run doesn't qualify a flag change; the hosted Zen 5 bundle (`tools/ci/zen5-bundle.c`) snapshots the same
 binaries for its campaign consumers (#5469). The 9700X campaign runs `wf_gates`
 natively in `benchmark-prepare` and measures `wf_bench` on the pinned corpora in
 its `wavefront` block; `/bench wavefront` uses the same corpora in paired

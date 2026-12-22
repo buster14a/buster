@@ -204,6 +204,11 @@ the flags the file started with. The log and the job summary then say so, as do
 is there and can't be read fails the build. `build-benchmarks driver-flags DIR`
 prints which of the two a tree has.
 
+The fixed copy isn't an older tree's own recipe, which may have had fewer flags:
+a tree from before #5823 gets that change's options all the same. So a
+comparison with a `fixed copy` side is approximate, and doesn't qualify a
+change to the flags. The log and `/bench`'s row say this too.
+
 The base worktree remains alive until the benchmark job's final cleanup step;
 executables may still need their revision's source-tree resources. Failed
 preparation removes it immediately. The cleanup step is idempotent and runs

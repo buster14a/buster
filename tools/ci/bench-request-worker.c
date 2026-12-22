@@ -3883,7 +3883,7 @@ static void report(size_t argc, char** argv)
             const char* metric_filter =
                 // A side from before tools/wavefront/drivers.flags is measured with build-benchmarks' fixed copy (#5964).
                 "([(.wavefront_flags // {}) | (select(.base == \"fixed copy\") | \"base\"), (select(.head == \"fixed copy\") | \"PR\")] |\n"
-                " if length > 0 then \"; \" + join(\" and \") + \" built with the fixed copy of the drivers' flags\" else \"\" end) as $copied |\n"
+                " if length > 0 then \"; \" + join(\" and \") + \" built with the fixed copy of the drivers' flags, perhaps not its own: approximate, doesn't qualify a flag change\" else \"\" end) as $copied |\n"
                 ".metrics[] | (if .metric == \"wavefront paired compile time\" then $copied else \"\" end) as $flags |\n"
                 "if .status != \"complete\" then\n"
                 "    \"| \\(.group) | incomplete | — | — | — | No valid matched sample set |\"\n"

@@ -494,7 +494,7 @@ static void driver_flags_cases(const char* before)
         "-Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start");
     expect_recorded("head -march=x86-64-v4 -mtune=znver6 -O3 -mllvm -head -mllvm -more -Isrc tools/wavefront/wf_cc.c -o buster-wf-cc -static -Wl,-e,head");
     must_bash("test \"$(cat \"$GITHUB_STEP_SUMMARY\")\" = \"$(grep 'fixed copy' \"$FIXTURE_LOG/output\")\" && "
-        "grep -q \"^The base's .* fixed copy\" \"$GITHUB_STEP_SUMMARY\" && "
+        "grep -q \"^The base's .* fixed copy .* can't qualify a change to the flags\" \"$GITHUB_STEP_SUMMARY\" && "
         "directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' \"$GITHUB_ENV\") && "
         "test \"$(\"$helper\" driver-flags \"$directory/base\")\" = 'fixed copy' && "
         "test \"$(\"$helper\" driver-flags \"$repo\")\" = tree", "the report names the tree with the fixed copy");

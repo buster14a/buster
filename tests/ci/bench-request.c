@@ -1867,7 +1867,7 @@ static void report_case(const char* name, const char* expected)
         checked();
         // The row, and only that of a side with the fixed copy, says so (#5964).
         const bool copied = strcmp(name, "wavefront-fixed-flags") == 0;
-        if (sh("jq -e '.body | contains(\" ms; base built with the fixed copy of the drivers'\"'\"' flags |\") == %s and (contains(\"fixed copy\") == %s)' \"%s\" > /dev/null",
+        if (sh("jq -e '.body | contains(\" ms; base built with the fixed copy of the drivers'\"'\"' flags, perhaps not its own: approximate, doesn'\"'\"'t qualify a flag change |\") == %s and (contains(\"fixed copy\") == %s)' \"%s\" > /dev/null",
             copied ? "true" : "false", copied ? "true" : "false", updated_path) != 0)
         {
             show_file(updated_path);
