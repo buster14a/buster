@@ -1298,7 +1298,7 @@ cover only part of that matrix. In particular, the default Lua gate makes four o
   moves that K-RA leaves to the encoder. It accepts the six floating conditions of #5832 until
   their fix lands. It refuses a call that passes `long double`, `__int128`
   or a mask, which B2 does not pass as the ABI does. `--faults` (`tools/wavefront/wf_opt_b2_faults.c`) changes one thing at a time in
-  B2's finished output, 34 classes sampled across the module, and fails if the checker accepts one, unless the change
+  B2's finished output, 35 classes sampled across the module, and fails if the checker accepts one, unless the change
   did nothing: the location already held the right value, by the test's own walk over the unchanged stream. `wf_gates`
   runs it on `sqlite3.wfir`, `lvm.wfir` and `tests/wavefront/opt_b2/faults.c`, the last also under ASan+UBSan.
 - **Loop transform T1 recognizer, report-only (`wf_opt_b1_test --t1-*`, `src/buster/compiler/c_wavefront_opt_t1.c`,

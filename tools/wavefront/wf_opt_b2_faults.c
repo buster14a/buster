@@ -43,6 +43,7 @@ enum B2FaultClass
     B2_FAULT_MATCH_SYMBOL,
     B2_FAULT_MATCH_ARG_REG,
     B2_FAULT_MATCH_BRANCH,
+    B2_FAULT_MATCH_JUMP,
     // K-LiveDCE's output
     B2_FAULT_LIVE_BIT,
     B2_FAULT_ORDER_COUNT,
@@ -92,6 +93,7 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_MATCH_SYMBOL] = { "K-Match: load or store of another symbol", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_ARG_REG] = { "K-Match: ARG_MOV to the wrong ABI register", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_BRANCH] = { "K-Match: conditional branch targets swapped", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_JUMP] = { "K-Match: jump without its target", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_LIVE_BIT] = { "K-LiveDCE: live row marked dead", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_ORDER_COUNT] = { "K-LiveDCE: last block missing from the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_ORDER_SWAP] = { "K-LiveDCE: entry and second block swapped in the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
@@ -477,6 +479,12 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         m->disp = (int32_t)m0.aux;
         m->aux = (uint32_t)m0.disp;
         b2_fault_try(f, B2_FAULT_MATCH_BRANCH, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_JMP && b2_fault_take(f, B2_FAULT_MATCH_JUMP))
+    {
+        m->disp = (int32_t)BUSTER_WF_IR_BB_NONE;
+        b2_fault_try(f, B2_FAULT_MATCH_JUMP, b, k, false);
         *m = m0;
     }
 }
